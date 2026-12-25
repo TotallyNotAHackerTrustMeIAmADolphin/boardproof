@@ -85,6 +85,43 @@ def test_a_section_of_the_wrong_type_is_named_and_never_raises(board: Path, key:
         _refused(board, f"{where} is {said}, not {'a list' if key == CLASSES else 'an object'}")
 
 
+def _broken(data: dict[str, Any], form: str) -> None:
+    classes = data["net_settings"]["classes"]
+    by_name = {c["name"]: c for c in classes}
+    if form == "no net_settings":
+        del data["net_settings"]
+    elif form == "no classes":
+        del data["net_settings"]["classes"]
+    elif form == "empty classes":
+        classes.clear()
+    elif form == "no Default":
+        classes.remove(by_name["Default"])
+    elif form == "Default without clearance":
+        del by_name["Default"]["clearance"]
+    elif form == "no name":
+        classes.append({"clearance": 0.5})
+    elif form == "twice":
+        classes.append({**by_name["Mains"], "clearance": 0.1})
+    elif form.startswith("version"):  # "version <n or none> <where the members are>"
+        _word, version, members = form.split()
+        settings = data["net_settings"]
+        settings["meta"] = {} if version == "none" else {"version": int(version)}
+        if members != "patterns":
+            settings["netclass_patterns"] = []
+        if members == "nets":
+            by_name["Mains"]["nets"], by_name["Sense"]["nets"] = ["VCC"], ["GND"]
+        elif members == "assignments":
+            settings["netclass_assignments"] = {"VCC": ["Mains"], "GND": ["Sense"]}
+        elif members == "both":  # VCC in two classes: Sense ranks first by priority, Mains by its place in the file
+            settings["netclass_assignments"] = {"VCC": ["Mains", "Sense"], "GND": ["Sense"]}
+            by_name["Mains"]["priority"], by_name["Sense"]["priority"] = 2, 1
+            settings["classes"] = [by_name["Default"], by_name["Mains"], by_name["Sense"]]
+    elif form.startswith("minimum"):
+        data["board"]["design_settings"]["rules"]["min_clearance"] = float(form.split()[1])
+    else:
+        by_name["Mains"]["clearance"] = float(form.split()[1])
+
+
 def test_the_texts_name_the_old_versions_only_with_nets_or_patterns() -> None:
     root = Path(__file__).parents[1]
     for file in ("src/boardproof/toolsets/verification.py", ".claude/skills/kicad-verification/SKILL.md"):

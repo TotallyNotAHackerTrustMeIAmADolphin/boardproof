@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import raw_geometry, write_layer
+from boardproof import kicad_cli, raw_geometry, write_layer
 from boardproof import pad_stitching_vias as psv
 from tests.test_testpoint_placement import board as plain_board
-from tests.test_testpoint_placement import keepout, pour, tp
+from tests.test_testpoint_placement import keepout, pour, tp, uid
 
 BOTH = (pour("GND", "F.Cu"), pour("GND", "B.Cu"))
 SPOT = (147.5, 80.0)  # more than 10 mm from both through-hole pads
@@ -40,6 +40,10 @@ def smd(ref: str, net: str = "GND", at=SPOT, **kw) -> str:
 
 def propose(pcb: Path, tmp_path: Path, **kw) -> dict:
     return psv.propose_pad_stitching_vias(pcb, output_dir=tmp_path / "out", **kw)
+
+
+def files(folder: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
 @pytest.mark.parametrize(("tokens", "outer", "inner"), [
@@ -100,6 +104,91 @@ def proposed(tmp_path_factory) -> tuple[Path, dict]:
     return pcb, propose(pcb, folder)
 
 
+def _after(hook, real):
+    """``real``, and ``hook`` on the copy after its second call: the one that sees the vias."""
+    calls = []
+
+    def run(pcb):
+        out = real(pcb)
+        calls.append(pcb)
+        return hook(pcb, out) if len(calls) == 2 else out
+    return run
+
+
+def _edit(change):
+    def hook(pcb, out):
+        root = write_layer.load(pcb)
+        change(root)
+        write_layer.save(root, pcb)
+        return out
+    return {"fill": _after(hook, kicad_cli.refill_and_save)}
+
+
+def _report(change):
+    return {"drc": _after(lambda _pcb, report: change(report), kicad_cli.run_drc)}
+
+
+def _via(root):
+    return next(n for n in root.children if not n.is_atom and n.name == "via")
+
+
+def _moved(root):
+    write_layer.set_number(_via(root).find("at"), 0, 150.0)
+
+
+def _wrong(token, value):
+    return lambda root: write_layer.set_number(_via(root).find(token), 0, value)
+
+
+def _extra(root):
+    root.append(parse_string(f'(via (at 140 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND") (uuid "{uid("extra")}"))'))
+
+
+def _gnd(root, layer):
+    return next(n for n in root.children if not n.is_atom and n.name == "zone" and n.find("filled_polygon") is not None
+                and str(n.find("filled_polygon").find("layer").values[0]) == layer)
+
+
+def _shrunk(root):
+    """A second piece of fill far from the pad: the way of the pad stays, the area drops."""
+    zone = _gnd(root, "B.Cu")
+    pts = zone.find("filled_polygon").find("pts")
+    top = max(range(len(pts.children)), key=lambda i: float(pts.children[i].values[1]) + float(pts.children[i].values[0]))
+    pts.children.pop(top)
+
+
+def _unfilled(root):
+    zone = _gnd(root, "F.Cu")
+    for fill in zone.find_all("filled_polygon"):
+        zone.children.remove(fill)
+
+
+ERROR = {"type": "clearance", "severity": "error", "description": "new", "items": [{"uuid": "x", "description": "via", "pos": {"x": 1, "y": 2}}]}
+
+
+def _open(report):
+    pad = {"uuid": uid("U1/p"), "description": "pad", "pos": {"x": 1, "y": 1}}
+    return report | {"unconnected_items": [*report["unconnected_items"], *[{"type": "unconnected_items", "severity": "error", "description": "u", "items": [pad, pad]}] * 9]}
+
+
+@pytest.mark.parametrize(("seam", "reason"), [
+    (_edit(_moved), "do not read back"),
+    (_edit(_wrong("size", 0.7)), "do not read back"),
+    (_edit(_wrong("drill", 0.2)), "do not read back"),
+    (_edit(_extra), "do not read back"),
+    (_edit(_unfilled), "still have no layer change"),
+    (_edit(_shrunk), "shrank"),
+    (_report(lambda r: r | {"violations": [*r["violations"], ERROR]}), "new error-level DRC"),
+    (_report(_open), "unconnected items rose"),
+], ids=["moved", "size", "drill", "extra-via", "no-path", "shrunk", "drc-error", "unconnected"])
+def test_a_confirm_whose_copy_is_not_the_plan_writes_nothing(proposed: tuple, seam: dict, reason: str) -> None:
+    pcb, found = proposed
+    source = pcb.read_bytes()
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **seam)
+    assert done["ok"] is False and done["code"] == "write_not_verified" and reason in done["reason"], done
+    assert pcb.read_bytes() == source and not Path(found["output_pcb"]).parent.exists()
+
+
 @pytest.mark.parametrize("change", [{"x": 147.9}, {"drill": 0.2}, {"net": "VCC"}], ids=str)
 def test_a_via_written_other_than_planned_is_refused(proposed: tuple, monkeypatch: pytest.MonkeyPatch, change: dict) -> None:
     """Without the refill, so that nothing but the written token differs."""
@@ -118,6 +207,17 @@ def test_a_via_written_other_than_planned_is_refused(proposed: tuple, monkeypatc
     assert pcb.read_bytes() == source and not Path(found["output_pcb"]).parent.exists()
 
 
+def test_a_new_via_that_dangles_is_refused(proposed: tuple) -> None:
+    pcb, found = proposed
+
+    def dangling(copy, report):
+        new = raw_geometry.direct_uuid(_via(write_layer.load(copy)))
+        return report | {"violations": [*report["violations"], {"type": "via_dangling", "severity": "warning", "description": "d",
+                                                                "items": [{"uuid": new, "description": "via", "pos": {"x": 1, "y": 1}}]}]}
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], drc=_after(dangling, kicad_cli.run_drc))
+    assert done["ok"] is False and "dangle" in done["reason"], done
+
+
 def test_only_the_named_checks_may_be_ignored() -> None:
     """Every check of kicad-cli 10.0.9 a via can break refuses when ignored, but for the five the tool text names."""
     can_break = {"annular_width", "clearance", "copper_edge_clearance", "creepage", "drill_out_of_range", "hole_clearance", "hole_to_hole", "holes_co_located", "items_not_allowed",
@@ -134,3 +234,73 @@ def test_the_tools_expose_no_seam() -> None:
     for name in ("propose_pad_stitching_vias", "confirm_pad_stitching_vias"):
         body = text.split(f"def {name}(")[1].split("mcp.add_tool")[0]
         assert "fill=" not in body and "drc=" not in body
+
+
+def _shrunk_on(net: str, *, other_grows: bool = False):
+    """The largest fill of ``net`` on B.Cu loses a corner; with ``other_grows`` its smallest zone there gets its own fill a second time."""
+    def edit(root):
+        table = raw_geometry.net_table(root)
+        zones = sorted((n for n in root.children if not n.is_atom and n.name == "zone" and n.find("filled_polygon") is not None
+                        and str(n.find("layer").values[0]) == "B.Cu" and raw_geometry.net_name(n, table) == net),
+                       key=lambda n: len(write_layer.serialise(n)))
+        pts = zones[-1].find("filled_polygon").find("pts")
+        pts.children.pop(max(range(len(pts.children)), key=lambda i: sum(float(v) for v in pts.children[i].values)))
+        if other_grows:
+            assert len(zones) == 2
+            zones[0].append(parse_string(write_layer.serialise(zones[0].find("filled_polygon"))))
+    return edit
+
+
+def _second_zone(net: str) -> str:
+    """A small zone of ``net`` on B.Cu with the uuid of the GND zone there."""
+    return pour(net, "B.Cu", (138, 92, 142, 96)).replace(uid(f"zone{net}B.Cu"), uid("zoneGNDB.Cu")).replace("(hatch", "(priority 1) (hatch")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_shrunk_fill_is_seen_when_a_zone_of_another_net_has_the_same_uuid(tmp_path: Path, order: int) -> None:
+    pcb = board(tmp_path, *[*BOTH, _second_zone("VCC")][::order], smd("U1"))
+    found = propose(pcb, tmp_path)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("GND")))
+    assert done["status"] != "stitched" and "shrank" in done["reason"], done
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("VCC")))  # listed, as without a shared uuid
+    assert done["status"] == "stitched", done
+    [row] = [r for r in done["fill_area_change"] if r["net"] == "VCC"]
+    assert row["zone"] == uid("zoneGNDB.Cu") and row["layer"] == "B.Cu" and row["change_mm2"] < 0
+
+
+def test_a_loss_of_fill_is_not_made_up_for_by_a_zone_with_the_same_uuid(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, _second_zone("GND"), smd("U1"))
+    found = propose(pcb, tmp_path)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("GND", other_grows=True)))
+    assert done["status"] != "stitched" and "shrank" in done["reason"], done
+
+
+@pytest.mark.parametrize(("net", "status"), [("GND", "error"), ("VCC", "stitched")])
+def test_zones_that_cannot_be_told_apart_are_refused_on_a_stitched_net_only(tmp_path: Path, net: str, status: str) -> None:
+    box = (138, 92, 142, 96)
+    twins = [pour(net, "B.Cu", box).replace("(clearance 0.3)", f"(clearance {c})").replace(uid(f"zone{net}B.Cu"), uid("twins")).replace("(hatch", "(priority 1) (hatch")
+             for c in (0.3, 0.8)]
+    pcb = board(tmp_path, *BOTH, *twins, smd("U1"))
+    found = propose(pcb, tmp_path)
+
+    def fill(copy):
+        kicad_cli.refill_and_save(copy)
+        root = write_layer.load(copy)
+        stitched = any(not n.is_atom and n.name == "via" for n in root.children)
+        both = [n for n in root.children if not n.is_atom and n.name == "zone" and raw_geometry.direct_uuid(n) == uid("twins")]
+        for zone, width in zip(both, (3, 5) if stitched else (4, 2), strict=True):
+            _set_fill(zone, width)
+        write_layer.save(root, copy)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], fill=fill, drc=lambda _p: {"violations": [], "unconnected_items": [], "ignored_checks": []})
+    assert done["status"] == status, done
+    if net == "GND":
+        assert done["code"] == "write_not_verified" and "cannot be told apart" in done["reason"], done
+    else:
+        [row] = [r for r in done["fill_area_change"] if r["net"] == "VCC"]
+        assert row == {"net": "VCC", "layer": "B.Cu", "zone": uid("twins"), "change_mm2": 2.0, "loss_possible": True}
+
+
+def _set_fill(zone, width: float) -> None:
+    for old in zone.find_all("filled_polygon"):
+        zone.children.remove(old)
+    zone.append(parse_string(f'(filled_polygon (layer "B.Cu") (pts (xy 138 92) (xy {138 + width} 92) (xy {138 + width} 93) (xy 138 93)))'))

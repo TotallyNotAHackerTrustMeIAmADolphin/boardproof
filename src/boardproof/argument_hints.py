@@ -1,16 +1,24 @@
-"""A short hint with an example call when a tool is called with a missing or wrong argument.
+"""A short hint with an example call when a tool is called with a missing, unknown or wrong argument.
 
-The MCP layer validates the arguments before the tool body runs and answers with pydantic's raw
-text. ``install`` wraps the server's ``call_tool`` once, for every tool, and rewrites that answer:
+The MCP layer validates the arguments before the tool body runs, drops an argument the tool does not
+have and answers a failure with pydantic's raw text. ``install`` does two things once, for every tool.
 
-* a missing required field: one short message that names the tool and each missing field, says what
-  the field is (the first line of its docstring ``Args`` entry, else its type) and shows one example
-  call;
+It makes every tool refuse an argument it does not have (issue 645: ``dryrun`` instead of ``dry_run``
+wrote the file): at registration, lazily loaded toolsets included, the tool's argument model forbids
+extra names and its input schema says so (``additionalProperties: false``). What a client sends beside
+the arguments (``_meta`` with the progress token, ``task``, the retry fields) never reaches that model.
+
+It wraps ``call_tool`` and rewrites the answer to a validation failure:
+
+* a missing required field or an unknown argument: one short message that names the tool, each unknown
+  argument with a close match and the known ones, and each missing field with what it is (the first
+  line of its docstring ``Args`` entry, else its type), and shows one example call;
 * any other validation failure (wrong type and so on): the raw message stays and the example is
-  appended.
+  appended, and a key an object of the schema does not know is named with the known keys and a
+  close match (``spec_check.unknown``, issue 638).
 
-The wrapper never validates, never changes the arguments and never turns a refusal into an
-acceptance: it runs the original call and only changes the text of the error it raises. The example
+The wrapper of ``call_tool`` never validates, never changes the arguments and never turns a refusal into
+an acceptance: it runs the original call and only changes the text of the error it raises. The example
 is built from the tool's own input schema, so it cannot go stale; a test runs every registered
 tool's example through that tool's own validation.
 """
@@ -22,7 +30,9 @@ import json
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import ValidationError
+from pydantic import ConfigDict, ValidationError, create_model
+
+from boardproof import spec_check
 
 _MAX_DEPTH = 6
 
@@ -175,23 +185,76 @@ def _describe(name: str, tool: Any) -> str:
     return first or _type_text(prop, schema)
 
 
+def _known_keys(schema: Any, loc: tuple, root: dict) -> list[str]:
+    """The property names of the object that ``loc`` (a path of keys and list positions) lies in."""
+    schema = _resolve(schema, root)
+    for option in [o for key in ("anyOf", "oneOf", "allOf") for o in schema.get(key, []) if isinstance(o, dict)]:
+        if known := _known_keys(option, loc, root):
+            return known
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    if len(loc) == 1:
+        return sorted(props)
+    return _known_keys(schema.get("items") if isinstance(loc[0], int) else props.get(loc[0]), loc[1:], root)
+
+
+def _unknown_keys(errors: list[Any], schema: dict) -> str:
+    """One sentence per unknown key pydantic refused inside an object argument: where, the key, the known keys, a close
+    match. The arguments of the call itself are ``_unknown_arguments``."""
+    out = []
+    for error in errors:
+        loc = tuple(error["loc"])
+        if len(loc) > 1 and error.get("type") == "extra_forbidden" and (known := _known_keys(schema, loc, schema)):
+            where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in loc[:-1]).lstrip(".")
+            out.append(f"\n{where} has {spec_check.unknown({loc[-1]}, known)}")
+    return "".join(out[:10])
+
+
+def _unknown_arguments(errors: list[Any], schema: dict) -> str:
+    """The sentence for every argument the tool does not have, or ""."""
+    given = {e["loc"][0] for e in errors if e.get("type") == "extra_forbidden" and len(e["loc"]) == 1}
+    props = schema.get("properties") or {}
+    inside = {key: name for name in props for key in _known_keys(props[name], ("",), schema)}
+    return spec_check.unknown_arguments(given, props, inside)
+
+
 def _hint_message(name: str, tool: Any, exc: ValidationError) -> str:
     schema = tool.parameters if isinstance(getattr(tool, "parameters", None), dict) else {}
     example = example_call(name, schema)
     errors = exc.errors()
     missing = list(dict.fromkeys(str(e["loc"][0]) for e in errors if e.get("type") == "missing" and len(e["loc"]) == 1))
-    if missing and len(missing) == len(errors):
-        parts = [f"`{field}` ({_describe(field, tool)})" for field in missing]
-        noun = "field" if len(parts) == 1 else "fields"
-        return (
-            f"Error executing tool {name}: missing required {noun} {', '.join(parts)}. "
-            f"Example call: {example}"
-        )
-    return f"Error executing tool {name}: {exc}\nExample call: {example}"
+    unknown = _unknown_arguments(errors, schema)
+    if all(len(e["loc"]) == 1 and e.get("type") in ("missing", "extra_forbidden") for e in errors):
+        parts = [unknown] if unknown else []
+        if missing:
+            fields = ", ".join(f"`{field}` ({_describe(field, tool)})" for field in missing)
+            parts.append(f"missing required field{'s' if len(missing) > 1 else ''} {fields}")
+        ran = " The tool did not run." if unknown else ""
+        return f"Error executing tool {name}: {'; '.join(parts)}.{ran} Example call: {example}"
+    unknown = f"\n{unknown}" if unknown else ""
+    return f"Error executing tool {name}: {exc}{unknown}{_unknown_keys(errors, schema)}\nExample call: {example}"
+
+
+def _refuse_unknown_arguments(tool: Any) -> None:
+    """Make one registered tool refuse an argument it does not have; the library reads the model on every call."""
+    model = tool.fn_metadata.arg_model
+    tool.fn_metadata.arg_model = create_model(model.__name__, __base__=model, __config__=ConfigDict(extra="forbid"))
+    tool.parameters["additionalProperties"] = False
 
 
 def install(mcp: Any) -> None:
-    """Wrap ``mcp.call_tool`` so a validation failure carries the hint (once, for every tool)."""
+    """Make every tool, present and future, refuse unknown arguments, and wrap ``mcp.call_tool`` so a
+    validation failure carries the hint (once, for every tool)."""
+    manager = mcp._tool_manager  # every registration goes through it; the library has no public hook
+    register = manager.add_tool
+
+    def add_tool(*args, **kwargs):
+        tool = register(*args, **kwargs)
+        _refuse_unknown_arguments(tool)
+        return tool
+
+    manager.add_tool = add_tool
+    for tool in manager.list_tools():
+        _refuse_unknown_arguments(tool)
     original = mcp.call_tool
 
     async def call_tool(name, arguments, *args, **kwargs):
@@ -202,7 +265,7 @@ def install(mcp: Any) -> None:
             if not isinstance(cause, ValidationError) or type(exc) is not ToolError:
                 raise
             try:
-                tool = mcp._tool_manager.get_tool(name)
+                tool = manager.get_tool(name)
                 message = _hint_message(name, tool, cause) if tool is not None else None
             except Exception:  # noqa: BLE001 - a hint must never hide the original error
                 message = None

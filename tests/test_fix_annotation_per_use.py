@@ -81,6 +81,29 @@ def test_the_same_reference_written_at_every_path_is_refused_by_the_netlist_chec
     assert _sheet_bytes(root) == snapshot
 
 
+def test_a_plan_that_merges_two_parts_is_refused_by_the_post_write_check(reused, monkeypatch) -> None:
+    """Mutant guard: a plan giving R1 and R2 of the later use one reference merges two parts. The net check refuses
+    it too, so the test pins the per-symbol check by its own text in differences. Nothing per use is written."""
+    root, _sub = reused
+    original = schematic_toolset._per_use_plan
+
+    def merging(records, held):
+        plan = original(records, held)
+        r1 = next(v for k, v in plan.items() if v.startswith("R"))
+        return {k: (r1 if v.startswith("R") else v) for k, v in plan.items()}
+
+    monkeypatch.setattr(schematic_toolset, "_per_use_plan", merging)
+    snapshot = _sheet_bytes(root)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "incomplete" and result["code"] == "write_not_verified", result
+    assert "no per-use reference was written" in result["reason"] and "power" in result["reason"]
+    assert result["backup_dir"]
+    assert any("more than one part" in d for d in result["differences"]), result["differences"]
+    assert _sheet_bytes(root) == snapshot
+
+
 def _rec(sheet, path, uuid, ref, unit="1", lib_id="Device:R"):
     return {"sheet": sheet, "path": path, "uuid": uuid, "ref": ref, "unit": unit, "lib_id": lib_id}
 

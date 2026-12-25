@@ -25,7 +25,7 @@ from typing import Any
 from shapely import LineString, Point, Polygon
 from shapely.ops import polygonize_full, unary_union
 
-from boardproof import footprint_silk, raw_geometry, silk_overlap, write_layer
+from boardproof import footprint_silk, placement_anchor, raw_geometry, silk_overlap, write_layer
 
 _SLACK = 1e-3  # mm: edge arc chord error (0.5 um) plus float noise
 
@@ -66,7 +66,9 @@ def _copper(root: Any) -> list[dict]:
             w = raw_geometry.num(node.find("width").values[0], f"{what} width")
             geom, layers = LineString(pts).buffer(w / 2), [str(node.find("layer").values[0])]
         items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom})
-    for fp in raw_geometry.read_footprints(root):
+    namesakes = placement_anchor.namesakes(root)
+    for node, fp in zip(raw_geometry._children(root, "footprint"), raw_geometry.read_footprints(root), strict=True):
+        which = {"which": [namesakes[id(node)]]} if id(node) in namesakes else {}
         for pad in fp.pads:
             if not pad.carries_copper:  # an NPTH no larger than its hole: KiCad's PAD::FlashLayer gives it no copper
                 continue
@@ -80,7 +82,7 @@ def _copper(root: Any) -> list[dict]:
                 geom = unary_union([Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy))
                                              for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]) for x0, y0, x1, y1 in own])
                 items.append({"kind": "pad", "item": pad.uuid or f"{fp.reference}:{pad.number}", "layer": layer,
-                              "footprint": fp.reference, "geom": geom})
+                              "footprint": fp.reference, "geom": geom, "which": which})
     zones = raw_geometry._children(root, "zone")
     for fp in raw_geometry._children(root, "footprint"):
         zones += raw_geometry._children(fp, "zone")
@@ -117,6 +119,6 @@ def find_copper_outside_edge(pcb_path: str | Path) -> dict:
         findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
                          "wholly_outside": not it["geom"].intersects(area),
                          "outside_area_mm2": round(it["geom"].difference(area).area, 6),
-                         "position_mm": [round(p.x, 6), round(p.y, 6)]})
+                         "position_mm": [round(p.x, 6), round(p.y, 6)], **it.get("which", {})})
     findings.sort(key=lambda f: (f["kind"], f["footprint"] or "", f["item"]))
     return {"status": "complete", "finding_count": len(findings), "findings": findings}

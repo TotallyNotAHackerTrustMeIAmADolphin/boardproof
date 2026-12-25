@@ -65,7 +65,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = sheet_authoring.GRID
@@ -97,7 +97,7 @@ def _specs(value: Any, what: str) -> list[dict]:
 
 def _only_keys(spec: dict, allowed: set[str], where: str) -> None:
     if set(spec) - allowed:
-        raise SheetAuthoringError("invalid_spec", f"{where} may hold only {sorted(allowed)}, got {sorted(spec)}")
+        raise SheetAuthoringError("invalid_spec", f"{where} may hold only {sorted(allowed)}, got {sorted(map(str, spec))}{spec_check.hint(spec, allowed)}")
 
 
 def _find_sheet(root: SExp, spec: dict, where: str) -> SExp:
@@ -465,6 +465,8 @@ def _plan_move(session: _Session, specs: list[dict]) -> None:
                 raise SheetAuthoringError("invalid_spec", f"{here} must be {{name, side?, offset?}}, got {pin!r}")
             _only_keys(pin, {"name", "side", "offset"}, here)
             name = pin.get("name")
+            if not isinstance(name, str):
+                raise SheetAuthoringError("invalid_spec", f"{here}.name must be a text, got {name!r}")
             if name not in state:
                 raise SheetAuthoringError("pin_not_found", f"{here}: sheet symbol {sheet_name!r} has no pin named {name!r}; nothing was written", pins=sorted(state))
             if pin.get("side") is None and pin.get("offset") is None:

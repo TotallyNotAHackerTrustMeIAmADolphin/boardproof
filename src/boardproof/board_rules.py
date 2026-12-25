@@ -44,7 +44,7 @@ from typing import Any
 
 from kicad_tools.core import project_file as _pf
 
-from boardproof import checkpoint, dru, kicad_cli, raw_geometry, write_layer
+from boardproof import checkpoint, dru, kicad_cli, raw_geometry, rule_files, spec_check, write_layer
 from boardproof import verify_board as gate
 
 # request argument -> key under board.design_settings.rules
@@ -57,6 +57,7 @@ _CONSTRAINT_KEYS = {
     "min_through_hole_diameter": "min_through_hole_diameter",
 }
 _CLASS_VALUE_KEYS = ("clearance", "track_width", "via_diameter", "via_drill")
+_CLASS_KEYS = ("name", "nets", "priority", *_CLASS_VALUE_KEYS)
 _MAX_MM = 100.0
 
 # What KiCad applies when a key is ABSENT from board.design_settings.rules. Measured
@@ -692,7 +693,7 @@ def _normalise_pairs(
     wanted: dict[tuple[str, str], float] = {}
     for raw in pairs or []:
         if not isinstance(raw, dict) or set(raw) - {"a", "b", "clearance"}:
-            return {}, set(), f"pair_clearances entries are {{a, b, clearance}} objects, got {raw!r}"
+            return {}, set(), f"pair_clearances entries are {{a, b, clearance}} objects, got {raw!r}{spec_check.hint(raw, ('a', 'b', 'clearance'))}"
         for side in ("a", "b"):
             problem = dru.class_name_problem(raw.get(side))
             if problem:
@@ -710,7 +711,7 @@ def _normalise_pairs(
     gone: set[tuple[str, str]] = set()
     for raw in removals or []:
         if not isinstance(raw, dict) or set(raw) - {"a", "b"}:
-            return {}, set(), f"remove_pair_clearances entries are {{a, b}} objects, got {raw!r}"
+            return {}, set(), f"remove_pair_clearances entries are {{a, b}} objects, got {raw!r}{spec_check.hint(raw, ('a', 'b'))}"
         for side in ("a", "b"):
             problem = dru.class_name_problem(raw.get(side))
             if problem:
@@ -970,7 +971,7 @@ def _normalise_request(
     for raw in netclasses or []:
         name = raw.get("name") if isinstance(raw, dict) else None
         if not isinstance(name, str) or not name.strip():
-            return {}, [], "every net class needs a non-empty name"
+            return {}, [], "every net class needs a non-empty name" + spec_check.hint(raw, _CLASS_KEYS)
         if name in seen:
             return {}, [], f"net class {name!r} is listed twice"
         seen.add(name)
@@ -994,9 +995,8 @@ def _normalise_request(
             not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority < 10_000
         ):
             return {}, [], f"net class {name!r}: priority must be an integer in [0, 10000)"
-        unknown_keys = set(raw) - {"name", "nets", "priority", *_CLASS_VALUE_KEYS}
-        if unknown_keys:
-            return {}, [], f"net class {name!r}: unknown keys {sorted(unknown_keys)}"
+        if unknown := spec_check.unknown(raw, _CLASS_KEYS):
+            return {}, [], f"net class {name!r}: {unknown}"
         classes.append(
             {"name": name, "values": values, "nets": list(dict.fromkeys(nets)), "priority": priority}
         )
@@ -1266,6 +1266,9 @@ def propose_board_rules(
     default (``KICAD_RULE_DEFAULTS``), never as unset. A loosening is ``refused`` unless
     ``allow_loosen``; a class value below a board minimum (``incoherent``) is ``refused``
     unless ``allow_incoherent``. Every length is finite and in (0, 100] mm.
+
+    A project with a value KiCad is not shown to apply as written (``rule_files.not_applied``) is ``incomplete``, and a
+    request that would make one (a ``min_clearance`` above 25 mm, say) is an ``error``.
     """
     src = Path(pcb_path)
     if not src.is_file():
@@ -1289,8 +1292,10 @@ def propose_board_rules(
     wanted, classes, problem = _normalise_request(constraints, netclasses, has_pairs=bool(pair_set or pair_remove))
     if problem:
         return {"status": "error", "reason": problem}
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        return {"status": "incomplete", "reason": f"{why}: nothing was proposed. Correct it in KiCad's board setup, then retry"}
     try:
-        data = _read_project(project)
         known = _board_net_names(src)
         dru_name, dru_rules = _custom_rules(src)
     except Exception as exc:  # noqa: BLE001
@@ -1329,6 +1334,8 @@ def propose_board_rules(
                         "a higher-priority class matches it too; raise the priority or narrow the pattern"
                     ),
                 }
+    if unproven := rule_files.not_applied(new):  # the project as it is passed above: only the request brings this
+        return {"status": "error", "reason": f"with the request KiCad is not shown to apply {project.name} as written ({unproven}): nothing was proposed"}
     changes, loosened = _plan(data, new, wanted, classes, known)
     pair_plan = _pair_plan(src, data, new, pair_set, pair_remove, wanted)
     if "error" in pair_plan:

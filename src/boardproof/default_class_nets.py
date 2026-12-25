@@ -28,7 +28,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, decoupling_check, dru, output_detail, raw_geometry, write_layer
+from boardproof import board_rules, decoupling_check, dru, output_detail, raw_geometry, rule_files, write_layer
 
 # Order matters: the first role that matches names the net's kind ("VBAT_SNS" is sense, not supply).
 DEFAULT_PATTERNS: dict[str, tuple[str, ...]] = {
@@ -214,10 +214,9 @@ def _read_board(src: Path, driver_refs: set[str], unmeasured: list[str]) -> dict
 
 
 def _project_data(project: Path) -> dict:
-    data = board_rules._read_project(project)
-    classes = (data.get("net_settings") or {}).get("classes")
-    if not isinstance(classes, list) or not any(isinstance(c, dict) and c.get("name") == "Default" for c in classes):
-        raise ValueError("no net_settings.classes with a Default class")
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        raise ValueError(why)
     return data
 
 

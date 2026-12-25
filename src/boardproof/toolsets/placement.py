@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
+from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -113,30 +113,35 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> lis
     """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
     clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
     caller's ``floor``), its source, and whether a conditioned or layer custom rule may change it
-    (``checked`` false, ``may_be_overridden_by``). Unreadable rules: every pair at the floor, not checked."""
+    (``checked`` false, ``may_be_overridden_by``). A project that is absent or not applied as written, or an unreadable
+    ``.kicad_dru``: every pair at the floor, not checked. Any other failure raises, so that nothing is moved on it."""
     from boardproof import board_rules
-    from boardproof.manufacturing_profiles.board_rules import _to_mm, read_board_design_rules
-    from boardproof.toolsets.verification import _footprint_nets, _may_touch
+    from boardproof.manufacturing_profiles.board_rules import _to_mm, find_rule_files, read_custom_rules
+    from boardproof.toolsets.verification import _footprint_nets, _key, _may_touch
 
-    rules = read_board_design_rules(path)
+    data, why = rule_files.load_clearances(path.with_suffix(".kicad_pro"))
     nets = _footprint_nets(board, path)
-    fp_clear: dict[str, tuple[float, str]] = {}
-    try:
-        if rules.get("status") != "complete" or not nets:
-            raise ValueError(rules.get("warnings") or rules.get("reason") or "net classes unreadable")
-        data = board_rules._read_project(path.with_suffix(".kicad_pro"))
-        for ref in ordered:
-            fp_clear[ref] = max(
-                ((v, f"netclass:{cls}") for ctx in nets[ref] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
-                 if v is not None),
-                default=(0.0, "netclass:none"),
-            )
-    except Exception as exc:  # noqa: BLE001 - unknown rules fail closed: floor only, nothing checked
+    custom: list[dict] = []
+    if data is not None and (dru_path := find_rule_files(path)[1]):
+        try:
+            custom = read_custom_rules(dru_path)
+        except Exception as exc:  # noqa: BLE001 - whatever the parser raises, the rules are not known
+            data, why = None, str(exc)
+    if data is None:
         return [{"refs": [a, b], "class_pair": None, "clearance_mm": floor, "source": "caller_floor", "checked": False,
-                 "reason": f"board rules unreadable, packed at the caller value: {exc}"} for a, b in zip(ordered, ordered[1:], strict=False)]
-    custom = rules.get("custom_rules") or []
+                 "reason": f"board rules unreadable, packed at the caller value: {why}"} for a, b in zip(ordered, ordered[1:], strict=False)]
+    if not nets:
+        raise ValueError("the nets of the footprints' pads could not be resolved to net classes")
+    fp_clear = {
+        ref: max(
+            ((v, f"netclass:{cls}") for ctx in nets[_key(ref)] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
+             if v is not None),
+            default=(0.0, "netclass:none"),
+        )
+        for ref in ordered
+    }
     board_min = max(
-        [_to_mm((rules.get("project_rules_raw") or {}).get("min_clearance")) or 0.0]
+        [_to_mm(data.get("board", {}).get("design_settings", {}).get("rules", {}).get("min_clearance")) or 0.0]
         + [r.get("min_mm") or 0.0 for r in custom
            if r.get("constraint_type") == "clearance" and not r.get("condition") and not r.get("layer")]
     )
@@ -347,17 +352,20 @@ def _validate_graphic_filters(filters: list[dict]) -> str | None:
     for i, f in enumerate(filters):
         if not isinstance(f, dict):
             return f"filters[{i}] must be an object"
-        unknown = set(f) - _GRAPHIC_FILTER_KEYS
-        if unknown:
-            return f"filters[{i}] has unknown keys: {sorted(unknown)} -- allowed: {sorted(_GRAPHIC_FILTER_KEYS)}"
+        if unknown := spec_check.unknown(f, _GRAPHIC_FILTER_KEYS):
+            return f"filters[{i}] has {unknown}"
+        for key in ("layer", "net_name", "shape"):
+            if f.get(key) is not None and not isinstance(f[key], str):
+                return f"filters[{i}].{key} must be a text, got {f[key]!r}"
         if all(f.get(k) is None for k in _GRAPHIC_FILTER_KEYS):
             return f"filters[{i}] specifies no criteria -- would match every graphic item on the board (including the board outline); refusing"
         shape = f.get("shape")
         if shape is not None and shape not in _GRAPHIC_SHAPES:
             return f"filters[{i}]: unknown shape {shape!r} -- must be one of {sorted(_GRAPHIC_SHAPES)}"
         bbox = f.get("bbox")
-        if bbox is not None and (not isinstance(bbox, (list, tuple)) or len(bbox) != 4):
-            return f"filters[{i}]: bbox must be [min_x, min_y, max_x, max_y]"
+        if bbox is not None and (not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or any(spec_check.number(v) for v in bbox)):
+            given = bbox if isinstance(bbox, (list, tuple)) else ()
+            return f"filters[{i}]: bbox must be [min_x, min_y, max_x, max_y], four finite numbers{spec_check.sent_as_text(*given)}"
     return None
 
 
@@ -900,8 +908,12 @@ def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
         if not isinstance(spec, dict):
             bad("invalid_spec", f"must be an object, got {spec!r}")
             continue
-        if unknown := sorted(str(k) for k in set(spec) - set(_PLACE_KEYS)):
-            bad("invalid_spec", f"has unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_PLACE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _PLACE_KEYS):
+            bad("invalid_spec", f"has {unknown}")
+            continue
+        if no_number := [k for k in ("x", "y", "rotation") if spec.get(k) is not None and spec_check.number(spec[k])]:
+            bad("invalid_spec", f"({spec.get('reference')}) has " + " and ".join(f"{k} {spec[k]!r}" for k in no_number)
+                + "; x and y (mm) and rotation (degrees) must be finite numbers" + spec_check.sent_as_text(*(spec[k] for k in no_number)))
             continue
         ref, layer, library_id, value = (spec.get(k) for k in ("reference", "layer", "library_id", "value"))
         if layer is not None and (not isinstance(layer, str) or layer not in placement_anchor.SIDES):
@@ -1504,7 +1516,8 @@ def build(mcp: MCPServer) -> list[str]:
         clearance of their pad nets, the board minimum and unconditioned custom clearance
         rules, with min_clearance_mm as a floor only (issue 378). A pair a conditioned or layer
         custom rule, or a two-item rule of another type than clearance, may change is not checked (pairs[].checked false, may_be_overridden_by) and
-        makes the answer partial; so do unreadable board rules (every pair at the floor).
+        makes the answer partial; so do a board without a .kicad_pro and an unreadable .kicad_dru (every pair at the floor). A .kicad_pro
+        that is unreadable or states clearances KiCad is not shown to apply as written gives incomplete with the reason, nothing is moved.
         Verifies the result with pcb_check_collisions before returning
         (evidence-gated -- if the packed result still collides, that's
         reported, not silently accepted). The answer also carries the courtyard collisions in which
@@ -1539,6 +1552,10 @@ def build(mcp: MCPServer) -> list[str]:
                     "reason": f"{locked} are locked and packing moves every footprint it is given; "
                               "unlock them with lock_footprints (locked=false) or leave them out: nothing was moved"}
 
+        project = path.with_suffix(".kicad_pro")
+        if project.is_file() and (why := rule_files.load_clearances(project)[1]):
+            return {"status": "incomplete", "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
+
         boxes, refused_boxes = _hull_boxes(path, refs)
         if refused_boxes is not None:
             return refused_boxes
@@ -1551,7 +1568,11 @@ def build(mcp: MCPServer) -> list[str]:
 
         ordered = sorted(refs, key=lambda r: (boxes[r][0][ai_min] + boxes[r][0][ai_max]) / 2)
 
-        pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
+        try:
+            pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
+        except Exception as exc:  # noqa: BLE001 - a clearance that is not known moves nothing
+            return {"status": "incomplete",
+                    "reason": f"the clearances to pack at could not be resolved ({type(exc).__name__}: {exc}): nothing was moved"}
         cursor = boxes[ordered[0]][0][ai_min]
         moved: list[dict] = []
         for i, ref in enumerate(ordered):
@@ -2513,7 +2534,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         list_footprint_groups,
         name="list_footprint_groups",
-        description="List the KiCad groups of a board with their members: footprint references (and the locked ones), nested groups, other members by kind, and member uuids that match nothing. Reads the raw file; writes nothing. A plain move of one footprint does not move its group.",
+        description="List the KiCad groups of a board with their members: footprint references (and the locked ones), nested groups, other members by kind, and member uuids that match nothing. Where several footprints share a reference, which names the member by copy (its number among them in file order), uuid and at_page_mm. Reads the raw file; writes nothing. A plain move of one footprint does not move its group.",
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2620,8 +2641,9 @@ def build(mcp: MCPServer) -> list[str]:
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
             "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
             "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
-            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares) and "
-            "not_measured. Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
+            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares, a name in testpoints that several footprints carry: ambiguous_reference) and "
+            "not_measured. Where several footprints share the reference of a test point, its row says which one it is (copy in file order, uuid, at_page_mm "
+            "before a move). Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
             "revision_token for confirm_testpoint_placement when something moves. " + rule_files.SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},

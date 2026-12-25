@@ -21,6 +21,8 @@ from boardproof import kicad_cli, sheet_extents, sheet_paper, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from boardproof import sheet_authoring
+from boardproof import title_block
 
 SExp = write_layer.SExp
 
@@ -239,6 +241,76 @@ def test_the_staged_check_fires_when_the_paper_is_not_what_was_asked(proj, monke
     result = _set(sch, [{"size": "A3"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "staged", result
     assert _snapshot(proj) == before
+
+
+def test_the_page_check_fires_when_only_the_height_is_off(proj, monkeypatch):
+    real = sheet_paper._svg_page_mm
+    monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: (real(d, stem)[0], real(d, stem)[1] + 5))
+    result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["check"] == "page_follows_edit", result
+
+
+def test_the_nets_check_fires_when_the_nets_differ_after_the_edit(proj, monkeypatch):
+    real = title_block._read_netlist
+    calls = {"n": 0}
+
+    def drifting(root):
+        nets, blocks = real(root)
+        calls["n"] += 1
+        return ({**nets, "EXTRA": frozenset({("R9", "1")})} if calls["n"] == 2 else nets), blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", drifting)
+    before = _snapshot(proj)
+    result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_unchanged", result
+    assert _snapshot(proj) == before
+
+
+def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch):
+    from collections import Counter
+
+    real = sheet_authoring.erc_census
+    calls = {"n": 0}
+
+    def drifting(root):
+        calls["n"] += 1
+        counts = Counter(real(root))
+        if calls["n"] == 2:
+            counts[("made_up", "error")] += 1
+        return counts
+
+    monkeypatch.setattr(sheet_authoring, "erc_census", drifting)
+    before = _snapshot(proj)
+    result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert _snapshot(proj) == before
+
+
+def test_a_failed_reload_after_the_writes_restores_every_sheet(proj, monkeypatch):
+    """The post-write comparison (every written file reads back as the staged tree) fires, and every sheet is put back."""
+    files = _files(proj)
+    real_load, real_save = write_layer.load, write_layer.save
+    state = {"saves": 0}
+
+    def save(root, path, **kw):
+        out = real_save(root, path, **kw)
+        if Path(path).parent == proj:       # the real files, not the scratch copies
+            state["saves"] += 1
+        return out
+
+    def load(path):
+        root = real_load(path)
+        if state["saves"] == 2 and ".tmp" not in Path(path).name:      # both sheets are written; now a reload that differs
+            root.children.pop()
+        return root
+
+    monkeypatch.setattr(write_layer, "save", save)
+    monkeypatch.setattr(write_layer, "load", load)
+    result = _set(files["root"], [{"size": "A3"}, {"sheet": "sensors.kicad_sch", "size": "A2"}])
+    state["saves"] = 99
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "reload_equals_serialised", result
+    assert _raw_paper(files["root"]) == '(paper "A4")' and _raw_paper(files["sensors"]) == '(paper "A4")'
 
 
 # --------------------------------------------------------------------------- the tool text an LLM reads

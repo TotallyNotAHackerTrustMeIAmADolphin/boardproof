@@ -337,13 +337,14 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1334,13 +1335,15 @@ _VIOLATION_CATEGORIES: dict[str, tuple[str, bool, str]] = {
 def _read_board_constraints(pcb_path: str | Path) -> dict:
     """Read the design constraints DRC will actually enforce, from the
     sibling `.kicad_pro`. Read-only -- this never writes a KiCad file. When the file is
-    missing, unreadable or holds a value of a wrong type, only ``not_read`` with the reason: that
+    missing, unreadable, holds a value of a wrong type or one KiCad does not apply as written, only ``not_read`` with the reason: that
     must not break routing, and must not read as a board without constraints.
     """
     project = Path(pcb_path).with_suffix(".kicad_pro")
     if not project.is_file():
         return {"not_read": f"there is no {project.name}"}
     data, why = rule_files.load_typed(project)
+    if data is not None and (unapplied := rule_files.unapplied_values(data)):
+        data, why = None, f"{project.name} states values KiCad is not shown to apply as written ({unapplied})"
     if data is None:
         return {"not_read": why}
     return data.get("board", {}).get("design_settings", {}).get("rules", {})
@@ -2214,7 +2217,10 @@ def _propose_with_kicad_routing_tools(
             install_hints=availability.get("install_hints", []),
         )
 
-    floor_report = krt_backend.board_floor_overrides(path)
+    try:
+        floor_report = krt_backend.board_floor_overrides(path)
+    except krt_backend.KicadRoutingToolsError as exc:
+        return _incomplete(str(exc))
     floors = floor_report["floors"]
     clearance_mm = floors.get("clearance")
     attempts: list[dict] = []
@@ -2533,6 +2539,68 @@ def _freerouting_flags(attempt: dict) -> list[str]:
     return flags
 
 
+# What add_traces takes for a key the spec leaves out. They stay optional (issue 638): a track without a net is
+# legal, and the answer's defaults_used names every default that was taken, so an omission is seen.
+_TRACE_DEFAULTS = {"width_mm": 0.25, "layer": "F.Cu"}
+
+
+_TRACE_SHAPE = {
+    "start": spec_check.need(spec_check.point),
+    "end": spec_check.need(spec_check.point),
+    "width_mm": spec_check.may(spec_check.positive),
+    "layer": spec_check.may(spec_check.text),
+    "net": spec_check.may(spec_check.text, null=True),
+}
+
+
+def _invalid_traces(reason: str, **extra: Any) -> dict:
+    return {"status": "error", "ok": False, "code": "invalid_spec", "reason": f"{reason}; nothing was written", "added": 0, **extra}
+
+
+def _trace_specs_problem(specs: Any, path: Path, board: Any) -> str | None:
+    """Why the whole ``add_traces`` call is refused before the first track, or None (issue 638)."""
+    from boardproof import pour_step
+
+    try:
+        layers = [name for name, _kind in raw_geometry.board_copper_layers(board._sexp) or ()]
+        nets = pour_step.board_net_names(path)
+    except Exception as exc:  # noqa: BLE001 - what cannot be read cannot be compared
+        return f"the board's copper layers or nets cannot be read: {exc}"
+
+    def on_this_board(spec: Mapping) -> list[str]:
+        found = []
+        layer, net, width = spec.get("layer", _TRACE_DEFAULTS["layer"]), spec.get("net"), spec.get("width_mm")
+        if isinstance(layer, str) and layer and layer not in layers:
+            found.append(f".layer {layer!r} is no copper layer of this board{spec_check.did_you_mean(layer, layers)}; it has {layers}")
+        if isinstance(net, str) and net and net not in nets:
+            found.append(f".net {net!r} is not on this board{spec_check.did_you_mean(net, nets)}")
+        if spec_check.positive(width) is None and round(width, 6) == 0:
+            found.append(f".width_mm {width!r} is below KiCad's resolution of 1 nm")
+        ends = [spec.get(k) for k in ("start", "end")]
+        if not any(map(spec_check.point, ends)) and [round(v, 6) for v in ends[0]] == [round(v, 6) for v in ends[1]]:
+            found.append(f" has no length: start and end are both {list(ends[0])}")
+        return found
+
+    return spec_check.problems(specs, _TRACE_SHAPE, "specs", empty=True, extra=on_this_board)
+
+
+def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list[int]) -> dict:
+    """What was written, from the new nodes themselves, and which defaults the specs left to the tool."""
+    new = [c for c in board._sexp.children if id(c) not in before and not c.is_atom and c.name == "segment"]
+    groups = Counter((float(n.find("width").values[0]), str(n.find("layer").values[0])) for n in new)
+    table = raw_geometry.net_table(board._sexp)
+    defaults = {}
+    for key, value in _TRACE_DEFAULTS.items():
+        if at := [i for i, spec in enumerate(specs) if key not in spec]:
+            defaults[key] = {"value": value, "count": len(at), "specs": at[:20], "truncated": len(at) > 20}
+    return {
+        "tracks": [{"width_mm": w, "layer": layer, "count": n} for (w, layer), n in sorted(groups.items())],
+        "defaults_used": defaults,
+        "without_net": sum(raw_geometry.net_name(n, table) == "" for n in new),
+        "duplicates_skipped": skipped,
+    }
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
@@ -2541,11 +2609,19 @@ def build(mcp: MCPServer) -> list[str]:
         loop this one segment at a time.
 
         Each spec: {"start": [x_mm, y_mm], "end": [x_mm, y_mm],
-        "width_mm": 0.25, "layer": "F.Cu", "net": "GND"}. Coordinates are
+        "width_mm": 0.4, "layer": "B.Cu", "net": "GND"}. start and end are required.
+        Defaults: width_mm 0.25, layer "F.Cu", net none; the net class width is not read, so
+        give width_mm, layer and net. Coordinates are
         board-local mm (same frame as footprint positions this project's
         other tools already use, e.g. pcb_validate_proposed_placements).
-        Evidence-gated: a spec that fails to add is reported by index,
-        the rest still get attempted.
+        One bad spec refuses the whole call with nothing written (invalid_spec, naming each fault):
+        an unknown key (width: did you mean width_mm?), a missing start or end, a value of the
+        wrong type such as "0.4" for a number, a layer that is no copper layer of the board, a net
+        the board does not have, a track without length. With more than 10 bad specs the first 10
+        are named and the rest counted.
+        The answer lists tracks (count per width_mm and layer), defaults_used (which default was
+        taken, by how many specs and which), without_net (tracks written without a net) and
+        duplicates_skipped (specs that are already on the board, not written again).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2571,22 +2647,31 @@ def build(mcp: MCPServer) -> list[str]:
             return {**refusal, "reason": refusal["reason"].replace("nothing was moved", "nothing was written")}
         frame = placement._frame_fields(path)
 
+        if (reason := _trace_specs_problem(specs, path, board)) is not None:
+            return _invalid_traces(reason)
         added = 0
+        skipped: list[int] = []
         errors: list[dict] = []
         before = {id(c) for c in board._sexp.children}
         for i, spec in enumerate(specs):
             try:
-                board.add_trace(
+                drawn = board.add_trace(
                     tuple(spec["start"]),
                     tuple(spec["end"]),
-                    width=spec.get("width_mm", 0.25),
-                    layer=spec.get("layer", "F.Cu"),
+                    width=spec.get("width_mm", _TRACE_DEFAULTS["width_mm"]),
+                    layer=spec.get("layer", _TRACE_DEFAULTS["layer"]),
                     net=spec.get("net"),
                 )
-                added += 1
             except Exception as exc:  # noqa: BLE001 - evidence-gated per-spec
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
+                continue
+            added += bool(drawn)
+            if not drawn:  # kicad_tools skips an exact duplicate of copper already on the board
+                skipped.append(i)
+        if errors:
+            return _invalid_traces("; ".join(f"specs[{e['index']}]: {e['error']}" for e in errors[:10]), errors=errors)
 
+        report = _trace_report(board, before, specs, skipped)
         if added:
             _round_new_copper_to_nm(board, before)
             try:
@@ -2600,10 +2685,9 @@ def build(mcp: MCPServer) -> list[str]:
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 return _incomplete(check["reason"], added=added, errors=errors,
-                                   net_differences=check["net_differences"], **frame)
+                                   net_differences=check["net_differences"], **report, **frame)
 
-        status = "complete" if not errors else ("partial" if added else "error")
-        return {"status": status, "added": added, "errors": errors, **frame}
+        return {"status": "complete", "added": added, "errors": errors, **report, **frame}
 
     def get_unrouted_nets(pcb_path: str) -> dict:
         """Report every net that still needs routing, via the board's real
@@ -3297,8 +3381,8 @@ def build(mcp: MCPServer) -> list[str]:
             "locked one named in move_locked, at its proposed point, refilled with kicad-cli; reloaded from disk it refuses "
             "(ok false, nothing written) unless every moved via reads back at its point and inside its net's stored fill "
             "on every zone layer it spans, kicad-cli DRC reports no via_dangling for any moved via (a moved via that "
-            "touches copper on only one layer is refused too), there is no new error-level DRC finding and no net has "
-            "more unconnected items. "
+            "touches copper on only one layer is refused too), there is no new error-level DRC finding and no "
+            "unconnected item opened (" + _net_groups.OPENED_CLAUSE + "). "
             "The revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
             "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3341,7 +3425,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_pad_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is untouched. "
             + _pad_stitching.CHECK_SENTENCE + " fill_area_change lists each zone layer whose fill changed (net, layer, zone, change_mm2), a plane "
-            "of another net that a via pierces included; without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
+            "of another net that a via pierces included (zones alike in uuid, net, name, priority, layers and outline are one row, with loss_possible true when one may have lost fill to the gain of another); without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
             "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3409,8 +3493,8 @@ def build(mcp: MCPServer) -> list[str]:
             "locked, an end would move twice or a segment would get zero length. Before a token is issued the edit is "
             "written to a scratch copy and refused unless check_changed_copper on the moved tracks returns neither status error nor status incomplete, no "
             "violation and no rule_dependent row (it reads the stored zone fill) and a kicad-cli DRC before and after "
-            "counts no more unconnected pairs on any net. A contact at a moved end other than a segment end, via or arc (an end "
-            "on a pad, a T-junction on a member's middle) is protected only by that per-net DRC proof. moved lists every end "
+            "shows no unconnected pair that opened (" + _net_groups.OPENED_CLAUSE + "). A contact at a moved end other than a segment end, via or arc (an end "
+            "on a pad, a T-junction on a member's middle) is protected only by that DRC proof. moved lists every end "
             "with from and to. "
             + _track_edit.FRAME_SENTENCE
         ),
@@ -3455,8 +3539,8 @@ def build(mcp: MCPServer) -> list[str]:
             "than min_piece_mm (default 0.06) afterwards; snapped lists each cluster with its target; incomplete_reasons "
             "lists find_track_end_misses' coverage gaps. Before a token is issued the snap is written to "
             "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
-            "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) counts no more unconnected "
-            "pairs on any net than the board before and no error-level finding that it does not have (compared one by one). "
+            "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no unconnected "
+            "pair that opened (" + _net_groups.OPENED_CLAUSE + ") and no error-level finding that the board before does not have (compared one by one). "
             + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
@@ -3467,8 +3551,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_end_snaps proposal: writes a NEW board revision; reloaded from disk it is refused (ok "
             "false, nothing written) unless exactly the listed coordinates hold their targets and everything else is "
             "unchanged, check_changed_copper on the moved segments returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the "
-            "stored file (stored zone fill) counts no more unconnected pairs on any net than the board at the proposal and no "
-            "error-level finding that it did not have. A board changed since the proposal is refused. The "
+            "stored file (stored zone fill) shows no unconnected pair that opened since the proposal (" + _net_groups.OPENED_CLAUSE + ") and no "
+            "error-level finding that the board did not have then. A board changed since the proposal is refused. The "
             "revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
             "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3506,7 +3590,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Before a token is issued the change is written to a scratch copy and must pass check_changed_copper on "
             "the changed tracks (neither status error nor status incomplete, no violation, no rule_dependent row) and a kicad-cli DRC on the stored zone "
             "fill (no refill): no finding of any severity that the board before does not list in the same form, and the "
-            "same number of unconnected pairs on every net. Best before zones are drawn: the fill is not redone, so a stored fill of another "
+            "same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). Best before zones are drawn: the fill is not redone, so a stored fill of another "
             "net blocks a jog inside it, and a zone with no stored fill gives incomplete. "
             "Status incomplete means a check could not run, a track could not be read, the project ignores a DRC check this change could affect, or KiCad "
             "cut a list of findings at its limit. "
@@ -3522,7 +3606,7 @@ def build(mcp: MCPServer) -> list[str]:
             "the listed coordinates hold their targets and everything else is unchanged, check_changed_copper on the "
             "changed tracks returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the stored file "
             "(stored zone fill) shows no finding of any severity that the board at the proposal did not list in the same "
-            "form and the same number of unconnected pairs on every net. A check that could not run keeps nothing. A board "
+            "form and the same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). A check that could not run keeps nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done claim: "
             "only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
@@ -3556,7 +3640,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_cleanup proposal: writes a NEW board revision, reloaded from disk and compared with "
             "the planned tree (exactly the listed tracks gone, the kept tracks with their new ends, every other node "
             "unchanged, no track end that was not one before), then checked with a kicad-cli DRC run before and after "
-            "(no net with more unconnected pairs, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
+            "(no unconnected pair that opened: " + _net_groups.OPENED_CLAUSE + "; no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
@@ -3755,7 +3839,8 @@ def build(mcp: MCPServer) -> list[str]:
             "freshly refilled) and after: fill_area_mm2 per edited zone and layer, other_zones_changed, islands (fill pieces "
             "of the edited nets with no via and no through-hole pad; count null when they could not be counted) and "
             "unconnected_changed (nets whose number of unconnected items changed). More unconnected items do not refuse the "
-            "edit, they add a warning. A board changed since the proposal is refused. The revision_token is single use. "
+            "edit, they add a warning. unconnected_opened names the nets where an item opened although the number did not rise, or where that "
+            "cannot be compared. A board changed since the proposal is refused. The revision_token is single use. "
             "This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as routed "
             "or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

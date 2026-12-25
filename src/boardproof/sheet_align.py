@@ -39,7 +39,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_editing as se
+from boardproof import sheet_editing as se, spec_check
 from boardproof.raw_geometry import arc_extent
 from boardproof.sheet_authoring import SheetAuthoringError
 
@@ -158,10 +158,9 @@ def _group_items(sheet: se.Sheet, group: Any, where: str, box: str, allowed: set
         raise SheetAuthoringError("invalid_spec", f"{where} must be an object")
     kind = group.get("kind")
     if not isinstance(kind, str) or kind not in LIST_KEYS:
-        raise SheetAuthoringError("invalid_spec", f"{where}.kind must be 'symbol' or 'label', got {kind!r}")
-    unknown = set(group) - allowed - set(LIST_KEYS[kind])
-    if unknown:
-        raise SheetAuthoringError("invalid_spec", f"{where} has keys {sorted(unknown)} that this tool does not take")
+        raise SheetAuthoringError("invalid_spec", f"{where}.kind must be 'symbol' or 'label', got {kind!r}{spec_check.hint(group, allowed.union(*LIST_KEYS.values()))}")
+    if unknown := spec_check.unknown(group, allowed | set(LIST_KEYS[kind])):
+        raise SheetAuthoringError("invalid_spec", f"{where} has {unknown}")
     given = [k for k in LIST_KEYS[kind] if k in group]
     if len(given) != 1:
         raise SheetAuthoringError("invalid_spec", f"{where} needs exactly one of {list(LIST_KEYS[kind])} (a list naming the items one by one)")

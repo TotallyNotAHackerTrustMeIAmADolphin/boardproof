@@ -152,7 +152,7 @@ def _known(entry: Any, stored: Collection[str] | None, shared: Collection[str], 
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         return entry
     if any(_as_one(str(i.get("uuid"))) in shared for i in items):
-        told = {**entry, "description": f"{entry.get('description')} (two items of the board share a uuid it names, so it counts as new)"}
+        told = {**entry, "description": f"{entry.get('description')} (two items of the board share a uuid it names, so it counts as new)", "shared_uuid": True}
         return {**entry, "description": secrets.token_hex(8), "reported": told}  # matches nothing
     if not items:  # the comparison needs one: the words stand in for it
         return {**entry, "reported": entry, "items": [{"description": "no item", "pos": {"x": 0.0, "y": 0.0}}]}
@@ -193,6 +193,16 @@ def _measured(description: str) -> tuple[str, float] | None:
     """The words without the measured distance, and that distance; None unless they name exactly one."""
     found = _ACTUAL.findall(description)
     return (_ACTUAL.sub(r"\1#", description), float(found[0][1].replace(",", "."))) if len(found) == 1 else None
+
+
+def new_finding_reason(new: list[dict], what: str = "new error-level DRC finding(s)") -> str:
+    """``new_findings`` in words, for a refusal. A finding on a uuid that two items share counts as new because it cannot be told from an
+    old one, so it is not said that the change made it."""
+    shared = sum(1 for v in new if v.get("shared_uuid"))
+    said = [f"{len(new) - shared} {what}"] if len(new) > shared else []
+    if shared:
+        said.append(f"{shared} DRC finding(s) on a uuid that two items of the board share, so it cannot be told whether they were there before: fix these first")
+    return " and ".join(said)
 
 
 def new_finding_mismatches(new: list[dict], name: str) -> list[dict]:

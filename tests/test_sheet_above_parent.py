@@ -66,3 +66,19 @@ def test_a_file_outside_the_project_stays_refused_and_nothing_is_written(root, f
     result = sheet_authoring.add_sheet_symbols(str(project / "hw" / "mid.kicad_sch"), [_spec(file, "Outer")], str(root))
     assert result["ok"] is False and result["code"] == "sheet_outside_project", result
     assert _files(project.parent) == before
+
+
+def test_a_parent_the_project_reaches_through_a_folder_link_is_refused(root):
+    """KiCad reads ``..`` against the folder as the project names it; behind a link that is not where the file lies."""
+    project = root.parent
+    (project / "deep" / "er").mkdir(parents=True)
+    (project / "hw").rename(project / "deep" / "er" / "hw")
+    try:
+        (project / "hw").symlink_to(project / "deep" / "er" / "hw", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not let the test make links")
+    before = _files(project)
+    result = sheet_authoring.add_sheet_symbols(str(project / "hw" / "mid.kicad_sch"), [_spec("../../../shared.kicad_sch", "Shared")], str(root))
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert "sheet file missing: hw/mid.kicad_sch" in result["reason"]
+    assert _files(project) == before

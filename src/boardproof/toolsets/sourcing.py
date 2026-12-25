@@ -25,9 +25,9 @@ import uuid
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
-from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from boardproof import write_layer
+from boardproof import spec_check, write_layer
 from boardproof.sourcing import PROVIDER_REGISTRY, PartResult
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.sourcing import parts_index, parts_index_refresh
@@ -357,10 +357,6 @@ def is_match_ambiguous(candidates: list[PartResult], datasheet_inspection: dict 
     return True
 
 
-_FOOTPRINT_TOP_LEVEL = ("package_type", "output_path", "params")
-_LIST_FILTERS_ARGUMENTS = ("category", "subcategory", "attributes", "max_values", "index_path")
-
-
 class AttributeFilter(BaseModel):
     """One parametric condition for filter_parts (issue 199)."""
 
@@ -370,39 +366,6 @@ class AttributeFilter(BaseModel):
     op: Literal["eq", "ne", "lt", "le", "gt", "ge", "contains"] = Field(
         default="eq", description="eq, ne, lt, le, gt, ge compare numerically when both sides are quantities, else as text.")
     value: str | float | int = Field(description='A quantity such as "10k", "100nF", "50V", or text such as "X7R".')
-
-
-def _refuse_extra_arguments(
-    mcp: MCPServer, tool_name: str, allowed: tuple[str, ...],
-    hint: str = "generator parameters belong inside params; nothing was written",
-) -> None:
-    """Make one registered tool refuse, by name, any argument its signature does not
-    name. The SDK's argument model ignores extras, so a caller's top-level ``prefix`` was
-    dropped and the call came back ok (build ticket 69, fix round 2). Scoped to one tool:
-    a server-wide ``extra="forbid"`` is a separate ticket and would use this same seam,
-    the tool's ``fn_metadata.arg_model`` (the SDK re-reads it on every call).
-    """
-    tool = mcp._tool_manager.get_tool(tool_name)  # noqa: SLF001 - the SDK has no public hook
-    if tool is None:
-        raise RuntimeError(f"{tool_name} is not registered")
-
-    def _check(_cls: type, data: object) -> object:
-        if isinstance(data, dict):
-            extra = sorted(str(k) for k in data if k not in allowed)
-            if extra:
-                raise ValueError(
-                    f"unknown argument(s) {', '.join(extra)}: {tool_name} takes only {', '.join(allowed)}; "
-                    + hint
-                )
-        return data
-
-    strict = create_model(
-        tool.fn_metadata.arg_model.__name__,
-        __base__=tool.fn_metadata.arg_model,
-        __config__=ConfigDict(extra="forbid"),
-        __validators__={"_refuse_extras": model_validator(mode="before")(classmethod(_check))},
-    )
-    tool.fn_metadata.arg_model = strict
 
 
 _SEARCH_FALLBACK = {
@@ -531,6 +494,9 @@ def build(mcp: MCPServer) -> list[str]:
         """
         if not candidates:
             return {"status": "error", "reason": "candidates must be a non-empty list"}
+        for i, c in enumerate(candidates):
+            if unknown := spec_check.unknown(c, PartResult.model_fields):
+                return {"status": "error", "reason": f"candidates[{i}] has {unknown}"}
         try:
             parsed = [PartResult(**c) for c in candidates]
         except Exception as exc:  # noqa: BLE001 -- evidence-gated: malformed input is reported, not raised
@@ -890,7 +856,6 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
-    _refuse_extra_arguments(mcp, "list_part_filters", _LIST_FILTERS_ARGUMENTS, hint="nothing was read")
     mcp.add_tool(
         filter_parts,
         name="filter_parts",
@@ -918,7 +883,6 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
-    _refuse_extra_arguments(mcp, "filter_parts", parts_index.FILTER_NAMES, hint="nothing was read")
     mcp.add_tool(
         refresh_parts_index,
         name="refresh_parts_index",
@@ -947,7 +911,6 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
     )
-    _refuse_extra_arguments(mcp, "refresh_parts_index", ("target_dir", "dry_run"), hint="nothing was downloaded or written")
     mcp.add_tool(
         list_sourcing_providers,
         name="list_sourcing_providers",
@@ -1146,7 +1109,6 @@ def build(mcp: MCPServer) -> list[str]:
             "openWorldHint": False,
         },
     )
-    _refuse_extra_arguments(mcp, "generate_footprint", _FOOTPRINT_TOP_LEVEL)
     mcp.add_tool(
         list_package_types,
         name="list_package_types",

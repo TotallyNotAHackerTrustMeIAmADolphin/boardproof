@@ -34,6 +34,7 @@ verified numbers.
 
 from .board_rules import (
     BUILTIN_DEFAULTS,
+    BoardRulesError,
     find_rule_files,
     read_board_design_rules,
     read_custom_rules,
@@ -65,6 +66,7 @@ __all__ = [
     "EUROCIRCUITS_PROFILE",
     "JLCPCB_PROFILE",
     "VERDICTS",
+    "BoardRulesError",
     "FabDesignRules",
     "ManufacturerProfile",
     "UnknownManufacturerError",

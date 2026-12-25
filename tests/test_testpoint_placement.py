@@ -915,6 +915,13 @@ def test_a_new_drc_error_is_refused_and_a_warning_is_not(written: dict) -> None:
     assert _checks(written, with_finding("warning"))["placed"]
 
 
+def test_a_link_that_opened_behind_one_that_closed_is_refused(written: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tpp.net_groups, "opened", lambda before, after: [{"net": "SIG", "before": 1, "after": 1, "text": "SENTINEL"}])
+    assert "net SIG: SENTINEL" in _refusal(written)
+    monkeypatch.undo()
+    assert "groups" in written["before"] and _checks(written)["placed"]
+
+
 def test_a_net_whose_count_does_not_fall_by_the_placed_testpoint_is_refused(written: dict) -> None:
     ends = [{"uuid": raw_geometry.direct_uuid(n), "description": "track", "pos": {"x": 1, "y": 1}}
             for n in write_layer.load(written["pcb"]).children if not n.is_atom and n.name == "segment" and n.find("net").values[-1] in (4, "SIG")]
@@ -962,7 +969,8 @@ def test_an_unconnected_item_that_names_the_testpoint_is_refused(written: dict) 
         return report | {"unconnected_items": [*report["unconnected_items"], {"type": "unconnected_items", "severity": "error", "description": "u", "items": items}]}
     for other, end in ((track, uid("TP1/p")), (zone, uid("TP2/p")), (zone, gnd["via_uuid"]), (zone, gnd["track_uuid"])):
         assert "their connection is not proven" in _refusal(state, lambda r, other=other, end=end: open_end(r, other, end))
-    assert _checks(state, lambda r: open_end(r, track, track))["unconnected_after"]["SIG"] == 1
+    elsewhere = _refusal(state, lambda r: open_end(r, track, track))  # names no test point; the board has no such link, and a real one is in the next test
+    assert "their connection is not proven" not in elsewhere and "geometry gives" in elsewhere
     assert sig["net"] == "SIG"
 
 

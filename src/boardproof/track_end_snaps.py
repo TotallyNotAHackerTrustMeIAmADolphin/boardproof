@@ -16,7 +16,7 @@ grid would leave it. ``short_pieces`` reports moved segments shorter than ``min_
 
 Proof, at propose on a scratch copy and again in the confirm self-check on the written copy before it is moved into
 place: ``check_changed_copper`` on the moved segments is complete with no violation and no ``rule_dependent`` row, and
-a kicad-cli DRC on the stored zone fill (never a refill) counts no more unconnected pairs on any net and
+a kicad-cli DRC on the stored zone fill (never a refill) shows no unconnected pair that opened (``net_groups``) and
 no error-level finding that the source does not have (``drc_compare``, one by one). Otherwise nothing is written. Test seam ``drc`` is a keyword of
 the Python functions only. Not a routing or done claim: only ``verify_board`` gives one.
 """
@@ -30,9 +30,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, net_groups, raw_geometry, write_layer
 from boardproof import track_edit as te
-from boardproof.bundle_pitch import _unconnected
+from boardproof.net_groups import counts, open_links
 from boardproof.changed_copper import check_changed_copper
 from boardproof.dangling_copper import _drc
 from boardproof.placement_anchor import is_locked
@@ -154,16 +154,16 @@ def _plan(src: Path, nets: Any, max_miss: float, min_piece: float) -> dict:
 
 
 def _measure(pcb: Path, drc: Any, moved: set[str]) -> dict:
-    """The unconnected pairs per net and the error-level findings. A finding is known by its items' uuids, one on a
+    """The joined copper of the nets with unconnected pairs and the error-level findings. A finding is known by its items' uuids, one on a
     moved segment also by its figures: they say how bad it is."""
     report = _drc(drc, pcb, False)  # the stored fill: a refill could hide what the stored copper does
     root = write_layer.load(pcb)
-    return {"unconnected": _unconnected(report, root),
+    return {"unconnected": open_links(report, pcb, root),
             "run": drc_compare.judged_run(report, pcb, root, by_uuid=True, moved=moved)}
 
 
 def _shown(measured: dict) -> dict:
-    return {"unconnected": measured["unconnected"], "errors": dict(Counter(v["type"] for v in measured["run"]["violations"]))}
+    return {"unconnected": counts(measured["unconnected"]), "errors": dict(Counter(v["type"] for v in measured["run"]["violations"]))}
 
 
 def _moved(plan: dict) -> set[str]:
@@ -179,9 +179,7 @@ def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tupl
     if copper.get("status") != "complete" or copper["summary"]["violations"] or copper["summary"]["rule_dependent"]:
         problems.append(checkpoint.mismatch(name, "check_changed_copper", "complete, no violation, no rule_dependent row",
                                             {k: copper.get(k) for k in ("status", "summary", "reason")}))
-    for net, count in after["unconnected"].items():
-        if count > before["unconnected"].get(net, 0):
-            problems.append(checkpoint.mismatch(name, f"unconnected pairs on {net}", before["unconnected"].get(net, 0), count))
+    problems += net_groups.mismatches(net_groups.opened(before["unconnected"], after["unconnected"]), name)
     problems += drc_compare.new_finding_mismatches(drc_compare.new_findings(before["run"], after["run"], name), name)
     shown = {"clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
              "drc_before": _shown(before), "drc_after": _shown(after),

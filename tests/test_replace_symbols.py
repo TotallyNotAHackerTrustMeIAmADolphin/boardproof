@@ -112,6 +112,15 @@ def _nodes(sch: Path, tag: str):
     return [c for c in _root(sch).children if not c.is_atom and c.name == tag]
 
 
+def _symbol_node(sch: Path, ref: str):
+    return next(s for s in _nodes(sch, "symbol") if sheet_editing._ref(s) == ref)
+
+
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 

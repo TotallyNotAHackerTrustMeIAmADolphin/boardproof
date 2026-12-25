@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 Point = tuple[float, float]
 
@@ -103,6 +103,17 @@ def node_copper_layers(pad: Any, copper: list[str]) -> set[str]:
     if None in on.values():
         raise RawGeometryError(f"a pad on {list(names)}: its copper layers are not known")
     return {name for name in copper if on[name]}
+
+
+def zone_copper_layers(names: Iterable[str], copper: list[str]) -> list[str]:
+    """The layers of ``copper`` (the board's, in its order) a zone or rule area with ``(layers <names>)`` is on: KiCad reads
+    the names as an unplated pad's (``pad_on_layer``; measured with ``pcbnew`` 10.0.9, issue 644). Raises for a copper name
+    that is not proven."""
+    given = tuple(names)
+    on = {name: pad_on_layer("smd", given, name) for name in copper}
+    if None in on.values():
+        raise RawGeometryError(f"a zone on {list(given)}: its copper layers are not known")
+    return [name for name in copper if on[name]]
 
 
 def is_on_copper(pad: Any) -> bool:
@@ -722,12 +733,17 @@ def _rratio(pad: Any, what: str) -> float:
     return num(node.values[0], f"{what} roundrect_rratio") if node is not None and node.values else 0.25
 
 
+def drill_atoms(drill: Any) -> list[Any]:
+    """The words and sizes of a ``(drill ...)`` node: its ``(offset x y)`` is a child node, never a size."""
+    return [c.value for c in drill.children if c.is_atom] if drill is not None else []
+
+
 def npth_ring(shape: str, a: float, b: float, drill: Any, offset: Any) -> bool:
     """Whether KiCad gives an np_thru_hole pad copper, as ``PAD::IsOnCopperLayer`` does (issue 422,
     measured with kicad-cli 10.0 fp export svg) and ``PAD::FlashLayer`` decides: none only for a
     circle pad on a round drill or an oval pad on an oblong drill, centred and no larger than it;
     any other shape pairing, an offset or an unreadable drill counts as copper."""
-    values = [c.value for c in drill.children if c.is_atom] if drill is not None else []  # (offset x y) is a node, no size
+    values = drill_atoms(drill)
     sizes = [float(v) for v in values if not isinstance(v, str)]
     if not sizes or (offset is not None and any(float(v) for v in offset.values)):
         return True

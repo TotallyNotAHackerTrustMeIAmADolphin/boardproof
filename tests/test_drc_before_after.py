@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import checkpoint, drc_compare, drc_limits, isolation, kicad_cli, measured_clearance, track_end_snaps as ts, track_merge as tm, write_layer
+from boardproof import checkpoint, dangling_copper as dc, drc_compare, drc_limits, isolation, kicad_cli, measured_clearance, net_groups, schematic_import as si, track_end_snaps as ts, track_merge as tm, write_layer
 from boardproof import verify_board as gate
 from tests.test_isolation import SLOT, build
 from tests.test_isolation import apply as cut_slot
@@ -209,7 +209,7 @@ def test_a_finding_without_items_is_known_by_its_words() -> None:
 def test_the_open_links_are_refused_at_their_limit_by_who_judges_them() -> None:
     links = [_finding("unconnected_items", f"a{i}", f"b{i}") for i in range(499)]
     assert drc_compare.judged_run(_report((), links), B, _root())["unconnected_items"] == []
-    for judge in (lambda r: drc_compare.judged_run(r, B, _root(), links=True), lambda r: tm.pairs_per_net(r, {}, "b")):
+    for judge in (lambda r: drc_compare.judged_run(r, B, _root(), links=True), lambda r: net_groups.pairs_per_net(r, {}, "b")):
         with pytest.raises(checkpoint.Failed, match="unconnected_items at 499"):
             judge(_report((), links))
 
@@ -294,6 +294,16 @@ def test_two_spellings_of_one_uuid_are_shared_too(pair: tuple[str, str]) -> None
     assert all(drc_compare.shared_uuid(_root(*pair), u) for u in pair)
 
 
+def test_a_refusal_does_not_say_that_the_change_made_a_finding_on_a_shared_uuid() -> None:
+    old = _finding("clearance", "u1", "u2")
+    [shared] = _new([old], [old], stored=("u1", "u1"))
+    assert drc_compare.new_finding_reason([shared]) == ("1 DRC finding(s) on a uuid that two items of the board share, so it cannot be told whether they were there before: "
+                                                        "fix these first")
+    [new] = _new([], [_finding("clearance", "u3", "u4")])
+    assert drc_compare.new_finding_reason([new]) == "1 new error-level DRC finding(s)"
+    assert drc_compare.new_finding_reason([new, shared]).startswith("1 new error-level DRC finding(s) and 1 DRC finding(s) on a uuid")
+
+
 def test_a_uuid_that_two_nets_share_names_no_net() -> None:
     from boardproof.dangling_copper import net_of_uuids
 
@@ -336,6 +346,55 @@ def test_a_slot_whose_error_replaces_another_of_its_type_is_refused(tmp_path: Pa
     failed = cut_slot(build(tmp_path), tmp_path, drc=lambda _p: reports.pop(0), slots=[SLOT])
     assert failed["status"] == "error" and failed["drc_growth"] == {"copper_edge_clearance": {"before": 1, "after": 1, "new": 1}}, failed
     assert not (tmp_path / "out").exists()
+
+
+SHARED = "77777777-0000-4000-8000-000000000001"
+
+
+def _two_tracks(tmp_path: Path) -> Path:
+    return build(tmp_path, [write_layer.parse_string(f'(segment (start 145 {y}) (end 150 {y}) (width 0.25) (layer "F.Cu") (net 1) (uuid "{SHARED}"))') for y in (100, 101)])
+
+
+@needs_kicad
+@pytest.mark.parametrize(("more", "said", "grown"), [
+    ([], "copper_edge_clearance 1 -> 1 (for", {"before": 1, "after": 1, "new": 0, "on_a_shared_uuid": 1}),
+    ([_finding("copper_edge_clearance", "b")], "copper_edge_clearance 1 -> 2 (1 new)", {"before": 1, "after": 2, "new": 1, "on_a_shared_uuid": 1})])
+def test_a_slot_is_not_blamed_for_an_error_on_a_shared_uuid(tmp_path: Path, more: list, said: str, grown: dict) -> None:
+    old = [_finding("copper_edge_clearance", SHARED)]
+    reports = [_report(old), _report(old + more)]
+    failed = cut_slot(_two_tracks(tmp_path), tmp_path, drc=lambda _p: reports.pop(0), slots=[SLOT])
+    assert failed["status"] == "error" and said in failed["reason"] and "two items of the board share" in failed["reason"], failed
+    assert failed["drc_growth"] == {"copper_edge_clearance": grown}
+
+
+def test_an_import_names_the_new_error_and_not_one_on_a_shared_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = write_layer.parse_string(f'(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (segment (uuid "{SHARED}")) (segment (uuid "{SHARED}")) (segment (uuid "n1")))')
+    old, new = _finding("clearance", SHARED), _finding("zz_real", "n1")
+    reports = {"src": _report([old])}
+    monkeypatch.setattr(si, "_parse", lambda _path: root)
+    monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path, **_kw: reports[str(path)])
+
+    def problem(*found: dict) -> tuple:
+        reports["new"] = _report(found)
+        return si._drc_problem(Path("src"), Path("new"), root, set(), set())[0]
+    assert problem(old, new) == ("new error-level DRC violation 'zz_real'", "DRC zz_real", "absent", ["n1"])
+    text, *rest = problem(old)
+    assert "two items of the board share" in text and "new" not in text and rest == ["DRC clearance", "absent", [SHARED]]
+
+
+def test_a_cleanup_and_a_removal_are_not_blamed_for_a_finding_on_a_shared_uuid(tmp_path: Path) -> None:
+    pcb = _two_tracks(tmp_path)
+    root = write_layer.load(pcb)
+    expected = [write_layer.serialise(n, compact=True) for n in root.children]
+    dangling = _report([_finding("track_dangling", SHARED, severity="warning")])
+    state = {"pcb": pcb, "expected": expected, "ends": tm._segment_ends(root), "drc": lambda _p, **_kw: dangling, "refill": False, "before": {},
+             "dangling": tm._dangling(dangling, pcb, root, {})}
+    with pytest.raises(checkpoint.NotVerified, match=r"CRITICAL: 1 DRC finding\(s\) on a uuid that two items of the board share"):
+        tm._verify(tmp_path, state)
+    links = _report(links=[_finding("unconnected_items", SHARED, SHARED)])
+    state = {"pcb": pcb, "gone": [], "expected": dc._snapshot(root, set()), "drc": lambda _p, **_kw: links, "refill": False, "before": dc._open_links(links, pcb, root)}
+    with pytest.raises(checkpoint.NotVerified, match=r"CRITICAL: 1 DRC finding\(s\) on a uuid that two items of the board share"):
+        dc._verify(tmp_path, state)
 
 
 @needs_kicad

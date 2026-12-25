@@ -694,9 +694,8 @@ def _style(pcb: Path, clearance: Any, height: Any, thickness: Any) -> tuple[floa
             raise ValueError(f"{name} must be a positive number, got {value!r}")
     rules = read_board_design_rules(pcb)
     raw = rules.get("project_rules_raw") or {}
-    unread = [w for w in rules.get("warnings") or [] if w.startswith(f"could not read {pcb.stem}.kicad_pro")]
-    if unread:
-        raise _Refused(f"the board's text minimums cannot be read: {unread[0]}")
+    if rules["status"] == "incomplete":
+        raise _Refused(f"the board's text minimums cannot be read: {rules['reason']}")
     rule_file = pcb.with_suffix(".kicad_dru")
     if rule_file.is_file() and "solder_mask_expansion" in rule_file.read_text(encoding="utf-8", errors="replace"):
         raise _Refused(f"{rule_file.name} sets a solder_mask_expansion rule, so the size of the mask openings is not known")
@@ -851,7 +850,7 @@ def _verify(state: dict, entry: dict) -> dict:
     new = drc_compare.new_findings(state["before"], _findings((state["drc"] or kicad_cli.run_drc)(pcb), pcb, fresh), pcb.name)
     if new:
         raise checkpoint.NotVerified(
-            f"KiCad's DRC reports {len(new)} finding(s) that the source board does not have (first: {new[0].get('description')})",
+            f"KiCad's DRC reports {drc_compare.new_finding_reason(new, 'finding(s) that the source board does not have')} (first: {new[0].get('description')})",
             [checkpoint.mismatch(pcb.name, f"DRC {f.get('type')}", "absent", {"severity": f.get("severity"), "items": f.get("items")}) for f in new],
         )
     return {**plan, "drc_new_findings": 0, "drc_findings_before": sum(len(state["before"][s]) for s in drc_compare.SECTIONS)}

@@ -11,10 +11,11 @@ Part 2 of issue 294. Propose runs ``zone_islands.find_cut_off_zone_areas`` and l
 Self-check (any failure: ``ok: false``, ``write_not_verified``, nothing moved into place, the source untouched):
 - vias exact: each new via is read back from its raw ``(at)``, ``(size)``, ``(drill)``, ``(layers)`` and ``(net)``
   tokens and must equal the plan; the board has exactly the planned number of vias more;
-- no zone's fill area (per zone uuid and layer, shoelace over the stored ``filled_polygon`` rings) shrank;
+- no zone's fill area (per zone and layer, zones that share a uuid each on their own, shoelace over the stored
+  ``filled_polygon`` rings) shrank;
 - no new error-level DRC finding (matched by type, description and the items' descriptions and positions);
-- no net has more unconnected items than before. KiCad's ratsnest line ends vary between runs (measured, issue 294),
-  so items are compared by net name and count, never by item.
+- no unconnected item opened. KiCad's ratsnest line ends vary between runs (measured, issue 294), so the joined copper of
+  each net is compared (``net_groups``), never the lines.
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
@@ -23,15 +24,16 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, verify_board, write_layer, zone_islands
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
-from boardproof.track_merge import pairs_per_net
+from boardproof.net_groups import pairs_per_net
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -45,8 +47,8 @@ CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and "
     "refuses (ok false, nothing written) unless: every new via reads back exactly as planned from "
     "its raw at, size, drill, layers and net tokens; no zone's fill area on any layer shrank; there is no new "
-    "error-level DRC finding (matched by type, description, item descriptions and item positions); and no net has more unconnected "
-    "items than before (counted per net name, because KiCad's ratsnest line ends vary between runs)."
+    "error-level DRC finding (matched by type, description, item descriptions and item positions); and no unconnected "
+    "item opened (" + net_groups.OPENED_CLAUSE + "). The joined copper is compared, not KiCad's ratsnest lines: their ends vary between runs."
 )
 
 
@@ -87,27 +89,78 @@ def propose_stitching_vias(
             "note": "creates a new board revision; the original is untouched. Call confirm_stitching_vias to apply.", **base}
 
 
-def _fill_areas(root: Any) -> dict[str, float]:
-    """``"<zone uuid> <layer>" -> mm2`` of the stored fill of every zone (KiCad stores fractured rings, so the
-    shoelace sum is the area)."""
-    out: dict[str, float] = {}
+class _Fills(NamedTuple):
+    by_layer: dict[tuple, list[tuple[float, str]]]  # (zone uuid, layer, net, identity) -> [(mm2, the fill's text)]
+    zones: Counter  # (zone uuid, net, identity) -> how many zones, those without fill included
+
+
+def _zone_fills(root: Any) -> _Fills:
+    """The stored fill of every zone (KiCad stores fractured rings, so the shoelace sum is the area). KiCad keeps a uuid that
+    zones share: the identity (name, priority, layers, outline: ``verify_board._zone_identity``) tells them apart, their place
+    in the file does not."""
+    table = raw_geometry.net_table(root)
+    out = _Fills({}, Counter())
     for node in root.children:
         if node.is_atom or node.name != "zone":
             continue
-        zid = str(node.find("uuid").values[0])
+        fills: dict[str, tuple[float, str]] = {}
         for poly in node.find_all("filled_polygon"):
             pts = [(float(p.values[0]), float(p.values[1])) for p in poly.find("pts").find_all("xy")]
             area = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True))) / 2
-            key = f"{zid} {node_layer(poly)}"
-            out[key] = out.get(key, 0.0) + area
+            so_far, text = fills.get(node_layer(poly), (0.0, ""))
+            fills[node_layer(poly)] = so_far + area, text + write_layer.serialise(poly, compact=True)
+        zid, net, identity = str(node.find("uuid").values[0]), raw_geometry.net_name(node, table), verify_board._zone_identity(node)
+        out.zones[(zid, net, identity)] += 1
+        for layer, fill in fills.items():
+            out.by_layer.setdefault((zid, layer, net, identity), []).append(fill)
+    return out
+
+
+def _fill_changes(before: _Fills, after: _Fills) -> list[dict]:
+    """``{zone, layer, net, before, after, loss_possible}`` of each zone layer whose stored fill changed. Zones alike in uuid, net
+    and identity cannot be told apart: a fill that is there before and after is left out together with one zone, and the zones
+    left, those without fill included, are one row with their sums. ``loss_possible``: that row holds several zones and its areas
+    do not rule out that one of them lost fill to the gain of another (they do when the smallest after is no smaller than the
+    largest before)."""
+    rows = []
+    for key in sorted({*before.by_layer, *after.by_layer}):
+        old, new = Counter(before.by_layer.get(key, [])), Counter(after.by_layer.get(key, []))
+        gone, came = ([area for area, _text in side.elements()] for side in (old - new, new - old))
+        if not gone and not came:
+            continue
+        same = (key[0], *key[2:])
+        n = max(before.zones[same], after.zones[same]) - (old & new).total()  # a zone without fill counts as 0
+        gone, came = gone + [0.0] * (n - len(gone)), came + [0.0] * (n - len(came))
+        rows.append({"zone": key[0], "layer": key[1], "net": key[2], "before": sum(gone), "after": sum(came),
+                     "loss_possible": n > 1 and min(came) < max(gone) - _AREA_TOL_MM2})
+    return rows
+
+
+def _refuse_lost_fill(changes: list[dict], name: str) -> None:
+    """Refuse when a row shrank, or when it holds zones of which one may have."""
+    def listed(rows: list[dict]) -> list[dict]:
+        return [checkpoint.mismatch(name, f"fill area {c['zone']} {c['layer']}", round(c["before"], 4), round(c["after"], 4)) for c in rows]
+    if shrunk := [c for c in changes if c["after"] < c["before"] - _AREA_TOL_MM2]:
+        raise checkpoint.NotVerified(f"CRITICAL: the fill area of {len(shrunk)} zone layer(s) shrank; refused", listed(shrunk))
+    if unknown := [c for c in changes if c["loss_possible"]]:
+        raise checkpoint.NotVerified(f"on {len(unknown)} layer(s) several zones share uuid, net, name, priority, layers and outline, so they cannot be "
+                                     "told apart, and one of them may have lost fill while another gained; refused. Give each zone its own priority or name first", listed(unknown))
+
+
+def _fill_areas(root: Any) -> dict[str, float]:
+    """``"<zone uuid> <layer>" -> mm2`` of the stored fill; zones that share a uuid are summed."""
+    out: dict[str, float] = {}
+    for (zid, layer, *_), fills in _zone_fills(root).by_layer.items():
+        out[f"{zid} {layer}"] = out.get(f"{zid} {layer}", 0.0) + sum(area for area, _text in fills)
     return out
 
 
 def _measure(pcb: Path, drc: Any) -> dict:
     root = write_layer.load(pcb)
     report = (drc or kicad_cli.run_drc)(pcb)
-    return {"areas": _fill_areas(root), "errors": drc_compare.judged_run(report, pcb, root),
-            "unconnected": pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name),
+    unconnected = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name)
+    return {"fills": _zone_fills(root), "errors": drc_compare.judged_run(report, pcb, root),
+            "unconnected": unconnected, "groups": net_groups.groups_of(root, {n: len(p) for n, p in unconnected.items()}),
             "vias": sum(1 for n in root.children if not n.is_atom and n.name == "via")}
 
 
@@ -174,21 +227,20 @@ def _verify(tmp: Path, state: dict) -> dict:
     if after["vias"] != before["vias"] + len(state["planned"]):
         raise checkpoint.NotVerified("CRITICAL: the via count is not the baseline plus the planned vias",
                                      [mm(name, "vias", before["vias"] + len(state["planned"]), after["vias"])])
-    shrunk = [mm(name, f"fill area {k}", round(a, 4), round(after["areas"].get(k, 0.0), 4))
-              for k, a in sorted(before["areas"].items()) if after["areas"].get(k, 0.0) < a - _AREA_TOL_MM2]
-    if shrunk:
-        raise checkpoint.NotVerified(f"CRITICAL: the fill area of {len(shrunk)} zone layer(s) shrank; refused", shrunk)
+    fills = _fill_changes(before["fills"], after["fills"])
+    _refuse_lost_fill(fills, name)
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused",
                                      drc_compare.new_finding_mismatches(new, name))
-    rose = sorted(n for n in after["unconnected"] if len(after["unconnected"][n]) > len(before["unconnected"].get(n, [])))
-    if rose:
-        raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",
-                                     [mm(name, f"unconnected on {n}", len(before["unconnected"].get(n, [])), len(after["unconnected"][n])) for n in rose])
-    gained = {k: round(after["areas"].get(k, 0.0) - a, 4) for k, a in sorted(before["areas"].items()) if after["areas"].get(k, 0.0) > a + _AREA_TOL_MM2}
+    net_groups.refuse_opened(before["groups"], after["groups"], name)
+    had_fill = {key[:2] for key in before["fills"].by_layer}
+    gained: dict[str, float] = {}
+    for c in fills:
+        if (c["zone"], c["layer"]) in had_fill and c["after"] > c["before"] + _AREA_TOL_MM2:
+            gained[f"{c['zone']} {c['layer']}"] = gained.get(f"{c['zone']} {c['layer']}", 0.0) + c["after"] - c["before"]
     return {"vias_added": [{k: v[k] for k in ("uuid", "x", "y", "net", "area_layer")} for v in state["planned"]],
-            "fill_area_gained_mm2": gained,
+            "fill_area_gained_mm2": {k: round(v, 4) for k, v in gained.items()},
             "unconnected_after": sum(len(v) for v in after["unconnected"].values())}
 
 
@@ -209,6 +261,6 @@ def confirm_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: A
     if built["status"] == "stitched":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk after a kicad-cli refill: vias exact, no fill area shrank, no new DRC error, no net with more unconnected items"
+        built["verified"] = "reloaded from disk after a kicad-cli refill: vias exact, no fill area shrank, no new DRC error, no new unconnected item"
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
     return built

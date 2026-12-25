@@ -426,6 +426,20 @@ def load_clearances(project: Path) -> tuple[dict[str, Any], None] | tuple[None, 
     return (None, str(why)) if data is None else (data, None)
 
 
+def not_applied(data: dict[str, Any]) -> str | None:
+    """``unsure_clearances``, then ``unapplied_values``: for a project without wrong types whose classes are resolved through
+    ``board_rules`` and whose other class values or board constraints are used too."""
+    return unsure_clearances(data) or unapplied_values(data)
+
+
+def load_applied(project: Path) -> tuple[dict[str, Any], None] | tuple[None, str]:
+    """``load_typed`` for a reader that also uses class sizes or board constraints: ``(None, why)`` for ``not_applied`` too."""
+    data, why = load_typed(project)
+    if data is not None and (unproven := not_applied(data)):
+        return None, f"{project.name} states values KiCad is not shown to apply as written ({unproven})"
+    return (None, str(why)) if data is None else (data, None)
+
+
 def _states_default_clearance(data: dict[str, Any]) -> bool:
     """Whether ``net_settings.classes`` is what KiCad writes, as far as the Default class needs it: every entry an
     object with a text name (KiCad can stop reading the list at one without), one of them Default, with a

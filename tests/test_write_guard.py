@@ -485,7 +485,6 @@ NON_KICAD_RAW = {
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
-    ("reduced_tables.py", "prepare"): "the reduced library tables of a throw-away KICAD_CONFIG_HOME for one kicad-cli run (issue 651)",
     ("routers/kicad_routing_tools.py", "write_fab_overrides"): "KRT --fab-overrides text file in a scratch dir",
     ("routers/kicad_routing_tools.py", "request_graceful_stop"): "a stop-request marker file for a router run",
     ("routers/kicad_placer_tools.py", "run_place_simple"): "groups.json for the placer in its own scratch run folder (issue 257)",
@@ -502,6 +501,7 @@ NON_KICAD_RAW = {
     ("render_region.py", "render_region"): "the region PNG in the caller's output directory (issue 98)",
     ("board_region.py", "render_board_region"): "the board region PNGs in the caller's output directory (issue 381)",
     ("sourcing/parts_index_refresh.py", "refresh"): "moves the validated downloaded parts index (a SQLite file) over the old one in the user's index directory, never a KiCad file; the target is refused inside a git repository or a KiCad project folder (issue 200)",
+    ("reduced_tables.py", "prepare"): "writes the reduced library tables into a throw-away configuration folder in the TemporaryDirectory of kicad_cli._run_report (its only caller); the user's configuration folder and the project folder are only read (issue 651)",
     ("schematic_diff.py", "materialise"): "writes the .kicad_sch, .kicad_pro and library table bytes of a git revision (from the object database) into a TemporaryDirectory of the tool (issues 98 and 125); a KiCad-file write, but on scratch only, never the caller's project folder (ratchets.toml: kicad_file = true with read_only_reach)"
 }
 _DOTTED_WRITES = {"os.replace", "os.rename", "shutil.move"}

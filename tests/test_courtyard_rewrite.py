@@ -96,6 +96,19 @@ def test_a_changed_node_outside_the_courtyards_is_caught(tmp_path: Path, monkeyp
     _confirm_refused(board, tmp_path)
 
 
+def test_a_library_node_changed_outside_the_courtyard_is_caught_by_the_stripped_check_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    real = fc.fix
+
+    def touching(root, margin=0.25):
+        box = real(root, margin)
+        root.find("version").children[0] = write_layer.number(1)  # the courtyard stays right, the pads stay as they are
+        return box
+
+    monkeypatch.setattr(fc, "fix", touching)
+    _confirm_refused(board, tmp_path)
+
+
 # ---- issue 533: every written copy is measured against its own pads
 
 

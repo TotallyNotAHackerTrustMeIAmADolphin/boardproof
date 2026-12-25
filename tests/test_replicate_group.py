@@ -212,6 +212,25 @@ def test_instance_data_that_is_not_proven_for_every_use_refuses(hier, tools):
     assert _bytes(sub) == before
 
 
+def test_the_staged_check_fires_when_a_copy_is_written_without_its_wires(sheet, tools, monkeypatch):
+    """Mutant: a corrupted write drops the wires of copy 2 (they are announced as added but not in the tree)."""
+    real = sheet_replicate._insert
+    state = {"n": 0}
+
+    def drop_some_wires(root, node):
+        if node.name == "wire":
+            state["n"] += 1
+            if state["n"] > 4:  # the second copy's wires
+                return
+        real(root, node)
+
+    monkeypatch.setattr(sheet_replicate, "_insert", drop_some_wires)
+    before = _bytes(sheet)
+    result = _run(tools, sheet, copies=2)
+    assert result["ok"] is False and result["code"] in ("write_not_verified",), result
+    assert before == _bytes(sheet)
+
+
 # --------------------------------------------------------------------------- the self-checks fire
 
 
@@ -286,4 +305,22 @@ def test_the_staged_check_fires_when_the_call_touches_an_old_node(sheet, tools, 
     before = _bytes(sheet)
     result = _run(tools, sheet, copies=1)
     assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert before == _bytes(sheet)
+
+
+def test_the_component_check_fires_when_a_copy_does_not_carry_its_sources_fields(sheet, tools, monkeypatch):
+    """Mutant: the copy's Value is changed. Pins and nets are as planned; only the component table differs."""
+    real = sheet_replicate._copy_symbol
+
+    def other_value(node, copy, plan):
+        new, refs = real(node, copy, plan)
+        prop = sheet_editing._property(new, "Value")
+        if prop is not None and sheet_editing._ref(new).startswith("R"):
+            write_layer.set_string(prop, 1, "CHANGED")
+        return new, refs
+
+    monkeypatch.setattr(sheet_replicate, "_copy_symbol", other_value)
+    before = _bytes(sheet)
+    result = _run(tools, sheet, copies=1)
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_plan", result
     assert before == _bytes(sheet)

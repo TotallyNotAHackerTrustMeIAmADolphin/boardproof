@@ -20,6 +20,7 @@ _NOT_TOOLS = {
     "pin_ambiguous": "refusal code", "pin_connected": "refusal code", "pin_hidden": "refusal code",
     "pin_unmapped": "refusal code", "pin_on_pin": "result code", "pin_on_wire": "result code",
     "pin_name_mismatch": "warning code", "pin_not_in_netlist": "result code",
+    "pin_not_joined": "change type of replace_symbols",
     "pin_not_connected": "kicad-cli ERC code", "pin_not_driven": "kicad-cli ERC code",
     "pin_numbering": "result field of the datasheet reader",
     "pin_pad_acknowledgement_required": "result field of the sourcing propose",

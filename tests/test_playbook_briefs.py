@@ -45,9 +45,9 @@ CHECKLIST = [
     "A second fail-open of the same family means refuse everything not proven.",
 ]
 
-# How every agent runs tests (owner, 2026-12-22; issue 542): one sentence, word for word in CLAUDE.md P6,
-# both rule files and both templates (test_agent_definitions.py checks the first three).
-RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate."  # noqa: E501
+# How every agent runs tests (owner, 2026-12-22; issue 542): it stands in CLAUDE.md P6 only, the rule files and
+# templates point there (issue 646; test_agent_definitions.py checks both).
+RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes (under 5 with the wait for the lock: a reviewer's prompt cache lasts 5 minutes) and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it."  # noqa: E501
 
 # Sentences both templates carry (whole sentences, so removing one goes red).
 COMMON = [
@@ -56,15 +56,13 @@ COMMON = [
     "Use private log and scratch file names that contain your ticket number",
     "keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.",  # noqa: E501
     "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.",  # noqa: E501
-    RUNS,
-    "Run the targeted tests (CLAUDE.md P6)",
-    "A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.",  # noqa: E501
 ]
 
+MERGE_ORDER = "(1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) run the targeted tests (CLAUDE.md P6) once, on the merged tree (in a fix round after a review only the tests of the fixed lines), (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran)."  # noqa: E501
+
 BUILDER_ONLY = [
-    "(1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).",  # noqa: E501
+    "What runs, the time budget and how to run it: CLAUDE.md P6.",
     "If `main` moves after the hand-back whoever dispatched you decides whether a re-merge is needed.",
-    "A run killed by a timeout prints no summary line and is no result: split it.",
     "Never touch another ticket's worktree.",  # issue 186 (former 151), item 5
     "Anything unproven never reports success: an input that is unknown, unreadable, unresolved or unmeasured, and a subprocess that failed, yields incomplete or refused, never ok, pass or clean.",  # noqa: E501
     "Break each guard once: break every key line you added or changed, see a test go red, restore it, and report each mutation with its result in the hand-back.",  # noqa: E501
@@ -73,6 +71,8 @@ BUILDER_ONLY = [
     "Never mutate while any run on your worktree is in progress.",
     "(every build ticket, probe both before hand-back)",
 ]
+
+REVIEWER_BRIEF = ["each run with its summary line, and what you took over from the builder's runs."]
 
 REVIEWER_ONLY = [
     "Review the full sha your prompt names in your OWN detached git worktree of that sha, never in the builder's worktree and never in a `git archive` export",  # noqa: E501
@@ -99,7 +99,7 @@ def _read(path: Path) -> str:
 
 def _all_sentences() -> list[tuple[str, str]]:
     cases = [("builder.md", s) for s in CHECKLIST + COMMON + BUILDER_ONLY + PLACEHOLDERS]
-    cases += [("reviewer.md", s) for s in CHECKLIST + COMMON + REVIEWER_ONLY + PLACEHOLDERS]
+    cases += [("reviewer.md", s) for s in CHECKLIST + COMMON + REVIEWER_ONLY + REVIEWER_BRIEF + PLACEHOLDERS]
     return cases
 
 
@@ -122,10 +122,9 @@ def test_reviewer_worktree_rule_is_word_for_word_in_the_rule_file() -> None:
         assert sentence in definition, sentence
 
 
-def test_builder_merge_order_is_word_for_word_in_the_rule_file() -> None:
-    definition = _read(AGENTS / "builder.md")
-    assert BUILDER_ONLY[0].split(", (3)")[0] in definition
-    assert BUILDER_ONLY[2] in definition
+def test_builder_merge_order_stands_in_the_rule_file_and_the_brief_points_to_it() -> None:
+    assert MERGE_ORDER in _read(AGENTS / "builder.md")
+    assert "Order before hand-back: `docs/dispatch/builder.md`, Git." in _read(BRIEFS / "builder.md")
 
 
 def test_templates_do_not_override_the_agent_definitions() -> None:

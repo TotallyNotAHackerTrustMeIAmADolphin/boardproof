@@ -259,11 +259,12 @@ def test_text_is_never_below_the_silkscreen_minimums(tmp_path, given):
     assert "a quarter" in _propose(pcb, text_height_mm=1.0, text_thickness_mm=0.3)["reason"]
     assert "positive number" in _propose(pcb, clearance_mm=0)["reason"]
     rules = {"min_text_height": 1.2, "min_text_thickness": 0.2, "min_silk_clearance": 0.25}
-    write_layer.save_project({"board": {"design_settings": {"rules": rules}}, "meta": {"version": 3}}, pcb.with_suffix(".kicad_pro"))
+    sound = {"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}]}, "meta": {"version": 3}}
+    write_layer.save_project({"board": {"design_settings": {"rules": rules}}, **sound}, pcb.with_suffix(".kicad_pro"))
     raised = _propose(pcb)
     assert (raised["text_height_mm"], raised["text_thickness_mm"], raised["clearance_mm"]) == (1.2, 0.2, 0.25)
     assert "below the silkscreen minimums" in _propose(pcb, text_height_mm=1.0)["reason"]
-    write_layer.save_project({"meta": {"version": 3}}, pcb.with_suffix(".kicad_pro"))
+    write_layer.save_project(sound, pcb.with_suffix(".kicad_pro"))
     assert _propose(pcb)["text_height_mm"] == 1.0  # no rules in it: KiCad's defaults are below the tool's minimums
     faults.rewrite_bytes(pcb.with_suffix(".kicad_pro"), lambda data: data[:len(data) // 2])
     assert "minimums cannot be read" in _propose(pcb)["reason"]

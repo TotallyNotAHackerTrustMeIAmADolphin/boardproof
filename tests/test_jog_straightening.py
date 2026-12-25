@@ -16,7 +16,6 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import jog_straightening as js
 from boardproof import track_edit, write_layer
-from tests._table import pick
 from tests.test_orphan_footprints import _cli
 from tests.test_track_end_snaps import _ends, board
 from tests.test_track_jogs import arc, seg, via
@@ -195,7 +194,7 @@ def _raising(pcb, refill_zones):
     raise subprocess.TimeoutExpired("kicad-cli", 900)
 
 
-@pytest.mark.parametrize("drc", pick([
+@pytest.mark.parametrize("drc", [
     _raising,
     lambda p, refill_zones: {"unconnected_items": [], "ignored_checks": []},
     lambda p, refill_zones: {"violations": [], "ignored_checks": []},
@@ -205,7 +204,7 @@ def _raising(pcb, refill_zones):
     lambda p, refill_zones: {**CLEAN, "ignored_checks": ["?"]},
     lambda p, refill_zones: {**CLEAN, "violations": [finding("items_not_allowed", x=float(i)) for i in range(199)]},
     lambda p, refill_zones: {**CLEAN, "violations": [finding(x=float(i)) for i in range(499)]},
-], 2, 11))
+])
 def test_a_check_that_did_not_run_gives_no_token(tmp_path: Path, drc) -> None:
     found = propose(board(tmp_path, *chain()), tmp_path, drc=drc)
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
@@ -220,6 +219,16 @@ def test_without_the_boards_project_file_nothing_is_proposed(tmp_path: Path) -> 
     assert found["revision_token"] is None and found["status"] in ("incomplete", "blocked", "error"), found
 
 
+def _refused_at_confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
+    token = propose(pcb, tmp_path, drc=fake({})[0])["revision_token"]
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    done = js.confirm_jog_straightening(pcb, token, **kw)
+    assert done["status"] != "straightened" and done.get("ok") is False and done.get("code") == "write_not_verified", done
+    assert not (tmp_path / "out" / pcb.name).exists()
+    assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
+    return done
+
+
 # --- confirm ------------------------------------------------------------------------------------
 
 
@@ -232,6 +241,10 @@ def test_confirm_is_incomplete_and_keeps_nothing_when_kicad_cut_a_list(tmp_path:
         done = js.confirm_jog_straightening(pcb, token, drc=fake({"violations": many})[0])
         assert done["status"] == "incomplete" and "stops listing items_not_allowed at 199" in done["reason"], done
         assert not (tmp_path / "out" / pcb.name).exists() and {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+def test_confirm_keeps_nothing_when_the_drc_cannot_run(tmp_path: Path) -> None:
+    assert "could not run" in str(_refused_at_confirm(board(tmp_path, *chain()), tmp_path, drc=_raising))
 
 
 @pytest.mark.parametrize("copper", [

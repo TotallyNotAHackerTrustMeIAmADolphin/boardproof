@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, checkpoint, input_prep, output_detail, raw_geometry, write_layer
+from boardproof import _self_check, checkpoint, input_prep, output_detail, raw_geometry, spec_check, write_layer
 from boardproof import verify_board as gate
 
 for _name in ("_top_level", "_parse"):
@@ -692,18 +692,27 @@ def _refused(reason: str, **extra: Any) -> dict:
     return {"status": "refused", "reason": reason, "revision_token": None, **extra}
 
 
+_OUTLINE_KEYS = ("x", "y", "width", "height", "corner_radius")
+_HOLE_SHAPE = {  # x, y and keepout_radius_mm are checked per hole, in refused_holes
+    "reference": spec_check.need(spec_check.text), "x": spec_check.may(spec_check.anything), "y": spec_check.may(spec_check.anything),
+    "keepout_radius_mm": spec_check.may(spec_check.anything), "footprint": spec_check.may(spec_check.text, null=True),
+}
+
+
 def _validate_outline(outline: Any) -> tuple[dict | None, float, str | None]:
     if not isinstance(outline, dict):
         return None, 0.0, "outline must be an object with x, y, width, height"
+    if unknown := spec_check.unknown(outline, _OUTLINE_KEYS):
+        return None, 0.0, f"outline has {unknown}"
     for key in ("x", "y", "width", "height"):
         if not _is_number(outline.get(key)):
-            return None, 0.0, f"outline.{key} is required and must be a number"
+            return None, 0.0, f"outline.{key} is required and must be a number{spec_check.sent_as_text(outline.get(key))}"
     rect = {k: float(outline[k]) for k in ("x", "y", "width", "height")}
     if rect["width"] <= 0 or rect["height"] <= 0:
         return None, 0.0, "outline width and height must be positive"
     corner = outline.get("corner_radius", 0.0)
     if not _is_number(corner) or float(corner) < 0:
-        return None, 0.0, "outline.corner_radius must be a number >= 0"
+        return None, 0.0, "outline.corner_radius must be a number >= 0" + spec_check.sent_as_text(corner)
     corner = float(corner)
     if corner > min(rect["width"], rect["height"]) / 2 + _EPS:
         return None, 0.0, "outline.corner_radius exceeds half of the shorter side"
@@ -733,6 +742,8 @@ def _plan(
 
     if mounting_holes is not None and not isinstance(mounting_holes, list):
         return None, _refused("mounting_holes must be a list of objects")
+    if (problem := spec_check.problems(mounting_holes or [], _HOLE_SHAPE, "mounting_holes", empty=True)) is not None:
+        return None, _refused(problem)
     loops = _edge_cuts_loops(root)
     if loops is not None:
         n, cutouts = loops["loops"], loops["cutouts"]
@@ -769,9 +780,7 @@ def _plan(
     refused: list[dict] = []
     seen: set[str] = set()
     for spec in mounting_holes or []:
-        ref = str(spec.get("reference", "")) if isinstance(spec, dict) else ""
-        if not ref:
-            return None, _refused("every mounting hole needs a 'reference'")
+        ref = spec["reference"]
         why = None
         mod = None
         if f"KEEPOUT_{ref}" in previous_keepouts:
@@ -783,9 +792,9 @@ def _plan(
         elif ref in existing_refs or ref in seen:
             why = f"reference {ref} is already used on the board or declared twice"
         elif not (_is_number(spec.get("x")) and _is_number(spec.get("y"))):
-            why = f"hole {ref}: x and y are required numbers"
+            why = f"hole {ref}: x and y are required numbers{spec_check.sent_as_text(spec.get('x'), spec.get('y'))}"
         elif not _is_number(spec.get("keepout_radius_mm")) or float(spec["keepout_radius_mm"]) <= 0:
-            why = f"hole {ref}: keepout_radius_mm is required and must be positive"
+            why = f"hole {ref}: keepout_radius_mm is required and must be positive{spec_check.sent_as_text(spec.get('keepout_radius_mm'))}"
         else:
             fp_name = str(spec.get("footprint") or "MountingHole:MountingHole_3.2mm_M3")
             mod = _footprint_file(fp_name, pcb_path.parent)

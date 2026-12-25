@@ -187,6 +187,20 @@ def test_the_staged_check_fires_when_the_change_touches_more_than_it_selected(ro
     assert _bytes(root.parent) == before
 
 
+def test_the_staged_check_fires_when_the_child_gains_a_node_that_is_not_a_label(root, tools, monkeypatch):
+    real = sheet_pins._insert_label
+
+    def sneaky(child, label):
+        real(child, label)
+        child.children.insert(0, write_layer.SExp.list("text", write_layer.string("x")))
+
+    monkeypatch.setattr(sheet_pins, "_insert_label", sneaky)
+    before = _bytes(root.parent)
+    result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert _bytes(root.parent) == before
+
+
 def test_the_erc_check_fires_on_a_new_violation_type(root, tools, monkeypatch):
     real = sheet_authoring.erc_census
     calls = []
@@ -203,3 +217,10 @@ def test_the_erc_check_fires_on_a_new_violation_type(root, tools, monkeypatch):
     result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and "power_pin_not_driven" in result["reason"], result
     assert _bytes(root.parent) == before
+
+
+def test_the_interface_check_names_what_it_cannot_explain(root, tools, monkeypatch):
+    monkeypatch.setattr(sheet_pins, "_insert_label", lambda child, label: None)
+    monkeypatch.setattr(sheet_pins, "_staged_check", lambda *a, **k: None)  # the interface diff is the layer under test
+    result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
+    assert result["code"] == "write_not_verified" and result["interface_problems"], result

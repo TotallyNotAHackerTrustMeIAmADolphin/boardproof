@@ -51,6 +51,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import spec_check
 from boardproof.kicad_cli import KicadCliError, ensure_kicad_cli_on_path
 
 _PROBE_RE = re.compile(r"[^\s()]+")
@@ -61,13 +62,28 @@ _SWEEPS = ("dec", "oct", "lin")
 _NUMBER_FIELDS = {"tran": ("step", "stop"), "ac": ("fstart", "fstop")}
 
 
+_ANALYSIS_KEYS = {"op": ("type", "probe"), "tran": ("type", "probe", "step", "stop"),
+                  "ac": ("type", "probe", "sweep", "points", "fstart", "fstop")}
+
+
+def _unknown_analysis_keys(analysis: dict) -> str | None:
+    """A misspelt ``stop`` used to run the default 1 ms without a word (issue 638); a key of another analysis is unknown too."""
+    kind = analysis.get("type") if isinstance(analysis, dict) else None
+    keys = _ANALYSIS_KEYS.get(kind) if isinstance(kind, str) else None
+    if keys is None:
+        given = f"got {kind!r}" if isinstance(analysis, dict) else "analysis must be an object"
+        return f"analysis['type'] must be one of {', '.join(_ANALYSIS_KEYS)}: {given}{spec_check.hint(analysis, {k for v in _ANALYSIS_KEYS.values() for k in v})}"
+    unknown = spec_check.unknown(analysis, keys)
+    return f"analysis (type {kind}) has {unknown}" if unknown else None
+
+
 def _validate_analysis(analysis_type: str | None, analysis: dict) -> str | None:
     """Error text when an analysis field could end its control-script line or add a command
     (ngspice's `shell` runs programs), else None. Every interpolated field is checked."""
     for field in _NUMBER_FIELDS.get(analysis_type or "", ()):
-        value = analysis.get(field)
-        if value is None:
+        if field not in analysis:
             continue
+        value = analysis[field]  # a null is no default: it went into the control script as the word None
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):
             return f"analysis[{field!r}] must be a number with an optional SPICE suffix, got {value!r}"
         if isinstance(value, str):
@@ -204,6 +220,8 @@ def run_spice_simulation(netlist_path: str | Path, analysis: dict) -> dict:
     simulation that produced no usable data is reported explicitly via
     status/reason -- never silently returned as a clean success.
     """
+    if (reason := _unknown_analysis_keys(analysis)) is not None:
+        return {"status": "error", "code": "invalid_spec", "reason": reason}
     netlist_path = Path(netlist_path)
     if not netlist_path.is_file():
         return _incomplete(f"netlist not found: {netlist_path}")
@@ -429,8 +447,10 @@ def build(mcp: MCPServer) -> list[str]:
         name="run_spice_simulation",
         description=(
             "Run a real ngspice headless simulation (DC operating point 'op', transient 'tran', or AC "
-            "frequency sweep 'ac') on a SPICE netlist from export_spice_netlist. Probes are node names as "
-            "they appear in that netlist. Returns one series per probe: x ({name, unit, values}; null for op) "
+            "frequency sweep 'ac') on a SPICE netlist from export_spice_netlist. analysis: {type, probe: [node, "
+            "...]}; tran also takes step (default 1us) and stop (default 1ms); ac also takes sweep (default dec), "
+            "points (default 20), fstart (default 1) and fstop (default 1meg); any other key is refused by name "
+            "(invalid_spec). Probes are node names as they appear in that netlist. Returns one series per probe: x ({name, unit, values}; null for op) "
             "and series {probe: {unit 'V', quantity 'voltage' (op, tran) or 'magnitude' (ac, linear, not dB), "
             "values}}; for ac each series also has cutoff_frequency_hz (-3 dB point, null when that node has "
             "none). Not returned: currents, AC phase, dB, .meas results, sweeps, several analyses per call, "

@@ -66,11 +66,11 @@ import shutil
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, raw_geometry, rule_files, write_layer
+from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, net_groups, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.drc_limits import truncated_codes
 from boardproof.report_nets import BoardNets
@@ -309,6 +309,7 @@ def propose_pour_step(
         nets = _net_names(root)
         table = _net_table(root)
         zones = [z for z in (_zone_info(n, table) for n in root.children if n.name == "zone") if z]
+        zones = [{**z, "layers": raw_geometry.zone_copper_layers(z["layers"], copper)} for z in zones]
     except Exception as exc:  # noqa: BLE001
         return _no_token("error", f"failed to read board: {exc}")
 
@@ -579,10 +580,12 @@ def _assess(
     pads: list[dict],
     probe_unconnected: list[dict] | None,
     nets: BoardNets,
+    opened: Iterable[dict] = (),
 ) -> dict:
     """The unconnected and violation part of the acceptance rule (geometry is checked
     after the revision is refilled). ``nets`` gives each entry its name in the board file;
-    an entry it cannot assign raises (``_assigned``).
+    an entry it cannot assign raises (``_assigned``). ``opened`` (``_opened_links``) are the links off the plane nets
+    that opened although an old one reads like them (issue 610).
 
     KiCad reports an unconnected item as a LINK between two clusters, so a pad that
     sits in a link next to a waiting pad may be perfectly connected. When pads wait for
@@ -622,6 +625,7 @@ def _assess(
                 f"the pour introduced an unconnected item on net {net}: "
                 + "; ".join(_descriptions(entry))
             )
+    reasons += [f"the pour introduced an unconnected item on net {o['net']}: {o['text']}" for o in opened]
     known = Counter(_violation_key(v) for v in before["violations"])
     introduced = Counter(_violation_key(v) for v in candidate["violations"]) - known
     new_violations = [v for v in candidate["violations"] if introduced.get(_violation_key(v), 0) > 0]
@@ -637,6 +641,16 @@ def _assess(
         "new_violations": new_violations,
         "needs_probe": bool(plane_entries and waiting),
     }
+
+
+def _opened_links(boards: list[tuple[Path, Any, dict]], nets: BoardNets, plane_layers: dict[str, str]) -> list[dict]:
+    """``net_groups.opened`` for the original and the candidate, each as ``(path, parsed board, grade)``, without the plane nets."""
+    groups = []
+    for pcb, root, grade in boards:
+        refilled = [e for e in grade["unconnected"] if not e.get("stored_fill_only")]
+        links = Counter(net for net, _entry in _assigned(refilled, nets) if net not in plane_layers)
+        groups.append(net_groups.groups_of(root, links, refill=pcb))  # the gate grades a refilled board
+    return net_groups.opened(*groups)
 
 
 def _detach_pads(root: Any, targets: list[dict]) -> int:
@@ -1363,9 +1377,12 @@ def _run(
     with tempfile.TemporaryDirectory() as scratch_str:
         scratch = Path(scratch_str)
         try:
+            floors = krt.board_floor_overrides(src)["floors"]
+        except krt.KicadRoutingToolsError as exc:
+            return _result("incomplete", f"the plane script was not run: {exc}")
+        try:
             work_pcb = _scratch_copy(src, scratch / "work")
             cand_pcb = _scratch_copy(src, scratch / "candidate")
-            floors = krt.board_floor_overrides(src)["floors"]
             overrides = (
                 krt.write_fab_overrides(floors, scratch / "board_floor_overrides.txt") if floors else None
             )
@@ -1484,7 +1501,16 @@ def _run(
                     router=router_info,
                     candidate_grade=_gate_summary(graded),
                 )
-        assessment = _assess(before, graded, plane_layers, pads, probe, nets)
+        try:
+            opened = _opened_links([(src, original_root, before), (cand_pcb, candidate_root, graded)], nets, plane_layers)
+        except Exception as exc:  # noqa: BLE001
+            return _result(
+                "incomplete",
+                f"the open connections before and after the pour could not be compared: {exc}",
+                router=router_info,
+                candidate_grade=_gate_summary(graded),
+            )
+        assessment = _assess(before, graded, plane_layers, pads, probe, nets, opened)
         if not assessment["accepted"]:
             return _result(
                 "rejected",

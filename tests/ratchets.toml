@@ -2777,8 +2777,12 @@ use = "fixture"
 note = "Issue 295: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one track_width rule on the net, so the widening must leave the segment not_checked. The write layer has no .kicad_dru kind."
 
 [read_only_tool_writes.propose_bundle_pitch]
-reason = "Issue 379: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned edit into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_bundle_pitch.py::test_a_pitch_below_clearance_is_refused_and_nothing_is_written compares the source bytes)."
+reason = "Issue 379: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned edit into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_bundle_pitch.py::test_a_pitch_below_clearance_is_refused_and_nothing_is_written compares the source bytes). Issue 610: net_groups.groups_of refills and saves one more scratch copy with kicad-cli where the DRC refilled the zones in memory, to read the fill it judged; that copy is thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
 reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
     "checkpoint.py | copy_project | shutil.copytree",
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",
@@ -2927,8 +2931,12 @@ proof = ["tests/test_via_reduction.py::test_confirm_self_check_fires_on_a_corrup
 note = "Issue 414; reload checks that only the kept nets' tracks and vias changed, to exactly the proposed nodes, and every other top-level node is unchanged."
 
 [read_only_tool_writes.propose_via_reduction]
-reason = "Issue 414: plans on scratch copies of the project in a temporary directory (checkpoint.copy_project, the locks and the candidate written through write_layer.save, the KRT fab-overrides file, verify_board's graded copy); the caller's board is only read (tests/test_via_reduction.py::test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched)."
+reason = "Issue 414: plans on scratch copies of the project in a temporary directory (checkpoint.copy_project, the locks and the candidate written through write_layer.save, the KRT fab-overrides file, verify_board's graded copy); the caller's board is only read (tests/test_via_reduction.py::test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched). Issue 610: net_groups.groups_of refills and saves scratch copies with kicad-cli to read the fill the gate judged; they are thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
 reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
     "routers/kicad_routing_tools.py | write_fab_overrides | write_text",
     "write_layer.py | _write_temp | open",
     "checkpoint.py | copy_project | shutil.copytree",
@@ -2963,8 +2971,12 @@ use = "fixture"
 note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
 
 [read_only_tool_writes.propose_track_end_snaps]
-reason = "Issue 486: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned snap into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_track_end_snaps.py::test_a_new_error_level_drc_finding_refuses_the_proposal compares every file of the source folder)."
+reason = "Issue 486: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned snap into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_track_end_snaps.py::test_a_new_error_level_drc_finding_refuses_the_proposal compares every file of the source folder). Issue 610: net_groups.groups_of refills and saves one more scratch copy with kicad-cli where the DRC refilled the zones in memory, to read the fill it judged; that copy is thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
 reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
     "checkpoint.py | copy_project | shutil.copytree",
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",
@@ -2974,8 +2986,12 @@ reaches = [
 ]
 
 [read_only_tool_writes.propose_jog_straightening]
-reason = "Issue 487: copies the project into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned change into another copy there through write_layer.save, once per round) to run check_changed_copper and kicad-cli DRC runs on the stored fill; the directory is removed when the call ends and the board's own files are never written (tests/test_jog_straightening.py::reason_of compares every file of the source folder)."
+reason = "Issue 487: copies the project into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned change into another copy there through write_layer.save, once per round) to run check_changed_copper and kicad-cli DRC runs on the stored fill; the directory is removed when the call ends and the board's own files are never written (tests/test_jog_straightening.py::reason_of compares every file of the source folder). Issue 610: net_groups.groups_of refills and saves one more scratch copy with kicad-cli where the DRC refilled the zones in memory, to read the fill it judged; that copy is thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
 reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
     "checkpoint.py | copy_project | shutil.copytree",
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",

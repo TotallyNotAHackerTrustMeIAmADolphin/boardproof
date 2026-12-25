@@ -3,7 +3,7 @@
 Loaded at start: the always-loaded core tools and the `project` toolset.
 
 `list_toolsets` lists the toolsets, `load_toolset` loads one and `unload_toolset` unloads it. Each tool's own description is the reference for
-its arguments.
+its arguments; an argument a tool does not have is refused by name before the tool runs.
 
 | Toolset | Step | Skill |
 |---|---|---|

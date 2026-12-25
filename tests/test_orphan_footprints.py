@@ -43,6 +43,19 @@ def _refs(pcb: Path) -> list[str]:
     return [si._reference_of(f) for f in write_layer.load(pcb).children if f.name == "footprint"]
 
 
+def _pad_net(pcb: Path, ref: str) -> str:
+    root = write_layer.load(pcb)
+    fp = next(f for f in root.children if f.name == "footprint" and si._reference_of(f) == ref)
+    return sorted(n for (r, _), ns in si._pad_nets(SExpRoot(fp)).items() for n in ns if n)[0]
+
+
+class SExpRoot:
+    """A one-footprint stand-in root for ``_pad_nets``."""
+
+    def __init__(self, fp):
+        self.children = [fp]
+
+
 @pytest.fixture()
 def board(tmp_path: Path) -> Path:
     return make_board(tmp_path)

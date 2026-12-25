@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, write_layer
+from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, spec_check, write_layer
 from boardproof.raw_geometry import Point, RawGeometryError
 
 Box = tuple[float, float, float, float]  # (min x, min y, max x, max y), page mm, y down
@@ -713,9 +713,28 @@ def _taken(part: Part, box: Box) -> dict[str, tuple[Box, ...]]:
     return {side: part.boxes_on(side, box) for side in _COURTYARD}
 
 
-def _identity(reference: str, copy: int, copies: int, node: Any, at: Point) -> dict:
+def _identity(reference: str, copy: int, copies: int, node: Any, at: Point | None) -> dict:
     return {"reference": reference, "copy": copy, "copies": copies,
-            "uuid": raw_geometry.direct_uuid(node) or None, "at_page_mm": [round(v, 6) for v in at]}
+            "uuid": raw_geometry.direct_uuid(node) or None, "at_page_mm": [round(v, 6) for v in at] if at else None}
+
+
+def identities(root: Any) -> dict[int, dict]:
+    """What ``which`` says of every footprint of the board (its position null when it cannot be read), by ``id`` of its node."""
+    every = _copies(root)
+    copies = Counter(ref for _node, (ref, _copy) in every)
+    out = {}
+    for node, (ref, copy) in every:
+        try:
+            at = raw_geometry.at_of(node, f"footprint {ref or '?'}")[:2]
+        except RawGeometryError:
+            at = None
+        out[id(node)] = _identity(ref, copy, copies[ref], node, at)
+    return out
+
+
+def namesakes(root: Any) -> dict[int, dict]:
+    """``identities`` of the footprints whose reference several share: only these need a ``which`` in a report."""
+    return {key: one for key, one in identities(root).items() if one["copies"] > 1}
 
 
 def _pair(a: Part, b: Part, boxed: list[Part] | tuple = ()) -> dict:
@@ -1176,10 +1195,10 @@ def plan_edge_placement(
     for spec in specs:
         ref = spec.get("reference") if isinstance(spec, dict) else None
         if not isinstance(ref, str) or not ref:
-            bad(ref, "invalid_spec", "each spec needs a 'reference' string")
+            bad(ref, "invalid_spec", "each spec needs a 'reference' string" + spec_check.hint(spec, _EDGE_KEYS))
             continue
-        if unknown := sorted(str(k) for k in set(spec) - _EDGE_KEYS):
-            bad(ref, "invalid_spec", f"unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_EDGE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _EDGE_KEYS):
+            bad(ref, "invalid_spec", unknown)
             continue
         if ref in seen:
             bad(ref, "duplicate_reference", "a reference appears in two specs")

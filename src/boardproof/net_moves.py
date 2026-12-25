@@ -33,7 +33,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import no_connects, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import no_connects, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 Point = tuple[float, float]
@@ -65,7 +65,7 @@ def _parse(items: Any) -> list[tuple[str, str, str, str | None]]:
     out: list[tuple[str, str, str, str | None]] = []
     for i, item in enumerate(items):
         if not isinstance(item, dict) or set(item) != _ITEM_KEYS:
-            raise _refuse("invalid_spec", f"items[{i}] must be an object with exactly the keys reference and nets, got {item!r}")
+            raise _refuse("invalid_spec", f"items[{i}] must be an object with exactly the keys reference and nets, got {item!r}{spec_check.hint(item, _ITEM_KEYS)}")
         ref, nets = item["reference"], item["nets"]
         if not isinstance(ref, str) or not ref:
             raise _refuse("invalid_spec", f"items[{i}].reference must be a non-empty string (one reference, no pattern)")
@@ -75,7 +75,7 @@ def _parse(items: Any) -> list[tuple[str, str, str, str | None]]:
             where = f"items[{i}].nets[{net!r}]"
             spec = {"pin": target} if isinstance(target, str) else target
             if not isinstance(spec, dict) or "pin" not in spec or set(spec) - _TARGET_KEYS or not all(isinstance(v, str) and v for v in spec.values()):
-                raise _refuse("invalid_spec", f'{where} must be a pin number (a string) or {{"pin": "12", "from_pin": "4"}}, got {target!r}')
+                raise _refuse("invalid_spec", f'{where} must be a pin number (a string) or {{"pin": "12", "from_pin": "4"}}, got {target!r}{spec_check.hint(target, _TARGET_KEYS)}')
             if not isinstance(net, str) or not net:
                 raise _refuse("invalid_spec", f"items[{i}].nets: a net name must be a non-empty string")
             out.append((ref, net, spec["pin"], spec.get("from_pin")))

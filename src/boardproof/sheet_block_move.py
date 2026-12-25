@@ -46,7 +46,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, sheet_authoring, sheet_editing as se, sheet_extents, sheet_overlaps, sheet_replicate, sheet_tree, write_layer
+from boardproof import checkpoint, sheet_authoring, sheet_editing as se, sheet_extents, sheet_overlaps, sheet_replicate, sheet_tree, spec_check, write_layer
 from boardproof.schematic_readability import _overlaps
 from boardproof.sheet_authoring import SheetAuthoringError
 
@@ -83,7 +83,7 @@ def _refuse(code: str, reason: str, **details: Any) -> SheetAuthoringError:
 
 def _offset(value: Any, grid: float) -> tuple[float, float]:
     if not isinstance(value, dict) or set(value) != {"dx", "dy"} or not all(se.is_mm(v) for v in value.values()):
-        raise _refuse("invalid_spec", f"offset must be {{dx, dy}} in mm (finite, within {se.MAX_MM:g}), got {value!r}")
+        raise _refuse("invalid_spec", f"offset must be {{dx, dy}} in mm (finite, within {se.MAX_MM:g}), got {value!r}{spec_check.hint(value, ('dx', 'dy'))}")
     out = float(value["dx"]), float(value["dy"])
     if abs(out[0]) < se.TOL and abs(out[1]) < se.TOL:
         raise _refuse("invalid_spec", "the offset is zero, there is nothing to move")

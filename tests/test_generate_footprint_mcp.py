@@ -20,12 +20,11 @@ from kicad_tools.library import generators as kt_generators
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from boardproof import argument_hints
 from boardproof import write_layer as wl
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.sourcing.footprint_gen import list_package_types as inner_package_types
 from boardproof.toolsets import sourcing as sourcing_toolset
-
-from tests._table import pick
 
 # One real footprint per supported package type, with parameters the tool must pass through.
 SPECS: dict[str, dict] = {
@@ -53,6 +52,7 @@ BREAKS = {"lf": "\n", "cr": "\r", "crlf": "\r\n"}
 @pytest.fixture
 def mcp() -> MCPServer:
     server = MCPServer("test")
+    argument_hints.install(server)  # as build_server does: it refuses unknown arguments
     sourcing_toolset.build(server)
     return server
 
@@ -60,6 +60,102 @@ def mcp() -> MCPServer:
 async def _call(mcp: MCPServer, name: str, arguments: dict) -> dict:
     result = await mcp.call_tool(name, arguments)
     return json.loads(result.content[0].text)
+
+
+async def _tool(mcp: MCPServer, name: str):
+    return {t.name: t for t in await mcp.list_tools()}[name]
+
+
+@pytest.mark.asyncio
+async def test_a_chip_footprint_is_generated_through_call_tool(mcp: MCPServer, tmp_path: Path) -> None:
+    out = tmp_path / "fp.pretty" / "R_0402.kicad_mod"
+    result = await _call(
+        mcp,
+        "generate_footprint",
+        {"package_type": "chip", "output_path": str(out), "params": {"size": "0402", "name": "R_0402_1005Metric"}},
+    )
+    assert result["status"] == "ok", result
+    assert result["footprint_name"] == "R_0402_1005Metric"
+    assert result["pad_count"] == 2
+    assert out.is_file()
+
+
+@pytest.mark.asyncio
+async def test_the_schema_names_the_real_parameters(mcp: MCPServer) -> None:
+    """No catch-all ``kwargs``: the package type is an enum of the supported types, and
+    ``params`` lists every generator parameter and admits no other name."""
+    schema = (await _tool(mcp, "generate_footprint")).input_schema
+    assert set(schema["properties"]) == {"package_type", "output_path", "params"}
+    assert set(schema["required"]) == {"package_type", "output_path", "params"}
+    assert sorted(schema["properties"]["package_type"]["enum"]) == inner_package_types()
+    params = schema["$defs"]["FootprintParams"]
+    assert params["additionalProperties"] is False
+    every_parameter = {p for names in sourcing_toolset.PACKAGE_PARAMETERS.values() for p in names}
+    assert set(params["properties"]) == every_parameter
+    assert all(prop.get("description") for prop in params["properties"].values())
+
+
+@pytest.mark.asyncio
+async def test_the_descriptions_say_how_to_call_it(mcp: MCPServer) -> None:
+    """The description must tell a client where the parameters go (``params``), with an
+    example, and where to find each type's parameters; the old one named neither."""
+    description = (await _tool(mcp, "generate_footprint")).description
+    assert "params" in description
+    assert '{"size": "0603"}' in description
+    assert "list_package_types" in description
+    assert "Every generator parameter goes inside params" in description
+    assert "A name inside params that is unknown" in description
+    # A top-level argument the schema does not name is refused (by the server, issue 645),
+    # and the description says so.
+    assert "outside params" in description and "refused" in description
+    assert "ignored" not in description
+    listing = (await _tool(mcp, "list_package_types")).description
+    assert "params" in listing
+
+
+def _first_pad(path: Path) -> tuple[list[float], float]:
+    """Raw ``(size W H)`` and ``(drill D)`` of the first pad, read from the S-expression."""
+    pad = next(iter(wl.load(path).find_all("pad")))
+    return [float(v) for v in pad.find("size").values], float(pad.find("drill").values[0])
+
+
+# Each default or example a FootprintParams description states, and a generator run through
+# call_tool that shows it (review round 1 found four false ones): (field, phrase in the field's
+# description, package_type, params, what the run must show).
+STATED = [
+    ("row_spacing", "7.62 mm up to 22 pins and 15.24 mm above", "dip", {"pins": 22}, {"footprint_name": "DIP-22_W7.62mm_P2.54mm"}),
+    ("row_spacing", "7.62 mm up to 22 pins and 15.24 mm above", "dip", {"pins": 24}, {"footprint_name": "DIP-24_W15.24mm_P2.54mm"}),
+    ("exposed_pad", "16 pins on 3.0 mm: 1.7 mm", "qfn", {"pins": 16, "body_size": 3.0}, {"pad_count": 17}),
+    ("exposed_pad", "none when body_size is omitted", "qfn", {"pins": 16}, {"pad_count": 16}),
+    ("body_size", "qfn 4.0 mm", "qfn", {"pins": 16}, {"footprint_name": "QFN-16_4.0x4.0mm_P0.5mm"}),
+    ("body_size", "10.0 mm when there is none", "qfp", {"pins": 40}, {"footprint_name": "LQFP-40_10.0x10.0mm_P0.5mm"}),
+    ("metric", "'C_1005Metric' instead of 'C_0402_1005Metric'", "chip", {"size": "0402", "prefix": "C", "metric": True},
+     {"footprint_name": "C_1005Metric"}),
+    ("metric", "'C_1005Metric' instead of 'C_0402_1005Metric'", "chip", {"size": "0402", "prefix": "C"},
+     {"footprint_name": "C_0402_1005Metric"}),
+    ("pitch", "pin_header 2.54", "pin_header", {"pins": 4}, {"footprint_name": "PinHeader_1x4_P2.54mm_Vertical"}),
+    ("rows", "(default 1)", "pin_header", {"pins": 4}, {"footprint_name": "PinHeader_1x4_P2.54mm_Vertical"}),
+    ("pad_diameter", "dip 1.6 mm, pin_header 1.7 mm", "dip", {"pins": 8}, {"pad": ([1.6, 1.6], 0.8)}),
+    ("drill", "dip 0.8 mm, pin_header 1.0 mm", "pin_header", {"pins": 4}, {"pad": ([1.7, 1.7], 1.0)}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("field", "phrase", "package_type", "params", "expected"), STATED,
+                         ids=[f"{f}-{i}" for i, (f, *_rest) in enumerate(STATED)])
+async def test_each_stated_default_holds_against_the_generator(
+    mcp: MCPServer, tmp_path: Path, field: str, phrase: str, package_type: str, params: dict, expected: dict
+) -> None:
+    description = sourcing_toolset.FootprintParams.model_fields[field].description
+    assert phrase in description, description
+    out = tmp_path / "x.kicad_mod"
+    result = await _call(mcp, "generate_footprint", {"package_type": package_type, "output_path": str(out), "params": params})
+    assert result["status"] == "ok", result
+    for key, value in expected.items():
+        if key == "pad":
+            assert _first_pad(out) == value
+        else:
+            assert result[key] == value, result
 
 
 def test_the_listed_sizes_and_variants_are_the_generators() -> None:
@@ -82,6 +178,17 @@ def test_the_parameter_table_matches_the_kicad_tools_generators() -> None:
         assert set(names) == set(signature), package_type
         required = {n for n, p in signature.items() if p.default is inspect.Parameter.empty}
         assert set(sourcing_toolset.REQUIRED_PACKAGE_PARAMETERS[package_type]) == required, package_type
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_parameter_is_refused_by_name(mcp: MCPServer, tmp_path: Path) -> None:
+    out = tmp_path / "x.kicad_mod"
+    with pytest.raises(ToolError, match="pad_with"):
+        await _call(
+            mcp, "generate_footprint",
+            {"package_type": "soic", "output_path": str(out), "params": {"pins": 8, "pad_with": 0.6}},
+        )
+    assert not out.exists()
 
 
 @pytest.mark.asyncio
@@ -121,7 +228,7 @@ OVERRIDDEN = [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("package_type", "params", "winner", "dropped"), pick(OVERRIDDEN, 4), ids=pick([f"{p}-{w}" for p, _, w, _ in OVERRIDDEN], 4))
+@pytest.mark.parametrize(("package_type", "params", "winner", "dropped"), OVERRIDDEN, ids=[f"{p}-{w}" for p, _, w, _ in OVERRIDDEN])
 async def test_a_parameter_the_generator_would_drop_is_refused_by_name(
     mcp: MCPServer, tmp_path: Path, package_type: str, params: dict, winner: str, dropped: str
 ) -> None:
@@ -148,6 +255,30 @@ async def test_a_custom_sot_needs_all_four_dimensions(mcp: MCPServer, tmp_path: 
          "params": {"pins": 3, "pitch": 0.95, "body_width": 1.6, "body_length": 2.9}},
     )
     assert (result["status"], result["pad_count"], result["footprint_name"]) == ("ok", 3, "SOT-3_1.6x2.9mm"), result
+
+
+@pytest.mark.asyncio
+async def test_a_custom_sot_has_three_pins_as_the_description_says(mcp: MCPServer, tmp_path: Path) -> None:
+    """kicad_tools 0.24.0 has a custom SOT layout for 3 pins only; the pins description says so
+    and any other count comes back as the generator's refusal, with nothing written."""
+    assert "sot without variant: 3 only" in sourcing_toolset.FootprintParams.model_fields["pins"].description
+    out = tmp_path / "x.kicad_mod"
+    result = await _call(
+        mcp, "generate_footprint",
+        {"package_type": "sot", "output_path": str(out),
+         "params": {"pins": 5, "pitch": 0.95, "body_width": 1.6, "body_length": 2.9}},
+    )
+    assert result["status"] == "incomplete", result
+    assert "not implemented for 5 pins" in result["reason"]
+    assert not out.exists()
+
+
+@pytest.mark.asyncio
+async def test_an_unsupported_package_type_is_refused(mcp: MCPServer, tmp_path: Path) -> None:
+    out = tmp_path / "x.kicad_mod"
+    with pytest.raises(ToolError, match="package_type"):
+        await _call(mcp, "generate_footprint", {"package_type": "bga", "output_path": str(out), "params": {}})
+    assert not out.exists()
 
 
 # Every string parameter that reaches the .kicad_mod, with a package type that takes it.
@@ -198,6 +329,15 @@ def test_every_string_parameter_and_character_is_covered_by_the_refusal_test() -
 
 
 @pytest.mark.asyncio
+async def test_list_package_types_names_each_types_parameters(mcp: MCPServer) -> None:
+    result = await _call(mcp, "list_package_types", {})
+    assert result["package_types"] == inner_package_types()
+    assert result["parameters"]["soic"]["required"] == ["pins"]
+    assert result["parameters"]["chip"]["accepted"] == ["size", "prefix", "metric", "name"]
+    assert result["parameters"]["sot"]["required"] == []
+
+
+@pytest.mark.asyncio
 async def test_kicad_loads_one_generated_footprint_per_package_type(mcp: MCPServer, tmp_path: Path) -> None:
     """KiCad itself is the oracle. ``kicad-cli fp export svg`` exits 0 even when it cannot
     find the footprint or write the file, so the SVG's existence is the check. ``kicad-cli fp
@@ -237,15 +377,35 @@ async def test_kicad_loads_one_generated_footprint_per_package_type(mcp: MCPServ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("extra", ["name"])
+@pytest.mark.parametrize("extra", ["prefix", "name", "pad_with"])
 async def test_a_top_level_generator_parameter_is_refused_by_name_and_nothing_is_written(
     mcp: MCPServer, tmp_path: Path, extra: str
 ) -> None:
-    """Fix round 2: the SDK's argument model ignores extras, so a caller's top-level
-    ``prefix`` used to vanish and the call returned ok."""
+    """The SDK's argument model ignores extras, so a caller's top-level ``prefix`` used to vanish
+    and the call returned ok; the server refuses it (issue 645) and says that it belongs inside params."""
     out = tmp_path / "fp.pretty" / "R.kicad_mod"
     arguments = {"package_type": "chip", "output_path": str(out), "params": {"size": "0603"}, extra: "X"}
     with pytest.raises(ToolError, match=extra) as caught:
         await mcp.call_tool("generate_footprint", arguments)
-    assert "params" in str(caught.value)
+    assert ("it belongs inside 'params'" in str(caught.value)) == (extra != "pad_with")
     assert not out.exists() and not out.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_every_unknown_top_level_argument_is_named(mcp: MCPServer, tmp_path: Path) -> None:
+    out = tmp_path / "R.kicad_mod"
+    arguments = {"package_type": "chip", "output_path": str(out), "params": {"size": "0603"}, "prefix": 1, "name": 2}
+    with pytest.raises(ToolError) as caught:
+        await mcp.call_tool("generate_footprint", arguments)
+    assert "prefix" in str(caught.value) and "name" in str(caught.value)
+    assert not out.exists()
+
+
+@pytest.mark.asyncio
+async def test_package_type_output_path_and_params_are_still_accepted(mcp: MCPServer, tmp_path: Path) -> None:
+    out = tmp_path / "R.kicad_mod"
+    result = await _call(
+        mcp, "generate_footprint", {"package_type": "chip", "output_path": str(out), "params": {"size": "0603"}}
+    )
+    assert result["status"] == "ok", result
+    assert out.is_file()

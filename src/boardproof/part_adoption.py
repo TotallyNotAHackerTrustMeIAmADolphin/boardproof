@@ -65,7 +65,7 @@ from typing import Any
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, sheet_tree, write_layer
+from boardproof import checkpoint, sheet_tree, spec_check, write_layer
 from boardproof import footprint_courtyard as courtyard
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as lib
@@ -478,6 +478,13 @@ def _default_source() -> tuple[str, str] | None:
         return None
 
 
+_PART_KEYS = ("lcsc_id", "symbol_path", "symbol_library_path", "footprint_path", "footprint_dir", "model_path", "model_3d_path", "model_3d_dir",
+              "datasheet", "source", "source_version", "license")
+
+# A value of the wrong type used to count as not given, so a call-level licence took its place (issue 638).
+_PART_SHAPE = {key: spec_check.may(spec_check.string, null=True) for key in _PART_KEYS}
+
+
 def _plan_part(
     spec: Any,
     index: int,
@@ -492,6 +499,8 @@ def _plan_part(
     if not isinstance(spec, dict):
         problems.append("a part is an object with lcsc_id, symbol_path, footprint_path or footprint_dir, and a model")
         return entry
+    if (bad := spec_check.problem(spec, _PART_SHAPE, f"parts[{index}]")) is not None:
+        problems.append(bad)
     lcsc = _clean_text(spec.get("lcsc_id"))
     entry["lcsc_id"] = lcsc
     if lcsc is None or not _LCSC.fullmatch(lcsc):

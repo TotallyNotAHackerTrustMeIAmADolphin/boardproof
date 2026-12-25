@@ -7,6 +7,7 @@ names say which) and recorded in docs/ARCHITECTURE.md.
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -201,6 +202,16 @@ def test_the_staged_check_fires_when_the_edit_touches_more_than_the_title_block(
     assert _snapshot(proj) == before
 
 
+def test_the_staged_check_fires_when_the_title_block_is_not_what_was_asked(proj, monkeypatch):
+    sch = _sheet_files(proj)["root"]
+    real = title_block.apply_fields
+    monkeypatch.setattr(title_block, "apply_fields", lambda root, changes, who: real(root, {k: (v + "!" if v else v) for k, v in changes.items()}, who))
+    before = _snapshot(proj)
+    result = _set(sch, [{"title": "X"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "staged", result
+    assert _snapshot(proj) == before
+
+
 def test_the_netlist_check_fires_when_kicad_shows_other_text_than_asked(proj, monkeypatch):
     real = title_block._read_netlist
 
@@ -231,6 +242,40 @@ def test_the_netlist_check_fires_when_the_edited_sheet_is_missing_from_the_netli
     before = _snapshot(proj)
     result = _set(_sheet_files(proj)["root"], [{"title": "gone"}])
     assert result["ok"] is False and result["check"] == "netlist_follows_edit", result
+    assert _snapshot(proj) == before
+
+
+def test_the_nets_check_fires_when_the_nets_differ_after_the_edit(proj, monkeypatch):
+    real = title_block._read_netlist
+    calls = []
+
+    def changed(root):
+        nets, blocks = real(root)
+        calls.append(1)
+        if len(calls) == 2:
+            nets = {**nets, "NEW": frozenset({("R1", "1")})}
+        return nets, blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", changed)
+    before = _snapshot(proj)
+    result = _set(_sheet_files(proj)["root"], [{"title": "X"}])
+    assert result["ok"] is False and result["check"] == "netlist_unchanged", result
+    assert _snapshot(proj) == before
+
+
+def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch):
+    real = sheet_authoring.erc_census
+    calls = []
+
+    def census(root):
+        out = real(root)
+        calls.append(1)
+        return out + Counter({("extra", "error"): 1}) if len(calls) == 2 else out
+
+    monkeypatch.setattr(sheet_authoring, "erc_census", census)
+    before = _snapshot(proj)
+    result = _set(_sheet_files(proj)["root"], [{"title": "X"}])
+    assert result["ok"] is False and result["check"] == "erc_unchanged", result
     assert _snapshot(proj) == before
 
 

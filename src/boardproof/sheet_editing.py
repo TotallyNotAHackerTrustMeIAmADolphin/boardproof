@@ -58,7 +58,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, write_layer
+from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = 1.27
@@ -465,6 +465,8 @@ _SELECTOR_KEYS = {
     "junction": {"uuids", "region", "net", "points"},
     "no_connect": {"uuids", "region", "points", "references", "pins"},
 }
+_MOVE_ONLY_KEYS = {"symbol": {"to", "offset"}, "label": {"to", "offset", "angle", "justify"}}  # what a move takes besides its selector
+_POSITION_KEYS = ("at", "offset", "angle", "justify", "as_drawn", "size")  # one property change of set_property_positions
 _LIST_KEYS = {"references", "uuids", "texts", "points", "pins"}
 
 
@@ -510,7 +512,7 @@ def _check_selectors(kind: str, selectors: Any) -> list[dict]:
     for i, sel in enumerate(selectors):
         if not isinstance(sel, dict) or not sel or set(sel) - allowed:
             raise SheetAuthoringError(
-                "invalid_spec", f"selectors[{i}] must be a non-empty object with keys from {sorted(allowed)}, got {sel!r}")
+                "invalid_spec", f"selectors[{i}] must be a non-empty object with keys from {sorted(allowed)}, got {sel!r}{spec_check.hint(sel, allowed)}")
         for key in _LIST_KEYS & set(sel):
             if not isinstance(sel[key], list) or not sel[key]:
                 raise SheetAuthoringError("invalid_spec", f"selectors[{i}].{key} must be a non-empty list")
@@ -1537,10 +1539,11 @@ def _plan_moves(kind: str, moves: Any, sheet: Sheet, snap: bool, grid: float) ->
         justify = spec.pop("justify", None) if kind == "label" else None
         turn_only = kind == "label" and (angle is not None or justify is not None) and to is None and offset is None
         if (to is None) == (offset is None) and not turn_only:
-            raise SheetAuthoringError("invalid_spec", f"moves[{i}] needs exactly one of 'to' (absolute [x, y]) or 'offset' (relative [dx, dy]){_move_hint(kind)}")
+            raise SheetAuthoringError("invalid_spec", f"moves[{i}] needs exactly one of 'to' (absolute [x, y]) or 'offset' (relative [dx, dy]){_move_hint(kind)}"
+                                      f"{spec_check.hint(spec, _SELECTOR_KEYS[kind] | _MOVE_ONLY_KEYS[kind])}")
         if not spec or set(spec) - _SELECTOR_KEYS[kind]:  # the same words as above, not select()'s "selectors[0]" (issue 267 review)
             raise SheetAuthoringError("invalid_spec", f"moves[{i}] must hold selector keys from {sorted(_SELECTOR_KEYS[kind])} and no other key "
-                                      f"(unknown: {sorted(set(spec) - _SELECTOR_KEYS[kind])}), got {move!r}; it also needs exactly one of 'to' or 'offset'{_move_hint(kind)}")
+                                      f"(unknown: {sorted(map(str, set(spec) - _SELECTOR_KEYS[kind]))}), got {move!r}{spec_check.hint(spec, _SELECTOR_KEYS[kind] | _MOVE_ONLY_KEYS[kind])}; it also needs exactly one of 'to' or 'offset'{_move_hint(kind)}")
         if angle is not None and (kind != "label" or isinstance(angle, bool) or not isinstance(angle, (int, float)) or angle not in (0, 90, 180, 270)):
             raise SheetAuthoringError("invalid_spec", f"moves[{i}].angle is for labels only and must be 0, 90, 180 or 270")
         for name, val in (("to", to), ("offset", offset)):
@@ -1877,14 +1880,16 @@ def set_property_positions(
         outcome = Outcome(check_nets=False)
         listed, seen = [], set()
         for i, item in enumerate(items):
+            if unknown := spec_check.unknown(item, _SELECTOR_KEYS["symbol"] | {"properties"}):
+                raise SheetAuthoringError("invalid_spec", f"items[{i}] has {unknown}")
             if not isinstance(item, dict) or not isinstance(item.get("properties"), dict) or not item["properties"]:
                 raise SheetAuthoringError("invalid_spec", f"items[{i}] needs 'properties': {{name: {{offset|at, angle, justify}}}}")
             spec = {k: v for k, v in item.items() if k != "properties"}
             nodes = select(sheet, "symbol", [spec])
             for name, change in item["properties"].items():
                 where = f"items[{i}].properties[{name!r}]"
-                if not isinstance(change, dict) or not change or set(change) - {"at", "offset", "angle", "justify", "as_drawn", "size"}:
-                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from ['at', 'offset', 'angle', 'justify', 'as_drawn', 'size']")
+                if not isinstance(change, dict) or not change or set(change) - set(_POSITION_KEYS):
+                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {list(_POSITION_KEYS)}{spec_check.hint(change, _POSITION_KEYS)}")
                 if "at" in change and "offset" in change:
                     raise SheetAuthoringError("invalid_spec", f"{where} takes 'at' (absolute) or 'offset' (from the symbol's origin), not both")
                 for key in ("at", "offset"):
@@ -1983,7 +1988,7 @@ def _check_text_items(items: Any) -> list[dict]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _TEXT_ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_TEXT_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_TEXT_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _TEXT_ITEM_KEYS)}")
         if "text" not in item:
             raise SheetAuthoringError("invalid_spec", f"{where} needs 'text', the new text")
         if not isinstance(item["text"], str):
@@ -2236,7 +2241,7 @@ def _attached(sheet: Sheet, point: tuple[float, float], own: SExp) -> list[str]:
 def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: str) -> tuple[list[tuple[dict, dict]], list[dict]]:
     """Pair the old pins with the new ones: the explicit ``pin_map`` (old number -> new number) first,
     then the same pin number, then, for a pin that has no number, the same pin name. Returns the pairs
-    and the old pins with no counterpart."""
+    and the old pins with no counterpart. Several old pins may name one new pin; ``_check_joined_pins`` decides on the nets."""
     old_numbers = {p["number"] for p in old}
     new_by_number: dict[str, dict] = {}
     for p in new:
@@ -2251,8 +2256,6 @@ def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: s
     bad_values = sorted(v for v in pin_map.values() if v not in new_by_number)
     if bad_values:
         raise SheetAuthoringError("invalid_pin_map", f"{who}: pin_map names pins the new symbol does not have: {bad_values} (it has {sorted(new_by_number)}); nothing was written")
-    if len(set(pin_map.values())) != len(pin_map):
-        raise SheetAuthoringError("invalid_pin_map", f"{who}: pin_map sends two old pins to one new pin; nothing was written")
     pairs: list[tuple[dict, dict]] = []
     unmapped: list[dict] = []
     taken = set(pin_map.values())
@@ -2271,6 +2274,151 @@ def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: s
             continue
         pairs.append((o, target))
     return pairs, unmapped
+
+
+_DROPPED = " (old symbol)"  # after the number of an old pin without a counterpart: it is no pin of the new symbol (issue 621)
+
+
+def _bare(pin: str) -> str:
+    """The project's number of a pin of a netlist: without the mark of a second pin with the same number (``tell_apart``)."""
+    return re.sub(_PIN_MARK + r"\d+$", "", pin)
+
+
+def _nets_of_pin(told: Told, node: SExp, number: str) -> list[set[str]] | None:
+    """The nets of a pin of a placed symbol before the change, one set per use of the sheet: every pin of that number, and
+    every number of a stacked ``[1,2]``. None when the netlist does not show one of them, so its net cannot be told."""
+    from boardproof.sheet_style import _pin_numbers
+
+    refs, wanted = told.refs(node), set(_pin_numbers(number))
+    out = []
+    for ref in refs:
+        seen = [(_bare(p), name) for name, nodes in told.nets[0].items() for r, p in nodes if r == ref and _bare(p) in wanted]
+        if {p for p, _name in seen} != wanted:
+            return None
+        out.append({name for _p, name in seen})
+    return out or None
+
+
+def _one_net(nets: list[list[set[str]] | None]) -> bool:
+    """Whether these pins (``_nets_of_pin`` each) are all on one net in every use of the sheet; an unknown net is no."""
+    if any(n is None for n in nets):
+        return False
+    return all(len(set().union(*use)) == 1 for use in zip(*nets, strict=True))
+
+
+def _check_joined_pins(sheet: Sheet, node: SExp, pairs: list[tuple[dict, dict]], who: str) -> None:
+    """Several old pins that the map sends to one new pin must be on one net before the change (issue 621), else the swap
+    would join their nets. No permission of a connectivity change lifts this."""
+    groups: dict[str, list[str]] = {}
+    for o, n in pairs:
+        if o["number"] not in _NO_NUMBER:
+            groups.setdefault(n["number"], []).append(o["number"])
+    for target, numbers in groups.items():
+        if len(numbers) < 2 or set(numbers) == {target}:  # a number drawn twice that stays as it is: the netlists compare it
+            continue
+        told = sheet.told_before()  # refuses (connectivity_unverifiable) when the netlist cannot tell the pins apart
+        nets = {number: _nets_of_pin(told, node, number) for number in dict.fromkeys(numbers)}
+        if _one_net(list(nets.values())):
+            continue
+        shown = ", ".join(f"{number} ({'net cannot be told' if found is None else ', '.join(sorted(set().union(*found)))})" for number, found in nets.items())
+        raise SheetAuthoringError(
+            "invalid_pin_map", told.show(f"{who}: pin_map sends several old pins to the new pin {target}, but the netlist does not show them on one net: "
+                                         f"{shown}; nothing was written"))
+
+
+def _other_unit_numbers(entry: SExp, unit: int, drawn: list[dict]) -> set[str]:
+    """The pin numbers that a library symbol draws only in units other than ``unit``; ``drawn`` are the pins of the placed unit."""
+    from boardproof.sheet_style import _pin_numbers
+
+    out: set[str] = set()
+    for sub in _kids(entry, "symbol"):
+        parts = (sub.get_string(0) or "").rsplit("_", 2)
+        if len(parts) == 3 and parts[1].isdigit() and int(parts[1]) not in (0, unit):
+            out.update(n for pin in _kids(sub, "pin") for number in pin.find_children("number") for n in _pin_numbers(number.get_string(0) or ""))
+    return out - {n for p in drawn for n in _pin_numbers(p["number"])}
+
+
+def _drawn_elsewhere(numbers: set[str], points: list[tuple[float, float]], pairs: list[tuple[dict, dict]], new: list[dict],
+                     other_units: set[str]) -> list[tuple[str, dict | None]]:
+    """The pins of the new symbol with one of ``numbers`` that no old pin goes to and that lie on none of ``points``, and
+    (with None) the numbers that only another unit draws: they do not get their net from a pin joined with another."""
+    from boardproof.sheet_style import _pin_numbers
+
+    targets = {id(n) for _o, n in pairs}
+    return [(number, p) for p in new if id(p) not in targets and not any(_same((p["x"], p["y"]), point) for point in points)
+            for number in _pin_numbers(p["number"]) if number in numbers] + [(number, None) for number in sorted(numbers & other_units)]
+
+
+def _not_joined(pairs: list[tuple[dict, dict]], absorbed: list[tuple[dict, dict, dict]], new: list[dict], other_units: set[str]) -> list[tuple[str, dict | None]]:
+    """``_drawn_elsewhere`` for every new pin that several old numbers go to (named by the map, written ``[1,2]`` or
+    absorbed): the comparison takes them all for that one pin, so it cannot see that such a number is still drawn apart (issue 621)."""
+    from boardproof.sheet_style import _pin_numbers
+
+    joined: dict[int, tuple[dict, set[str]]] = {}
+    for o, n in [*pairs, *((o, n) for o, _m, n in absorbed)]:
+        if o["number"] not in _NO_NUMBER:
+            joined.setdefault(id(n), (n, set()))[1].update(_pin_numbers(o["number"]))
+    return [hit for n, numbers in joined.values() if len(numbers) > 1
+            for hit in _drawn_elsewhere(numbers, [(n["x"], n["y"])], pairs, new, other_units)]
+
+
+def _absorb(sheet: Sheet, node: SExp, pairs: list[tuple[dict, dict]], unmapped: list[dict], new: list[dict],
+            other_units: set[str]) -> tuple[list[tuple[dict, dict, dict]], list[dict]]:
+    """The old pins without a counterpart that lie on the same point and the same net as a paired pin: they go where that pin
+    goes (issue 621). Returns ``(pin, paired pin, new pin)`` for each and the pins that are left; an unknown net absorbs nothing.
+    A pin whose number the new symbol still has is absorbed only when every new pin of that number is the counterpart of an old
+    pin or lies on the same point: on another point, or in another unit (``other_units``), it would not get its net from the stack."""
+    from boardproof.sheet_style import _pin_numbers
+
+    absorbed: list[tuple[dict, dict, dict]] = []
+    left: list[dict] = []
+    told: Told | None = None
+    asked = False
+    for o in unmapped:
+        partners = [] if o["number"] in _NO_NUMBER or _drawn_elsewhere(set(_pin_numbers(o["number"])), [(o["x"], o["y"])], pairs, new, other_units) else [
+            (m, n) for m, n in pairs if m["number"] not in _NO_NUMBER and n["number"] not in _NO_NUMBER and _same((m["x"], m["y"]), (o["x"], o["y"]))]
+        if partners and not asked:
+            asked = True
+            try:
+                told = sheet.told_before()
+            except SheetAuthoringError as exc:
+                if exc.code != "connectivity_unverifiable":
+                    raise
+        hit = next(((m, n) for m, n in partners if _one_net([_nets_of_pin(told, node, o["number"]), _nets_of_pin(told, node, m["number"])])), None) if told else None
+        if hit:
+            absorbed.append((o, *hit))
+        else:
+            left.append(o)
+    return absorbed, left
+
+
+def _new_numbers(pairs: list[tuple[dict, dict]], absorbed: list[tuple[dict, dict, dict]], left: list[dict],
+                 new: list[dict]) -> dict[str, str | None]:
+    """Old pin number -> its number in the netlist after the change, for the comparison: None for a pin without a
+    counterpart, which must never be taken for the new pin of its number (issue 621). A pin that keeps its number is not
+    listed, nor is a pin without a number, nor one that ``new`` draws on the same point in the other notation (``[1,2]`` for 1 and 2) for no other old pin."""
+    from boardproof.sheet_style import _pin_numbers
+
+    out: dict[str, str | None] = {}
+    targets = {id(n) for _o, n in pairs}
+    free = [(p, _pin_numbers(p["number"])) for p in new if id(p) not in targets]
+    for o in left:
+        out.update((number, None) for number in _pin_numbers(o["number"])
+                   if not any(number in numbers and _same((o["x"], o["y"]), (p["x"], p["y"])) for p, numbers in free))
+    kept: set[str] = set()
+    for o, n in pairs:
+        old, new = _pin_numbers(o["number"]), _pin_numbers(n["number"])
+        if old == new:
+            kept.update(old)
+        else:
+            out.update(dict.fromkeys(old, new[0]))
+    for number in kept:
+        out.pop(number, None)
+    for o, _m, n in absorbed:
+        out.update(dict.fromkeys(_pin_numbers(o["number"]), _pin_numbers(n["number"])[0]))
+    for number in _NO_NUMBER:
+        out.pop(number, None)
+    return out
 
 
 def _footprint_pad_numbers(resolver: Any, footprint: str) -> tuple[set[str] | None, str]:
@@ -2370,9 +2518,8 @@ def _check_replace_specs(replacements: Any) -> list[dict]:
     for i, spec in enumerate(replacements):
         if not isinstance(spec, dict):
             raise SheetAuthoringError("invalid_spec", f"replacements[{i}] must be an object")
-        unknown = sorted(set(spec) - _REPLACE_KEYS)
-        if unknown:
-            raise SheetAuthoringError("invalid_spec", f"replacements[{i}] has unknown keys {unknown}; allowed: {sorted(_REPLACE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _REPLACE_KEYS):
+            raise SheetAuthoringError("invalid_spec", f"replacements[{i}] has {unknown}")
         if ("reference" in spec) == ("uuid" in spec):
             raise SheetAuthoringError("invalid_spec", f"replacements[{i}] needs exactly one of reference and uuid")
         for key in ("reference", "uuid", "lib_id"):
@@ -2462,7 +2609,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         unmapped_wired: list[dict] = []
         old_names: list[str] = []
         taken_expected: list[dict] = []
-        renames: list[tuple[SExp, str, str]] = []  # (symbol, old pin, new pin), applied to the old netlist only
+        renames: list[tuple[SExp, dict[str, str | None]]] = []  # (symbol, ``_new_numbers``), applied to the old netlist only
         added: dict[str, str] = {}  # lib_id -> "added" | "reused"
         for node, spec in chosen:
             ref, uid, lib_id = _ref(node), _uuid(node), spec["lib_id"]
@@ -2496,8 +2643,15 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             _swap_symbol_library(node, lib_id, [], {})
             new_pins = pin_positions(root, node, with_type=True)
             pairs, unmapped = _pair_pins(old_pins, new_pins, spec.get("pin_map", {}), who)
-            keep_uuid = {n["number"]: old_pin_uuids[o["number"]] for o, n in pairs if old_pin_uuids.get(o["number"])}
-            renames += [(node, o["number"], n["number"]) for o, n in pairs if o["number"] not in _NO_NUMBER and o["number"] != n["number"]]
+            _check_joined_pins(sheet, node, pairs, who)
+            other_units = _other_unit_numbers(entry, unit, new_pins)
+            absorbed, unmapped = _absorb(sheet, node, pairs, unmapped, new_pins, other_units)
+            extras += [{"type": "pin_not_joined", "reference": ref, "pin": number, "at": [p["x"], p["y"]] if p else None,
+                        "note": "the old pin of this number goes to another new pin, and the new pin of this number "
+                                + ("lies on another point" if p else "is in another unit")}
+                       for number, p in _not_joined(pairs, absorbed, new_pins, other_units)]
+            keep_uuid = {n["number"]: old_pin_uuids[o["number"]] for o, n in reversed(pairs) if old_pin_uuids.get(o["number"])}  # the first of several
+            renames.append((node, _new_numbers(pairs, absorbed, unmapped, new_pins)))
             _swap_symbol_library(node, lib_id, [p["number"] for p in new_pins], keep_uuid)
             _swap_check(node, snapshot, lib_id, who)
             outcome.changed.add(uid)
@@ -2508,6 +2662,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
                 taken_expected.append({"uuid": uid, "set": {n: ("" if v == "~" else v) for n, v in fields_taken.items()}, "remove": [],
                                        "keep": {n: v for n, v in before.items() if n not in fields_taken}})
 
+            fields_kept = {n: v for n, (v, _private) in _field_values(node).items() if n not in fields_taken and v.strip() not in ("", "~")}
             for o in unmapped:
                 found = _attached(sheet, (o["x"], o["y"]), node)
                 if found:
@@ -2535,7 +2690,8 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             report.append({
                 "reference": ref, "uuid": uid, "old_lib_id": old_lib_id, "lib_id": lib_id, "library_symbol": added[lib_id],
                 "at": _round_pt(x, y), "rotation": rot, "mirror": _mirror(node), "unit": unit,
-                "pin_map": pair_report, "library_fields_taken": fields_taken,
+                "pin_map": pair_report, "library_fields_taken": fields_taken, "fields_kept": fields_kept,
+                "absorbed_old_pins": [{"pin": o["number"], "name": o["name"], "with": m["number"], "new_pin": n["number"]} for o, m, n in absorbed],
                 "unmapped_old_pins": [{"pin": o["number"], "name": o["name"], "at": [o["x"], o["y"]]} for o in unmapped],
                 "pins": new_pins,
             })
@@ -2562,11 +2718,14 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         outcome.report = {
             "replaced": report, "count": len(report), "dropped_library_symbols": dropped, "kept_library_symbols": kept,
             "unmapped_wired_pins": unmapped_wired, "warnings": warnings,
-            "note": "uuid, reference, position, rotation, mirror, unit, properties and instance data are unchanged; wires are not moved, "
-                    "so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed"}
+            "note": "uuid, reference, position, rotation, mirror, unit, instance data and every property not in library_fields_taken are unchanged; "
+                    "wires are not moved, so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed; fields_kept lists the filled "
+                    "fields that still hold the text of the old part (Value and order numbers too): change them with set_properties"}
 
         def compare(before: dict[str, frozenset], after: dict[str, frozenset], removed: set[str]) -> list[dict]:
-            numbers = {(ref, old): (ref, new) for node, old, new in renames for ref in (sheet.told.refs(node) if sheet.told else [])}
+            by_ref = {ref: new for node, new in renames for ref in (sheet.told.refs(node) if sheet.told else [])}
+            numbers = {(ref, pin): (ref, pin + _DROPPED if by_ref[ref][_bare(pin)] is None else by_ref[ref][_bare(pin)])
+                       for nodes in before.values() for ref, pin in nodes if _bare(pin) in by_ref.get(ref, {})}
             return [*extras, *compare_nets(_renumber(before, numbers), after, removed)]
 
         outcome.compare = compare
@@ -2615,7 +2774,7 @@ def _property_value(spec: Any, where: str) -> tuple[str, bool | None]:
     hidden = None
     if isinstance(spec, dict):
         if "value" not in spec or set(spec) - {"value", "hidden"}:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be a string or an object with 'value' and optionally 'hidden', got {spec!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be a string or an object with 'value' and optionally 'hidden', got {spec!r}{spec_check.hint(spec, ('value', 'hidden'))}")
         value = spec["value"]
         if "hidden" in spec:
             hidden = spec["hidden"]
@@ -2641,7 +2800,7 @@ def _reference_hidden_only(spec: Any, where: str) -> bool:
             f"{where}: the Reference text cannot be set here (fix_annotation owns references); only its visibility, "
             f"as {{\"hidden\": true|false}}; nothing was written")
     if not isinstance(spec, dict) or set(spec) != {"hidden"} or not isinstance(spec["hidden"], bool):
-        raise SheetAuthoringError("invalid_spec", f"{where} must be exactly {{\"hidden\": true|false}}, got {spec!r}")
+        raise SheetAuthoringError("invalid_spec", f"{where} must be exactly {{\"hidden\": true|false}}, got {spec!r}{spec_check.hint(spec, ('hidden',))}")
     return spec["hidden"]
 
 
@@ -2653,7 +2812,7 @@ def _check_property_items(items: Any) -> list[dict]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _PROPERTY_ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_PROPERTY_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_PROPERTY_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _PROPERTY_ITEM_KEYS)}")
         if ("reference" in item) == ("uuid" in item):
             raise SheetAuthoringError("invalid_spec", f"{where} needs exactly one of 'reference' and 'uuid'")
         key = "reference" if "reference" in item else "uuid"

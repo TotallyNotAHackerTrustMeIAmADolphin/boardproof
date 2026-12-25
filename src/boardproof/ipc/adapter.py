@@ -48,6 +48,7 @@ reaches the same conclusion; docs/ARCHITECTURE.md records it).
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
@@ -470,7 +471,8 @@ class IpcBackend:
         from kipy.geometry import Angle, Vector2
 
         by_reference = {}
-        for fp in board.get_footprints():
+        footprints = list(board.get_footprints())
+        for fp in footprints:
             ref = _field_text(getattr(fp, "reference_field", None))
             if ref:
                 by_reference[ref] = fp
@@ -482,6 +484,8 @@ class IpcBackend:
                 "reason": f"no footprint on the live board with reference(s): {sorted(missing)}",
                 "known_references": sorted(by_reference),
             }
+        if ambiguous := ambiguous_targets([m["reference"] for m in moves], [_ipc_footprint_row(fp) for fp in footprints]):
+            return ambiguous
 
         def _stage() -> None:
             changed = []
@@ -717,17 +721,16 @@ class IpcBackend:
         except IpcUnavailableError as exc:
             return exc.to_dict()
         try:
+            items: dict[str | None, list[Any]] = {}
             if document == "pcb":
-                items = {
-                    _field_text(getattr(fp, "reference_field", None)): fp
-                    for fp in doc.get_footprints()
-                }
+                for fp in doc.get_footprints():  # every one that carries the reference (issue 612)
+                    items.setdefault(_field_text(getattr(fp, "reference_field", None)), []).append(fp)
             else:
                 items = {
-                    _field_text(getattr(sym, "reference_field", None)): sym
+                    _field_text(getattr(sym, "reference_field", None)): [sym]
                     for sym in doc.get_symbols()
                 }
-            matched = [items[r] for r in refs if r in items]
+            matched = [item for r in refs for item in items.get(r, [])]
             missing = [r for r in refs if r not in items]
             doc.clear_selection()
             if matched:
@@ -749,6 +752,30 @@ def _ipc_position(position: Any) -> dict:
     return {
         "x_mm": _nm_to_mm(getattr(position, "x", None)),
         "y_mm": _nm_to_mm(getattr(position, "y", None)),
+    }
+
+
+def ambiguous_targets(references: Iterable[str], rows: Sequence[dict]) -> dict | None:
+    """The refusal of a move when a reference in ``references`` does not name one footprint of the live board (``rows``:
+    ``_ipc_footprint_row`` of each): several carry it, or another one has the uuid KiCad finds it by (issue 612). ``which``
+    lists them; it has no ``copy``, because KiCad does not say that it lists its footprints in the order of the file."""
+    wanted = set(references)
+    refs = Counter(r["reference"] for r in rows)
+    uuids = Counter(r["uuid"] for r in rows if r["uuid"])
+    shared = {ref for ref in wanted if refs[ref] > 1}
+    twice = {r["uuid"] for r in rows if r["reference"] in wanted and uuids[r["uuid"]] > 1}
+    if not shared and not twice:
+        return None
+    why = [f"several footprints on the live board carry the reference(s) {sorted(shared)}"] if shared else []
+    why += [f"several footprints on the live board have the uuid(s) {sorted(twice)}"] if twice else []
+    return {
+        "status": "error",
+        "code": "ambiguous_reference",
+        "reason": "; ".join(why) + ": nothing was moved",
+        "which": [
+            {"reference": r["reference"], "copies": refs[r["reference"]], "uuid": r["uuid"], "at_page_mm": [r["x_mm"], r["y_mm"]]}
+            for r in rows if r["reference"] in shared or r["uuid"] in twice
+        ],
     }
 
 

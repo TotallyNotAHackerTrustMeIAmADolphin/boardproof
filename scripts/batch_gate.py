@@ -28,6 +28,7 @@ RED, never silence, when:
 - nothing passed, or the tests that ran (passed, failed, skipped, xfailed, xpassed) do not account
   for every selected test, which also makes a module-level skip
   (``pytest.skip(allow_module_level=True)``) RED: its file's tests are never counted;
+- an ``INTERNALERROR``, a crashed worker or an early stop in the output, also after exit code 0 (``run_faults``, issue 653);
 - a skip that ``scripts/known-skips.toml`` does not allow (by test file and reason prefix, at most
   ``max`` times), or skip lines that do not add up to the summary's count;
 - a timeout; a pytest exit code other than 0 and 1; exit 1 without failure ids or exit 0 with them;
@@ -212,6 +213,12 @@ _COLLECT_ONLY = re.compile(r"^(\d+)(?:/(\d+))? tests? collected\b")
 _WORKERS = re.compile(r"^(\d+) workers? \[(\d+) items?\]\s*$")
 _FINAL = re.compile(r"^=+ (.*\bin [\d.]+s\b.*?) =+\s*$")
 _TICKET = re.compile(r"#.*\bticket\s+\d+", re.I)
+_INTERNAL_ERROR = re.compile(r"^INTERNALERROR>", re.M)
+# xdist writes one of these whole lines for every worker that dies (its "node down" stands behind the progress dots)
+_WORKER_DOWN = re.compile(r"^(?:replacing crashed worker gw\d+|worker gw\d+ crashed and worker restarting disabled"
+                          r"|maximum crashed workers reached: \d+)\s*$", re.M)
+# pytest's banner for a run that was stopped: an exit (its text may have several lines), Ctrl+C, --maxfail
+_STOPPED = re.compile(r"^!+ (?:\S*\bExit: |.* !+\s*$)", re.M)
 
 
 # --------------------------------------------------------------------------- parsing
@@ -299,6 +306,44 @@ def final_summary(output: str) -> str | None:
 def summary_count(summary: str, word: str) -> int:
     m = re.search(rf"(\d+) {word}\b", summary)
     return int(m.group(1)) if m else 0
+
+
+def run_faults(rc: int, output: str) -> list[str]:
+    """Why a finished pytest run proves nothing, whatever its exit code says; empty for a run whose every
+    selected test has a result. The one check of ``run_gate`` and ``scripts/run_tests.py`` (issue 653).
+
+    pytest's own 0 is not enough: pytest-xdist 3.9.0 prints a worker's ``INTERNALERROR`` (a test report it cannot
+    send, for example with a lone surrogate) or replaces a worker that died between tests, and still returns 0.
+    Known limit: the summary also counts skips that belong to no selected test or to one that has a result
+    already (a file skipped as a whole, a skip in a fixture's teardown). They make the counts differ, which is a
+    fault too; where they balance a lost test out, only the other checks here can see the loss."""
+    faults = []
+    if _INTERNAL_ERROR.search(output):
+        faults.append("INTERNALERROR in the output")
+    if _WORKER_DOWN.search(output):
+        faults.append("a worker crashed")
+    if _STOPPED.search(output):
+        faults.append("the run was stopped early")
+    summary = final_summary(output)
+    if summary is None:
+        return [*faults, "no final summary line"]
+    workers, collected = workers_line(output), collected_line(output)
+    if workers is None and collected is None:
+        faults.append("no line with the number of collected tests")
+    else:
+        selected = workers[1] if workers else collected_counts(collected)[2]
+        ran = sum(summary_count(summary, w) for w in ("passed", "failed", "skipped", "xfailed", "xpassed"))
+        errors = summary_count(summary, "errors?")
+        if ran > selected or ran + errors < selected:
+            faults.append(f"{selected} tests selected, but {ran} ran ({errors} errors)")
+        elif not workers and re.search(r" / \d+ skipped", collected):
+            faults.append("a file was skipped as a whole, so the counts prove nothing")
+    if not summary_count(summary, "passed"):
+        faults.append("nothing passed")
+    failed = summary_count(summary, "failed") + summary_count(summary, "errors?")
+    if rc == 0 and failed:
+        faults.append(f"pytest exit code 0, but the summary counts {failed} failures and errors")
+    return faults
 
 
 @dataclass
@@ -621,7 +666,6 @@ def run_gate(
     if cf != "pyproject.toml":
         res.reasons.append(f"configfile is {cf or 'missing'}, not pyproject.toml")
     summary = final_summary(out)
-    selected = None
     if workers > 1:
         # xdist prints no "collected" line and no deselected count (observed, pytest-xdist 3.8.0): the
         # selected count is the workers line's, checked against the full collection less the
@@ -650,16 +694,11 @@ def run_gate(
         if coll is None:
             res.reasons.append("no collected line")
         else:
-            total, deselected, selected = collected_counts(coll)
+            _, deselected, _ = collected_counts(coll)
             if network is not None and deselected != network:
                 res.reasons.append(f"{deselected} deselected, but {network} tests are marked network")
-    if selected is not None and summary is not None and rc in (0, 1):
-        ran = sum(summary_count(summary, w) for w in ("passed", "failed", "skipped", "xfailed", "xpassed"))
-        errors = summary_count(summary, "errors?")
-        if ran > selected or ran + errors < selected:
-            res.reasons.append(f"{selected} tests selected, but {ran} ran ({errors} errors)")
-    if summary is not None and summary_count(summary, "passed") == 0:
-        res.reasons.append("nothing passed")
+    if rc in (0, 1):  # any other code is RED below
+        res.reasons += run_faults(rc, out)
 
     # Skips.
     skipped = skip_counts(out)
@@ -691,14 +730,11 @@ def run_gate(
         res.reasons.append("pytest exit code 1 without failure ids")
     elif rc == 0 and ids:
         res.reasons.append("pytest exit code 0 with failure ids")
-    if rc in (0, 1):
-        if summary is None:
-            res.reasons.append("no final summary line")
-        else:
-            expected = summary_count(summary, "failed") + summary_count(summary, "errors?")
-            if expected != len(ids):
-                res.reasons.append(f"{len(ids)} failure lines, summary says {expected}")
-                say(f"RED: {len(ids)} FAILED/ERROR lines parsed, but the summary counts {expected}")
+    if rc in (0, 1) and summary is not None:
+        expected = summary_count(summary, "failed") + summary_count(summary, "errors?")
+        if expected != len(ids):
+            res.reasons.append(f"{len(ids)} failure lines, summary says {expected}")
+            say(f"RED: {len(ids)} FAILED/ERROR lines parsed, but the summary counts {expected}")
 
     failing = sorted(set(ids))
     known_set = set(known.ids)

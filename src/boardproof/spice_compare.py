@@ -22,7 +22,7 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any
-from boardproof import write_layer
+from boardproof import spec_check, write_layer
 
 # Element letter -> number of nodes after the name (X: variable, K and others: not read).
 _NODE_COUNT = {
@@ -246,9 +246,8 @@ def _validate_mapping(mapping: Any) -> tuple[dict[str, str], list[str], dict[str
         return {}, [], {}
     if not isinstance(mapping, dict):
         raise SpiceCompareError("invalid_spec", "mapping must be an object with the optional keys names, ignore, pin_map")
-    unknown = sorted(set(mapping) - {"names", "ignore", "pin_map"})
-    if unknown:
-        raise SpiceCompareError("invalid_spec", f"unknown mapping key(s) {unknown}; allowed: names, ignore, pin_map")
+    if unknown := spec_check.unknown(mapping, ("names", "ignore", "pin_map")):
+        raise SpiceCompareError("invalid_spec", f"mapping has {unknown}")
     names = mapping.get("names", {})
     if not isinstance(names, dict) or not all(isinstance(k, str) and isinstance(v, str) and k and v for k, v in names.items()):
         raise SpiceCompareError("invalid_spec", "mapping.names must be {simulation name: schematic reference} with non-empty text")

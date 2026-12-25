@@ -29,7 +29,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, write_layer
+from boardproof import sheet_authoring, sheet_editing as se, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 _ITEM_KEYS = {"x", "y", "text", "rotation", "size", "justify"}
@@ -51,7 +51,7 @@ def _check_items(items: Any) -> list[dict]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _ITEM_KEYS)}")
         for key in ("x", "y", "text"):
             if key not in item:
                 raise SheetAuthoringError("invalid_spec", f"{where} needs {key!r}")

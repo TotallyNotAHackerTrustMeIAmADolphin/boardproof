@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, write_layer
+from boardproof import sheet_authoring, sheet_editing as se, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 _SELECTOR_KEYS = {"references", "uuids", "pins"}
@@ -61,7 +61,7 @@ def _parse(selectors: Any) -> list[dict[str, Any]]:
     for i, sel in enumerate(selectors):
         if not isinstance(sel, dict) or not sel or set(sel) - _SELECTOR_KEYS or not (sel.get("references") or sel.get("uuids")):
             raise SheetAuthoringError(
-                "invalid_spec", f"selectors[{i}] must be an object with references and/or uuids (non-empty lists) and optionally pins, keys from {sorted(_SELECTOR_KEYS)}, got {sel!r}")
+                "invalid_spec", f"selectors[{i}] must be an object with references and/or uuids (non-empty lists) and optionally pins, keys from {sorted(_SELECTOR_KEYS)}, got {sel!r}{spec_check.hint(sel, _SELECTOR_KEYS)}")
         for key in ("references", "uuids"):
             if key in sel and not (isinstance(sel[key], list) and sel[key] and all(isinstance(v, str) and v for v in sel[key])):
                 raise SheetAuthoringError("invalid_spec", f"selectors[{i}].{key} must be a non-empty list of non-empty strings")

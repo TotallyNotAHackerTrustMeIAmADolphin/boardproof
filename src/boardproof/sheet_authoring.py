@@ -33,7 +33,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, sheet_tree, write_layer
+from boardproof import _self_check, kicad_cli, sheet_tree, spec_check, write_layer
 
 SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli sch upgrade`
 GENERATOR = "eeschema"
@@ -325,7 +325,7 @@ def _create_sheets(root: Path, specs: list[dict]) -> dict[str, Any]:
     targets: list[tuple[Path, str | None]] = []
     for i, spec in enumerate(specs):
         if not isinstance(spec, dict) or set(spec) - {"file", "title"}:
-            raise SheetAuthoringError("invalid_spec", f"specs[{i}] must be {{file, title?}}, got {spec!r}")
+            raise SheetAuthoringError("invalid_spec", f"specs[{i}] must be {{file, title?}}, got {spec!r}{spec_check.hint(spec, ('file', 'title'))}")
         target = _sheet_path(root.parent, tree.project_dir, spec.get("file"), f"specs[{i}].file")
         title = spec.get("title")
         if title is not None:
@@ -374,7 +374,7 @@ def _plan_pins(spec: dict, where: str, width: float, height: float) -> list[dict
     for j, pin in enumerate(pins):
         here = f"{where}.pins[{j}]"
         if not isinstance(pin, dict) or set(pin) - {"name", "direction", "side", "offset"}:
-            raise SheetAuthoringError("invalid_spec", f"{here} must be {{name, direction, side?, offset?}}, got {pin!r}")
+            raise SheetAuthoringError("invalid_spec", f"{here} must be {{name, direction, side?, offset?}}, got {pin!r}{spec_check.hint(pin, ('name', 'direction', 'side', 'offset'))}")
         name = _name(pin.get("name"), f"{here}.name")
         if name in seen:
             raise SheetAuthoringError("invalid_spec", f"{here}: pin name {name!r} is used twice in this sheet symbol")
@@ -419,7 +419,7 @@ def _plan_sheet(spec: Any, i: int, parent_dir: Path, project_dir: Path) -> dict[
     where = f"specs[{i}]"
     allowed = {"file", "name", "x", "y", "width", "height", "pins"}
     if not isinstance(spec, dict) or set(spec) - allowed:
-        raise SheetAuthoringError("invalid_spec", f"{where} must hold only {sorted(allowed)}, got {spec!r}")
+        raise SheetAuthoringError("invalid_spec", f"{where} must hold only {sorted(allowed)}, got {spec!r}{spec_check.hint(spec, allowed)}")
     file = _sheet_path(parent_dir, project_dir, spec.get("file"), f"{where}.file")
     name = _name(spec.get("name") if spec.get("name") is not None else Path(file).stem, f"{where}.name")
     x, y = _number(spec, "x", where), _number(spec, "y", where)

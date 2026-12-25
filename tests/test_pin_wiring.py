@@ -179,6 +179,27 @@ def test_connect_pins_corrupted_write_is_refused(tmp_path, tools, monkeypatch):
     assert _bytes(sch) == before
 
 
+def test_the_staged_check_fires_when_the_tool_adds_a_node_it_did_not_report(tmp_path, tools, monkeypatch):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])
+    real = sheet_editing.Outcome
+
+    class Sink(set):
+        def add(self, item):  # the tool reports nothing it added
+            return None
+
+    class Quiet(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.added = Sink()
+
+    monkeypatch.setattr(sheet_editing, "Outcome", Quiet)
+    before = _bytes(sch)
+    result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "is new" in result["reason"], result
+    monkeypatch.undo()
+    assert _bytes(sch) == before
+
+
 # --------------------------------------------------------------------------- review round: asked per spec, snap false, connectors, wire guards
 
 

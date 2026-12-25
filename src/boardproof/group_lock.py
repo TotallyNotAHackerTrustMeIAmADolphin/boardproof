@@ -3,8 +3,8 @@
 A group is locked in two places: its own ``(locked yes)`` token and the ``(locked yes)`` of each member
 footprint (``placement_anchor.set_locked``, the same write ``lock_footprints`` makes). This pair sets both
 for the groups named by name or uuid. Members are read with ``board_groups`` (one reader, extended with
-``resolve``): a group that holds a nested group, a member uuid that matches nothing, or whose name is shared
-by several groups, is refused whole and listed, never partly changed. Other members (tracks, vias, text) keep
+``resolve``): a group that holds a nested group, a member uuid that matches nothing or does not
+name one item (``board_groups.member_ambiguity``), or whose name or uuid is shared by several groups, is refused whole and listed, never partly changed. Other members (tracks, vias, text) keep
 their own state; they are counted in the proposal so the gap is visible.
 
 Self-check: the saved revision is parsed again; every top-level node outside the changed footprints and groups
@@ -32,8 +32,9 @@ _MAX_COPY_BYTES = 512 * 1024 * 1024
 GROUP_LOCK_SENTENCE = (
     "Sets or clears the lock on whole groups, named by group name or uuid: the group's own lock flag and the lock "
     "of each member footprint, nothing else (positions, nets and member lists stay). A group that holds a nested "
-    "group, names a member that is not on the board, or shares its name with another group is refused and listed "
-    "with the reason. Tracks, vias and text in a group keep their own state. The confirm reloads the written copy "
+    "group, names a member that is not on the board, has a member whose uuid does not name one item "
+    "(several items have it, the item has several uuids, or KiCad is not known to read it: ambiguous_reference, which lists the footprints), or shares its name or uuid with another group is refused and listed "
+    "with the reason. Where several footprints share a reference, which tells the ones meant apart (copy, uuid, at_page_mm). Tracks, vias and text in a group keep their own state. The confirm reloads the written copy "
     "and checks that only those lock flags changed."
 )
 
@@ -59,16 +60,17 @@ def _set_group_locked(group: Any, locked: bool) -> None:
 def _plan(pcb: Path, groups: list[str], locked: bool) -> dict:
     root = write_layer.load(pcb)
     entries = board_groups.resolve(root)
+    held, ids, namesakes = board_groups.holders(root), placement_anchor.identities(root), placement_anchor.namesakes(root)
     plan: list[dict] = []
     refused: list[dict] = []
     for ident in dict.fromkeys(groups):
-        hits = [e for e in entries if e["uuid"] == ident] or [e for e in entries if e["name"] == ident]
-        if len(hits) != 1:
-            why = "no group with this name or uuid" if not hits else f"{len(hits)} groups share this name: use a uuid"
+        g, why = board_groups.find(entries, ident, held)
+        if g is None:
             refused.append({"group": ident, "reason": why})
             continue
-        g = hits[0]
-        if g["nested_groups"]:
+        if unclear := board_groups.member_ambiguity(g, held, ids):
+            refused.append({"group": ident, **unclear})
+        elif g["nested_groups"]:
             refused.append({"group": ident, "reason": f"it holds nested group(s) {g['nested_groups']}: name them one by one"})
         elif g["unresolved"]:
             refused.append({"group": ident, "reason": f"member uuid(s) {g['unresolved']} match nothing on the board"})
@@ -84,6 +86,7 @@ def _plan(pcb: Path, groups: list[str], locked: bool) -> dict:
                     "footprints": sorted(raw_geometry.reference_of(f) for f in fps),
                     "footprint_uuids": sorted(raw_geometry.direct_uuid(f) for f in fps),
                     "other_members_unchanged": g["other_members"],
+                    **board_groups.which_of(fps, namesakes),
                 }
             )
     return {"groups": plan, "refused": refused}

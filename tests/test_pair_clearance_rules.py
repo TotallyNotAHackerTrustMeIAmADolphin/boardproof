@@ -133,6 +133,16 @@ def test_kicad_not_loading_the_written_file_fails_the_self_check(board: Path, tm
     assert not (tmp_path / "rev").exists()
 
 
+def test_changed_hand_written_text_fails_the_reload_comparison(board: Path, tmp_path: Path, monkeypatch) -> None:
+    put_rules(board, HAND)
+    real = dru.with_pairs
+    monkeypatch.setattr(dru, "with_pairs", lambda text, pairs: real(text.replace("must survive", "altered"), pairs))
+    proposal = board_rules.propose_board_rules(board, pair_clearances=PAIR, output_dir=tmp_path / "rev")
+    result = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=probe_drc)
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert not (tmp_path / "rev").exists()
+
+
 # --- review round 1 (issue 131) -------------------------------------------------------------------
 
 def test_removing_a_pair_rule_that_raised_the_clearance_is_a_loosening_without_allow_loosen(board: Path, tmp_path: Path) -> None:
@@ -159,3 +169,11 @@ def test_floor_is_the_larger_of_the_old_and_the_new_class_clearance(board: Path)
         pair_clearances=[{"a": "Mains", "b": "Sense", "clearance": 0.15}],
     )
     assert [x for x in lowered["loosened"] if x.get("kind") == "pair_clearance"][0]["before"] == 0.2
+
+
+def test_a_probe_that_cannot_conclude_still_refuses_a_defect_the_parser_sees(board: Path, tmp_path: Path, monkeypatch) -> None:
+    put_rules(board, '(version 1)\n(rule "broken" (constraint clearance (min 0.5)))\n')
+    monkeypatch.setattr(dru, "load_probe", lambda *a, **k: {"loaded": None, "reason": "no target"})
+    proposal = board_rules.propose_board_rules(board, pair_clearances=PAIR, output_dir=tmp_path / "rev")
+    result = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=probe_drc)
+    assert result["ok"] is False and result["code"] == "write_not_verified" and not (tmp_path / "rev").exists()

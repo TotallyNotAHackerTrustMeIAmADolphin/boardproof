@@ -10,6 +10,7 @@ registered tool forwards (guarded below).
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import struct
 import zlib
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import part_adoption as pa
 from boardproof import write_layer
@@ -42,6 +44,7 @@ BOX = (
     "#VRML V2.0 utf8\nTransform {{ translation 0 0 {z} children [ Shape {{ appearance Appearance {{ material "
     "Material {{ diffuseColor 0.8 0.1 0.1 }} }} geometry Box {{ size 1 0.5 {h} }} }} ] }}\n"
 )
+EMPTY_MODEL = "#VRML V2.0 utf8\nGroup { children [ ] }\n"
 
 
 def _q(value: str) -> SExp:
@@ -106,6 +109,13 @@ def project(tmp_path: Path) -> Path:
     return path
 
 
+def _digest(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*")) if p.is_file()
+    }  # fmt: skip
+
+
 COMMON = {"license": "CC-BY-SA-4.0 (as the user states)", "source": "easyeda2kicad", "source_version": "1.0.1"}
 
 
@@ -114,6 +124,15 @@ def _propose(project: Path, parts: list[dict], out: Path, **kwargs) -> dict:
 
 
 # --------------------------------------------------------------------------- propose
+
+
+def test_a_value_of_the_wrong_type_is_refused_and_never_replaced_by_the_default(project: Path, tmp_path: Path) -> None:
+    """Issue 638: a licence given as a list was dropped and the call-level licence proposed in its place."""
+    part = {**_part_assets(tmp_path, "C100"), "license": ["GPL-3.0"], "source": 5, "source_version": 6.0, "datasheet": 9}
+    result = _propose(project, [part], tmp_path / "out")
+    assert result["status"] == "blocked" and not result.get("revision_token")
+    for key in ("license", "source", "source_version", "datasheet"):
+        assert f"parts[0].{key} must be a text" in str(result), key
 
 
 @pytest.mark.parametrize(
@@ -267,6 +286,12 @@ def test_png_reader_refuses_what_it_cannot_measure(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- the tools
 
 
+def _tools() -> dict:
+    mcp = MCPServer("test")
+    names = library_toolset.build(mcp)
+    return names, {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
 def test_no_registered_tool_forwards_a_render_seam() -> None:
     import ast
 
@@ -286,6 +311,23 @@ def test_no_registered_tool_forwards_a_render_seam() -> None:
 # tests make _write intend the wrong thing, consistently, so the self-check passes and only the gate fires.
 
 
+@needs_cli
+def test_a_symbol_lcsc_that_differs_from_the_part_fails_the_properties_check(project: Path, tmp_path: Path, monkeypatch) -> None:
+    real_write = pa._write
+
+    def write_other_id(src, tmp, payload):
+        state = real_write(src, tmp, payload)
+        state["expected"][0]["lcsc_id"] = "C999"  # the symbol still says C100
+        return state
+
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    monkeypatch.setattr(pa, "_write", write_other_id)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    problem = next(p for p in result["problems"] if p["check"] == "mandatory_properties")
+    assert "LCSC" in problem["detail"]
+
+
 def test_expand_accepts_only_a_plain_path_below_kiprjmod(tmp_path: Path) -> None:
     assert pa._expand("${KIPRJMOD}/lib/m.wrl", tmp_path) == tmp_path / "lib" / "m.wrl"
     for bad in ("${KIPRJMOD}/../x", "${KIPRJMOD}/lib/../../x", "${KIPRJMOD}/./x", "${KIPRJMOD}/C:/x", "${KIPRJMOD}/", "${KIPRJMOD}//x", "C:/x", "../x", "/x", ""):
@@ -295,6 +337,35 @@ def test_expand_accepts_only_a_plain_path_below_kiprjmod(tmp_path: Path) -> None
 def test_expand_refuses_other_shapes_that_are_long_enough_to_slip_past_the_prefix_cut(tmp_path: Path) -> None:
     for bad in ("/abs/long/dir/x/model.wrl", "C:/models/abc/def/model.wrl", "../../../../models/model.wrl"):
         assert pa._expand(bad, tmp_path) is None, bad
+
+
+def _change_payload(monkeypatch, edit) -> None:
+    real_write = pa._write
+
+    def write_edited(src, tmp, payload):
+        edit(payload)
+        return real_write(src, tmp, payload)
+
+    monkeypatch.setattr(pa, "_write", write_edited)
+
+
+@needs_cli
+def test_a_source_without_a_version_fails_the_properties_check(project: Path, tmp_path: Path, monkeypatch) -> None:
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    _change_payload(monkeypatch, lambda payload: payload["parts"][0]["properties"].update(Source="easyeda2kicad"))
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert "Source" in next(p for p in result["problems"] if p["check"] == "mandatory_properties")["detail"]
+
+
+@needs_cli
+@pytest.mark.parametrize("ref", ["elsewhere:Nope", "elsewhere:R_C100"])  # unknown name; right name under another library
+def test_a_footprint_property_naming_no_library_footprint_fails_the_properties_check(project: Path, tmp_path: Path, monkeypatch, ref: str) -> None:
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    _change_payload(monkeypatch, lambda payload: payload["parts"][0]["properties"].update(Footprint=ref))
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert "Footprint" in next(p for p in result["problems"] if p["check"] == "mandatory_properties")["detail"]
 
 
 # --------------------------------------------------------------------------- follow-ups of ticket 38 (issue 50)
@@ -314,6 +385,12 @@ def _tall_png(width: int, first_row: int, last_row: int, height: int = 240) -> b
     clear = bytes(4 * width)
     rows = [opaque if first_row <= y <= last_row else clear for y in range(height)]
     return _png(width, height, rows, [0] * height)
+
+
+CLIPPED_SENTENCE = (
+    "A body height the render cut off at the image edge is reported as clipped (an at-least figure, never a "
+    "measurement); a cut-off sink, or a cut-off rise below the needed height, is incomplete."
+)
 
 
 def test_a_padless_footprint_is_blocked_before_a_clipped_render_could_make_it_incomplete(
@@ -538,6 +615,9 @@ def test_the_tail_intervals_are_the_x_extents_of_the_thru_hole_pads() -> None:
 
 
 # real parts of the stock KiCad libraries (skipped where a part of them is not installed)
+
+NO_FOOTPRINTS = "the stock KiCad footprint libraries are not installed"
+NO_3D_MODELS = "the stock KiCad 3D models are not installed"  # an own package; scripts/known-skips.toml allows it
 
 
 STOCK_PARTS = [

@@ -19,7 +19,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import sheet_editing as se
-from boardproof import write_layer
+from boardproof import spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 FLAGS = ("in_bom", "dnp", "on_board")
@@ -40,7 +40,7 @@ def _check_items(items: Any) -> list[dict]:
             raise SheetAuthoringError(
                 "invalid_spec", f"{where}: exclude_from_sim is not offered: no kicad-cli netlist field shows it, so the write could not be read back")
         if set(item) - _ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _ITEM_KEYS)}")
         if ("reference" in item) == ("uuid" in item):
             raise SheetAuthoringError("invalid_spec", f"{where} needs exactly one of 'reference' and 'uuid'")
         key = "reference" if "reference" in item else "uuid"

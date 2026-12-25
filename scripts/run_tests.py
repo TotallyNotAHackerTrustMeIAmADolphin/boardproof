@@ -9,12 +9,16 @@ is read before the run, so an option that changes the import path (``-o pythonpa
 (``batch_gate.run_lock``) is the one the batch gate and ``scripts/builder_check.sh`` take; it covers the
 worktrees of one clone, not a second clone on the same machine.
 
+A run is a pass only when pytest returned 0 and ``batch_gate.run_faults`` (shared with the gate) finds nothing;
+otherwise one line names the reason.
+
 Exit code: pytest's own, or
 - 2: bad arguments, a path outside this worktree included (also pytest's code for an interrupted run);
 - 75: another run held the lock for the whole ``--wait``; the holder is named and nothing ran;
 - 76: not counted, whatever pytest's own code was: ``boardproof`` or pytest's ``rootdir:`` is not this
-  worktree's, there is no rootdir or summary line (``-q`` hides both), no test passed although pytest
-  exited 0 (``--collect-only``, all skipped), or the lock or the log could not be used;
+  worktree's, there is no rootdir or summary line (``-q`` hides both), pytest exited 0 although no test passed
+  (``--collect-only``, all skipped), the counts of selected tests and results differ, a worker crashed, the
+  run was stopped early or the log holds an ``INTERNALERROR``, or the lock or the log could not be used;
 - 124: the ``--timeout`` was reached; a stopped run is no result.
 
 The defaults for the wait and the time limit fit together into the 600 s limit of an agent's foreground command.
@@ -74,9 +78,12 @@ def _run(python: str, args: list[str], timeout: float, fd: int) -> int:
     if summary is None or not gate.same_path(rootdir or os.devnull, root):
         print(f"NOT COUNTED: no rootdir line of {root} or no summary line (pytest exit code {rc})")
         return NOT_COUNTED
-    if rc == 0 and not gate.summary_count(summary, "passed"):
-        print("NOT COUNTED: no test passed")
+    faults = gate.run_faults(rc, out)
+    if rc == 0 and faults:
+        print(f"NOT COUNTED: {'; '.join(faults)} (pytest exit code 0)")
         return NOT_COUNTED
+    if rc != 0:
+        print(f"NOT A PASS: {'; '.join([f'pytest exit code {rc}', *faults])}")
     return rc
 
 

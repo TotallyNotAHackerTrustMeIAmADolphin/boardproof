@@ -21,7 +21,7 @@ Proof (``_check``), at propose on a scratch copy and again in the confirm self-c
 moved into place: ``check_changed_copper`` on the changed tracks is complete with no violation and no ``rule_dependent``
 row, and a kicad-cli DRC on the stored zone fill (never a refill) shows no finding of any severity that the source did
 not list in the same words and place (``drc_compare``, finding by finding; a free end of a changed track is worded with
-the track's length, so it counts as new) and the same number of unconnected pairs on every net. At propose a jog
+the track's length, so it counts as new), the same number of unconnected pairs on every net and none that opened (``net_groups``). At propose a jog
 such a problem names is taken out and listed; at confirm any problem means nothing is written. A DRC
 check that the project ignores and that is not one of ``UNAFFECTED_CHECKS``, or a list KiCad cut at its limit, is no proof.
 
@@ -43,12 +43,14 @@ from boardproof import (
     checkpoint,
     drc_compare,
     dru,
+    net_groups,
     raw_geometry,
+    rule_files,
     track_bundles,
     write_layer,
 )
 from boardproof import track_edit as te
-from boardproof.bundle_pitch import _unconnected
+from boardproof.net_groups import counts, open_links
 from boardproof.changed_copper import _read_items, check_changed_copper
 from boardproof.dangling_copper import _drc
 from boardproof.placement_anchor import is_locked
@@ -102,7 +104,10 @@ class _NetHold:
 
     def __init__(self, src: Path, nets: set[str], protect: list[str]) -> None:
         self.nets, self.protect = nets, set(protect)
-        self.data = board_rules._read_project(src.with_suffix(".kicad_pro"))
+        data, why = rule_files.load_clearances(src.with_suffix(".kicad_pro"))
+        if data is None:
+            raise ValueError(why)  # not a RawGeometryError: the project is at fault, not the board
+        self.data = data
         text, problem = board_rules._rules_text(src)
         rules, _version, problems = dru.parse(text) if text is not None else ([], None, [])
         if problem or problems:
@@ -283,7 +288,7 @@ def _edit(picks: list[dict]) -> dict:
 
 
 def _measure(pcb: Path, drc: Any) -> dict:
-    """One DRC run on the stored fill, in the form ``compare_drc_results`` takes, plus the unconnected pairs per net."""
+    """One DRC run on the stored fill, in the form ``compare_drc_results`` takes, plus the joined copper of the nets with unconnected pairs."""
     report = _drc(drc, pcb, False)
     ignored = report.get("ignored_checks")
     if not isinstance(ignored, list) or not isinstance(report.get("violations"), list):
@@ -293,10 +298,10 @@ def _measure(pcb: Path, drc: Any) -> dict:
     if off:
         raise checkpoint.NotVerified(f"the project ignores DRC checks this change could break, so they did not run: {off}",
                                      [checkpoint.mismatch(pcb.name, "ignored checks", "none of these", off)])
-    # A new finding of any severity counts, so a cut list of any kind refuses. The unconnected pairs are compared per net below: KiCad
-    # may name other ends of the same open pair.
+    # A new finding of any severity counts, so a cut list of any kind refuses. The unconnected pairs are compared by the copper they
+    # leave apart (``net_groups``): KiCad may name other ends of the same open pair.
     root = write_layer.load(pcb)
-    return {"run": drc_compare.judged_run(report, pcb, root, warnings=True), "unconnected": _unconnected(report, root)}
+    return {"run": drc_compare.judged_run(report, pcb, root, warnings=True), "unconnected": open_links(report, pcb, root)}
 
 
 def _copper_problems(pcb: Path, uuids: list[str]) -> tuple[list[dict], dict]:
@@ -317,17 +322,19 @@ def _copper_problems(pcb: Path, uuids: list[str]) -> tuple[list[dict], dict]:
 def _drc_problems(before: dict, after: dict) -> list[dict]:
     problems = [{"uuids": {str(i.get("uuid")) for i in v["items"]}, "nets": set(),
                  "text": f"DRC finding the source does not list in this form: {v['type']} ({v['severity']}): {v['description']}"} for v in drc_compare.new_findings(before["run"], after["run"], "DRC")]
-    a, b = before["unconnected"], after["unconnected"]
+    a, b = counts(before["unconnected"]), counts(after["unconnected"])
+    problems += [{"uuids": set(), "nets": {o["net"]}, "text": f"unconnected pairs on {o['net']}: {o['text']}"}
+                 for o in net_groups.opened(before["unconnected"], after["unconnected"]) if o["before"] == o["after"]]
     return problems + [{"uuids": set(), "nets": {n}, "text": f"unconnected pairs on {n}: {a.get(n, 0)} before, {b.get(n, 0)} after"}
                        for n in sorted(set(a) | set(b)) if a.get(n, 0) != b.get(n, 0)]
 
 
 def _shown(summary: dict, before: dict, after: dict) -> dict:
-    def counts(m: dict) -> dict:
+    def kinds(m: dict) -> dict:
         return dict(sorted(Counter(f"{v['severity']} {v['type']}" for v in m["run"]["violations"]).items()))
 
-    return {"clearance": summary, "drc_before": {"findings": counts(before), "unconnected": before["unconnected"]},
-            "drc_after": {"findings": counts(after), "unconnected": after["unconnected"]},
+    return {"clearance": summary, "drc_before": {"findings": kinds(before), "unconnected": counts(before["unconnected"])},
+            "drc_after": {"findings": kinds(after), "unconnected": counts(after["unconnected"])},
             "note": "kicad-cli DRC on the stored zone fill before and after; not a verdict on the board and not verify_board."}
 
 

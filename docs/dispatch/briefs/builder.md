@@ -9,13 +9,13 @@ page repeats the ones named below word for word and adds the checklist and the t
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; worktree `<WORKTREE>`; acceptance text:
 `python scripts/issues.py show <TICKET>`; test runs (CLAUDE.md P6): `python <WORKTREE>/scripts/run_tests.py <paths>`;
 merge instruction: `<MERGE INSTRUCTION>` (default: merge
-`origin/main` into the ticket branch as below, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
+`origin/main` into the ticket branch, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
 
 ## Work
 
 - Work only in `<WORKTREE>` on branch `ticket-<TICKET>`. Read the acceptance text first; verify what
   is already on `main` before you build.
-- Order before hand-back: (1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).
+- Order before hand-back: `docs/dispatch/builder.md`, Git.
   If `main` moves after the hand-back whoever dispatched you decides whether a re-merge is needed.
 - Use private log and scratch file names that contain your ticket number (for example
   `t<TICKET>-pytest-a.log`), and keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.
@@ -54,13 +54,9 @@ a special case.
 
 ## Test runs
 
-- Run the targeted tests (CLAUDE.md P6).
-- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it.
-- Use `PYTHONPATH=<WORKTREE>/src`, the shared interpreter by absolute path, `KICAD_ROUTING_TOOLS_PATH`
-  as the dispatch says. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
+- What runs, the time budget and how to run it: CLAUDE.md P6. `KICAD_ROUTING_TOOLS_PATH` as the dispatch says.
 - Test in the worktree itself: a `git archive` export has no `.git` and fails
   `test_docs_layout` and `test_skills_tracked`.
-- The full suite and the batch gate keep their own rules (builder definition, Tests); neither runs per ticket (owner rule of 2026-12-07).
 
 ## Hand-back
 

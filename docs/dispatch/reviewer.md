@@ -14,14 +14,10 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
   If `git worktree add` fails, report it to whoever dispatched you, or use a `git init` copy with `git add -A`
   and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   Use your own directory name; the other worktrees belong to other agents.
-- Run the targeted tests (CLAUDE.md P6) from the review worktree root with the shared interpreter and
-  `PYTHONPATH=<review worktree>/src`, without `-q`. Run tests in the foreground as small
-  separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line;
-  one test run at a time per machine or container, a running batch gate included:
-  `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end
-  a turn or idle on a background test run, except an ordered batch gate.
-  Trust a result only if `boardproof.__file__` lies inside the review worktree and pytest's
-  `rootdir:` line names it. No new virtual environment.
+- Tests: CLAUDE.md P6 (budget and how to run), from the review worktree root. Do not repeat what the builder
+  ran on the reviewed sha: take over its summary lines and name them in your report; a run without its
+  `boardproof.__file__` and `rootdir:` evidence counts as not run. Run your mutations, each on the smallest
+  selection that can go red, and the own tests nobody ran. No new virtual environment.
 - The linter covers the whole tree and needs the shared interpreter, which has the pinned ruff:
   `"<main checkout>/.venv/bin/python" <review worktree>/scripts/lint_gate.py` (Windows:
   `<main checkout>/.venv/Scripts/python.exe`; the gate runs `<that interpreter> -m ruff`, or `$RUFF` when set).

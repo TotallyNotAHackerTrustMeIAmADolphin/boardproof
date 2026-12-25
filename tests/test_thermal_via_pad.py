@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
+from mcp.client.client import Client
 
 from boardproof import raw_geometry, write_layer
 from boardproof import thermal_via_pad as tv
+from boardproof.server import build_server
 from boardproof.toolsets.library import _register_one
 from tests.test_copper_width import board, uid
 from tests.test_pad_vias import ep, hole
@@ -44,6 +47,14 @@ def files(root: Path) -> dict:
 
 def propose(pcb: Path, tmp_path: Path, **change) -> dict:
     return tv.propose_thermal_via_pads(pcb, [SPEC | change], output_dir=tmp_path / "out")
+
+
+def written(pcb: Path, tmp_path: Path, **change) -> dict:
+    found = propose(pcb, tmp_path, **change)
+    assert found["status"] == "proposed", found
+    result = tv.confirm_thermal_via_pads(pcb, found["revision_token"])
+    assert result["status"] == "written", result
+    return result
 
 
 def pads_of(result: dict) -> list:
@@ -144,7 +155,22 @@ def test_a_write_that_changes_another_pad_is_caught(tmp_path: Path, monkeypatch)
     assert any(m["item"] == "pads and other items" for m in result["mismatches"]["items"])
 
 
+@pytest.mark.asyncio
+async def test_the_pair_answers_through_the_server(tmp_path: Path) -> None:
+    pcb = project(tmp_path)
+    async with Client(build_server()) as client:
+        await client.call_tool("load_toolset", {"name": "library"})
+        out = await client.call_tool("propose_thermal_via_pads", {"pcb_path": str(pcb), "pads": [SPEC], "output_dir": str(tmp_path / "out")})
+        token = json.loads(out.content[0].text)["revision_token"]
+        out = await client.call_tool("confirm_thermal_via_pads", {"pcb_path": str(pcb), "revision_token": token})
+    result = json.loads(out.content[0].text)
+    assert result["status"] == "written" and result["source_pcb"] == str(pcb)
+
+
 # --- findings of the first review -----------------------------------------------------------------------------------
+
+MASK_DEFINED = (ep("4 6", '"F.Cu"'), ep("4 3", '"F.Mask"', "0 0.5", number=""), ep("3 2", '"F.Paste"', "0 0.5", number=""))
+
 
 def test_an_open_hole_on_the_edge_of_the_opening_is_refused(tmp_path: Path) -> None:
     edge = (ep("4 6", '"F.Cu"'), ep("4 3.6", '"F.Mask" "F.Paste"', number=""))  # vias at y = 1.8, the edge of the opening
@@ -193,6 +219,9 @@ def test_a_window_larger_than_the_old_opening_is_caught_in_the_plot(tmp_path: Pa
     assert "KiCad's plot: mask opened outside the old opening, mm2" in [m["item"] for m in result["mismatches"]["items"]]
 
 
+# --- findings of delta review 2 -------------------------------------------------------------------------------------
+
+
 # --- landing: pad forms after issue 543 -----------------------------------------------------------------------------
 
 
@@ -226,3 +255,23 @@ def test_a_plain_or_rounded_window_is_its_rectangle(shape: str, size: str, extra
     root = parse_string(f'(footprint "EP" {ep(size, chr(34) + "F.Mask" + chr(34), "1 0", number="", shape=shape, extra=extra)})')
     node = root.find("pad")
     assert tv._bounding(node, raw_geometry.read_pad(node, (0.0, 0.0), 0.0, "footprint", None)).bounds == pytest.approx(box)
+
+
+def test_a_drill_offset_on_another_pad_does_not_stop_the_tool(tmp_path: Path) -> None:
+    """Issue 624: the (offset x y) node inside (drill ...) is not a size. A plated pad and an SMD pad that states the offset alone."""
+    plated = f'(pad "2" thru_hole oval (at 6 0) (size 2 3) (drill oval 0.8 1.2 (offset 0.5 0)) (layers "*.Cu" "*.Mask") {uid()})'
+    smd = ep("1 1", at="-7 0", number="3", extra="(drill (offset 0.2 0))")
+    result = written(project(tmp_path, ep("4 5"), plated, smd), tmp_path)
+    assert result["pads"][0]["vias"] == 15
+    kept = {p.number: p.offset_mm for p in pads_of(result) if p.number in ("2", "3")}
+    assert kept == {"2": (0.5, 0.0), "3": (0.2, 0.0)}
+
+
+def test_the_pad_facts_take_the_sizes_of_the_drill_and_refuse_what_is_no_number() -> None:
+    def facts(drill: str):
+        return tv._pad_facts(parse_string(f'(footprint "f" (pad "1" thru_hole circle (at 0 0) (size 2 2) {drill} (layers "*.Cu")))'))
+
+    assert facts("(drill 1 (offset 0.5 0))") != facts("(drill 1.1 (offset 0.5 0))")
+    assert facts("(drill oval 1 1.5 (offset 0.5 0))") != facts("(drill oval 1 1.6 (offset 0.5 0))")
+    with pytest.raises(raw_geometry.RawGeometryError, match="'wide' is not a finite number"):
+        facts("(drill wide (offset 0.5 0))")

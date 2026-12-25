@@ -229,6 +229,28 @@ def _refused_by_the_netlist(result, *needles):
         assert needle in result["reason"], (needle, result["reason"])
 
 
+def test_two_components_with_one_reference_are_refused_and_not_resolved_to_the_first(sheet, tools, monkeypatch):
+    def change(comps):
+        twin = next(c for c in comps if c["ref"] == "R2")
+        return [*comps, {**twin, "fields": {**twin["fields"], "LCSC": "C2"}}]
+
+    _patch_netlist(monkeypatch, change)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])  # the first copy lacks LCSC, the second has it
+    _refused_by_the_netlist(result, "R2", "2 components")
+    assert _bytes(sheet) == before
+
+
+def test_a_dry_run_refuses_exactly_like_a_real_call(sheet, tools, monkeypatch):
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "fields": {k: v for k, v in c["fields"].items() if k != "LCSC"}} for c in comps])
+    before = _bytes(sheet)
+    real = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])
+    dry = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}], dry_run=True)
+    _refused_by_the_netlist(real, "LCSC")
+    _refused_by_the_netlist(dry, "LCSC")
+    assert dry["reason"] == real["reason"] and _bytes(sheet) == before
+
+
 def test_a_removed_standard_field_is_refused_while_the_netlist_has_a_value_and_accepted_when_empty(sheet, tools, monkeypatch):
     def change(comps):
         for c in comps:

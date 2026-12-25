@@ -193,3 +193,14 @@ def test_the_tools_say_what_stays_and_have_no_seam(name: str) -> None:
     found = {t.name: t for t in mcp._tool_manager.list_tools()}[name]  # type: ignore[attr-defined]
     assert not {"drc", "footprint_dirs", "_clock"} & set(found.parameters["properties"])
     assert "nets" in found.description and "refused" in found.description and "NUMBER" in found.description
+
+
+def test_an_open_link_list_that_is_missing_or_cut_proves_nothing(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path)
+    assert "unreadable" in _refused(board, libdir, tmp_path, lambda pcb, **kw: {"violations": []})["reason"]
+    found = propose(board, libdir, tmp_path)
+    links = [{"items": [{"description": "Pad 1 [GND] of R1"}]}] * 499
+    done = confirm(board, found, lambda pcb, **kw: {"violations": [], "unconnected_items": links})
+    assert done["status"] == "incomplete" and "unconnected_items at 499" in done["reason"] and not (tmp_path / "out").exists(), done
+    shown = confirm(board, found, lambda pcb, **kw: {"violations": [{"type": "silk_overlap"}] * 199, "unconnected_items": []})
+    assert shown["status"] == "updated" and shown["drc_lists_cut_by_kicad"] == ["silk_overlap"], shown

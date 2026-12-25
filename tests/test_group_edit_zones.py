@@ -12,6 +12,7 @@ from boardproof import group_edit, raw_geometry, write_layer
 from boardproof.write_layer import SExp
 from tests.test_board_groups import _fp_uuids, _group
 from tests import test_group_edit
+from tests.test_group_edit import _confirm_refused
 
 ZONE = "eeeeeeee-0000-4000-8000-000000000001"
 SHUNT = "eeeeeeee-0000-4000-8000-000000000002"
@@ -38,8 +39,37 @@ def _add(pcb: Path, *nodes: SExp) -> None:
     write_layer.save(root, pcb)
 
 
+def _shunt(pcb: Path) -> None:
+    _add(pcb, _zone(), _group("shunt", SHUNT, [_fp_uuids(pcb)["R1"], ZONE]))
+
+
 def _move(pcb: Path, tmp_path: Path) -> dict:
     return group_edit.propose_move_group(pcb, ["shunt"], 1.5, -2.0, tmp_path / "out")
+
+
+def test_the_zone_self_check_fires(board: Path, tmp_path: Path, monkeypatch) -> None:
+    _shunt(board)
+    found = _move(board, tmp_path)
+
+    def shove(root):
+        z = next(n for n in root.children if not n.is_atom and n.name == "zone")
+        xy = next(c for c in z.find("polygon").find("pts").children if not c.is_atom)
+        write_layer.set_number(xy, 0, 99.0)
+
+    monkeypatch.setattr(group_edit, "_write_zones", _wrap(group_edit._write_zones, shove))
+    result = _confirm_refused(group_edit.confirm_move_group, board, found, tmp_path)
+    assert "zone" in str(result)
+
+
+def _wrap(real, change):
+    def wrapper(pcb, *a):
+        out = real(pcb, *a)
+        root = write_layer.load(pcb)
+        change(root)
+        write_layer.save(root, pcb)
+        return out
+
+    return wrapper
 
 
 def test_an_old_fill_segments_fill_is_dropped_too(board: Path, tmp_path: Path) -> None:

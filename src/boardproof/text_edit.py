@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import add_text, sheet_editing as se, sheet_extents, write_layer
+from boardproof import add_text, sheet_editing as se, sheet_extents, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 TAGS = ("text", "text_box")
@@ -49,9 +49,13 @@ def _nodes(root: SExp) -> list[SExp]:
     return [c for c in root.children if not c.is_atom and c.name in TAGS]
 
 
-def _check_selector(sel: Any, where: str) -> dict:
+_MOVE_KEYS = ("to", "offset", "rotation")
+
+
+def _check_selector(sel: Any, where: str, beside: tuple[str, ...] = ()) -> dict:
+    """``beside``: the keys the caller's object takes besides the selector, for the close match of a misspelt one."""
     if not isinstance(sel, dict) or not sel or set(sel) - _SELECTOR_KEYS:
-        raise SheetAuthoringError("invalid_spec", f"{where} must be a non-empty object with selector keys from {sorted(_SELECTOR_KEYS)}, got {sel!r}")
+        raise SheetAuthoringError("invalid_spec", f"{where} must be a non-empty object with selector keys from {sorted(_SELECTOR_KEYS)}, got {sel!r}{spec_check.hint(sel, _SELECTOR_KEYS | set(beside))}")
     for key in ("texts", "uuids"):
         if key in sel and (not isinstance(sel[key], list) or not sel[key] or not all(isinstance(v, str) for v in sel[key])):
             raise SheetAuthoringError("invalid_spec", f"{where}.{key} must be a non-empty list of strings, got {sel[key]!r}")
@@ -127,13 +131,13 @@ def _plan(moves: Any, root: SExp, snap: bool, grid: float) -> list[tuple[SExp, f
         if to is not None and offset is not None:
             raise SheetAuthoringError("invalid_spec", f"{where} has both 'to' and 'offset'; give one")
         if to is None and offset is None and rotation is None:
-            raise SheetAuthoringError("invalid_spec", f"{where} needs 'to' (absolute [x, y]), 'offset' (relative [dx, dy]) or 'rotation'")
+            raise SheetAuthoringError("invalid_spec", f"{where} needs 'to' (absolute [x, y]), 'offset' (relative [dx, dy]) or 'rotation'{spec_check.hint(move, _SELECTOR_KEYS | set(_MOVE_KEYS))}")
         for name, val in (("to", to), ("offset", offset)):
             if val is not None and not (isinstance(val, (list, tuple)) and len(val) == 2 and all(se.is_mm(v) for v in val)):
                 raise SheetAuthoringError("invalid_spec", f"{where}.{name} must be [x, y] in mm (finite, within {se.MAX_MM:g}), got {val!r}")
         if rotation is not None and (isinstance(rotation, bool) or rotation not in _BOX_ROTATIONS):
             raise SheetAuthoringError("invalid_spec", f"{where}.rotation must be one of {list(_BOX_ROTATIONS)}, got {rotation!r}")
-        nodes = _pick(root, _check_selector(spec, where), where)
+        nodes = _pick(root, _check_selector(spec, where, _MOVE_KEYS), where)
         if to is not None and len(nodes) != 1:
             raise SheetAuthoringError("invalid_spec", f"{where}: 'to' needs a selector that picks exactly one text, it picked {len(nodes)}; use 'offset'")
         for node in nodes:

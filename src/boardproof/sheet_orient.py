@@ -40,7 +40,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import sheet_editing as se
-from boardproof import write_layer
+from boardproof import spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 ROTATIONS = (0, 90, 180, 270)
@@ -129,9 +129,8 @@ def _check_args(items: Any, move_wires: Any, property_texts: Any, grid: Any) -> 
         if not isinstance(item, dict):
             raise SheetAuthoringError("invalid_spec", f"items[{i}] must be an object")
         spec = {k: v for k, v in item.items() if k not in ITEM_KEYS}
-        unknown = set(spec) - se._SELECTOR_KEYS["symbol"]
-        if unknown:
-            raise SheetAuthoringError("invalid_spec", f"items[{i}] has keys {sorted(unknown)} that this tool does not take")
+        if unknown := spec_check.unknown(item, se._SELECTOR_KEYS["symbol"] | ITEM_KEYS):
+            raise SheetAuthoringError("invalid_spec", f"items[{i}] has {unknown}")
         if not spec:
             raise SheetAuthoringError("invalid_spec", f"items[{i}] needs a symbol selector (references, uuids, pattern, region or lib_id)")
         out.append(item)

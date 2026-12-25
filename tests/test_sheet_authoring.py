@@ -20,6 +20,8 @@ import pytest
 from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests._refusal_table import RefusalTable
+from boardproof.toolsets import schematic as schematic_toolset
+from mcp.server.mcpserver import MCPServer
 
 PINS = [
     {"name": "SER", "direction": "input"},
@@ -209,6 +211,12 @@ def test_pins_and_labels_that_disagree_fail_the_insert(blank, monkeypatch):
     assert "disagree" in result["reason"] and "SER" in result["reason"]
 
 
+def _tools():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
 # --------------------------------------------------------------------------- a child that already holds symbols
 
 
@@ -226,6 +234,15 @@ def test_degenerate_sheet_file_names_are_refused(blank):
                 assert result["ok"] is False and result["code"] == "invalid_spec", (name, result)
                 result = _insert(blank, [_spec(file=name)])
                 assert result["ok"] is False and result["code"] == "invalid_spec", (name, result)
+
+
+def _attach(blank: Path, name: str = "Sub") -> Path:
+    """An empty sub-sheet made and attached below the root, before any symbol is placed in it."""
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    result = sheet_authoring.add_sheet_symbols(
+        str(blank), [_spec(file="sub.kicad_sch", name=name, pins=[{"name": "A", "direction": "input"}])])
+    assert result["status"] == "ok", result
+    return blank.parent / "sub.kicad_sch"
 
 
 # --------------------------------------------------------------------------- add_symbols on a sheet used in a tree (issue 79)
@@ -254,3 +271,30 @@ def _use_a_second_time(root_sch: Path, name: str = "Sub2") -> None:
     write_layer.set_string(path, 0, path.get_string(0).rsplit("/", 1)[0] + "/" + node.find_children("uuid")[0].get_string(0))
     root.children.insert(root.children.index(_node(root, "sheet")[0]) + 1, node)
     write_layer.save(root, root_sch)
+
+
+def _place(sheet: Path, refs=("R1", "R2")) -> dict:
+    return _tools()["add_symbols"](str(sheet), [
+        {"lib_id": "Device:R", "x": 50.8 + 25.4 * i, "y": 50.8, "ref": ref, "value": "1k"} for i, ref in enumerate(refs)])
+
+
+def _mid_used_twice(blank: Path) -> Path:
+    """sub.kicad_sch attached twice below the root, then an empty leaf.kicad_sch made (not attached)."""
+    mid = _attach(blank)
+    _use_a_second_time(blank)
+    assert len([p for f, p in sheet_tree.walk(blank).uses if f == mid.resolve()]) == 2
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "leaf.kicad_sch"}])["status"] == "ok"
+    return mid
+
+LEAF = {"file": "leaf.kicad_sch", "name": "Leaf", "x": 101.6, "y": 50.8, "pins": [{"name": "B", "direction": "input"}]}
+
+
+def test_a_leaf_with_a_part_under_a_parent_used_twice_is_refused_for_its_repeated_reference(blank):
+    """Issue 183 note: the multi-path rewrite cannot succeed end to end yet; the one reference repeats on both
+    uses (per-use annotation, former issue 88 item 4), so the instance check refuses. Pinned here so a change shows."""
+    mid = _mid_used_twice(blank)
+    leaf = blank.parent / "leaf.kicad_sch"
+    assert _place(leaf, refs=("R9",))["status"] == "ok"
+    result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert "instance data of the symbols does not match" in result["reason"], result["reason"]

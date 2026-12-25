@@ -15,6 +15,10 @@ from tests.test_collision_sides import _chip, _tools
 from tests.two_sided_board import board
 
 
+def _nodes(path: str) -> list:
+    return [n for n in write_layer.load(Path(path)).children if not n.is_atom and n.name == "footprint"]
+
+
 def _with_uuids(path: str, *uuids: str) -> str:
     """Give the footprints, in file order, these uuids (KiCad keeps a uuid it reads)."""
     root = write_layer.load(Path(path))

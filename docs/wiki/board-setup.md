@@ -48,8 +48,8 @@ order only, not from a dependency in code.
 
 - `confirm_schematic_import`: footprints and every pad net, verified by a fresh reload against
   the kicad-cli netlist; an unresolved footprint fails the whole confirm and nothing is written.
-  It runs kicad-cli DRC on the source and on the revision: a new error-level violation or a net
-  with more unconnected items refuses it. Staged footprints are not placed.
+  It runs kicad-cli DRC on the source and on the revision: a new error-level violation or a new
+  unconnected item refuses it. Staged footprints are not placed.
 - `confirm_board_outline`: outline and mounting holes, verified by a fresh reload and a kicad-cli
   outline check. Copper pours under a new keepout need a refill before any pour or DRC figure
   means anything.

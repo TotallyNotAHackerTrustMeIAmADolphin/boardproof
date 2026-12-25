@@ -44,6 +44,9 @@
     "tests/test_board_outline.py": {
       "E402": 1
     },
+    "tests/test_board_rules.py": {
+      "B905": 1
+    },
     "tests/test_cap_clocks.py": {
       "F401": 2,
       "F811": 4

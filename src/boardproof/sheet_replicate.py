@@ -76,7 +76,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_COPIES = 100
@@ -105,7 +105,7 @@ Box = tuple[float, float, float, float]  # x0, y0, x1, y1
 
 def _region(value: Any) -> Box:
     if not isinstance(value, dict) or set(value) != set(_REGION_KEYS):
-        raise SheetAuthoringError("invalid_spec", f"region must be an object with exactly the keys {list(_REGION_KEYS)} (mm), got {value!r}")
+        raise SheetAuthoringError("invalid_spec", f"region must be an object with exactly the keys {list(_REGION_KEYS)} (mm), got {value!r}{spec_check.hint(value, _REGION_KEYS)}")
     for key in _REGION_KEYS:
         if not se.is_mm(value[key]):
             raise SheetAuthoringError("invalid_spec", f"region.{key} must be a finite number of mm within {se.MAX_MM:g}, got {value[key]!r}")
@@ -118,7 +118,7 @@ def _region(value: Any) -> Box:
 
 def _pitch(value: Any, grid: float) -> tuple[float, float]:
     if not isinstance(value, dict) or set(value) != set(_PITCH_KEYS):
-        raise SheetAuthoringError("invalid_spec", f"pitch must be an object with exactly the keys {list(_PITCH_KEYS)} (mm), got {value!r}")
+        raise SheetAuthoringError("invalid_spec", f"pitch must be an object with exactly the keys {list(_PITCH_KEYS)} (mm), got {value!r}{spec_check.hint(value, _PITCH_KEYS)}")
     for key in _PITCH_KEYS:
         if not se.is_mm(value[key]):
             raise SheetAuthoringError("invalid_spec", f"pitch.{key} must be a finite number of mm within {se.MAX_MM:g}, got {value[key]!r}")

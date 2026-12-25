@@ -26,8 +26,8 @@ Items may share a uuid, and KiCad keeps it so (issue 575): each is an item of it
 item and footprint that has it, in any spelling KiCad reads as the same.
 
 Fail closed (P9): a uuid not found is an error, and so is a confirm result that names no uuid; an unreadable
-project, net class or rules file, copper graphics on a copper layer, or a zone with no stored fill on one of
-its copper layers makes the result ``incomplete``. The full
+project or one KiCad does not apply as written, an unresolved net class, an unreadable rules file, copper graphics on a copper layer, or a zone with no stored fill on one of
+its copper layers or with a copper layer name that is not proven makes the result ``incomplete``. The full
 DRC (``pcb_run_drc``) and ``verify_board`` still decide; this result is never evidence of done.
 """
 
@@ -38,7 +38,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import dru, raw_geometry, write_layer
+from boardproof import dru, raw_geometry, rule_files, write_layer
 from boardproof.drc_compare import _as_one
 
 NOT_A_GATE = (
@@ -263,12 +263,12 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             ring = [(raw_geometry.num(p.values[0], "fill x"), raw_geometry.num(p.values[1], "fill y")) for p in pts.children if not p.is_atom and p.name == "xy"]
             if len(ring) >= 3:
                 item.shapes.append((str(layer.values[0]), Polygon(ring).buffer(0), 0.0))
-        declared: set[str] = set()
-        for tag in ("layer", "layers"):
-            found = node.find(tag)
-            for v in (found.values if found is not None else []):
-                name = str(v)
-                declared |= set(layers) if name == "*.Cu" else {"F.Cu", "B.Cu"} & set(layers) if name == "F&B.Cu" else {name} & set(layers)
+        stated = [str(v) for tag in ("layer", "layers") for found in [node.find(tag)] if found is not None for v in found.values]
+        try:
+            declared = set(raw_geometry.zone_copper_layers(stated, layers))
+        except raw_geometry.RawGeometryError as exc:
+            declared = {name for name in layers if raw_geometry.pad_on_layer("smd", tuple(stated), name)}  # the proven ones
+            notes.append(f"zone {item.uuid or '(no uuid)'}: {exc}, so its copper is not fully checked")
         missing = sorted(declared - {s[0] for s in item.shapes})
         if missing:  # unknown copper there: its distance to anything is not measured (P9)
             name = node.find("name")
@@ -326,6 +326,10 @@ def _confirm_uuids(result: Any) -> list[str]:
     return found
 
 
+class ProjectNotApplied(ValueError):
+    """The project is unreadable or states a value KiCad is not shown to apply as written (``rule_files.load_applied``)."""
+
+
 class PairClearances:
     """The clearance KiCad requires between two items, from the board's own project and custom rules (the order is
     in the module docstring). Raises when the project cannot be read; what stays unresolved is appended to
@@ -334,7 +338,10 @@ class PairClearances:
     def __init__(self, src: Path, incomplete: list[str]) -> None:
         from boardproof import board_rules
 
-        self.data = board_rules._read_project(src.with_suffix(".kicad_pro"))
+        data, why = rule_files.load_applied(src.with_suffix(".kicad_pro"))
+        if data is None:
+            raise ProjectNotApplied(why)
+        self.data = data
         self.board_min = board_rules._constraint_before(self.data, "min_clearance")[0] or 0.0
         self.hole_min = board_rules._constraint_before(self.data, "min_hole_clearance")[0] or 0.0
         self.incomplete = incomplete
@@ -428,7 +435,7 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
         items, named, layers = _read_items(write_layer.load(src), notes)
     except Exception as exc:  # noqa: BLE001 - geometry not read is no check at all
         return _error(f"could not read the board's copper from the raw tokens: {exc}")
-    incomplete += [n for n in notes if "copper graphic" in n or "no stored fill" in n]
+    incomplete += [n for n in notes if "copper graphic" in n or "no stored fill" in n or "copper layers are not known" in n]
 
     changed: list[str] = []
     missing = []
@@ -446,8 +453,9 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
 
     try:
         clearances = PairClearances(src, incomplete)
-    except Exception as exc:  # noqa: BLE001
-        return _error(f"could not read the project's rules: {exc}")
+    except Exception as exc:  # noqa: BLE001 - no rules, no check (issue 614)
+        why = f"could not read the project's rules: {exc}"
+        return {"status": "incomplete", "reason": why, "incomplete_reasons": [why], "note": NOT_A_GATE}
     candidates, reach = clearances.candidates, clearances.reach(items.values())
     max_r = max([r for it in items.values() for _l, _c, r in it.shapes] + [r for it in items.values() for _l, _c, r in it.holes] + [0.0])
 

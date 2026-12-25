@@ -203,6 +203,16 @@ def test_red_xdist_did_not_start_workers_the_serial_shape_is_not_accepted(root):
     assert any("workers line" in r for r in res.reasons), res.reasons
 
 
+@pytest.mark.parametrize("line, reason", [
+    ("INTERNALERROR> Traceback (most recent call last):", "INTERNALERROR"),
+    ("....[gw0] node down: Not properly terminated\nreplacing crashed worker gw0", "worker crashed"),
+], ids=["internal error", "crash"])
+def test_red_a_fault_that_exit_code_0_and_full_counts_hide(root, line, reason):
+    # issue 653: xdist returns 0 for both, and a worker that dies after its last test loses no count
+    res, _ = run_w(root, WorkersRunner(root, suite_out=xdist_output(root, extra=line)))
+    assert len(res.reasons) == 1 and reason in res.reasons[0], res.reasons
+
+
 def test_red_a_different_number_of_workers(root):
     res, _ = run_w(root, WorkersRunner(root, suite_out=xdist_output(root, workers=2)))
     assert any("2 workers" in r and "4" in r for r in res.reasons), res.reasons

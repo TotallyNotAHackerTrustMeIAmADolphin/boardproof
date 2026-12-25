@@ -2,7 +2,7 @@
 
 ``move_group``: every member footprint of the named groups moves by one offset (dx, dy), through
 ``placement_anchor.write_positions`` (the translation write ``place_footprints`` uses). A group that holds a
-nested group, a member uuid that matches nothing, a member that is not a footprint or zone (track, via, text), a
+nested group, a member uuid that matches nothing or does not name one item (``board_groups.member_ambiguity``), a member that is not a footprint or zone (track, via, text), a
 locked member footprint or a locked group flag, no footprint at all, or a footprint whose reference is empty
 or shared on the board is refused whole and listed, never partly moved. Tracks, vias and text are refused
 rather than moved: moving them needs a second write whose net and clearance consequences are not checked here.
@@ -50,7 +50,7 @@ MOVE_GROUP_SENTENCE = (
     "offset dx, dy in mm: only each footprint's (at x y) changes, so its angle and its pad positions relative to the "
     "footprint stay. A group that holds a nested group, a member that is not on the board, a member that is not a "
     "footprint or zone (track, via, text), a locked member footprint, a locked group, or a footprint whose reference is empty or "
-    "shared is refused and listed with the reason, never partly moved. A zone member (for example the small zones over a "
+    "shared, or a member whose uuid does not name one item (several items have it, the item has several uuids, or KiCad is not known to read it; both ambiguous_reference, which lists the footprints) is refused and listed with the reason, never partly moved. A zone member (for example the small zones over a "
     "Kelvin shunt's pads) moves with the group: its outline points shift by dx, dy and its stored fill is dropped, so "
     "refill before DRC; a locked zone or one whose outline has an arc is refused. Tracks and vias are not followed: "
     "those ending on a moved pad's centre stay where they are and are listed under tracks_left. The confirm reloads the written copy and checks "
@@ -63,8 +63,8 @@ MOVE_GROUP_SENTENCE = (
 )
 CREATE_GROUP_SENTENCE = (
     "Adds one new group with a fresh uuid whose members are the footprints named by reference. An empty name, a name "
-    "that a group already has, an unknown, shared or repeated reference, and a footprint that already belongs to a "
-    "group are refused and listed. The confirm reloads the written copy and checks that exactly one top-level node "
+    "that a group already has, an unknown or repeated reference, a reference that several footprints share or a footprint whose uuid does not name one item "
+    "(ambiguous_reference, which lists the footprints), and a footprint that already belongs to a group are refused and listed. The confirm reloads the written copy and checks that exactly one top-level node "
     "was added, equal to the proposed group, and every other node is identical."
 )
 
@@ -135,13 +135,6 @@ def _confirm(
     return built
 
 
-def _find(entries: list[dict], ident: str) -> tuple[dict | None, str]:
-    hits = [e for e in entries if e["uuid"] == ident] or [e for e in entries if e["name"] == ident]
-    if len(hits) == 1:
-        return hits[0], ""
-    return None, "no group with this name or uuid" if not hits else f"{len(hits)} groups share this name: use a uuid"
-
-
 def _top(root: Any, name: str) -> list[Any]:
     return [c for c in root.children if not c.is_atom and c.name == name]
 
@@ -153,7 +146,19 @@ def _hash(value: Any) -> str:
 # --------------------------------------------------------------------------- move_group
 
 
-def _move_refusal(g: dict, refs: Counter) -> str:
+def _move_refusal(g: dict, held: dict[str, list[tuple[Any, Any]]], ids: dict[int, dict]) -> dict:
+    """Why the group is not moved, as the fields of its refused row; empty when it can move."""
+    if unclear := board_groups.member_ambiguity(g, held, ids):
+        return unclear
+    if why := _not_movable(g):
+        return {"reason": why}
+    if twice := board_groups.which_of(g["footprint_nodes"], {k: w for k, w in ids.items() if w["copies"] > 1}):
+        names = sorted({w["reference"] for w in twice["which"]})
+        return {"code": "ambiguous_reference", "reason": f"footprint reference(s) {names} are shared by several footprints on the board", **twice}
+    return {}
+
+
+def _not_movable(g: dict) -> str:
     fps = g["footprint_nodes"]
     names = [raw_geometry.reference_of(f) for f in fps]
     if g["nested_groups"]:
@@ -175,14 +180,14 @@ def _move_refusal(g: dict, refs: Counter) -> str:
         return "the group is locked: unlock it with propose_group_lock first"
     if locked := sorted(n for f, n in zip(fps, names, strict=True) if placement_anchor.is_locked(f)):
         return f"member footprint(s) {locked} are locked: unlock them first"
-    if bad := sorted({n or "(empty reference)" for n in names if not n or refs[n] > 1}):
-        return f"footprint reference(s) {bad} are empty or shared by several footprints on the board"
+    if any(not n for n in names):
+        return "a member footprint has an empty reference"
     return ""
 
 
 def _plan_move(pcb: Path, a: dict) -> dict:
     root = write_layer.load(pcb)
-    refs = Counter(raw_geometry.reference_of(f) for f in _top(root, "footprint"))
+    held, ids = board_groups.holders(root), placement_anchor.identities(root)
     not_measured: list[str] = []
     placement_anchor.read_parts(root, unmeasured=not_measured)  # the shape a move needs; those without are listed
     entries = board_groups.resolve(root)
@@ -190,12 +195,12 @@ def _plan_move(pcb: Path, a: dict) -> dict:
     refused: list[dict] = []
     seen: set[str] = set()
     for ident in dict.fromkeys(a["groups"]):
-        g, why = _find(entries, ident)
-        why = why or _move_refusal(g, refs) if g else why
+        g, unknown = board_groups.find(entries, ident, held)
+        why = _move_refusal(g, held, ids) if g else {"reason": unknown}
         if g and not why and (blind := sorted(n for n in (raw_geometry.reference_of(f) for f in g["footprint_nodes"]) if n in not_measured)):
-            why = f"member footprint(s) {blind} have neither courtyard nor pad to measure: not moved"
+            why = {"reason": f"member footprint(s) {blind} have neither courtyard nor pad to measure: not moved"}
         if why:
-            refused.append({"group": ident, "reason": why})
+            refused.append({"group": ident, **why})
         elif g["uuid"] not in seen:
             seen.add(g["uuid"])
             fps = []
@@ -366,6 +371,7 @@ def confirm_move_group(pcb_path: str | Path, revision_token: str, detail: bool =
 def _plan_create(pcb: Path, a: dict) -> dict:
     root = write_layer.load(pcb)
     entries = board_groups.resolve(root)
+    held, known = board_groups.holders(root), placement_anchor.identities(root)
     by_ref: dict[str, list[Any]] = {}
     for f in _top(root, "footprint"):
         by_ref.setdefault(raw_geometry.reference_of(f), []).append(f)
@@ -385,10 +391,16 @@ def _plan_create(pcb: Path, a: dict) -> dict:
     ids: list[str] = []
     for ref in dict.fromkeys(refs):
         nodes = by_ref.get(ref, [])
-        if len(nodes) != 1:
-            refused.append({"item": ref, "reason": "no footprint with this reference" if not nodes else f"{len(nodes)} footprints share this reference"})
+        if not nodes:
+            refused.append({"item": ref, "reason": "no footprint with this reference"})
+            continue
+        if len(nodes) > 1:
+            refused.append({"item": ref, "code": "ambiguous_reference", "reason": f"{len(nodes)} footprints share this reference", "which": [known[id(n)] for n in nodes]})
             continue
         uid = raw_geometry.direct_uuid(nodes[0])
+        if uid and (ambiguous := board_groups.ambiguity([uid], held, known)):
+            refused.append({"item": ref, **ambiguous})
+            continue
         if not uid:
             refused.append({"item": ref, "reason": "the footprint has no uuid in a recognised form"})
         elif uid in owner:

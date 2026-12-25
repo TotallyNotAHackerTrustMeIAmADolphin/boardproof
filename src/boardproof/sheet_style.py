@@ -26,7 +26,7 @@ from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any
 
-from boardproof import connectivity_check, default_class_nets, field_check, kicad_cli, output_detail, sheet_authoring, sheet_editing as se, sheet_extents, sheet_overlaps, sheet_tree, write_layer
+from boardproof import connectivity_check, default_class_nets, field_check, kicad_cli, output_detail, sheet_authoring, sheet_editing as se, sheet_extents, sheet_overlaps, sheet_tree, spec_check, write_layer
 from boardproof import schematic_readability as readability
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_property_arrange import drawn_box
@@ -141,7 +141,7 @@ def _thresholds(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _bad(f"thresholds must be an object with keys from {list(DEFAULTS)}")
     if bad := [k for k in value if k not in DEFAULTS]:
-        raise _bad(f"unknown thresholds {bad}; the thresholds are {list(DEFAULTS)}")
+        raise _bad(f"unknown thresholds {bad}; the thresholds are {list(DEFAULTS)}{spec_check.hint(value, DEFAULTS)}")
     for key, given in value.items():
         if (need := _VALID[key](given)) is not None:
             raise _bad(f"thresholds.{key} must be {need}, got {given!r}")

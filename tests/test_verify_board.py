@@ -367,7 +367,7 @@ def test_excluded_error_still_fails() -> None:
 
 
 def test_kicad_cli_non_zero_exit_is_an_error_even_when_a_report_file_exists(monkeypatch) -> None:
-    def fake_run(args):
+    def fake_run(args, timeout=None, **options):
         out = Path(args[args.index("-o") + 1])
         out.write_text('{"violations": [], "unconnected_items": []}', encoding="utf-8")
         return subprocess.CompletedProcess(args, 3, "", "board load failed")

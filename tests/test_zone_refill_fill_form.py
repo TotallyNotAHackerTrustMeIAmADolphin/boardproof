@@ -96,6 +96,32 @@ def test_a_fill_kicad_reads_differently_is_refused(tmp_path: Path, monkeypatch: 
     assert not (tmp_path / "out").exists() and pcb.read_bytes() == before
 
 
+@pytest.mark.parametrize("fault", ["fails", "loses a zone", "moves a point", "another layer"])
+def test_a_reading_that_fails_or_differs_is_never_verified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    pcb = _old(tmp_path, kicad10=True)
+    real = kicad_cli.upgrade_board
+
+    def faulty(copy: Path, timeout: float | None = None) -> None:
+        if fault == "fails":
+            raise kicad_cli.KicadCliError("kicad-cli pcb upgrade exited 3")
+        real(copy, timeout)
+        root = write_layer.load(copy)
+        zone = gate._zone_nodes(root)[A]
+        if fault == "loses a zone":
+            root.children[:] = [c for c in root.children if c is not zone]
+        elif fault == "moves a point":
+            xy = zone.find("filled_polygon").find("pts").find("xy")
+            write_layer.set_number(xy, 0, float(xy.values[0]) + 0.0001)
+        else:
+            zone.find("filled_polygon").find("layer").children[:] = [write_layer.string("F.Cu")]
+        write_layer.save(root, copy)
+
+    monkeypatch.setattr(kicad_cli, "upgrade_board", faulty)
+    done = _confirm(pcb, tmp_path)
+    assert done["ok"] is False and done["code"] == "write_not_verified", done
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize(("text", "want"), [
     ('(kicad_pcb (footprint "x" (version 20260206)) {})', ["no"]),
 ], ids=["only-a-footprints-version"])

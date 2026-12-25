@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from tests._table import pick
 from tests._hermetic_git import run_git
 from tests.test_playbook_briefs import RUNS
 
@@ -26,7 +25,7 @@ AGENTS = ROOT / "docs" / "dispatch"
 
 REQUIRED = {
     "builder": [
-        "boardproof.__file__",  # the worktree test check (fork P6)
+        "boardproof.__file__",  # the evidence in the Answer
         "rootdir:",
         "`.kicad_pcb`",  # no hand edits of KiCad files (hard rule 1)
         "raw",  # geometry from the raw S-expression (hard rule 2)
@@ -43,15 +42,12 @@ REQUIRED = {
         # review round 1: the reads CLAUDE.md requires, never skipped
         "`docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md`",
         "scripts/known-skips.toml",
-        # issue 542 (owner, 2026-12-22; replaces the background runs of issue 148): short foreground
-        # runs, one at a time; a run killed by a timeout prints no summary line
-        RUNS,
-        "A run killed by a timeout prints no summary line and is no result: split it.",
-        "the targeted tests (CLAUDE.md P6)",
+        "What runs, the time budget and how to run it: CLAUDE.md P6.",  # issue 646: the rule stands there only
         "(1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force;",  # noqa: E501
-        "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
+        "merging into `main` stays forbidden), (3) run the targeted tests (CLAUDE.md P6) once, on the merged tree (in a fix round after a review only the tests of the fixed lines),",  # noqa: E501
         "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed tree",
         "the harness notifies you when it exits",
+        "evidence and the \"not run\" line)",
         "no polling, no `sleep`",
         "no second run",
         "never edit the worktree while it runs (no file edit, commit, checkout or merge)",
@@ -92,8 +88,10 @@ REQUIRED = {
         "lint_gate.py",
         # review round 1: the lint gate runs ruff from the interpreter that starts it
         '"<main checkout>/.venv/bin/python" <review worktree>/scripts/lint_gate.py',
-        RUNS,  # issue 542
-        "Run the targeted tests (CLAUDE.md P6)",
+        "Tests: CLAUDE.md P6 (budget and how to run)",  # issue 646
+        "Do not repeat what the builder ran on the reviewed sha: take over its summary lines and name them in your report; "
+        "a run without its `boardproof.__file__` and `rootdir:` evidence counts as not run.",
+        "Run your mutations, each on the smallest selection that can go red, and the own tests nobody ran.",
         "restore with `git checkout -- .` after each",
         "Judge the sha you were given",
         "CLEAN",
@@ -152,7 +150,7 @@ def _gate_bullet() -> str:
     return hits[0]
 
 
-@pytest.mark.parametrize("name", pick(sorted(REQUIRED), 0))
+@pytest.mark.parametrize("name", sorted(REQUIRED))
 def test_rules_exist_and_carry_their_contracts(name):
     _, body = _parse(AGENTS / f"{name}.md")
     flat = _norm(body)
@@ -169,7 +167,8 @@ def test_builder_does_not_tell_agents_to_skip_required_reads():
 @pytest.mark.parametrize(
     "stale",
     [
-        "do not start it in the background",  # the gate never fits the foreground limit
+        "do not start it in the background",  # the pre-66 gate rule
+        "timeout at its maximum",  # the gate never fits the foreground limit
     ],
 )
 def test_builder_does_not_keep_the_gate_in_the_foreground(stale):
@@ -196,7 +195,11 @@ BACK_TO_FOREGROUND = re.compile(
 @pytest.mark.parametrize(
     "text",
     [
-        "Do not start it in the background.",
+        "Do not start it in the background.",  # M11
+        "Never run the batch gate in the background.",  # M12
+        "- Run the batch gate in the foreground under `timeout`.",  # N1
+        "Start it without the Bash tool's `run_in_background: true`.",  # N2
+        "The gate runs in the foreground.",
     ],
 )
 def test_back_to_foreground_pattern_catches_known_wordings(text):
@@ -214,11 +217,17 @@ def test_gate_bullet_runs_in_the_background_and_never_in_the_foreground():
     assert "foreground" not in bullet.lower()
 
 
-def test_targeted_runs_are_small_separate_foreground_runs():
-    _, body = _parse(AGENTS / "builder.md")
-    targeted = [b for b in _top_level_bullets(body) if RUNS in b]
-    assert len(targeted) == 1
-    assert "run_in_background" not in targeted[0]
+def test_how_tests_run_stands_in_p6_only():
+    # Issue 646: one rule in one place; the other texts point to it.
+    p6 = _claude_answer("P6")
+    assert RUNS in p6
+    assert ("The result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it, "
+            "because the shared `.venv`'s editable install points at the main checkout.") in p6
+    assert "run_in_background" not in p6
+    for path in LIVE_RULES:
+        if path != CLAUDE:
+            assert "one test run at a time per machine or container" not in _read(path), path
+            assert "10 minutes of test time" not in _read(path), path
 
 
 def test_reviewer_does_not_use_an_export():
@@ -263,6 +272,12 @@ def _section(path: Path, heading: str) -> str:
     [
         # P6 (CLAUDE.md since issue 155)
         (CLAUDE, RUNS),
+        # P11 (docs/HISTORY.md keeps the pinned text)
+        (HISTORY, "run by the builder at the end of its ticket and by the coordinator before a merge"),
+        (HISTORY, "so it runs in the background (`docs/dispatch/builder.md`, Tests)"),
+        (CLAUDE, "run only at a milestone or when the manager schedules one on `main`, in the background"),  # noqa: E501
+        # the builder dispatch template
+        (BRIEFS / "builder.md", "targeted tests in short foreground runs, no batch gate unless the prompt orders one"),
     ],
 )
 def test_the_rules_agree_on_background_gate(path, anchor):
@@ -277,12 +292,24 @@ def _claude_answer(name: str) -> str:
 
 
 def test_p6_is_the_one_list_of_targeted_tests():
-    # Owner, 2026-12-22 (issue 542): the ticket's own tests plus the quick guard checks, nothing else.
-    assert _norm(
-        "**Targeted tests**, the tests before a merge, are the ticket's own tests (the test files it "
-        "adds or changes, plus those that cover its acceptance items) plus the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
-        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py` and `scripts/lint_gate.py` (owner, 2026-12-22;"
-    ) in _claude_answer("P6")
+    # Owner, 2026-12-24 (issue 646): 10 minutes per ticket for all stages, in this order.
+    p6 = _claude_answer("P6")
+    for sentence in (
+        "Budget: 10 minutes of test time per ticket for all stages together (before the review, the reviews, the landing), "
+        "`critical` tickets too (owner, 2026-12-24: \"10 minutes should be all tests.\")",
+        "Order, until the time is used up: (1) the ticket's own tests (the test files it "
+        "adds or changes, plus those that cover its acceptance items); (2) the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
+        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py`, `tests/test_write_guard.py`, "
+        "`tests/test_usage_log.py` and `scripts/lint_gate.py`; (3) for a ticket that",
+        "(4) the files nearest to the change, best first.",
+        "While building, only the tests of the code being changed; after a fix, only the tests of the fixed lines.",
+        "When the whole suite keeps its time limit (issue 650), a ticket runs it once before the merge instead of these lists.",
+        "Nothing that passed runs again on the same tree, by anybody.",
+        "What was not run is named in one line (\"not run: ...\") and blocks neither CLEAN nor `LAND`;",
+        "A red test stops the merge.",
+        "New tests of a ticket take under 10 seconds together:",
+    ):
+        assert _norm(sentence) in p6, sentence
     assert "targeted tests (P6)" in _section(CLAUDE, "## Working convention")
     assert "targeted tests (CLAUDE.md P6)" in _read(ROOT / "docs/TESTING.md")
     for path in LIVE_RULES:
@@ -293,13 +320,14 @@ def test_p6_is_the_one_list_of_targeted_tests():
 def test_p6_lists_the_files_that_go_over_every_registered_tool():
     # Issue 582: a tool ticket that skipped them left a test red on `main` twice on 2026-12-23.
     p6 = _claude_answer("P6")
-    listed = p6.split("the files that go over every registered tool:", 1)[1].split("A landing adds", 1)[0]
+    listed = p6.split("the files that go over every registered tool:", 1)[1].split("(4)", 1)[0]
     files = re.findall(r"`(tests/\w+\.py)`", listed)
-    assert files == ["tests/test_write_guard.py", "tests/test_write_guard_tools.py", "tests/test_gate_field.py",
-                     "tests/test_argument_hints.py", "tests/test_usage_log.py", "tests/test_skill_tool_names.py",
-                     "tests/test_wiki.py"]
+    # Issue 654: test_write_guard.py and test_usage_log.py scan all of `src/`, so they are quick guard checks.
+    assert files == ["tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
+                     "tests/test_skill_tool_names.py", "tests/test_wiki.py"]
     assert [f for f in files if not (ROOT / f).is_file()] == []
-    assert "A ticket that adds or changes a tool or its description also runs the whole of" in p6
+    assert ("(3) for a ticket that adds or changes a tool or its description, the cases of the changed tools (`-k <tool>`; "
+            "a file without cases per tool runs whole) in the files that go over every registered tool:") in p6
 
 
 def test_p6_names_the_interpreter_of_both_systems():
@@ -309,12 +337,12 @@ def test_p6_names_the_interpreter_of_both_systems():
 
 
 def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
-    # Owner, 2026-12-23 (issues 580, 582): one cloud session per ticket up to the landing, 6 at work, a manager that
+    # Owner, 2026-12-23 (issues 580, 582, 646): one cloud session per ticket up to the landing, 8 at work, a manager that
     # does no work, 4 builders per container, every worker on the newest Opus with effort medium.
     p5 = _claude_answer("P5")
     for sentence in (
-        "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 6 cloud "
-        "sessions work at a time (owner, 2026-12-23).",
+        "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 8 cloud "
+        "sessions work at a time, while the 5-hour window is below 90% (owner, 2026-12-24).",
         "are in `docs/WORKFLOW.md`, \"Sessions\" and \"Landing\".",
         "it writes no code, runs no tests, reviews nothing, merges nothing and pushes nothing (owner, 2026-12-22: "
         "\"You're now just the coordinator alright\";",
@@ -327,7 +355,13 @@ def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
         assert _norm(sentence) in p5, sentence
     # Issue 594: the settings default is `opus`, so P5 no longer asks for the model in every dispatch.
     assert "Pass `opus` in every dispatch" not in p5
-    assert "sonnet" not in p5
+    # Issue 646: the Sonnet trial is one line of its own; deleting that line is the whole way back.
+    trial = [line for line in CLAUDE.read_text(encoding="utf-8").splitlines() if "sonnet" in line.lower()]
+    assert len(trial) <= 1
+    for line in trial:
+        assert line.startswith("  - Trial over five tickets (owner, 2026-12-24; to go back, delete this line): a session for a "
+                               "ticket without the label `critical` builds on Sonnet 5.6, effort medium;")
+        assert line.endswith("its reviewer stays on the newest Opus, effort medium.")
     assert "Dispatch each unblocked, unclaimed ticket as its own session (P5)." in _section(CLAUDE, "## Working convention")
     assert _norm("you also start the reviewer, post every report as a comment on the ticket and land the ticket after `LAND`") in _read(
         AGENTS / "builder.md")
@@ -340,17 +374,17 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
     # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`. Since issue 569 it runs
     # them through scripts/run_tests.py, which adds P6's `-n 4`.
     p6 = _claude_answer("P6")
-    listed = p6.split("quick guard checks:", 1)[1].split("(owner", 1)[0]
+    listed = p6.split("quick guard checks:", 1)[1].split("(3)", 1)[0]
     script = "\n".join(line for line in (ROOT / "scripts" / "builder_check.sh").read_text(encoding="utf-8").splitlines()
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
     assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, listed), "scripts/run_tests.py"])
-    assert len(re.findall(paths, script)) == 6
+    assert len(re.findall(paths, script)) == 8
     assert "-m pytest" not in script and " -n" not in script
     wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
     assert '"-m", "pytest", "-n", "4", *args]' in wrapper
     assert set(re.findall(r"-n (\d+)", p6)) == {"4"}
-    assert "runs `scripts/builder_check.sh`: the quick guard checks, up to about 3 minutes; no other test run goes beside it." in p6
+    assert "runs `scripts/builder_check.sh`: the quick guard checks; no other test run goes beside it." in p6
 
 
 @pytest.mark.parametrize(
@@ -359,6 +393,45 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
         # Review of 7841b2c, F5: six phrases without a pin. Each anchor runs to the end of its sentence, so
         # nothing can be added to the list behind it.
         (CLAUDE, "without `-q` for counted runs."),
+        (ROOT / "docs" / "WORKFLOW.md", "and pytest's `rootdir:`) and the \"not run\" line,"),
+        (CLAUDE, "Command: `python <worktree>/scripts/run_tests.py <paths>`; from the worktree root"),  # issue 569
+        (CLAUDE, "- P10: Dispatch freely under 90% of the 5-hour window and of the week; from 90% of either on nothing new starts and running work finishes, "
+                 "but at 90% of the 5-hour window sessions hand over and stop: `docs/WORKFLOW.md`, \"Sessions\""),
+        (CLAUDE, "gets review plus the targeted tests (P6) only, no full suite and no batch gate (owner rule of 2026-12-07;"),
+        (CLAUDE, "Nothing is merged without CLEAN. The ticket session lands its own ticket, only after the manager sent `LAND`"),
+        (AGENTS / "builder.md", "- No batch gate at the end (owner rule of 2026-12-07). In a shared container the plugin's "
+                                "hand-back check (`scripts/builder_check.sh`) is your run of the quick guard checks."),
+        (AGENTS / "reviewer.md", "Only that sha is landed, apart from the conflict case in `docs/WORKFLOW.md`, \"Landing\". The session that owns the "
+                                 "ticket posts your verdict and review text as a comment on the ticket's issue"),
+        # Review 1 of issue 582, F1: who may change `main`, who moves an item, who reads a small fix.
+        (CLAUDE, "and never `main`, except the ticket session that holds `LAND`: it squash-merges its own ticket into `main`"),
+        (AGENTS / "builder.md", "- Do not merge into `main` or touch `main` before `LAND` (`docs/WORKFLOW.md`, \"Landing\"). Until then push "
+                                "only your own branch,"),
+        (RULES, "Only the manager moves an item to another ticket, and records the move and its reason in the ticket"),
+        (RULES, "the same reviewer reads the diff and names the new head in the verdict"),
+        (AGENTS / "builder.md", "every writing tool refuses with `file_open_in_kicad` while KiCad holds a lock file for a file it would write."),
+        # Delta review of 226a08b: B2, F6, F7, F9, F10 (issue 542).
+        (CLAUDE, "never the `pytest` executable (`pytest.exe`): `python -m pytest` names the interpreter it runs)"),
+        (ROOT / "docs/TESTING.md", "**Use `python -m pytest`, never the `pytest` executable (`pytest.exe`)** (CLAUDE.md P6): it names "
+                                   "the interpreter it runs."),
+        (ROOT / "docs" / "WORKFLOW.md", "after each adversarial review, the session that owns the ticket posts its reviewer's verdict on "
+                                        "the issue: the reviewed (full) sha,"),
+        (ROOT / "docs" / "WORKFLOW.md", "The manager checks that comment before it sends `LAND`, and only the sha named in a CLEAN verdict is landed (one exception: the merge commit of a small conflict resolution, \"Landing\", step 1)."),
+        (CLAUDE, "`.claude/skills/**`, tool descriptions) needs a CLEAN adversarial review before it is merged into `main`, even from a "
+                 "planning ticket."),
+        (CLAUDE, "Critical-class text needs a CLEAN adversarial review before it is merged into `main`, even from a planning ticket."),
+        (CLAUDE, "a ticket session reads `builder.md` itself, whoever dispatches an agent (a ticket session for its reviewer) pastes "
+                 "`docs/dispatch/briefs/builder.md` or `reviewer.md` into the dispatch"),
+        (AGENTS / "briefs" / "reviewer.md", "Whoever dispatches the reviewer (in a ticket session, that session) pastes this page"),
+        (AGENTS / "reviewer.md", "(Windows: `<main checkout>/.venv/Scripts/python.exe`;"),
+        # Delta review of 5790f27: F11, F12 (issue 542).
+        (AGENTS / "builder.md", "In your own cloud session you also post each verdict of your reviewer, with the full reviewed sha, as "
+                                "a comment on the issue (`docs/WORKFLOW.md`)."),
+        (AGENTS / "fail-open-checklist.md", "whoever dispatches the agent pastes and fills them in."),
+        (ROOT / "docs/TESTING.md", "The executable collects too since build ticket 33 ("),
+        (ROOT / "docs/TESTING.md", "Only one test run at a time (P6):"),
+        (ROOT / "docs/TESTING.md", "Every ticket gets a review plus the targeted tests (CLAUDE.md P6). The full suite and the "
+                                   "batch gate run only at a milestone"),
     ],
 )
 def test_the_run_rules_keep_their_wording(path, anchor):
@@ -374,6 +447,41 @@ LIVE_RULES = [CLAUDE, *sorted(AGENTS.glob("**/*.md")), ROOT / "docs/TESTING.md",
     "stale",
     [
         "under about 20 minutes",
+        "small separate background runs",
+        "completion notification",
+        "no more than 2 other runs",
+        "about 5 builders",
+        "tickets that share files run in sequence",
+        "within P5's limit",
+        "collection fails",
+        "before it is committed",
+        "counts as the one test run",
+        "the coordinator posts",
+        "names a changed path",
+        "replaces a changed function",
+        "replaces that function",
+        "replaces a function",
+        "setattr\\(",
+        "coordinator proposal of 2026-11-05",
+        "the maintainers run the whole gate",
+        # Issue 582 (2026-12-23): the ticket session lands, the manager does no work, reports are comments
+        "no cap on their number",
+        "report <n>:",
+        "send_message",
+        "local `main`",
+        "the coordinator closes",
+        "the coordinator merges",
+        "the coordinator pushes",
+        "the coordinator squash-merges",
+        "effort low",
+        "under 95%",
+        "until build ticket 42 lands",
+        # Issue 646 (2026-12-24): the test budget, 8 sessions
+        "at most 6 cloud sessions",
+        "a landing adds two files",
+        "runs the whole of the files",
+        "rerun the targeted tests",
+        "first usage-limit warning",
     ],
 )
 def test_no_live_rule_keeps_the_wording_replaced_on_2026_12_22(stale):
@@ -392,11 +500,12 @@ def test_the_landing_steps_stand_in_the_workflow_doc_only():
         "If `origin/main` conflicts with the branch, merge `origin/main` into the branch",
         "more than 30 changed lines or holds new logic, the same reviewer reviews it first",
         "`git merge --squash` of the exact reviewed head",
-        "the targeted tests (`CLAUDE.md` P6), `tests/test_docs_tool_counts.py` and `tests/test_silk_minimums.py`",
-        "A run that hits a time limit counts as not run.",
+        "If that tree is the same as the tested head's, run nothing. Otherwise run the ticket's own tests, the quick guard "
+        "checks and lint, then, in the time left (`CLAUDE.md` P6), the tests of code that `main` changed and the ticket touches.",
+        "A run that hits a time limit is no pass: split it, and never push on it.",
         "do not push, post it as a comment",
         "Push `main`, never with force.",
-        "merge sha, reviewed sha, test counts",
+        "merge sha, reviewed sha, test counts and the tree each comes from",
     ):
         assert _norm(step) in landing, step
     for path in (CLAUDE, AGENTS / "builder.md", AGENTS / "reviewer.md", ROOT / "docs" / "agents" / "issue-tracker.md"):
@@ -413,7 +522,10 @@ def test_the_workflow_doc_names_the_comments_of_a_session():
         "**Reports are comments on the ticket**, because a cloud session cannot send the manager a message:",
         "`QUESTION` as the first word when the session is blocked; it then stops.",
         "`HANDOVER` when the session has to stop early:",
-        "at the first usage-limit warning every session pushes, posts a `HANDOVER` comment and stops.",
+        "a session runs at most one command over 2 minutes at a time, queues nothing behind it, and reads the newest "
+        "manager comments on its ticket after each one.",
+        "at 90 % of the 5-hour window (the manager says so on the ticket; a usage-limit warning counts too) every session "
+        "finishes the running step, pushes, posts a `HANDOVER` comment and stops, without starting a review.",
     ):
         assert _norm(sentence) in sessions, sentence
 
@@ -423,6 +535,41 @@ def test_the_workflow_doc_names_the_comments_of_a_session():
     [
         # owner 2026-10-21: what a finding blocks; review of af12140, finding B8
         "CLEAN means no BLOCKS finding",
+        "a FOLLOW-UP never blocks",
+        "an acceptance item not met",
+        "Shrinking a claim never closes one",
+        "a fail-open path in code the ticket added or changed",
+        "unless the delta causes it",
+        "A finding that fits both lists BLOCKS",
+        "one the reviewer and the manager class differently",
+        "Forms ordinary code uses",
+        "Each BLOCKS finding becomes a failing test before its fix",
+        "never permits a merge without a CLEAN verdict",
+        # rule delta review 1: N1, N2, N3 and follow-ups 4, 5
+        "a breach of a CLAUDE.md hard rule",
+        "a false claim in the lines the ticket wrote or changed",
+        "a regression the ticket's commits cause",
+        "a guard or acceptance test that stays green when the key line it guards is broken",
+        "There is no limit on the number of delta reviews",
+        "a further round needs no question to the owner",
+        "Builders fix BLOCKS findings",
+        "says it does not defend against evasion",
+        "An evasion form of a static scan or ratchet (FOLLOW-UP list) is not a fail-open path",
+        "An input the code refuses with a true reason meets the item",
+        "never a hard-rule breach",
+        # rule delta review 2: D1, D2 and follow-ups 1, 3, 4
+        "not built, or wrong for an input",
+        "until it does, the claim is false and BLOCKS",
+        "A second fail-open or wrong value of the same family makes the design itself the finding",
+        "stays green when the key line it guards is broken",
+        "a runtime guard has no such exemption",
+        # follow-up rule (owner, 2026-11-11): reviewer fixes land in the same ticket
+        "in the same fix round as the BLOCKS findings",
+        "30 lines or fewer without new logic",
+        "A new ticket is opened only for new knowledge",
+        "by scope decision (an exception to the FOLLOW-UP rule above",
+        # issue 155: the contract list the rule names lives in the reviewer's rule file now
+        "the STANDARDS list of `docs/dispatch/reviewer.md`",
     ],
 )
 def test_the_review_rules_carry_the_finding_rule(anchor):
@@ -434,6 +581,8 @@ def test_the_review_rules_carry_the_finding_rule(anchor):
     [
         # superseded by "What a finding blocks"; a FOLLOW-UP's test is written in the same fix round
         "Each finding becomes a failing test before its fix",
+        "a finding from an earlier round that is not closed",
+        "no reviewer is dispatched again without the owner",
     ],
 )
 def test_the_review_rules_drop_the_unclassed_finding_rule(stale):
@@ -452,7 +601,7 @@ def test_claude_md_points_to_the_finding_rule():
     assert "`docs/dispatch/review-rules.md`" in text
 
 
-@pytest.mark.parametrize("stale", ["stop rule"])
+@pytest.mark.parametrize("stale", ["stop rule", "fifth delta review", "third delta review"])
 def test_no_live_rule_limits_the_review_rounds(stale):
     # Owner, 2026-12-23: the limit is gone; the old wording lives in docs/HISTORY.md only.
     for path in LIVE_RULES:
@@ -492,7 +641,8 @@ def test_reviewer_removes_its_worktree_before_the_report():
 @pytest.mark.parametrize(
     ("name", "sentence"),
     [
-        ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you."),
+        ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you."),  # noqa: E501
+        ("reviewer.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to"),  # noqa: E501
     ],
 )
 def test_definitions_carry_the_process_rules(name, sentence):
@@ -534,7 +684,9 @@ def test_claude_md_names_the_background_gate_exception():
 @pytest.mark.parametrize(
     "stale",
     [
-        "Foreground, with timeouts.",  # the dispatch template before ticket 66
+        "Foreground, with timeouts.",  # P6 before ticket 66
+        "the coordinator starts it in the background",  # P11 before ticket 66
+        "foreground tests; one genuine line",  # the dispatch template before ticket 66
     ],
 )
 def test_the_rules_drop_the_foreground_only_gate(stale):

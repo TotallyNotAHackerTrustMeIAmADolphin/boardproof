@@ -52,7 +52,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, part_adoption, pin_pad_check, sheet_editing, symbol_libs, write_layer
+from boardproof import _self_check, kicad_cli, part_adoption, pin_pad_check, sheet_editing, spec_check, symbol_libs, write_layer
 from boardproof.footprint_proof import ProvenResolver
 from boardproof.sheet_authoring import SheetAuthoringError, refusal
 from boardproof.sheet_tree import property_parts
@@ -99,7 +99,7 @@ def _check_specs(symbols: Any) -> list[dict]:
         if not isinstance(spec, dict):
             raise _Refused("invalid_spec", f"{where} must be an object")
         if set(spec) - _KEYS or not {"lib_id", "name", "stacked_pins"} <= set(spec):
-            raise _Refused("invalid_spec", f"{where} needs lib_id, name and stacked_pins and may have footprint; it has {sorted(map(str, spec))}")
+            raise _Refused("invalid_spec", f"{where} needs lib_id, name and stacked_pins and may have footprint; it has {sorted(map(str, spec))}{spec_check.hint(spec, _KEYS)}")
         lib_id, name, stacks = spec["lib_id"], spec["name"], spec["stacked_pins"]
         nick, _, symbol = lib_id.partition(":") if isinstance(lib_id, str) else ("", "", "")
         if not nick or not symbol:

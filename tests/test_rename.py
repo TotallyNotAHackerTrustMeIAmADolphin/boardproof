@@ -318,6 +318,43 @@ def test_the_reference_staged_check_fires_when_the_rename_touches_another_symbol
     assert F.snapshot(root) == before
 
 
+def test_the_net_component_check_fires_when_a_component_value_differs_after(root, tools, monkeypatch):
+    """Mutant: rename_net without the component comparison."""
+    real = sheet_rename._nets_and_components
+    calls: list[int] = []
+
+    def altered(tree, replace):
+        nets, comps = real(tree, replace)
+        calls.append(1)
+        if replace:
+            comps = [{**c, "value": "99k"} if c["ref"] == "R1" else c for c in comps]
+        return nets, comps
+
+    monkeypatch.setattr(sheet_rename, "_nets_and_components", altered)
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "components" in result["differences"][0], result
+    assert F.snapshot(root) == before
+
+
+def test_a_whole_file_the_call_did_not_select_must_stay_unchanged(root, tools, monkeypatch):
+    """Mutant: drop the unselected-file check of _staged_files. A plan that also edits sub.kicad_sch (a change the netlist cannot see)."""
+    real = sheet_rename._plan_nets
+
+    def greedy(session, *a, **k):
+        out = real(session, *a, **k)
+        sub = session.news[_sub(root).resolve()]
+        symbol = next(c for c in sub.children if not c.is_atom and c.name == "symbol")
+        write_layer.set_number(sheet_editing._property(symbol, "Value").find_children("at")[0], 0, 99.0)
+        return out
+
+    monkeypatch.setattr(sheet_rename, "_plan_nets", greedy)
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "did not select" in result["reason"], result
+    assert F.snapshot(root) == before
+
+
 # --------------------------------------------------------------------------- review round 1
 
 
@@ -340,3 +377,38 @@ def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["restore_failed"] == ["demo.kicad_sch"], result
     assert "NOT be restored" in result["reason"]
+
+
+@pytest.mark.parametrize(("tool", "specs"), [("rename_ref", [{"old": "R1", "new": "R77"}]),
+                                             ("rename_net", [{"old": "/LED_ANODE", "new": "ANODE"}])])
+def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tool, specs, tools, tmp_path, monkeypatch):
+    """Issue 183 (former 182 point 6). A sheet as KiCad wrote it, in a layout write_layer.save does not reproduce; the
+    reload after the write is made to fail. Mutant: restore through write_layer.save -> the same tree, other bytes."""
+    import shutil
+
+    fixtures = Path(__file__).parent / "fixtures"
+    for suffix in ("kicad_sch", "kicad_pro"):
+        shutil.copy(fixtures / f"simple_led.{suffix}", tmp_path / f"simple_led.{suffix}")
+    sch = (tmp_path / "simple_led.kicad_sch").resolve()
+    before = sch.read_bytes()
+    assert write_layer.serialise(write_layer.load(sch)) + "\n" != before.decode()  # else the test proves nothing
+    real_save, real_load = write_layer.save, write_layer.load
+    saved: list[Path] = []
+
+    def save(node, path, **kw):
+        saved.append(Path(path).resolve())
+        return real_save(node, path, **kw)
+
+    def load(path):
+        node = real_load(path)
+        if Path(path).resolve() == sch and sch in saved:
+            node.children.pop()
+        return node
+
+    monkeypatch.setattr(write_layer, "save", save)
+    monkeypatch.setattr(write_layer, "load", load)
+    result = tools[tool](str(sch), specs)
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert sch in saved  # the sheet was written before the failure
+    assert sch.read_bytes() == before

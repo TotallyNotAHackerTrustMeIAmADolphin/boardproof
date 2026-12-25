@@ -125,6 +125,11 @@ def test_a_changed_node_outside_the_group_is_caught_by_the_other_nodes_check_alo
     _confirm_refused(board, tmp_path)
 
 
+def test_a_dropped_last_node_is_caught_by_the_node_count_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
+    _corrupt_save(monkeypatch, lambda root: root.children.__setitem__(slice(None), root.children[:-1]))
+    _confirm_refused(board, tmp_path)
+
+
 def test_a_lock_that_is_not_written_is_caught_by_the_lock_state_check_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(placement_anchor, "set_locked", lambda node, locked: None)
     _confirm_refused(board, tmp_path)

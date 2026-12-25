@@ -176,7 +176,9 @@ def test_items_that_cannot_be_read_are_refused(tools, sch, template):
 
 
 @pytest.mark.parametrize(("change", "words"), [
-    (lambda root: root.children.append(write_layer.parse_string("(hologram (at 1 1))")), "unknown kind")])
+    (lambda root: se._kids(root, "wire")[0].find_children("pts")[0].children.append(write_layer.parse_string("(xy 1.27 1.27)")), "two points"),
+    (lambda root: root.children.append(write_layer.parse_string("(hologram (at 1 1))")), "unknown kind"),
+    (lambda root: se._remove(se._kids(root, "text")[1], se._kids(root, "text")[1].find_children("at")), "unreadable")])
 def test_an_unknown_or_broken_item_anywhere_on_the_sheet_is_refused(tools, sch, monkeypatch, change, words):
     real = write_layer.load
 

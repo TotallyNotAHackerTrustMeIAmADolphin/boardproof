@@ -42,7 +42,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import raw_geometry, rule_files, write_layer
 from boardproof import rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 from boardproof.toolsets import routing as routing_toolset
@@ -410,10 +410,10 @@ def krt_run_via_flags(board: Path) -> dict[str, str]:
     project = Path(board).with_suffix(".kicad_pro")
     if not project.is_file():
         raise ValueError(f"no project file {project.name} beside the board: the class vias are unknown")
-    data = board_rules._read_project(project)
-    classes = ((data if isinstance(data, dict) else {}).get("net_settings") or {}).get("classes")
-    if not isinstance(classes, list) or not classes or not all(isinstance(c, dict) for c in classes):
-        raise ValueError(f"{project.name} has no readable net_settings.classes")
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        raise ValueError(why)
+    classes = data["net_settings"]["classes"]
     flags = {}
     # The gate's requirement (under_width_items): each class value as KiCad resolves it (Default
     # inherited), raised to the board-wide minimum (KiCad's default where the key is absent).
@@ -651,17 +651,17 @@ def _copper_texts(board: Path) -> Counter:
 
 def _project_rules(board: Path) -> dict:
     """The board's own ``.kicad_pro`` (net classes, their patterns and the board-wide
-    minimums), read through ``board_rules``' reader. Without it there is nothing to judge
+    minimums), read through ``rule_files.load_applied``. Without it, or with a value KiCad is not shown to apply, there is nothing to judge
     against, so the check refuses instead of guessing."""
-    from boardproof import board_rules, pour_step
+    from boardproof import pour_step
 
     project = board.with_suffix(".kicad_pro")
     if not project.is_file():
         raise UnderWidthCheckError(f"no project file {project.name} beside the board: the net classes "
                                    "the under-width check judges against are unknown")
-    data = board_rules._read_project(project)
-    if not isinstance(data, dict):
-        raise UnderWidthCheckError(f"{project.name} did not parse to a JSON object")
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        raise UnderWidthCheckError(why)
     _resolvable(data, pour_step.board_net_names(board))
     return data
 

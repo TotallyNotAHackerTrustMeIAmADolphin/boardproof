@@ -30,7 +30,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
-from boardproof import edge_loops, output_detail, raw_geometry, write_layer
+from boardproof import edge_loops, output_detail, raw_geometry, spec_check, write_layer
 from boardproof.decoupling_check import classify_net
 
 MANY_PINS = 16  # connected pads that make a part "many-pin" when the caller names none
@@ -315,7 +315,7 @@ def _placements(value: Any, board: _Board, origin: tuple[float, float]) -> dict[
         index.setdefault(fp.reference, []).append(i)
     for n, entry in enumerate(value):
         if not isinstance(entry, dict) or set(entry) != {"name", "moves"}:
-            raise _Invalid(f"placements[{n}] must be {{\"name\": str, \"moves\": [...]}}")
+            raise _Invalid(f"placements[{n}] must be {{\"name\": str, \"moves\": [...]}}{spec_check.hint(entry, ('name', 'moves'))}")
         name, moves = entry["name"], entry["moves"]
         if not isinstance(name, str) or not name or name in out:
             raise _Invalid(f"placements[{n}]: name must be a non-empty text used once, and not {AS_IS!r}")
@@ -324,7 +324,7 @@ def _placements(value: Any, board: _Board, origin: tuple[float, float]) -> dict[
         poses: dict[int, _Pose] = {}
         for move in moves:
             if not isinstance(move, dict) or not {"reference", "x", "y"} <= set(move) <= {"reference", "x", "y", "rotation"}:
-                raise _Invalid(f"placement {name!r}: a move is {{\"reference\", \"x\", \"y\"}} with an optional \"rotation\"")
+                raise _Invalid(f"placement {name!r}: a move is {{\"reference\", \"x\", \"y\"}} with an optional \"rotation\"{spec_check.hint(move, ('reference', 'x', 'y', 'rotation'))}")
             ref = move["reference"]
             found = index.get(ref, []) if isinstance(ref, str) and ref else []
             if len(found) != 1:

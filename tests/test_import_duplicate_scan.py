@@ -238,3 +238,46 @@ def test_an_exporter_that_writes_no_netlist_file_is_refused(kicad_demo, tmp_path
 
     assert result["status"] == "blocked" and result["revision_token"] is None, result
     assert "netlist file could not be read" in result["reason"], result["reason"]
+
+JETSON = "jetson-agx-thor-baseboard"
+
+J1_UNIT2 = "48de9417-629d-4e35-936c-4de92aa18993"  # som_io2.kicad_sch
+
+NAMED_DIFFERENTLY = "the sheets and kicad-cli's netlist name a symbol differently: "
+
+
+def _reason_problems(reason: str, prefix: str) -> set[str]:
+    """The ``; ``-separated problems after ``prefix`` in a refusal reason."""
+    assert reason.startswith(prefix), reason
+    return set(reason[len(prefix) :].split("; "))
+
+J1_LIB = "antmicroB2BConnectors:Hermaphroditic_Molex_203456-0003_CUSTOM_Jetson_AGX_Thor_H8mm"
+
+
+def _drop_lib_body(sheet: Path, lib: str, body: str) -> None:
+    """Remove the body ``(symbol <body> ...)`` from the embedded ``(lib_symbols (symbol <lib>
+    ...))`` entry, through the write layer."""
+    root = write_layer.load(sheet)
+    (table,) = root.find_children("lib_symbols")
+    (entry,) = [c for c in table.find_children("symbol") if c.get_string(0) == lib]
+    before = len(entry.children)
+    entry.children[:] = [c for c in entry.children if not (c.name == "symbol" and c.get_string(0) == body)]
+    assert len(entry.children) == before - 1, f"no body {body} in {lib} in {sheet}"
+    write_layer.save(root, sheet)
+
+
+def test_a_unit_on_another_sheet_without_readable_pins_is_refused(kicad_demo, tmp_path: Path) -> None:
+    """jetson-agx-thor-baseboard: the body of J1's unit 2 (``..._2_1``) is removed from
+    som_io2.kicad_sch's embedded lib symbol. Units 3 to 11 keep theirs, so the unit count (11)
+    still agrees with the other sheets and the duplicate scan passes. Unit 2 sits on another
+    sheet than kicad-cli's J1, and none of its pins can be read: unknown fails closed."""
+    project = kicad_demo(JETSON)
+    _drop_lib_body(project / "som_io2.kicad_sch", J1_LIB, "Hermaphroditic_Molex_203456-0003_CUSTOM_Jetson_AGX_Thor_H8mm_2_1")
+
+    result = si.propose_schematic_import(project / f"{JETSON}.kicad_pcb", output_dir=tmp_path / "out")
+
+    assert result["status"] == "blocked" and result["revision_token"] is None, result
+    assert _reason_problems(result["reason"], NAMED_DIFFERENTLY) == {
+        f"J1 unit 2 uuid {J1_UNIT2} in som_io2.kicad_sch: a unit on another sheet than kicad-cli's J1, "
+        "and no pin of unit 2 can be read from the sheet's embedded lib symbol",
+    }, result["reason"]

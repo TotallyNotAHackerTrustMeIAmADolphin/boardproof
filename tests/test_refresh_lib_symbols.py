@@ -143,6 +143,11 @@ def _symbol_node(sch: Path, ref: str) -> SExp:
     return next(s for s in _kids(_root(sch), "symbol") if sheet_editing._ref(s) == ref)
 
 
+def _pins(sch: Path, ref: str) -> dict[str, tuple[float, float]]:
+    out = _tools()["get_symbol_pins"](str(sch), [ref])["symbols"]
+    return {p["number"]: (p["x"], p["y"]) for s in out for p in s["pins"]}
+
+
 def _mismatches(sch: Path) -> int:
     report = kicad_cli.run_erc(sch)
     return sum(1 for s in report.get("sheets", []) for v in s.get("violations", []) if v.get("type") == "lib_symbol_mismatch")
@@ -150,6 +155,12 @@ def _mismatches(sch: Path) -> int:
 
 def _text(node: SExp) -> str:
     return write_layer.serialise(node, compact=True)
+
+
+# --------------------------------------------------------------------------- the measured gap
+
+
+# --------------------------------------------------------------------------- refresh
 
 
 # --------------------------------------------------------------------------- refusals
@@ -298,6 +309,20 @@ def test_a_kicad_cli_that_fails_ends_in_kicad_cli_failed_and_writes_nothing(shee
     assert out["ok"] is False and out["code"] == "kicad_cli_failed" and out["written"] is False, out
     monkeypatch.undo()
     assert _bytes(sheet) == before
+
+
+def test_a_kicad_cli_that_fails_leaves_a_sheet_with_nothing_to_refresh_unchanged_and_says_it_did_not_read_ercs_mismatches(sheet, monkeypatch):
+    real = kicad_cli._run
+
+    def failing(args, timeout=None, **options):
+        if args[:2] == ["sch", "erc"]:
+            args = [*args[:2], "--no-such-flag", *args[2:]]
+        return real(args, timeout, **options)
+
+    monkeypatch.setattr(kicad_cli, "_run", failing)
+    out = _refresh(sheet)
+    assert out["ok"] is True and out["written"] is False and out["count"] == 0 and out["erc_mismatch_read"] is False, out
+    assert "parts:Part" in out["unchanged"]
 
 
 @pytest.mark.parametrize("renamed", ['"Part_1"'])

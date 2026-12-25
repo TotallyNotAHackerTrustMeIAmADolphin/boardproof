@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import checkpoint, drc_compare, kicad_cli, write_layer, zone_outline_edit as zo, zone_refill
+from boardproof import checkpoint, drc_compare, kicad_cli, net_groups, write_layer, zone_outline_edit as zo, zone_refill
 from boardproof import verify_board as gate
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -550,29 +550,29 @@ def test_an_unreadable_drc_report_is_refused(tmp_path: Path, violations) -> None
 def test_an_unconnected_item_without_one_known_net_is_refused(tmp_path: Path, items: list) -> None:
     root = write_layer.load(_two(tmp_path))
     good = {"items": [{"uuid": A, "description": ""}, {"uuid": "made-up", "description": "PTH pad 2 [GND] of J1"}]}
-    assert zo._unconnected({"unconnected_items": [good]}, root, {A: "GND"}, "b") == {"GND": 1}
+    assert net_groups.links_per_net({"unconnected_items": [good]}, root, {A: "GND"}, "b") == {"GND": 1}
     for entries in ([good, {"items": items}], None):
         with pytest.raises(checkpoint.NotVerified, match="unconnected items of the DRC report are unreadable"):
-            zo._unconnected({"unconnected_items": entries}, root, {A: "GND"}, "b")
+            net_groups.links_per_net({"unconnected_items": entries}, root, {A: "GND"}, "b")
 
 
 def test_an_escaped_net_name_is_matched_to_the_text_kicad_prints(tmp_path: Path) -> None:
     root = write_layer.load(_two(tmp_path))
     root.append(parse_string('(net 9 "/A{slash}B")'))
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [/A/B] of J1"}]}]}
-    assert zo._unconnected(report, root, {}, "b") == {"/A{slash}B": 1}
+    assert net_groups.links_per_net(report, root, {}, "b") == {"/A{slash}B": 1}
     root.append(parse_string('(net 12 "A_{slash}B")'))  # behind _ KiCad resolves nothing (issue 593)
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [A_{slash}B] of J1"}]}]}
-    assert zo._unconnected(report, root, {}, "b") == {"A_{slash}B": 1}
+    assert net_groups.links_per_net(report, root, {}, "b") == {"A_{slash}B": 1}
     root.append(parse_string('(net 13 "D[0]")'))
     root.append(parse_string('(net 14 "0")'))
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [D[0]] of J1"}]}]}
-    assert zo._unconnected(report, root, {}, "b") == {"D[0]": 1}
+    assert net_groups.links_per_net(report, root, {}, "b") == {"D[0]": 1}
     root.append(parse_string('(net 10 "/A/B{slash}C")'))
     root.append(parse_string('(net 11 "/A{slash}B/C")'))  # both are printed as /A/B/C: which one is unknown
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [/A/B/C] of J1"}]}]}
     with pytest.raises(checkpoint.NotVerified):
-        zo._unconnected(report, root, {}, "b")
+        net_groups.links_per_net(report, root, {}, "b")
 
 
 def test_a_truncated_or_failed_drc_writes_nothing(tmp_path: Path) -> None:

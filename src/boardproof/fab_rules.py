@@ -32,7 +32,7 @@ from typing import Any
 
 from boardproof import checkpoint, dru, kicad_cli, rule_files, write_layer
 from boardproof import verify_board as gate
-from boardproof.manufacturing_profiles import find_rule_files, get_profile, read_project_rules
+from boardproof.manufacturing_profiles import BoardRulesError, find_rule_files, get_profile, read_project_rules
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 
 FAB_BEGIN = "# >>> boardproof fab rules (managed by propose_fab_rules and confirm_fab_rules; change them there) >>>"
@@ -82,7 +82,7 @@ def fab_targets(profile: Any, rules: Any) -> tuple[list[dict], list[dict]]:
 
 def _board_floors(pcb: Path) -> dict[str, float]:
     """What the ``.kicad_pro`` already demands per rule key, in mm (clearance includes every
-    net class clearance: a custom clearance rule replaces those too)."""
+    net class clearance: a custom clearance rule replaces those too). Raises ``BoardRulesError`` when they are not known."""
     pro, _ = find_rule_files(pcb)
     if pro is None:
         return {}
@@ -183,7 +183,10 @@ def _plan(pcb: Path, manufacturer: str, layer_count: Any, copper_weight_oz: Any,
     except (UnknownManufacturerError, UnsupportedConfigurationError, LookupError) as exc:
         return {"status": "error", "reason": str(exc)}
     targets, unverified = fab_targets(profile, rules)
-    written, kept = _split(targets, _board_floors(pcb))
+    try:
+        written, kept = _split(targets, _board_floors(pcb))
+    except BoardRulesError as exc:
+        return {"status": "incomplete", "reason": f"what the board already demands is not known, so a fab rule could lower it: {exc}"}
     _pro, dru_path = find_rule_files(pcb)
     before = dru_path.read_bytes().decode("utf-8") if dru_path else None
     try:

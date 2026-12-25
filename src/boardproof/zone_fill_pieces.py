@@ -32,18 +32,6 @@ def _error(reason: str) -> dict:
     return {"status": "error", "reason": reason}
 
 
-def _zone_layers(layers: tuple[str, ...], copper: list[str]) -> list[str]:
-    out = set()
-    for name in layers:
-        if name == "*.Cu":
-            out.update(copper)
-        elif name == "F&B.Cu":
-            out.update(("F.Cu", "B.Cu"))
-        elif name in copper:
-            out.add(name)
-    return [c for c in copper if c in out]
-
-
 def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, detail: bool = False) -> dict:
     from shapely import make_valid
     from shapely.geometry import Polygon
@@ -93,7 +81,11 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                 continue
             filled.add(layer)
             polys.setdefault((geo.net, layer), []).append(shape)
-        missing = [c for c in _zone_layers(geo.layers, copper) if c not in filled]
+        try:
+            missing = [c for c in raw_geometry.zone_copper_layers(geo.layers, copper) if c not in filled]
+        except raw_geometry.RawGeometryError as exc:
+            unreadable.append(f"zone {name}: {exc}")
+            continue
         if missing:
             reasons.append(f"zone {name} ({geo.net}) has no stored fill on {', '.join(missing)}")
 

@@ -129,3 +129,14 @@ def test_a_drc_that_cannot_run_makes_the_proposal_incomplete_with_no_token(tmp_p
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=_raising_drc)
     assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal
     assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before and not (tmp_path / "out").exists()
+
+
+def test_a_drc_that_cannot_run_at_confirm_keeps_no_revision(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=_fake_drc({})[0])
+    assert proposal["status"] == "proposed", proposal
+    done = ts.confirm_track_end_snaps(pcb, proposal["revision_token"], drc=_raising_drc)
+    assert done["status"] != "snapped" and done.get("ok") is False and "could not run" in str(done), done
+    assert not (tmp_path / "out" / pcb.name).exists()
+    assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before

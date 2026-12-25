@@ -433,7 +433,7 @@ def test_a_rename_to_a_new_net_gets_no_unconnected_allowance(monkeypatch) -> Non
     def board(net: str) -> object:
         pads = "".join(f'(pad "{i}" smd rect (at {i} 0) (size 1 1) (layers "F.Cu") (net 1 "{net}") (uuid "p{i}"))'
                        for i in (1, 2, 3))
-        return parse_string(f'(kicad_pcb (version 20241229) (net 0 "") (net 1 "{net}") (footprint "x" (at 0 0)'
+        return parse_string(f'(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 0 "") (net 1 "{net}") (footprint "x" (at 0 0)'
                             f' (property "Reference" "U1") {pads}))')
 
     def report(n: int) -> dict:
@@ -452,7 +452,7 @@ def _judged(monkeypatch, before: dict, after: dict, **kw):
     from kicad_tools.sexp import parse_string
 
     pads = "".join(f'(pad "{i}" smd rect (at {i} 0) (size 1 1) (layers "F.Cu") (net 1 "N") (uuid "p{i}"))' for i in (1, 2, 3))
-    root = parse_string(f'(kicad_pcb (version 20241229) (net 0 "") (net 1 "N") (footprint "x" (at 0 0) (property "Reference" "U1") {pads}))')
+    root = parse_string(f'(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 0 "") (net 1 "N") (footprint "x" (at 0 0) (property "Reference" "U1") {pads}))')
     reports = {"src": before, "new": after}
     monkeypatch.setattr(si, "_parse", lambda path: root)
     monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path, **_kw: {"violations": [], "unconnected_items": [], "schematic_parity": []} | reports[str(path)])

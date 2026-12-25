@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, footprint_courtyard, gerber_openings, pad_vias, raw_geometry, write_layer
+from boardproof import checkpoint, footprint_courtyard, gerber_openings, pad_vias, raw_geometry, spec_check, write_layer
 from boardproof.courtyard_rewrite import _library_as_kicad_reads
 from boardproof.write_layer import SExp, number, string, symbol
 
@@ -77,7 +77,7 @@ def _pair(value: Any, name: str, whole: bool = False) -> tuple[float, float]:
 def _spec(raw: Any) -> dict:
     """The checked request for one pad, with defaults filled in."""
     if not isinstance(raw, dict) or not _REQUIRED <= set(raw) or set(raw) - _REQUIRED - _OPTIONAL:
-        raise _Refuse(f"each entry needs {sorted(_REQUIRED)} and takes {sorted(_OPTIONAL)}")
+        raise _Refuse(f"each entry needs {sorted(_REQUIRED)} and takes {sorted(_OPTIONAL)}{spec_check.hint(raw, _REQUIRED | _OPTIONAL)}")
     if not all(isinstance(raw[k], str) and raw[k] for k in ("footprint", "pad")):
         raise _Refuse("footprint and pad must be non-empty strings")
     drill, diameter = raw["drill_mm"], raw["diameter_mm"]
@@ -367,7 +367,7 @@ def _pad_facts(root: Any) -> Counter:
     for node in root.children:
         if node.name == "pad":
             p = raw_geometry.read_pad(node, (0.0, 0.0), 0.0, "footprint", None)
-            drill = tuple(raw_geometry.num(v, "drill") for v in node.find("drill").values if v != "oval") if node.find("drill") else ()
+            drill = tuple(raw_geometry.num(v, "drill") for v in raw_geometry.drill_atoms(node.find("drill")) if v != "oval")
             facts[(p.number, p.kind, p.shape, tuple(sorted(p.layers)), round(p.rratio, 5) if p.shape == "roundrect" else None,
                    *(round(v, 5) + 0.0 for v in (*p.at_mm, *p.size_mm, p.angle_deg % 360, *p.offset_mm, *drill)))] += 1
     return facts
