@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2506,7 +2506,7 @@ def _register_proposal(
     `expected_copper` (Freerouting, build ticket 46) is what confirm_route's self-check
     compares the written board with."""
     _evict_stale_pending_routes()
-    token = uuid.uuid4().hex
+    token = checkpoint.register_token(uuid.uuid4().hex, "route", time.time, _PENDING_ROUTE_TTL_SECONDS)
     proposal = {"pcb_path": str(path), "trace_specs": trace_specs, "via_specs": via_specs,
                 "router_flags": list(router_flags or []), "expected_copper": expected_copper}
     _PENDING_ROUTES[token] = (proposal, time.time() + _PENDING_ROUTE_TTL_SECONDS)
@@ -3173,7 +3173,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_routes()
         entry = _PENDING_ROUTES.pop(revision_token, None)
         if entry is None:
-            return {"status": "error", "reason": "unknown or expired revision_token"}
+            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "route")}
         proposal, _expires_at = entry
 
         if proposal["pcb_path"] != str(Path(pcb_path)):

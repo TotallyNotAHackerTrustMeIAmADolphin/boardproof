@@ -75,7 +75,7 @@ def test_a_pad_without_a_near_layer_change_gets_one_via_beside_it(tmp_path: Path
     [row] = done["pads_covered"]
     assert row["pad"] == "U1.1" and row["path_mm"] < 1.0
     assert "not a routing or done claim" in done["note"]
-    assert "unknown or expired" in psv.confirm_pad_stitching_vias(pcb, found["revision_token"])["reason"]  # single use
+    assert "no longer holds the proposal" in psv.confirm_pad_stitching_vias(pcb, found["revision_token"])["reason"]  # single use
     again = psv.propose_pad_stitching_vias(out, output_dir=tmp_path / "again")
     assert again["status"] == "nothing_to_do" and again["revision_token"] is None
     assert [r["pad"] for r in again["near_a_layer_change"]] == ["U1.1"]

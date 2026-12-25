@@ -427,7 +427,7 @@ def test_a_changed_sheet_is_drift_and_a_token_works_once(tmp_path, tools):
     assert tools["confirm_label_stubs"](str(sch), token)["ok"] is True
     before = sch.read_bytes()
     again = tools["confirm_label_stubs"](str(sch), token)
-    assert again["ok"] is False and "unknown or expired" in again["reason"] and sch.read_bytes() == before, again
+    assert again["ok"] is False and "no longer holds the proposal" in again["reason"] and sch.read_bytes() == before, again
 
 
 def test_a_changed_other_sheet_of_the_project_is_drift(tree, tools):

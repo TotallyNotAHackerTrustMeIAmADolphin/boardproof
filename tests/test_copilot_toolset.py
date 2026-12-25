@@ -262,7 +262,7 @@ async def test_copilot_move_symbols_passes_backend_result_through(
 async def test_copilot_apply_proposal_rejects_unknown_token(mcp: MCPServer) -> None:
     out = await _call(mcp, "copilot_apply_proposal", revision_token="not-a-real-token")
     assert out["status"] == "error"
-    assert "unknown or expired" in out["reason"]
+    assert "no pending proposal" in out["reason"]
 
 
 # ---------------------------------------------------------------------------

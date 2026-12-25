@@ -619,7 +619,7 @@ def test_confirm_refuses_a_changed_board_and_a_spent_token(tmp_path: Path) -> No
     drc = fake({})[0]
     token = propose(pcb, tmp_path, drc=drc)["revision_token"]
     assert js.confirm_jog_straightening(pcb, token, drc=drc)["status"] == "straightened"
-    assert "unknown or expired" in js.confirm_jog_straightening(pcb, token, drc=drc)["reason"]
+    assert "no longer holds the proposal" in js.confirm_jog_straightening(pcb, token, drc=drc)["reason"]
     token = js.propose_jog_straightening(pcb, output_dir=tmp_path / "out2", drc=drc)["revision_token"]
     edit(pcb, lambda root: root.append(parse_string(seg(100, 100, 101, 100))))
     done = js.confirm_jog_straightening(pcb, token)

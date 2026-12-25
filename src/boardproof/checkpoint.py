@@ -8,12 +8,17 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
 - **the revision token** (``Pending.issue``, ``token_project_hash``): ``<composite>-<id>``, the
   project's composite hash (``gate_state``'s gate-field hashing: the board plus every schematic,
   rules, project, library and lib-table file in its directory tree) and a per-proposal id, so
-  two proposals on an unchanged project never collide. Confirm recomputes the composite hash and
+  two proposals on an unchanged project never collide. Every token, this one and those of the
+  pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``. Confirm recomputes the composite hash and
   refuses on any difference; the drift guard (build ticket 40) can check the same hash from the
   token alone.
 - **the pending state** (``Pending``): bounded (``MAX_ENTRIES``) and TTL-limited
   (``TTL_SECONDS``). A token is spent by ``spend`` after a success, or by ``claim`` when it finds
   drift; every other refusal keeps it.
+- **why a proposal is gone** (``no_proposal_reason``, issue 723): proposals live in the memory of
+  the process and are not stored: a stored record could be put back after its use, so single use
+  would not hold. A confirm that finds none says what this process knows about the token and asks
+  for a new proposal. The words change nothing about what is refused.
 - **the new revision** (``output_dir_problem``, ``copy_project``, ``build_revision``): the
   project is copied into a temporary sibling directory, the tool's write step changes the copy,
   its verify step reloads and compares, and only then is the directory moved into place with
@@ -29,6 +34,7 @@ anyway, so reading it once more costs the same order.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import secrets
@@ -49,15 +55,78 @@ MAX_ENTRIES = 32
 # Contract (issue 400): a tool returns this code only when nothing real changed: refused before the write, or
 # every written file restored. gate_state does not count such a result as a mutation.
 WRITE_NOT_VERIFIED = "write_not_verified"
-UNKNOWN_TOKEN = "unknown or expired revision_token"
+NO_PROPOSAL = "no pending proposal for this revision_token"
 PATH_MISMATCH = "pcb_path does not match the path this proposal was made for"
 
-_TOKEN = re.compile(r"([0-9a-f]{64})-([0-9a-f]{16})")
+_TOKEN = re.compile(r"([0-9a-f]{64})-([0-9a-f]{16})-c[0-9a-f]{8}")
+_TAG = re.compile(r"-c([0-9a-f]{8})\Z")
 _MAX_LISTED = 20
 
 
 class Refused(Exception):
     """No proposal can be made; the message is the reason."""
+
+
+def code_fingerprint(root: Path | None = None) -> str:
+    """8 hex digits over the names and contents of the package's source files (``root``: tests)."""
+    root = Path(__file__).parent if root is None else Path(root)
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+        try:
+            content = path.read_bytes()
+        except OSError:  # an editor's lock link or a folder named *.py: no code Python can run
+            continue
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(content).digest())
+    return digest.hexdigest()[:8]
+
+
+CODE = code_fingerprint()  # of the code this process started with
+
+# token -> (pair, clock, expiry, ttl) for every token this process issued. Never evicted: only then
+# is "never issued" true. An entry is small and there is one per proposal.
+_ISSUED: dict[str, tuple[object, Callable[[], float], float, float]] = {}
+
+
+def register_token(body: str, pair: object, clock: Callable[[], float], ttl: float) -> str:
+    """The revision token of a new proposal of ``pair`` (any value that names its store): ``body``
+    plus the code fingerprint. Call it before the proposal is stored, so that the remembered
+    expiry is never later than the store's."""
+    token = f"{body}-c{CODE}"
+    _ISSUED[token] = (pair, clock, clock() + ttl, ttl)
+    return token
+
+
+def no_proposal_reason(token: str, pair: object) -> str:
+    """Why the store of ``pair`` holds no proposal for ``token``, as far as this process knows."""
+    issued = _ISSUED.get(token)
+    if issued is None:
+        tag = _TAG.search(token or "")
+        if tag and tag.group(1) != CODE:
+            cause = (
+                f"it names other boardproof code ({tag.group(1)}) than this server process runs ({CODE}): "
+                "a server of another version made the proposal, or the token was altered"
+            )
+        else:
+            cause = (
+                "this server process never issued it (the server may have restarted since the propose, "
+                "or this is not the token the propose returned)"
+            )
+    else:
+        issued_by, clock, expiry, ttl = issued
+        if issued_by != pair:
+            cause = "this server process issued it for another propose/confirm pair"
+        elif clock() >= expiry:
+            cause = (  # not "expired" alone: it may have ended before its age did
+                f"this server process issued it and it is older than the {ttl / 60:g} minutes a proposal is kept: "
+                "it expired, or was applied or closed before that"
+            )
+        else:
+            cause = (
+                "this server process issued it and no longer holds the proposal (applied, closed by a confirm, expired, "
+                "pushed out by newer proposals, discarded, or in use by a confirm that is still running)"
+            )
+    return f"{NO_PROPOSAL}: {cause}. Propose again."
 
 
 def _norm(path: str | Path) -> str:
@@ -122,19 +191,19 @@ class Pending:
             raise Refused(f"no proposal without a project hash: {note}")
         extra = {_norm(p): _digest(Path(p)) for p in extra_files}
         self._evict()
-        token = f"{project_hash}-{secrets.token_hex(8)}"
+        token = register_token(f"{project_hash}-{secrets.token_hex(8)}", self, self._clock, self._ttl)
         self._entries[token] = _Entry(_norm(pcb_path), project_hash, extra, payload, self._clock() + self._ttl)
         return token
 
     def claim(self, token: str, pcb_path: str | Path, *, drift_reason: str) -> tuple[Any, dict | None]:
         """``(payload, None)`` when ``token`` is pending for ``pcb_path`` and nothing the proposal
-        hashed has changed; otherwise ``(None, refusal)``. An unknown or expired token and a
-        different path keep nothing and keep the token respectively; drift spends the token and
+        hashed has changed; otherwise ``(None, refusal)``. A token with no pending proposal is
+        refused with ``no_proposal_reason``; a different path keeps the token; drift spends the token and
         is refused with ``drift_reason``. A successful claim does not spend the token."""
         self._evict()
         entry = self._entries.get(token)
         if entry is None:
-            return None, {"status": "error", "reason": UNKNOWN_TOKEN}
+            return None, {"status": "error", "reason": no_proposal_reason(token, self)}
         if _norm(pcb_path) != entry.src:
             return None, {"status": "error", "reason": PATH_MISMATCH}
         current, _ = composite_hash(pcb_path)

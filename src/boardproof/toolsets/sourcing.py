@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, ConfigDict, Field
 
-from boardproof import spec_check, write_layer
+from boardproof import checkpoint, spec_check, write_layer
 from boardproof.sourcing import PROVIDER_REGISTRY, PartResult
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.sourcing import parts_index, parts_index_refresh
@@ -686,7 +686,7 @@ def build(mcp: MCPServer) -> list[str]:
         if not candidates:
             return {"status": "error", "reason": "candidates must be a non-empty list"}
         _evict_stale_pending_matches()
-        token = uuid.uuid4().hex
+        token = checkpoint.register_token(uuid.uuid4().hex, "match", time.time, _PENDING_MATCH_TTL_SECONDS)
         _PENDING_MATCHES[token] = (candidates, time.time() + _PENDING_MATCH_TTL_SECONDS)
         return {"status": "pending_confirmation", "revision_token": token, "candidates": candidates}
 
@@ -700,7 +700,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_matches()
         entry = _PENDING_MATCHES.pop(revision_token, None)
         if entry is None:
-            return {"status": "error", "reason": "unknown or expired revision_token"}
+            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "match")}
         candidates, expires_at = entry
         if not (0 <= chosen_index < len(candidates)):
             # Put it back -- an out-of-range index is a caller mistake, not

@@ -85,7 +85,7 @@ def test_a_project_file_changed_after_the_proposal_refuses_the_claim_and_spends_
     assert payload is None
     assert refusal == {"status": "error", "reason": "the board changed: re-propose"}
     _, again = pending.claim(token, board, drift_reason="x")
-    assert again == {"status": "error", "reason": "unknown or expired revision_token"}
+    assert again["status"] == "error" and "no longer holds the proposal" in again["reason"]  # issue 723: the cause
 
 
 def test_an_extra_file_outside_the_project_is_checked_too(board: Path, tmp_path: Path) -> None:
@@ -119,7 +119,7 @@ def test_a_claim_does_not_spend_the_token_only_spend_does(board: Path) -> None:
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     pending.spend(token)
-    assert pending.claim(token, board, drift_reason="drift")[1]["reason"] == "unknown or expired revision_token"
+    assert "no longer holds the proposal" in pending.claim(token, board, drift_reason="drift")[1]["reason"]
 
 
 def test_the_token_expires_after_the_ttl(board: Path) -> None:
@@ -129,7 +129,7 @@ def test_the_token_expires_after_the_ttl(board: Path) -> None:
     clock.now += checkpoint.TTL_SECONDS - 1
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     clock.now += 2
-    assert pending.claim(token, board, drift_reason="drift")[1]["reason"] == "unknown or expired revision_token"
+    assert "it expired, or was applied or closed before that" in pending.claim(token, board, drift_reason="drift")[1]["reason"]
 
 
 def test_the_store_is_bounded_and_drops_the_oldest(board: Path) -> None:
@@ -141,7 +141,7 @@ def test_the_store_is_bounded_and_drops_the_oldest(board: Path) -> None:
         tokens.append(pending.issue(board, {"n": n}))
     clock.now += 1
     pending.issue(board, {"n": "last"})  # issuing evicts down to the bound first
-    assert pending.claim(tokens[0], board, drift_reason="drift")[1]["reason"] == "unknown or expired revision_token"
+    assert "no longer holds the proposal" in pending.claim(tokens[0], board, drift_reason="drift")[1]["reason"]
     assert pending.claim(tokens[-1], board, drift_reason="drift")[1] is None
 
 
@@ -546,7 +546,7 @@ def test_a_project_file_changed_between_propose_and_confirm_is_refused(pair, tmp
     assert "changed since the proposal was made" in refused["reason"]
     assert not (tmp_path / "out").exists()
     again = pair.confirm(board, proposal["revision_token"])
-    assert again["reason"] == "unknown or expired revision_token"
+    assert "no longer holds the proposal" in again["reason"]
 
 
 def test_a_corrupted_temporary_file_is_write_not_verified_and_the_source_stays_byte_identical(
@@ -576,7 +576,7 @@ def test_a_confirmed_token_is_spent_even_when_the_output_is_writable_again(pair,
     shutil.rmtree(Path(done["output_pcb"]).parent)
     again = pair.confirm(board, proposal["revision_token"])
     assert again["status"] == "error"
-    assert again["reason"] == "unknown or expired revision_token"
+    assert "no longer holds the proposal" in again["reason"]
 
 
 def test_a_token_expires_by_the_modules_own_clock(pair, tmp_path: Path, monkeypatch) -> None:
@@ -590,5 +590,5 @@ def test_a_token_expires_by_the_modules_own_clock(pair, tmp_path: Path, monkeypa
     now[0] += checkpoint.TTL_SECONDS + 1
     expired = pair.confirm(board, proposal["revision_token"])
     assert expired["status"] == "error"
-    assert expired["reason"] == "unknown or expired revision_token"
+    assert "it expired, or was applied or closed before that" in expired["reason"]
     assert not (tmp_path / "out" / pair.variants[0]).exists()

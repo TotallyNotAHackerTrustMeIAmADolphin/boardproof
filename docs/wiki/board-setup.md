@@ -7,7 +7,8 @@ Nothing here makes a board routed or done: only a `verify_board` PASS does
 
 Every confirm writes a NEW revision beside the source (the source is untouched), returns it as
 output_pcb (also pcb_path; the board you passed in is source_pcb), and takes a single-use
-revision_token from its propose. Continue from the returned path. The confirms are refused with
+revision_token from its propose. A proposal is kept in the server process only: after a restart
+of the server, propose again. Continue from the returned path. The confirms are refused with
 file_open_in_kicad while KiCad holds a lock file for a file they would write.
 
 ## Order

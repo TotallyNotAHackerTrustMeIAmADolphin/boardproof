@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -2079,7 +2079,7 @@ def build(mcp: MCPServer) -> list[str]:
             return {**frame, "status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
         _evict_stale_pending_placements()
-        token = uuid.uuid4().hex
+        token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS)
         return {
             "status": "pending_confirmation",
@@ -2114,7 +2114,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_placements()
         entry = _PENDING_PLACEMENTS.get(revision_token)  # consumed only once the board is safe
         if entry is None:
-            return {"status": "error", "reason": "unknown or expired revision_token"}
+            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "placement")}
         pcb_path, proposed, _ = entry
 
         path = Path(pcb_path)
@@ -2265,7 +2265,7 @@ def build(mcp: MCPServer) -> list[str]:
                               + "; ".join(problems[:8]) + "; nothing was proposed, another seed may give other poses"}
         proposed = {r: (round(x - origin[0], 6), round(y - origin[1], 6), round(a, 6)) for r, (x, y, a) in delta.items()}
         _evict_stale_pending_placements()
-        token = uuid.uuid4().hex
+        token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS)
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
@@ -2308,7 +2308,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_placements()
         entry = _PENDING_PLACEMENTS.get(revision_token)
         if entry is None:
-            return {"status": "error", "reason": "unknown or expired revision_token"}
+            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "placement")}
         pcb_path, proposed, _ = entry
         path = Path(pcb_path)
         fields = _frame_fields(path)
@@ -2442,7 +2442,7 @@ def build(mcp: MCPServer) -> list[str]:
             }
 
         _evict_stale_pending_graphic_removals()
-        token = uuid.uuid4().hex
+        token = checkpoint.register_token(uuid.uuid4().hex, "graphics", time.time, _PENDING_GRAPHIC_REMOVAL_TTL_SECONDS)
         uuids = [it["uuid"] for it in items]
         _PENDING_GRAPHIC_REMOVALS[token] = (str(path), uuids, time.time() + _PENDING_GRAPHIC_REMOVAL_TTL_SECONDS)
         return {
@@ -2481,7 +2481,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_graphic_removals()
         entry = _PENDING_GRAPHIC_REMOVALS.pop(revision_token, None)
         if entry is None:
-            return {"status": "error", "reason": "unknown or expired revision_token"}
+            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "graphics")}
         proposal_path, target_uuids, _expires_at = entry
 
         if str(Path(pcb_path)) != proposal_path:

@@ -291,7 +291,7 @@ def test_a_library_inside_the_project_that_changes_is_drift_and_spends_the_token
     assert _stray(tmp_path) == []
     shutil.move(aside, mod)  # restoring the file does not revive the proposal
     again = si.confirm_schematic_import(pcb, proposal["revision_token"])
-    assert again["reason"] == "unknown or expired revision_token"
+    assert "no longer holds the proposal" in again["reason"]
 
 
 def test_footprint_with_empty_field_or_unknown_library_is_unresolved(pcb: Path, tmp_path: Path) -> None:
@@ -1050,7 +1050,7 @@ def test_pcb_changed_between_propose_and_confirm_is_refused(pcb: Path, tmp_path:
     assert result["status"] == "error" and "changed" in result["reason"]
     assert _stray(tmp_path) == []
     again = si.confirm_schematic_import(pcb, proposal["revision_token"])
-    assert again["status"] == "error" and "unknown or expired" in again["reason"]  # drift spends the token
+    assert again["status"] == "error" and "no longer holds the proposal" in again["reason"]  # drift spends the token
 
 
 def test_a_stale_plan_at_confirm_spends_the_token(pcb: Path, tmp_path: Path, monkeypatch) -> None:
@@ -1069,7 +1069,7 @@ def test_a_stale_plan_at_confirm_spends_the_token(pcb: Path, tmp_path: Path, mon
     assert stale["status"] == "error" and stale["stale"] is True
     assert "revision_token is spent" in stale["note"]
     again = si.confirm_schematic_import(pcb, proposal["revision_token"])
-    assert again["status"] == "error" and again["reason"] == "unknown or expired revision_token"
+    assert again["status"] == "error" and "no longer holds the proposal" in again["reason"]
     assert _stray(tmp_path) == []
 
 

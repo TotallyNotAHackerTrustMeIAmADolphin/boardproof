@@ -46,7 +46,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import spec_check
+from boardproof import checkpoint, spec_check
 from boardproof.ipc import adapter, connection, discovery
 
 #: Above this many items in one proposal, a live-watching human loses the
@@ -415,7 +415,9 @@ def _copilot_propose_moves(
         )
 
     locked = [c["reference"] for c in changes if c.get("locked")]
-    revision_token = f"copilot-move-{uuid.uuid4().hex[:12]}"
+    revision_token = checkpoint.register_token(
+        f"copilot-move-{uuid.uuid4().hex[:12]}", "copilot", time.time, PROPOSAL_TTL_SECONDS
+    )
     _PROPOSALS[revision_token] = {
         "created_at": time.time(),
         "kind": "footprint_moves",
@@ -479,10 +481,7 @@ def _copilot_apply_proposal(
     if proposal is None:
         return {
             "status": "error",
-            "reason": (
-                f"unknown or expired revision token {revision_token!r} (proposals expire after "
-                f"{PROPOSAL_TTL_SECONDS}s, and are discarded on disconnect)"
-            ),
+            "reason": checkpoint.no_proposal_reason(revision_token, "copilot"),
             "remedy": "call copilot_propose_moves again to build a fresh plan",
         }
 

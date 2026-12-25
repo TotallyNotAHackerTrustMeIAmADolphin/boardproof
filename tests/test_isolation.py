@@ -454,7 +454,7 @@ def test_a_changed_board_voids_the_token(tmp_path):
     faults.drift(pcb)
     out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
     assert out["status"] == "error" and "changed since the proposal" in out["reason"]
-    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("unknown or expired")
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("no pending proposal")
     assert not (tmp_path / "out").exists()
 
 
@@ -464,7 +464,7 @@ def test_a_replayed_token_and_a_wrong_path_are_refused(tmp_path):
     other = build(tmp_path, name="other")
     assert "does not match" in isolation.confirm_keepouts_and_slots(other, proposal["revision_token"])["reason"]
     assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["status"] == "built"
-    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("unknown or expired")
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("no pending proposal")
 
 
 def test_an_existing_output_directory_is_refused_at_proposal_and_inside_the_project_too(tmp_path):

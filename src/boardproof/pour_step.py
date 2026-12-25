@@ -365,7 +365,9 @@ def propose_pour_step(
         return _no_token("error", problem)
 
     _evict_stale()
-    token = secrets.token_hex(8)
+    from boardproof import checkpoint  # lazy, as the other late imports here
+
+    token = checkpoint.register_token(secrets.token_hex(8), "pour", lambda: _clock(), _PENDING_TTL_SECONDS)
     _PENDING[token] = {
         "src": input_prep._norm(src),
         "sha": _sha256(src),
@@ -1327,7 +1329,9 @@ def confirm_pour_step(
     _evict_stale()
     entry = _PENDING.get(revision_token)
     if entry is None:
-        return _result("error", "unknown or expired revision_token")
+        from boardproof import checkpoint
+
+        return _result("error", checkpoint.no_proposal_reason(revision_token, "pour"))
     src = Path(pcb_path)
     if input_prep._norm(src) != entry["src"]:
         return _result("error", "pcb_path does not match the path this proposal was made for")

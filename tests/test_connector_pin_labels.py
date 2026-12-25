@@ -793,7 +793,7 @@ def test_another_plan_at_the_confirm_is_stale_and_writes_nothing(tmp_path, given
     given(_sch(names=["VCC", "Pin_2", "Pin_3", "Pin_4"]))
     done = cpl.confirm_connector_pin_labels(pcb, token)
     assert done["status"] == "error" and done["stale"] and not _out(pcb).exists()
-    assert "unknown" in cpl.confirm_connector_pin_labels(pcb, token)["reason"]
+    assert "no longer holds the proposal" in cpl.confirm_connector_pin_labels(pcb, token)["reason"]  # issue 723: the cause
 
 
 @pytest.mark.parametrize("refs", [[], "J9", [1], [""]])

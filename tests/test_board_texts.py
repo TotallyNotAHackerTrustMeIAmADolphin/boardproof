@@ -119,7 +119,7 @@ def test_add_change_move_and_delete_write_exactly_the_proposal_as_kicad_reads_it
     assert "${TITLE} v1" in read[_uid("moved")] and "(at 151.5 86.25 -45)" in read[_uid("moved")]
     assert '"B side" (at 140 90 0) (layer "B.SilkS")' in read[_uid("changed")]
     assert "(size 1.5 1.5) (thickness 0.2)) (justify right mirror)" in read[_uid("changed")]
-    assert bt.confirm_board_texts(pcb, found["revision_token"])["reason"] == bt.checkpoint.UNKNOWN_TOKEN
+    assert bt.confirm_board_texts(pcb, found["revision_token"])["reason"].startswith(bt.checkpoint.NO_PROPOSAL)
 
 
 def test_the_confirm_refuses_a_board_that_changed(tmp_path, no_checks):
