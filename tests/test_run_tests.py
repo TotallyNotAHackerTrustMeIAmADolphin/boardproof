@@ -155,6 +155,111 @@ def test_a_run_that_proves_nothing_is_not_counted(trees, args):
     assert rc == NOT_COUNTED and "NOT COUNTED" in out, out
 
 
+# Issue 653: runs that pytest-xdist ends with exit code 0 although something was lost.
+SURROGATE = """import pytest
+@pytest.mark.parametrize("i", range(8))
+def test_ok(i):
+    pass
+def test_red():
+    assert False, "lone \\udc80 surrogate"
+"""
+DIES_AT_THE_END = """import os
+def pytest_sessionfinish(session):
+    if getattr(session.config, "workerinput", {}).get("workerid") == "gw0":
+        os._exit(0)
+"""
+
+
+def test_a_failure_that_xdist_cannot_transfer_is_no_pass(trees):
+    a, _ = trees
+    (a / "tests/test_surrogate.py").write_text(SURROGATE, encoding="utf-8")
+    rc, out = finish(start(a, "tests/test_surrogate.py"))
+    assert " 8 passed in " in out, out
+    assert rc == NOT_COUNTED and re.search(r"^NOT COUNTED: .*INTERNALERROR.*9 tests selected, but 8 ran", out, re.M), out
+
+
+def test_a_worker_that_dies_after_its_last_test_is_no_pass(trees):
+    a, _ = trees
+    (a / "tests/conftest.py").write_text(DIES_AT_THE_END, encoding="utf-8")
+    rc, out = finish(start(a, "tests/test_ok.py"))
+    assert rc == NOT_COUNTED and re.search(r"^NOT COUNTED: .*worker crashed", out, re.M), out
+
+
+EXITS = """import pytest
+@pytest.fixture
+def skips_late():
+    yield
+    pytest.skip("late")
+def test_a(skips_late):
+    pass
+def test_b(skips_late):
+    pass
+def test_c():
+    pytest.exit("bye", returncode=0)
+def test_red():
+    assert 0
+"""
+
+
+def test_an_early_end_with_exit_code_0_is_no_pass_when_skips_balance_the_count(trees):
+    a, _ = trees
+    (a / "tests/test_exit.py").write_text(EXITS, encoding="utf-8")
+    rc, out = finish(start(a, "-n", "0", "tests/test_exit.py"))
+    log = Path(re.search(r"^log: (.+)$", out, re.M).group(1)).read_text(encoding="utf-8")
+    assert "collected 4 items" in log and " 2 passed, 2 skipped in " in log, log
+    assert rc == NOT_COUNTED and "NOT COUNTED: the run was stopped early" in out, out
+
+
+def test_a_run_that_collects_nothing_keeps_pytests_exit_code_and_says_why(trees):
+    a, _ = trees
+    (a / "tests/test_none.py").write_text("", encoding="utf-8")
+    rc, out = finish(start(a, "tests/test_none.py"))
+    assert rc == 5 and re.search(r"^NOT A PASS: pytest exit code 5; nothing passed$", out, re.M), out
+
+
+def log_text(selected="4 workers [9 items]", summary="9 passed in 0.55s", extra=""):
+    return f"rootdir: x\n{selected}\n\n.........\n{extra}\n===== {summary} =====\n"
+
+
+@pytest.mark.parametrize("text", [
+    log_text(),
+    log_text("collected 9 items"),
+    log_text("collected 12 items / 3 deselected / 9 selected", "9 passed, 3 deselected in 0.55s"),
+    log_text(summary="4 passed, 2 skipped, 1 xfailed, 2 xpassed in 0.55s"),
+    log_text(extra="[gw0] [ 50%] PASSED tests/t.py::test_x[..[gw0] node down: Not properly terminated-replacing crashed worker gw0]"),
+    log_text(extra="E   replacing crashed worker gw0\nE   INTERNALERROR> x\nE   !!! Interrupted: x !!!"),
+], ids=["workers", "serial", "deselected", "other results", "fault text in an id", "fault text in a message"])
+def test_a_complete_log_has_no_fault(text):
+    assert gate.run_faults(0, text) == []
+
+
+@pytest.mark.parametrize("text, reason", [
+    (log_text(extra="INTERNALERROR> Traceback"), "INTERNALERROR"),
+    (log_text(extra="...[gw3] node down: Not properly terminated\nreplacing crashed worker gw3"), "worker crashed"),
+    (log_text(extra="maximum crashed workers reached: 16"), "worker crashed"),
+    (log_text(extra="worker gw0 crashed and worker restarting disabled"), "worker crashed"),
+    (log_text(extra="!!!!! KeyboardInterrupt !!!!!"), "stopped early"),
+    (log_text(extra="! _pytest.outcomes.Exit: two\nlines !"), "stopped early"),
+    (log_text("collected 9 items / 1 skipped"), "skipped as a whole"),
+    ("4 workers [9 items]\n.........\n", "no final summary line"),
+    (log_text(summary="8 passed in 0.55s"), "9 tests selected, but 8 ran"),
+    (log_text("collected 9 items", "8 passed in 0.55s"), "9 tests selected, but 8 ran"),
+    (log_text(summary="10 passed in 0.55s"), "9 tests selected, but 10 ran"),
+    (log_text(selected=""), "no line with the number of collected tests"),
+    (log_text(summary="9 skipped in 0.55s"), "nothing passed"),
+    (log_text(summary="1 failed, 8 passed in 0.55s"), "pytest exit code 0, but the summary counts 1 failures and errors"),
+    (log_text(summary="9 passed, 1 error in 0.55s"), "pytest exit code 0, but the summary counts 1 failures and errors"),
+], ids=["internal error", "crash", "too many crashes", "crash, no restart", "stopped", "exit, two lines",
+        "module skip", "no summary", "lost", "lost, serial", "too many", "no count", "skips", "failed", "error"])
+def test_each_fault_alone_is_named(text, reason):
+    (fault,) = gate.run_faults(0, text)
+    assert reason in fault
+
+
+def test_a_setup_error_is_a_result():
+    assert gate.run_faults(1, log_text(summary="8 passed, 1 error in 0.55s")) == []
+
+
 @pytest.mark.parametrize("args", [
     ("tests/test_ok.py", "../b/tests/test_ok.py"),
     ("--rootdir=.", "../b/tests/test_ok.py"),
