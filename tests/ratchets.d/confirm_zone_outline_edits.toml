@@ -4,5 +4,8 @@ proof = [
     "tests/test_zone_outline_edit.py::test_an_outline_that_does_not_read_back_as_planned_is_refused",
     "tests/test_zone_outline_edit.py::test_a_write_that_changes_more_than_the_outline_is_refused",
     "tests/test_zone_outline_edit.py::test_a_stored_fill_that_does_not_match_a_fresh_refill_is_refused",
+    "tests/test_zone_add_merge.py::test_an_added_zone_with_another_setting_is_refused",
+    "tests/test_zone_add_merge.py::test_a_merged_zone_that_is_still_there_is_refused",
+    "tests/test_zone_add_merge.py::test_another_zone_that_goes_missing_is_refused",
 ]
-note = "Issue 560; the reload must give each edited outline exactly from its raw (xy ...) tokens, equal the source once all zone fill and the edited outlines are taken out, store a fill that matches a second kicad-cli refill, and show no error-level DRC finding the freshly refilled source lacks."
+note = "Issues 560 and 634 (propose_add_or_merge_zones plans in the same shape and is applied here: an added zone must read back token by token, a merged one be gone); the reload must give each edited outline exactly from its raw (xy ...) tokens, equal the source once all zone fill and the edited outlines are taken out, store a fill that matches a second kicad-cli refill, and show no error-level DRC finding the freshly refilled source lacks."

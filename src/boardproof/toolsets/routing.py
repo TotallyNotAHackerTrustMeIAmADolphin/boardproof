@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3911,15 +3911,19 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: check outline edits of existing copper zones and list the planned outlines."""
         return _zone_outline_edit.propose_zone_outline_edits(pcb_path, edits, output_dir)
 
+    def propose_add_or_merge_zones(pcb_path: str, add: list[dict] | None = None, merge: list[dict] | None = None, output_dir: str | None = None) -> dict:
+        """Dry run: plan new copper zones for a part of the board, and merges of zones of one net."""
+        return _zone_add_merge.propose_add_or_merge_zones(pcb_path, add, merge, output_dir)
+
     def confirm_zone_outline_edits(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:
-        """Apply a propose_zone_outline_edits proposal onto a new board revision."""
+        """Apply a propose_zone_outline_edits or propose_add_or_merge_zones proposal onto a new board revision."""
         return _revision_checked(_zone_outline_edit.confirm_zone_outline_edits(pcb_path, revision_token, width_paths), pcb_path)
 
     mcp.add_tool(
         propose_zone_outline_edits,
         description=(
             "Dry run of editing the outline of existing copper zones, for example a small tab so that a pad lands in its "
-            "net's copper (new pours: propose_pour_step); writes nothing and returns a revision_token. "
+            "net's copper (a new zone, or two zones made one: propose_add_or_merge_zones); writes nothing and returns a revision_token. "
             + _zone_outline_edit.EDIT_SENTENCE + " " + _zone_outline_edit.REFUSAL_SENTENCE + " " + rule_files.SENTENCE
             + " One refused edit refuses the call. The reason names every edit that fails on its own; the board outline and "
             "other zones are checked only when none does. zones lists each edited zone with outline_before, "
@@ -3928,12 +3932,27 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_add_or_merge_zones,
+        description=(
+            "Dry run of adding copper zones for a part of the board, and of merging zones of one net into one (a plane over the "
+            "whole board graded by the gate: propose_pour_step); writes nothing and returns a revision_token for "
+            "confirm_zone_outline_edits. " + _zone_add_merge.ADD_SENTENCE + " " + _zone_add_merge.MERGE_SENTENCE + " "
+            + _zone_add_merge.REFUSAL_SENTENCE + " " + rule_files.SENTENCE + " One refused entry refuses the call. zones lists each "
+            "planned zone with its settings and outline; overlaps_other_nets names every zone of another net the outline overlaps on a "
+            "shared layer, with both priorities and which of the two gives way, and overlaps_same_net those of its own net. The "
+            "fill is computed by the confirm."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         confirm_zone_outline_edits,
         description=(
-            "Apply a propose_zone_outline_edits proposal: writes a NEW board revision with the planned outlines and a fresh "
+            "Apply a propose_zone_outline_edits or propose_add_or_merge_zones proposal: writes a NEW board revision with the planned zones and a fresh "
             "kicad-cli fill of every zone. " + _zone_outline_edit.CHECK_SENTENCE + " Reported with before (the source, "
-            "freshly refilled) and after: fill_area_mm2 per edited zone and layer, other_zones_changed, islands (fill pieces "
+            "freshly refilled) and after: fill_area_mm2 per edited zone and layer (before of a merged zone: all its parts), "
+            "other_zones_changed (each other zone whose fill changed, with fill_lost_mm2), islands (fill pieces "
             "of the edited nets with no via and no through-hole pad; count null when they could not be counted) and "
+            "new_zones_to_check (added zones that got no fill on a layer, or whose fill touches no pad and no via of their net; no error), "
             "unconnected_changed (nets whose number of unconnected items changed). More unconnected items do not refuse the "
             "edit, they add a warning. unconnected_opened names the nets where an item opened although the number did not rise, or where that "
             "cannot be compared. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " A board changed since the proposal is refused. The revision_token is single use. "
@@ -3944,6 +3963,7 @@ def build(mcp: MCPServer) -> list[str]:
     )
     return [
         "propose_zone_outline_edits",
+        "propose_add_or_merge_zones",
         "confirm_zone_outline_edits",
         "propose_zone_refill",
         "confirm_zone_refill",

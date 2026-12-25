@@ -68,6 +68,7 @@ def test_build_registers_expected_tools():
         "query_board_window",
         "propose_zone_refill",
         "propose_zone_outline_edits",
+        "propose_add_or_merge_zones",
         "confirm_zone_outline_edits",
         "confirm_zone_refill",
         "propose_track_widening",

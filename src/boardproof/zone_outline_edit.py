@@ -15,6 +15,9 @@ Self-check (any failure: ``ok: false``, ``write_not_verified``, nothing moved in
 - the stored fill matches a second fresh refill and is read by KiCad as stored (``zone_refill._verify``);
 - kicad-cli DRC reports no error-level finding that the baseline lacks (by type and the items' uuids).
 
+The confirm also applies the proposals of ``zone_add_merge`` (issue 634). A plan row with ``node`` adds that zone, and one
+with ``absorbs`` takes the zones named there away; both are compared as whole nodes, not only by their outline.
+
 Unconnected items and islands are measured and reported, not refused: cutting a zone may separate copper on purpose.
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
@@ -31,7 +34,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, checkpoint, copper_width_compare, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, spec_check, write_layer, zone_fill_pieces, zone_refill
+from boardproof import board_groups, changed_copper, checkpoint, copper_width_compare, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, spec_check, write_layer, zone_fill_pieces, zone_refill
 from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
@@ -40,7 +43,7 @@ from boardproof.placement_anchor import is_locked
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
-_DRIFT = "the board changed since the proposal was made: re-run propose_zone_outline_edits"
+_DRIFT = "the board changed since the proposal was made: make a new proposal"
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_zone_outline"
@@ -73,11 +76,11 @@ REFUSAL_SENTENCE = (
     "not one closed outer outline. Closed cut-outs inside it are accepted, and an outline may cover them."
 )
 CHECK_SENTENCE = (
-    "The confirm refuses (ok false, nothing written) unless: every edited outline reads back from the raw tokens as "
-    "planned; nothing else but zone fill (with its filled_areas_thickness token in files older than KiCad 10) differs "
+    "The confirm refuses (ok false, nothing written) unless: every edited outline and every added zone reads back from the raw "
+    "tokens as planned, and every zone merged into another is gone; nothing else but zone fill (with its filled_areas_thickness token in files older than KiCad 10) differs "
     "from the source; the stored fill matches a second kicad-cli refill and KiCad reads it with the stored outline; "
     "and kicad-cli DRC has no error-level finding that the freshly refilled source lacks (matched by type and item "
-    "uuids)."
+    "uuids; a zone merged into another counts as that one)."
 )
 
 
@@ -268,43 +271,54 @@ def _label(zone: dict) -> str:
     return f"{zone['uuid'] or '?'} ({zone['name'] or 'no name'}, net {zone['net'] or 'none'})"
 
 
+def _shape(zone: dict, rings: dict[str, list[Point]]) -> Any:
+    """The area inside the zone's outline, the planned one where ``rings`` has it."""
+    from shapely import make_valid
+    from shapely.geometry import Polygon
+
+    ring = rings.get(zone["uuid"]) if not zone["in_footprint"] else None
+    if ring:
+        return make_valid(Polygon(ring))
+    present = make_valid(Polygon(zone["ring"], zone["holes"]))
+    return present.buffer(edge_loops.SAMPLING_TOL_MM) if zone["arcs"] else present  # its arcs are read as chords
+
+
 def _conflicts(zones: list[dict], rings: dict[str, list[Point]], board: Any, curved: bool) -> list[str]:
     from shapely import make_valid
     from shapely.geometry import Polygon
 
-    def shape(zone: dict) -> Any:
-        ring = rings.get(zone["uuid"]) if not zone["in_footprint"] else None
-        if ring:
-            return make_valid(Polygon(ring))
-        present = make_valid(Polygon(zone["ring"], zone["holes"]))
-        return present.buffer(edge_loops.SAMPLING_TOL_MM) if zone["arcs"] else present  # its arcs are read as chords
-
     found = []
     for zone in (z for z in zones if z["uuid"] in rings and not z["keepout"]):
-        mine = shape(zone)
+        mine = _shape(zone, rings)
         if not board.covers(mine):
-            was = "" if board.covers(make_valid(Polygon(zone["ring"]))) else " (its present outline already does)"
+            was = "" if zone.get("added") or board.covers(make_valid(Polygon(zone["ring"]))) else " (its present outline already does)"
             near = f" or comes within {_CURVE_MM} mm of a curved edge of it" if curved else ""
             found.append(f"the new outline of zone {_label(zone)} leaves the board outline{near}{was}")
         for other in zones:
             if other is zone or other["keepout"] or other["net"] == zone["net"] or other["priority"] != zone["priority"]:
                 continue
             shared = [la for la in zone["layers"] if la in other["layers"]]
-            if shared and mine.intersects(shape(other)):
+            if shared and mine.intersects(_shape(other, rings)):
                 near = f" or comes within {_CURVE_MM} mm of" if other["arcs"] and other["uuid"] not in rings else ""
                 found.append(f"the new outline of zone {_label(zone)} meets{near} zone {_label(other)}, which has the same "
                              f"priority {zone['priority']}, on {', '.join(shared)}")
     return found
 
 
-def _plan(root: Any, edits: Any) -> list[dict]:
-    """The planned zones, or ``_Refusal`` with every reason found."""
-    if not isinstance(edits, list) or not 1 <= len(edits) <= MAX_EDITS:
-        raise _Refusal(f"edits must be a list of 1 to {MAX_EDITS} edits")
+def _zones_told_apart(root: Any) -> list[dict]:
+    """``_read_zones``, refused when the confirm could not match every fill by uuid."""
     zones = _read_zones(root)
     repeated = zone_refill._duplicates([z["uuid"] for z in zones if z["uuid"] and not z["keepout"]])
     if repeated:
         raise _Refusal(f"several copper zones share a uuid ({', '.join(repeated)}): the fill cannot be matched by uuid")
+    return zones
+
+
+def _plan(root: Any, edits: Any) -> list[dict]:
+    """The planned zones, or ``_Refusal`` with every reason found."""
+    if not isinstance(edits, list) or not 1 <= len(edits) <= MAX_EDITS:
+        raise _Refusal(f"edits must be a list of 1 to {MAX_EDITS} edits")
+    zones = _zones_told_apart(root)
     rings: dict[str, list[Point]] = {}
     problems = []
     for i, edit in enumerate(edits):
@@ -326,6 +340,11 @@ def _plan(root: Any, edits: Any) -> list[dict]:
 
 def propose_zone_outline_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: check every edit against the raw board and list the planned outlines. Writes nothing."""
+    return _propose(pcb_path, output_dir, lambda root: _plan(root, edits))
+
+
+def _propose(pcb_path: str | Path, output_dir: str | Path | None, planned: Any) -> dict:
+    """The dry run round ``planned(root)``, which gives the plan or raises ``_Refusal``."""
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "revision_token": None, "reason": f"file not found: {pcb_path}"}
@@ -337,7 +356,7 @@ def propose_zone_outline_edits(pcb_path: str | Path, edits: list[dict], output_d
     if problem:
         return {"status": "error", "revision_token": None, "reason": problem}
     try:
-        plan = _plan(write_layer.load(src), edits)
+        plan = planned(write_layer.load(src))
     except _Refusal as exc:
         return {"status": "refused", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - an unreadable board is never planned on
@@ -346,7 +365,7 @@ def propose_zone_outline_edits(pcb_path: str | Path, edits: list[dict], output_d
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
-    return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), "zones": plan,
+    return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), "zones": [{k: v for k, v in z.items() if k != "node"} for z in plan],
             "note": "creates a new board revision; the original is untouched. The fill is not computed yet: "
                     "confirm_zone_outline_edits applies the edit, refills and reports the fill."}
 
@@ -365,7 +384,12 @@ def _prepared(src: Path, dest: Path, plan: list[dict]) -> Path:
     root = write_layer.load(pcb)
     nodes = gate._zone_nodes(root)
     for z in plan:
-        _set_outline(nodes[z["uuid"]], z["outline_after"])
+        if "node" in z:
+            root.append(write_layer.parse_string(z["node"]))
+        else:
+            _set_outline(nodes[z["uuid"]], z["outline_after"])
+    gone = [nodes[uid] for z in plan for uid in z.get("absorbs", ())]
+    root.children[:] = [c for c in root.children if not any(c is g for g in gone)]
     write_layer.save(root, pcb)
     return pcb
 
@@ -388,11 +412,13 @@ def _fill_areas(root: Any) -> dict[tuple[str, str], float]:
     return out
 
 
-def _islands(pcb: Path, nets: list[str]) -> dict:
-    """Fill pieces of the edited nets that no via and no through-hole pad links to another layer."""
+def _islands(pcb: Path, nets: list[str], on_board: list[str] | None = None) -> dict:
+    """Fill pieces of the edited nets (``on_board``: those with a zone in ``pcb``, None: all) that no via and no through-hole pad links to another layer."""
     if not nets:
         return {"status": "not_checked", "count": None, "reasons": ["the edited zones have no net"]}
-    found = zone_fill_pieces.find_zone_fill_pieces(pcb, nets, detail=True)
+    if on_board == []:
+        return {"status": "listed", "count": 0, "items": []}  # none of the nets has a zone yet, so there is no fill
+    found = zone_fill_pieces.find_zone_fill_pieces(pcb, nets if on_board is None else on_board, detail=True)
     if found["status"] != "listed":
         return {"status": "incomplete", "count": None, "reasons": found.get("incomplete_reasons") or [found.get("reason", found["status"])]}
     items = [{k: p[k] for k in ("net", "layer", "area_mm2", "pads", "island", "box")} for p in found["pieces"] if p["island"]]
@@ -407,8 +433,40 @@ def _measure(pcb: Path, nets: list[str], drc: Any) -> dict:
     drc_compare.refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
     # An item counts by its uuid, because an edited zone reports another position.
     errors = drc_compare.judged_run(report, pcb, root, by_uuid=True)
+    zoned = {raw_geometry.net_name(node, raw_geometry.net_table(root)) for node in gate._zone_nodes(root).values()}
     return {"areas": _fill_areas(root), "errors": errors,
-            "unconnected": unconnected, "groups": net_groups.groups_of(root, unconnected), "islands": _islands(pcb, nets)}
+            "unconnected": unconnected, "groups": net_groups.groups_of(root, unconnected), "islands": _islands(pcb, nets, [n for n in nets if n in zoned])}
+
+
+def _new_zone_links(pcb: Path, plan: list[dict]) -> dict[str, dict]:
+    """What the stored fill of each added zone touches: pads and vias of its net, pads whose outline on the layer is only known by
+    a box (``unclear_pads``), and the layers of the zone without any fill."""
+    new = {p["uuid"]: p for p in plan if "node" in p}
+    if not new:
+        return {}
+    items, _named, _layers = changed_copper._read_items(write_layer.load(pcb), [])
+    out = {}
+    for uid, p in new.items():
+        fills = items[uid].shapes
+        found: dict[str, set] = {"pad": set(), "via": set(), "unclear": set()}
+        for other in items.values():
+            if other.kind in ("pad", "via") and other.net == p["net"]:
+                on = {la for la, core, r in other.shapes for lb, fill, _r in fills if la == lb and core.distance(fill) <= r + _EDGE_TOL_MM}
+                if on:
+                    found["unclear" if on <= other.boxed else other.kind].add(other.owner or other.uuid)
+        out[uid] = {"pads": len(found["pad"]), "vias": len(found["via"]), "unclear_pads": sorted(found["unclear"]),
+                    "layers_without_fill": [la for la in p["layers"] if la not in {lb for lb, _f, _r in fills}]}
+    return out
+
+
+def _to_check(p: dict, links: dict) -> str:
+    """Why an added zone may not be what was wanted, or ""."""
+    if len(links["layers_without_fill"]) == len(p["layers"]):
+        return "it has no fill on any of its layers"
+    why = [f"it has no fill on {', '.join(links['layers_without_fill'])}"] if links["layers_without_fill"] else []
+    if not links["pads"] and not links["vias"]:
+        why.append("its fill touches no pad and no via of its net" + (f" for certain (not known for {', '.join(links['unclear_pads'])})" if links["unclear_pads"] else ""))
+    return "; ".join(why)
 
 
 def _write(src: Path, plan: list[dict], tmp: Path, fill: Any, drc: Any) -> dict:
@@ -432,13 +490,40 @@ def _fill_check(edited: Path, pcb: Path, fill: Any) -> checkpoint.NotVerified | 
     return None
 
 
-def _without_edited(pcb: Path, uuids: set[str]) -> str:
-    """The board's text without any zone fill and without the outlines of the edited zones."""
+def _without_edited(pcb: Path, plan: list[dict]) -> str:
+    """The board's text without any zone fill, the outlines of the edited zones, and the zones added or taken away."""
     root = zone_refill.without_fill(write_layer.load(pcb))
-    for uid, node in gate._zone_nodes(root).items():
-        if uid in uuids:
+    nodes = gate._zone_nodes(root)
+    whole = {p["uuid"] for p in plan if "node" in p} | {uid for p in plan for uid in p.get("absorbs", ())}
+    root.children[:] = [c for c in root.children if not any(c is nodes.get(uid) for uid in whole)]
+    edited = {p["uuid"] for p in plan} - whole
+    for uid, node in nodes.items():
+        if uid in edited:
             node.children[:] = [c for c in node.children if c.is_atom or c.name != "polygon"]
     return write_layer.serialise(root, compact=True)
+
+
+def _wrong_zones(pcb: Path, plan: list[dict]) -> list[dict]:
+    """Every added zone whose tokens are not the planned ones, and every absorbed zone that is still there."""
+    nodes = gate._zone_nodes(zone_refill.without_fill(write_layer.load(pcb)))
+    wrong = []
+    for p in plan:
+        if "node" in p:
+            read = write_layer.serialise(nodes[p["uuid"]], compact=True) if p["uuid"] in nodes else None
+            if read != p["node"]:
+                wrong.append(checkpoint.mismatch(pcb.name, f"added zone {p['uuid']}", p["node"], read))
+        wrong += [checkpoint.mismatch(pcb.name, f"zone {uid}", f"merged into {p['uuid']}", "still there") for uid in p.get("absorbs", ()) if uid in nodes]
+    return wrong
+
+
+def _as_merged(run: dict, plan: list[dict]) -> dict:
+    """A ``judged_run`` by uuid in which each absorbed zone goes by the uuid of the zone it is merged into, so that a finding it had is
+    not new on that zone. The findings keep their number: one old finding excuses one."""
+    stays = {uid: p["uuid"] for p in plan for uid in p.get("absorbs", ())}
+    if not stays:
+        return run
+    return run | {"violations": [v | {"items": [i | {"description": stays.get(i.get("description"), i.get("description"))} for i in v["items"]]}
+                                 if isinstance(v, dict) and isinstance(v.get("items"), list) else v for v in run["violations"]]}
 
 
 def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
@@ -452,13 +537,13 @@ def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
             read = None if got is None or got["arcs"] or got["holes"] else [list(q) for q in got["ring"]]
             if read != p["outline_after"]:
                 wrong.append(mm(pcb.name, f"outline of zone {p['uuid']}", p["outline_after"], read))
-        edited = {p["uuid"] for p in plan}
-        rest_differs = _without_edited(pcb, edited) != _without_edited(src, edited)
+        wrong += _wrong_zones(pcb, plan)
+        rest_differs = _without_edited(pcb, plan) != _without_edited(src, plan)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"CRITICAL: the written board failed to re-read: {exc}",
                                      [mm(pcb.name, "board", "a board that parses", str(exc))]) from exc
     if wrong:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(wrong)} zone outline(s) do not read back as planned", wrong)
+        raise checkpoint.NotVerified(f"CRITICAL: {len(wrong)} zone(s) do not read back as planned", wrong)
     if rest_differs:
         raise checkpoint.NotVerified("CRITICAL: something other than the planned outlines and the zone fill changed",
                                      [mm(pcb.name, "board without fill and edited outlines", "equal to the original", "differs")])
@@ -466,36 +551,42 @@ def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
         raise state["fill_check"]
     try:
         after = _measure(pcb, state["nets"], drc)
+        links = _new_zone_links(pcb, plan)
     except (checkpoint.NotVerified, checkpoint.Failed):
         raise
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.Failed("incomplete", f"the revision could not be measured, so none was written: {exc}") from exc
     before = state["before"]
-    new = drc_compare.new_findings(before["errors"], after["errors"], pcb.name)
+    new = drc_compare.new_findings(_as_merged(before["errors"], plan), after["errors"], pcb.name)
     if new:
         raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused",
                                      drc_compare.new_finding_mismatches(new, pcb.name))
-    return _report(plan, zones, before, after)
+    return _report(plan, zones, before, after, links)
 
 
-def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict) -> dict:
-    def change(uid: str, layer: str) -> dict:
-        return {side: round(m["areas"].get((uid, layer), 0.0), 4) for side, m in (("before", before), ("after", after))}
+def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict, links: dict[str, dict]) -> dict:
+    def change(layer: str, *uids: str) -> dict:
+        return {side: round(sum(m["areas"].get((uid, layer), 0.0) for uid in uids), 4) for side, m in (("before", before), ("after", after))}
 
-    edited = {p["uuid"] for p in plan}
+    edited = {uid for p in plan for uid in (p["uuid"], *p.get("absorbs", ()))}
+    check = [{"uuid": p["uuid"], "name": p["name"], "net": p["net"], "reason": why}
+             for p in plan if p["uuid"] in links and (why := _to_check(p, links[p["uuid"]]))]
     others = []
     for uid, layer in sorted(set(before["areas"]) | set(after["areas"])):
-        fill = change(uid, layer)
+        fill = change(layer, uid)
         if uid not in edited and fill["before"] != fill["after"]:
-            others.append({"uuid": uid, "name": zones[uid]["name"], "net": zones[uid]["net"], "layer": layer, "fill_area_mm2": fill})
+            others.append({"uuid": uid, "name": zones[uid]["name"], "net": zones[uid]["net"], "layer": layer, "fill_area_mm2": fill,
+                           "fill_lost_mm2": round(max(0.0, fill["before"] - fill["after"]), 4)})
     counts = {n: {"before": before["unconnected"].get(n, 0), "after": after["unconnected"].get(n, 0)}
               for n in sorted(set(before["unconnected"]) | set(after["unconnected"]))}
     changed = {n: c for n, c in counts.items() if c["before"] != c["after"]}
     rose = [n for n, c in changed.items() if c["after"] > c["before"]]
     opened = [{"net": o["net"], "link": o["text"]} for o in net_groups.opened(before["groups"], after["groups"]) if o["net"] not in rose]
     return {
-        "zones": [{k: p[k] for k in ("uuid", "name", "net", "layers", "outline_after", "outline_area_mm2")}
-                  | {"fill_area_mm2": {la: change(p["uuid"], la) for la in p["layers"]}} for p in plan],
+        "zones": [{k: p[k] for k in ("uuid", "name", "net", "layers", "action", "absorbs", "outline_after", "outline_area_mm2") if k in p}
+                  | {"fill_area_mm2": {la: change(la, p["uuid"], *p.get("absorbs", ())) for la in p["layers"]}}
+                  | ({"connected": links[p["uuid"]]} if p["uuid"] in links else {}) for p in plan],
+        **({"new_zones_to_check": check} if check else {}),
         "other_zones_changed": {"count": len(others), "items": others[:_LISTED]},
         "islands": {"before": before["islands"], "after": after["islands"]},
         "unconnected_changed": changed,
