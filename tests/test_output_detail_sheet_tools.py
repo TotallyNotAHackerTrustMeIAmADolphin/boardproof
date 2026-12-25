@@ -241,10 +241,12 @@ def test_detail_must_be_true_or_false(tmp_path, tools, name, args) -> None:
     assert out["ok"] is False and out["code"] == "invalid_spec" and "detail" in out["reason"] and sch.read_bytes() == before
 
 
-def test_the_other_delete_tools_answer_as_before(tmp_path, tools) -> None:
+def test_delete_symbols_is_cut_like_delete_wires(tmp_path, tools) -> None:  # issue 608
     sch = _parts_sheet(tmp_path, tools, 21)
     out = tools["delete_symbols"](str(sch), EVERYTHING, dry_run=True)
-    assert len(out["would_delete"]) == 21 and "would_delete_count" not in out and "detail_note" not in out
+    assert len(out["would_delete"]) == 20 and out["would_delete_count"] == 21 and "detail=true" in out["detail_note"]
+    full = tools["delete_symbols"](str(sch), EVERYTHING, dry_run=True, detail=True)
+    assert len(full["would_delete"]) == 21 and "detail_note" not in full
 
 
 def test_the_tool_texts_name_detail_and_the_cut(tools) -> None:

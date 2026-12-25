@@ -231,7 +231,7 @@ def test_the_walk_from_adoption_to_a_wired_symbol(tmp_path, _cli):
     assert adopted["Footprint"] == "project_parts:R_C100" and adopted["Datasheet"] == "https://example.test/ds.pdf"
     assert adopted["LCSC"] == "C100"
     assert _props(sch, "R2")["Footprint"] == ""  # a library symbol with no Footprint: empty until assign_footprints
-    gaps = sch_tools["check_symbol_fields"](str(sch))
+    gaps = sch_tools["check_symbol_fields"](str(sch), detail=True)
     flagged = {s["reference"]: {g["field"] for g in s["gaps"]} for sheet in gaps["sheets"] for s in sheet["symbols"]}
     assert "R1" not in flagged and "Footprint" in flagged["R2"], flagged
     assert sch_tools["assign_footprints"](str(sch), {"R2": "Resistor_SMD:R_0402_1005Metric"})["status"] == "ok"

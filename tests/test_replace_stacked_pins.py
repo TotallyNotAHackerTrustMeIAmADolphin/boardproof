@@ -53,7 +53,7 @@ def fet(made, tmp_path) -> Path:
 def _swap(sch: Path, pin_map: dict[str, str], **kwargs) -> dict:
     kwargs.setdefault("dry_run", True)
     spec = {"reference": "Q1", "lib_id": _NEW, "pin_map": pin_map, **kwargs.pop("spec", {})}
-    return _tools()["replace_symbols"](str(sch), [spec], **kwargs)
+    return _tools()["replace_symbols"](str(sch), [spec], **{"detail": True, **kwargs})
 
 
 def _rename(node, ref: str) -> None:
@@ -147,7 +147,7 @@ def test_a_stack_is_absorbed_in_one_of_two_parts_with_the_same_reference(fet):
     uid = next(sheet_editing._uuid(s) for s in root.find_children("symbol") if s.find_children("lib_id")[0].get_string(0) == _OLD)
 
     def swap(pin_map):
-        return _tools()["replace_symbols"](str(fet), [{"uuid": uid, "lib_id": _NEW, "pin_map": pin_map}], dry_run=True)
+        return _tools()["replace_symbols"](str(fet), [{"uuid": uid, "lib_id": _NEW, "pin_map": pin_map}], dry_run=True, detail=True)
 
     good = swap(_ONE_PER_STACK)
     assert good["ok"] is True and good["connectivity"]["changed"] is False, good
@@ -165,7 +165,7 @@ def test_nets_that_cannot_be_told_apart_refuse_a_joining_map_whatever_is_allowed
     spec = {"reference": "Q?"}
 
     def swap(pin_map, allow):
-        return _tools()["replace_symbols"](str(fet), [{**spec, "lib_id": _NEW, "pin_map": pin_map}], dry_run=True, allow_connectivity_change=allow)
+        return _tools()["replace_symbols"](str(fet), [{**spec, "lib_id": _NEW, "pin_map": pin_map}], dry_run=True, allow_connectivity_change=allow, detail=True)
 
     assert [swap(_FULL, allow)["code"] for allow in (False, True)] == ["connectivity_unverifiable"] * 2
     assert swap(_ONE_PER_STACK, False)["code"] == "pin_unmapped"  # nothing is absorbed on nets nobody can tell
@@ -213,7 +213,7 @@ def used_twice(tmp_path_factory) -> Path:
 def test_a_stacked_pin_that_the_new_symbol_draws_elsewhere_is_refused(used_twice, symbol, pin_map, code):
     """The new pins 2 and 3 are open (or in a unit nobody placed), so their pads lose the net (review of issue 621)."""
     before = _bytes(used_twice)
-    result = _tools()["replace_symbols"](str(used_twice), [{"reference": "U1", "lib_id": f"parts:{symbol}", "pin_map": pin_map}], dry_run=True)
+    result = _tools()["replace_symbols"](str(used_twice), [{"reference": "U1", "lib_id": f"parts:{symbol}", "pin_map": pin_map}], dry_run=True, detail=True)
     assert result["ok"] is False and result["code"] == code, result
     assert _bytes(used_twice) == before
 
@@ -222,7 +222,7 @@ def test_a_stacked_pin_that_the_new_symbol_draws_elsewhere_is_refused(used_twice
     ("U1", {"1": "1", "2": "1", "3": "1", "4": "4", "5": "5", "6": "5"}), ("U2", {"[1-3]": "1", "4": "4", "[5,6]": "5"})])
 def test_a_joining_map_reports_the_pins_that_are_not_joined(used_twice, reference, pin_map):
     before = _bytes(used_twice)
-    result = _tools()["replace_symbols"](str(used_twice), [{"reference": reference, "lib_id": "parts:Side", "pin_map": pin_map}], dry_run=True)
+    result = _tools()["replace_symbols"](str(used_twice), [{"reference": reference, "lib_id": "parts:Side", "pin_map": pin_map}], dry_run=True, detail=True)
     assert result["ok"] is False and result["code"] == "connectivity_changed", result
     assert {c["pin"] for c in result["connectivity"]["changes"]["items"] if c["type"] == "pin_not_joined"} == {"2", "3", "6"}, result
     assert _bytes(used_twice) == before
@@ -235,7 +235,7 @@ def test_a_pin_that_is_not_joined_but_attached_is_not_called_open(used_twice, tm
     points = [(53.34, 46.99, "SRC"), (55.88, 46.99, "SRC"), (55.88, 54.61, "DRN")]
     assert _tools()["add_labels"](str(sub), [{"kind": "label", "x": x, "y": y, "text": t, "snap": False} for x, y, t in points])["status"] == "ok"
     pin_map = {"1": "1", "2": "1", "3": "1", "4": "4", "5": "5", "6": "5"}
-    result = _tools()["replace_symbols"](str(sub), [{"reference": "U1", "lib_id": "parts:Side", "pin_map": pin_map}], dry_run=True)
+    result = _tools()["replace_symbols"](str(sub), [{"reference": "U1", "lib_id": "parts:Side", "pin_map": pin_map}], dry_run=True, detail=True)
     assert result["code"] == "connectivity_changed", result
     items = result["connectivity"]["changes"]["items"]
     assert {c["pin"] for c in items if c["type"] == "pin_not_joined"} == {c["pin"] for c in items if c["type"] == "new_pin_attached"} == {"2", "3", "6"}, items
@@ -243,13 +243,13 @@ def test_a_pin_that_is_not_joined_but_attached_is_not_called_open(used_twice, tm
 
 
 def test_a_bracketed_stack_goes_to_one_pin(used_twice):
-    result = _tools()["replace_symbols"](str(used_twice), [{"reference": "U2", "lib_id": "parts:Three", "pin_map": {"[1-3]": "2", "4": "1", "[5,6]": "3"}}], dry_run=True)
+    result = _tools()["replace_symbols"](str(used_twice), [{"reference": "U2", "lib_id": "parts:Three", "pin_map": {"[1-3]": "2", "4": "1", "[5,6]": "3"}}], dry_run=True, detail=True)
     assert result["ok"] is True and result["connectivity"]["changed"] is False, result
 
 
 def test_a_stack_is_absorbed_on_a_sheet_used_twice(used_twice):
     def swap(pin_map):
-        return _tools()["replace_symbols"](str(used_twice), [{"reference": "U1", "lib_id": _NEW, "pin_map": pin_map}], dry_run=True, allow_connectivity_change=True)
+        return _tools()["replace_symbols"](str(used_twice), [{"reference": "U1", "lib_id": _NEW, "pin_map": pin_map}], dry_run=True, allow_connectivity_change=True, detail=True)
 
     items = swap({"1": "2", "4": "1", "5": "3"})
     assert [a["pin"] for a in items["would_replace"][0]["absorbed_old_pins"]] == ["2", "3", "6"], items

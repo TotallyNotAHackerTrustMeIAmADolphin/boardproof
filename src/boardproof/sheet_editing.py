@@ -1431,7 +1431,7 @@ def _short_echo(result: dict[str, Any], *lists: tuple[str, str, Any]) -> dict[st
 def delete(kind: str, path: str, selectors: list[dict], root_sch: str | None, *, remove_dangling: bool,
            allow_connectivity_change: bool, dry_run: bool, detail: bool = True) -> dict[str, Any]:
     """Delete the ``kind`` items the ``selectors`` pick (see ``select``). ``detail`` false cuts the echo of the deleted
-    items (``_short_echo``; only ``delete_wires`` asks for it, issue 512)."""
+    items (``_short_echo``; issues 512 and 608)."""
 
     def mutate(sheet: Sheet, root: SExp) -> Outcome:
         if not isinstance(remove_dangling, bool):
@@ -2587,13 +2587,19 @@ def _swap_check(node: SExp, before: list[str], lib_id: str, who: str) -> None:
             check="symbol_children_unchanged", subject=who)
 
 
-def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool) -> dict[str, Any]:
+def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool,
+                    detail: bool = True) -> dict[str, Any]:
     """Replace placed symbols by another ``lib_id`` in place (issue 112): same uuid, reference, position, rotation,
     mirror, unit, properties and instance data; the embedded library symbol is added (or reused) and the old one
     dropped when no other symbol uses it. Wires are never dragged."""
     from boardproof import symbol_libs
 
+    own_refs: set[str] = set()  # every reference a replaced part has, for the cut of the connectivity changes
+    moved_pins: set[str] = set()  # pins that did not stay with the rest of their net: never cut
+
     def mutate(sheet: Sheet, root: SExp) -> Outcome:
+        if not isinstance(detail, bool):
+            raise SheetAuthoringError("invalid_spec", "detail must be true or false")
         specs = _check_replace_specs(replacements)
         placed = _placed(sheet)
         table = next(iter(_kids(root, "lib_symbols")), None)
@@ -2743,9 +2749,13 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
 
         def compare(before: dict[str, frozenset], after: dict[str, frozenset], removed: set[str]) -> list[dict]:
             by_ref = {ref: new for node, new in renames for ref in (sheet.told.refs(node) if sheet.told else [])}
+            own_refs.update(by_ref, sheet.told.show(sorted(by_ref)) if sheet.told else ())
             numbers = {(ref, pin): (ref, pin + _DROPPED if by_ref[ref][_bare(pin)] is None else by_ref[ref][_bare(pin)])
                        for nodes in before.values() for ref, pin in nodes if _bare(pin) in by_ref.get(ref, {})}
-            return [*extras, *compare_nets(_renumber(before, numbers), after, removed)]
+            renumbered = _renumber(before, numbers)
+            moved = _moved_pins(renumbered, after)
+            moved_pins.update(moved, sheet.told.show(sorted(moved)) if sheet.told else ())
+            return [*extras, *compare_nets(renumbered, after, removed)]
 
         outcome.compare = compare
         follows = None
@@ -2770,7 +2780,59 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
     result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
     if result.get("ok") and dry_run:
         result["would_replace"] = result.pop("replaced")
+    if detail is False:
+        rows = result.get("would_replace" if dry_run else "replaced", [])
+        own_refs.update(row["reference"] for row in rows)
+        _short_replace(result, "would_replace" if dry_run else "replaced", own_refs, moved_pins)
     return result
+
+
+def _moved_pins(before: dict[str, frozenset], after: dict[str, frozenset]) -> set[str]:
+    """The pins of ``before`` that left their net: those on no net afterwards, and of a split net every pin whose net has
+    another name afterwards (all of them when no part keeps the name). A net renamed as a whole has lost no pin."""
+    where = {node: name for name, nodes in after.items() for node in nodes}
+    moved: set[str] = set()
+    for name, nodes in before.items():
+        parts: dict[str | None, list] = {}
+        for node in nodes:
+            parts.setdefault(where.get(node), []).append(node)
+        lost = parts.pop(None, [])
+        if len(parts) > 1:
+            lost += [node for now, part in parts.items() if now != name for node in part]
+        moved.update(f"{r}.{p}" for r, p in lost)
+    return moved
+
+
+def _short_replace(result: dict[str, Any], key: str, own_refs: set[str], moved_pins: set[str] = frozenset()) -> None:
+    """The short answer of ``replace_symbols`` (issue 608), made on the finished answer. A connectivity change keeps its type,
+    net names, the pins of the replaced parts and every pin that left its net; the other pins, which stayed together, are
+    counted. An ``orphaned`` change is never cut: its pin is the one that lost its net."""
+    cut: list[str] = []
+    others = 0
+    for change in result.get("connectivity", {}).get("changes", {}).get("items", []):
+        pins = change.get("pins", [])
+        if change.get("type") == "orphaned":
+            continue
+        kept = [p for p in pins if p in moved_pins or any(p.startswith(f"{ref}.") for ref in own_refs)]
+        if len(kept) < len(pins):
+            change["pins"], change["other_pins_count"] = kept, len(pins) - len(kept)
+            others += len(pins) - len(kept)
+    if others:
+        cut.append(f"{others} pins of other parts that stayed together are counted (other_pins_count)")
+    if key in result:
+        for row in result[key]:
+            row["pins_count"] = len(row.pop("pins"))
+            row["library_fields_taken"] = sorted(row["library_fields_taken"])
+            row.update(output_detail.listing("pin_map", row["pin_map"], False))
+        total = len(result[key])
+        cut.append("pins per part are counted and library_fields_taken holds the names only")
+        result.update(output_detail.listing(key, result[key], False))
+        if total > output_detail.LIMIT:
+            cut.append(f"{key} ({output_detail.LIMIT} of {total} listed)")
+    if cut:
+        result["detail_note"] = f"Cut: {'; '.join(cut)}. " + (
+            "This call has written, so its full answer cannot be listed afterwards: pass detail=true with the call itself, or "
+            "call with dry_run true and detail=true before it." if result.get("written") else "Pass detail=true for everything.")
 
 
 # --------------------------------------------------------------------------- set_properties (issue 120)

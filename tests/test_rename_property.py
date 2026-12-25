@@ -65,7 +65,7 @@ def _add_library_field(file: Path, name: str, value: str) -> None:
 
 def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, tools) -> None:
     _set(tools, project, "mcu.kicad_sch", "R20", {"LCSC Part": "C1"})
-    for result in (tools["check_symbol_fields"](str(project)), tools["get_properties"](str(project))):
+    for result in (tools["check_symbol_fields"](str(project), detail=True), tools["get_properties"](str(project))):
         assert result["ok"] is True, result
         groups = result["alias_variants"]
         assert [g["group"] for g in groups] == [list(field_check.LCSC_ALIASES)]

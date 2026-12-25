@@ -259,7 +259,7 @@ def _placed_r(sheet) -> None:
 
 def test_replace_symbols_keeps_the_field_texts_by_default(sheet):
     _placed_r(sheet)
-    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full"}])
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full"}], detail=True)
     assert result.get("ok") is True, result
     props = _props(sheet, "D1")
     assert props["Footprint"][0] == "Mine:Assigned" and "LCSC" not in props and props["Value"][0] == "keep"
@@ -268,7 +268,7 @@ def test_replace_symbols_keeps_the_field_texts_by_default(sheet):
 
 def test_replace_symbols_with_library_fields_adopts_every_field_and_the_netlist_shows_it(sheet):
     _placed_r(sheet)
-    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}])
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}], detail=True)
     assert result.get("ok") is True, result
     props = _props(sheet, "D1")
     assert props["Footprint"] == ("Diode_SMD:D_SOD-123", True) and props["LCSC"] == ("C8598", True) and props["MPN"] == ("SS14", False)
@@ -280,7 +280,7 @@ def test_replace_symbols_with_library_fields_adopts_every_field_and_the_netlist_
 def test_replace_symbols_library_fields_dry_run_writes_nothing(sheet):
     _placed_r(sheet)
     before = _bytes(sheet)
-    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}], dry_run=True)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}], dry_run=True, detail=True)
     assert result.get("ok") is True and result["would_replace"][0]["library_fields_taken"]["LCSC"] == "C8598", result
     assert _bytes(sheet) == before
 

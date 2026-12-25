@@ -274,7 +274,7 @@ def test_a_sub_sheet_in_a_subfolder_used_twice_is_checked_for_each_reference(tmp
     project.children.append(other)
     write_layer.save(sub, child)
 
-    result = tools["replace_symbols"](str(child), [{"reference": "R1", "lib_id": "Device:R_Small"}], root_sch=str(root_sch))
+    result = tools["replace_symbols"](str(child), [{"reference": "R1", "lib_id": "Device:R_Small"}], root_sch=str(root_sch), detail=True)
     assert result["ok"] is True, result
     checks = result["replaced"][0]["pad_check"]
     assert {c["reference"]: (c["status"], c["pads_without_pin"]) for c in checks} == {

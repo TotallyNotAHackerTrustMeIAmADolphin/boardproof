@@ -266,7 +266,7 @@ def test_it_is_registered_read_only_and_takes_no_lock(project) -> None:
 
 def test_the_tool_text_states_the_contract() -> None:
     text = " ".join(_listed()["get_properties"].description.split())
-    for needle in ("Read-only", "whole sheet tree", "Value, Footprint, Datasheet, Description and LCSC", "absent", "case_variant", "Nothing is truncated",
+    for needle in ("Read-only", "whole sheet tree", "Value, Footprint, Datasheet, Description and LCSC", "absent", "case_variant", "symbols_truncated", "detail=true",
                    "not_found", "all_found", "flags", "power, off_board, dnp", "returned too, not skipped", "set_properties", "check_symbol_fields",
                    "no write lock", "raw property nodes", "use_references", "per placed unit",
                    "uuids are matched without regard to case", "raw file text", "are not interpreted", "the netlist can differ"):

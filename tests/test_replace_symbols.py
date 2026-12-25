@@ -135,7 +135,7 @@ def _text(node) -> str:
 
 
 def _replace(sch: Path, replacements: list[dict], **kwargs) -> dict:
-    return _tools()["replace_symbols"](str(sch), replacements, **kwargs)
+    return _tools()["replace_symbols"](str(sch), replacements, **{"detail": True, **kwargs})
 
 
 def _named_nets(sch: Path) -> dict:

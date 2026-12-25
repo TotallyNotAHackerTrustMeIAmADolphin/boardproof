@@ -10,6 +10,8 @@ Root sheet extras: R30 (DNP), R31 (off board), #PWR01 (power), R32 ("Lcsc" in th
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -89,7 +91,7 @@ def _gaps(result: dict) -> dict[str, dict[str, str]]:
 
 
 def test_default_fields_over_the_whole_hierarchy_in_one_call(project, tools) -> None:
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["ok"] is True and result["written"] is False, result
     assert result["required_fields"] == ["Footprint", "LCSC", "Datasheet"]
     assert _gaps(result) == {
@@ -103,7 +105,7 @@ def test_default_fields_over_the_whole_hierarchy_in_one_call(project, tools) -> 
 
 
 def test_gaps_are_listed_per_sheet_by_reference_and_uuid(project, tools) -> None:
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     sheets = {e["sheet"]: e for e in result["sheets"]}
     assert set(sheets) == {project.name, "connectors.kicad_sch", "mcu.kicad_sch"}
     assert sheets["connectors.kicad_sch"]["checked"] == 1 and sheets["connectors.kicad_sch"]["symbols"] == []
@@ -120,13 +122,13 @@ def test_gaps_are_listed_per_sheet_by_reference_and_uuid(project, tools) -> None
 
 
 def test_a_child_sheet_given_with_the_root_reports_the_whole_project(project, tools) -> None:
-    whole = tools["check_symbol_fields"](str(project))
-    from_child = tools["check_symbol_fields"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project))
+    whole = tools["check_symbol_fields"](str(project), detail=True)
+    from_child = tools["check_symbol_fields"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project), detail=True)
     assert from_child == whole
 
 
 def test_skipped_power_off_board_and_dnp_are_listed_apart_and_counted(project, tools) -> None:
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["skipped_counts"] == {"power": 1, "off_board": 1, "dnp": 1, "no_lib_id": 0}
     by = {k: [(s["reference"], s["uuid"]) for s in v] for k, v in result["skipped"].items()}
     assert by == {"no_lib_id": [], "power": [("#PWR01", _uuid(project, "#PWR01"))], "off_board": [("R31", _uuid(project, "R31"))], "dnp": [("R30", _uuid(project, "R30"))]}
@@ -137,7 +139,7 @@ def test_a_dnp_and_off_board_symbol_is_listed_once_under_off_board(project, tool
     tree, sym = _sym(project, "R31")
     write_layer.set_symbol(sym.find_children("dnp")[0], 0, "yes")
     write_layer.save(tree, project)
-    counts = tools["check_symbol_fields"](str(project))["skipped_counts"]
+    counts = tools["check_symbol_fields"](str(project), detail=True)["skipped_counts"]
     assert counts == {"power": 1, "off_board": 1, "dnp": 1, "no_lib_id": 0}
 
 
@@ -151,7 +153,7 @@ def test_a_power_symbol_is_skipped_by_its_flag_not_only_by_the_hash(project, too
             for path in proj.find_children("path"):
                 write_layer.set_string(path.find_children("reference")[0], 0, "GNDX1")
     write_layer.save(tree, project)
-    assert tools["check_symbol_fields"](str(project))["skipped_counts"]["power"] == 1
+    assert tools["check_symbol_fields"](str(project), detail=True)["skipped_counts"]["power"] == 1
 
 
 def test_a_hash_reference_is_skipped_even_without_the_power_flag(project, tools) -> None:
@@ -164,22 +166,22 @@ def test_a_hash_reference_is_skipped_even_without_the_power_flag(project, tools)
             for path in proj.find_children("path"):
                 write_layer.set_string(path.find_children("reference")[0], 0, "#FLG01")
     write_layer.save(tree, project)
-    assert tools["check_symbol_fields"](str(project))["skipped_counts"]["power"] == 2
+    assert tools["check_symbol_fields"](str(project), detail=True)["skipped_counts"]["power"] == 2
 
 
 def test_required_fields_are_configurable_and_exact(project, tools) -> None:
-    only_fp = tools["check_symbol_fields"](str(project), ["Footprint"])
+    only_fp = tools["check_symbol_fields"](str(project), ["Footprint"], detail=True)
     assert _gaps(only_fp) == {"R1": {"Footprint": "empty"}}
-    custom = tools["check_symbol_fields"](str(project), ["MPN", "Value"])
+    custom = tools["check_symbol_fields"](str(project), ["MPN", "Value"], detail=True)
     assert set(_gaps(custom)) == {"R1", "R10", "R20", "R32", "R33", "R34"}
     assert all(set(g) == {"MPN"} and g["MPN"] == "missing" for g in _gaps(custom).values())
-    clean = tools["check_symbol_fields"](str(project), ["Value"])
+    clean = tools["check_symbol_fields"](str(project), ["Value"], detail=True)
     assert clean["no_gaps"] is True and clean["symbols_with_gaps"] == 0 and clean["gap_count"] == 0
     assert all(e["symbols"] == [] for e in clean["sheets"])
 
 
 def test_placed_symbols_is_checked_plus_everything_skipped(project, tools) -> None:
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["placed_symbols"] == result["checked"] + sum(result["skipped_counts"].values()) == 9
 
 
@@ -188,7 +190,7 @@ def test_a_symbol_without_lib_id_is_counted_and_listed_not_dropped(project, tool
     tree, sym = _sym(project, "R34")
     sym.children.remove(sym.find_children("lib_id")[0])
     write_layer.save(tree, project)
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["skipped_counts"]["no_lib_id"] == 1 and result["placed_symbols"] == 9 and result["checked"] == 5
     (row,) = result["skipped"]["no_lib_id"]
     assert row["uuid"] == uuid and row["lib_id"] == "" and row["sheet"] == project.name
@@ -221,7 +223,7 @@ def test_a_sheet_file_used_twice_is_listed_once_with_two_uses_and_the_first_use_
     write_layer.set_string(second.find_children("reference")[0], 0, "R21")
     sym.find_children("instances")[0].find_children("project")[0].children.append(second)
     write_layer.save(ctree, child)
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["ok"] is True, result
     mcu_sheet = next(e for e in result["sheets"] if e["sheet"] == "mcu.kicad_sch")
     (row,) = mcu_sheet["symbols"]  # one file, listed once
@@ -236,7 +238,7 @@ def test_a_two_unit_part_is_checked_per_placed_unit(project, tools) -> None:
         {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 60, "ref": "U9", "value": "LM324", "unit": 1},
         {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 90, "ref": "U9", "value": "LM324", "unit": 2}])
     assert placed["status"] == "ok", placed
-    result = tools["check_symbol_fields"](str(project), ["LCSC"])
+    result = tools["check_symbol_fields"](str(project), ["LCSC"], detail=True)
     rows = [s for e in result["sheets"] for s in e["symbols"] if s["reference"] == "U9"]
     assert sorted(r["unit"] for r in rows) == ["1", "2"] and len({r["uuid"] for r in rows}) == 2
     assert all(r["gaps"] == [{"field": "LCSC", "problem": "missing", "value": None}] for r in rows)
@@ -247,20 +249,20 @@ def test_a_tilde_datasheet_on_a_placed_symbol_is_reported_as_a_placeholder(proje
     tree, node = _sym(project, "R34")
     write_layer.set_string(next(p for p in node.find_children("property") if p.get_string(0) == "Datasheet"), 1, "~")
     write_layer.save(tree, project)
-    gaps = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
+    gaps = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
     assert gaps == [{"field": "Datasheet", "problem": "placeholder", "value": "~", "meaning": OLD_MEANING}]
 
 
 def test_a_wrong_case_field_is_named_as_a_case_variant(project, tools) -> None:
-    gap = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R32")["gaps"][0]
+    gap = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R32")["gaps"][0]
     assert gap == {"field": "LCSC", "problem": "missing", "value": None, "case_variant": ["Lcsc"]}
-    plain = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R20")["gaps"][0]
+    plain = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R20")["gaps"][0]
     assert "case_variant" not in plain
 
 
 def test_a_name_with_a_value_of_another_case_is_not_a_match(project, tools) -> None:
     # exact names: asking for "lcsc" is a gap on R34 (which has "LCSC") with the variant named
-    gaps = _gaps(tools["check_symbol_fields"](str(project), ["lcsc"]))
+    gaps = _gaps(tools["check_symbol_fields"](str(project), ["lcsc"], detail=True))
     assert gaps["R34"] == {"lcsc": "missing"}
 
 
@@ -278,26 +280,26 @@ def test_the_first_property_of_a_name_decides(project, tools) -> None:
     dup = SExp.list("property", write_layer.string("LCSC"), write_layer.string(""))
     sym.children.insert(sym.children.index(twin) + 1, dup)
     write_layer.save(tree, project)
-    assert "R34" not in _gaps(tools["check_symbol_fields"](str(project)))
+    assert "R34" not in _gaps(tools["check_symbol_fields"](str(project), detail=True))
 
 
 @pytest.mark.parametrize("bad", [[], "LCSC", [""], ["LCSC", "LCSC"], [" LCSC"], [1], ["A\nB"]])
 def test_invalid_required_fields_are_refused(project, tools, bad) -> None:
-    result = tools["check_symbol_fields"](str(project), bad)
+    result = tools["check_symbol_fields"](str(project), bad, detail=True)
     assert result["ok"] is False and result["code"] == "invalid_spec", result
 
 
 def test_missing_file_and_incomplete_tree_are_refused(project, tools) -> None:
-    assert tools["check_symbol_fields"](str(project.parent / "nope.kicad_sch"))["code"] == "file_not_found"
+    assert tools["check_symbol_fields"](str(project.parent / "nope.kicad_sch"), detail=True)["code"] == "file_not_found"
     (project.parent / "mcu.kicad_sch").unlink()
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert result["ok"] is False and result["code"] == "sheet_tree_incomplete", result
 
 
 def test_a_sheet_the_project_does_not_reach_is_refused(project, tools) -> None:
     stray = project.parent / "stray.kicad_sch"
     write_layer.save(write_layer.load(project.parent / "mcu.kicad_sch"), stray)
-    result = tools["check_symbol_fields"](str(stray), root_sch=str(project))
+    result = tools["check_symbol_fields"](str(stray), root_sch=str(project), detail=True)
     assert result["ok"] is False and result["code"] == "parent_not_in_tree", result
 
 
@@ -305,8 +307,8 @@ def test_it_writes_nothing(project, tools) -> None:
     before = _bytes(project.parent)
     stamps = {p: p.stat().st_mtime_ns for p in project.parent.iterdir()}
     for args in ((), (["Footprint", "MPN"],)):
-        tools["check_symbol_fields"](str(project), *args)
-    tools["check_symbol_fields"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project))
+        tools["check_symbol_fields"](str(project), *args, detail=True)
+    tools["check_symbol_fields"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project), detail=True)
     assert _bytes(project.parent) == before
     assert {p: p.stat().st_mtime_ns for p in project.parent.iterdir()} == stamps
 
@@ -338,7 +340,7 @@ def test_the_tool_text_states_the_contract() -> None:
     schematic_toolset.build(mcp)
     text = " ".join(next(t for t in mcp._tool_manager.list_tools() if t.name == "check_symbol_fields").description.split())  # type: ignore[attr-defined]
     for needle in ("Read-only", "whole sheet tree", "Footprint, LCSC and Datasheet", "missing", "empty", "blank", "placeholder", "case_variant",
-                   "Nothing is truncated", "skipped", "power", "off_board", "dnp", "set_properties", "no write lock", "no_gaps is not a verdict"):
+                   "every finding", "detail=true", "skipped", "power", "off_board", "dnp", "set_properties", "no write lock", "no_gaps is not a verdict"):
         assert needle in text, needle
 
 
@@ -368,10 +370,10 @@ def _set_tilde(project: Path, version: int | None = None) -> None:
 
 def test_the_sheet_entry_states_the_file_version_and_the_placeholder_meaning_follows_it(project, tools) -> None:
     _set_tilde(project)
-    first = tools["check_symbol_fields"](str(project))
+    first = tools["check_symbol_fields"](str(project), detail=True)
     assert next(e for e in first["sheets"] if e["sheet"] == project.name)["file_version"] == 20231120
     _set_tilde(project, 20260306)
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert next(e for e in result["sheets"] if e["sheet"] == project.name)["file_version"] == 20260306
     gaps = next(s for e in result["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
     assert gaps == [{"field": "Datasheet", "problem": "placeholder", "value": "~", "meaning": NEW_MEANING}]
@@ -381,7 +383,7 @@ def test_a_placeholder_of_a_field_that_was_not_measured_carries_no_meaning(proje
     tree, node = _sym(project, "R34")
     write_layer.set_string(next(p for p in node.find_children("property") if p.get_string(0) == "LCSC"), 1, "~")
     write_layer.save(tree, project)
-    gaps = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
+    gaps = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
     assert gaps == [{"field": "LCSC", "problem": "placeholder", "value": "~"}]
 
 
@@ -406,7 +408,7 @@ def _rename(project: Path, ref: str, old: str, new: str, value: str | None = Non
 
 def test_a_lowercase_footprint_property_is_the_footprint_field_as_kicad_folds_it(project, tools) -> None:
     _rename(project, "R34", "Footprint", "footprint")
-    result = tools["check_symbol_fields"](str(project))
+    result = tools["check_symbol_fields"](str(project), detail=True)
     assert "R34" not in _gaps(result)  # present: the netlist carries it as Footprint
     entry = next(e for e in result["sheets"] if e["sheet"] == project.name)
     (folded,) = [f for f in entry["folded"] if f["reference"] == "R34"]
@@ -414,12 +416,12 @@ def test_a_lowercase_footprint_property_is_the_footprint_field_as_kicad_folds_it
     assert result["folded_count"] == 1
     # an empty folded value is still a gap, named by the property it sits in
     _rename(project, "R34", "footprint", "footprint", "")
-    gap = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"][0]
+    gap = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"][0]
     assert gap == {"field": "Footprint", "problem": "empty", "value": "", "property": "footprint"}
 
 
 def test_only_footprint_is_folded_other_wrong_case_names_stay_missing(project, tools) -> None:
-    gaps = _gaps(tools["check_symbol_fields"](str(project), ["LCSC", "Footprint"]))
+    gaps = _gaps(tools["check_symbol_fields"](str(project), ["LCSC", "Footprint"], detail=True))
     assert gaps["R32"] == {"LCSC": "missing"}  # "Lcsc" is a different field to KiCad (measured)
 
 
@@ -428,7 +430,7 @@ def test_a_multi_unit_part_names_its_units_and_that_the_netlist_reads_one_copy(p
         {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 60, "ref": "U9", "value": "LM324", "unit": 1},
         {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 90, "ref": "U9", "value": "LM324", "unit": 2}])
     assert placed["status"] == "ok", placed
-    result = tools["check_symbol_fields"](str(project), ["LCSC"])
+    result = tools["check_symbol_fields"](str(project), ["LCSC"], detail=True)
     rows = [s for e in result["sheets"] for s in e["symbols"] if s["reference"] == "U9"]
     assert [r["part_units"] for r in rows] == [["1", "2"], ["1", "2"]]
     assert all("part_units" not in s for e in result["sheets"] for s in e["symbols"] if s["reference"] != "U9")
@@ -436,21 +438,21 @@ def test_a_multi_unit_part_names_its_units_and_that_the_netlist_reads_one_copy(p
 
 
 def test_dnp_and_off_board_symbols_are_checked_when_asked_and_marked(project, tools) -> None:
-    result = tools["check_symbol_fields"](str(project), include=["dnp", "off_board"])
+    result = tools["check_symbol_fields"](str(project), include=["dnp", "off_board"], detail=True)
     assert result["skipped_counts"]["dnp"] == 0 and result["skipped_counts"]["off_board"] == 0 and result["skipped_counts"]["power"] == 1
     rows = {s["reference"]: s for e in result["sheets"] for s in e["symbols"]}
     assert rows["R30"]["flags"] == ["dnp"] and rows["R31"]["flags"] == ["off_board"]
     assert rows["R30"]["gaps"] and rows["R31"]["gaps"]
     assert result["checked"] == 8 and result["placed_symbols"] == 9
-    only_dnp = tools["check_symbol_fields"](str(project), include=["dnp"])
+    only_dnp = tools["check_symbol_fields"](str(project), include=["dnp"], detail=True)
     assert only_dnp["skipped_counts"]["dnp"] == 0 and only_dnp["skipped_counts"]["off_board"] == 1
-    default = tools["check_symbol_fields"](str(project))
+    default = tools["check_symbol_fields"](str(project), detail=True)
     assert default["skipped_counts"]["dnp"] == 1 and all("flags" not in s for e in default["sheets"] for s in e["symbols"])
 
 
 @pytest.mark.parametrize("bad", [["power"], [], "dnp", ["dnp", "dnp"], ["nope"]])
 def test_invalid_include_is_refused(project, tools, bad) -> None:
-    result = tools["check_symbol_fields"](str(project), include=bad)
+    result = tools["check_symbol_fields"](str(project), include=bad, detail=True)
     assert result["ok"] is False and result["code"] == "invalid_spec", result
 
 
@@ -479,7 +481,7 @@ def test_the_tool_text_and_the_skill_state_the_file_version_fold_units_and_inclu
 @pytest.mark.parametrize(("version", "meaning"), [(20250317, OLD_MEANING), (20250318, NEW_MEANING)])
 def test_the_placeholder_meaning_switches_exactly_at_20250318(project, tools, version, meaning) -> None:
     _set_tilde(project, version)
-    gaps = next(s for e in tools["check_symbol_fields"](str(project))["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
+    gaps = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
     assert gaps == [{"field": "Datasheet", "problem": "placeholder", "value": "~", "meaning": meaning}]
 
 
@@ -526,8 +528,43 @@ def test_the_multi_unit_sentence_names_unit_1_and_the_empty_case(project, tools)
 
     from boardproof.toolsets import schematic as schematic_toolset
 
-    note = tools["check_symbol_fields"](str(project))["multi_unit_note"]
+    note = tools["check_symbol_fields"](str(project), detail=True)["multi_unit_note"]
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     for text in (note, " ".join(next(t for t in mcp._tool_manager.list_tools() if t.name == "get_properties").description.split())):  # type: ignore[attr-defined]
         assert "unit 1" in text and "empty" in text and "order of the symbols in the file" in text, text
+
+
+def test_without_detail_rows_without_a_finding_are_counted_and_findings_stay(project, tools) -> None:
+    _rename(project, "R34", "Footprint", "footprint")
+    short, full = tools["check_symbol_fields"](str(project)), tools["check_symbol_fields"](str(project), detail=True)
+    assert all("folded" not in e for e in short["sheets"]) and short["folded_by_field"] == {"Footprint": 1} and short["folded_count"] == 1
+    assert short["skipped"] == {"no_lib_id": []} and short["skipped_counts"] == full["skipped_counts"]
+    assert short["rows_summed_up"] == {"folded": 1, "skipped": 3} and "detail=true" in short["detail_note"]
+
+    def findings(rows):
+        return sorted(json.dumps([sheet, ref, gap], sort_keys=True) for sheet, ref, gap in rows)
+
+    grouped = [(e["sheet"], ref, {k: v for k, v in row.items() if k not in ("count", "references")})
+               for e in short["sheets"] for row in e["findings"] for ref in row["references"]]
+    rows = [(e["sheet"], sym["reference"], gap) for e in full["sheets"] for sym in e["symbols"] for gap in sym["gaps"]]
+    assert findings(grouped) == findings(rows) and len(rows) == short["gap_count"] > 0
+    assert all(row["count"] == len(row["references"]) for e in short["sheets"] for row in e["findings"])
+    assert short["gap_count"] == full["gap_count"]
+    assert "rows_summed_up" not in full and sum(len(e["folded"]) for e in full["sheets"]) == 1
+
+
+def test_equal_findings_are_one_row_and_a_repeated_reference_keeps_its_uuid() -> None:
+    gap = {"field": "LCSC", "problem": "missing", "value": None}
+    symbols = [{"reference": ref, "uuid": uid, "unit": unit, "gaps": [gap]} for ref, uid, unit in (("R1", "a", "1"), ("R2", "b", "1"), ("U1", "c", "1"), ("U1", "d", "2"))]
+    (row,) = field_check._grouped(symbols, Counter(s["reference"] for s in symbols))
+    assert row["count"] == 4 and row["references"] == ["R1", "R2", {"reference": "U1", "uuid": "c", "unit": "1"}, {"reference": "U1", "uuid": "d", "unit": "2"}]
+
+
+def test_a_reference_shared_with_a_symbol_without_a_gap_keeps_its_uuid(project, tools, monkeypatch) -> None:
+    real = field_check.sheet_tree.placed_instances
+    monkeypatch.setattr(field_check.sheet_tree, "placed_instances", lambda tree: [{**r, "ref": "R1"} if r["ref"] == "R34" else r for r in real(tree)])
+    out = tools["check_symbol_fields"](str(project))
+    named = [ref for e in out["sheets"] for row in e["findings"] for ref in row["references"] if (ref["reference"] if isinstance(ref, dict) else ref) == "R1"]
+    assert named and all(ref["uuid"] == _uuid(project, "R1") for ref in named), out
+    assert "grouped" in out["detail_note"]

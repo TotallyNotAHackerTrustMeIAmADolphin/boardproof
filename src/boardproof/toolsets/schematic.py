@@ -3238,6 +3238,7 @@ def build(mcp: MCPServer) -> list[str]:
     def delete_symbols(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
         remove_dangling: bool = False, dry_run: bool = False, root_sch: str | None = None,
+        detail: bool = False,
     ) -> dict:
         """Delete placed symbols (parts and power symbols) from a sheet in one call.
 
@@ -3251,7 +3252,7 @@ def build(mcp: MCPServer) -> list[str]:
         connectivity_changed (nothing written; the changes are listed under connectivity). Pass
         allow_connectivity_change true when that is meant; the result then lists the changes. The pins of
         deleted symbols are not counted, only what their going does to the rest. dry_run true computes and
-        returns everything and writes nothing.
+        returns the same answer and writes nothing.
 
         Dangling items: the result lists under dangling_after the wires with an end that touches
         nothing, the junctions where fewer than three wire ends or pins meet, and the labels that
@@ -3274,6 +3275,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         Returns deleted (reference, uuid, lib_id, at), count, dangling_after, dangling_removed, connectivity (nets_before,
         nets_after, changed, changes) and written.
+        By default deleted (would_delete) and dangling_removed list the first 20, with counts and detail_note; detail=true lists
+        everything (issue 608). dangling_after and connectivity are not cut.
 
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
@@ -3282,7 +3285,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_editing
 
         return sheet_editing.delete("symbol", sch_path, selectors, root_sch, remove_dangling=remove_dangling,
-                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
+                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run, detail=detail)
 
     def delete_wires(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
@@ -3341,6 +3344,7 @@ def build(mcp: MCPServer) -> list[str]:
     def delete_labels(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
         remove_dangling: bool = False, dry_run: bool = False, root_sch: str | None = None,
+        detail: bool = False,
     ) -> dict:
         """Delete net labels, global labels and hierarchical labels from a sheet in one call.
 
@@ -3353,7 +3357,7 @@ def build(mcp: MCPServer) -> list[str]:
         with nothing else on its net, a renamed net or a vanished named net refuses the call with
         connectivity_changed (nothing written; the changes are listed under connectivity). Pass
         allow_connectivity_change true when that is meant; the result then lists the changes. dry_run true
-        computes and returns everything and writes nothing.
+        computes and returns the same answer and writes nothing.
 
         Dangling items: the result lists under dangling_after the wires with an end that touches
         nothing, the junctions where fewer than three wire ends or pins meet, and the labels that
@@ -3376,6 +3380,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         Returns deleted (text, kind, uuid, at), count, dangling_after, dangling_removed, connectivity (nets_before,
         nets_after, changed, changes) and written.
+        By default deleted (would_delete) and dangling_removed list the first 20, with counts and detail_note; detail=true lists
+        everything (issue 608). dangling_after and connectivity are not cut.
 
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
@@ -3384,7 +3390,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_editing
 
         return sheet_editing.delete("label", sch_path, selectors, root_sch, remove_dangling=remove_dangling,
-                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
+                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run, detail=detail)
 
     def delete_junctions(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
@@ -4440,7 +4446,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def replace_symbols(
         sch_path: str, replacements: list[dict], allow_connectivity_change: bool = False,
-        dry_run: bool = False, root_sch: str | None = None,
+        dry_run: bool = False, root_sch: str | None = None, detail: bool = False,
     ) -> dict:
         """Replace placed symbols by another library symbol in one call, for example a placeholder by the
         final part, keeping what the sheet already has: the uuid, the reference, the position, the
@@ -4482,6 +4488,13 @@ def build(mcp: MCPServer) -> list[str]:
         The embedded library symbol is rewritten: the new one is added, and the old one is dropped only
         when no other symbol on the sheet still uses it (kept_library_symbols says which stayed).
 
+        Short answer (issue 608): by default each part has pins_count instead of pins, library_fields_taken holds names only,
+        pin_map and replaced list the first 20 (with counts), and a connectivity change keeps type, net names and the pins of the
+        replaced parts and every pin that left its net, while the other parts' pins that stayed together are counted
+        (other_pins_count; an orphaned entry is never cut); of replaced parts after the 20th, fields_kept and unmapped_old_pins
+        are not listed either; detail_note says what was cut.
+        detail=true gives everything.
+
         Pads left without a net (issue 516): each entry of replaced has pad_check, one record per sheet use
         (a single one when an instance path of the symbol is stale or unproven), each with uuid, reference, status and footprint (reference and footprint are null where they cannot be
         told). It compares the pins KiCad's netlist has for the reference after the change with the numbered
@@ -4508,7 +4521,7 @@ def build(mcp: MCPServer) -> list[str]:
         from a scratch copy before and after the change and compared net by net; a split net, two nets
         merged, a pin left alone on its net, a renamed net or a vanished named net refuses it as
         connectivity_changed too; an old pin without a counterpart is shown there as "Q1.3 (old symbol)". Pass allow_connectivity_change true only when that is meant. dry_run
-        true computes and returns everything and writes nothing.
+        true computes and returns the same answer and writes nothing.
 
         Returns replaced: per symbol, reference, uuid, old_lib_id, lib_id, library_symbol (added or
         reused), at, rotation, mirror, unit, pin_map (old and new pin, was and now positions, wired,
@@ -4533,7 +4546,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import sheet_editing
 
-        return sheet_editing.replace_symbols(sch_path, replacements, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
+        return sheet_editing.replace_symbols(sch_path, replacements, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
+                                             detail=detail)
 
     def refresh_lib_symbols(
         sch_path: str, lib_ids: list[str] | None = None, allow_connectivity_change: bool = False,
@@ -4706,7 +4720,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def set_symbol_flags(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
-        root_sch: str | None = None, standalone: bool = False,
+        root_sch: str | None = None, standalone: bool = False, detail: bool = False,
     ) -> dict:
         """Set the real flags in_bom, dnp and on_board of placed symbols in one call, and report the previous values.
         set_properties cannot do this: a field named dnp or in_bom only becomes a netlist field. Use it, for example, for a
@@ -4738,10 +4752,12 @@ def build(mcp: MCPServer) -> list[str]:
         unchanged). A staged check confirms that every node the call did not select is unchanged, and the written file is read
         back and compared. Everything else of the symbol (fields, position, pins, instance data) stays as it is.
 
-        dry_run true computes and returns everything (would_update) and writes nothing; the real call (dry_run false) writes.
+        dry_run true computes and returns the same answer (would_update) and writes nothing; the real call (dry_run false) writes.
         Returns updated: per symbol (a multi-unit part: per unit) its reference, uuid, unit and per asked flag previous, value and
         action (changed, unchanged); count, connectivity and written. A flag node that is absent reads as KiCad's default
         (in_bom true, on_board true, dnp false).
+        By default updated (would_update) lists the first 20 rows with updated_count; a cut list also carries updated_truncated,
+        updated_by_action and detail_note; detail=true lists every row (issue 608).
 
         Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
         cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
@@ -4757,7 +4773,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_flags
 
         return sheet_flags.set_symbol_flags(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
-                                            standalone=standalone)
+                                            standalone=standalone, detail=detail)
 
     def rename_net(
         sch_path: str, renames: list[dict], merge: bool = False, allow_orphaned_net_rules: bool = False,
@@ -4976,7 +4992,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     @_read_only
     def check_symbol_fields(sch_path: str, required_fields: list[str] | None = None, root_sch: str | None = None,
-                            include: list[str] | None = None) -> dict:
+                            include: list[str] | None = None, detail: bool = False) -> dict:
         """Read-only, in one call over the whole sheet tree: list every placed symbol that has a gap in a
         required field, per sheet and by reference and uuid. Neither check_connectivity nor ERC reports an empty
         Footprint, a missing LCSC or a Datasheet of "~", so a wired schematic can still give an
@@ -4991,16 +5007,20 @@ def build(mcp: MCPServer) -> list[str]:
         only white space (blank) or "~" (placeholder; a placeholder gap of Footprint or Datasheet carries meaning: KiCad reads
         ~ as empty in a sheet file below file version 20250318 and keeps it as literal text from that version on; each sheet
         entry states its file_version). A property named footprint (lowercase) is the Footprint field to KiCad: it is
-        not a gap when it holds a value (listed under the sheet entry's folded, with folded_count), and an empty one is
+        not a gap when it holds a value (counted in folded_count and folded_by_field; detail=true lists them under the sheet entry's folded), and an empty one is
         a gap that names the property. A missing property that exists under a name that differs
         only in case (for example "Lcsc") lists that name under case_variant. The result: sheets, one entry per
-        sheet file (checked, symbols_with_gaps and symbols: reference, uuid, unit, lib_id, uses, gaps, each
+        sheet file with checked, symbols_with_gaps and findings: one row per gap that differs only in the symbol ({field,
+        problem, value, ..., count, references}), every reference listed and no finding dropped (issue 608); a reference that
+        is not unique on its sheet, or has use_references, is given as {reference, uuid, unit} (with use_references where it has them). With detail=true the sheet
+        entry has instead symbols: reference, uuid, unit, lib_id, uses, gaps, each
         {field, problem, value}); a sheet file used twice is listed once, reports the reference of its first
         use and lists the references of every use under use_references; a multi-unit part is checked per placed unit and each
-        entry names part_units (the netlist reads one unit's copy, not necessarily unit 1's: it depends on the
+        entry (detail=true) names part_units (the netlist reads one unit's copy, not necessarily unit 1's: it depends on the
         order of the symbols in the file; see multi_unit_note), so fill the field on every unit. Totals:
-        placed_symbols, checked, symbols_with_gaps, gap_count and no_gaps (true when no symbol has a gap). Nothing is truncated: every
-        symbol with a gap is listed.
+        placed_symbols, checked, symbols_with_gaps, gap_count and no_gaps (true when no symbol has a gap). Every symbol with a gap and
+        every finding is listed. Rows that are no finding (folded, and the power, off_board and dnp rows of skipped) are only
+        counted unless detail=true; rows_summed_up then gives their numbers.
 
         library_only_fields (issue 342, with library_only_fields_count): every checked symbol whose instance carries a
         ki_fp_filters field ({reference, uuid, unit, lib_id, sheet, field, fix}). KiCad keeps it in the library symbol; as an
@@ -5008,7 +5028,7 @@ def build(mcp: MCPServer) -> list[str]:
         can satisfy. fix is the set_properties call that removes it. It does not count as a gap. A multi-unit part gives one row
         per unit, each with the same fix; that one call by reference clears the field on every unit.
 
-        Not checked, and listed apart under skipped with a count each (the first matching reason): power
+        Not checked, and listed apart under skipped with a count each (rows: detail=true, no_lib_id always) (the first matching reason): power
         (a power symbol, or a reference starting with #), off_board (marked not on board) and dnp (marked do
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
         a dnp symbol is in the netlist, an off_board symbol is not in the netlist (kicad-cli leaves out parts marked off board);
@@ -5019,12 +5039,12 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import field_check
 
-        return field_check.check_symbol_fields(sch_path, required_fields, root_sch, include)
+        return field_check.check_symbol_fields(sch_path, required_fields, root_sch, include, detail)
 
     @_read_only
     def get_properties(
         sch_path: str, references: list[str] | None = None, uuids: list[str] | None = None,
-        properties: list[str] | None = None, root_sch: str | None = None,
+        properties: list[str] | None = None, root_sch: str | None = None, detail: bool = False,
     ) -> dict:
         """Read-only, in one call over the whole sheet tree: the values of chosen properties (fields) of the selected
         placed symbols, or of all of them, per sheet file by reference and uuid. It is the read companion of
@@ -5032,9 +5052,12 @@ def build(mcp: MCPServer) -> list[str]:
         Description and Value of every part) in one call. It writes nothing, makes no scratch copy and takes no
         write lock; the values are read from the raw property nodes of each sheet file.
 
+        By default the first 20 symbols are listed (symbols_truncated, symbols_count per sheet, detail_note); detail=true lists
+        every symbol (issue 608).
+
         properties: the names to read (exact, case-sensitive); omitted, Value, Footprint, Datasheet, Description
         and LCSC. references: exact references to select; uuids: symbol uuids to select (uuids are matched without regard to case); both given, a symbol
-        matching either is returned; neither given, every placed symbol is returned. sch_path: any sheet of the
+        matching either is returned; neither given, every placed symbol is selected. sch_path: any sheet of the
         project; the read always starts at the project's root sheet (root_sch, optional when sch_path is the root
         or the only .kicad_pro of its folder names it) and follows the sheet symbols, so every sheet of the tree is
         read, each file once. A reference is matched against the instance reference of the project (what the
@@ -5053,7 +5076,7 @@ def build(mcp: MCPServer) -> list[str]:
         units, the netlist reads one unit's value and unit 1 is not preferred: the order of the symbols in the file and the
         number of units decide (unit 1's value loses in some orders even when every unit is filled, and also when unit 1 is
         empty or not placed). Totals: placed_symbols, returned, absent_count, and
-        not_found (the references and uuids that matched no symbol) with all_found. Nothing is truncated.
+        not_found (the references and uuids that matched no symbol) with all_found.
         alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other
         than the first, with names ({name: references}) and the fix (propose_rename_property).
@@ -5065,7 +5088,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import field_check
 
-        return field_check.get_properties(sch_path, references, uuids, properties, root_sch)
+        return field_check.get_properties(sch_path, references, uuids, properties, root_sch, detail)
 
     @_read_only
     def propose_rename_property(sch_path: str, old_name: str, new_name: str, root_sch: str | None = None) -> dict:
