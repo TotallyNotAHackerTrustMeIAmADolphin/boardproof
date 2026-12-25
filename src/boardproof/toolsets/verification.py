@@ -1423,7 +1423,8 @@ def build(mcp: MCPServer) -> list[str]:
         Each changed item is measured against all foreign copper (tracks with round caps, vias, pads by shape, the stored zone fill) and
         every hole, from the raw tokens. Required, in KiCad's order: a pad's or footprint's own clearance overrides everything (it can
         lower the class value, never below min_clearance, or min_hole_clearance next to a hole); else custom rules in file order (one
-        whose condition holds replaces earlier values, one that may hold adds a candidate); else the larger net-class clearance of the
+        whose condition holds replaces earlier values, one that may hold adds a candidate, one that can match neither item by
+        its type, reference or library link is left out); else the larger net-class clearance of the
         two nets, never below min_clearance, and min_hole_clearance for copper to a hole. Below every candidate is a violation,
         between them rule_dependent (never clear), and so is a too small distance to a pad that is known only by a box round its copper
         (an odd chamfer, a curve, a rounded rectangle primitive): the true distance can be larger.
@@ -1721,7 +1722,8 @@ def build(mcp: MCPServer) -> list[str]:
         offset_mm or angle_deg. Each jog also has straight_piece: the straight replacement on the first or the third
         segment's line (same width and layer; the better of the two), its smallest copper-edge distance_mm to copper of other
         nets on that layer (tracks, vias, pads, saved zone fill), nearest, required_mm (the larger net-class clearance of the
-        two nets, or the board minimum) and status free, blocked (distance 0 or below required_mm) or unknown (an arc, a pad
+        two nets, or the board minimum) and status free, blocked (distance 0 or below required_mm), or unknown (only stored
+        fills of other nets stand against the piece, listed in refill_nets: a refill would draw them back, and nothing here refills; an arc, a pad
         outline not proven, an unreadable item, a .kicad_dru rule, no project file or one with clearances KiCad is not shown
         to apply as written; reasons says which), never free when unknown. Only the piece is measured, not the joints it moves; keepout rule areas are not read, so a free piece may
         cross a track keepout; copper farther than the largest clearance plus 1 mm is not looked at (distance_mm null).

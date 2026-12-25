@@ -14,7 +14,8 @@ import pytest
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import kicad_cli, track_edit as te, track_end_snaps as ts, write_layer
+from boardproof import kicad_cli, raw_geometry, track_edit as te, track_end_snaps as ts, write_layer
+from boardproof.changed_copper import check_changed_copper
 from tests.test_orphan_footprints import _cli
 from tests.test_track_jogs import arc, seg, via
 from tests.test_track_jogs import board as _jog_board
@@ -348,3 +349,77 @@ def test_an_edge_clearance_that_a_snap_makes_stricter_is_refused(tmp_path: Path)
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=drc)
     assert "0.3000" in seen[0][0] and "0.5000" in seen[1][0], seen  # the figures of the rule, not of the distance
     assert proposal["status"] == "refused" and "copper_edge_clearance" in proposal["reason"], proposal
+
+
+# --- issue 725: custom rules -----------------------------------------------------------------------
+
+
+def _fill(x0, y0, x1, y1, net=3, name="GND") -> str:
+    pts = f"(xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})"
+    return (f'(zone (net {net}) (net_name "{name}") (layer "F.Cu") (uuid "22222222-0000-4000-8000-000000000001") (hatch edge 0.5) '
+            "(connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) "
+            f'(polygon (pts {pts})) (filled_polygon (layer "F.Cu") (pts {pts})))')
+
+
+def _two_misses(tmp_path: Path, condition: str) -> Path:
+    """Two near misses, the first 0.375 mm beside a GND fill, the second far from everything; a 1 mm clearance rule."""
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80), seg(140, 93, 145, 93), seg(145.005, 93, 147, 93),
+                _fill(141, 80.5, 144, 81.5))
+    _rule(pcb, condition)
+    return pcb
+
+
+def _rule(pcb: Path, condition: str) -> None:
+    text = f'(version 1)\n(rule tp_probe (condition "{condition}") (constraint clearance (min 1mm)))\n'
+    write_layer.save_bytes(text.encode("utf-8"), pcb.with_suffix(".kicad_dru"), verify=lambda _p: None)
+
+
+@pytest.mark.parametrize("condition", ["A.Reference == 'TP*'", "A.Type == 'Pad' && B.Type == 'Pad'"])
+def test_a_test_point_rule_does_not_stop_a_snap_beside_a_zone(tmp_path: Path, condition: str) -> None:
+    proposal, done = _snap(_two_misses(tmp_path, condition), tmp_path)
+    assert len(proposal["snapped"]) == 2 and proposal["not_snapped"] == [], proposal
+    assert done["status"] == "snapped", done
+
+
+def test_a_snap_that_depends_on_a_rule_is_left_out_and_the_other_is_proposed(tmp_path: Path) -> None:
+    proposal, done = _snap(_two_misses(tmp_path, "A.insideArea('nowhere')"), tmp_path)
+    [kept] = proposal["snapped"]
+    [left] = proposal["not_snapped"]
+    assert kept["to"] == [145.0, 93.0] and [145.0, 80.0] in left["points"], proposal
+    assert "depends on a custom rule" in left["reason"] and "'tp_probe'" in left["reason"] and "None" not in left["reason"]
+    assert {e["from"][1] for e in proposal["moved"]} == {93.0}
+    assert done["status"] == "snapped", done
+    assert ((145.005, 80.0), (147.0, 80.0)) in _ends(Path(done["output_pcb"])).values()
+
+
+def test_when_every_snap_depends_on_a_rule_each_is_named(tmp_path: Path) -> None:
+    pcb = _two_misses(tmp_path, "A.insideArea('nowhere')")
+    proposal = ts.propose_track_end_snaps(pcb, nets=["VCC"], output_dir=tmp_path / "out")
+    assert len(proposal["snapped"]) == 1, proposal
+    root = write_layer.load(pcb)
+    root.append(parse_string(_fill(141, 93.5, 144, 94.5).replace("000000000001", "000000000002")))
+    write_layer.save(root, pcb)
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "nothing_to_do" and proposal["revision_token"] is None, proposal
+    assert proposal["snapped"] == [] and len(proposal["not_snapped"]) == 2 and proposal["moved"] == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("condition", ["A.Reference == 'R1'", "A.memberOfFootprint('R1')"])
+def test_a_fill_inside_a_footprint_is_not_ruled_out_by_its_reference(tmp_path: Path, condition: str) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80))
+    root = write_layer.load(pcb)
+    r1 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == "R1")
+    r1.append(parse_string(_fill(141, 80.375, 144, 81.5)))
+    write_layer.save(root, pcb)
+    _rule(pcb, condition)
+    found = check_changed_copper(pcb, uuids=sorted(_ends(pcb)))
+    assert found["summary"]["rule_dependent"] == 1 and found["rule_dependent"][0]["other"]["kind"] == "zone", found
+
+
+@pytest.mark.parametrize("condition, possible", [("A.Reference == 'R1'", True), ("A.Reference == 'TP*'", False)])
+def test_a_rule_on_a_reference_is_judged_by_the_footprint_of_the_pad(tmp_path: Path, condition: str, possible: bool) -> None:
+    pcb = board(tmp_path, seg(146, 86.6, 149, 86.6, net=3))
+    _rule(pcb, condition)
+    found = check_changed_copper(pcb, uuids=sorted(_ends(pcb)))
+    assert bool(found["summary"]["rule_dependent"]) is possible and found["summary"]["violations"] == 0, found

@@ -3540,7 +3540,9 @@ def build(mcp: MCPServer) -> list[str]:
             "move and arcs are never moved. The whole call is refused when a move does not match exactly `expected` "
             "ends, an arc of the net ends at `from` on the given layer (or, with follow and a via there, on any layer), "
             "an item is locked, an end is moved twice, or a segment would get zero length; a call that moves "
-            "nothing returns nothing_to_do. " + _track_edit.FRAME_SENTENCE
+            "nothing returns nothing_to_do. expected counts every item moved: with follow, the via or vias at `from` and the "
+            "segment ends there on the other layers too. Clearance and connectivity are not checked, here or by "
+            "confirm_track_edit: run check_changed_copper and pcb_run_drc on the new revision. " + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3652,7 +3654,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Each moved point is addressed by its exact coordinates and the exact count of segment ends there. A cluster "
             "is left out and listed in not_snapped with its reason when two vias or two pads compete, a point lies farther "
             "than max_miss_mm from the target, an arc ends at a moved point, an item there is locked, a segment would get "
-            "zero length, or a segment on the 45 degree grid would leave it. short_pieces lists moved segments shorter "
+            "zero length, a segment on the 45 degree grid would leave it, or a moved segment has a rule_dependent clearance "
+            "row (a custom rule that may apply, a pad measured by a box); the other snaps are then still proposed. short_pieces lists moved segments shorter "
             "than min_piece_mm (default 0.06) afterwards; snapped lists each cluster with its target; incomplete_reasons "
             "lists find_track_end_misses' coverage gaps. Before a token is issued the snap is written to "
             "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
@@ -3702,13 +3705,14 @@ def build(mcp: MCPServer) -> list[str]:
             "profile, or it is in protect_nets (name there sense pairs and other length-relevant nets, such as CAN_H and "
             "CAN_L, that no name suffix P, N, + or - and no rule shows; an unknown name is an error); not exactly two track ends "
             "meet at a joint; a via or arc lies there; widths differ; the straight piece is blocked (nearest copper, "
-            "distance and required distance); other copper of the net touches the piece that would go, its own zone fill "
+            "distance and required distance, or the custom rules it may depend on); only stored fills of other nets stand against the "
+            "straight piece, so it would need a refill, and this tool does not refill (straight_piece.refill_nets); other copper of the net touches the piece that would go, its own zone fill "
             "included; or a check below names it. Two jogs that share a track: run again on the new revision. Hooks are not changed. "
             "Before a token is issued the change is written to a scratch copy and must pass check_changed_copper on "
             "the changed tracks (neither status error nor status incomplete, no violation, no rule_dependent row) and a kicad-cli DRC on the stored zone "
             "fill (no refill): no finding of any severity that the board before does not list in the same form, and the "
-            "same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). Best before zones are drawn: the fill is not redone, so a stored fill of another "
-            "net blocks a jog inside it, and a zone with no stored fill gives incomplete. "
+            "same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). Best before zones are drawn: the fill is not redone, so a jog whose new line needs "
+            "another net's stored fill to draw back is left alone, and a zone with no stored fill gives incomplete. "
             "Status incomplete means a check could not run, a track could not be read, the project ignores a DRC check this change could affect, or KiCad "
             "cut a list of findings at its limit. "
             + _track_edit.FRAME_SENTENCE

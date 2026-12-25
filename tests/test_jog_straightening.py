@@ -19,7 +19,7 @@ from boardproof import jog_straightening as js
 from boardproof import kicad_cli, track_edit, track_jogs, write_layer
 from boardproof.track_bundles import report_track_bundles
 from tests.test_orphan_footprints import _cli
-from tests.test_track_end_snaps import _ends, board
+from tests.test_track_end_snaps import _ends, _fill, _rule, board
 from tests.test_track_jogs import arc, seg, via
 
 pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
@@ -640,3 +640,27 @@ def test_the_new_board_has_no_finding_the_old_one_lacks_by_an_own_drc_run(tmp_pa
     a, b = kicad_cli.run_drc(pcb), kicad_cli.run_drc(Path(done["output_pcb"]))
     assert len(b["unconnected_items"]) == len(a["unconnected_items"])
     assert sorted(v["type"] for v in b["violations"]) == sorted(v["type"] for v in a["violations"])
+
+
+# --- issue 725: custom rules and stored fills -------------------------------------------------------
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_a_stored_fill_of_another_net_is_named_as_that_and_never_counts_as_free(tmp_path: Path, custom: bool) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), _fill(141, 82, 149, 85))
+    if custom:
+        _rule(pcb, "A.Reference == 'TP*'")
+    [found] = [f for f in track_jogs.find_track_jogs(pcb)["findings"] if f["kind"] == "jog"]
+    piece = found["straight_piece"]
+    assert piece["status"] == "unknown" and piece["meets_clearance"] is None and piece["refill_nets"] == ["GND"], piece
+    assert any("refill" in r for r in piece["reasons"]), piece
+    reason = reason_of(pcb, tmp_path)
+    assert "which this tool does not do" in reason  # left alone before anything is tried
+    assert "refill" in reason and "GND" in reason and "blocked" not in reason and "None mm" not in reason
+
+
+def test_a_blocker_under_a_custom_rule_names_the_rule_and_no_none(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), via(142.5, 83.5, net=3), via(147.5, 83, net=3))
+    _rule(pcb, "A.Reference == 'TP*'")
+    reason = reason_of(pcb, tmp_path)
+    assert "blocked" in reason and "custom rule" in reason and "'tp_probe'" in reason and "None" not in reason, reason

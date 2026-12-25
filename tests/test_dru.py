@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import dru, kicad_cli
+from boardproof import dru, kicad_cli, testpoint_rule
 from tests import _pair_fixture as fx
 
 NC = dru.NetCtx
@@ -328,3 +328,60 @@ def test_kicad_loads_a_space_before_the_unit(tmp_path):
 def test_a_byte_order_mark_is_reported_once_as_the_bare_atom_it_is():
     problems = dru.parse("\uFEFF" + _V + _R)[2]
     assert len(problems) == 1 and "neither (version N) nor (rule" in problems[0]
+
+
+# --- issue 725: a condition that can match neither item of a pair ----------------------------------
+
+_TRACK = dru.NetCtx("VCC", ("Default",), dru.ItemCtx("Track"))
+_VIA = dru.NetCtx("GND", ("Default",), dru.ItemCtx("Via"))
+_ZONE = dru.NetCtx("GND", ("Default",), dru.ItemCtx("Zone"))
+_PAD = dru.NetCtx("GND", ("Default",), dru.ItemCtx("Pad", True, "R1", "Resistor_SMD:R_0805_2012Metric"))
+_TP_PAD = dru.NetCtx("GND", ("Default",), dru.ItemCtx("Pad", True, "TP3", "TestPoint:TestPoint_Pad_D1.0mm"))
+_FP_ZONE = dru.NetCtx("GND", ("Default",), dru.ItemCtx("Zone", True))
+
+
+@pytest.mark.parametrize("condition, a, b", [
+    ("A.Reference == 'TP*'", _TRACK, _ZONE),
+    ("A.Reference == '*'", _TRACK, _VIA),
+    ("A.Reference != 'R1'", _TRACK, _ZONE),
+    ("A.Library_Link == '*TestPoint*' || A.memberOfFootprint('TP*')", _TRACK, _ZONE),
+    (testpoint_rule.CONDITION, _TRACK, _ZONE),
+    (testpoint_rule.CONDITION, _TRACK, _PAD),
+    ("A.Reference == 'TP*'", _TRACK, _PAD),
+    ("A.Type == 'Pad'", _TRACK, _ZONE),
+    ("A.Type == 'P*' && B.insideArea('x')", _TRACK, _VIA),
+    ("A.Type == 'Track' && B.Type == 'Track'", _TRACK, _ZONE),
+    ("!(A.Type != 'Pad')", _TRACK, _ZONE),
+])
+def test_a_condition_that_can_match_neither_item_is_ruled_out(condition, a, b) -> None:
+    assert dru.cannot_match(condition, a, b) is True and dru.cannot_match(condition, b, a) is True
+
+
+@pytest.mark.parametrize("condition, a, b", [
+    (None, _TRACK, _ZONE),
+    ("", _TRACK, _ZONE),
+    ("A.Type == 'track'", _TRACK, _ZONE),
+    ("A.Type == 'T*'", _TRACK, _ZONE),
+    ("A.Type != 'Pad'", _TRACK, _ZONE),
+    ("A.Reference == 'TP*'", _TRACK, _TP_PAD),
+    ("A.Reference == 'r?'", _TRACK, _PAD),
+    ("!(A.Reference == 'TP*')", _TRACK, _ZONE),  # measured: holds for a track
+    ("!(A.Reference == 'R1')", _PAD, _ZONE),
+    ("A.Reference == 'TP*'", _TRACK, _FP_ZONE),
+    ("A.memberOfFootprint('U1')", _TRACK, _PAD),
+    ("A.insideCourtyard('TP*')", _TRACK, _ZONE),
+    ("A.insideArea('x') || A.Type == 'Pad'", _TRACK, _ZONE),
+    ("A.Type == 'Pad' && A.Width > )", _TRACK, _ZONE),  # not read completely
+    ("A.Type == 'Pad' && A.Width + 1mm > 2mm", _TRACK, _ZONE),  # not read completely
+    ("A.Type == 'Pad' && A.Bogus == 'x'", _TRACK, _ZONE),  # these four: False to the evaluator, refused by condition_problem
+    ("A.Type == 'Pad' && A.foo('x')", _TRACK, _ZONE),
+    ("A.Type == 'Pad' && A.insideArea('')", _TRACK, _ZONE),
+    ("A.Type == 'Pad' && !A.Type == 'Via'", _TRACK, _ZONE),
+    ("A.Type == 'Pad' && A.Width > 1mm", _TRACK, _ZONE),  # loads, but the evaluator does not read it
+    ("A.Type == '${X}'", _TRACK, _ZONE),
+    ("A.Type == B.Type", _TRACK, _ZONE),
+    ("A.Reference == 'ß*'", _TRACK, _PAD),
+    ("A.Type == 'Pad'", dru.NetCtx("VCC", ("Default",)), dru.NetCtx("GND", ("Default",))),  # nothing known of the items
+])
+def test_every_other_condition_stays_possible(condition, a, b) -> None:
+    assert dru.cannot_match(condition, a, b) is False and dru.cannot_match(condition, b, a) is False

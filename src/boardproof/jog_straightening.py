@@ -14,7 +14,8 @@ laid; a foreign arc within the bundle pitch of an old track or the new line leav
 track that report cannot read stops the whole proposal), on a protected net (``_NetHold``), with
 other than exactly two track ends at a joint, with unequal widths, whose straight piece is ``blocked``, or where other
 copper of the net touches the copper that would go. That last rule is what keeps connectivity: nothing but the chain itself
-was attached there, and the chain stays joined at the new corner. An ``unknown`` straight piece is tried, because
+was attached there, and the chain stays joined at the new corner. A straight piece that needs a refill of another net's
+fill (``refill_nets``) is left alone. Any other ``unknown`` straight piece is tried, because
 ``check_changed_copper`` resolves the custom rules ``find_track_jogs`` does not.
 
 Proof (``_check``), at propose on a scratch copy and again in the confirm self-check on the written copy before it is
@@ -51,7 +52,7 @@ from boardproof import (
 )
 from boardproof import track_edit as te
 from boardproof.net_groups import counts, open_links
-from boardproof.changed_copper import _read_items, check_changed_copper
+from boardproof.changed_copper import _read_items, check_changed_copper, required_words
 from boardproof.dangling_copper import _drc
 from boardproof.placement_anchor import is_locked
 from boardproof.track_jogs import DEFAULT_JOG_MAX_MM, ZERO_LENGTH_MM, find_track_jogs
@@ -197,8 +198,12 @@ class _Planner:
             raise _Left(why)
         piece = row["straight_piece"]
         if piece["status"] == "blocked":
-            raise _Left(f"the straight piece is blocked by {piece['nearest']} at {piece['distance_mm']} mm "
-                        f"(required {piece['required_mm']} mm)")
+            need = (f"required {piece['required_mm']} mm" if piece["required_mm"] is not None
+                    else "; ".join(piece["reasons"]) or "the required distance is not known")
+            raise _Left(f"the straight piece is blocked by {piece['nearest']} at {piece['distance_mm']} mm ({need})")
+        if "refill_nets" in piece:
+            raise _Left(f"the straight piece would need a refill of the stored zone fill of net(s) {', '.join(piece['refill_nets'])}, "
+                        "which this tool does not do, so it is not checked: " + "; ".join(piece["reasons"]))
         ours = [n for n in self.nodes if raw_geometry.net_name(n, self.table) == net]
         step = self.by_uuid[row["uuids"][0]]
         a, b = te.xy(step, "start"), te.xy(step, "end")
@@ -313,12 +318,18 @@ def _copper_problems(pcb: Path, uuids: list[str]) -> tuple[list[dict], dict]:
         raise checkpoint.NotVerified(f"the clearance of the changed tracks could not be checked: {why}",
                                      [checkpoint.mismatch(pcb.name, "check_changed_copper", "complete", copper.get("status"))])
     rows = copper["violations"] + copper["rule_dependent"]
-    problems = [{"uuids": {r["changed"]["uuid"]}, "nets": set(),
-                 "text": f"{r['kind']} to {r['other']['kind']} {r['other']['owner'] or ''} {r['other']['net'] or '(no net)'}: {r['distance_mm']} mm, "
-                         f"required {r['required_mm']} mm ({r.get('reason') or r['source']})"} for r in rows]
+    problems = [{"uuids": {r["changed"]["uuid"]}, "nets": set(), "text": _copper_text(r)} for r in rows]
     if not rows and (copper["summary"]["violations"] or copper["summary"]["rule_dependent"]):
         problems.append({"uuids": set(), "nets": set(), "text": f"check_changed_copper: {copper['summary']}"})
     return problems, copper["summary"]
+
+
+def _copper_text(row: dict) -> str:
+    other = row["other"]
+    if other["kind"] == "zone":  # its stored fill was drawn for the old line
+        return (f"the stored zone fill of net {other['net'] or '(no net)'} would have to refill around the changed track "
+                f"({row['distance_mm']} mm from it now, {required_words(row)}); this tool does not refill, so it is not checked")
+    return f"{row['kind']} to {other['kind']} {other['owner'] or ''} {other['net'] or '(no net)'}: {row['distance_mm']} mm, {required_words(row)}"
 
 
 def _drc_problems(before: dict, after: dict) -> list[dict]:

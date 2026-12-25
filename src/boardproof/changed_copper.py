@@ -17,7 +17,8 @@ pcbnew/drc/drc_engine.cpp and drc_test_provider_copper_clearance.cpp):
    (copper) or ``min_hole_clearance`` (copper against a hole);
 2. otherwise a custom rule of the project's ``.kicad_dru``, in file order: one whose condition holds for the
    two nets replaces the values before it; one that may hold (``dru.matches`` gives None, or it is limited to a
-   layer) adds its value as a candidate;
+   layer) adds its value as a candidate; one that can match neither item (``dru.cannot_match``: item type,
+   reference, library link) is left out;
 3. otherwise the larger net-class clearance of the two nets, never below ``min_clearance``; copper against a
    hole of another net uses ``min_hole_clearance``.
 Below every candidate is a violation, at or above every candidate is clear, between them is
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -335,6 +337,27 @@ def _confirm_uuids(result: Any) -> list[str]:
     return found
 
 
+def _facts(item: _Item) -> dru.ItemCtx:
+    kind = {"track": "Track", "arc": "Track", "via": "Via", "pad": "Pad", "zone": "Zone"}[item.kind]
+    if item.parent is None:
+        return dru.ItemCtx(kind, in_footprint=kind == "Pad")  # a pad without its footprint: its fields are unknown
+    if kind != "Pad":
+        return dru.ItemCtx(kind, True)  # a footprint's zone: not measured
+    library = str(item.parent.values[0]) if item.parent.values else None
+    return dru.ItemCtx(kind, True, raw_geometry.reference_of(item.parent) or None, library)
+
+
+def required_words(row: dict) -> str:
+    """The required distance of a row of ``check_changed_copper`` in words; never a missing number."""
+    if row.get("candidates"):
+        asked = ", ".join(f"{c['source']} {c['clearance_mm']} mm" for c in row["candidates"])
+        return f"the required distance depends on a custom rule ({asked})"
+    if row.get("required_mm") is None:
+        return f"the required distance is not known: {row.get('reason') or 'not resolved'}"
+    why = row.get("reason") or row.get("source")
+    return f"required {row['required_mm']} mm" + (f" ({why})" if why else "")
+
+
 class ProjectNotApplied(ValueError):
     """The project is unreadable or states a value KiCad is not shown to apply as written (``rule_files.load_applied``)."""
 
@@ -401,9 +424,10 @@ class PairClearances:
             base = [(max(cls, self.board_min), "net class clearance" if cls >= self.board_min else "board min_clearance")]
             pool = self.copper_rules
         ruled = False
+        fa, fb = replace(ca, item=_facts(a)), replace(cb, item=_facts(b))
         for rule, constraint in pool:  # file order: a later rule that holds overrides the ones before (drc_engine.cpp)
             hit = None if rule.layer else dru.matches(rule.condition, ca, cb)
-            if hit is False:
+            if hit is False or dru.cannot_match(rule.condition, fa, fb):  # the items' own facts only rule out
                 continue
             value = (max(constraint.min_mm, floor), f"custom rule {rule.name!r}")
             base = [value] if hit is True else [*base, value]

@@ -12,7 +12,8 @@ segment ends there (``_plan_moves``: exact endpoint addressing and the hit-count
 ``track_edit._write`` / ``_verify``. A cluster is left out and listed in ``not_snapped`` (nothing of it is written)
 when its target is ambiguous, a point lies farther than ``max_miss_mm`` from the target (a via at any cluster point is
 always its target, so no via moves), an arc of the net ends at a moved point, an item there is locked, a segment would reach zero length, or a segment on the 45 degree
-grid would leave it. ``short_pieces`` reports moved segments shorter than ``min_piece_mm`` afterwards.
+grid would leave it. A snap whose moved segments have a ``rule_dependent`` clearance row on a scratch copy is left
+out the same way, and the rest is checked again (issue 725). ``short_pieces`` reports moved segments shorter than ``min_piece_mm`` afterwards.
 
 Proof, at propose on a scratch copy and again in the confirm self-check on the written copy before it is moved into
 place: ``check_changed_copper`` on the moved segments is complete with no violation and no ``rule_dependent`` row, and
@@ -24,6 +25,7 @@ the Python functions only. Not a routing or done claim: only ``verify_board`` gi
 from __future__ import annotations
 
 import math
+import shutil
 import tempfile
 import time
 from collections import Counter
@@ -33,7 +35,7 @@ from typing import Any
 from boardproof import checkpoint, drc_compare, net_groups, raw_geometry, write_layer
 from boardproof import track_edit as te
 from boardproof.net_groups import counts, open_links
-from boardproof.changed_copper import check_changed_copper
+from boardproof.changed_copper import check_changed_copper, required_words
 from boardproof.dangling_copper import _drc
 from boardproof.placement_anchor import is_locked
 from boardproof.track_end_misses import DEFAULT_ANGLE_TOL_DEG, MAX_MAX_MISS_MM, find_track_end_misses
@@ -142,17 +144,56 @@ def _plan(src: Path, nets: Any, max_miss: float, min_piece: float) -> dict:
             not_snapped.append({"net": g["net"], "layer": g["layer"], "points": [list(p) for p in sorted(g["points"])], "reason": reason})
         elif planned["specs"]:
             snapped.append(planned["snap"])
-            specs += planned["specs"]
-    plan = te._plan_moves(root, specs) if specs else {"remove": [], "moves": [], "moved": []}
+            specs.append(planned["specs"])
+    return {"root": root, "nodes": nodes, "snapped": snapped, "specs": specs, "not_snapped": not_snapped,
+            "min_piece": min_piece, "incomplete_reasons": found.get("incomplete_reasons", [])}
+
+
+def _batch(found: dict, picked: list[int]) -> tuple[dict, list[dict]]:
+    """The edit and the short pieces of the snaps ``picked``."""
+    specs = [spec for i in picked for spec in found["specs"][i]]
+    nodes = found["nodes"]
+    plan = te._plan_moves(found["root"], specs) if specs else {"remove": [], "moves": [], "moved": []}
     targets = {(u, t): tuple(p) for u, t, p in plan["moves"]}
     by_uuid = {te.uuid(n): n for n in nodes}
     short = []
     for uid in sorted({u for u, _t in targets}):
         a, b = (targets.get((uid, t), te.xy(by_uuid[uid], t)) for t in ("start", "end"))
-        if math.dist(a, b) < min_piece:
+        if math.dist(a, b) < found["min_piece"]:
             short.append({"uuid": uid, "from": list(a), "to": list(b), "length_mm": round(math.dist(a, b), 6)})
-    return {"plan": plan, "snapped": snapped, "not_snapped": not_snapped, "short_pieces": short,
-            "incomplete_reasons": found.get("incomplete_reasons", [])}
+    return plan, short
+
+
+def _dependent_reason(uid: str, row: dict) -> str:
+    other = row["other"]
+    return (f"the clearance of segment {uid} to {other['kind']} {other['owner'] or ''} {other['net'] or '(no net)'} is rule_dependent: "
+            f"{row['distance_mm']} mm, {required_words(row)}")
+
+
+def _leave_dependent(src: Path, found: dict, work: Path) -> list[int]:
+    """The snaps whose moved segments have no ``rule_dependent`` row, checked on a scratch copy until none has; the
+    others go to ``not_snapped``. A check that is not complete or has a violation takes nothing out: the proof refuses."""
+    picked = list(range(len(found["snapped"])))
+    while picked:
+        plan, _short = _batch(found, picked)
+        copper = check_changed_copper(te._write(src, plan, work)["pcb"], uuids=sorted(_moved(plan)))
+        shutil.rmtree(work, ignore_errors=True)
+        if copper.get("status") != "complete" or copper["summary"]["violations"]:
+            break
+        reasons: dict[int, str] = {}
+        for row in copper["rule_dependent"]:
+            uid = row["changed"]["uuid"]
+            for i in picked:
+                if any(end["uuid"] == uid for end in found["snapped"][i]["ends"]):
+                    reasons.setdefault(i, _dependent_reason(uid, row))
+        if not reasons:
+            break
+        for i, reason in reasons.items():
+            snap = found["snapped"][i]
+            points = sorted({tuple(end["from"]) for end in snap["ends"]} | {tuple(snap["to"])})
+            found["not_snapped"].append({"net": snap["net"], "layer": snap["layer"], "points": [list(p) for p in points], "reason": reason})
+        picked = [i for i in picked if i not in reasons]
+    return picked
 
 
 def _measure(pcb: Path, drc: Any, moved: set[str]) -> dict:
@@ -209,19 +250,31 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
     if problem:
         return {"status": "error", "revision_token": None, "reason": problem}
     try:
-        planned = _plan(src, nets, max_miss, min_piece)
+        found = _plan(src, nets, max_miss, min_piece)
+        picked = list(range(len(found["snapped"])))
+        plan, short = _batch(found, picked)
     except checkpoint.Failed as exc:
         return {"status": exc.status, "revision_token": None, "reason": exc.reason}
     except te._Refused as exc:
         return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
     except raw_geometry.RawGeometryError as exc:
         return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
-    plan = planned.pop("plan")
-    shown = {**planned, "moved": plan["moved"], "coverage_complete": not planned["incomplete_reasons"]}
+    def listed() -> dict:
+        return {"snapped": [found["snapped"][i] for i in picked], "not_snapped": found["not_snapped"], "short_pieces": short,
+                "incomplete_reasons": found["incomplete_reasons"], "moved": plan["moved"],
+                "coverage_complete": not found["incomplete_reasons"]}
+
+    shown = listed()
+    nothing = {"status": "nothing_to_do", "revision_token": None, "reason": "no track end can be snapped (see not_snapped)"}
     if not plan["moves"]:
-        return {"status": "nothing_to_do", "revision_token": None, "reason": "no track end can be snapped (see not_snapped)", **shown}
+        return {**nothing, **shown}
     try:
         with tempfile.TemporaryDirectory(prefix="track_end_snaps_") as tmp:
+            picked = _leave_dependent(src, found, Path(tmp) / "rules")
+            plan, short = _batch(found, picked)
+            shown = listed()
+            if not plan["moves"]:
+                return {**nothing, **shown}
             base = checkpoint.copy_project(src, Path(tmp) / "before", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
             before = _measure(base, drc, _moved(plan))
             problems, proof = _proof_problems(te._write(src, plan, Path(tmp) / "after")["pcb"], plan, before, drc)

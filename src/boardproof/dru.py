@@ -583,11 +583,24 @@ def condition_problem(condition: str) -> str | None:
 
 
 @dataclass(frozen=True)
+class ItemCtx:
+    """What is known of one item beside its net, for ``cannot_match``: ``type`` as KiCad's ``A.Type`` names it
+    (Track, also for an arc; Via; Pad; Zone). ``in_footprint``: a pad or a footprint's zone; its ``reference`` and
+    ``library_link`` are None where they are not known."""
+
+    type: str
+    in_footprint: bool = False
+    reference: str | None = None
+    library_link: str | None = None
+
+
+@dataclass(frozen=True)
 class NetCtx:
-    """What a condition can tell of one item's net: its name and its constituent classes."""
+    """What a condition can tell of one item: its net's name and constituent classes, and ``item`` when known."""
 
     name: str
     classes: tuple[str, ...]
+    item: ItemCtx | None = None
 
     @property
     def effective(self) -> str:
@@ -706,6 +719,10 @@ class _Evaluator:
             self._skip_operand()
             return None  # a function or a property this evaluator does not model
         net = self.items[item]
+        if net.item is not None:
+            known = self._of_item(net.item, member.lower())
+            if known is not None:
+                return known[0]
         if member == "hasNetclass":
             self.expect("(")
             wanted = self.string()
@@ -728,6 +745,30 @@ class _Evaluator:
             return have if op[1] == "==" else not have
         self._skip_operand()
         return None
+
+    def _of_item(self, item: ItemCtx, member: str) -> tuple[bool | None] | None:
+        """The atom about ``A.Type``, ``A.Reference``, ``A.Library_Link`` or ``A.memberOfFootprint`` as a one-tuple of
+        its value, or None when the atom is about something else (nothing is consumed then)."""
+        rest = self.t[self.i:self.i + 3]
+        if member == "memberoffootprint":  # measured (kicad-cli 10.0.9): holds for no track, arc, via or board zone
+            if item.in_footprint or [k for k, _v in rest] != ["op", "str", "op"] or (rest[0][1], rest[2][1]) != ("(", ")"):
+                return None
+            self.i += 3
+            return (False,)
+        if member not in ("type", "reference", "library_link") or len(rest) < 2 or rest[0][1] not in ("==", "!=") or rest[1][0] != "str":
+            return None
+        op, wanted = rest[0][1], rest[1][1][1:-1]
+        self.i += 2
+        if member != "type" and not item.in_footprint:  # measured: neither == nor != holds, also with '*' or ''
+            return (False,)
+        have = item.type if member == "type" else item.reference if member == "reference" else item.library_link
+        if have is None:
+            return (None,)
+        if not _may_equal(wanted, have):
+            return (op != "==",)
+        if member == "type" and not _wild(wanted):  # measured: no case in the comparison, and wildcards count
+            return (op == "==",)
+        return (None,)
 
     def _skip_operand(self) -> None:
         """Consume the rest of a comparison or call this evaluator does not model."""
@@ -757,6 +798,22 @@ def evaluate(condition: str | None, a: NetCtx, b: NetCtx) -> bool | None:
         return _Evaluator(_cond_tokens(condition), a, b).parse()
     except (_Unsupported, RecursionError):
         return None
+
+
+def _may_equal(wanted: str, have: str) -> bool:
+    """Whether KiCad's == may hold for the two texts, read as widely as can be: no case, ``*`` and ``?`` any run."""
+    if not (wanted.isascii() and have.isascii()):
+        return True
+    pattern = "".join(".*" if c == "*" else ".?" if c == "?" else re.escape(c) for c in wanted)
+    return re.fullmatch(pattern, have, re.IGNORECASE | re.DOTALL) is not None
+
+
+def cannot_match(condition: str | None, a: NetCtx, b: NetCtx) -> bool:
+    """True only when a rule with ``condition`` can hold for the two items in neither order (issue 725): the condition
+    is read completely, as KiCad loads it, and is False by what is known of the items and nets."""
+    if not condition or "${" in condition or "@{" in condition or condition_problem(condition) is not None:
+        return False
+    return matches(condition, a, b) is False
 
 
 def matches(condition: str | None, a: NetCtx, b: NetCtx) -> bool | None:

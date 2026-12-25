@@ -313,7 +313,8 @@ def test_a_kicad_9_zone_with_a_net_number_is_read_through_the_net_table(tmp_path
             '(polygon (pts (xy 146 78) (xy 148 78) (xy 148 83) (xy 146 83))) '
             '(filled_polygon (layer "F.Cu") (pts (xy 146 78) (xy 148 78) (xy 148 83) (xy 146 83))))')
     piece = find(board(tmp_path, *JOG, zone))["findings"][0]["straight_piece"]
-    assert piece["status"] == "blocked" and piece["nearest"] == "zone fill GND" and piece["reasons"] == [], piece
+    # issue 725: only the fill stands there, and a refill would draw it back: not "blocked", and never "free"
+    assert piece["status"] == "unknown" and piece["nearest"] == "zone fill GND" and piece["refill_nets"] == ["GND"], piece
 
 
 def test_copper_far_outside_the_reach_is_never_measured(tmp_path: Path, monkeypatch) -> None:

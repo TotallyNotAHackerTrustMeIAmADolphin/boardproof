@@ -49,7 +49,8 @@ NOT_CHECKED = [
     "straight_piece does not read keepout rule areas: a free piece may cross a track keepout. Copper farther than the "
     "largest clearance plus 1 mm is not looked at (distance_mm is then null).",
     "straight_piece measures the straight piece only (copper edge to copper edge, saved zone fill, every via on every layer), "
-    "not the joints it moves; the clearance is the net classes' and the board minimum, so a .kicad_dru rule makes it unknown.",
+    "not the joints it moves; the clearance is the net classes' and the board minimum, so a .kicad_dru rule makes it unknown. "
+    "Nothing is refilled: a piece that only stored fills of other nets stand against is unknown (refill_nets).",
     "Not a verdict on the board and not verify_board.",
 ]
 
@@ -304,7 +305,7 @@ def _foot(origin: tuple[float, float], u: tuple[float, float], p: tuple[float, f
 
 
 def _best(candidates: list[dict]) -> dict:
-    return min(candidates, key=lambda c: (_STATUS_RANK[c["status"]], -(c["distance_mm"] if c["distance_mm"] is not None else math.inf)))
+    return min(candidates, key=lambda c: (_STATUS_RANK[c["status"]], "refill_nets" in c, -(c["distance_mm"] if c["distance_mm"] is not None else math.inf)))
 
 
 def _clearance_reader(pcb: Path) -> Any:
@@ -318,8 +319,13 @@ def _clearance_reader(pcb: Path) -> Any:
     if data is None:
         said = f"the clearances of the project could not be read: {why}"
         return lambda _a, _b: (None, said)
-    if problem or (text is not None and any(dru.parse(text)[0::2])):
-        return lambda _a, _b: (None, "the board's .kicad_dru holds custom rules; the clearance that applies is not resolved here")
+    rules, _version, problems = dru.parse(text) if text is not None else ([], None, [])
+    if problem or problems or rules:
+        clearing = [r for r in rules if any(c.kind.endswith("clearance") for c in r.constraints)]
+        names = ", ".join(repr(r.name) for r in (clearing or rules))
+        said_rules = ("the board's .kicad_dru is not readable as KiCad loads it" if problem or problems
+                      else f"the required distance may depend on a custom rule of the .kicad_dru ({names}); which applies is not resolved here")
+        return lambda _a, _b: (None, said_rules)
     floor = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
 
     def required(a: str, b: str) -> tuple[float | None, str | None]:
@@ -512,21 +518,27 @@ class _ForeignCopper:
 
         out: dict[str, Any] = {"from": [round(v, 4) for v in s], "to": [round(v, 4) for v in e], "width_mm": width,
                                "distance_mm": None, "nearest": None, "required_mm": None}
-        violation = False
-        for d, _label, onet in found:
+        hits: list[tuple[float, str, str]] = []  # what the piece runs into or too near
+        for d, label, onet in found:
             need, why = required(net, onet)
             if why:
                 reasons.append(why)
             if d <= 0 or (need is not None and d < need - 1e-9):
-                violation = True
+                hits.append((d, label, onet))
+        hard = [h for h in hits if not h[1].startswith("zone fill ")]
+        refill = sorted({h[2] or "(no net)" for h in hits}) if hits and not hard else []
+        if refill:  # a refill would draw these fills back: not a block, and not free either until it is done and checked
+            reasons.append(f"the piece runs into or too near the stored zone fill of net(s) {', '.join(refill)}; a refill would draw "
+                           "that fill back around it, so it is not free until a refill and a check")
+            out["refill_nets"] = refill
         if found:
-            d, label, onet = min(found)
+            d, label, onet = min(hard or found)
             out.update(distance_mm=round(max(d, 0.0), 4), nearest=label, required_mm=required(net, onet)[0])
         else:
             need, why = required(net, net)
             out["required_mm"] = need
             reasons += [why] if why else []
-        status = "blocked" if violation else "unknown" if reasons else "free"
+        status = "blocked" if hard else "unknown" if reasons else "free"
         out.update(status=status, meets_clearance={"free": True, "blocked": False}.get(status), reasons=sorted(set(reasons)))
         return out
 
