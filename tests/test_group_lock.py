@@ -33,9 +33,9 @@ def board(tmp_path: Path) -> Path:
     root = write_layer.load(pcb)
     root.append(_group("pair", PAIR, [ids["R1"], ids["D1"]]))
     root.append(_group("outer", OUTER, [PAIR, ids["J1"]]))
-    root.append(_group("broken", BROKEN, [ids["J1"], GHOST]))
-    root.append(_group("twin", TWIN1, [ids["J1"]]))
-    root.append(_group("twin", TWIN2, [ids["R1"]]))
+    root.append(_group("broken", BROKEN, [GHOST]))  # no footprint: a later group would take it from "pair" or "outer" (issue 632)
+    root.append(_group("twin", TWIN1, []))
+    root.append(_group("twin", TWIN2, []))
     write_layer.save(root, pcb)
     return pcb
 

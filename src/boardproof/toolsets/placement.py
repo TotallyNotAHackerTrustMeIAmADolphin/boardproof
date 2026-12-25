@@ -1688,7 +1688,9 @@ def build(mcp: MCPServer) -> list[str]:
         """List the KiCad groups of a board, read only. Per group: name, uuid, locked, member count,
         the references of its footprints (and which of them are locked), nested group uuids, the
         count of other members by kind, and member uuids that match nothing on the board
-        (unresolved). shared_member_uuids is there only when several items of the board have a member's
+        (unresolved). An item that several groups list belongs to the last of them in the file only, as KiCad
+        counts it: an earlier group names it under held_by_other_group, with the group that has it, and does
+        not count it. shared_member_uuids is there only when several items of the board have a member's
         uuid: it lists them all, and which one belongs to the group is not certain. Placement writes keep groups and members; a plain move of one footprint does
         not move the rest of its group."""
         from boardproof import board_groups
