@@ -455,7 +455,7 @@ def _pins(nodes: Any) -> list[str] | None:
 def unproven_pins(stub: Stub, nodes: set[tuple[str, str]]) -> list[str]:
     """The symbol pins of ``stub`` that kicad-cli's netlist does not list, so it cannot show that they keep their net. A sheet pin
     is no node of any netlist; its stub rests on the geometry check and on the unchanged nets."""
-    return [p.name for p in stub.pins if p.kind == "symbol" and not any((ref, p.number) in nodes for ref in p.refs)]
+    return [p.name for p in stub.pins if p.kind == "symbol" and not any(se.pin_nodes(ref, p.number) <= nodes for ref in p.refs)]
 
 
 # --------------------------------------------------------------------------- the bulk fix of one sheet

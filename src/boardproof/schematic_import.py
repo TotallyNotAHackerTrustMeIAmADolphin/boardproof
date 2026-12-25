@@ -56,6 +56,7 @@ from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
+from boardproof.sheet_editing import pin_nodes
 from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances, property_parts
 from boardproof.sheet_tree import walk as walk_sheet_tree
 
@@ -726,7 +727,7 @@ def _netlist_mismatches(
             if rec["pins"] is None:
                 problems.append(where + f"no pin of unit {rec['unit']} can be read from the sheet's embedded lib symbol")
                 continue
-            missing = [pin for pin in rec["pins"] if (ref, pin) not in nodes]
+            missing = [pin for pin in rec["pins"] if not pin_nodes(ref, pin) <= nodes]  # a stack [1-3] is listed number by number
             if missing:
                 problems.append(where + f"kicad-cli's netlist has no node {ref} pin {', '.join(missing)}")
             continue

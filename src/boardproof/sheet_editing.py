@@ -2284,6 +2284,25 @@ def _bare(pin: str) -> str:
     return re.sub(_PIN_MARK + r"\d+$", "", pin)
 
 
+def netlist_numbers(number: str) -> list[str]:
+    """The pin numbers under which kicad-cli's netlist lists a pin of the sheet: each number of a stack ``[1-3]``, else the number itself."""
+    from boardproof.sheet_style import _pin_numbers
+
+    return _pin_numbers(number)
+
+
+def pin_nodes(ref: str, number: str) -> set[tuple[str, str]]:
+    """The netlist nodes ``(reference, pin)`` of one pin of the sheet (``netlist_numbers``)."""
+    return {(ref, n) for n in netlist_numbers(number)}
+
+
+def pin_net(net_of: dict[tuple[str, str], str], ref: str, number: str) -> str | None:
+    """The net of a pin of the sheet from ``net_of`` (node -> net). None when the netlist leaves out one of its nodes or has them on
+    different nets, so nothing is proven about the pin."""
+    nets = {net_of.get(node) for node in pin_nodes(ref, number)}
+    return nets.pop() if len(nets) == 1 else None
+
+
 def _nets_of_pin(told: Told, node: SExp, number: str) -> list[set[str]] | None:
     """The nets of a pin of a placed symbol before the change, one set per use of the sheet: every pin of that number, and
     every number of a stacked ``[1,2]``. None when the netlist does not show one of them, so its net cannot be told."""

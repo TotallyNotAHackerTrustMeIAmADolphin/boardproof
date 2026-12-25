@@ -305,7 +305,7 @@ def _check_tied(sheet: se.Sheet, path: Path, drawn: list[tuple[SExp, str, Stub]]
     net_of = {node: name for name, nodes in se.read_nets(sheet.tree, path, scratch).items() for node in nodes}
     for i, (part, number, label) in enumerate(asked):
         pin, text = f"{se._ref(part)}.{number}", label.get_string(0) or ""
-        here, there = net_of.get((se._ref(part), number)), net_of.get((ref, str(i)))
+        here, there = se.pin_net(net_of, se._ref(part), number), net_of.get((ref, str(i)))
         if here is None or here != there:
             raise _refuse(
                 "stub_not_joined", f"KiCad does not tie pin {pin} to the label {text!r} drawn there: with the same label alone on a test pin of a scratch copy, kicad-cli's netlist has "
@@ -410,13 +410,14 @@ def _transform(stub: Stub, target: Point, turn: tuple[int, int, int]) -> None:
 
 def _expected(before: dict[str, frozenset], moves: list[dict[str, Any]]) -> tuple[dict[str, frozenset], Counter]:
     """The netlist the request asks for, from the netlist before it, in the form of ``_canonical``."""
-    sources = {(m["ref"], m["src"]["number"]) for m in moves}
-    targets = {(m["ref"], m["dst"]["number"]): m["net"] for m in moves}
+    freed = [frozenset(se.pin_nodes(m["ref"], m["src"]["number"])) for m in moves]
+    sources = frozenset().union(*freed)
+    targets = {node: m["net"] for m in moves for node in se.pin_nodes(m["ref"], m["dst"]["number"])}
     nets = {name: frozenset(n for n in nodes if n not in sources and n not in targets) for name, nodes in before.items()}
     for node, name in targets.items():
         nets[name] |= {node}
     named, open_pins = _canonical({n: nodes for n, nodes in nets.items() if nodes or not before[n]})
-    open_pins.update(frozenset({node}) for node in sources - set(targets))
+    open_pins.update(left for nodes in freed if (left := nodes - set(targets)))  # the numbers of a freed stack stay on one net
     return named, open_pins
 
 
@@ -462,7 +463,7 @@ def move_nets_to_pins(path: str, items: Any, root_sch: str | None, *, dry_run: b
         used: dict[str, list[tuple[str, str]]] = {"src": [], "dst": []}
         for ref, net, to, frm in asked:
             on = sorted(number for number, found in pins[ref].items()
-                        if net_of.get((ref, number)) == net or any(n.get_string(0) == net for p in found for n in stub_of(ref, p).labels))
+                        if se.pin_net(net_of, ref, number) == net or any(n.get_string(0) == net for p in found for n in stub_of(ref, p).labels))
             if frm is not None and frm not in on:
                 _one_pin(root, parts[ref], pins[ref], ref, frm)
                 raise _refuse("net_not_on_pin", f"net {net!r} is not on pin {ref}.{frm} (it is on, or drawn at: {', '.join(on) or 'no pin of the part'})", pins=on)
@@ -472,17 +473,18 @@ def move_nets_to_pins(path: str, items: Any, root_sch: str | None, *, dry_run: b
                 raise _refuse("net_on_several_pins", f"net {net!r} is on, or drawn at, the pins {', '.join(on)} of {ref}; name the one to move with from_pin", pins=on)
             src, dst = _one_pin(root, parts[ref], pins[ref], ref, frm or on[0]), _one_pin(root, parts[ref], pins[ref], ref, to)
             for pin in (src, dst):
-                if (ref, pin["number"]) not in net_of:
-                    raise _refuse("pin_not_in_netlist", f"pin {ref}.{pin['number']} is not in kicad-cli's netlist of the project, so the move could not be proven")
+                if se.pin_net(net_of, ref, pin["number"]) is None:
+                    raise _refuse("pin_not_in_netlist", f"pin {ref}.{pin['number']} is not in kicad-cli's netlist of the project (or is a stack in brackets whose numbers are not all on one net), so the move could not be proven")
             used["src"].append((ref, src["number"]))
             used["dst"].append((ref, dst["number"]))
             if src is dst:
-                if net_of[(ref, to)] != net:  # found by a label drawn there, which says nothing until KiCad joins it
-                    _check_drawn(sheet, parts[ref], f"{ref}.{to}", stub_of(ref, src), net, net_of[(ref, to)])
+                now = se.pin_net(net_of, ref, to)
+                if now != net:  # found by a label drawn there, which says nothing until KiCad joins it
+                    _check_drawn(sheet, parts[ref], f"{ref}.{to}", stub_of(ref, src), net, now)
                     drawn.append((parts[ref], to, stub_of(ref, src)))
-                already.append({"reference": ref, "net": net_of[(ref, to)], "pin": to})
+                already.append({"reference": ref, "net": now, "pin": to})
                 continue
-            moves.append({"ref": ref, "asked": net, "net": net_of[(ref, src["number"])], "src": src, "dst": dst, "stub": stub_of(ref, src)})
+            moves.append({"ref": ref, "asked": net, "net": se.pin_net(net_of, ref, src["number"]), "src": src, "dst": dst, "stub": stub_of(ref, src)})
 
         for end, what in (("src", "has its net asked for twice"), ("dst", "is the new pin of two nets")):
             twice = [f"{r}.{n}" for (r, n), k in Counter(used[end]).items() if k > 1]
@@ -506,8 +508,8 @@ def move_nets_to_pins(path: str, items: Any, root_sch: str | None, *, dry_run: b
                     net=m["asked"], pin=f"{ref}.{own[1]}", touches=touching[:se.MAX_LISTED])
             if (ref, number) in sources:
                 continue
-            name = net_of[(ref, number)]
-            if not no_connects._is_open(name, nets[name]):
+            name = se.pin_net(net_of, ref, number)
+            if not no_connects._is_open(name, nets[name], se.pin_nodes(ref, number)):
                 raise _refuse("target_pin_not_free", f"pin {ref}.{number} is on net {name!r}, which this call does not move away", pin=f"{ref}.{number}", net=name)
             if m["dst"]["type"] == "no_connect":
                 raise _refuse("target_pin_is_no_connect", f"pin {ref}.{number} has the electrical type no_connect in its symbol", pin=f"{ref}.{number}")
