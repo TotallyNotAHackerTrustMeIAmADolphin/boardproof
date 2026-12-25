@@ -628,6 +628,13 @@ code = '''shutil.copyfile(file, board.with_suffix(file.suffix))'''
 note = "Issue 467: copies the board and its .kicad_pro into a TemporaryDirectory before kicad-cli plots them, because the plot leaves a .kicad_prl beside the board; the source folder is only read (tests/test_pad_vias.py::test_the_check_never_writes)."
 
 [[commit]]
+file = "testpoint_distance.py"
+function = "_plots"
+kind = "shutil.copyfile"
+code = "shutil.copyfile(src.with_suffix('.kicad_pro'), alone.with_suffix('.kicad_pro'))"
+note = "Issue 641: copies the .kicad_pro into a TemporaryDirectory beside the scratch copy of the board that holds only graphics and texts, because a text can show a project variable; the source folder is only read (tests/test_testpoint_distance.py::test_the_reported_case compares its bytes)."
+
+[[commit]]
 file = "board_region.py"
 function = "render_board_region"
 kind = "shutil.copyfile"
@@ -1583,6 +1590,14 @@ kind = "open"
 count = 1
 use = "fault"
 note = "The sanctioned fault helper (build ticket 74): the layer's serialisation with raw atoms, no parse check."
+
+[[test_kicad_write]]
+file = "test_testpoint_distance.py"
+function = "_rules"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 641: a test-local .kicad_dru under tmp_path (the tolerated exception of P2): the rule the verification Skill gives, so kicad-cli's answer is the reference, and one solder_mask_expansion rule, which makes the openings unknown. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
 file = "test_courtyard_outlines.py"

@@ -1794,6 +1794,43 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import alignment_offsets
 
         return alignment_offsets.find_alignment_offsets(pcb_path, tol_mm, floor_mm, neighbour_max_mm, detail)
+    def check_testpoint_distances(
+        pcb_path: str,
+        testpoints: list[str] | None = None,
+        probe_mm: float = 0.5,
+        solder_mm: float = 0.2,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch check: every test point against the copper a slipping probe or flowing solder can reach.
+
+        verify_board and DRC do not look at this: KiCad checks no clearance between pads of one net, and the clearance of two
+        nets is far below what a probe needs. One call covers every test point (testpoints: references narrow it). A test
+        point is a footprint with reference TP followed by a digit, or a library id naming TestPoint; testpoints_found counts
+        them by either.
+
+        rows: one per test point pad, worst first. result: finding (copper of another net is closer than probe_mm, default
+        0.5), unknown (copper that could be that close is not measured: not_measured says what), clear. nearest_pad: the
+        nearest pad of another net on a side the test point has copper on, with part, pad, net, distance_mm between the
+        copper outlines and exposed (no mask over it). under_probe_mm: everything closer than probe_mm, pads and also a via,
+        track or zone fill of another net where no mask covers it. Exposed copper that is none of these (a graphic, a text) has
+        no known net here, so within probe_mm it gives unknown, never clear. distance_is at_least: the
+        exact shape or the net is not known. exposed_on: the sides on which the mask is open over the test point itself.
+        solder_notes: pads of the same net on other footprints whose mask opening is closer than solder_mm (default 0.2) to
+        that of the test point: mask_between_mm (0: no mask between them) and copper_gap_mm. Solder can flow across. Notes, not
+        findings; they do not change result or status. solder_judged false: the notes can lack some.
+
+        Pad shapes come from the raw tokens, mask openings and exposed copper from the plots kicad-cli makes, so margins,
+        tenting, graphics and text count as KiCad plots them. Zone fill is the stored fill: refill first.
+        Size: counts come first; rows and solder_notes hold the first 50, the lists in a row the first 20 (a _truncated field
+        says when some were cut); detail=true lists every one.
+        Status: findings (read counts_by_kind for unknown rows as well); incomplete (no finding, but a test point is unknown or
+        a name in testpoints was refused); none_found (every test point checked is clear); nothing_checked (no test
+        point). Not a verdict on the board and not verify_board.
+        """
+        from boardproof import testpoint_distance
+
+        return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
+
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2303,6 +2340,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_track_width_changes,
         report_critical_nets,
         find_alignment_offsets,
+        check_testpoint_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
