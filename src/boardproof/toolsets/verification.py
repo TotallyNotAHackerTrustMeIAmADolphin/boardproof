@@ -1312,6 +1312,43 @@ def build(mcp: MCPServer) -> list[str]:
 
         return floating_connections.check(sch_path)
 
+    def check_net_voltage_limits(
+        sch_path: str, nets: list[dict], limits: list[dict] | None = None, differences: list[dict] | None = None, root_sch: str | None = None,
+        offset: int = 0, max_pins: int = 100,
+    ) -> dict:
+        """Read-only: lists every pin on the named nets with the voltage limits YOU give for it and compares them with the voltages YOU
+        expect. It reads no datasheet, guesses no number and does not say that a circuit is safe. Use it before the layout, and again
+        when a part on such a net changes. First call it without limits: the pin list says what to look up in the datasheets.
+
+        sch_path: any sheet of the project (root_sch as in check_project). The pins come from kicad-cli's netlist of the whole project.
+        nets: [{"net": "/SW", "max_v": 100, "min_v": -2}], names as in the netlist (a label SW on the root sheet is "/SW"), volts against
+        your 0 V, peaks and ringing included. Without min_v the low side is unknown and no pin of the net can be ok. voltage_only true: the
+        net only supplies a voltage for a limit against another pin, and its pins are not listed.
+        limits: [{"order_number": "C123", "pins": ["8"], "max_v": 100, "min_v": -1, "against": "ground", "kind": "continuous", "source":
+        "document, page"}]. reference ("U1") or order_number: every part with that value in one of the fields LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part,
+        JLCPCB Part #, Supplier Part, MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number or Part (any case); order_number_parts lists
+        the parts it matched with value, footprint and every such field, so look there for one that is another part. pins are numbers, not names; max_v, min_v or both. against: "ground" is your 0 V, not the part's ground pin; else the number of the pin of the same part that the
+        datasheet measures against (a bootstrap supply against the switch node). kind: continuous (an absolute maximum without a time) or
+        pulse (allowed for a stated time only). Give every limit of a pin: one that is missing beside another is not noticed.
+        differences: [{"net": "/BOOT", "against_net": "/SW", "max_v": 12, "min_v": 0}], for two nets that move together. Without it a limit
+        against another pin is judged from the two ranges, which often gives unknown.
+
+        Per pin: reference, value, order_numbers, pin, name, type, not_fitted (when marked so; judged all the same), limits (given, against,
+        highest_v and lowest_v of the voltage they are compared with, source), result and reasons. ok: within every given limit. exceeded: beyond one.
+        unknown: no limit, a voltage missing, a side of the reference the voltage goes to without a limit, a peak above a continuous limit and
+        within a pulse limit (pulse length is not compared), or two nets whose timing decides.
+        Per net: result, ok only when every pin on it is ok, with counts, reasons (min_v missing, parts not in the netlist) and the power symbols whose Value is the net's name (they have no pins in the
+        netlist; other_power_symbols names the rest). parts_not_in_netlist (excluded from the board, a # reference without the power mark,
+        a unit whose pins do not all match
+        the netlist; a pin that a damaged library symbol has lost is not noticed in every case) names parts whose pins cannot all be listed, with the reason; while there is one, no net is ok. pins: {count, offset, listed, items}, exceeded first, then unknown.
+        Status: findings (a net is exceeded), incomplete (none is, one is unknown) or none_found. Refusals (ok false): invalid_spec, not_found (net, part or order number),
+        pin_not_found, order_number_conflict, file_not_found, root_not_found, sheet_tree_incomplete, netlist_failed, netlist_not_trustworthy
+        (a reference on two parts among others). Not verify_board.
+        """
+        from boardproof import net_voltage_limits
+
+        return net_voltage_limits.check(sch_path, nets, limits, differences, root_sch, offset, max_pins)
+
     def report_clearance_coverage(pcb_path: str, check_loading: bool = True, offset: int = 0, limit: int = 200) -> dict:
         """Read-only: which clearance rule holds EVERY pair of nets apart, and does KiCad load the custom rules file at all?
 
@@ -2357,6 +2394,7 @@ def build(mcp: MCPServer) -> list[str]:
         compare_spice_netlist,
         check_symbol_pins_vs_pads,
         find_floating_connections,
+        check_net_voltage_limits,
         find_default_class_power_nets,
     ]
     for tool_fn in tools:

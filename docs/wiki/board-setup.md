@@ -68,5 +68,6 @@ order only, not from a dependency in code.
   moves, hides or re-layers text; overlaps are for `verify_board` to report.
 - `pin_rule_baseline`: writes no KiCad file; it snapshots the rule settings into a JSON file beside
   the board. Pass its baseline_path to `verify_board`. Pin before the work, not after it.
+  The file also holds the board's warnings, so `verify_board` names those that are new since the pin.
 
 Then: [Placement](placement.md).

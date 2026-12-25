@@ -93,6 +93,8 @@ RESULT_WORDS = frozenset(
      "findings", "none_found",
      # issue 274: compare_footprints_to_library
      "differences",
+     # issue 642: warnings_since_pin of verify_board and known_warnings of pin_rule_baseline; fixed literals
+     "compared", "not_read",
      # issue 292: confirm_library_footprint_update
      "updated",
      # issue 299: report_critical_nets, the named nets were read (neighbours are from tracks only)

@@ -75,6 +75,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "compare_spice_netlist",
         "check_symbol_pins_vs_pads",
         "find_floating_connections",
+        "check_net_voltage_limits",
         "find_default_class_power_nets",
         "propose_stitching_vias",
         "confirm_stitching_vias",

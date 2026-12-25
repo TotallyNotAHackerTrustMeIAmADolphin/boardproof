@@ -97,6 +97,12 @@ def build_server() -> MCPServer:
         a count and up to 3 examples each). warnings_cut says whether anything was left out of that
         view (true only then; with few warnings it is false and every warning is shown); detail=true
         lists every warning in `warnings`. Errors (violations) and the unconnected list are always complete.
+        warnings_since_pin: read it first among the warnings: a real fault can show only as a new silkscreen warning. statement says how
+        many warnings are new since pin_rule_baseline (needs baseline_path); they stand apart in warnings_new (or
+        warnings_new_grouped when more than 20; with detail=true first in `warnings`, marked new_since_pin), and warnings_grouped holds the known
+        ones with their counts. new_because: it only counts as new, with the reason. status partly_compared: reasons name what is in doubt;
+        not_compared (a baseline pinned before warnings were stored, no baseline_path): nothing is known about new warnings, so
+        never report "no new warnings"; compare_drc_results compares two pcb_run_drc results instead. Never a verdict input.
         net of an unconnected entry: the name in the board file (A{slash}B where KiCad prints A/B), or null with net_uncertain when
         the report does not name exactly one net of the board; items keep KiCad's own text.
         net_uncertain with a net: an item shares a uuid with one of another net or of none (or that could not be checked), so
@@ -207,13 +213,14 @@ def build_server() -> MCPServer:
         """Snapshot the rule settings verify_board grades against (rule severities, netclass
         limits, component class assignments, tuning profiles, design settings version, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text into the file
         .boardproof/<board>.rule_baseline.json beside the board (it touches no KiCad file), so verify_board can
-        list the rule changes behind a mismatch. Returns baseline_path, dru_sha256 (of the file's bytes), rules_digest and the
-        pinned keys, never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
+        list the rule changes behind a mismatch. It also stores the board's warnings, so verify_board can name those that are new since
+        this pin; pinning again makes the present ones the known ones, so read them before. Returns baseline_path, dru_sha256 (of the file's bytes), rules_digest, the
+        pinned keys and known_warnings (their count, or why they could not be read; the rules are pinned all the same), never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
         the file. Pin before the work, not after it.
-        Duration: one kicad-cli DRC run without zone refill. Measured: about 2 s on boards up to
-        2 MB (8 to 272 footprints), 5 to 7 s at 2.5 to 4.7 MB, 65 to 105 s on the 88.7 MB jetson demo
-        (105 s under load); one 233-footprint, 6-zone board was reported at over 2 minutes, cause not
-        measured. Footprint count alone does not predict it. No progress notification."""
+        Duration: one kicad-cli DRC run as verify_board makes it, with zone refill and, with a schematic beside the board, parity
+        (a second one without them if that run fails), and short
+        netlist and schematic-upgrade calls that check the sheets as verify_board does. Measured: 0.4 to 8 s on boards up to 2.7 MB, 12 s on a 5.8 MB
+        board with 8 sheets, 232 s on a 70 MB board with 37 sheets (26 s of it the sheet checks). No progress notification."""
         from boardproof import verify_board as gate
 
         return gate.pin_baseline_file(pcb_path)

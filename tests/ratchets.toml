@@ -664,7 +664,7 @@ note = "Issue 616: copies the edited sheet (or the builder's temporary sibling s
 
 [[commit]]
 file = "spice_compare.py"
-function = "compare_spice_netlist"
+function = "project_netlist"
 kind = "shutil.copyfile"
 code = '''shutil.copyfile(project, copy.with_suffix('.kicad_pro'))'''
 note = "Issue 662: copies the project file INTO the TemporaryDirectory that holds the sheet copies for kicad-cli's netlist export; the project is only read."
@@ -1456,7 +1456,7 @@ reaches = [
 ]
 
 [not_a_file_writer.pin_rule_baseline]
-reason = "One DRC run on a scratch copy of the project (snapshot_rules), then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)."
+reason = "One DRC run on a scratch copy of the project (a second one when it fails), a netlist export and a schematic upgrade per sub-sheet that rewrites only the sheets of that copy, then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)."
 reaches = ["verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
 
 [read_only_tool_writes.list_board_courtyard_errors]

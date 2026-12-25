@@ -1,0 +1,349 @@
+"""verify_board names the warnings that are new since the pin first and apart (issue 642). The verdict never depends on it."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from kicad_tools.sexp import parse_string
+
+from boardproof import drc_compare, kicad_cli, known_warnings, rule_loosening, write_layer
+from boardproof import verify_board as gate
+from boardproof.verify_board import pin_baseline_file, shape_for_display, verify_board
+from tests._fixture_copy import copy_fixture
+from tests.test_verify_board import _FakeDrc, _write_board_dir
+from tests.test_verify_board import _report as _bare_report
+
+PASS_BASE = Path(__file__).parent / "fixtures" / "verify_pass_base"
+SHARED = "11111111-2222-4333-8444-555555555555"
+
+
+def _report(**lists) -> dict:
+    return {**_bare_report(**lists), "kicad_version": "10.0.9"}
+
+
+def _warning(n: int = 0, kind: str = "silk_overlap", x: float = 1.0, uuid: str | None = None) -> dict:
+    return {"type": kind, "severity": "warning", "description": "Silkscreen overlap",
+            "items": [{"uuid": uuid or f"u{n}", "description": f"Reference field of R{n}", "pos": {"x": x, "y": 2.0}}]}
+
+
+def _pin(tmp_path: Path, *known: dict) -> tuple[Path, str]:
+    board = _write_board_dir(tmp_path)
+    return board, pin_baseline_file(board, drc=_FakeDrc(_report(violations=list(known))))["baseline_path"]
+
+
+def _grade(board: Path, *now: dict, **baseline) -> dict:
+    return verify_board(board, parity="required", drc=_FakeDrc(_report(violations=list(now))), **baseline)
+
+
+def _edit(path: str, change) -> None:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    change(data)
+    Path(path).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _add_texts(board: Path, *texts: str) -> None:
+    root = write_layer.load(board)
+    for text in texts:
+        root.append(parse_string(text))
+    write_layer.save(root, board)
+
+
+def _silk_text(uuid: str, x: float, y: float) -> str:
+    return f'(gr_text "TP" (at {x} {y} 0) (layer "F.SilkS") (uuid "{uuid}") (effects (font (size 1 1) (thickness 0.15))))'
+
+
+def _not_compared(result: dict, why: str) -> None:
+    said = result["warnings_since_pin"]
+    assert said["status"] == "not_compared" and said["new"] is None and why in said["statement"], said
+    assert "compare_drc_results" in said["statement"] and "nothing is said about new ones" in said["statement"]
+    assert not any("new_since_pin" in w for w in result["warnings"])
+
+
+def test_a_new_silkscreen_fault_is_named_apart_from_the_known_warnings(tmp_path: Path) -> None:
+    """The reported case with the real kicad-cli: the only trace of the fault is a silkscreen warning among accepted ones."""
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    copy_fixture(PASS_BASE, tmp_path / "b")
+    board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
+    _add_texts(board, _silk_text("aaaaaaaa-0000-4000-8000-000000000001", 141, 84))  # on J1's reference: known and accepted
+    pinned = pin_baseline_file(board)
+    grade = {"parity": "not_applicable", "parity_reason": "fixture", "baseline_path": pinned["baseline_path"]}
+    same = verify_board(board, **grade)
+    assert same["warnings_since_pin"]["status"] == "compared" and same["warnings_since_pin"]["new"] == 0, same["warnings_since_pin"]
+    known = pinned["known_warnings"]["count"]
+    assert same["warnings_since_pin"]["known"] == len(same["warnings"]) == known > 3
+
+    _add_texts(board, _silk_text("aaaaaaaa-0000-4000-8000-000000000002", 141, 87.5))  # on J1's pad
+    result = verify_board(board, **grade)
+    assert result["verdict"] == same["verdict"] == "PASS", result["incomplete_reasons"]
+    said, short = result["warnings_since_pin"], shape_for_display(result, detail=False)
+    assert said["status"] == "compared" and said["known"] == known and said["new"] == len(result["warnings"]) - known > 0
+    assert all(any("TP" in i["description"] for i in w["items"]) for w in short["warnings_new"]) and len(short["warnings_new"]) == said["new"]
+    assert sum(g["count"] for g in short["warnings_grouped"]) == known
+
+
+def test_new_warnings_come_first_and_no_warning_is_lost(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1), _warning(2), _warning(2))
+    now = [_warning(1), _warning(2), _warning(2), _warning(2), _warning(1, x=1.5), _warning(1, kind="silk_edge_clearance")]
+    result = _grade(board, *now, baseline_path=path)
+    assert result["verdict"] == "PASS"
+    assert [w.get("new_since_pin", False) for w in result["warnings"]] == [True] * 3 + [False] * 3  # a third equal one, a moved one, another kind
+    assert result["warnings_since_pin"]["statement"] == "3 of 6 warning(s) are new since the pin."
+    plain = [{k: w[k] for k in ("type", "items")} for w in result["warnings"]]
+    assert sorted(map(str, plain)) == sorted(str({"type": w["type"], "items": w["items"]}) for w in now)
+
+
+def test_a_warning_without_items_is_known_by_its_words(tmp_path: Path) -> None:
+    bare = {"type": "silk_overlap", "severity": "warning", "description": "no place", "items": []}
+    board, path = _pin(tmp_path, bare)
+    assert _grade(board, bare, baseline_path=path)["warnings_since_pin"]["new"] == 0
+    assert _grade(board, {**bare, "description": "other"}, baseline_path=path)["warnings_since_pin"]["new"] == 1
+
+
+def test_a_warning_on_a_uuid_two_items_share_counts_as_new_with_the_reason(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    _add_texts(board, _silk_text(SHARED, 1, 1), _silk_text(SHARED, 9, 9))
+    report = _report(violations=[_warning(1, uuid=SHARED), _warning(2)])
+    path = pin_baseline_file(board, drc=_FakeDrc(report))["baseline_path"]
+    result = verify_board(board, parity="required", drc=_FakeDrc(report), baseline_path=path)
+    first, second = result["warnings"]
+    assert first["items"][0]["uuid"] == SHARED and "share a uuid" in first["new_because"] and first["description"] == "Silkscreen overlap"
+    assert "new_since_pin" not in second
+    said = result["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and "it cannot be told" in said["statement"] and "uuid" in " ".join(said["reasons"])
+
+
+def test_a_uuid_shared_only_at_the_pin_is_a_doubt_of_the_comparison(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    clean = write_layer.load(board)
+    _add_texts(board, _silk_text(SHARED, 1, 1), _silk_text(SHARED, 9, 9))
+    report = _report(violations=[_warning(1, uuid=SHARED)])
+    path = pin_baseline_file(board, drc=_FakeDrc(report))["baseline_path"]
+    write_layer.save(clean, board)
+    said = verify_board(board, parity="required", drc=_FakeDrc(report), baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and said["new"] == 1 and "1 warning(s) at the pin" in said["reasons"][0]
+
+
+@pytest.mark.parametrize("when", ["pin", "now"])
+def test_parity_on_one_side_only_is_a_doubt_of_the_comparison(tmp_path: Path, when: str) -> None:
+    board = _write_board_dir(tmp_path)
+    sheet = board.with_suffix(".kicad_sch")
+    aside = sheet.rename(tmp_path / "aside")
+    if when == "pin":
+        aside.rename(sheet)
+    path = pin_baseline_file(board, drc=_FakeDrc(_report()))["baseline_path"]
+    (sheet if when == "pin" else aside).rename(aside if when == "pin" else sheet)
+    said = _grade(board, baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and "schematic parity" in said["reasons"][0] and f"only {when if when == 'now' else 'at the pin'}" in said["reasons"][0]
+
+
+@pytest.mark.parametrize("broken_at", [("pin",), ("now",), ("pin", "now")])
+def test_a_schematic_kicad_did_not_read_is_no_proof_of_parity(tmp_path: Path, broken_at: tuple) -> None:
+    """kicad-cli gives no parity finding and exit code 0 for an empty or cut schematic."""
+    board = _write_board_dir(tmp_path)
+    sheet = board.with_suffix(".kicad_sch")
+    good, empty = sheet.rename(tmp_path / "good"), tmp_path / "empty"
+    empty.touch()
+
+    def stand(when: str) -> None:
+        shutil.copy2(empty if when in broken_at else good, sheet)
+
+    stand("pin")
+    path = pin_baseline_file(board, drc=_FakeDrc(_report()))["baseline_path"]
+    stand("now")
+    said = _grade(board, baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared"
+    [reason] = said["reasons"]
+    assert "schematic parity" in reason and " and ".join({"pin": "at the pin", "now": "now"}[w] for w in broken_at) in reason
+
+
+@pytest.mark.parametrize("check", ["_annotation_problems", "_netlist_count_problems"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_each_check_of_the_sheets_at_the_pin_decides_alone(tmp_path: Path, monkeypatch, check: str, fails: bool) -> None:
+    def finds(*_a) -> list[str]:
+        if fails:
+            raise RuntimeError("not checked")
+        return ["a sheet KiCad reads only in part"]
+
+    with monkeypatch.context() as at_the_pin:
+        at_the_pin.setattr(gate, check, finds)
+        board, path = _pin(tmp_path, _warning(1))
+    result = _grade(board, _warning(1), baseline_path=path)
+    [reason] = result["warnings_since_pin"]["reasons"]
+    assert result["verdict"] == "PASS" and result["warnings_since_pin"]["status"] == "partly_compared"
+    assert "schematic parity" in reason and "at the pin" in reason and "now" not in reason
+
+
+def test_a_report_without_a_parity_list_is_no_proof_of_parity(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    report = {k: v for k, v in _report().items() if k != "schematic_parity"}
+    path = pin_baseline_file(board, drc=_FakeDrc(report))["baseline_path"]
+    assert "schematic parity" in _grade(board, baseline_path=path)["warnings_since_pin"]["statement"]
+
+
+def test_a_board_without_a_schematic_on_both_sides_is_compared(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    board.with_suffix(".kicad_sch").unlink()
+    path = pin_baseline_file(board, drc=_FakeDrc(_report()))["baseline_path"]
+    result = verify_board(board, parity="not_applicable", parity_reason="none", drc=_FakeDrc(_report()), baseline_path=path)
+    assert result["warnings_since_pin"]["status"] == "compared"
+
+
+def test_an_unknown_kicad_version_is_a_doubt_of_the_comparison(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    path = pin_baseline_file(board, drc=_FakeDrc(_bare_report()))["baseline_path"]
+    result = verify_board(board, parity="required", drc=_FakeDrc(_bare_report()), baseline_path=path)
+    assert "KiCad version" in result["warnings_since_pin"]["reasons"][0]
+
+
+def test_another_kicad_version_is_a_doubt_of_the_comparison(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    path = pin_baseline_file(board, drc=_FakeDrc({**_report(), "kicad_version": "10.0.8"}))["baseline_path"]
+    result = verify_board(board, parity="required", drc=_FakeDrc({**_report(), "kicad_version": "10.0.9"}), baseline_path=path)
+    assert result["verdict"] == "PASS" and result["warnings_since_pin"]["status"] == "partly_compared"
+    assert "10.0.8" in result["warnings_since_pin"]["statement"]
+
+
+def test_a_cut_list_of_copper_errors_is_no_doubt(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    errors = [{**_warning(n, kind="track_dangling"), "severity": "error"} for n in range(199)]
+    assert "shorting_items" in gate.muted_checks.COPPER_CHECKS and "track_dangling" not in gate.muted_checks.COPPER_CHECKS
+    copper = [{**e, "type": "shorting_items"} for e in errors]
+    assert _grade(board, _warning(1), *copper, baseline_path=path)["warnings_since_pin"]["status"] == "compared"
+    assert _grade(board, _warning(1), *errors, baseline_path=path)["warnings_since_pin"]["status"] == "partly_compared"
+
+
+def test_rules_not_proven_to_be_the_pinned_ones_are_a_doubt(tmp_path: Path, monkeypatch) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    monkeypatch.setattr(gate, "_rules_text", lambda *_a: (["a text variable changed"], False))
+    said = _grade(board, _warning(1), baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and "not proven to be the pinned ones" in said["statement"], said
+
+
+def test_rules_too_deep_to_compare_are_a_doubt(tmp_path: Path, monkeypatch) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+
+    read = gate._current_rules  # the gate reads the rules after its runs: only its own comparison of them is too deep
+
+    def then_deep(*a) -> dict:
+        def deep(*_a) -> bool:
+            raise RecursionError
+
+        rules = read(*a)
+        monkeypatch.setattr(rule_loosening, "same", deep)
+        return rules
+
+    monkeypatch.setattr(gate, "_current_rules", then_deep)
+    monkeypatch.setattr(gate, "_rules_text", lambda *_a: ([], False))
+    said = _grade(board, _warning(1), baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and "not proven to be the pinned ones" in said["statement"], said
+
+
+@pytest.mark.parametrize("when", ["pin", "now"])
+def test_a_list_kicad_cut_makes_the_comparison_partial(tmp_path: Path, when: str) -> None:
+    many = [_warning(n) for n in range(199)]
+    board, path = _pin(tmp_path, *(many if when == "pin" else many[:5]))
+    said = _grade(board, *(many if when == "now" else many[:5]), baseline_path=path)["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and "KiCad cut its list of silk_overlap" in said["statement"]
+    assert ("at the pin" if when == "pin" else "now") in said["reasons"][0] and len(said["reasons"]) == 1
+
+
+def test_changed_rules_are_named_as_a_doubt_of_the_comparison(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    report = {**_report(violations=[_warning(1), _warning(2)]), "ignored_checks": [{"key": "silk_edge_clearance"}]}
+    result = verify_board(board, parity="required", drc=_FakeDrc(report), baseline_path=path)
+    said = result["warnings_since_pin"]
+    assert said["status"] == "partly_compared" and (said["new"], said["known"]) == (1, 1) and "other design rules" in said["statement"]
+
+
+def test_an_old_baseline_file_grades_as_before_and_says_that_nothing_was_compared(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    _edit(path, lambda data: data.pop("known_warnings"))
+    result = _grade(board, _warning(1), _warning(2), baseline_path=path)
+    assert result["verdict"] == "PASS"
+    _not_compared(result, "pinned before they were stored")
+    short = shape_for_display(result, detail=False)
+    assert "warnings_new" not in short and short["warnings_total"] == 2
+
+
+def test_an_edited_list_is_not_compared_and_does_not_touch_the_verdict(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    _edit(path, lambda data: data["known_warnings"]["entries"].append(data["known_warnings"]["entries"][0]))
+    result = _grade(board, _warning(1), baseline_path=path)
+    assert result["verdict"] == "PASS"
+    _not_compared(result, "edited")
+
+
+def test_without_a_file_nothing_is_compared(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    pinned = pin_baseline_file(board, drc=_FakeDrc(_report(violations=[_warning(1)])))
+    assert pinned["known_warnings"]["count"] == 1 and "entries" not in pinned["known_warnings"]
+    inline = _grade(board, _warning(1), baseline=pinned)
+    assert inline["verdict"] == "PASS"
+    _not_compared(inline, "pass baseline_path")
+    _not_compared(_grade(board, _warning(1)), "no baseline was passed")
+    _not_compared(_grade(board, _warning(1), baseline_path=str(tmp_path / "none.json")), "baseline file unusable")
+
+
+def test_a_board_that_could_not_be_graded_says_so(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+
+    def drc(*_a, **_k) -> dict:
+        raise kicad_cli.KicadCliError("crashed")
+
+    _not_compared(verify_board(board, parity="required", drc=drc, baseline_path=path), "not graded")
+
+
+def test_the_pin_sees_what_the_gate_sees_and_still_pins_when_that_run_fails(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    calls = []
+
+    def drc(_board: Path, **flags: bool) -> dict:
+        calls.append(flags)
+        if flags["refill_zones"]:
+            raise kicad_cli.KicadCliError("the refill crashed")
+        return _report()
+
+    path = pin_baseline_file(board, drc=drc)["baseline_path"]
+    assert calls[0] == {"refill_zones": True, "schematic_parity": True}
+    result = _grade(board, _warning(1), baseline_path=path)
+    assert result["verdict"] == "PASS"
+    _not_compared(result, "the refill crashed")
+
+
+def test_the_rules_are_pinned_when_the_warnings_cannot_be_stored(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(known_warnings, "pinned", lambda *_a, **_k: 1 / 0)
+    board, path = _pin(tmp_path, _warning(1))
+    result = _grade(board, _warning(1), baseline_path=path)
+    assert result["verdict"] == "PASS"
+    _not_compared(result, "ZeroDivisionError")
+
+
+def test_a_failing_comparison_leaves_the_verdict_and_the_list(tmp_path: Path, monkeypatch) -> None:
+    board, path = _pin(tmp_path, _warning(1))
+    monkeypatch.setattr(drc_compare, "compare_drc_results", lambda *_a: 1 / 0)
+    result = _grade(board, _warning(1), _warning(2), baseline_path=path)
+    assert result["verdict"] == "PASS" and len(result["warnings"]) == 2
+    _not_compared(result, "ZeroDivisionError")
+
+
+def test_the_short_answer_lists_new_ones_first_and_groups_many() -> None:
+    known, new = [_warning(n) for n in range(50)], [{**_warning(n, x=7.0), "new_since_pin": True} for n in range(21)]
+    result = {"verdict": "PASS", "incomplete_reasons": [], "notes": [], "warnings_since_pin": {"new": 20}, "warnings": [*new[:20], *known], "runs": 3}
+    short = shape_for_display(result, detail=False)
+    keys = list(short)
+    assert keys[:3] == ["verdict", "incomplete_reasons", "notes"]
+    assert keys.index("warnings_since_pin") < keys.index("warnings_new") < keys.index("warnings_grouped")
+    assert short["warnings_new"] == new[:20] and [g["count"] for g in short["warnings_grouped"]] == [50] and short["warnings_total"] == 70
+    many = shape_for_display({**result, "warnings": [*new, *known[:3]]}, detail=False)
+    assert "warnings_new" not in many and [g["count"] for g in many["warnings_new_grouped"]] == [21]
+    assert many["warnings_cut"] is True and "detail=true" in many["warnings_note"]
+    kinds = [{**_warning(n, kind=f"t{n}"), "new_since_pin": True} for n in range(25)]
+    note = shape_for_display({**result, "warnings": [*kinds, *known[:3]]}, detail=False)["warnings_note"]
+    assert "5 more group(s) of new warnings left out" in note and "known" not in note
+    assert gate.shape_for_display(result, detail=True)["warnings"] == result["warnings"]

@@ -15,7 +15,8 @@ re-measured; ASSUMED = reasoning, not measured.
 | 2-4 | `pcb drc --format json --refill-zones [--schematic-parity]` on one graded copy, `GATE_RUNS = 3` times, in series | `_verify_board` loop | always |
 | 5 | `sch export netlist`, then `sch upgrade --force` per sheet | `_netlist_count_problems` | `parity="required"` with a schematic |
 
-`pin_rule_baseline` adds one DRC without refill, but at pin time, not per gate run.
+`pin_rule_baseline` adds one DRC without refill, but at pin time, not per gate run (since issue 642 with refill
+and, with a schematic, parity).
 `gate_state.py` runs no kicad-cli: it only hashes files. So a gate run on a board with a stored
 fill is four full DRCs with refill, in series, plus the parity calls.
 
