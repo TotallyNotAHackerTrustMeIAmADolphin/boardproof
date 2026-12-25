@@ -24,8 +24,7 @@ from boardproof import dru
 BEGIN = "# >>> boardproof test point rule (managed by propose_board_rules and confirm_board_rules; change it there) >>>"
 END = "# <<< boardproof test point rule <<<"
 NAME = "boardproof test point probe"
-KIND = "physical_clearance"
-_SAME_KIND = (KIND, "mechanical_clearance")  # measured: two names of one constraint, the last matching rule of either wins
+KIND = dru.PHYSICAL_CLEARANCE  # dru.same_constraint knows its other name: the last matching rule of either wins
 CONDITION = (
     "(" + " || ".join(f"A.Reference == 'TP{digit}*'" for digit in range(10)) + " || A.Library_Link == '*TestPoint*')"
     " && A.Type == 'Pad' && B.Type == 'Pad' && (A.Net != B.Net || A.NetName == '')"
@@ -48,7 +47,7 @@ def render(mm: float, newline: str = "\n") -> str:
 
 
 def _rules_of_kind(text: str) -> list[str]:
-    return [rule.name for rule in dru.parse(text)[0] if any(c.kind in _SAME_KIND for c in rule.constraints)]
+    return [rule.name for rule in dru.parse(text)[0] if any(dru.same_constraint(c.kind) == KIND for c in rule.constraints)]
 
 
 def read(text: str | None) -> Block | None:

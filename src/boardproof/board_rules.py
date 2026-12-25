@@ -898,7 +898,7 @@ def _rules_plan(src: Path, data: dict, new: dict, set_pairs: dict, remove: set, 
             plan["loosened"].append({"kind": "testpoint_probe", **change, "before_source": "test point rule"})
     if probe_mm and (later := testpoint_rule.later_rules(base or "")):
         plan["warnings"].append(
-            f"other rule(s) {later} of the same type ({testpoint_rule.KIND}, also named mechanical_clearance) come after the test point rule: the last matching rule wins, "
+            f"other rule(s) {later} of the same type (physical_clearance, also named mechanical_clearance) come after the test point rule: the last matching rule wins, "
             "so they win where they match, also with a smaller distance"
         )
     return {**plan, "text": None if after == text else after, "probe_before": before}

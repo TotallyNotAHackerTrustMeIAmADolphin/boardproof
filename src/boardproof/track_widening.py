@@ -9,7 +9,7 @@ net-class clearance, which is stricter than KiCad (KiCad checks a same-class pai
 
 Fail closed (P9): a segment that already violates, a pair a custom clearance rule may change (``rule_dependent``),
 and a ``.kicad_dru`` rule that may limit the track's width or measure other distances (``track_width`` that may
-match the net, any ``physical_clearance``, ``physical_hole_clearance``, ``edge_clearance`` or ``diff_pair_gap``
+match the net, any of ``dru.PHYSICAL_KINDS`` (``physical_clearance``, ``mechanical_clearance`` and their hole forms), ``edge_clearance`` or ``diff_pair_gap``
 rule) leave the segment at its width, reported as ``not_checked`` with the reason. A locked segment or a group
 member stays as it is. Stored zone fills count as copper (no refill), so a track next to a fill is widened only as
 far as the stored fill allows.
@@ -47,7 +47,7 @@ _NM = 1_000_000
 # rule types whose limit the clearance check does not measure: a segment such a rule may reach is not widened
 # (clearance and hole_clearance rules are resolved by check_changed_copper itself; a pair a rule may change comes
 # back as rule_dependent)
-_TWO_ITEM_UNSURE = ("physical_clearance", "physical_hole_clearance", "edge_clearance", "diff_pair_gap", "creepage",
+_TWO_ITEM_UNSURE = (*dru.PHYSICAL_KINDS, "edge_clearance", "diff_pair_gap", "creepage",
                     "silk_clearance")
 
 NOTE = ("This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as "

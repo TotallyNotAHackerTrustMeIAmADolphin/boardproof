@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, copper_width_compare, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -105,7 +105,7 @@ def _collision_fields(before_root: Any, path: Path, moved: set[str], detail: boo
 # condition naming B has no B to read, so it counts as may-match (issue 378).
 _TWO_ITEM_CONSTRAINTS = frozenset({
     "clearance", "creepage", "hole_clearance", "hole_to_hole", "edge_clearance", "courtyard_clearance",
-    "silk_clearance", "physical_clearance", "physical_hole_clearance", "diff_pair_gap", "skew",
+    "silk_clearance", *dru.PHYSICAL_KINDS, "diff_pair_gap", "skew",
 })
 
 
@@ -2709,7 +2709,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance or its other name mechanical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

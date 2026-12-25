@@ -255,13 +255,24 @@ def _constraint(node: list) -> Constraint | None:
 
 # Measured on kicad-cli 10.0.9: what a rule and a constraint may hold. priority and comments are refused in a rule.
 _RULE_ITEMS = ("constraint", "condition", "layer", "severity")
+PHYSICAL_CLEARANCE = "physical_clearance"
+# Measured (issue 671): KiCad reads the second name as the first. Of the matching rules of either name the last wins, and with
+# both in one rule it ignores the whole file. Only this place pairs them: other modules use ``same_constraint`` or ``PHYSICAL_KINDS``.
+_OTHER_NAME = {"mechanical_clearance": PHYSICAL_CLEARANCE, "mechanical_hole_clearance": "physical_hole_clearance"}
+PHYSICAL_KINDS = (*_OTHER_NAME.values(), *_OTHER_NAME)
+
+
+def same_constraint(kind: str | None) -> str | None:
+    """The one name to compare ``kind`` under: two kinds are one constraint for KiCad exactly when this is equal."""
+    return _OTHER_NAME.get(kind or "", kind)
+
+
 _LENGTH_TYPES = frozenset(
     "clearance creepage hole_clearance hole_to_hole edge_clearance courtyard_clearance silk_clearance "
-    "physical_clearance physical_hole_clearance mechanical_clearance mechanical_hole_clearance track_width annular_width "
-    "via_diameter hole_size text_height text_thickness thermal_relief_gap thermal_spoke_width connection_width "
+    "track_width annular_width via_diameter hole_size text_height text_thickness thermal_relief_gap thermal_spoke_width connection_width "
     "solder_mask_expansion solder_mask_sliver solder_paste_abs_margin diff_pair_gap diff_pair_uncoupled length "
     "track_segment_length skew".split()
-)
+) | frozenset(PHYSICAL_KINDS)
 _LIMIT_TYPES = _LENGTH_TYPES | _COUNT_TYPES | {"solder_paste_rel_margin"}  # the last: a ratio, whose number is never read
 _WORDS = {
     "disallow": frozenset("track via through_via micro_via buried_via blind_via pad zone text graphic hole footprint".split()),
@@ -340,7 +351,7 @@ def _rule_shape_problems(rule: list[Any]) -> list[str]:
     if len(rule) > 1 and isinstance(rule[1], list):
         return []  # parse() reports a rule without a name
     seen: set[str] = set()
-    kinds: set[str | None] = set()
+    kinds: dict[str | None, str | None] = {}
     found: list[str] = []
     if len(rule) > 1 and _bare(rule[1]) and _LEXED_NUMBER.fullmatch(rule[1]):
         found.append(f"rule {name}: a number as a name must be in quotes: KiCad ignores the whole file")
@@ -353,9 +364,10 @@ def _rule_shape_problems(rule: list[Any]) -> list[str]:
             if (problem := _constraint_problem(part)) is not None:
                 found.append(type(problem)(f"rule {name}: {problem}"))
             kind = args[0] if args and _bare(args[0]) else None
-            if kind is not None and kind in kinds:
-                found.append(f"rule {name}: two constraints of the type {kind}: KiCad ignores the whole file")
-            kinds.add(kind)
+            if kind is not None and (first := kinds.get(same_constraint(kind))) is not None:
+                also = "" if first == kind else f" ({first} is another name of it)"
+                found.append(f"rule {name}: two constraints of the type {kind}{also}: KiCad ignores the whole file")
+            kinds[same_constraint(kind)] = kind
         elif head == "condition" and len(args) == 1 and _bare(args[0]):
             found.append(Unread(f"rule {name}: a condition that is not one quoted string: {render(part)[:60]}"))
         elif head == "condition" and not (len(args) == 1 and isinstance(args[0], Str)):

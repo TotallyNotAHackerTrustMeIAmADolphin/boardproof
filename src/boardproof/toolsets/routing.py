@@ -3765,7 +3765,7 @@ def build(mcp: MCPServer) -> list[str]:
             "clearance rules in file order, then the larger net-class clearance, never below the board minimum); a "
             "neighbour of the same net class gets the net-class clearance, stricter than KiCad. Fail closed: a pair "
             "a custom rule may change, a track_width rule that may match the net, any physical_clearance, "
-            "physical_hole_clearance, edge_clearance, diff_pair_gap, creepage or silk_clearance rule, or a segment "
+            "physical_hole_clearance (or their other names mechanical_clearance, mechanical_hole_clearance), edge_clearance, diff_pair_gap, creepage or silk_clearance rule, or a segment "
             "that already violates a clearance leaves the segment at its width, listed in kept with reason "
             "not_checked (and the rule names) or the violation; a segment named in an error-level violation of the "
             "board's kicad-cli DRC is kept with reason existing_drc_violation; locked segments, group members and "

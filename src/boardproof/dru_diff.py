@@ -26,9 +26,9 @@ from boardproof import dru, testpoint_rule
 
 LISTED = 50
 # Constraint kinds where a higher min (a lower max) refuses more.
-MIN_STRICTER = frozenset(
+MIN_STRICTER = frozenset(dru.PHYSICAL_KINDS) | frozenset(
     "clearance creepage hole_clearance hole_to_hole edge_clearance courtyard_clearance silk_clearance "
-    "physical_clearance physical_hole_clearance track_width annular_width via_diameter hole_size text_height "
+    "track_width annular_width via_diameter hole_size text_height "
     "text_thickness thermal_relief_gap thermal_spoke_width connection_width diff_pair_gap".split()
 )
 MAX_STRICTER = MIN_STRICTER | {"length", "skew", "diff_pair_uncoupled"}
