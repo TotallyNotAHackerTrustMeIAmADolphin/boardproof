@@ -497,11 +497,71 @@ def test_the_tools_expose_no_seam() -> None:
         assert "fill=" not in body and "drc=" not in body
 
 
+def _shrunk_on(net: str, *, other_grows: bool = False):
+    """The largest fill of ``net`` on B.Cu loses a corner; with ``other_grows`` its smallest zone there gets its own fill a second time."""
+    def edit(root):
+        table = raw_geometry.net_table(root)
+        zones = sorted((n for n in root.children if not n.is_atom and n.name == "zone" and n.find("filled_polygon") is not None
+                        and str(n.find("layer").values[0]) == "B.Cu" and raw_geometry.net_name(n, table) == net),
+                       key=lambda n: len(write_layer.serialise(n)))
+        pts = zones[-1].find("filled_polygon").find("pts")
+        pts.children.pop(max(range(len(pts.children)), key=lambda i: sum(float(v) for v in pts.children[i].values)))
+        if other_grows:
+            assert len(zones) == 2
+            zones[0].append(parse_string(write_layer.serialise(zones[0].find("filled_polygon"))))
+    return edit
+
+
+def _second_zone(net: str) -> str:
+    """A small zone of ``net`` on B.Cu with the uuid of the GND zone there."""
+    return pour(net, "B.Cu", (138, 92, 142, 96)).replace(uid(f"zone{net}B.Cu"), uid("zoneGNDB.Cu")).replace("(hatch", "(priority 1) (hatch")
+
+
 @pytest.mark.parametrize("order", [1, -1])
 def test_a_shrunk_fill_is_seen_when_a_zone_of_another_net_has_the_same_uuid(tmp_path: Path, order: int) -> None:
-    other = pour("VCC", "B.Cu", (138, 92, 142, 96)).replace(uid("zoneVCCB.Cu"), uid("zoneGNDB.Cu")).replace("(hatch", "(priority 1) (hatch")
-    pcb = board(tmp_path, *[*BOTH, other][::order], smd("U1"))
+    pcb = board(tmp_path, *[*BOTH, _second_zone("VCC")][::order], smd("U1"))
     found = propose(pcb, tmp_path)
-    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk))
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("GND")))
     assert done["status"] != "stitched" and "shrank" in done["reason"], done
-    assert psv.confirm_pad_stitching_vias(pcb, found["revision_token"])["status"] == "stitched"
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("VCC")))  # listed, as without a shared uuid
+    assert done["status"] == "stitched", done
+    [row] = [r for r in done["fill_area_change"] if r["net"] == "VCC"]
+    assert row["zone"] == uid("zoneGNDB.Cu") and row["layer"] == "B.Cu" and row["change_mm2"] < 0
+
+
+def test_a_loss_of_fill_is_not_made_up_for_by_a_zone_with_the_same_uuid(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, _second_zone("GND"), smd("U1"))
+    found = propose(pcb, tmp_path)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk_on("GND", other_grows=True)))
+    assert done["status"] != "stitched" and "shrank" in done["reason"], done
+
+
+@pytest.mark.parametrize(("net", "status"), [("GND", "error"), ("VCC", "stitched")])
+def test_zones_that_cannot_be_told_apart_are_refused_on_a_stitched_net_only(tmp_path: Path, net: str, status: str) -> None:
+    box = (138, 92, 142, 96)
+    twins = [pour(net, "B.Cu", box).replace("(clearance 0.3)", f"(clearance {c})").replace(uid(f"zone{net}B.Cu"), uid("twins")).replace("(hatch", "(priority 1) (hatch")
+             for c in (0.3, 0.8)]
+    pcb = board(tmp_path, *BOTH, *twins, smd("U1"))
+    found = propose(pcb, tmp_path)
+
+    def fill(copy):
+        kicad_cli.refill_and_save(copy)
+        root = write_layer.load(copy)
+        stitched = any(not n.is_atom and n.name == "via" for n in root.children)
+        both = [n for n in root.children if not n.is_atom and n.name == "zone" and raw_geometry.direct_uuid(n) == uid("twins")]
+        for zone, width in zip(both, (3, 5) if stitched else (4, 2), strict=True):
+            _set_fill(zone, width)
+        write_layer.save(root, copy)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], fill=fill, drc=lambda _p: {"violations": [], "unconnected_items": [], "ignored_checks": []})
+    assert done["status"] == status, done
+    if net == "GND":
+        assert done["code"] == "write_not_verified" and "cannot be told apart" in done["reason"], done
+    else:
+        [row] = [r for r in done["fill_area_change"] if r["net"] == "VCC"]
+        assert row == {"net": "VCC", "layer": "B.Cu", "zone": uid("twins"), "change_mm2": 2.0, "loss_possible": True}
+
+
+def _set_fill(zone, width: float) -> None:
+    for old in zone.find_all("filled_polygon"):
+        zone.children.remove(old)
+    zone.append(parse_string(f'(filled_polygon (layer "B.Cu") (pts (xy 138 92) (xy {138 + width} 92) (xy {138 + width} 93) (xy 138 93)))'))

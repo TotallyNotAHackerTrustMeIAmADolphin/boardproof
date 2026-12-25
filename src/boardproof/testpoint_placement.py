@@ -506,13 +506,15 @@ def _select(board: _Board, testpoints: list[str] | None, nets: list[str] | None)
     grouped = {raw_geometry.direct_uuid(f): g["name"] or g["uuid"] for g in board_groups.resolve(board.root) for f in g["footprint_nodes"]}
     known = [p for p in board.parts if _is_test_point(p.node)]
     refused: list[dict] = []
+    named = placement_anchor.namesakes(board.root)
     if testpoints is not None:
         chosen = []
         for ref in dict.fromkeys(testpoints):
             hits = [p for p in board.parts if p.reference == ref]
-            if len(hits) != 1:
-                reason = "no footprint with a pad or courtyard has this reference" if not hits else f"{len(hits)} footprints share this reference"
-                refused.append({"reference": ref, "reason": reason})
+            if not hits:
+                refused.append({"reference": ref, "reason": "no footprint with a pad or courtyard has this reference"})
+            elif which := [w for w in named.values() if w["reference"] == ref]:
+                refused.append({"reference": ref, "code": "ambiguous_reference", "reason": f"{len(which)} footprints share this reference", "which": which})
             elif not any(hits[0] is p for p in known):
                 refused.append({"reference": ref, "reason": "not a test point (reference TP<digit> or a library id naming TestPoint)"})
             else:
@@ -528,10 +530,15 @@ def _select(board: _Board, testpoints: list[str] | None, nets: list[str] | None)
         seen |= on
         tp, reason = board.testpoint(part, grouped)
         if tp is None:
-            refused.append({"reference": part.reference, "reason": reason})
+            refused.append(_named(part, named) | {"reason": reason})
         else:
             found.append(tp)
     return found, refused, [n for n in dict.fromkeys(nets or []) if n not in seen]
+
+
+def _named(part: placement_anchor.Part, namesakes: dict[int, dict]) -> dict:
+    """The test point in a row of the answer; ``which`` tells it apart when other footprints share its reference (issue 612)."""
+    return {"reference": part.reference, **({"which": [namesakes[id(part.node)]]} if id(part.node) in namesakes else {})}
 
 
 def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dict], list[dict]]:
@@ -540,12 +547,13 @@ def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dic
     kept: list[dict] = []
     waiting: list[_TestPoint] = []
     failed: dict[str, dict] = {}
+    named = placement_anchor.namesakes(board.root)
     for tp in todo:
         kinds = board.touching(tp)
         if kinds and board.fits(tp, {tp.item.uuid}):
-            kept.append({"reference": tp.part.reference, "net": tp.item.net, "on": sorted(kinds)})
+            kept.append(_named(tp.part, named) | {"net": tp.item.net, "on": sorted(kinds)})
         elif kinds & {"track", "arc", "via"}:
-            failed[tp.uuid] = {"reference": tp.part.reference, "net": tp.item.net, "reason": "a track or via of its net already ends on it, but it does not fit where it "
+            failed[tp.uuid] = _named(tp.part, named) | {"net": tp.item.net, "reason": "a track or via of its net already ends on it, but it does not fit where it "
                                "is (clearance, a via or pad of its own net, or a courtyard); moving it would leave that copper open: change that copper first"}
         else:
             waiting.append(tp)
@@ -553,7 +561,7 @@ def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dic
     while waiting and progress:
         progress = False
         for tp in list(waiting):
-            row = {"reference": tp.part.reference, "net": tp.item.net}
+            row = _named(tp.part, named) | {"net": tp.item.net}
             offsets = board.spots(tp)
             best, _free, counts = board.best(tp, offsets) if len(offsets) else (None, None, {"spots": 0})
             extra = None

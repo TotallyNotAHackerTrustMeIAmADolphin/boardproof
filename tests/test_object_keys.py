@@ -157,7 +157,7 @@ FREE: dict[tuple[str, str], str] = {
     ("select_component", "datasheet_inspection"): _RESULT + " (inspect_datasheet)",
     ("propose_component_match", "candidates.*"): "shown to the person who chooses exactly as given, so nothing is dropped",
     ("propose_pour_step", "pours"): "net names; one the board lacks is refused by name",
-    ("pcb_validate_proposed_placements", "placements"): "references; what a reference the board lacks does is issue 612's",
+    ("pcb_validate_proposed_placements", "placements"): "references; one the board lacks is refused by name",
     ("report_copper_resistance", "copper_um"): "layer names; one the board lacks is refused by name",
     ("find_default_class_power_nets", "patterns"): "kinds; another one is refused with the list of kinds (tested below)",
     ("compare_spice_netlist", "mapping.names"): "names of the netlist; an unused one is listed in mapping_unused",

@@ -254,7 +254,8 @@ def _copilot_highlight(
 
     The conversational inverse of ``copilot_get_selection``: instead of
     asking what they mean, show them. Batch by design -- pass every
-    reference at once, e.g. all decoupling caps that failed a check.
+    reference at once, e.g. all decoupling caps that failed a check. On a
+    board every footprint that carries a reference is selected.
     Changes only the GUI selection, never the design itself.
 
     Args:
@@ -286,6 +287,10 @@ def _copilot_propose_moves(
     re-read is copilot mode's equivalent of autopilot's file-drift
     hashing -- the running instance is the source of truth, so there is
     nothing on disk to hash.
+
+    A reference that several footprints on the live board carry, or one
+    whose footprint shares its uuid with another, is refused
+    (``ambiguous_reference``); ``which`` lists them by uuid and position.
 
     Args:
         moves: List of ``{"reference": "C1", "x_mm": 12.5, "y_mm": 30.0,
@@ -382,6 +387,8 @@ def _copilot_propose_moves(
             "reason": f"no footprint on the live board with reference(s): {sorted(unknown)}",
             "known_references": sorted(current),
         }
+    if ambiguous := adapter.ambiguous_targets([m["reference"] for m in normalized], before["footprints"]["items"]):
+        return ambiguous
 
     changes = []
     for move in normalized:
@@ -512,7 +519,9 @@ def _copilot_apply_proposal(
     stale = []
     for reference, baseline in proposal["baseline"].items():
         live = current.get(reference)
-        if live is None:
+        if ambiguous := adapter.ambiguous_targets([reference], now_state["footprints"]["items"]):
+            stale.append({"reference": reference, **{k: ambiguous[k] for k in ("code", "reason", "which")}})
+        elif live is None:
             stale.append({"reference": reference, "reason": "no longer on the board"})
         elif not _close(live, baseline):
             stale.append(
@@ -746,7 +755,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_propose_moves,
             "copilot_propose_moves",
-            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); an unknown key is refused by name.",
+            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); an unknown key is refused by name. A reference that several live footprints carry is refused (ambiguous_reference, which lists them).",
             read_only,
         ),
         (

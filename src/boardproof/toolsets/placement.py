@@ -2527,7 +2527,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         list_footprint_groups,
         name="list_footprint_groups",
-        description="List the KiCad groups of a board with their members: footprint references (and the locked ones), nested groups, other members by kind, and member uuids that match nothing. Reads the raw file; writes nothing. A plain move of one footprint does not move its group.",
+        description="List the KiCad groups of a board with their members: footprint references (and the locked ones), nested groups, other members by kind, and member uuids that match nothing. Where several footprints share a reference, which names the member by copy (its number among them in file order), uuid and at_page_mm. Reads the raw file; writes nothing. A plain move of one footprint does not move its group.",
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2634,8 +2634,9 @@ def build(mcp: MCPServer) -> list[str]:
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
             "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
             "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
-            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares) and "
-            "not_measured. Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
+            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares, a name in testpoints that several footprints carry: ambiguous_reference) and "
+            "not_measured. Where several footprints share the reference of a test point, its row says which one it is (copy in file order, uuid, at_page_mm "
+            "before a move). Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
             "revision_token for confirm_testpoint_placement when something moves. " + rule_files.SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},

@@ -3422,7 +3422,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_pad_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is untouched. "
             + _pad_stitching.CHECK_SENTENCE + " fill_area_change lists each zone layer whose fill changed (net, layer, zone, change_mm2), a plane "
-            "of another net that a via pierces included; without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
+            "of another net that a via pierces included (zones alike in uuid, net, name, priority, layers and outline are one row, with loss_possible true when one may have lost fill to the gain of another); without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
             "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

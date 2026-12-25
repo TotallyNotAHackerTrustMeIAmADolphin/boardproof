@@ -41,7 +41,7 @@ from shapely import STRtree, box
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, unary_union
 
-from boardproof import footprint_silk, raw_geometry, write_layer
+from boardproof import footprint_silk, placement_anchor, raw_geometry, write_layer
 
 SILK = ("F.SilkS", "B.SilkS")
 _SHAPES = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"}
@@ -120,12 +120,15 @@ def _read(root: Any) -> tuple[list[dict], list[dict]]:
         if not node.is_atom and node.name != "footprint" and (layer := _silk_layer(node)):
             not_checked.append({"footprint": "", "kind": node.name, "layer": layer,
                                 "reason": "board-level silk is not measured by this check"})
+    namesakes = placement_anchor.namesakes(root)
     for index, fp in enumerate(c for c in root.children if not c.is_atom and c.name == "footprint"):
         ref = raw_geometry.reference_of(fp)
+        own = [namesakes[id(fp)]] if id(fp) in namesakes else []
+        named = {"footprint": ref, **({"which": own} if own else {})}  # of a not_checked row
         try:
             x, y, angle = raw_geometry.at_of(fp, f"footprint {ref or '?'}")
         except raw_geometry.RawGeometryError as exc:
-            not_checked.append({"footprint": ref, "kind": "footprint", "layer": None, "reason": str(exc)})
+            not_checked.append({**named, "kind": "footprint", "layer": None, "reason": str(exc)})
             continue
         for node in fp.children:
             if node.is_atom or not (layer := _silk_layer(node)):
@@ -135,7 +138,7 @@ def _read(root: Any) -> tuple[list[dict], list[dict]]:
                     try:
                         local, angle_t, half = _text_outline(node, ref)
                     except (raw_geometry.RawGeometryError, footprint_silk.SilkError, ValueError, TypeError) as exc:
-                        not_checked.append({"footprint": ref, "kind": node.name, "layer": layer, "reason": str(exc)})
+                        not_checked.append({**named, "kind": node.name, "layer": layer, "reason": str(exc)})
                         continue
                     if node.name == "fp_text_box":
                         pts = [raw_geometry.place((x, y), angle, p) for p in local]
@@ -143,25 +146,25 @@ def _read(root: Any) -> tuple[list[dict], list[dict]]:
                         tx, ty, _ = raw_geometry.at_of(node, f"text of {ref or '?'}")
                         anchor = raw_geometry.place((x, y), angle, (tx, ty))
                         pts = [raw_geometry.place(anchor, angle_t, p) for p in local]
-                    shapes.append(_shape(ref, index, node, layer, pts, True, True, half, 0.0, text=True))
+                    shapes.append(_shape(ref, index, node, layer, pts, True, True, half, 0.0, text=True) | {"which": own})
                 continue
             if node.name == "fp_curve":
-                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer,
+                not_checked.append({**named, "kind": node.name, "layer": layer,
                                     "reason": "a bezier curve is not measured by this check"})
                 continue
             if node.name not in _SHAPES:
-                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer, "reason": "silk item not measured by this check"})
+                not_checked.append({**named, "kind": node.name, "layer": layer, "reason": "silk item not measured by this check"})
                 continue
             try:
                 local, closed, _ = footprint_silk._points(node)
                 width = footprint_silk._width(node)
                 filled = footprint_silk._filled(node) and closed
             except (footprint_silk.SilkError, raw_geometry.RawGeometryError, ValueError, TypeError) as exc:
-                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer, "reason": str(exc)})
+                not_checked.append({**named, "kind": node.name, "layer": layer, "reason": str(exc)})
                 continue
             pts = [raw_geometry.place((x, y), angle, p) for p in local]
             shapes.append(_shape(ref, index, node, layer, pts, closed, filled, width / 2,
-                                 footprint_silk._CHORD_TOL if node.name in _CURVED else 0.0))
+                                 footprint_silk._CHORD_TOL if node.name in _CURVED else 0.0) | {"which": own})
     return shapes, not_checked
 
 
@@ -260,7 +263,8 @@ def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
             overlaps.append({"footprints": [first["footprint"], second["footprint"]], "layer": a["layer"],
                              "items": [first["uuid"], second["uuid"]], "gap_mm": round(gap, 6),
                              "inside_filled_shape": inside,
-                             "over_approximated": a["text"] or b["text"]})
+                             "over_approximated": a["text"] or b["text"],
+                             **({"which": which} if (which := first["which"] + second["which"]) else {})})
     overlaps.sort(key=lambda o: (o["footprints"], o["layer"], o["items"]))
     return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
             "overlap_count": len(overlaps), "overlaps": overlaps, "not_checked": not_checked}
@@ -336,7 +340,7 @@ def find_edge_clearance(pcb_path: str | Path, clearance_mm: float) -> dict:
             near = nearest_points(geom.boundary if isinstance(geom, Polygon) else geom, edge)[0]
             findings.append({"footprint": s["footprint"], "layer": s["layer"], "item": s["uuid"],
                              "position_mm": [round(near.x, 6), round(near.y, 6)], "gap_mm": round(gap, 6),
-                             "crosses_edge": crosses, "over_approximated": s["text"]})
+                             "crosses_edge": crosses, "over_approximated": s["text"], **({"which": s["which"]} if s["which"] else {})})
     findings.sort(key=lambda f: (f["footprint"], f["layer"], f["item"]))
     return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
             "finding_count": len(findings), "findings": findings, "not_checked": not_checked}

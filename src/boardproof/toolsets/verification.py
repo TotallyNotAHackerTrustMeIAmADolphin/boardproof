@@ -59,7 +59,7 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import passive_distance
-from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, sense_pairs, sheet_tree, silk_overlap
+from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
     UnsupportedConfigurationError,
@@ -95,17 +95,57 @@ _COLLISION_TYPES = {
 FINDINGS_CAP = 50
 
 
+class _Named(str):
+    """The reference of one of several footprints that share it, with what ``which`` says of that footprint (issue 612).
+    kicad_tools copies a footprint's reference into its findings, and as text this is the reference itself, so the check
+    runs as before and each finding still knows its footprints."""
+
+    which: dict
+
+
+def _name_namesakes(board: Any) -> None:
+    """Give every footprint of the loaded ``board`` that shares its reference a ``_Named`` one (in memory only). The raw node
+    of each comes from the file order (``align_raw``): of two footprints that share a uuid kicad_tools links only the last to its node."""
+    if not (namesakes := placement_anchor.namesakes(board._sexp)):
+        return
+    raws = [n for n in board._sexp.children if not n.is_atom and n.name == "footprint"]
+    for fp, node in zip(board.footprints, raw_geometry.align_raw(list(board.footprints), raws, "footprint"), strict=True):
+        if (which := namesakes.get(id(node))) is not None:
+            fp.reference = _Named(fp.reference)
+            fp.reference.which = which
+
+
+def _key(reference: Any) -> tuple[str, int]:
+    """The footprint a finding names: its reference and its number among those that share it."""
+    return (str(reference), reference.which["copy"]) if isinstance(reference, _Named) else (reference, 1)
+
+
+def _which(references: Any) -> dict:
+    found = [r.which for r in references if isinstance(r, _Named)]
+    return {"which": found} if found else {}
+
+
+def _with_which(finding: dict) -> dict:
+    """The finding with plain references, and ``which`` for those that several footprints share."""
+    plain = {k: [str(r) if isinstance(r, _Named) else r for r in v] if k == "components" else str(v) if isinstance(v, _Named) else v
+             for k, v in finding.items()}
+    return plain | _which([*(finding.get("components") or []), finding.get("ref1"), finding.get("ref2")])
+
+
 def _bounded_findings(findings: list[dict], key: str, detail: bool) -> dict:
     """Counts by kind, groups by kind and footprint pair (largest first), then the findings,
-    each list capped at FINDINGS_CAP unless ``detail``."""
+    each list capped at FINDINGS_CAP unless ``detail``. Footprints that share a reference are separate pairs."""
     by_kind: dict[str, int] = {}
     pairs: dict[tuple, int] = {}
+    named: dict[tuple, list] = {}
     for f in findings:
         by_kind[f["type"]] = by_kind.get(f["type"], 0) + 1
-        k = (f["type"], tuple(sorted(f.get("components") or [])))
+        names = sorted(f.get("components") or [], key=_key)
+        k = (f["type"], tuple(_key(r) for r in names))
         pairs[k] = pairs.get(k, 0) + 1
-    groups = [{"type": t, "components": list(c), "count": n}
-              for (t, c), n in sorted(pairs.items(), key=lambda kv: -kv[1])]
+        named[k] = names
+    groups = [{"type": k[0], "components": [str(r) for r in named[k]], "count": n, **_which(named[k])}
+              for k, n in sorted(pairs.items(), key=lambda kv: -kv[1])]
     cap = None if detail else FINDINGS_CAP
     return {
         "counts_by_kind": by_kind,
@@ -113,7 +153,7 @@ def _bounded_findings(findings: list[dict], key: str, detail: bool) -> dict:
         "listed_count": len(findings[:cap]),
         "truncated": len(findings[:cap]) < len(findings) or len(groups[:cap]) < len(groups),
         "groups": groups[:cap],
-        key: findings[:cap],
+        key: [_with_which(f) for f in findings[:cap]],
     }
 
 
@@ -143,17 +183,17 @@ def _check_board_rules(board: dict) -> dict:
     return {"effective_rules": {name: r.to_dict() for name, r in effective.items()}, "not_applied": not_applied}
 
 
-def _footprint_nets(board: Any, pcb_path: Path) -> dict[str, set[dru.NetCtx]]:
-    """Per footprint reference, the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read or KiCad is not shown to apply them as written, so every finding counts as unknown."""
+def _footprint_nets(board: Any, pcb_path: Path) -> dict[tuple[str, int], set[dru.NetCtx]]:
+    """Per footprint (``_key``), the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read or KiCad is not shown to apply them as written, so every finding counts as unknown."""
     try:
         data, why = rule_files.load_clearances(pcb_path.with_suffix(".kicad_pro"))
         if data is None:
             raise ValueError(why)
         # kicad_tools names the board edge "board_outline" or "<side>_edge" in a finding; edge items have no net
         edge = {dru.NetCtx("", tuple(board_rules._netclass_chain(data, "")))}
-        out: dict[str, set[dru.NetCtx]] = {n: set(edge) for n in ("board_outline", "top_edge", "bottom_edge", "left_edge", "right_edge")}
+        out: dict[tuple[str, int], set[dru.NetCtx]] = {(n, 1): set(edge) for n in ("board_outline", "top_edge", "bottom_edge", "left_edge", "right_edge")}
         for fp in board.footprints:
-            out.setdefault(fp.reference, set()).update(
+            out.setdefault(_key(fp.reference), set()).update(
                 # a pad with no net is net "" to a condition; an item-type condition still reads None
                 dru.NetCtx(p.net_name or "", tuple(board_rules._netclass_chain(data, p.net_name or "")))
                 for p in fp.pads
@@ -163,10 +203,10 @@ def _footprint_nets(board: Any, pcb_path: Path) -> dict[str, set[dru.NetCtx]]:
         return {}
 
 
-def _may_touch(condition: str | None, refs: list, nets: dict[str, set[dru.NetCtx]]) -> bool:
+def _may_touch(condition: str | None, refs: list, nets: dict[tuple[str, int], set[dru.NetCtx]]) -> bool:
     """Whether a conditioned rule may apply to a finding between the footprints ``refs`` (issue 376).
     Findings name footprints, not items, so every pad net pair of the two footprints is tried."""
-    sides = [nets.get(ref) for ref in refs]
+    sides = [nets.get(_key(ref)) for ref in refs]
     if len(sides) != 2 or any(not s for s in sides):
         return True  # nets unknown (no such footprint, the board edge, unreadable project) or no pads: fail closed
     return any(dru.matches(condition, a, b) is not False for a in sides[0] for b in sides[1])
@@ -187,7 +227,7 @@ _CHANGED_BY = {
 _NET_FIELD = re.compile(r"\b[AB]\.(?:Net|hasNetclass\b)", re.IGNORECASE)
 
 
-def _rule_may_change(rule: dict, finding: dict, refs: list, nets: dict[str, set[dru.NetCtx]]) -> bool:
+def _rule_may_change(rule: dict, finding: dict, refs: list, nets: dict[tuple[str, int], set[dru.NetCtx]]) -> bool:
     kinds = _CHANGED_BY.get(finding.get("type"))
     ctype = rule.get("constraint_type")
     if kinds is not None and ctype and ctype not in kinds:
@@ -610,7 +650,10 @@ def build(mcp: MCPServer) -> list[str]:
         Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
         list at most 50 items each (`truncated` says so); `detail=true`
-        lists all. `not_applied` names the conditioned or layer custom rules
+        lists all. Where several footprints share a reference (or have none),
+        `which` tells the ones meant apart: `copy` (number among them in file
+        order), `copies`, `uuid` and `at_page_mm`; each pair of footprints is
+        a group of its own. `not_applied` names the conditioned or layer custom rules
         and the net classes with a larger clearance than Default that the
         board-wide limits leave out. A finding such a custom rule may change
         (its condition may hold for the nets of the two footprints' pads, it
@@ -658,6 +701,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            _name_namesakes(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
                 courtyard_margin=rules["courtyard_margin_mm"],
@@ -676,7 +720,7 @@ def build(mcp: MCPServer) -> list[str]:
             "violation_count": len(violations),
             **_bounded_findings(violations, "violations", detail),
             "rule_dependent_count": len(dependent),
-            "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
+            "rule_dependent": [_with_which(f) for f in dependent[: None if detail else FINDINGS_CAP]],
             "rules_applied": resolved["rules_applied"],
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
@@ -778,7 +822,10 @@ def build(mcp: MCPServer) -> list[str]:
         Output: `collision_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `collisions`
         list at most 50 items each (`truncated` says so); `detail=true`
-        lists all. `not_applied` names the conditioned or layer custom rules
+        lists all. Where several footprints share a reference (or have none),
+        `which` tells the ones meant apart: `copy` (number among them in file
+        order), `copies`, `uuid` and `at_page_mm`; each pair of footprints is
+        a group of its own. `not_applied` names the conditioned or layer custom rules
         and the net classes with a larger clearance than Default that the
         board-wide limits leave out. A finding such a custom rule may change
         (its condition may hold for the nets of the two footprints' pads, it
@@ -793,6 +840,8 @@ def build(mcp: MCPServer) -> list[str]:
         silk_clearance; other kinds: any type) is not counted as a collision: it is
         counted in `rule_dependent_count` and listed in `rule_dependent`
         with the rule names in `may_be_overridden_by`.
+
+        The rows of `silk_overlaps`, `silk_edge` and `copper_edge` carry `which` too.
 
         `silk_overlaps` is a pre-check of silk against silk between two
         different footprints (KiCad's `silk_overlap`), read from the raw
@@ -862,6 +911,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            _name_namesakes(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
                 courtyard_margin=rules["courtyard_margin_mm"],
@@ -881,7 +931,7 @@ def build(mcp: MCPServer) -> list[str]:
             "collision_count": len(collisions),
             **_bounded_findings(collisions, "collisions", detail),
             "rule_dependent_count": len(dependent),
-            "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
+            "rule_dependent": [_with_which(f) for f in dependent[: None if detail else FINDINGS_CAP]],
             "silk_overlaps": _silk_overlaps(path),
             "silk_edge": _silk_edge(path),
             "copper_edge": copper_edge.find_copper_outside_edge(path),
@@ -905,6 +955,10 @@ def build(mcp: MCPServer) -> list[str]:
         """Check a batch of proposed footprint placements for collisions before committing them.
 
         `placements` maps reference designator to [x_mm, y_mm, rotation_deg].
+        A reference that several footprints share is refused (`ambiguous_reference`,
+        `which` lists them), and so is one the board does not have
+        (`unknown_reference`); nothing is checked then. In a collision with such a
+        footprint `which` names the one meant.
         Batch-oriented by design (docs/ARCHITECTURE.md: avoid one-item-per-call
         tools) — validate an entire placement plan in one call rather than
         looping a single-footprint collision check per component.
@@ -943,6 +997,14 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            if unknown := sorted(set(placements) - {fp.reference for fp in board.footprints}):
+                return {"status": "error", "code": "unknown_reference", "reason": f"no footprint with the reference(s) {unknown}: nothing was checked"}
+            ids = placement_anchor.namesakes(board._sexp)
+            if shared := [w for w in ids.values() if w["reference"] in placements]:
+                return {"status": "error", "code": "ambiguous_reference",
+                        "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
+                                  "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
+            _name_namesakes(board)
             typed_placements = {ref: (xyr[0], xyr[1], xyr[2]) for ref, xyr in placements.items()}
             result = board.validate_placements(
                 typed_placements,
@@ -959,9 +1021,9 @@ def build(mcp: MCPServer) -> list[str]:
             "status": "complete",
             **found,
             "collision_count": len(collisions),
-            "collisions": collisions,
+            "collisions": [_with_which(c) for c in collisions],
             "rule_dependent_count": len(dependent),
-            "rule_dependent": dependent,
+            "rule_dependent": [_with_which(c) for c in dependent],
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
         }
@@ -2209,7 +2271,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is "
             "untouched. " + _stitching.CHECK_SENTENCE + " A board changed since the proposal is refused. The revision_token is "
-            "single use. fill_area_gained_mm2 lists the zone layers whose fill grew. This is not a routing or done claim: only "
+            "single use. fill_area_gained_mm2 lists the zone layers that had fill before and whose fill grew. This is not a routing or done claim: only "
             "a verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

@@ -8,7 +8,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import checkpoint, drc_compare, kicad_cli, stitching_vias as sv, write_layer, zone_islands
-from tests.test_zone_islands import island_board
+from tests.test_zone_islands import _pour, island_board
 
 ZONE_B = "00000000-0000-4000-8000-0000000000e2"
 
@@ -110,6 +110,26 @@ def test_a_shrunk_fill_area_is_refused(tmp_path: Path) -> None:
     _refused(tmp_path, pcb, before, done, "shrank")
 
 
+def test_a_loss_of_fill_is_not_made_up_for_by_a_zone_with_the_same_uuid(tmp_path: Path) -> None:
+    small = _pour("B.Cu", 2).replace("(hatch", "(priority 1) (hatch")
+    for corner, moved in (("160 79", "142 79"), ("160 96", "142 84"), ("137 96", "137 84")):
+        small = small.replace(f"(xy {corner})", f"(xy {moved})")
+    pcb = island_board(tmp_path, extra=(small,))
+    proposal = sv.propose_stitching_vias(pcb, ["GND"], output_dir=tmp_path / "out")
+
+    def shrink(copy, out):  # the via itself gives the large zone the area inside the ring
+        root = write_layer.load(copy)
+        little = min((n for n in root.children if not n.is_atom and n.name == "zone" and str(n.find("uuid").values[0]) == ZONE_B),
+                     key=lambda n: len(write_layer.serialise(n)))
+        little.find("filled_polygon").find("pts").children.pop()
+        write_layer.save(root, copy)
+        return out
+    _calls, run = _second(shrink)
+    before = pcb.read_bytes()
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=lambda p: run(p, kicad_cli.refill_and_save))
+    _refused(tmp_path, pcb, before, done, "shrank")
+
+
 def _drc_with(hook):
     _calls, run = _second(hook)
     return lambda p: run(p, kicad_cli.run_drc)
@@ -151,6 +171,68 @@ def test_fill_area_is_per_zone_and_layer() -> None:
         '(kicad_pcb (zone (uuid "z") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 2 0) (xy 2 3) (xy 0 3)))'
         ' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)))))')
     assert sv._fill_areas(root) == {"z F.Cu": 6.5, "z B.Cu": 1.0}
+
+
+def _fills(*zones: tuple[float, int]) -> sv._Fills:
+    """Zones with one uuid and net: the width of the fill (1 mm high; 0: none) and the priority of each."""
+    return sv._zone_fills(parse_string("(kicad_pcb " + "".join(
+        f'(zone (net "GND") (layer "F.Cu") (uuid "z") (priority {p}) (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))'
+        + (f' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy {n} 0) (xy {n} 1) (xy 0 1)))' if n else "") + ")" for n, p in zones) + ")"))
+
+
+@pytest.mark.parametrize(("before", "after", "rows"), [
+    ([(5, 1), (4, 2)], [(8, 2), (4.5, 1)], [(5, 4.5, False), (4, 8, False)]),  # told apart by the priority
+    ([(5, 1), (4, 1)], [(4, 1), (5, 1)], []),  # the same fills in another order
+    ([(5, 1), (4, 1)], [(5, 1), (3, 1)], [(4, 3, False)]),
+    ([(5, 1), (4, 1)], [(4.5, 1), (8, 1)], [(9, 12.5, True)]),  # 5 to 4.5 and 4 to 8, or 5 to 8 and 4 to 4.5
+    ([(5, 1), (4, 1)], [(9.5, 1)], [(9, 9.5, True)]),  # one lost all its fill
+    ([(5, 1), (0, 1)], [(0, 1), (6, 1)], [(5, 6, True)]),  # the one without fill is a zone too
+    ([(5, 1), (0, 1)], [(5, 1), (3, 1)], [(0, 3, False)]),  # the first is there as before
+    ([(5, 1), (4, 1)], [(6, 1), (7, 1)], [(9, 13, False)]),  # neither can have lost
+], ids=["told-apart", "order", "one-shrank", "overtaken", "one-gone", "one-empty", "one-filled", "both-grew"])
+def test_zones_that_share_a_uuid_are_compared_each_on_its_own(before: list, after: list, rows: list) -> None:
+    assert [(c["before"], c["after"], c["loss_possible"]) for c in sv._fill_changes(_fills(*before), _fills(*after))] == rows
+
+
+@pytest.mark.parametrize("emptied", [False, True], ids=["overtaken", "emptied"])
+def test_zones_that_cannot_be_told_apart_are_refused_when_one_may_have_lost_fill(tmp_path: Path, emptied: bool) -> None:
+    pcb = island_board(tmp_path, extra=(_pour("B.Cu", 2).replace("(clearance 0.5)", "(clearance 0.8)"),))
+    proposal = sv.propose_stitching_vias(pcb, ["GND"], output_dir=tmp_path / "out")
+    before = pcb.read_bytes()
+
+    widths = ((100, None), (None, 120)) if emptied else ((5, 4), (4.5, 8))
+    calls = []
+
+    def fill(copy):
+        root = write_layer.load(copy)
+        twins = [n for n in root.children if not n.is_atom and n.name == "zone" and str(n.find("uuid").values[0]) == ZONE_B]
+        for zone, width in zip(twins, widths[len(calls)], strict=True):
+            for old in zone.find_all("filled_polygon"):
+                zone.children.remove(old)
+            if width:
+                zone.append(parse_string(f'(filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy {width} 0) (xy {width} 1) (xy 0 1)))'))
+        calls.append(copy)
+        write_layer.save(root, copy)
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=fill,
+                                     drc=lambda _p: {"violations": [], "unconnected_items": []})
+    _refused(tmp_path, pcb, before, done, "cannot be told apart")
+
+
+def test_a_layer_without_fill_before_is_not_listed_as_gained(tmp_path: Path) -> None:
+    pcb, proposal, _before = _propose(tmp_path)
+    fills = []
+
+    def fill(copy):
+        root = write_layer.load(copy)
+        front = next(n for n in root.children if not n.is_atom and n.name == "zone")
+        if not fills:
+            fills.append(front.find("filled_polygon"))
+            front.children.remove(fills[0])
+        else:
+            front.append(fills[0])
+        write_layer.save(root, copy)
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=fill, drc=lambda _p: {"violations": [], "unconnected_items": []})
+    assert done["status"] == "stitched" and done["fill_area_gained_mm2"] == {}, done
 
 
 def test_tools_are_registered_without_a_seam() -> None:
