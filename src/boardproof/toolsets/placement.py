@@ -1820,6 +1820,19 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(board_texts.confirm_board_texts(pcb_path, revision_token), pcb_path)
 
+    def propose_board_title_block(
+        pcb_path: str, fields: dict | None = None, copy_from_root_sheet: bool = False, schematic_path: str | None = None,
+        output_dir: str | None = None,
+    ) -> dict:
+        from boardproof import board_title_block
+
+        return board_title_block.propose_board_title_block(pcb_path, fields, copy_from_root_sheet, schematic_path, output_dir)
+
+    def confirm_board_title_block(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import board_title_block
+
+        return _named_revision(board_title_block.confirm_board_title_block(pcb_path, revision_token), pcb_path)
+
     def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None) -> dict:
         from boardproof import testpoint_placement
 
@@ -2890,6 +2903,33 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_board_title_block,
+        name="propose_board_title_block",
+        description=(
+            "Dry run: set the title block of a board (.kicad_pcb); set_title_block does the sheets. fields: any of title, date, rev, company "
+            "(strings) and comments ({\"1\": text, ...}, numbers 1 to 9). A field that is left out stays as it is; null or \"\" removes it. "
+            "copy_from_root_sheet: also take every field the root sheet states (schematic_path, default the schematic beside the board with its "
+            "name); fields wins over the sheet, and a field only the board has is kept, not removed. A text variable is written as it is, and a "
+            "board can resolve it differently than a sheet. Each entry of fields in the result has field, old, new and action. drc counts KiCad's "
+            "findings before and after (new, gone, not_compared): they can differ when a text variable is involved. A board without a title block "
+            "gets one. Writes nothing; returns a revision_token for confirm_board_title_block."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_board_title_block,
+        name="confirm_board_title_block",
+        description=(
+            "Apply a propose_board_title_block proposal onto a new board revision (output_pcb; the source stays untouched). The revision is "
+            "checked before it is moved into place: everything but the title block as in the source, every field that was not named unchanged, "
+            "the block and KiCad's reading of it as proposed, and no DRC count above what the proposal showed; otherwise the result is ok false "
+            "and nothing is written. Kinds listed under not_compared are cut off by KiCad and can hide a new finding. The revision_token is single "
+            "use and is refused if the board's project or the copied root sheet changed since the proposal. Only a verify_board PASS is a verdict "
+            "on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_remove_graphic_items,
         name="propose_remove_graphic_items",
         description="Propose removing a batch of board-level graphic items (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching layer/net/shape/bbox filters. Returns a proposal + revision_token; does not modify the board. Call confirm_remove_graphic_items to apply.",
@@ -2919,6 +2959,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_connector_pin_labels",
         "propose_board_texts",
         "confirm_board_texts",
+        "propose_board_title_block",
+        "confirm_board_title_block",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "move_reference_designators_to_layer",

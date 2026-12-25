@@ -459,7 +459,11 @@ def _marking(pcb: Path, names: list[str] | None = None) -> dict:
 
 def test_no_revision_in_the_title_block_is_incomplete(tmp_path):
     pcb = _project(tmp_path)
-    assert _marking(pcb)["state"] == "incomplete"
+    bare = _marking(pcb)
+    assert bare["state"] == "incomplete" and "propose_board_title_block" in bare["reasons"][0]  # issue 722: no block, the tool is named
+    _title(pcb, "")
+    stated_none = _marking(pcb)
+    assert stated_none["state"] == "incomplete" and "propose_board_title_block" not in stated_none["reasons"][0]
     _title(pcb, "${NOT_SET}")
     assert _marking(pcb)["state"] == "incomplete"
 

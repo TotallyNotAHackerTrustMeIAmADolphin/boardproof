@@ -102,10 +102,10 @@ def _block_for(root: SExp) -> SExp:
     if blocks:
         return blocks[0]
     block = SExp.list("title_block")
-    # where KiCad writes it: after paper (or, with no paper, after uuid); position is cosmetic to the loader
+    # where KiCad writes it: after paper (or, with no paper, after uuid or a board's general); position is cosmetic to the loader
     index = 0
     for i, child in enumerate(root.children):
-        if not child.is_atom and child.name in ("version", "generator", "generator_version", "uuid", "paper"):
+        if not child.is_atom and child.name in ("version", "generator", "generator_version", "uuid", "general", "paper"):
             index = i + 1
     root.children.insert(index, block)
     return block
@@ -173,6 +173,25 @@ def _text(value: Any, where: str, warnings: list[dict]) -> str | None:
     return value
 
 
+def field_changes(item: dict, where: str, warnings: list[dict]) -> dict[str, str | None]:
+    """{field: text, or None to remove} of the title, date, rev, company and comments keys of ``item``; other keys are not looked at."""
+    changes: dict[str, str | None] = {}
+    for name in TEXT_FIELDS:
+        if name in item:
+            changes[name] = _text(item[name], f"{where}.{name}", warnings)
+    comments = item.get("comments", {})
+    if not isinstance(comments, dict):
+        raise SheetAuthoringError("invalid_spec", f"{where}.comments must be an object {{\"1\": text, ...}} with numbers 1 to 9")
+    for key, value in comments.items():
+        number = key if isinstance(key, int) and not isinstance(key, bool) else next((n for n in COMMENT_NUMBERS if key == str(n)), None)
+        if number not in COMMENT_NUMBERS:
+            raise SheetAuthoringError("invalid_spec", f"{where}.comments key {key!r} is not a comment number from 1 to 9 (KiCad cannot load any other)")
+        if f"comment{number}" in changes:
+            raise SheetAuthoringError("invalid_spec", f"{where}.comments names comment {number} twice")
+        changes[f"comment{number}"] = _text(value, f"{where}.comments[{number}]", warnings)
+    return changes
+
+
 def check_items(items: Any) -> tuple[list[dict], list[dict]]:
     """[{sheet (or None), changes {field: text | None}}] and the warnings; every error refuses the whole call."""
     if not isinstance(items, list) or not items:
@@ -186,20 +205,7 @@ def check_items(items: Any) -> tuple[list[dict], list[dict]]:
         sheet = item.get("sheet")
         if sheet is not None and not (isinstance(sheet, str) and sheet.strip()):
             raise SheetAuthoringError("invalid_spec", f"{where}.sheet must be a non-empty path string (a sheet of the project) or be left out")
-        changes: dict[str, str | None] = {}
-        for name in TEXT_FIELDS:
-            if name in item:
-                changes[name] = _text(item[name], f"{where}.{name}", warnings)
-        comments = item.get("comments", {})
-        if not isinstance(comments, dict):
-            raise SheetAuthoringError("invalid_spec", f"{where}.comments must be an object {{\"1\": text, ...}} with numbers 1 to 9")
-        for key, value in comments.items():
-            number = int(key) if isinstance(key, int) and not isinstance(key, bool) else (int(key) if isinstance(key, str) and key.isdigit() else None)
-            if number not in COMMENT_NUMBERS or (isinstance(key, str) and key != str(number)):
-                raise SheetAuthoringError("invalid_spec", f"{where}.comments key {key!r} is not a comment number from 1 to 9 (KiCad cannot load any other)")
-            if f"comment{number}" in changes:
-                raise SheetAuthoringError("invalid_spec", f"{where}.comments names comment {number} twice")
-            changes[f"comment{number}"] = _text(value, f"{where}.comments[{number}]", warnings)
+        changes = field_changes(item, where, warnings)
         if not changes:
             raise SheetAuthoringError("invalid_spec", f"{where} sets no field; give at least one of title, date, rev, company, comments")
         checked.append({"sheet": sheet, "changes": changes})

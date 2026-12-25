@@ -78,6 +78,8 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
         {"pcb_path": PCB, "items": [{"action": "add", "text": "REV A", "x": 105, "y": 65, "like": "x"}]},
         {"pcb_path": PCB, "items": [{"action": "change", "uuid": "x", "text": "REV B"}, {"action": "move", "uuid": "x", "x": 105, "y": 65, "rotation_deg": 0},
                                     {"action": "delete", "uuid": "x"}]}],
+    "propose_board_title_block": [
+        {"pcb_path": PCB, "fields": {"title": "T", "date": "d", "rev": "1", "company": "c", "comments": {"1": "x"}}}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
     "propose_track_end_moves": [{"pcb_path": PCB, "moves": [{"net": "GND", "layer": "F.Cu", "from": [1, 1], "to": [2, 2], "follow": False, "expected": 1}]}],
     "propose_track_width_edits": [{"pcb_path": PCB, "edits": [{"width_mm": 0.5, "uuids": ["x"], "below_class_width": True}, {"width_mm": 0.5, "net": "GND", "layer": "F.Cu", "x_min": 0,
@@ -199,6 +201,7 @@ FREE: dict[tuple[str, str], str] = {
     ("move_nets_to_pins", "items.*.nets"): "net names; one that is on no pin of the part is refused",
     ("replace_symbols", "replacements.*.pin_map"): "pin numbers; one the old symbol lacks is refused (invalid_pin_map)",
     ("set_title_block", "items.*.comments"): "comment numbers 1 to 9; any other key is refused by name (tested below)",
+    ("propose_board_title_block", "fields.comments"): "comment numbers 1 to 9; any other key is refused by name (title_block.field_changes)",
     ("export_manufacturing_package", "lcsc_overrides"): "references; one without a part is listed in lcsc_overrides_unmatched",
     ("export_manufacturing_package", "rotation_corrections"): "part numbers and patterns; unused ones are listed in unused_keys",
     ("export_manufacturing_package", "position_offsets"): "part numbers and patterns; unused ones are listed in unused_keys",

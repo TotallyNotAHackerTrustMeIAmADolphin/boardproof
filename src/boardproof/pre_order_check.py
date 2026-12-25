@@ -404,7 +404,9 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     variables = {**{k: v for k, v in project.items() if k not in block}, **{k: fields.get(f, "") for k, f in block.items() if k not in project}}
     stated = _expand(fields.get("rev", ""), {k: v for k, v in variables.items() if k != "REVISION"}).strip()
     if not stated:
-        return _item("incomplete", ["the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it"],
+        missing = "" if board.find_children("title_block") else (
+            "; the board has no title block: propose_board_title_block and confirm_board_title_block (placement toolset) set one")
+        return _item("incomplete", ["the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing],
                      revision=None)
     if _VARIABLE.search(stated):
         return _item("incomplete", [f"the title block revision {stated!r} holds a text variable the project does not set"], revision=stated)

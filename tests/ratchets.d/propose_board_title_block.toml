@@ -1,0 +1,13 @@
+[read_only_tool_writes.propose_board_title_block]
+reason = "Issue 722: edits and checks copies of the project in a TemporaryDirectory, saved through write_layer.save; kicad-cli's DRC of a copy may write reduced library tables beside it; the caller's folder is only read (tests/test_board_title_block.py::test_a_board_without_a_title_block_gets_one_where_kicad_writes_it compares the board's bytes)."
+reaches = [
+    "board_title_block.py | _as_read | shutil.copyfile",
+    "checkpoint.py | copy_project | shutil.copytree",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
+]

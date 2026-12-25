@@ -664,6 +664,13 @@ note = "kicad_tools CLI writer, in place; the sheets are copied outside the proj
 # commits by function only, and this list pins each call.
 
 [[commit]]
+file = "board_title_block.py"
+function = "_as_read"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb, copy)'''
+note = "Issue 722: copies the board INTO a TemporaryDirectory, where kicad-cli re-saves the copy, to read its title block as KiCad reads it; the copy is thrown away and the board is only read."
+
+[[commit]]
 file = "board_texts.py"
 function = "_as_read"
 kind = "shutil.copyfile"
