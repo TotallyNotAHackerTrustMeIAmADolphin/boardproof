@@ -119,12 +119,14 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> lis
     from boardproof.toolsets.verification import _footprint_nets, _may_touch
 
     rules = read_board_design_rules(path)
+    data, why = rule_files.load_clearances(path.with_suffix(".kicad_pro"))
     nets = _footprint_nets(board, path)
     fp_clear: dict[str, tuple[float, str]] = {}
     try:
+        if data is None:
+            raise ValueError(why)
         if rules.get("status") != "complete" or not nets:
             raise ValueError(rules.get("warnings") or rules.get("reason") or "net classes unreadable")
-        data = board_rules._read_project(path.with_suffix(".kicad_pro"))
         for ref in ordered:
             fp_clear[ref] = max(
                 ((v, f"netclass:{cls}") for ctx in nets[ref] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
@@ -1511,7 +1513,8 @@ def build(mcp: MCPServer) -> list[str]:
         clearance of their pad nets, the board minimum and unconditioned custom clearance
         rules, with min_clearance_mm as a floor only (issue 378). A pair a conditioned or layer
         custom rule, or a two-item rule of another type than clearance, may change is not checked (pairs[].checked false, may_be_overridden_by) and
-        makes the answer partial; so do unreadable board rules (every pair at the floor).
+        makes the answer partial; so do a board without a .kicad_pro and an unreadable .kicad_dru (every pair at the floor). A .kicad_pro
+        that is unreadable or states clearances KiCad is not shown to apply as written gives incomplete with the reason, nothing is moved.
         Verifies the result with pcb_check_collisions before returning
         (evidence-gated -- if the packed result still collides, that's
         reported, not silently accepted). The answer also carries the courtyard collisions in which
@@ -1545,6 +1548,10 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "error", "code": "locked_footprint", "locked": locked,
                     "reason": f"{locked} are locked and packing moves every footprint it is given; "
                               "unlock them with lock_footprints (locked=false) or leave them out: nothing was moved"}
+
+        project = path.with_suffix(".kicad_pro")
+        if project.is_file() and (why := rule_files.load_clearances(project)[1]):
+            return {"status": "incomplete", "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
 
         boxes, refused_boxes = _hull_boxes(path, refs)
         if refused_boxes is not None:

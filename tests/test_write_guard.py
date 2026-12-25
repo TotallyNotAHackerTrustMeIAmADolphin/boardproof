@@ -521,6 +521,7 @@ NON_KICAD_RAW = {
     ("render_region.py", "render_region"): "the region PNG in the caller's output directory (issue 98)",
     ("board_region.py", "render_board_region"): "the board region PNGs in the caller's output directory (issue 381)",
     ("sourcing/parts_index_refresh.py", "refresh"): "moves the validated downloaded parts index (a SQLite file) over the old one in the user's index directory, never a KiCad file; the target is refused inside a git repository or a KiCad project folder (issue 200)",
+    ("reduced_tables.py", "prepare"): "writes the reduced library tables into a throw-away configuration folder in the TemporaryDirectory of kicad_cli._run_report (its only caller); the user's configuration folder and the project folder are only read (issue 651)",
     ("schematic_diff.py", "materialise"): "writes the .kicad_sch, .kicad_pro and library table bytes of a git revision (from the object database) into a TemporaryDirectory of the tool (issues 98 and 125); a KiCad-file write, but on scratch only, never the caller's project folder (ratchets.toml: kicad_file = true with read_only_reach)"
 }
 _DOTTED_WRITES = {"os.replace", "os.rename", "shutil.move"}

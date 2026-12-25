@@ -1335,13 +1335,15 @@ _VIOLATION_CATEGORIES: dict[str, tuple[str, bool, str]] = {
 def _read_board_constraints(pcb_path: str | Path) -> dict:
     """Read the design constraints DRC will actually enforce, from the
     sibling `.kicad_pro`. Read-only -- this never writes a KiCad file. When the file is
-    missing, unreadable or holds a value of a wrong type, only ``not_read`` with the reason: that
+    missing, unreadable, holds a value of a wrong type or one KiCad does not apply as written, only ``not_read`` with the reason: that
     must not break routing, and must not read as a board without constraints.
     """
     project = Path(pcb_path).with_suffix(".kicad_pro")
     if not project.is_file():
         return {"not_read": f"there is no {project.name}"}
     data, why = rule_files.load_typed(project)
+    if data is not None and (unapplied := rule_files.unapplied_values(data)):
+        data, why = None, f"{project.name} states values KiCad is not shown to apply as written ({unapplied})"
     if data is None:
         return {"not_read": why}
     return data.get("board", {}).get("design_settings", {}).get("rules", {})

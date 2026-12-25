@@ -611,7 +611,7 @@ def propose_testpoint_placement(
         board = _Board(src, write_layer.load(src))
         todo, refused, empty = _select(board, testpoints, nets)
         moves, kept, without = _search(board, todo)
-    except _Incomplete as exc:
+    except (_Incomplete, changed_copper.ProjectNotApplied) as exc:
         return {"status": "incomplete", "revision_token": None, "reason": f"no proposal: {exc}"}
     except Exception as exc:  # noqa: BLE001 - geometry not read is no proposal
         return _error(f"could not read the board: {exc}")

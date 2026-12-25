@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, track_edit, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, rule_files, track_edit, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -75,7 +75,9 @@ def _set_widths(pcb: Path, widths: dict[str, int]) -> None:
 
 def _rule_blocks(src: Path) -> tuple[list[Any], dict]:
     """The custom rules that may limit a widening, and the project data; raises _Refused when unreadable."""
-    data = board_rules._read_project(src.with_suffix(".kicad_pro"))
+    data, why = rule_files.load_clearances(src.with_suffix(".kicad_pro"))
+    if data is None:
+        raise _Refused(why)
     text, problem = board_rules._rules_text(src)
     if problem:
         raise _Refused(f"the .kicad_dru cannot be read: {problem}")

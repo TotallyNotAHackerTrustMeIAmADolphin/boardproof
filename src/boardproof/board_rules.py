@@ -44,7 +44,7 @@ from typing import Any
 
 from kicad_tools.core import project_file as _pf
 
-from boardproof import checkpoint, dru, kicad_cli, raw_geometry, spec_check, write_layer
+from boardproof import checkpoint, dru, kicad_cli, raw_geometry, rule_files, spec_check, write_layer
 from boardproof import verify_board as gate
 
 # request argument -> key under board.design_settings.rules
@@ -1266,6 +1266,9 @@ def propose_board_rules(
     default (``KICAD_RULE_DEFAULTS``), never as unset. A loosening is ``refused`` unless
     ``allow_loosen``; a class value below a board minimum (``incoherent``) is ``refused``
     unless ``allow_incoherent``. Every length is finite and in (0, 100] mm.
+
+    A project with a value KiCad is not shown to apply as written (``rule_files.not_applied``) is ``incomplete``, and a
+    request that would make one (a ``min_clearance`` above 25 mm, say) is an ``error``.
     """
     src = Path(pcb_path)
     if not src.is_file():
@@ -1289,8 +1292,10 @@ def propose_board_rules(
     wanted, classes, problem = _normalise_request(constraints, netclasses, has_pairs=bool(pair_set or pair_remove))
     if problem:
         return {"status": "error", "reason": problem}
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        return {"status": "incomplete", "reason": f"{why}: nothing was proposed. Correct it in KiCad's board setup, then retry"}
     try:
-        data = _read_project(project)
         known = _board_net_names(src)
         dru_name, dru_rules = _custom_rules(src)
     except Exception as exc:  # noqa: BLE001
@@ -1329,6 +1334,8 @@ def propose_board_rules(
                         "a higher-priority class matches it too; raise the priority or narrow the pattern"
                     ),
                 }
+    if unproven := rule_files.not_applied(new):  # the project as it is passed above: only the request brings this
+        return {"status": "error", "reason": f"with the request KiCad is not shown to apply {project.name} as written ({unproven}): nothing was proposed"}
     changes, loosened = _plan(data, new, wanted, classes, known)
     pair_plan = _pair_plan(src, data, new, pair_set, pair_remove, wanted)
     if "error" in pair_plan:

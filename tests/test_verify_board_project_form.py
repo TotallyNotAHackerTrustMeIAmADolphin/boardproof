@@ -222,7 +222,8 @@ def test_pinning_names_the_wrong_type(tmp_path: Path) -> None:
 
 def _projects() -> list[Path]:
     found = [*TESTS.rglob("*.kicad_pro"), *Path("/usr/share/kicad").rglob("*.kicad_pro")]
-    return [p for p in found if rule_files._read_project(p) is not None]
+    faulty = TESTS / "fixtures" / "issue643_cases"  # boards with a fault on purpose; C07 states a class clearance as a text
+    return [p for p in found if faulty not in p.parents and rule_files._read_project(p) is not None]
 
 
 def test_every_project_file_of_the_tests_and_of_kicads_install_has_the_normal_form() -> None:

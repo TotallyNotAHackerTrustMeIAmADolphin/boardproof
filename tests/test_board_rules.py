@@ -637,7 +637,8 @@ def test_non_finite_or_absurd_numbers_never_reach_the_file(board: Path, tmp_path
 
 
 def test_upper_bound_itself_is_accepted(board: Path, tmp_path: Path) -> None:
-    proposal = board_rules.propose_board_rules(board, min_clearance=100.0, output_dir=tmp_path / "rev")
+    """On a class clearance: KiCad drops a ``min_clearance`` above 25 mm (issue 614)."""
+    proposal = board_rules.propose_board_rules(board, netclasses=[{"name": "X", "clearance": 100.0}], output_dir=tmp_path / "rev")
     assert proposal["status"] == "proposed"
 
 

@@ -27,7 +27,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, dru, output_detail, raw_geometry, track_bundles, write_layer
+from boardproof import board_rules, dru, output_detail, raw_geometry, rule_files, track_bundles, write_layer
 from boardproof.edge_loops import point_segment_distance, shape_distance
 
 DEFAULT_JOG_MAX_MM = 1.0
@@ -308,11 +308,13 @@ def _clearance_reader(pcb: Path) -> Any:
     """``required(net_a, net_b) -> (mm or None, reason or None)``: the larger of the board minimum and the two nets'
     net-class clearances (KiCad's resolution, ``board_rules._net_value``); None when the project or a rule is not read."""
     try:
-        data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+        data, why = rule_files.load_clearances(pcb.with_suffix(".kicad_pro"))
         text, problem = board_rules._rules_text(pcb)
-    except Exception as exc:  # noqa: BLE001 - a missing or unreadable project leaves the clearance unknown
-        why = f"the project file could not be read: {exc}"
-        return lambda _a, _b: (None, why)
+    except Exception as exc:  # noqa: BLE001 - an unreadable rules file leaves the clearance unknown
+        data, why = None, str(exc)
+    if data is None:
+        said = f"the clearances of the project could not be read: {why}"
+        return lambda _a, _b: (None, said)
     if problem or (text is not None and any(dru.parse(text)[0::2])):
         return lambda _a, _b: (None, "the board's .kicad_dru holds custom rules; the clearance that applies is not resolved here")
     floor = board_rules._constraint_before(data, "min_clearance")[0] or 0.0

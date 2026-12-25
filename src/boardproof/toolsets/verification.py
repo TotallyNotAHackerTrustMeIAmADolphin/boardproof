@@ -57,7 +57,7 @@ from typing import Any
 import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_rules, dru, write_layer
+from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import passive_distance
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles import (
@@ -144,9 +144,11 @@ def _check_board_rules(board: dict) -> dict:
 
 
 def _footprint_nets(board: Any, pcb_path: Path) -> dict[str, set[dru.NetCtx]]:
-    """Per footprint reference, the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read, so every finding counts as unknown."""
+    """Per footprint reference, the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read or KiCad is not shown to apply them as written, so every finding counts as unknown."""
     try:
-        data = board_rules._read_project(pcb_path.with_suffix(".kicad_pro"))
+        data, why = rule_files.load_clearances(pcb_path.with_suffix(".kicad_pro"))
+        if data is None:
+            raise ValueError(why)
         # kicad_tools names the board edge "board_outline" or "<side>_edge" in a finding; edge items have no net
         edge = {dru.NetCtx("", tuple(board_rules._netclass_chain(data, "")))}
         out: dict[str, set[dru.NetCtx]] = {n: set(edge) for n in ("board_outline", "top_edge", "bottom_edge", "left_edge", "right_edge")}
@@ -1290,7 +1292,8 @@ def build(mcp: MCPServer) -> list[str]:
         whose condition holds replaces earlier values, one that may hold adds a candidate); else the larger net-class clearance of the
         two nets, never below min_clearance, and min_hole_clearance for copper to a hole. Below every candidate is a violation,
         between them rule_dependent (never clear).
-        Status incomplete (never a pass) when a net class or the rules file is unreadable, a zone has no stored fill on a copper layer,
+        Status incomplete (never a pass) when the .kicad_pro or the rules file is unreadable, the .kicad_pro holds a value KiCad is not
+        shown to apply as written (reason names it, nothing is measured), a net class cannot be resolved, a zone has no stored fill on a copper layer,
         or copper graphics are present (not checked).
         Not checked: hole-to-hole, edge, courtyard, silk, creepage, net ties; KiCad's DRC epsilon is not applied (it can flag a hair more).
         """
@@ -1582,8 +1585,8 @@ def build(mcp: MCPServer) -> list[str]:
         segment's line (same width and layer; the better of the two), its smallest copper-edge distance_mm to copper of other
         nets on that layer (tracks, vias, pads, saved zone fill), nearest, required_mm (the larger net-class clearance of the
         two nets, or the board minimum) and status free, blocked (distance 0 or below required_mm) or unknown (an arc, a pad
-        outline not proven, an unreadable item, a .kicad_dru rule or no project file; reasons says which), never free when
-        unknown. Only the piece is measured, not the joints it moves; keepout rule areas are not read, so a free piece may
+        outline not proven, an unreadable item, a .kicad_dru rule, no project file or one with clearances KiCad is not shown
+        to apply as written; reasons says which), never free when unknown. Only the piece is measured, not the joints it moves; keepout rule areas are not read, so a free piece may
         cross a track keepout; copper farther than the largest clearance plus 1 mm is not looked at (distance_mm null).
         Each jog also has in_bundle: true when a track of another net beside straight_piece, at or beyond the pair's
         clearance edge to edge (above 0 when the clearance is unknown), meets report_track_bundles' neighbour test at its
@@ -2113,8 +2116,8 @@ def build(mcp: MCPServer) -> list[str]:
         always): net, kind, basis, tracks, track_widths_mm, default_width_mm, zones, wider_sibling {net, width_mm, class},
         track_width_rules of the .kicad_dru that apply or may apply, assigned_undefined_classes, suggested_class (an existing
         class, or null: define one with propose_board_rules; it is a hint, not applied) and a diffable line.
-        Status: findings, none_found, incomplete (no .kicad_pro of the board's own, an unreadable project, board or rules file, no
-        nets, a netted pad without pintype, a track without width, a net whose class cannot be resolved, a power_nets name or a
+        Status: findings, none_found, incomplete (no .kicad_pro of the board's own, an unreadable project, board or rules file, a
+        project value KiCad is not shown to apply as written, no nets, a netted pad without pintype, a track without width, a net whose class cannot be resolved, a power_nets name or a
         driver_refs reference not on the board: see incomplete_reasons and unmeasured; never none_found) or error (file not found, bad parameter). The name and
         part rules are heuristics: a power net with a signal name and no power pin is missed, a listed net may be a signal.
         A net in any named class is not checked further. Writes nothing. Not verify_board.

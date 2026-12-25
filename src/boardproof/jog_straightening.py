@@ -45,6 +45,7 @@ from boardproof import (
     dru,
     net_groups,
     raw_geometry,
+    rule_files,
     track_bundles,
     write_layer,
 )
@@ -103,7 +104,10 @@ class _NetHold:
 
     def __init__(self, src: Path, nets: set[str], protect: list[str]) -> None:
         self.nets, self.protect = nets, set(protect)
-        self.data = board_rules._read_project(src.with_suffix(".kicad_pro"))
+        data, why = rule_files.load_clearances(src.with_suffix(".kicad_pro"))
+        if data is None:
+            raise ValueError(why)  # not a RawGeometryError: the project is at fault, not the board
+        self.data = data
         text, problem = board_rules._rules_text(src)
         rules, _version, problems = dru.parse(text) if text is not None else ([], None, [])
         if problem or problems:
