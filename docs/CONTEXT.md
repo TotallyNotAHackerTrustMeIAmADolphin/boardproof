@@ -111,7 +111,7 @@ Not to be touched until its stated condition holds. The rung-3 board is frozen u
 _Avoid_: archived, deprecated
 
 **Batch gate**:
-`scripts/batch_gate.py`: runs the full test suite and the linter on a clean committed tree and ends with one line, `BATCH GATE <sha>: GREEN` or `RED`. It is the project's test gate, because there is no hosted CI. Do not confuse it with the acceptance gate, which judges a board.
+`scripts/batch_gate.py`: runs the full test suite and the linter on a clean committed tree and ends with one line, `BATCH GATE <sha>: GREEN` or `RED`. Shared between containers, each runs one shard, and the line that puts the shards together can also say `INCOMPLETE`, which is never a pass. It is the project's test gate, because there is no hosted CI. Do not confuse it with the acceptance gate, which judges a board.
 _Avoid_: CI, acceptance gate
 
 **Known red**:

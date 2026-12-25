@@ -82,6 +82,14 @@ at the start: ...``, build ticket 79), a script that is not at the top of its gi
 interpreter, a log directory or log file that cannot be created, and ``pyproject.toml`` or the
 known-red or known-skips file existing but unreadable (build ticket 88), or the test lock that this gate
 shares with ``scripts/run_tests.py`` being held by another run or unusable (issue 569; the gate does not wait).
+
+The suite shared between containers (issue 674; ``scripts/suite_shards.py``, docs/TESTING.md):
+``--shard k/n`` is this gate with part k of n of the suite; every other check and RED condition stays. Its
+last line is ``BATCH GATE <sha7> SHARD k/n: GREEN|RED (...)``, and it writes its result as a text for one
+issue comment. ``--combine FILE...`` (``-`` is stdin) reads the texts of all shards in a clean checkout of
+the same sha, collects the suite itself and ends with ``BATCH GATE <sha7>: GREEN``, ``RED (...)`` or
+``INCOMPLETE (...)`` (exit code 0, 1, 3): a shard or a test that is missing, double, unreadable or from
+another tree is INCOMPLETE. No line but this one is a verdict on a shared suite.
 """
 
 from __future__ import annotations
@@ -144,6 +152,7 @@ SUITE_MEASURED_PARALLEL_WHEN = "3712fed, quiet machine, 12183 items, issue 159"
 SUITE_TIMEOUT_PARALLEL_S = 19200
 SLOWEST_FILES = 20  # how many test files the gate lists with their summed time
 MAX_WORKERS = 4  # more gives nothing (trial: -n 8 no gain) and one -n 4 run needs about 4-7 GB of RAM
+SHARD_TIMEOUT_MIN_S = 1800  # a shard's suite times out at the suite's timeout / n, but not below this
 WAIT_SLICE_S = 5.0  # default_runner checks the wall-clock deadline this often
 IMPORT_TIMEOUT_S = 120
 COLLECT_TIMEOUT_S = 300
@@ -441,6 +450,7 @@ class Result:
     reasons: list[str] = field(default_factory=list)
     new: list[str] = field(default_factory=list)
     flaky: list[str] = field(default_factory=list)
+    shard: dict = field(default_factory=dict)  # with --shard: what suite_shards.result needs from the run
 
     @property
     def green(self) -> bool:
@@ -453,6 +463,29 @@ IMPORT_PROBE = ("import importlib.metadata as m\n"
                 "try:\n    print('kicad_tools', m.version('kicad-tools'))\n"
                 "except Exception:\n    print('kicad_tools unknown')\n"
                 "import boardproof; print(boardproof.__file__)")
+
+
+def gate_env(root: Path) -> dict:
+    """The environment of the gate's steps, before the router's and ngspice's paths."""
+    env = dict(os.environ)
+    env.pop("BOARDPROOF_TEST_TIMES", None)  # the gate sets it for the suite step only (issue 65)
+    env.pop("BOARDPROOF_TEST_TIMES_ROLE", None)  # an outer run's role (tests/_test_times.py) is never inherited
+    env.pop("PYTEST_ADDOPTS", None)
+    env["PYTHONPATH"] = str(root / "src")
+    env["KICAD_DEMOS_REQUIRED"] = "1"
+    env["KICAD_ROUTING_TOOLS_REQUIRED"] = "1"  # an absent KRT fails its tests, never skips (build ticket 53)
+    return env
+
+
+def collected_ids(output: str) -> list[str]:
+    """The test ids a ``--collect-only -q`` run printed, one per line."""
+    return [line for line in output.splitlines() if re.match(r"\S+\.py::", line)]
+
+
+def whole_file_skips(output: str) -> list[str]:
+    """``file: reason`` of the files a ``--collect-only -rs`` run skipped as a whole. The plain gate is RED for
+    each of them, because the counts of its run differ (``run_faults``)."""
+    return sorted(f"{file}: {reason}" for file, reason in skip_counts(output))
 
 
 def slowest_files(times_path: Path) -> list[str]:
@@ -496,19 +529,15 @@ def run_gate(
     clock: Callable[[], float] = time.monotonic,
     publish_check: Callable[..., list[str]] | None = None,
     workers: int = 1,
+    shard: tuple[int, int] | None = None,
 ) -> Result:
     """``run_id`` prefixes every output file in ``log_dir`` (default: the sha7). ``workers`` above 1
     runs the suite with pytest-xdist ``-n workers --dist worksteal`` and reads its output shapes."""
     res = Result()
     s7 = run_id or sha[:7]
-    env = dict(os.environ)
-    env.pop("BOARDPROOF_TEST_TIMES", None)  # the gate sets it for the suite step only (issue 65)
-    env.pop("BOARDPROOF_TEST_TIMES_ROLE", None)  # an outer run's role (tests/_test_times.py) is never inherited
-    if env.pop("PYTEST_ADDOPTS", None) is not None:
+    env = gate_env(root)
+    if "PYTEST_ADDOPTS" in os.environ:
         say("PYTEST_ADDOPTS is set; ignored for this run")
-    env["PYTHONPATH"] = str(root / "src")
-    env["KICAD_DEMOS_REQUIRED"] = "1"
-    env["KICAD_ROUTING_TOOLS_REQUIRED"] = "1"  # an absent KRT fails its tests, never skips (build ticket 53)
     say(f"env: KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 PYTHONPATH={env['PYTHONPATH']}")
     krt = env.get("KICAD_ROUTING_TOOLS_PATH")
     default_krt = None if krt else default_krt_dir(root)
@@ -634,10 +663,36 @@ def run_gate(
             for f in missing:
                 say(f"  {f}")
 
+    part = None  # with --shard: the ids this run takes
+    if shard:
+        import suite_shards
+
+        suite_ids = sorted(set(collected_ids(collected_text)) - set(collected_ids(_read(net_out))))
+        try:
+            if network is None or all_total is None or len(suite_ids) != all_total - network:
+                raise ValueError(f"{len(suite_ids)} ids read, but {all_total} collected and {network} network-marked")
+            whole = whole_file_skips(collected_text)
+            if whole:  # no test ids: no shard would hold the file, and nobody would judge its skip
+                raise ValueError(f"{len(whole)} file(s) skipped as a whole, so in no shard: {', '.join(whole)}")
+            times = suite_shards.read_times((root / suite_shards.TIMES).read_text(encoding="utf-8"))
+            part = suite_shards.plan(suite_ids, times, shard[1])[shard[0] - 1]
+            if not part:
+                raise ValueError("no test is left for this shard: use fewer shards")
+        except (OSError, ValueError) as exc:
+            res.reasons.append(f"the suite could not be divided: {exc}")
+            say("RED: the suite was not run")
+            return res
+        args_path = log_dir / f"{s7}.shard-args.out"
+        args_path.write_text("\n".join(part) + "\n", encoding="utf-8")
+        say(f"shard {shard[0]}/{shard[1]}: {len(part)} of {len(suite_ids)} tests,"
+            f" {len(set(map(suite_shards.file_of, part)))} files; list {args_path}")
+
     # The suite.
     cmd = [python, "-m", "pytest", "-m", "not network", "-rfEs", "-p", "no:cacheprovider"]
     if workers > 1:  # on the command line, never addopts: EXPECTED_PYTEST_CONFIG stays as reviewed
         cmd += ["-n", str(workers), "--dist", "worksteal"]
+    if part:
+        cmd.append(f"@{args_path}")
     out_path = log_dir / f"{s7}.pytest.out"
     say(f"pytest: {' '.join(cmd)} (timeout {int(suite_timeout)} s), output {out_path}")
     times_path = log_dir / f"{s7}.times.out"  # START/END line per test (issue 65); never a RED reason
@@ -681,6 +736,9 @@ def run_gate(
                 res.reasons.append(f"pytest started {started} workers, not {workers}")
             if network is None or all_total is None:
                 res.reasons.append("the selection cannot be checked: the full or the network collection is unreadable")
+            elif part:
+                if selected != len(part):
+                    res.reasons.append(f"{selected} tests selected by the workers, but the shard has {len(part)}")
             elif selected != all_total - network:
                 res.reasons.append(f"{selected} tests selected by the workers, but {all_total} collected less"
                                    f" {network} network-marked is {all_total - network}")
@@ -695,7 +753,7 @@ def run_gate(
             res.reasons.append("no collected line")
         else:
             _, deselected, _ = collected_counts(coll)
-            if network is not None and deselected != network:
+            if network is not None and deselected != (0 if part else network):
                 res.reasons.append(f"{deselected} deselected, but {network} tests are marked network")
     if rc in (0, 1):  # any other code is RED below
         res.reasons += run_faults(rc, out)
@@ -717,6 +775,18 @@ def run_gate(
         res.reasons.append(f"{len(over)} known skip(s) with more skips than allowed")
         for o in over:
             say(f"  over its maximum: {o}")
+
+    if part:
+        # The evidence of what ran: the START and END lines of tests/_test_times.py, per worker with xdist.
+        ran = suite_shards.read_test_times(
+            _read(p) for p in sorted(log_dir.glob(f"{s7}.times-gw*.out" if workers > 1 else times_path.name)))
+        known_ids = set(suite_ids)
+        ran = {i: s for i, s in ran.items() if i in known_ids}  # not the made-up tests that pytester tests run
+        if set(ran) != set(part):
+            res.reasons.append(f"the per-test times name {len(set(ran) & set(part))} of the shard's {len(part)} tests"
+                               f" and {len(set(ran) - set(part))} others of the suite")
+        res.shard = {"ids": suite_ids, "ran": ran, "failed": sorted(set(failure_ids(out))), "skips": skipped,
+                     "summary": summary or "no summary line", "seconds": took}
 
     ids = failure_ids(out)
     if rc is None:
@@ -1105,7 +1175,7 @@ LOG_KEEP_RUNS = 100  # beyond the newest 100 runs, a run is removed once it is o
 LOG_MIN_AGE_S = 24 * 3600
 _LOG_FILE = re.compile(  # only files the gate names (fullmatch); anything else is never touched
     r"(?P<run>[0-9a-f]{7}(?:-dirty)?(?:-\d{8}-\d{6}-\d+(?:-\d+)?)?)"
-    r"\.(?:log|(?:import|network|collect|pytest|times|lint|rerun-\d+)\.out|times-gw\d+\.out)")
+    r"\.(?:log|(?:import|network|collect|pytest|times|lint|shard-args|shard-result|rerun-\d+)\.out|times-gw\d+\.out)")
 
 
 @dataclass
@@ -1264,12 +1334,29 @@ def _workers(text: str) -> int:
     return value
 
 
-def expected_duration(suite_timeout: float, workers: int = 1) -> str:
+def _shard(text: str) -> tuple[int, int]:
+    import suite_shards
+
+    try:
+        return suite_shards.parse_shard(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _tag(args: argparse.Namespace) -> str:
+    """What stands between the sha and the verdict in every last line of a shard, start failures included."""
+    return " SHARD {}/{}".format(*args.shard) if args.shard else ""
+
+
+def expected_duration(suite_timeout: float, workers: int = 1, shard: tuple[int, int] | None = None) -> str:
     """The line a waiting agent reads to know when a run has hung (fork P11). It names the mode."""
     worst = worst_case_s(suite_timeout)
     tail = (f"the suite times out at {int(suite_timeout)} s and the gate ends at worst about {round(worst / 60)} min"
             " after its start. A run still going after that has hung: stop it and escalate"
             " (fork playbook P11, docs/TESTING.md)")
+    if shard:
+        return (f"expected duration: shard {shard[0]}/{shard[1]}: about a {shard[1]}th of the suite and"
+                f" {OVERHEAD_S} s for the other steps; {tail}")
     if workers > 1:
         quiet = "" if SUITE_MEASURED_PARALLEL_QUIET else "; not yet measured on a quiet machine"
         return (f"expected duration: --workers {workers} (pytest-xdist -n {workers} --dist worksteal): about"
@@ -1288,6 +1375,11 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
     ap.add_argument("--workers", type=_workers, default=MAX_WORKERS,
                     help=f"run the suite with pytest-xdist (-n N --dist worksteal), N from 1 to {MAX_WORKERS} (default"
                          f" {MAX_WORKERS}; 1 is the serial gate, which no longer fits the full suite, issue 159); about 4-7 GB of RAM at 4, so no other 4-worker run at the same time")
+    ap.add_argument("--shard", type=_shard, metavar="K/N",
+                    help="run only part K of N of the suite and write its result for --combine (issue 674)")
+    ap.add_argument("--combine", nargs="+", metavar="FILE",
+                    help="put the results of all shards together (texts with the shards' comments, - for stdin):"
+                         " GREEN, RED or INCOMPLETE, exit code 0, 1 or 3; runs no test")
     ap.add_argument("--publishable-only", action="store_true",
                     help="run only the publishability check over the tracked files (for a push); prints"
                          " PUBLISHABLE: OK or PUBLISHABLE: RED (...) and exits 0 or 1")
@@ -1295,27 +1387,34 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
     args = ap.parse_args(argv)
     if args.timeout is None:
         args.timeout = SUITE_TIMEOUT_S if args.workers == 1 else SUITE_TIMEOUT_PARALLEL_S
+        if args.shard:
+            args.timeout = max(SHARD_TIMEOUT_MIN_S, args.timeout / args.shard[1])
+    if args.combine and (args.shard or args.publishable_only):
+        ap.error("--combine goes with no other mode")
 
     if args.publishable_only:
         reasons = check_publishable_tracked(root, args.python or sys.executable, print)
         print("PUBLISHABLE: OK" if not reasons else f"PUBLISHABLE: RED ({'; '.join(reasons)})")
         return 0 if not reasons else 1
 
+    if args.combine:
+        return combine_shards(args, root, runner)
+
     # A git failure here still ends in a verdict line, never a traceback (build ticket 79).
     s7 = "<unknown>"
     try:
         toplevel = _git("rev-parse", "--show-toplevel", root=root)
         if not same_path(toplevel, root):
-            print(f"BATCH GATE {s7}: RED (script at {root} is not the top of its git tree {toplevel})")
+            print(f"BATCH GATE {s7}{_tag(args)}: RED (script at {root} is not the top of its git tree {toplevel})")
             return 1
         sha, dirty = tree_state(root)
         s7 = sha[:7] + ("-dirty" if dirty else "")
         python = args.python or default_python(root)
     except (subprocess.SubprocessError, OSError) as exc:
-        print(f"BATCH GATE {s7}: RED (could not read the tree at the start: {exc})", flush=True)
+        print(f"BATCH GATE {s7}{_tag(args)}: RED (could not read the tree at the start: {exc})", flush=True)
         return 1
     except StartError as exc:
-        print(f"BATCH GATE {s7}: RED ({exc})", flush=True)
+        print(f"BATCH GATE {s7}{_tag(args)}: RED ({exc})", flush=True)
         return 1
     try:
         with run_lock(root, "batch gate") as fd:
@@ -1323,10 +1422,10 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
                 runner = functools.partial(default_runner, keep_fds=(fd,))
             return _main_locked(args, root, runner, sha, dirty, s7, python)
     except LockBusy as exc:
-        print(f"BATCH GATE {s7}: RED (another test run holds the lock: {exc})", flush=True)
+        print(f"BATCH GATE {s7}{_tag(args)}: RED (another test run holds the lock: {exc})", flush=True)
         return 1
     except StartError as exc:
-        print(f"BATCH GATE {s7}: RED ({exc})", flush=True)
+        print(f"BATCH GATE {s7}{_tag(args)}: RED ({exc})", flush=True)
         return 1
 
 
@@ -1335,12 +1434,12 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
     """The rest of ``main``, while this process holds the test lock."""
     if inside(args.log_dir, root):
         # its new files would change the status (or hide in an ignored path): never a verdict
-        print(f"BATCH GATE {s7}: RED (--log-dir {args.log_dir} lies inside the tree; use a directory outside it)")
+        print(f"BATCH GATE {s7}{_tag(args)}: RED (--log-dir {args.log_dir} lies inside the tree; use a directory outside it)")
         return 1
     try:
         args.log_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        print(f"BATCH GATE {s7}: RED (could not create the log directory {args.log_dir}: {exc})", flush=True)
+        print(f"BATCH GATE {s7}{_tag(args)}: RED (could not create the log directory {args.log_dir}: {exc})", flush=True)
         return 1
     # Gates of several worktrees share the log directory, so each run gets its own file names
     # (sha7, start time, pid); "x" refuses a name another run already holds (build ticket 70).
@@ -1354,10 +1453,10 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
         except FileExistsError:
             continue
         except OSError as exc:
-            print(f"BATCH GATE {s7}: RED (could not create the log {log_path}: {exc})", flush=True)
+            print(f"BATCH GATE {s7}{_tag(args)}: RED (could not create the log {log_path}: {exc})", flush=True)
             return 1
     else:
-        print(f"BATCH GATE {s7}: RED (no free log name for {stem} in {args.log_dir})")
+        print(f"BATCH GATE {s7}{_tag(args)}: RED (no free log name for {stem} in {args.log_dir})")
         return 1
 
     def say(msg: str) -> None:
@@ -1368,7 +1467,7 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
     say(f"batch gate: worktree {root}, HEAD {sha}")
     say(f"interpreter: {python}")
     say(f"log: {log_path}")
-    say(expected_duration(args.timeout, args.workers))
+    say(expected_duration(args.timeout, args.workers, args.shard))
     if args.workers > 1:
         say(f"workers: {args.workers} (pytest-xdist -n {args.workers} --dist worksteal; about 4-7 GB of RAM at 4:"
             " no other 4-worker run at the same time)")
@@ -1385,7 +1484,7 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
         reading = known_skips
         skips_text = known_skips.read_text(encoding="utf-8") if known_skips.exists() else None
     except (OSError, UnicodeDecodeError) as exc:
-        say(f"BATCH GATE {s7}: RED (could not read {reading}: {exc})")
+        say(f"BATCH GATE {s7}{_tag(args)}: RED (could not read {reading}: {exc})")
         log.close()
         return 1
     try:
@@ -1396,13 +1495,65 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
                    known_skips_text=skips_text, tracked_tests=tracked,
                    pyproject_text=pyproject_text,
                    runner=runner, log_dir=args.log_dir, say=say, suite_timeout=args.timeout, run_id=run_id,
-                   workers=args.workers)
+                   workers=args.workers, shard=args.shard)
     # The tree is read again last: an edit, commit or checkout during the run makes it void (ticket 70).
     res.reasons += recheck_tree(root, sha, dirty, say)
     verdict = "GREEN" if res.green else f"RED ({'; '.join(res.reasons)})"
-    say(f"BATCH GATE {s7}: {verdict}")
+    if args.shard:
+        import suite_shards
+
+        if res.shard:
+            record = suite_shards.result(sha=sha, shard=args.shard, clean=not dirty, reasons=res.reasons, **res.shard)
+            result_path = args.log_dir / f"{run_id}.shard-result.out"
+            result_path.write_text(suite_shards.render(record), encoding="utf-8")
+            say(f"shard result: {result_path} (post it: python scripts/issues.py comment <n> --body-file <it>)")
+        else:
+            say("shard result: none, the suite did not run")
+    say(f"BATCH GATE {s7}{_tag(args)}: {verdict}")
     log.close()
     return 0 if res.green else 1
+
+
+def combine_shards(args: argparse.Namespace, root: Path, runner: Runner) -> int:
+    """``--combine``: one verdict from the results of all shards. The sha, the list of tests, the known reds and
+    the known skips come from this checkout, which must be clean; nothing of them is taken from a result."""
+    import suite_shards
+
+    s7, missing, red, results = "<unknown>", [], [], []
+    try:
+        sha, dirty = tree_state(root)
+        s7 = sha[:7]
+        if dirty:
+            missing.append(f"this checkout is not clean ({len(dirty)} paths)")
+        texts = [sys.stdin.read() if f == "-" else Path(f).read_text(encoding="utf-8") for f in args.combine]
+        results, missing_blocks = suite_shards.read_results("\n".join(texts))
+        missing += missing_blocks
+        known = read_known_red((root / KNOWN_RED).read_text(encoding="utf-8"))
+        skips = read_known_skips((root / KNOWN_SKIPS).read_text(encoding="utf-8"))
+        missing += known.problems + skips.problems
+        with tempfile.TemporaryDirectory(prefix="bp-combine-") as tmp:
+            out_path = Path(tmp) / "collect.out"
+            rc = runner([args.python or default_python(root), "-m", "pytest", "--collect-only", "-q", "-rs", "-m", "not network",
+                         "-p", "no:cacheprovider"], gate_env(root), root, COLLECT_TIMEOUT_S, out_path)
+            out = _read(out_path)
+        ids = collected_ids(out)
+        count = next((int(m[1]) for m in map(_COLLECT_ONLY.match, out.splitlines()) if m), None)
+        if rc != 0 or count != len(ids):
+            missing.append(f"this checkout's collection could not be read (rc {rc}, {len(ids)} ids, {count} counted)")
+        whole = whole_file_skips(out)
+        if whole:
+            missing.append(f"this checkout skips {len(whole)} file(s) as a whole: {', '.join(whole)}")
+        more, faults = suite_shards.combine(results, ids, sha, known.ids, lambda c: sum(check_skips(c, skips), []))
+        missing += more
+        missing += recheck_tree(root, sha, dirty, print)
+        red += faults
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError, StartError) as exc:
+        missing.append(f"could not put the shards together: {type(exc).__name__}: {exc}")
+    for r in sorted(results, key=lambda r: r["shard"]):
+        print("shard {}/{}: {} s, {}".format(*r["shard"], r["seconds"], r["summary"]))
+    verdict = f"INCOMPLETE ({'; '.join(missing + red)})" if missing else f"RED ({'; '.join(red)})" if red else "GREEN"
+    print(f"BATCH GATE {s7}: {verdict}", flush=True)
+    return 3 if missing else 1 if red else 0
 
 
 if __name__ == "__main__":

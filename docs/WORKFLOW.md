@@ -68,6 +68,39 @@ description and its list. Limits and models: `CLAUDE.md` P5 and P10.
   stops, without starting a review. After a pause of more than an hour a fresh session goes on from the
   branch and that comment; it follows the next step and does not repeat what is reported as done.
 
+## A full run shared between sessions
+
+The manager orders a full run (`CLAUDE.md` P11) and says the sha, the number of shards n and the issue that takes the results.
+Use an issue with no results of an earlier run on it: a second result of a shard, or one of another sha, makes the run INCOMPLETE.
+
+1. Each of the n sessions checks out exactly that sha, starts `python scripts/batch_gate.py --shard k/n` in the background with
+   its own k, touches nothing until it ends, and posts the file named in the line `shard result: ...` unchanged:
+   `python scripts/issues.py comment <issue> --body-file <file>`. A shard without a result posts its last line instead.
+2. When all n comments are there, one session, on a clean checkout of the same sha, runs
+   `python scripts/issues.py show <issue> | python scripts/batch_gate.py --combine -` and posts the last line.
+3. The manager reads that one line. Only `BATCH GATE <sha7>: GREEN` is a pass; a line with `SHARD k/n` is one part, and
+   `INCOMPLETE` is no result. After a RED or INCOMPLETE run nothing is patched
+   with a second result: the next run is a whole new one, on another issue.
+
+What the lines mean: `docs/TESTING.md`, "The suite shared between containers".
+
+**The text for a session that only runs a shard.** The manager fills in `<sha>`, `<branch>` (that holds the sha), `<k>`, `<n>` and
+`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time (`CLAUDE.md` P5), so n is at most 8.
+The 90 minutes fit n = 8, where the gate ends after 81 minutes at worst; for a smaller n take the worst case the gate prints at its start.
+
+> Run one shard of the full test suite and post its result. Change no file, commit nothing, push nothing, start no agent.
+>
+> 1. In the repository folder: `git fetch origin <branch>`, then `git checkout --detach <sha>`. If `git rev-parse --is-shallow-repository`
+>    prints `true`: `git fetch --unshallow origin` (one test reads an old commit). `git status --short` must print nothing.
+> 2. In the background, with a time limit of 90 minutes, and nothing else beside it until it ends:
+>    `python scripts/batch_gate.py --shard <k>/<n> > /tmp/shard.txt 2>&1`
+> 3. Then post the result, also when the shard is RED:
+>    `python scripts/issues.py comment <issue> --body-file "$(sed -n 's/^shard result: \([^ ]*\) .*/\1/p' /tmp/shard.txt)"`
+>
+> If step 3 finds no file or is refused, post a comment that says `Shard <k>/<n>: no result` and holds the last line of `/tmp/shard.txt`;
+> if that is refused too, only the first part.
+> Never run the shard a second time, and never edit the result. After the comment you are done.
+
 ## Landing
 
 The ticket session lands its own ticket, and only after the manager sent it `LAND`. The manager sends

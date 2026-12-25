@@ -24,6 +24,8 @@ ROLE_ENV = "BOARDPROOF_TEST_TIMES_ROLE"
 
 
 def pytest_sessionstart(session):
+    if os.environ.get(ROLE_ENV, "").partition(":")[0] == str(os.getpid()):
+        return  # a session inside a test of this process (pytester): the worker keeps its role and its file (issue 674)
     config = session.config
     if config.pluginmanager.hasplugin("dsession"):
         role = "controller"
