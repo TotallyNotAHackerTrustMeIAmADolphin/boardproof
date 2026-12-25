@@ -1686,8 +1686,13 @@ def _write_schematic_utf8(
         except _FieldPairingError as exc:
             deferred = exc  # raised after the token and netlist checks, so a damaged text is reported by those first
     if hide_power_references:  # GitHub issue 202: KiCad hides the Reference of every power symbol it places
+        from boardproof import sheet_flags
+
         node = write_layer.parse_string(content)
-        if _hide_power_references(node, set(old_uuids)):
+        stated, left_out = sheet_flags.state_new_symbols(node, set(old_uuids), path)  # GitHub issue 672: KiCad 10 states (in_pos_files ..)
+        if left_out and report is not None:
+            report["position_flag_not_stated"] = left_out
+        if _hide_power_references(node, set(old_uuids)) or stated:
             content = write_layer.serialise(node) + chr(10)
     if proven:  # GitHub issue 607: the copy of a symbol that extends another is the one proven to be KiCad's
         symbol_libs.check_embedded(write_layer.parse_string(content), proven)
@@ -2030,6 +2035,13 @@ def build(mcp: MCPServer) -> list[str]:
         add_symbols and add_labels always hide a # Reference, and set_properties shows one afterwards. Existing symbols
         are not touched.
 
+        In a sheet of file version 20260101 or later (KiCad 10) each new symbol states in_pos_files, as in KiCad: the library
+        symbol's value, yes when that has none. A unit of a multi-unit part already placed in the project takes the value its placed
+        units state; where they differ, state nothing or cannot be read (no one readable project holds the sheet), it states nothing
+        and position_flag_not_stated lists the reference (the key is absent otherwise). An older
+        sheet (project_create writes one) cannot hold it, so there the symbol states nothing; set_symbol_flags sets it and says how
+        to upgrade the sheet.
+
         A spec whose ref (not ending in ?) and unit are already on the sheet is refused as duplicate_reference, nothing written.
 
         Library fields (issue 162): like a symbol placed by hand in KiCad, each new instance takes over every
@@ -2228,7 +2240,8 @@ def build(mcp: MCPServer) -> list[str]:
                                "off_grid_pins lists the pin numbers whose point is off the grid. "
                                "Wire by pin with connect_pins." + ("" if detail else " This answer carries no pin points: "
                                "use connect_pins, get_symbol_pins or detail=true; do not compute them."),
-                  "nets": _nets_shown(stage["nets"], detail), "written": not dry_run, **notice}
+                  "nets": _nets_shown(stage["nets"], detail), "written": not dry_run, **notice,
+                  **{k: stage[k] for k in ("position_flag_not_stated",) if k in stage}}
         return _as_dry_run(result, {"placed": "would_place", "placed_count": "would_place_count", "placed_truncated": "would_place_truncated"}) if dry_run else result
 
     def add_wires(sch_path: str, specs: list[dict], dry_run: bool = False, auto_junction: bool = False) -> dict:
@@ -4648,7 +4661,7 @@ def build(mcp: MCPServer) -> list[str]:
         reading the copy of the other unit, so the netlist may not follow the edit, and the call is then refused
         (write_not_verified, the sheet unchanged); it risks a refusal, not a silent edit that has no effect. A value is a
         string (numbers are not converted). A property is only a field: one named "dnp" or "in_bom" becomes a netlist field and does not set the real
-        flag of the symbol (set_symbol_flags sets in_bom, dnp and on_board). Setting a property the symbol has changes only its value text
+        flag of the symbol (set_symbol_flags sets in_bom, dnp, on_board and in_pos_files). Setting a property the symbol has changes only its value text
         (and its hidden flag when `hidden` is given); its position, font and place in the symbol stay as they
         are. Setting a property the symbol lacks adds it after the last one, at the symbol's own (at) with
         angle 0, hidden unless `hidden` is false; a shown new field sits on the symbol's origin, so move it
@@ -4722,15 +4735,15 @@ def build(mcp: MCPServer) -> list[str]:
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
         root_sch: str | None = None, standalone: bool = False, detail: bool = False,
     ) -> dict:
-        """Set the real flags in_bom, dnp and on_board of placed symbols in one call, and report the previous values.
+        """Set the real flags in_bom, dnp, on_board and in_pos_files of placed symbols in one call, and report the previous values.
         set_properties cannot do this: a field named dnp or in_bom only becomes a netlist field. Use it, for example, for a
         net-tie symbol whose library footprint has exclude_from_bom (KiCad's parity check then reports "exclude from BOM
         differs"): in_bom false.
 
-        items: a list of objects `{reference | uuid, in_bom?, dnp?, on_board?}`; exactly one of reference (exact text) and uuid
+        items: a list of objects `{reference | uuid, in_bom?, dnp?, on_board?, in_pos_files?}`; exactly one of reference (exact text) and uuid
         picks the symbol, and at least one flag is given as true or false (a string such as "yes" is invalid_spec).
         in_bom false keeps the part out of the BOM, dnp true marks it do-not-populate, on_board false keeps it out of the
-        netlist and the board. exclude_from_sim is not offered (no kicad-cli netlist field shows it, so the write could not be
+        netlist and the board, in_pos_files false keeps it out of the position files. exclude_from_sim is not offered (no kicad-cli netlist field shows it, so the write could not be
         read back; invalid_spec). The flags belong to the whole part: the units of a multi-unit part (same reference and
         lib_id, different unit numbers) are set together, whichever unit's uuid or the reference is given, because KiCad
         reads one unit's copy; every unit is listed with its uuid and unit. Several symbols that share a reference but are not
@@ -4739,15 +4752,21 @@ def build(mcp: MCPServer) -> list[str]:
         (root_sch, or the one project within 12 folders above; otherwise root_not_found) unless standalone true (not with
         root_sch) says units on other sheets are not checked (the result then carries part_checked_standalone). Power symbols
         (a Reference starting with #) are refused (power_symbol_flags): they are not in the netlist. A call that would change
-        in_bom or dnp of a symbol that ends off-board is refused (flag_not_verifiable): the netlist then holds no component
+        in_bom, dnp or in_pos_files of a symbol that ends off-board is refused (flag_not_verifiable): the netlist then holds no component
         to show it; set those flags while it is on the board. A symbol without the flag's node (an older sheet format) is
         refused (flag_node_missing) when the call would have to add it; a flag that already has the asked value is reported
         `unchanged`, and when nothing changes the file is not written.
 
+        in_pos_files exists from file version 20260101 (KiCad 10) on. In an older sheet every item that asks for it is refused
+        (file_version_lacks_flag, with version_found and version_needed), because KiCad 9 does not load a sheet that holds it: upgrade
+        the sheet with KiCad 10 (kicad-cli sch upgrade <sheet>, which writes yes for every symbol without it; KiCad 9 cannot open the sheet afterwards), then repeat the call.
+        A symbol without it states nothing: previous is null, and true or false adds it. propose_schematic_import takes over only a stated
+        value.
+
         on_board false removes the component and its pins from the netlist, so the nets change: that is refused with
-        connectivity_changed unless allow_connectivity_change is true. in_bom and dnp never change a net. The netlist of the
+        connectivity_changed unless allow_connectivity_change is true. in_bom, dnp and in_pos_files never change a net. The netlist of the
         edited project (kicad-cli, scratch copy) must show every asked flag, found by the reference of the instance data of
-        each sheet use: in_bom false as exclude_from_bom, dnp true as dnp, on_board false as no component; a mismatch, or a
+        each sheet use: in_bom false as exclude_from_bom, dnp true as dnp, in_pos_files false as exclude_from_pos_files, on_board false as no component; a mismatch, or a
         reference that is not exactly one component, is refused (write_not_verified, check netlist_follows_flags, the sheet
         unchanged). A staged check confirms that every node the call did not select is unchanged, and the written file is read
         back and compared. Everything else of the symbol (fields, position, pins, instance data) stays as it is.
@@ -4755,7 +4774,7 @@ def build(mcp: MCPServer) -> list[str]:
         dry_run true computes and returns the same answer (would_update) and writes nothing; the real call (dry_run false) writes.
         Returns updated: per symbol (a multi-unit part: per unit) its reference, uuid, unit and per asked flag previous, value and
         action (changed, unchanged); count, connectivity and written. A flag node that is absent reads as KiCad's default
-        (in_bom true, on_board true, dnp false).
+        (in_bom true, on_board true, dnp false; in_pos_files: null).
         By default updated (would_update) lists the first 20 rows with updated_count; a cut list also carries updated_truncated,
         updated_by_action and detail_note; detail=true lists every row (issue 608).
 

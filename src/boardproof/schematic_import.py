@@ -101,10 +101,10 @@ FIELDS_SENTENCE = (
     "and remove_extra_fields=true (only with update_fields) removes their other non-mandatory fields. "
     "A new field is hidden on the Fab layer; a field named like a mandatory one blocks the proposal. "
     "flag_differences lists every footprint flag that differs from the schematic (board: the footprint's, for a new footprint "
-    "the library's; written: whether the confirm writes it); schematic null means a placed symbol has no "
-    "in_pos_files token (older files, add_symbols) and so gives no statement: the footprint keeps its exclude_from_pos_files. To "
-    "state it, set 'Exclude from position files' as wanted in KiCad 10's symbol properties and save the sheet (saving writes the token "
-    "for every symbol; kicad-cli sch upgrade --force <sheet> writes yes for every symbol without it), then propose again. With update_fields=true field_changes lists the "
+    "the library's; written: whether the confirm writes it); schematic null means KiCad's netlist does not exclude the part from the position files, but a placed unit of it has no "
+    "in_pos_files token (for example in a sheet older than KiCad 10), or its units contradict each other, and so gives no statement: the footprint keeps its exclude_from_pos_files. To "
+    "state it, call set_symbol_flags with in_pos_files true or false (it refuses a part with units on several sheets: set that one in KiCad; a sheet below file version 20260101 first needs "
+    "kicad-cli sch upgrade <sheet>, which writes yes for every symbol without it; KiCad 9 cannot open the sheet afterwards), then propose again. With update_fields=true field_changes lists the "
     "fields that change on footprints already on the board (null: absent before or removed; the first 20 without detail). "
     "variant_refs lists the parts with design variants: their board (variant ...) nodes are kept and their "
     "variant overrides are not applied (confirm_assembly_variants writes them); one whose board footprint "
@@ -791,16 +791,20 @@ def _units_text(count: int | None) -> str:
 
 
 def _silent_position_flag(tree: Any) -> set[str]:
-    """The references with a placed unit that does not state ``(in_pos_files yes|no)`` (issue 493). KiCad's netlist
-    reads such a symbol as ``yes``; files older than KiCad 10 and symbols placed by ``add_symbols`` lack the token,
-    so there it is no statement that the part belongs into the position files."""
-    stated: set[tuple[str, str]] = set()
+    """The references with a placed unit that does not state ``(in_pos_files yes|no)`` (issue 493), or whose units contradict
+    each other (issue 672). KiCad's netlist reads an absent token as ``yes`` and follows one unit; files older than KiCad 10
+    lack the token, so without an ``exclude_from_pos_files`` in the netlist (which the caller asks first) neither is a
+    statement that the part belongs into the position files."""
+    stated: dict[tuple[str, str], str] = {}
     for sheet in tree.files:
         for symbol in parsed_sheet(tree, sheet).find_children("symbol"):
             values = [n.get_string(0) for n in symbol.find_children("in_pos_files")]
             if values in (["yes"], ["no"]):
-                stated |= {(tree.rel(sheet), u.get_string(0) or "") for u in symbol.find_children("uuid")}
-    return {rec["ref"] for rec in placed_instances(tree) if (rec["sheet"], rec["uuid"]) not in stated}
+                stated |= {(tree.rel(sheet), u.get_string(0) or ""): values[0] for u in symbol.find_children("uuid")}
+    by_ref: dict[str, set[str | None]] = {}
+    for rec in placed_instances(tree):
+        by_ref.setdefault(rec["ref"], set()).add(stated.get((rec["sheet"], rec["uuid"])))
+    return {ref for ref, values in by_ref.items() if None in values or len(values) > 1}
 
 
 def _check_schematic(sch_path: Path, netlist: Any, raw: list[dict], nodes: set[tuple[str, str]]) -> Any:

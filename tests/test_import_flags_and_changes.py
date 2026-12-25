@@ -222,17 +222,18 @@ def test_a_custom_field_named_like_a_flag_is_no_flag() -> None:
 
 
 def test_a_part_states_the_position_flag_only_when_each_of_its_units_does(monkeypatch) -> None:
-    sheet = parse_string('(kicad_sch (symbol (in_pos_files yes) (uuid "a")) (symbol (uuid "b")) (symbol (in_pos_files yes) (uuid "c")))')
-    records = [{"ref": r, "sheet": "s", "uuid": u} for r, u in (("U1", "a"), ("U1", "b"), ("U2", "c"))]
+    sheet = parse_string('(kicad_sch (symbol (in_pos_files yes) (uuid "a")) (symbol (uuid "b")) (symbol (in_pos_files yes) (uuid "c")) (symbol (in_pos_files no) (uuid "d")))')
+    records = [{"ref": r, "sheet": "s", "uuid": u} for r, u in (("U1", "a"), ("U1", "b"), ("U2", "c"), ("U3", "c"), ("U3", "d"))]
     monkeypatch.setattr(si, "placed_instances", lambda tree: records)
     monkeypatch.setattr(si, "parsed_sheet", lambda tree, path: sheet)
     tree = type("Tree", (), {"files": ["s"], "rel": staticmethod(str)})()
-    assert si._silent_position_flag(tree) == {"U1"}
+    assert si._silent_position_flag(tree) == {"U1", "U3"}  # U1 has a silent unit, the units of U3 contradict each other
 
 
 def test_the_texts_name_the_lists_and_the_skill_names_the_swap() -> None:
     assert "exclude_from_pos_files" in si.FIELDS_SENTENCE and "flag_differences" in si.FIELDS_SENTENCE
-    assert "gives no statement" in si.FIELDS_SENTENCE and "kicad-cli sch upgrade --force" in si.FIELDS_SENTENCE
+    assert "gives no statement" in si.FIELDS_SENTENCE and "call set_symbol_flags with in_pos_files" in si.FIELDS_SENTENCE
+    assert "kicad-cli sch upgrade <sheet>" in si.FIELDS_SENTENCE and "KiCad 9 cannot open the sheet afterwards" in si.FIELDS_SENTENCE  # issue 672
     assert "field_changes" in si.FIELDS_SENTENCE and "copper_under_new_pads" in si.SWAP_SENTENCE
     for text in (si.SWAP_SENTENCE, si._copper_under_new_pads.__doc__):  # what the chamfered-pad test measures
         assert "may import" in text and "is not measured" in text
