@@ -2061,7 +2061,9 @@ def build(mcp: MCPServer) -> list[str]:
         status not_calculated without a figure and is named in incomplete_reasons. A large ground net can take a minute per path at 2
         percent; paths of one net in one call share their mesh, so ask them together, with a larger time_limit_s if your client waits that long, or a larger tolerance_percent.
         image_dir: also write one PNG per copper layer for each measured path, with its current density in A/mm2 from the same
-        solution, one scale for all its layers, and the current and tolerance in the picture (images per path). For looking, no evidence: use the figures.
+        solution, one scale for all its layers, and the current and tolerance in the picture (images per path); and board_map: one PNG per
+        copper layer of the whole board with the highest density of all measured paths, each at its own current_a (not added up); copper thinner than a pixel is drawn one pixel wide. Paths
+        without a figure are named in it and in missing_paths. For looking, no evidence: use the figures.
 
         Not included (see not_checked): self-heating and temperature rise, solder, leads and contacts, filled vias, other loads on the
         net, etching and plating spread. Terminals are ideal (one potential over the pad), so a made board can read higher.

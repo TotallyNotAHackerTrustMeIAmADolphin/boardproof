@@ -526,6 +526,8 @@ NON_KICAD_RAW = {
     ("copper_resistance.py", "_limited"): "the JSON request and the output of the child process in the call's own TemporaryDirectory (issue 704)",
     ("copper_resistance.py", "_pictures"): "current density PNGs into the call's own TemporaryDirectory (issue 704)",
     ("copper_resistance.py", "_publish"): "moves the finished current density PNGs from there into the caller's image_dir (issue 704)",
+    ("copper_resistance.py", "_Maps._drawn"): "current density maps of the whole board (PNG) into the call's own TemporaryDirectory (issue 738)",
+    ("current_density_map.py", "BoardMap.draw"): "Pillow image save into a BytesIO in memory (issue 738)",
     ("current_density_view.py", "draw"): "Pillow image save into a BytesIO in memory (issue 704)",
     ("board_routing_view.py", "_picture"): "Pillow image save into a BytesIO in memory (issue 635)",
     ("board_routing_view.py", "render_board_routing"): "the routing view PNGs in the caller's output directory (issue 635)",

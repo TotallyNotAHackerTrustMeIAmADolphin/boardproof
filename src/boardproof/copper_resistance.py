@@ -409,7 +409,7 @@ def _bad_request(pcb_path: Any, paths: Any, copper_temp_c: Any, via_plating_um: 
 
 def calculate(request: dict, stage: Path, done: Callable[[dict], None]) -> dict:
     """The report of a checked request. ``done`` gets each part as soon as it is final: ``{"parameters": ...}`` once the board is
-    read, then ``{"path": i, "row": ..., "why": [...]}``, a second time with its pictures. PNGs go to ``stage`` under their names."""
+    read, then ``{"path": i, "row": ..., "why": [...]}``, a second time with its pictures, then ``{"board_map": ...}`` with the paths so far. PNGs go to ``stage`` under their names."""
     src, paths, copper_um = Path(request["pcb_path"]), request["paths"], request["copper_um"]
     copper_temp_c, via_plating_um, tolerance_percent = request["copper_temp_c"], request["via_plating_um"], request["tolerance_percent"]
     try:
@@ -454,6 +454,8 @@ def calculate(request: dict, stage: Path, done: Callable[[dict], None]) -> dict:
     done({"parameters": parameters})
     parts: dict[int, dict] = {}
     store = MeshStore()
+    board_map: dict | None = None
+    maps = _Maps(root, layers, [n for n in read.values() if not n.reasons], paths, stage, f"{src.stem}-map", _fingerprint(board_mark, request)) if request["pictures"] else None
     for i, path in enumerate(paths):
         net = read[path["net"]]
         why = list(dict.fromkeys([*unconfirmed.get(path["net"], []), *net.reasons]))
@@ -470,30 +472,69 @@ def calculate(request: dict, stage: Path, done: Callable[[dict], None]) -> dict:
         if request["pictures"]:
             if subject:  # the figures are safe before the drawing starts
                 done({"path": i, "row": {**row, "images": []}, "why": [*why, _NO_PICTURES]})
+            seen = None
             try:
-                row["images"] = _pictures(subject, stage, f"{src.stem}-path{i}-{path['net']}", _fingerprint(board_mark, request, i)) if subject else []
+                seen = subject() if subject else None
+                row["images"] = _pictures(seen, stage, f"{src.stem}-path{i}-{path['net']}", _fingerprint(board_mark, request, i)) if seen else []
             except Exception as exc:  # noqa: BLE001 - the figures stand without a picture
                 row["images"] = []
                 why = [*why, f"the pictures could not be drawn: {type(exc).__name__}: {exc}"]
         parts[i] = {"path": i, "row": row, "why": why}
         done(parts[i])
-    return _report(paths, parts, parameters, "")
+        if maps and seen:
+            board_map = maps.after(i, seen)
+            done({"board_map": board_map})
+    return _report(paths, parts, parameters, "", board_map, request["pictures"])
+
+
+class _Maps:
+    """The pictures of the whole board (issue 738), drawn anew after each path so that a time limit leaves the last whole ones."""
+
+    def __init__(self, root: Any, layers: list[str], nets: list[cw._Net], paths: list[dict], stage: Path, name: str, mark: str) -> None:
+        self.asked, self.stage, self.name, self.mark = (root, layers, nets), stage, name, mark
+        self.names = [f"paths[{i}] {p['net']} {p['current_a']:g} A" for i, p in enumerate(paths)]
+        self.map: Any = None
+        self.shown: list[int] = []
+        self.failed = ""
+
+    def after(self, i: int, subject: Any) -> dict:
+        if not self.failed:
+            try:
+                return self._drawn(i, subject)
+            except Exception as exc:  # noqa: BLE001 - the figures stand without a map
+                self.failed = f"it could not be drawn: {type(exc).__name__}: {exc}"
+        return {"paths": [], "images": [], "failed": self.failed}  # half a map would be read as a whole one
+
+    def _drawn(self, i: int, subject: Any) -> dict:
+        from boardproof.current_density_map import BoardMap
+
+        if self.map is None:
+            root, layers, nets = self.asked
+            self.map = BoardMap(layers, raw_geometry.read_board_outline(root), nets)
+        self.map.add(subject)
+        self.shown.append(i)
+        images = []
+        for layer, data, about in self.map.draw([self.names[k] for k in self.shown], [n for k, n in enumerate(self.names) if k not in self.shown]):
+            file = f"{re.sub(r'[^A-Za-z0-9._+-]', '_', self.name)[:120]}-{layer}-{self.mark}-{len(self.shown)}.png"
+            (self.stage / file).write_bytes(data)
+            images.append({"png": file, **about})
+        return {"paths": list(self.shown), "images": images}
 
 
 _NO_PICTURES = "its pictures were not finished"
 
 
-def _fingerprint(board_mark: str, request: dict, i: int) -> str:
-    """In the name of a picture, so that one of another board state or other parameters is never taken for it."""
-    asked = json.dumps([request["paths"][i], *(request[k] for k in ("copper_temp_c", "via_plating_um", "copper_um", "tolerance_percent"))], sort_keys=True)
+def _fingerprint(board_mark: str, request: dict, i: int | None = None) -> str:
+    """In the name of a picture, so that one of another board state or other parameters is never taken for it. None: all paths."""
+    asked = json.dumps([request["paths"] if i is None else request["paths"][i], *(request[k] for k in ("copper_temp_c", "via_plating_um", "copper_um", "tolerance_percent"))], sort_keys=True)
     return hashlib.sha256((board_mark + asked).encode()).hexdigest()[:8]
 
 
-def _pictures(subject: Callable[[], Any], stage: Path, name: str, mark: str) -> list[dict]:
+def _pictures(subject: Any, stage: Path, name: str, mark: str) -> list[dict]:
     from boardproof import current_density_view
 
     out = []
-    for layer, data, about in current_density_view.draw(subject()):
+    for layer, data, about in current_density_view.draw(subject):
         file = f"{re.sub(r'[^A-Za-z0-9._+-]', '_', name)[:120]}-{layer}-{mark}.png"
         (stage / file).write_bytes(data)
         out.append({"png": file, **about})
@@ -502,38 +543,61 @@ def _pictures(subject: Callable[[], Any], stage: Path, name: str, mark: str) -> 
 
 def _publish(report: dict, stage: Path, folder: Path) -> None:
     """Move the pictures the report names to the caller's folder; one that cannot be moved is taken out of the report and named."""
-    from boardproof.current_density_view import NOTE
+    from boardproof import current_density_map, current_density_view
 
-    for i, row in enumerate(report.get("paths", [])):
+    holders = [(f"paths[{i}] {row['net']}: the picture", row, "images_note", current_density_view.NOTE) for i, row in enumerate(report.get("paths", []))]
+    if "board_map" in report:
+        holders.append(("the map of the whole board: the picture", report["board_map"], "board_map_note", current_density_map.NOTE))
+    for what, holder, key, note in holders:
         moved = []
-        for image in row.get("images", []):
+        for image in holder.get("images", []):
             try:
                 folder.mkdir(parents=True, exist_ok=True)
                 shutil.move(stage / image["png"], folder / image["png"])
             except OSError as exc:
-                report["incomplete_reasons"].append(f"paths[{i}] {row['net']}: the picture of {image['layer']} was not written: {exc}")
+                report["incomplete_reasons"].append(f"{what} of {image['layer']} was not written: {exc}")
                 report["status"] = "incomplete"
             else:
                 moved.append({**image, "png": str(folder / image["png"])})
-        if "images" in row:
-            row["images"] = moved
-            report["images_note"] = NOTE
+        if "images" in holder:
+            holder["images"] = moved
+            report[key] = note
 
 
 def _asked(request: dict) -> dict:
     return {k: request[k] for k in ("copper_temp_c", "via_plating_um", "tolerance_percent")}
 
 
-def _report(paths: list[dict], parts: dict[int, dict], parameters: dict, missing: str) -> dict:
+def _whole_board(rows: list[dict], board_map: dict | None, missing: str) -> tuple[dict, list[str]]:
+    """(``board_map`` of the answer, what is incomplete about it): every path that is not in the map is named with its status."""
+    found = {"paths": [], "images": [], **(board_map or {})}
+    failed = found.pop("failed", "")
+    absent = [(i, row) for i, row in enumerate(rows) if i not in found["paths"]]
+    found["missing_paths"] = [{"path": i, "net": row["net"], "status": row["status"]} for i, row in absent]
+    measured = [f"paths[{i}] {row['net']}" for i, row in absent if row["status"] == "measured"]
+    if not any(row["status"] == "measured" for row in rows):
+        found["reason"] = "no path was measured, so there is nothing to draw"
+    elif measured:
+        why = failed or missing or "it was not drawn"
+        return found, [f"{', '.join(measured)}: not in the map of the whole board: {why}"]
+    return found, []
+
+
+def _report(paths: list[dict], parts: dict[int, dict], parameters: dict, missing: str, board_map: dict | None = None, pictures: bool = False) -> dict:
     """The answer from the finished parts; a path without one is ``not_calculated`` because of ``missing``."""
     rows, reasons = [], []
     for i, path in enumerate(paths):
         part = parts.get(i, {"row": {**path, **_EMPTY, "status": "not_calculated"}, "why": [f"not calculated: {missing}"]})
         rows.append(part["row"])
         reasons.extend(f"paths[{i}] {path['net']}: {w}" for w in part["why"])
+    whole = {}
+    if pictures:
+        whole["board_map"], lacking = _whole_board(rows, board_map, missing)
+        reasons.extend(lacking)
     return {
         "status": "incomplete" if reasons else "measured",
         "paths": rows,
+        **whole,
         "incomplete_reasons": reasons,
         "parameters": parameters,
         "accuracy": ("resistance_range_mohm holds the resistance of the drawn model (a lower and an upper bound were calculated); "
@@ -570,6 +634,7 @@ def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
             if not late:
                 raise
     parts: dict[int, dict] = {}
+    board_map = None
     parameters = _asked(request)
     for line in (parts_file.read_text(encoding="utf-8") if parts_file.is_file() else "").splitlines(keepends=True):
         if not line.endswith("\n"):
@@ -579,6 +644,8 @@ def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
             return part["report"]
         if "parameters" in part:
             parameters = part["parameters"]
+        elif "board_map" in part:
+            board_map = part["board_map"]
         else:
             parts[part["path"]] = part
     if late:
@@ -588,4 +655,4 @@ def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
         missing = f"the calculation ended early (exit code {child.returncode}{': ' + tail[0] if tail else ''})"
     for part in parts.values():
         part["why"] = [f"{w}: {missing}" if w == _NO_PICTURES else w for w in part["why"]]
-    return _report(request["paths"], parts, parameters, missing)
+    return _report(request["paths"], parts, parameters, missing, board_map, request.get("pictures", False))

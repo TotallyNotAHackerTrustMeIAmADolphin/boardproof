@@ -151,7 +151,7 @@ PATHS = [{"net": "VCC", "source": ["J1.1"], "sink": ["J2.1"], "current_a": 10}, 
 DONE = {**PATHS[0], "status": "measured", "resistance_mohm": 9.0, "resistance_range_mohm": [8.9, 9.1], "loss_w": 0.9, "voltage_drop_mv": 90.0, "tightest_spots": []}
 
 
-def limited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, limit: float = 1.5, part: dict | None = None) -> tuple[dict, float]:
+def limited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, limit: float = 1.5, part: dict | None = None, pictures: bool = False) -> tuple[dict, float]:
     """``_limited`` with a stand-in for the worker that hands over ``part`` for the first path and then does ``body``."""
     script = tmp_path / "worker.py"
     lines = [json.dumps({"parameters": {"copper_um_from": "stackup"}}), json.dumps(part or {"path": 0, "row": DONE, "why": []})]
@@ -161,7 +161,7 @@ def limited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, limit: f
     folder = tmp_path / "work"
     folder.mkdir()
     began = time.monotonic()
-    request = {"pcb_path": "x.kicad_pcb", "paths": PATHS, "copper_temp_c": 20.0, "via_plating_um": 20.0, "tolerance_percent": 2.0}
+    request = {"pcb_path": "x.kicad_pcb", "paths": PATHS, "copper_temp_c": 20.0, "via_plating_um": 20.0, "tolerance_percent": 2.0, "pictures": pictures}
     return cr._limited(request, folder, limit, began), time.monotonic() - began
 
 
@@ -213,7 +213,7 @@ def test_the_real_worker_gives_the_same_report_and_leaves_nothing_behind(tmp_pat
     here, there = (cr.report_copper_resistance(pcb, PATHS, time_limit_s=limit, image_dir=str(tmp_path / name)) for limit, name in ((None, "a"), (100, "b")))
     assert (here["parameters"].pop("time_limit_s"), there["parameters"].pop("time_limit_s")) == (None, 100)
     assert there["status"] == "measured"
-    assert json.dumps(there).replace(str(tmp_path / "b"), str(tmp_path / "a")) == json.dumps(here)
+    assert json.dumps(there).replace(json.dumps(str(tmp_path / "b"))[1:-1], json.dumps(str(tmp_path / "a"))[1:-1]) == json.dumps(here)
     for one, two in zip(here["paths"], there["paths"], strict=True):
         assert [Path(i["png"]).read_bytes() for i in one["images"]] == [Path(i["png"]).read_bytes() for i in two["images"]]
     assert list(scratch.iterdir()) == []
@@ -379,7 +379,7 @@ def test_the_figures_are_handed_over_before_the_drawing_and_the_mark_is_of_the_b
         report = cr.calculate(request(pcb), tmp_path, parts.append)
         monkeypatch.undo()
         assert before[-1]["row"]["resistance_mohm"] == report["paths"][0]["resistance_mohm"] and before[-1]["why"] == [cr._NO_PICTURES]
-        assert parts[-1]["why"] == []
+        assert [p for p in parts if "path" in p][-1]["why"] == []
         names.append([i["png"] for i in report["paths"][0]["images"]])
     assert names[0] == names[1]
 

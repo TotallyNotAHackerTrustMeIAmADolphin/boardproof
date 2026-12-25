@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,39 +92,57 @@ def headline(layer: str, um: float | None, carries: bool, highest: float) -> str
     return f"{layer}{f', {um:.4g} um copper' if um else ''}: {seen if carries else 'no current of this path on this layer'}"
 
 
-def _map(subject: Subject, layer: str, box: tuple, per_mm: float, top: float) -> tuple[Any, float]:
-    """(the picture of one layer, the highest density of a pixel in it)."""
+def size_px(box: tuple, per_mm: float) -> tuple[int, int]:
+    """(width, height) of a picture of ``box``."""
+    width, height = (max(1, math.ceil((box[i + 2] - box[i]) * per_mm)) for i in (0, 1))
+    return width, height
+
+
+def _px(ring: Any, box: tuple, per_mm: float) -> list[tuple[float, float]]:
+    return [((x - box[0]) * per_mm - 0.5, (y - box[1]) * per_mm - 0.5) for x, y in ring.coords]
+
+
+def ground(copper: Any, box: tuple, per_mm: float) -> np.ndarray:
+    """The pixels of ``copper`` in the colour of copper without a value, on white."""
     from PIL import Image, ImageDraw
 
-    width, height = (max(1, math.ceil((box[i + 2] - box[i]) * per_mm)) for i in (0, 1))
-    image = Image.new("RGB", (width, height), _WHITE)
+    image = Image.new("RGB", size_px(box, per_mm), _WHITE)
     draw = ImageDraw.Draw(image)
-
-    def px(ring: Any) -> list[tuple[float, float]]:
-        return [((x - box[0]) * per_mm - 0.5, (y - box[1]) * per_mm - 0.5) for x, y in ring.coords]
-
-    for piece in _outlines(subject.copper[layer]):
-        draw.polygon(px(piece.exterior), fill=_STILL)
+    for piece in _outlines(copper):
+        draw.polygon(_px(piece.exterior, box, per_mm), fill=_STILL)
         for hole in piece.interiors:
-            draw.polygon(px(hole), fill=_WHITE)
-    pixels = np.array(image)
-    highest = 0.0
+            draw.polygon(_px(hole, box, per_mm), fill=_WHITE)
+    return np.array(image)
+
+
+def samples(subject: Subject, layer: str, box: tuple, per_mm: float) -> Iterator[tuple[slice, slice, np.ndarray]]:
+    """(rows, columns, A/mm2 at the pixel centres, 0 beside the mesh) for every mesh of ``layer`` with current of this path."""
+    width, height = size_px(box, per_mm)
     for mesh in _carrying(subject, layer):
         x0, y0, x1, y1 = mesh.sheet.copper.bounds
         cols = np.arange(max(0, math.floor((x0 - box[0]) * per_mm)), min(width, math.ceil((x1 - box[0]) * per_mm)))
         rows = np.arange(max(0, math.floor((y0 - box[1]) * per_mm)), min(height, math.ceil((y1 - box[1]) * per_mm)))
         gx, gy = np.meshgrid((cols + 0.5) / per_mm + box[0], (rows + 0.5) / per_mm + box[1])
         flow = sc.flow_at(mesh, np.column_stack([gx.ravel(), gy.ravel()]) - mesh.origin).reshape(gx.shape)
-        density = flow * subject.current_a / subject.thickness_mm[layer]
-        part = pixels[rows[0]: rows[-1] + 1, cols[0]: cols[-1] + 1]
-        part[flow > 0] = colours(density[flow > 0], top)
+        yield slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1), flow * subject.current_a / subject.thickness_mm[layer]
+
+
+def _map(subject: Subject, layer: str, box: tuple, per_mm: float, top: float) -> tuple[Any, float]:
+    """(the picture of one layer, the highest density of a pixel in it)."""
+    from PIL import Image, ImageDraw
+
+    pixels = ground(subject.copper[layer], box, per_mm)
+    highest = 0.0
+    for rows, cols, density in samples(subject, layer, box, per_mm):
+        part = pixels[rows, cols]
+        part[density > 0] = colours(density[density > 0], top)
         highest = max(highest, float(density.max()))
     image = Image.fromarray(pixels)
     draw = ImageDraw.Draw(image)
     for shapes, colour in zip(subject.ends.get(layer, ([], [])), (_SOURCE, _SINK), strict=True):
         for shape in shapes:
             for piece in _outlines(shape):
-                draw.line(px(piece.exterior), fill=colour, width=2)
+                draw.line(_px(piece.exterior, box, per_mm), fill=colour, width=2)
     for number, spot in enumerate(subject.spots, 1):
         if spot["layer"] == layer:
             x, y = (spot["x_mm"] - box[0]) * per_mm, (spot["y_mm"] - box[1]) * per_mm

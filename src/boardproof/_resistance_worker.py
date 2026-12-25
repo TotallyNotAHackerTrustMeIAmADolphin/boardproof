@@ -14,8 +14,18 @@ import threading
 from pathlib import Path
 
 
-def _end_with_parent() -> None:
-    while os.read(0, 4096):  # not through sys.stdin, whose lock would be held when the interpreter ends
+def _private_stdin() -> int:
+    """The pipe from the parent under a number of its own; standard input itself becomes empty. On Windows a waiting read on
+    standard input blocks whatever else asks for that handle: the import of numpy never came back (issue 738)."""
+    pipe = os.dup(0)
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    return pipe
+
+
+def _end_with_parent(pipe: int) -> None:
+    while os.read(pipe, 4096):  # not through sys.stdin, whose lock would be held when the interpreter ends
         pass
     if os.name != "nt" and os.getpgrp() == os.getpid():
         os.killpg(os.getpid(), signal.SIGKILL)
@@ -23,7 +33,7 @@ def _end_with_parent() -> None:
 
 
 def main(folder: Path) -> None:
-    threading.Thread(target=_end_with_parent, daemon=True).start()
+    threading.Thread(target=_end_with_parent, args=(_private_stdin(),), daemon=True).start()
     from boardproof.copper_resistance import calculate
 
     request = json.loads((folder / "request.json").read_text(encoding="utf-8"))

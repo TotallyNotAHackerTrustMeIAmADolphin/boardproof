@@ -147,6 +147,14 @@ note = "Issue 704: the request (JSON) for the child process, in the call's own T
 
 [[raw_write]]
 file = "copper_resistance.py"
+function = "_Maps._drawn"
+kind = "write_bytes"
+code = '''(self.stage / file).write_bytes(data)'''
+kicad_file = false
+note = "Issue 738: each current density map of the whole board, a PNG drawn in memory with Pillow, into the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_resistance.py"
 function = "_pictures"
 kind = "write_bytes"
 code = '''(stage / file).write_bytes(data)'''
@@ -636,6 +644,13 @@ function = "_picture"
 kind = "save"
 code = '''_with_strip(canvas.image, legend).save(data, format='PNG')'''
 note = "Issue 635: Pillow image save of the routing picture into a BytesIO in memory; not a KiCad file."
+
+[[high_level_save]]
+file = "current_density_map.py"
+function = "BoardMap.draw"
+kind = "save"
+code = '''sheet.save(data, format='PNG')'''
+note = "Issue 738: Pillow image save of a current density map of the whole board into a BytesIO in memory; not a KiCad file."
 
 [[high_level_save]]
 file = "current_density_view.py"
