@@ -109,30 +109,55 @@ _TWO_ITEM_CONSTRAINTS = frozenset({
 })
 
 
-def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> list[dict]:
+class _RulesUnreadable(ValueError):
+    """The board's rules cannot be read; the message names the file and the reason."""
+
+
+def _custom_rules(path: Path) -> tuple[list[tuple[Any, Any]], str | None]:
+    """``([(rule, constraint)], why)`` of the board's ``.kicad_dru``, all of it as ``dru.parse`` reads it, and why the file is
+    not readable as KiCad loads it (any problem ``dru.parse`` names, as for the tools that move tracks), or None. A value
+    that is not read is None in its constraint, never a guess."""
+    from boardproof import board_rules, dru
+
+    dru_path = path.with_suffix(dru.DRU_SUFFIX)
+    if not os.path.lexists(dru_path):
+        return [], None
+    try:
+        text, why = board_rules._rules_text(path)
+        if text is None:
+            return [], why or f"{dru_path.name} is not a file that can be read"
+        rules, _version, problems = dru.parse(text)
+    except Exception as exc:  # noqa: BLE001 - whatever the parser raises, the rules are not known
+        return [], f"{dru_path.name} cannot be read: {exc}"
+    return ([(r, c) for r in rules for c in r.constraints],
+            f"{dru_path.name} is not readable as KiCad loads it: {'; '.join(map(str, problems))}" if problems else None)
+
+
+def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float, acknowledged: bool = False) -> list[dict]:
     """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
     clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
     caller's ``floor``), its source, and whether a conditioned or layer custom rule may change it
-    (``checked`` false, ``may_be_overridden_by``). A project that is absent or not applied as written, or an unreadable
-    ``.kicad_dru``: every pair at the floor, not checked. Any other failure raises, so that nothing is moved on it."""
+    (``checked`` false, ``may_be_overridden_by``). Every failure raises, so that nothing is moved on it: ``_RulesUnreadable``
+    for a project that is absent or not applied as written and for an unreadable ``.kicad_dru``. With ``acknowledged``
+    an absent project (KiCad then applies its built-in class clearance) and an unreadable ``.kicad_dru`` leave every
+    pair not checked instead, at the largest clearance that is known."""
     from boardproof import board_rules
-    from boardproof.manufacturing_profiles.board_rules import _to_mm, find_rule_files, read_custom_rules
+    from boardproof.manufacturing_profiles.board_rules import BUILTIN_DEFAULTS, _to_mm
     from boardproof.toolsets.verification import _footprint_nets, _key, _may_touch
 
-    data, why = rule_files.load_clearances(path.with_suffix(".kicad_pro"))
-    nets = _footprint_nets(board, path)
-    custom: list[dict] = []
-    if data is not None and (dru_path := find_rule_files(path)[1]):
-        try:
-            custom = read_custom_rules(dru_path)
-        except Exception as exc:  # noqa: BLE001 - whatever the parser raises, the rules are not known
-            data, why = None, str(exc)
+    project = path.with_suffix(".kicad_pro")
+    absent = not os.path.lexists(project)  # a folder or a dangling link of that name is there, and unreadable
+    data, why = ({}, f"there is no {project.name} beside {path.name}") if absent else rule_files.load_clearances(project)
     if data is None:
-        return [{"refs": [a, b], "class_pair": None, "clearance_mm": floor, "source": "caller_floor", "checked": False,
-                 "reason": f"board rules unreadable, packed at the caller value: {why}"} for a, b in zip(ordered, ordered[1:], strict=False)]
-    if not nets:
+        raise _RulesUnreadable(why)
+    custom, unread = _custom_rules(path)
+    why = "; ".join(w for w in (why, unread) if w)
+    if why and not acknowledged:
+        raise _RulesUnreadable(why)
+    nets = _footprint_nets(board, path)
+    if not nets and not absent:
         raise ValueError("the nets of the footprints' pads could not be resolved to net classes")
-    fp_clear = {
+    fp_clear = dict.fromkeys(ordered, (BUILTIN_DEFAULTS["clearance_mm"], "kicad_default")) if absent else {
         ref: max(
             ((v, f"netclass:{cls}") for ctx in nets[_key(ref)] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
              if v is not None),
@@ -142,26 +167,25 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> lis
     }
     board_min = max(
         [_to_mm(data.get("board", {}).get("design_settings", {}).get("rules", {}).get("min_clearance")) or 0.0]
-        + [r.get("min_mm") or 0.0 for r in custom
-           if r.get("constraint_type") == "clearance" and not r.get("condition") and not r.get("layer")]
+        + [c.min_mm or 0.0 for r, c in custom if c.kind == "clearance" and not r.condition and not r.layer]
     )
     # a two-item rule other than plain clearance (courtyard, physical, hole, creepage ...) is not packed for:
     # wherever it may apply, conditioned or not, the pair is not checked (issue 378 review)
-    conditioned = [r for r in custom if r.get("condition") or r.get("layer")
-                   or r.get("constraint_type") in _TWO_ITEM_CONSTRAINTS - {"clearance"}]
+    conditioned = [(r, c) for r, c in custom if r.condition or r.layer or c.kind in _TWO_ITEM_CONSTRAINTS - {"clearance"}]
     pairs = []
     for a, b in zip(ordered, ordered[1:], strict=False):
         value, source = max([fp_clear[a], fp_clear[b], (board_min, "board_minimum"), (floor, "caller_floor")],
                             key=lambda vs: vs[0])
         names = list(dict.fromkeys(
-            r.get("name") for r in conditioned
-            if r.get("layer")
-            or (r.get("constraint_type") not in _TWO_ITEM_CONSTRAINTS and "B." in (r.get("condition") or ""))
-            or _may_touch(r.get("condition"), [a, b], nets)
+            r.name for r, c in conditioned
+            if r.layer
+            or (c.kind not in _TWO_ITEM_CONSTRAINTS and "B." in (r.condition or ""))
+            or _may_touch(r.condition, [a, b], nets)
         ))
-        pair = {"refs": [a, b], "class_pair": "|".join(sorted(s.split(":", 1)[1] for s in (fp_clear[a][1], fp_clear[b][1]))),
-                "clearance_mm": value, "source": source, "checked": not names}
-        pairs.append(pair | ({"may_be_overridden_by": names} if names else {}))
+        pair = {"refs": [a, b], "class_pair": None if absent else "|".join(sorted(s.split(":", 1)[1] for s in (fp_clear[a][1], fp_clear[b][1]))),
+                "clearance_mm": value, "source": source, "checked": not names and not why}
+        pairs.append(pair | ({"may_be_overridden_by": names} if names else {})
+                     | ({"reason": f"board rules unreadable, packed at the largest clearance that is known: {why}"} if why else {}))
     return pairs
 
 
@@ -1510,14 +1534,18 @@ def build(mcp: MCPServer) -> list[str]:
                 "locked_skipped": locked_skipped, **collision}
 
     @_fail_closed
-    def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False) -> dict:
+    def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False,
+                                acknowledge_unreadable_rules: bool = False) -> dict:
         """Tighten spacing between an already-aligned row/column of
         footprints toward the board's clearance per neighbouring pair: the largest net-class
         clearance of their pad nets, the board minimum and unconditioned custom clearance
         rules, with min_clearance_mm as a floor only (issue 378). A pair a conditioned or layer
         custom rule, or a two-item rule of another type than clearance, may change is not checked (pairs[].checked false, may_be_overridden_by) and
-        makes the answer partial; so do a board without a .kicad_pro and an unreadable .kicad_dru (every pair at the floor). A .kicad_pro
-        that is unreadable or states clearances KiCad is not shown to apply as written gives incomplete with the reason, nothing is moved.
+        makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, it refuses
+        (board_rules_unreadable, naming the file and the reason) and moves nothing; acknowledge_unreadable_rules=true packs anyway,
+        never closer than the clearances that are known (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum,
+        readable custom rules), every pair not checked. A .kicad_pro that is unreadable or states clearances KiCad is not shown to
+        apply as written is refused with the argument too, nothing is moved.
         Verifies the result with pcb_check_collisions before returning
         (evidence-gated -- if the packed result still collides, that's
         reported, not silently accepted). The answer also carries the courtyard collisions in which
@@ -1553,8 +1581,9 @@ def build(mcp: MCPServer) -> list[str]:
                               "unlock them with lock_footprints (locked=false) or leave them out: nothing was moved"}
 
         project = path.with_suffix(".kicad_pro")
-        if project.is_file() and (why := rule_files.load_clearances(project)[1]):
-            return {"status": "incomplete", "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
+        if os.path.lexists(project) and (why := rule_files.load_clearances(project)[1]):
+            return {"status": "incomplete", "code": "board_rules_unreadable",
+                    "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
 
         boxes, refused_boxes = _hull_boxes(path, refs)
         if refused_boxes is not None:
@@ -1569,7 +1598,11 @@ def build(mcp: MCPServer) -> list[str]:
         ordered = sorted(refs, key=lambda r: (boxes[r][0][ai_min] + boxes[r][0][ai_max]) / 2)
 
         try:
-            pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
+            pairs = _pack_pairs(path, board, ordered, min_clearance_mm, acknowledge_unreadable_rules)
+        except _RulesUnreadable as exc:
+            return {"status": "incomplete", "code": "board_rules_unreadable",
+                    "reason": f"the clearances to pack at are not known: {exc}: nothing was moved. "
+                              "Repair or add the file, or pass acknowledge_unreadable_rules=true to pack at the clearances that are known"}
         except Exception as exc:  # noqa: BLE001 - a clearance that is not known moves nothing
             return {"status": "incomplete",
                     "reason": f"the clearances to pack at could not be resolved ({type(exc).__name__}: {exc}): nothing was moved"}
@@ -2688,7 +2721,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

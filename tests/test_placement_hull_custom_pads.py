@@ -55,7 +55,7 @@ def test_hull_covers_the_primitives_of_a_custom_pad(tmp_path: Path) -> None:
 def test_pack_spaces_by_the_custom_pad_reach(tmp_path: Path) -> None:
     path = _board(tmp_path)
     _make_custom(path, "C1", POLY)
-    assert _fns()["pack_footprints_densely"](path, ["C1", "C2"], min_clearance_mm=0.2)["status"] in ("ok", "partial")
+    assert _fns()["pack_footprints_densely"](path, ["C1", "C2"], min_clearance_mm=0.2, acknowledge_unreadable_rules=True)["status"] in ("ok", "partial")
     xs = _raw_xs(path)
     # C1's reach to the right is 1.585 + 3.0 beyond its origin, C2's hull starts 2.335 left of its origin
     assert xs["C2"] - xs["C1"] == pytest.approx(1.585 + 3.0 + 2.335 + 0.2, abs=1e-3)

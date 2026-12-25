@@ -232,14 +232,17 @@ def test_packing_moves_nothing_when_its_own_lookup_fails(
     assert ("KeyError" if nets else "could not be resolved to net classes") in result["reason"]
 
 
-def test_packing_keeps_to_the_floor_beside_an_unreadable_rules_file(board: Path) -> None:
+def test_packing_keeps_to_the_class_clearance_beside_an_unreadable_rules_file(board: Path) -> None:
     from kicad_tools.schema import PCB
 
     # broken on purpose; a test-local .kicad_dru under tmp_path is the tolerated exception of P2
     write_layer.save_bytes(b"(version 1", board.with_suffix(".kicad_dru"), verify=lambda _p: None)
     model = PCB.load(board)
-    [pair] = placement._pack_pairs(board, model, [f.reference for f in model.footprints][:2], 0.1)
-    assert (pair["checked"], pair["clearance_mm"]) == (False, 0.1) and "board rules unreadable" in pair["reason"]
+    refs = [f.reference for f in model.footprints][:2]
+    with pytest.raises(placement._RulesUnreadable, match="kicad_dru"):
+        placement._pack_pairs(board, model, refs, 0.1)
+    [pair] = placement._pack_pairs(board, model, refs, 0.1, True)
+    assert (pair["checked"], pair["clearance_mm"]) == (False, 0.6) and "board rules unreadable" in pair["reason"]
 
 
 def _repository_projects() -> list[Path]:

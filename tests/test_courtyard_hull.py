@@ -237,7 +237,7 @@ def _raw_xs(path: str) -> dict[str, float]:
 
 
 def test_pack_keeps_the_pads_apart_not_only_the_courtyards(board_with_wide_pads: str) -> None:
-    result = _fns()["pack_footprints_densely"](board_with_wide_pads, ["C1", "C2", "C3"], min_clearance_mm=0.2)
+    result = _fns()["pack_footprints_densely"](board_with_wide_pads, ["C1", "C2", "C3"], min_clearance_mm=0.2, acknowledge_unreadable_rules=True)
     assert result["status"] in ("ok", "partial"), result  # partial: a pad gap of exactly 0.2 mm reads 0.1999.. in the DRC
     xs = _raw_xs(board_with_wide_pads)
     # a pitch of the pad hull (4.67) plus the clearance, never the 3.2 mm courtyard plus the clearance

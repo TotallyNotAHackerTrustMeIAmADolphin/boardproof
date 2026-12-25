@@ -122,12 +122,21 @@ def test_a_check_that_cannot_run_says_not_measured_and_has_no_count(board_with_t
 # --- pack_footprints_densely ----------------------------------------------------------------------
 
 
-def test_pack_reports_the_collisions_it_causes(board_with_three_chips):
+def _pack_overlapping(monkeypatch, gap: float) -> None:
+    """The tool never packs below a known clearance (issue 656), so an overlap is made through its pair list."""
+    monkeypatch.setattr(placement_toolset, "_pack_pairs", lambda _p, _b, ordered, *_a: [
+        {"refs": [a, b], "class_pair": None, "clearance_mm": gap, "source": "test", "checked": False}
+        for a, b in zip(ordered, ordered[1:], strict=False)])
+
+
+def test_pack_reports_the_collisions_it_causes(board_with_three_chips, monkeypatch):
     tools = _tools()
     tools["align_footprints"](board_with_three_chips, ["R1", "R2", "R3"], "y", "center")
-    result = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"], min_clearance_mm=-0.5)
+    with monkeypatch.context() as patched:
+        _pack_overlapping(patched, -0.5)
+        result = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"])
     assert result["collision_check"] == "measured" and result["collisions_count"] >= 1, result
-    ok = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"], min_clearance_mm=0.5)
+    ok = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"], min_clearance_mm=0.5, acknowledge_unreadable_rules=True)
     assert ok["collisions_count"] == 0 and ok["collision_check"] == "measured"
 
 
@@ -211,15 +220,17 @@ def _packed_row(tmp_path: Path, chip_footprint: Path) -> str:
     return str(path)
 
 
-def test_an_unclean_pack_lists_every_collision(tmp_path, chip_footprint):
+def test_an_unclean_pack_lists_every_collision(tmp_path, chip_footprint, monkeypatch):
+    _pack_overlapping(monkeypatch, -0.9)
     path = _packed_row(tmp_path, chip_footprint)
     refs = [f"R{i + 1}" for i in range(22)]
-    result = _tools()["pack_footprints_densely"](path, refs, min_clearance_mm=-0.9)
+    result = _tools()["pack_footprints_densely"](path, refs)
     assert result["status"] == "partial" and result["collisions_count"] > 20, result
     assert len(result["collisions"]) == result["collisions_count"] and "collisions_truncated" not in result
 
 
 def test_a_pack_whose_verification_failed_lists_every_collision(tmp_path, chip_footprint, monkeypatch):
+    _pack_overlapping(monkeypatch, -0.9)
     path = _packed_row(tmp_path, chip_footprint)
     refs = [f"R{i + 1}" for i in range(22)]
     real, calls = write_layer.load_pcb, []
@@ -231,7 +242,7 @@ def test_a_pack_whose_verification_failed_lists_every_collision(tmp_path, chip_f
         return real(p)
 
     monkeypatch.setattr(write_layer, "load_pcb", second_fails)
-    result = _tools()["pack_footprints_densely"](path, refs, min_clearance_mm=-0.9)
+    result = _tools()["pack_footprints_densely"](path, refs)
     assert "verification failed" in result["reason"] and result["collisions_count"] > 20, result
     assert len(result["collisions"]) == result["collisions_count"]
 
