@@ -218,27 +218,96 @@ def test_the_placement_file_of_every_fab_is_read(fab):
     assert offset is not None and offset.agrees(SHIFT) and offset.unit_nm == 100
 
 
-def test_two_real_exports_with_another_drill_origin_match_by_their_offset(tmp_path):
+def _key(origin) -> str:
+    """The header line pcbnew/pcbplot.cpp (10.0.9) writes: PX%xPY%x of the origin, or Original."""
+    return "%TF.SameCoordinates," + ("Original" if origin is None else "PX{:x}PY{:x}".format(*(v % 2**32 for v in origin))) + "*%"
+
+
+def _keyed(tmp_path: Path, old, new, at=SHIFT, **odd) -> dict:
+    """Two sets whose Gerbers, an empty layer among them, name the origins ``old`` and ``new``; ``odd``: another key of an existing file."""
+    names = {"led-F_Cu.gtl": _gerber, "led-Edge_Cuts.gm1": _gerber,
+             "led-B_Paste.gbp": lambda _at=OLD: "%TF.SameCoordinates,Original*%\n%FSLAX46Y46*%\n%MOMM*%\nM02*\n"}
+    sides = [{n: make(where).replace(_key(None), _key(odd.get(n, key) if side == "old" else key)) for n, make in names.items()}
+             for side, where, key in (("old", OLD, old), ("new", at, new))]
+    return poc.compare_order_files(_set(tmp_path / "old", **sides[0]), _set(tmp_path / "new", at, **sides[1]))
+
+
+A, B = (-10_000_000, 120_000_000), (100_000_000, 180_000_000)  # B - A gives SHIFT: page Y points down
+
+
+# KiCad takes the key from the board's stored setting, also for files plotted from the page origin: it says nothing of the offset
+@pytest.mark.parametrize(("old", "new"), [(A, B), (None, B), (A, None), (B, B), (A, (B[0] + 1, B[1]))])
+def test_the_origin_named_in_the_gerber_headers_is_no_difference_of_its_own(tmp_path, old, new):
+    item = _keyed(tmp_path, old, new)
+    assert item["state"] == "no_findings" and item["origin_offset_mm"] == {"x": -110.0, "y": 60.0}, item
+    assert ("led-B_Paste.gbp" in item["shifted"]) is (old != new)
+    assert ("nothing else differs in them but the origin key in the Gerber headers" in item["reasons"][0]) is (old != new)
+
+
+@pytest.mark.parametrize(("old", "new", "odd", "why"), [
+    (None, B, {"led-B_Paste.gbp": A}, "do not all hold the same pair of origin keys"),
+    (None, B, {"led-B_Paste.gbp": B}, "do not all hold the same pair of origin keys"),
+])
+def test_a_header_that_contradicts_the_other_files_proves_nothing(tmp_path, old, new, odd, why):
+    item = _keyed(tmp_path, old, new, **odd)
+    assert item["state"] == "findings" and "origin_offset_mm" not in item and why in " ".join(item["reasons"]), item["reasons"]
+
+
+def test_a_difference_in_the_origin_key_alone_is_said_to_be_one(tmp_path):
+    item = _keyed(tmp_path, None, B, at=OLD)
+    [said] = [r for r in item["reasons"] if "differ only in KiCad's origin key" in r]
+    assert item["state"] == "findings" and "apart from dates and the KiCad version, which are not compared here" in said
+    (tmp_path / "x").mkdir()
+    assert not any("only in KiCad's origin key" in r for r in _match(tmp_path / "x", **{"led-PTH.drl": _drill(move=1000)})["reasons"])
+
+
+def test_two_origin_lines_in_one_gerber_are_not_read():
+    text = _gerber().replace(_key(None), _key(A) + "\n" + _key(B))
+    with pytest.raises(order_file_shift.NotRead, match="second origin key"):
+        order_file_shift.offset_between(text, text, "gerber")
+
+
+@pytest.mark.parametrize(("first", "stored", "page", "offset"), [
+    (None, "no", False, (-110.0, 60.0)), (None, "yes", False, (-110.0, 60.0)), ((20.0, 30.0), "yes", False, (-90.0, 30.0)),
+    ((110.0, 60.0), "yes", True, (-110.0, 60.0)), ((20.0, 30.0), "yes", True, (-110.0, 60.0)),  # existing files plotted from the page origin
+])
+def test_two_real_exports_with_another_drill_origin_match_by_their_offset(tmp_path, first, stored, page, offset):
     """The two kicad-cli calls of the package export and this project's placement file, side by side to save time."""
     for name in "ab":
         copy_fixture(ROOT / "tests" / "fixtures" / NAME, tmp_path / name, ignore=shutil.ignore_patterns("build.py"))
-    root = write_layer.load(tmp_path / "b" / f"{NAME}.kicad_pcb")
-    root.find("setup").append(SExp.list("aux_axis_origin", 110.0, 60.0))
-    write_layer.save(root, tmp_path / "b" / f"{NAME}.kicad_pcb")
+    for name, origin in (("a", first), ("b", (110.0, 60.0))):
+        root = write_layer.load(tmp_path / name / f"{NAME}.kicad_pcb")
+        setup = root.find("setup")
+        if origin:
+            setup.append(SExp.list("aux_axis_origin", *origin))
+        params = setup.find("pcbplotparams")
+        if params is None:
+            params = SExp.list("pcbplotparams")
+            setup.append(params)
+        if params.find("useauxorigin") is not None:
+            params.remove(params.find("useauxorigin"))
+        params.append(SExp.list("useauxorigin", SExp.atom(stored)))
+        write_layer.save(root, tmp_path / name / f"{NAME}.kicad_pcb")
 
     def export(name: str) -> dict:
         pcb, out = tmp_path / name / f"{NAME}.kicad_pcb", tmp_path / f"out_{name}"
         out.mkdir()
-        for args in (["gerbers", "--use-drill-file-origin", "--layers", "F.Cu,F.Mask,Edge.Cuts"],
-                     ["drill", "--drill-origin", "plot", "--excellon-separate-th"]):
+        from_page = page and name == "a"
+        for args in (["gerbers", *([] if from_page else ["--use-drill-file-origin"]), "--layers", "F.Cu,F.Mask,B.Paste,Edge.Cuts"],
+                     ["drill", "--drill-origin", "absolute" if from_page else "plot", "--excellon-separate-th"]):
             assert kicad_cli._run(["pcb", "export", *args, "-o", f"{out}/", str(pcb)]).returncode == 0
-        rows, _ = fab_assembly.placements(write_layer.load(pcb), set())
+        root = write_layer.load(pcb)
+        if from_page:
+            root.find("setup").remove(root.find("setup").find("aux_axis_origin"))
+        rows, _ = fab_assembly.placements(root, set())
         (out / "cpl_jlcpcb.csv").write_text(fab_assembly.cpl_csv(rows, "jlcpcb"), encoding="utf-8", newline="")
         return poc.collect(out)
 
     with ThreadPoolExecutor(2) as pool:
         item = poc.compare_order_files(*pool.map(export, "ab"))
-    assert item["state"] == "no_findings" and item["origin_offset_mm"] == {"x": -110.0, "y": 60.0}, item
+    assert item["state"] == "no_findings" and item["origin_offset_mm"] == dict(zip("xy", offset, strict=True)), item
+    gerber = (tmp_path / "out_b" / f"{NAME}-F_Cu.gtl").read_text(encoding="utf-8")
+    assert _key(None if stored == "no" else (110_000_000, 60_000_000)) in gerber
     assert {"cpl_jlcpcb.csv", f"{NAME}-PTH.drl", f"{NAME}-F_Cu.gtl"} <= set(item["shifted"])
 
 

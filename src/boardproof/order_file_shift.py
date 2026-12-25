@@ -9,6 +9,11 @@ hold it, because it could carry a position. Listed is what kicad-cli 10.0.9 writ
 in mm, Excellon in mm with a decimal point) and the placement columns of this project's export. Arc centres (I, J) are
 relative and count as "everything else". Measured forms: docs/ARCHITECTURE.md, "Pre-order check".
 
+``TF.SameCoordinates`` in a Gerber header is a key KiCad makes from the board's stored plot settings (``pcbnew/pcbplot.cpp``,
+10.0.9): the drill/place origin where they use it and neither of its coordinates is 0, else ``Original``. ``kicad-cli`` writes
+it whichever origin it plots from, so it neither proves nor refutes an offset: only the coordinates do. It is therefore no
+difference of its own, but all Gerbers of a set must carry the same pair (``origin_key``, checked by the caller).
+
 A Gerber holds the exact offset. A drill or placement number is rounded to its last digit by itself, so there the
 difference may miss the offset by less than one last digit, and only when the offset is no multiple of that digit.
 """
@@ -105,6 +110,20 @@ _G_MACRO = re.compile(r"%AM[^*%]+\*(?:[^%]*\*%)?")
 _G_POINT = re.compile(r"X(-?\d+)Y(-?\d+)((?:I-?\d+J-?\d+)?D0[123]\*)")
 
 
+_ORIGIN_KEY = re.compile(r"^%TF\.SameCoordinates,(?:Original|PX[0-9a-f]{1,8}PY[0-9a-f]{1,8})\*%$", re.MULTILINE)
+_ANY_ORIGIN = "%TF.SameCoordinates,*%"
+
+
+def origin_key(text: str) -> str | None:
+    """The line of a Gerber that holds KiCad's key for the origin, None without one."""
+    key = _ORIGIN_KEY.search(text)
+    return key[0] if key else None
+
+
+def without_origin_key(text: str) -> str:
+    return _ORIGIN_KEY.sub(_ANY_ORIGIN, text)
+
+
 def _gerber(text: str) -> Content:
     points: list[tuple[int, int]] = []
     rest: list[str] = []
@@ -121,6 +140,10 @@ def _gerber(text: str) -> Content:
             known_format = True
         elif line == "%MOMM*%":
             metric = True
+        elif _ORIGIN_KEY.fullmatch(line):
+            if _ANY_ORIGIN in rest:
+                raise NotRead(f"line {number} holds a second origin key")
+            line = _ANY_ORIGIN
         elif _G_MACRO.fullmatch(line):
             in_macro = not line.endswith("%")
         elif not _G_EQUAL.fullmatch(line):

@@ -886,13 +886,16 @@ async def test_every_parameter_of_the_tool_reaches_the_check_that_takes_it(tmp_p
         await client.call_tool("run_pre_order_check", {
             "pcb_path": str(pcb), "output_dir": str(tmp_path / "order"), "parity": "required", "parity_reason": "why", "baseline_path": "b.json",
             "manufacturer": "eurocircuits", "layer_count": 2, "copper_weight_oz": 2.0, "config_id": "cfg", "schematic_path": str(pcb.with_suffix(".kicad_sch")),
-            "order_files_dir": str(tmp_path / "old"), "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90.0}, "power_nets": ["VCC"],
+            "order_files_dir": str(tmp_path / "old"), "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90.0},
+            "position_offsets": {"C1": [0.0, 1.0]}, "subtract_soldermask": True, "order_file_names": {"bom": "parts.csv"}, "power_nets": ["VCC"],
             "time_limit_s": 1200, "detail": True})
     graded = seen["verify_board"]
     assert (graded["parity"], graded["parity_reason"], graded["baseline_path"], graded["time_limit_s"]) == ("required", "why", "b.json", 1200)
     export = seen["export_manufacturing_package"]
     assert export["args"] == (pcb, tmp_path / "order") and export["schematic_path"] == pcb.with_suffix(".kicad_sch")
     assert (export["manufacturer"], export["lcsc_overrides"], export["rotation_corrections"]) == ("eurocircuits", {"R1": "C1"}, {"C1": 90.0})
+    assert (export["position_offsets"], export["subtract_soldermask"]) == ({"C1": [0.0, 1.0]}, True)
+    assert seen["compare_order_files"]["args"][3] == {"bom_jlcpcb.csv": "parts.csv"}
     assert seen["check_decoupling_placement"]["power_nets"] == ["VCC"]
     assert seen["_fab_choice"]["args"][1:] == (2, 2.0, "cfg")
     assert "gerbers.zip:led-F_Cu.gtl" in [w for copies in seen["compare_order_files"]["args"][0]["files"].values() for w, _, _ in copies]

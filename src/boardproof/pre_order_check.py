@@ -22,7 +22,8 @@ different boards.
 Order files are compared by file name, zip members included, line by line. Left out of the comparison: dates, and
 the name and GUID of the Gerber project id. The revision in the project id stays in. A pair that differs only in
 the KiCad version that wrote it is a warning. Files whose coordinates all lie one offset apart match only as a whole set
-(``_origin``, ``order_file_shift``).
+(``_origin``, ``order_file_shift``). An existing BOM or placement file with another name is compared only under the name the
+caller gives (``order_file_names``), and subtracted soldermask is an option of the fresh export, never a tolerance (issue 705).
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")
 ITEMS = ("board_gate", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
          "revision_marking", "order_files", "order_files_match")
 MAY_NOT_APPLY = ("decoupling_distance", "order_files_match")
+RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
 NOTE = ("status is the state of the worst item, not a verdict on the board: only a verify_board PASS (item board_gate) "
         "counts for the board. no_findings means only that the listed checks found nothing.")
@@ -588,18 +590,27 @@ def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]
     found: dict[str, tuple[order_file_shift.Offset, bool]] = {}
     unread: list[str] = []
     kinds: set[str] = set()
+    empty: dict[str, bool] = {}  # Gerbers without a coordinate: where, and whether another KiCad version wrote them
+    keys: dict[tuple[str | None, str | None], str] = {}  # the pairs of origin keys, and the first file with each
     for name, where, old, kind, new in pairs:
+        if kind == "gerber":
+            before, after = (order_file_shift.origin_key(comparable(data, kind, version=False)) for data in (old, new))
+            keys.setdefault((before, after), where)
         if kind == "job" or (kind == "table" and re.search("bom", name, re.IGNORECASE)
                              and not any(order_file_shift.has_positions(data.decode("latin-1")) for data in (old, new))):
             continue  # they hold no coordinates and are compared as they are
         kinds.add(kind)
         try:
             offset = order_file_shift.offset_between(*(comparable(data, kind, version=False) for data in (old, new)), kind)
+            versions = [_VERSION_LINE.findall(comparable(data, kind, version=True)) if kind != "table" else [] for data in (old, new)]
             if offset is not None:
-                versions = [_VERSION_LINE.findall(comparable(data, kind, version=True)) if kind != "table" else [] for data in (old, new)]
                 found[where] = (offset, versions[0] != versions[1])
+            elif kind == "gerber":
+                empty[where] = versions[0] != versions[1]
         except order_file_shift.NotRead as exc:
             unread.append(f"{where}: {exc}")
+    if len(keys) > 1 and any(before != after for before, after in keys):
+        unread.append(f"the headers of the Gerbers do not all hold the same pair of origin keys: for example {' and '.join(list(keys.values())[:2])}")
     groups, without = order_file_shift.origins({where: offset for where, (offset, _) in found.items()})
     unread += [f"{where}: its coordinates do not all differ by one offset" for where in without]
     offsets = {where: (order_file_shift.mm(own), found[where][1]) for own, places in groups for where in places}
@@ -621,20 +632,55 @@ def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]
     if why:
         return offsets, [("findings", f"{len(places)} existing order file(s) are shifted by {named(own)} against the fresh ones, but that is not proven "
                                       f"for every file, so they count as different: {why[0]}")], False
+    offsets |= {where: (order_file_shift.mm(own), other) for where, other in empty.items()}  # equal but for the origin key
     rounded = " to the last digit of the drill and placement files" if any(o % found[w][0].unit_nm for w in places for o in own) else ""
+    header = " but the origin key in the Gerber headers (TF.SameCoordinates)" if any(before != after for before, after in keys) else ""
     return offsets, [("no_findings", f"the existing order files hold the same data from another origin: every coordinate of the Gerber, drill and placement "
-                                     f"files is shifted by {named(own)}{rounded} (fresh minus existing, Y up) and nothing else differs in them. Each set is complete in itself and the two must not be mixed: "
+                                     f"files is shifted by {named(own)}{rounded} (fresh minus existing, Y up) and nothing else differs in them{header}. Each set is complete in itself and the two must not be mixed: "
                                      "a fresh drill file with the existing Gerbers puts the holes beside the pads")], True
 
 
-def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail: bool = True) -> dict[str, Any]:
-    """The item ``order_files_match`` for two ``collect`` results."""
+def _other_names(names: dict[str, str], existing: dict[str, Any], fresh: dict[str, Any]) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """``(used, parts)``: the pairs of ``names`` ({fresh name: existing name}) that can be compared, and what to say of all of them."""
+    used: dict[str, str] = {}
+    parts: list[tuple[str, str]] = []
+    unread = {PurePosixPath(where.rsplit(":", 1)[-1].replace("\\", "/")).name for where in existing["other"]}
+    for new, old in names.items():
+        if new not in fresh["files"]:
+            why = f"there is no fresh {new}"
+        elif old != new and old in fresh["files"]:
+            why = "that is the name of another fresh file"
+        elif old not in existing["files"]:
+            why = "that file is not read as an order file" if old in unread else (
+                "it was not found, and not everything in the folder could be read" if existing["problems"] else "no such file is in the folder")
+        else:
+            used[new] = old
+            continue
+        parts.append(("incomplete", f"order_file_names gives {old} for {new}, but {why}"))
+    if used:
+        parts.append(("no_findings", "compared under the names given in order_file_names: " + ", ".join(f"{old} as {new}" for new, old in used.items())))
+    return used, parts
+
+
+def _is_silkscreen(kind: str, data: bytes) -> bool:
+    return kind == "gerber" and re.search(rb"^%TF\.FileFunction,Legend,", data, re.MULTILINE) is not None
+
+
+def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail: bool = True, names: dict[str, str] | None = None,
+                        subtracted: bool | None = None) -> dict[str, Any]:
+    """The item ``order_files_match`` for two ``collect`` results. ``names``: {fresh file name: other name of the existing one}.
+    ``subtracted``: whether the fresh Gerbers were exported with subtracted soldermask; it is only named, never allowed for."""
     parts: list[tuple[str, str]] = [("incomplete", p) for p in (*existing["problems"], *fresh["problems"])]
+    used, said_of_names = _other_names(names or {}, existing, fresh)
+    parts += said_of_names
+    if subtracted:
+        parts.append(("no_findings", "the fresh Gerbers were exported with subtract_soldermask"))
+    matched = {*fresh["files"], *used.values()}
     if not fresh["files"]:
         parts.append(("incomplete", "there are no fresh order files to compare with"))
     if not existing["files"]:
         parts.append(("incomplete", "the folder holds no Gerber, drill, BOM or placement file"))
-    unmatched = [(name, where, kind) for name, copies in existing["files"].items() if name not in fresh["files"] for where, kind, _ in copies]
+    unmatched = [(name, where, kind) for name, copies in existing["files"].items() if name not in matched for where, kind, _ in copies]
     loose = sorted(where for name, where, kind in unmatched if kind == "table" and not _TABLE_NAME.search(name))
     not_compared = [*existing["other"], *loose]
     unknown = [*_undecided(existing["other"]), *loose]
@@ -643,7 +689,8 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     same, version_only, different, pairs = [], [], [], []
     for name, copies in sorted(fresh["files"].items()):
         new, kind = copies[0][2], copies[0][1]
-        for where, old_kind, old in existing["files"].get(name, []):
+        # a file that has the usual name counts beside the one the caller names: neither is passed over
+        for where, old_kind, old in [c for n in dict.fromkeys((name, used.get(name, name))) for c in existing["files"].get(n, [])]:
             pairs.append((name, where, old, kind, new))
             if comparable(old, old_kind, version=True) == comparable(new, kind, version=True):
                 same.append(where)
@@ -652,7 +699,7 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
             else:
                 different.append({"file": where, "first_differences": _first_differences(
                     comparable(old, old_kind, version=False), comparable(new, kind, version=False))})
-    missing = sorted(set(fresh["files"]) - set(existing["files"])) if existing["files"] else []
+    missing = sorted(set(fresh["files"]) - set(existing["files"]) - set(used)) if existing["files"] else []
     extra = sorted(where for _, where, _ in unmatched if where not in loose) if fresh["files"] else []
     shifted: list[str] = []
     offset = None
@@ -670,6 +717,16 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
         else:
             different = [{**d, "offset_mm": offsets[d["file"]][0]} if d["file"] in offsets else d for d in different]
     if different:
+        unexplained = {d["file"] for d in different if "offset_mm" not in d}
+        content = [_is_silkscreen(kind, new) for _, where, old, kind, new in pairs if where in unexplained and not (kind == "gerber" and len(
+            {order_file_shift.without_origin_key(comparable(data, kind, version=False)) for data in (old, new)}) == 1)]
+        if not content and len(unexplained) == len(different):
+            parts.append(("findings", "apart from dates and the KiCad version, which are not compared here, the differing files are Gerbers that "
+                                      "differ only in KiCad's origin key (TF.SameCoordinates), which follows the board's "
+                                      "stored plot settings; their coordinates are equal"))
+        if content and all(content):
+            parts.append(("findings", "only silkscreen files differ in their content. One possible cause, not checked here: the existing Gerbers were exported "
+                                      f"{'without' if subtracted else 'with'} subtracted soldermask. If so, run again with subtract_soldermask={'false' if subtracted else 'true'}"))
         parts.append(("findings", f"{len(different)} existing order file(s) differ from the fresh ones: for example {different[0]['file']}"))
     if missing:
         parts.append(("findings", f"{len(missing)} fresh order file(s) have no existing one of the same name: for example {missing[0]}"))
@@ -678,7 +735,7 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     if version_only:
         parts.append(("warnings", f"{len(version_only)} existing order file(s) {'differ' if offset is None else 'differ, the origin aside,'} only in the KiCad version that wrote them"))
     origin = {} if offset is None else {"origin_offset_mm": offset, **listing("shifted", shifted, detail)}
-    return _judged(parts, same_count=len(same), **origin, **listing("different", different, detail), **listing("only_fresh", missing, detail),
+    return _judged(parts, same_count=len(same), subtract_soldermask=subtracted, order_file_names=used, **origin, **listing("different", different, detail), **listing("only_fresh", missing, detail),
                    **listing("only_existing", extra, detail), **listing("other_kicad_version", version_only, detail),
                    **listing("not_compared", not_compared, detail),
                    ignored="dates, and the name and GUID of the Gerber project id")
@@ -702,11 +759,13 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
                       ("spreadsheet_formula_values", "value(s) a spreadsheet reads as a formula")):
         if export.get(key):
             parts.append(("warnings", f"{len(export[key])} {what} ({key})"))
+    if unused := (export.get("position") or {}).get("unused_keys"):
+        parts.append(("warnings", f"position_offsets without a part: {', '.join(unused)}"))
     return _judged(parts, export=export)
 
 
 def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any], fresh: dict[str, Any], declared: str | None,
-                       detail: bool) -> dict[str, Any]:
+                       detail: bool, names: dict[str, str] | None = None) -> dict[str, Any]:
     if folder is None:
         found = collect(pcb.parent, pcb.stem)
         places = sorted({*_order_file_places(found), *_undecided(found["other"])})
@@ -720,7 +779,10 @@ def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any
     path = Path(folder)
     if not path.is_dir():
         return _item("incomplete", [f"order_files_dir is not a folder: {folder}"])
-    item = compare_order_files(collect(path), fresh, detail)
+    export = export_item.get("export") or {}
+    # a file the export did not write keeps its key as the name, which is then named as missing
+    renamed = {Path(export[key]).name if export.get(key) else f"{key} file": old for key, old in (names or {}).items()}
+    item = compare_order_files(collect(path), fresh, detail, renamed, export.get("subtract_soldermask"))
     if export_item["state"] == "incomplete":
         item["state"] = worst([item["state"], "incomplete"])
         item["reasons"].append("the fresh order files are not complete (item order_files)")
@@ -736,9 +798,18 @@ def _inside(path: Path, folder: Path) -> bool:
     return any(p.exists() and p.samefile(folder) for p in (resolved, *resolved.parents)) if folder.exists() else False
 
 
-def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_applicable: Any, not_decoupling: Any = None) -> str | None:
+def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_applicable: Any, not_decoupling: Any = None,
+             order_file_names: Any = None) -> str | None:
     if not pcb.is_file():
         return f"file not found: {pcb}"
+    if order_file_names is not None:
+        if not (isinstance(order_file_names, dict) and all(
+                k in RENAMED and isinstance(v, str) and v.strip() and not re.search(r"[/\\]", v) for k, v in order_file_names.items())):
+            return f"order_file_names maps {' or '.join(RENAMED)} to the name of the existing file, without a folder; no other file can be renamed"
+        if len(set(order_file_names.values())) != len(order_file_names):
+            return "order_file_names gives one file for both the BOM and the placement file"
+        if order_file_names and order_files_dir is None:
+            return "order_file_names needs order_files_dir, the folder of the existing order files"
     if not_decoupling is not None and not (isinstance(not_decoupling, dict) and all(
             isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in not_decoupling.items())):
         return "not_decoupling maps the reference of a capacitor to what it belongs to, a non-empty text"
@@ -795,6 +866,9 @@ def run_pre_order_check(
     order_files_dir: str | None = None,
     lcsc_overrides: dict[str, str] | None = None,
     rotation_corrections: dict[str, float] | None = None,
+    position_offsets: dict[str, list[float]] | None = None,
+    subtract_soldermask: bool = False,
+    order_file_names: dict[str, str] | None = None,
     power_nets: list[str] | None = None,
     not_applicable: dict[str, str] | None = None,
     not_decoupling: dict[str, str] | None = None,
@@ -807,7 +881,7 @@ def run_pre_order_check(
 
     pcb, out = Path(pcb_path), Path(output_dir)
     root = Path(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
-    problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling)
+    problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling, order_file_names)
     if problem:
         return {"status": "refused", "reason": problem, "written": False}
     declared = not_applicable or {}
@@ -826,7 +900,8 @@ def run_pre_order_check(
     def build() -> dict[str, Any]:
         export.update(manufacturing.export_manufacturing_package(
             pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
-            lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections))
+            lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections,
+            position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
         return _order_files(export, collect(out))
 
     order_files = _guarded(build)
@@ -856,7 +931,7 @@ def run_pre_order_check(
         "revision_marking": _guarded(revision),
         "order_files": order_files,
         "order_files_match": _guarded(lambda: _order_files_match(
-            order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail)),
+            order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
     }
     after = _snapshot(pcb, root)
     unchanged = not changed and before == after and all(None not in pair for pair in before)

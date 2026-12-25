@@ -1,4 +1,4 @@
-"""BOM rows, CPL placements and the caller's rotation table for the fab export (issue 517).
+"""BOM rows, CPL placements and the caller's rotation and position tables for the fab export (issues 517, 705).
 
 Pure functions; ``toolsets/manufacturing.py`` writes the files.
 
@@ -15,6 +15,12 @@ Pure functions; ``toolsets/manufacturing.py`` writes the files.
   pad counts with the size of its front copper round its ``(at)``, the hole; a drill offset, which
   moves the copper off the hole, is not counted (issue 603: JLCPCB's help page asks for "the
   component centroid" and names neither holes nor copper; the leads stand in the holes).
+* **Position.** The caller's ``position_offsets`` names the point of a footprint to place, from the
+  footprint's origin and in the frame of KiCad's footprint editor: mm, x right, y down, at 0
+  degrees, seen from the top. It takes the place of the pad centre above and is never added to it.
+  KiCad stores a footprint flipped to the bottom with y negated and then turns it by the stored
+  angle (measured with pcbnew 10.0.9), so the same is done here. Every part whose position is not
+  KiCad's own is listed, with either cause.
 * **Rotation.** No correction ships with the project (no verifiable source): only the caller's
   table is applied, and every uncorrected part is listed. ``kicad_tools``' built-in per-fab
   tables are deliberately not used.
@@ -26,7 +32,7 @@ import csv
 import fnmatch
 import io
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from boardproof import raw_geometry
@@ -35,6 +41,13 @@ ROTATION_NOTE = (
     "Only the rotation_corrections you passed are applied (added to KiCad's angle, counter-clockwise). "
     "Every other rotation is KiCad's own and unverified against the fab's part orientation; so is the "
     "bottom-side convention. Check the fab's placement preview before ordering."
+)
+POSITION_NOTE = (
+    "Offsets are [x, y] in mm from the footprint's origin in the frame of KiCad's footprint editor: x right, y down, at 0 degrees, "
+    "seen from the top; the export turns them by KiCad's angle and mirrors them for a bottom part. by_offset: parts placed at your "
+    "position_offsets, which replaces the pad centre. at_pad_centre: through-hole parts placed at the centre of their pads instead "
+    "of KiCad's position. Every other part stands at KiCad's position. None of it is verified against the fab's part data: check "
+    "the fab's placement preview before ordering."
 )
 
 
@@ -47,6 +60,7 @@ class Placement:
     y: float
     rotation: float  # KiCad's stored angle, degrees
     layer: str  # F.Cu or B.Cu
+    origin: tuple[float, float] | None = None  # the footprint's own origin, KiCad's position, in the frame of x and y
 
 
 # --------------------------------------------------------------------------- BOM
@@ -222,7 +236,7 @@ def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], lis
             raise raw_geometry.RawGeometryError(f"{what}: layer {layer!r} is neither F.Cu nor B.Cu")
         dx, dy = _centroid_offset(node, (x, y), angle, what)
         out.append(Placement(reference, _value_of(node), lib_id, x + dx - aux_x + 0.0, aux_y - (y + dy) + 0.0,
-                             angle % 360.0, layer))
+                             angle % 360.0, layer, (x - aux_x + 0.0, aux_y - y + 0.0)))
     return out, left_out
 
 
@@ -235,24 +249,43 @@ def reference_problems(rows: list[Placement]) -> list[str]:
     return [f"CPL designators missing, unannotated or used twice: {', '.join(bad)}"] if bad else []
 
 
-# --------------------------------------------------------------------------- rotation table
+# --------------------------------------------------------------------------- the caller's tables
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def _key_problem(name: str, key: Any) -> str | None:
+    if not isinstance(key, str) or not key.strip():
+        return f"{name}: every key must be a non-empty LCSC number, MPN or footprint pattern"
+    return None
+
+
+def offset_problem(table: dict[str, list[float]] | None) -> str | None:
+    """Why ``table`` cannot be used as position_offsets, else None."""
+    for key, offset in (table or {}).items():
+        if problem := _key_problem("position_offsets", key):
+            return problem
+        if not isinstance(offset, (list, tuple)) or len(offset) != 2 or not all(map(_finite, offset)):
+            return f"position_offsets[{key!r}] must be [x, y], two finite numbers of mm"
+    return None
 
 
 def table_problem(table: dict[str, float] | None) -> str | None:
     """Why ``table`` cannot be used, else None."""
     for key, degrees in (table or {}).items():
-        if not isinstance(key, str) or not key.strip():
-            return "rotation_corrections: every key must be a non-empty LCSC number, MPN or footprint pattern"
-        try:
-            usable = not isinstance(degrees, bool) and isinstance(degrees, (int, float)) and math.isfinite(degrees)
-        except OverflowError:  # an int too large for a float
-            usable = False
-        if not usable:
+        if problem := _key_problem("rotation_corrections", key):
+            return problem
+        if not _finite(degrees):
             return f"rotation_corrections[{key!r}] must be a finite number of degrees"
     return None
 
 
-def _match(table: dict[str, float], footprint: str, lcsc: str, mpn: str) -> tuple[str, list[str]]:
+def _match(table: dict[str, Any], footprint: str, lcsc: str, mpn: str) -> tuple[str, list[str]]:
     """``(matched_by, keys)``: the LCSC number, else the MPN, else every footprint pattern that
     matches the full name or the name after the library prefix."""
     for kind, number in (("lcsc", lcsc), ("mpn", mpn)):
@@ -261,6 +294,56 @@ def _match(table: dict[str, float], footprint: str, lcsc: str, mpn: str) -> tupl
     names = {footprint, footprint.split(":", 1)[-1]}
     keys = [k for k in table if any(n == k or fnmatch.fnmatchcase(n, k) for n in names)]
     return "footprint", keys
+
+
+def _to_page(p: Placement, offset: tuple[float, float]) -> tuple[float, float]:
+    """An offset in the footprint editor's frame as a step on the page (y down). Needs KiCad's own angle."""
+    x, y = offset
+    return raw_geometry.place((0.0, 0.0), p.rotation, (x, -y if p.layer == "B.Cu" else y))
+
+
+def _from_page(p: Placement, step: tuple[float, float]) -> tuple[float, float]:
+    x, y = raw_geometry.place((0.0, 0.0), -p.rotation, step)
+    return x, -y if p.layer == "B.Cu" else y
+
+
+def offset_positions(
+    rows: list[Placement], table: dict[str, list[float]] | None, parts: dict[str, tuple[str, str]]
+) -> tuple[list[Placement], dict[str, Any], list[str]]:
+    """``(rows at their offset, report, errors)``, keys as in ``correct_rotations``. ``rows`` are those of ``placements``: their
+    rotation must still be KiCad's. Two footprint patterns with different offsets for one part are an error."""
+    table = table or {}
+    used: set[str] = set()
+    by_offset, centred, errors, out = [], [], [], []
+    for p in rows:
+        origin = p.origin or (p.x, p.y)
+        matched_by, keys = _match(table, p.footprint, *parts.get(p.reference, ("", "")))
+        used.update(keys)
+        if not keys:
+            step = (p.x - origin[0], origin[1] - p.y)
+            if max(map(abs, step)) > 1e-6:
+                centred.append({"reference": p.reference, "offset_mm": [round(v, 4) + 0.0 for v in _from_page(p, step)]})
+            out.append(p)
+            continue
+        if len({tuple(map(float, table[k])) for k in keys}) > 1:
+            errors.append(f"position_offsets is ambiguous for {p.reference} ({p.footprint}): "
+                          f"{', '.join(sorted(keys))} give different offsets")
+        offset = table[keys[0]]
+        dx, dy = _to_page(p, (offset[0], offset[1]))
+        moved = replace(p, x=origin[0] + dx + 0.0, y=origin[1] - dy + 0.0)
+        by_offset.append({
+            "reference": p.reference, "footprint": p.footprint, "side": "bottom" if p.layer == "B.Cu" else "top",
+            "matched_by": matched_by, "key": keys[0], "offset_mm": list(offset),
+            "kicad_mm": [round(v, 4) for v in origin], "written_mm": [round(moved.x, 4), round(moved.y, 4)],
+        })
+        out.append(moved)
+    report = {
+        "by_offset": sorted(by_offset, key=lambda c: c["reference"]),
+        "at_pad_centre": sorted(centred, key=lambda c: c["reference"]),
+        "unused_keys": sorted(set(table) - used),
+        "note": POSITION_NOTE,
+    }
+    return out, report, errors
 
 
 def correct_rotations(
@@ -286,7 +369,7 @@ def correct_rotations(
             "reference": p.reference, "footprint": p.footprint, "side": "bottom" if p.layer == "B.Cu" else "top",
             "matched_by": matched_by, "key": keys[0], "kicad_deg": round(p.rotation, 4), "written_deg": round(written, 4) % 360,
         })
-        out.append(Placement(p.reference, p.value, p.footprint, p.x, p.y, written, p.layer))
+        out.append(replace(p, rotation=written))
     report = {
         "corrected": sorted(corrected, key=lambda c: c["reference"]),
         "uncorrected": sorted(uncorrected),

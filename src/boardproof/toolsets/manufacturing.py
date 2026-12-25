@@ -94,7 +94,7 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -105,6 +105,10 @@ from boardproof import fab_assembly, outside_changes, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
+# position_offsets: [x, y] in mm for each key
+_Offset = Annotated[list[Annotated[float, Field(strict=True)]], Field(min_length=2, max_length=2)]
+
+
 def export_manufacturing_package(
     pcb_path: str | Path,
     output_dir: str | Path,
@@ -113,6 +117,8 @@ def export_manufacturing_package(
     manufacturer: str = "jlcpcb",
     lcsc_overrides: dict[str, str] | None = None,
     rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
+    position_offsets: dict[str, _Offset] | None = None,
+    subtract_soldermask: Annotated[bool, Field(strict=True)] = False,
 ) -> dict[str, Any]:
     """Export the manufacturing files (gerbers, drill, BOM, CPL) for a
     PCB, in one call -- never call this once per file format. Refuses a
@@ -123,8 +129,12 @@ def export_manufacturing_package(
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
     degrees added to the CPL rotation; the project ships no table (issue 517,
-    see `fab_assembly`). Parts without a part number, parts left out and
-    uncorrected rotations are listed in the result.
+    see `fab_assembly`). `position_offsets` has the same keys and gives the
+    point of the footprint to place, [x, y] in mm from its origin in the
+    footprint editor's frame, in place of KiCad's position or the pad centre
+    (issue 705). `subtract_soldermask` is kicad-cli's --subtract-soldermask.
+    Parts without a part number, parts left out, uncorrected rotations and
+    parts not at KiCad's position are listed in the result.
     """
     from kicad_tools.export import AssemblyConfig, AssemblyPackage
 
@@ -132,7 +142,8 @@ def export_manufacturing_package(
     output_dir = Path(output_dir)
     if not pcb_path.exists():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    problem = fab_assembly.table_problem(rotation_corrections) or _override_problem(lcsc_overrides)
+    problem = (fab_assembly.table_problem(rotation_corrections) or fab_assembly.offset_problem(position_offsets)
+               or _override_problem(lcsc_overrides))
     if problem:
         return {"status": "refused", "reason": problem}
 
@@ -165,7 +176,7 @@ def export_manufacturing_package(
     # stray copy there became the BOM), gave both uses of a sheet used twice the first use's
     # references (complex_hierarchy: the 29 parts of the second use missing), and it does not
     # follow KiCad 6's "Sheet file" key.
-    config = AssemblyConfig(output_dir=output_dir, auto_lcsc=False, include_bom=False, include_pnp=False)
+    config = AssemblyConfig(output_dir=output_dir, auto_lcsc=False, include_bom=False, include_pnp=False, include_gerbers=False)
     root = Path(schematic_path) if schematic_path else pcb_path.with_suffix(".kicad_sch")
 
     try:
@@ -180,6 +191,11 @@ def export_manufacturing_package(
         return {"status": "incomplete", "reason": f"export failed: {exc}"}
 
     errors: list[str] = list(getattr(result, "errors", []) or [])
+    gerbers = None
+    try:
+        gerbers = _export_gerbers(pcb_path, output_dir / config.gerbers_subdir, pkg.fab_family, subtract_soldermask)
+    except Exception as exc:  # noqa: BLE001 -- evidence-gated
+        errors.append(f"Gerber generation failed: {exc}")
     if kicad_cli_reason:
         errors.append(f"kicad-cli resolution: {kicad_cli_reason}")
 
@@ -187,7 +203,7 @@ def export_manufacturing_package(
     if bom.error:
         errors.append(bom.error)
     cpl = _cpl_from_board(pcb_path, output_dir / config.pnp_filename.format(manufacturer=pkg.fab_family),
-                          pkg.fab_family, bom, rotation_corrections)
+                          pkg.fab_family, bom, rotation_corrections, position_offsets)
     errors += cpl.errors
     formulas = fab_assembly.formula_values([
         (i.reference, name, getattr(i, name))
@@ -198,7 +214,8 @@ def export_manufacturing_package(
     response: dict[str, Any] = {
         "status": "ok" if not errors else "partial",
         "manufacturer": manufacturer,
-        "gerbers": str(getattr(result, "gerber_path", None) or "") or None,
+        "gerbers": str(gerbers) if gerbers else None,
+        "subtract_soldermask": subtract_soldermask,
         "bom": str(bom.path) if bom.path else None,
         "placement": str(cpl.path) if cpl.path else None,
         "schematic": str(root) if root.is_file() else None,
@@ -212,6 +229,16 @@ def export_manufacturing_package(
     if errors:
         response["errors"] = errors
     return response
+
+
+def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_soldermask: bool) -> Path:
+    """The zip of Gerber and drill files with the fab's preset of kicad_tools. Called here and not by ``AssemblyPackage``, which
+    drops every Gerber option of the caller for a fab with a preset (issue 705)."""
+    from kicad_tools.export.gerber import MANUFACTURER_PRESETS, GerberConfig, GerberExporter
+
+    preset = MANUFACTURER_PRESETS.get(fab_family)
+    config = replace(preset.config if preset else GerberConfig(), subtract_soldermask=subtract_soldermask)
+    return GerberExporter(pcb_path).export(config, folder)
 
 
 def _override_problem(overrides: dict[str, str] | None) -> str | None:
@@ -386,25 +413,30 @@ class _Cpl:
 
 
 def _cpl_from_board(
-    pcb_path: Path, path: Path, fab_family: str, bom: _Bom, table: dict[str, float] | None
+    pcb_path: Path, path: Path, fab_family: str, bom: _Bom, table: dict[str, float] | None,
+    offsets: dict[str, list[float]] | None = None,
 ) -> _Cpl:
     """Write the CPL to ``path``. No file (and none left from an earlier run) when the board's
-    tokens cannot be read, the rotation table is ambiguous, or it cannot be matched by part
-    number because there is no BOM."""
+    tokens cannot be read, the rotation or offset table is ambiguous, or it cannot be matched by
+    part number because there is no BOM."""
     path.unlink(missing_ok=True)
-    if table and bom.path is None:
-        return _Cpl(errors=["CPL not produced: rotation_corrections needs the BOM's part numbers, and there is no BOM"])
+    for name, given in (("rotation_corrections", table), ("position_offsets", offsets)):
+        if given and bom.path is None:
+            return _Cpl(errors=[f"CPL not produced: {name} needs the BOM's part numbers, and there is no BOM"])
     try:
         rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp})
-        rows, rotation, errors = fab_assembly.correct_rotations(
-            rows, table, {i.reference: (i.lcsc, i.mpn) for i in bom.items})
+        numbers = {i.reference: (i.lcsc, i.mpn) for i in bom.items}
+        # the offsets first: they are turned by KiCad's own angle
+        rows, position, errors = fab_assembly.offset_positions(rows, offsets, numbers)
+        rows, rotation, ambiguous = fab_assembly.correct_rotations(rows, table, numbers)
+        errors += ambiguous
         if errors:
             return _Cpl(errors=["CPL not produced: " + e for e in errors])
         text = fab_assembly.cpl_csv(rows, fab_family)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
         return _Cpl(errors=[f"CPL not produced: {exc}"])
     path.write_text(text, encoding="utf-8", newline="\n")
-    report: dict[str, Any] = {"rotation": rotation, "not_in_cpl": left_out}
+    report: dict[str, Any] = {"rotation": rotation, "position": position, "not_in_cpl": left_out}
     if bom.path is None:
         report["schematic_dnp"] = (
             "unknown: there is no BOM, so only footprints the board itself marks dnp were left out; "
@@ -858,6 +890,11 @@ def build(mcp: MCPServer) -> list[str]:
             "its own row and is listed. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
             "rotations: none are built in, and uncorrected ones are listed and unverified against the fab. "
+            "'position_offsets' (same keys -> [x, y] in mm) names the point of the footprint the fab places, from the footprint's "
+            "origin in the footprint editor's frame (x right, y down, 0 degrees, seen from the top; the export turns and mirrors it "
+            "with the part). It replaces the position written otherwise: KiCad's, or for a through-hole part the centre of its pads. "
+            "position lists every part not at KiCad's position, and unused keys. An ambiguous key of either table writes no CPL. "
+            "subtract_soldermask=true cuts the silkscreen where the solder mask is open; the result names the setting. "
             "Never call this once per output format. It refuses a board whose stored zone "
             "fill a fresh refill does not confirm; it checks nothing else: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
@@ -922,6 +959,9 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         order_files_dir: str | None = None,
         lcsc_overrides: dict[str, str] | None = None,
         rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
+        position_offsets: dict[str, _Offset] | None = None,
+        subtract_soldermask: Annotated[bool, Field(strict=True)] = False,
+        order_file_names: dict[str, str] | None = None,
         power_nets: list[str] | None = None,
         not_applicable: dict[str, str] | None = None,
         not_decoupling: dict[str, str] | None = None,
@@ -942,7 +982,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
             manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
             schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
-            rotation_corrections=rotation_corrections, power_nets=power_nets, not_applicable=not_applicable,
+            rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
+            order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
             not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
         )
 
@@ -960,10 +1001,12 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), copper_to_edge (copper past the outline, KiCad's edge clearance findings, the "
             "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
             "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
-            "Gerber zip with drill files, BOM, CPL; lcsc_overrides and rotation_corrections as there), order_files_match "
+            "Gerber zip with drill files, BOM, CPL; lcsc_overrides, rotation_corrections, position_offsets and subtract_soldermask as there), order_files_match "
             "(the fresh files against the existing ones in order_files_dir, by file name, zip members included, ignoring "
             "dates and the project id's name and GUID; a file it cannot compare or place makes it incomplete; files from another drill/place origin match only when every "
-            "Gerber, drill and placement file is shifted by the same offset, which origin_offset_mm gives: always report it). Each item has a state, best to worst: not_applicable and "
+            "Gerber, drill and placement file is shifted by the same offset, which origin_offset_mm gives: always report it; order_file_names ({'bom': file name, 'placement': file name}) names an existing "
+            "BOM or placement file that has another name than the fresh one; pass subtract_soldermask as the existing Gerbers were exported, "
+            "otherwise their silkscreen is a difference). Each item has a state, best to worst: not_applicable and "
             "no_findings, warnings, incomplete (it could not run or prove its point), findings. status is the worst "
             "item's state; it is not a verdict on the board and not a go-ahead: report every item that is not no_findings with its "
             "reasons. no_findings is not a full fab check; the answer's not_checked names what was not looked at: "
