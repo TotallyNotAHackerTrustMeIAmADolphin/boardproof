@@ -3,8 +3,10 @@
 The changed items (uuids of tracks, arcs, vias, pads, zones or footprints, or the uuids a confirm result
 names) are measured against all foreign copper and every hole, with real shapes read from the raw tokens
 (hard rule 2): a track is its centre line with round caps of half its width, a via or round pad a disc, an
-oval pad or slot a stadium, a roundrect its shrunk rectangle plus the corner radius; rect, chamfered,
-trapezoid and custom pads are their bounding rectangle (larger than the copper, so they can only flag more).
+oval pad or slot a stadium, a roundrect its shrunk rectangle plus the corner radius, any other pad the copper of
+``raw_geometry.pad_drawing``, each layer at its own offset. A pad that has only a box round its copper (an odd chamfer, a curve, a
+rounded rectangle primitive) is clear where the box is; nearer it is ``rule_dependent``, never a violation. A pad whose copper is not
+measured makes the result ``incomplete``.
 The distance between two shapes is the distance between their cores less both radii, which is exact for
 discs, stadiums and rounded corners.
 
@@ -53,7 +55,7 @@ _COPPER_GRAPHICS = {"gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_
 
 
 class _Item:
-    __slots__ = ("uuid", "kind", "net", "owner", "shapes", "holes", "local_clearance", "arc", "node", "parent", "at", "sharers")
+    __slots__ = ("uuid", "kind", "net", "owner", "shapes", "holes", "local_clearance", "arc", "node", "parent", "at", "sharers", "boxed")
 
     def __init__(self, uuid: str, kind: str, net: str, owner: str = "", node: Any = None, parent: Any = None) -> None:
         self.uuid, self.kind, self.net, self.owner = uuid, kind, net, owner
@@ -64,6 +66,7 @@ class _Item:
         self.holes: list[tuple[list[str] | None, Any, float]] = []  # (layers or None for all, core, radius)
         self.local_clearance: float | None = None
         self.arc = False
+        self.boxed: set[str] = set()  # layers where a pad's shape is a box round its copper (``raw_geometry.pad_drawing``)
 
 
 def _error(reason: str) -> dict:
@@ -106,26 +109,32 @@ def _rect(centre: tuple[float, float], size: tuple[float, float], angle: float) 
     return Polygon(corners)
 
 
-def _pad_shape(pad: raw_geometry.PadGeometry, copper: raw_geometry.PadCopper) -> tuple[Any, float]:
-    from shapely.geometry import Point
+def piece_core(piece: raw_geometry.Piece) -> Any:
+    """The core of a piece as shapely geometry, without its radius."""
+    from shapely.geometry import LineString, Point, Polygon
 
-    centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-    w, h = copper.size_mm
-    if copper.shape == "circle":
-        return Point(centre), w / 2
-    if copper.shape == "oval":
-        return _stadium(centre, (w, h), pad.angle_deg)
-    if copper.shape == "roundrect" and not pad.chamfered:
-        r = pad.rratio * min(w, h)
-        return _rect(centre, (w - 2 * r, h - 2 * r), pad.angle_deg), r
-    if copper.shape == "trapezoid":  # a side can grow by its delta (< the size): twice the box holds it
-        return _rect(centre, (2 * w, 2 * h), pad.angle_deg), 0.0
-    if copper.shape == "custom" and pad.custom_box is not None:
-        x0, y0, x1, y1 = pad.custom_box
-        half_w = max(w / 2, abs(x0), abs(x1))
-        half_h = max(h / 2, abs(y0), abs(y1))
-        return _rect(centre, (2 * half_w, 2 * half_h), pad.angle_deg), 0.0
-    return _rect(centre, (w, h), pad.angle_deg), 0.0  # rect, chamfered roundrect, unknown: the bounding box
+    return Point(piece.points[0]) if len(piece.points) == 1 else Polygon(piece.points) if piece.filled else LineString(piece.points)
+
+
+def pieces_area(pieces: Any, hold: bool = False) -> Any:
+    """The area of pieces of copper; round edges are drawn by chords inside them, with ``hold`` outside them, at most ``_ARC_TOL`` off."""
+    from shapely.ops import unary_union
+
+    def area(p: raw_geometry.Piece) -> Any:
+        if p.radius <= 0:
+            return piece_core(p)
+        half = math.acos(max(1 - _ARC_TOL / p.radius, 0.7)) / 1.01  # half the angle of a chord; the 1.01 covers the growth itself
+        quad = math.ceil(math.pi / 4 / half)
+        return piece_core(p).buffer(p.radius / math.cos(math.pi / 4 / quad) if hold else p.radius, quad_segs=quad)
+
+    return unary_union([area(p) for p in pieces])
+
+
+def _pad_shape(pad: raw_geometry.PadGeometry, *entries: raw_geometry.PadCopper) -> tuple[Any, float]:
+    """All copper the pad may have by ``entries``, each at its own offset, as one core and radius. Raises
+    ``raw_geometry.UnmeasuredCopper`` for an entry that is not measured."""
+    pieces = list(dict.fromkeys(p for entry in entries for p in raw_geometry.pad_drawing(pad, entry).hold))
+    return (piece_core(pieces[0]), pieces[0].radius) if len(pieces) == 1 else (pieces_area(pieces, hold=True), 0.0)
 
 
 def _drill(node: Any, at: tuple[float, float], angle: float) -> tuple[Any, float] | None:
@@ -208,13 +217,14 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             if pad.carries_copper:
                 for layer in layers:
                     try:
-                        entry = pad.copper_on(layer)
+                        entries = (pad.copper_on(layer),)
                     except raw_geometry.RawGeometryError:
                         if not pad.may_be_on(layer):
                             continue
-                        # unresolved flashing (remove_unused_layers, a padstack gap): the largest entry, which can only flag more
-                        entry = max(pad.copper, key=lambda c: c.size_mm[0] * c.size_mm[1])
-                    core, r = _pad_shape(pad, entry)
+                        entries = pad.copper  # unresolved flashing (remove_unused_layers, a padstack gap): all of them, which can only flag more
+                    core, r = _pad_shape(pad, *entries)
+                    if not all(raw_geometry.pad_drawing(pad, entry).exact for entry in entries):
+                        item.boxed.add(layer)
                     item.shapes.append((layer, core, r))
             hole = _drill(node, pad.at_mm, pad.angle_deg)
             if hole is not None:
@@ -433,6 +443,8 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     incomplete: list[str] = []
     try:
         items, named, layers = _read_items(write_layer.load(src), notes)
+    except raw_geometry.UnmeasuredCopper as exc:
+        return {"status": "incomplete", "reason": str(exc), "incomplete_reasons": [str(exc)], "note": NOT_A_GATE}
     except Exception as exc:  # noqa: BLE001 - geometry not read is no check at all
         return _error(f"could not read the board's copper from the raw tokens: {exc}")
     incomplete += [n for n in notes if "copper graphic" in n or "no stored fill" in n or "copper layers are not known" in n]
@@ -489,7 +501,9 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
         lo = min(values)
         if distance >= hi[0]:
             return
-        if distance < lo[0]:
+        if (hole != "changed" and layer in a.boxed) or (hole != "other" and layer in b.boxed):  # a hole is exact
+            dependent.append(_row(a, b, layer, distance, hole, hi, "a pad is measured by a box round its copper, so the distance can read too small"))
+        elif distance < lo[0]:
             violations.append(_row(a, b, layer, distance, hole, hi, None))
         else:
             dependent.append(_row(a, b, layer, distance, hole, hi, "a custom rule whose condition may hold sets a different clearance", values))

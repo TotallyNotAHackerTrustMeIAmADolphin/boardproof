@@ -1223,15 +1223,17 @@ def test_the_probe_is_graded_when_a_pad_of_a_slash_net_waits_for_a_via(board, tm
     assert text in result.get("reason", "")
 
 
-def test_a_candidate_whose_grade_lists_an_unassignable_item_is_incomplete(board, tmp_path):
-    entry = _open("NOSUCH")
-
+@pytest.mark.parametrize("whose", ["original", "candidate"])
+def test_a_grade_that_lists_an_unassignable_item_is_incomplete(board, tmp_path, whose):
+    """The item stands in the report of one board only: the candidate is the one with a zone."""
     def drc(pcb, **kwargs):
-        return report() | {"unconnected_items": [entry]}
+        poured = "(zone" in Path(pcb).read_text(encoding="utf-8")
+        return report() | {"unconnected_items": [_open("NOSUCH")] if poured is (whose == "candidate") else []}
 
     result = confirm_fake(board, tmp_path, router=make_fake_router(FULL), drc=drc)
     assert result["status"] == "incomplete", result
-    assert "cannot be assigned to one net" in result["reason"]
+    assert f"the {whose}'s grade is incomplete" in result["reason"] and "net could not be determined for 1 unconnected item" in result["reason"]
+    assert not (tmp_path / "o").exists()
 
 
 def test_real_refill_a_same_layer_pour_that_does_connect_is_accepted(board, tmp_path):

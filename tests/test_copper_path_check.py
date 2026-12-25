@@ -284,7 +284,9 @@ def test_a_pad_rotated_by_footprint_and_pad_angle_is_drawn_turned(tmp_path: Path
     assert [float(v) for v in raw_pad.find("at").values] == [-10.0, 0.0, 90.0]
     pad = next(p for f in raw_geometry.read_footprints(root) if f.reference == "U1" for p in f.pads if p.number == "1")
     assert pad.at_mm == pytest.approx((120.0, 110.0))
-    xs, ys = zip(*cp.pad_polygon(pad, "F.Cu"), strict=True)
+    [(_kind, points)], _hold, exact = cp.pad_items(pad, "F.Cu")
+    assert exact
+    xs, ys = zip(*points, strict=True)
     assert (min(xs), max(xs)) == pytest.approx((119.5, 120.5)) and (min(ys), max(ys)) == pytest.approx((108.5, 111.5))
 
 

@@ -183,7 +183,7 @@ def test_a_path_is_drawn_through_every_layer_a_plated_pad_is_flashed_on(boards) 
         drawn = []
         for layer in boards.layers:
             try:
-                drawn.append(copper_path_check.pad_polygon(boards.pads[form], layer) and layer)
+                drawn.append(copper_path_check.pad_items(boards.pads[form], layer)[1] and layer)
             except raw_geometry.RawGeometryError:
                 continue
         assert drawn == kicad["flashed"], form

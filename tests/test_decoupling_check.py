@@ -298,7 +298,7 @@ async def test_the_tool_is_a_read_only_verification_tool_with_pinned_wording() -
         "never report all_checked_within_bound alone",
         "excluded_by_reference_rule_on_supply_nets",
         "3V3_EN, 5V_DETECT",
-        "Only a rect pad is measured exactly",
+        "Only rect, trapezoid and custom pads are measured exactly",
         "duplicate_reference",
     ):
         assert phrase in text, phrase

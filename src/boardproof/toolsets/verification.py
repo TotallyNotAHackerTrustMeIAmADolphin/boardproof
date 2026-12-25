@@ -1367,10 +1367,11 @@ def build(mcp: MCPServer) -> list[str]:
         lower the class value, never below min_clearance, or min_hole_clearance next to a hole); else custom rules in file order (one
         whose condition holds replaces earlier values, one that may hold adds a candidate); else the larger net-class clearance of the
         two nets, never below min_clearance, and min_hole_clearance for copper to a hole. Below every candidate is a violation,
-        between them rule_dependent (never clear).
+        between them rule_dependent (never clear), and so is a too small distance to a pad that is known only by a box round its copper
+        (an odd chamfer, a curve, a rounded rectangle primitive): the true distance can be larger.
         Status incomplete (never a pass) when the .kicad_pro or the rules file is unreadable, the .kicad_pro holds a value KiCad is not
         shown to apply as written (reason names it, nothing is measured), a net class cannot be resolved, a zone has no stored fill on a copper layer,
-        or copper graphics are present (not checked).
+        copper graphics are present (not checked), or the copper of a pad on the board is not measured (reason names it, nothing is measured).
         Not checked: hole-to-hole, edge, courtyard, silk, creepage, net ties; KiCad's DRC epsilon is not applied (it can flag a hair more).
         """
         from boardproof import changed_copper
@@ -1420,8 +1421,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
-        Only a rect pad is measured exactly (pad_boxes: exact); roundrect, oval, circle and custom pads are measured by their
-        bounding rectangle (pad_boxes: bounding), which can read a smaller gap than the copper has.
+        Only rect, trapezoid and custom pads are measured exactly (pad_boxes: exact), roundrect, oval and circle pads by the bounding
+        rectangle of their copper (pad_boxes: bounding), which can read a smaller gap than the copper has. Row status incomplete: an odd
+        chamfer or a curve whose outline is not known would decide (pad_outline_not_exact), or the copper of a pad is not measured and no
+        other pin is near enough (pad_copper_not_measured, also in skipped).
         Size: by default capacitors lists no items, only worst: the first 50 rows, worst first (listed_count, truncated),
         each with nearest but no pairs list (pairs_total counts them; pairs_cut says so); summary.counts_by_status counts every row.
         detail=true lists every row as items, paged by offset and limit (refused without detail), each with every pair. Statuses, summary and counts are the
@@ -1577,8 +1580,8 @@ def build(mcp: MCPServer) -> list[str]:
         nearest); the IC's split between its own pads stays in the IC row. The top-level status is findings when any row is not ok
         (not a pass word), nothing_checked when there is no row, else ok: read the rows.
 
-        Honest limits: the figures are approximate (octile grid steps read up to about 8 percent long on a diagonal; pads are
-        drawn as bounding rectangles or ellipses); the stored fill is read as it is in the file, a stale fill is not detected
+        Honest limits: the figures are approximate (octile grid steps read up to about 8 percent long on a diagonal; a pad is
+        drawn as the copper that is surely there, and one with more or unmeasured copper turns a bad path incomplete); the stored fill is read as it is in the file, a stale fill is not detected
         here (verify_board's stored_fill and refilled copy are the check for that, so refill and verify first); not a verdict on layout
         quality (verdict_is_layout_quality is always false), not DRC and not verify_board. summary has no pass word:
         all_checked_paths_ok is true only when something was checked and every row is ok; coverage_complete is false whenever
@@ -1817,9 +1820,9 @@ def build(mcp: MCPServer) -> list[str]:
         the area and piece count per net and layer, to compare two fills. nets omitted: every net with a zone.
         Size: counts come first (counts_by_kind by island, pieces_count, over every piece); pieces holds the first 50, pieces_truncated says when some were cut, and detail=true lists every one. Each piece is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
-        Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); pads are drawn as
-        their bounding rectangle or ellipse. Status: listed (every zone of the nets was read and has a stored fill),
-        incomplete (a zone with no stored fill on a layer, an unreadable polygon, via or pad, a named net with no zone, or a zone inside a footprint (not read):
+        Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); a pad counts where
+        copper that is surely there touches. Status: listed (every zone of the nets was read and has a stored fill),
+        incomplete (a zone with no stored fill on a layer, an unreadable polygon, via or pad, a pad whose outline is not known and may touch, a named net with no zone, or a zone inside a footprint (not read):
         never listed), nothing_checked (no filled zone). Not a verdict on the board and not verify_board. Refusals: status
         error with a reason (file not found, bad parameter, unreadable board).
         """

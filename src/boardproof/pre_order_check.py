@@ -208,8 +208,11 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None) -
         return _item("incomplete", ["no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or declare "
                                     "decoupling_distance in not_applicable when the board has none"], **shown)
     parts = []
-    if summary["flagged"]:
-        parts.append(("warnings", f"{summary['flagged']} of {summary['checked']} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
+    undecided = summary["counts_by_status"]["incomplete"]
+    if undecided:
+        parts.append(("incomplete", f"{undecided} of {summary['checked']} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
+    if summary["flagged"] > undecided:
+        parts.append(("warnings", f"{summary['flagged'] - undecided} of {summary['checked']} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
     if not summary["coverage_complete"]:
         parts.append(("warnings", f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}"))
     return _judged(parts, **shown)
