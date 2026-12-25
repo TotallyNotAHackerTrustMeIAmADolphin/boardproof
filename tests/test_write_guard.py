@@ -485,6 +485,7 @@ NON_KICAD_RAW = {
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
+    ("reduced_tables.py", "prepare"): "the reduced library tables of a throw-away KICAD_CONFIG_HOME for one kicad-cli run (issue 651)",
     ("routers/kicad_routing_tools.py", "write_fab_overrides"): "KRT --fab-overrides text file in a scratch dir",
     ("routers/kicad_routing_tools.py", "request_graceful_stop"): "a stop-request marker file for a router run",
     ("routers/kicad_placer_tools.py", "run_place_simple"): "groups.json for the placer in its own scratch run folder (issue 257)",

@@ -287,10 +287,10 @@ def test_a_kicad_cli_that_fails_ends_in_kicad_cli_failed_and_writes_nothing(shee
     _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
     real = kicad_cli._run
 
-    def failing(args, timeout=None):
+    def failing(args, timeout=None, **options):
         if args[:2] == ["sch", "erc"]:
             args = [*args[:2], "--no-such-flag", *args[2:]]
-        return real(args) if timeout is None else real(args, timeout)
+        return real(args, timeout, **options)
 
     monkeypatch.setattr(kicad_cli, "_run", failing)
     before = _bytes(sheet)
