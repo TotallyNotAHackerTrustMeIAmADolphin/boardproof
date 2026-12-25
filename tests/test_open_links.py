@@ -714,7 +714,7 @@ def _gr(body: str, net: str = "B") -> str:
     (_gr("gr_line (start 0 -5) (end 0 5) (stroke (width 1))"), 0.55, 0.7), (_gr("gr_circle (center 0 0) (end 2 0) (stroke (width 0.2))"), 2.15, 5),
     (_p(2, 0, "R2", net="B", shape='custom (at 0 0) (size 0.2 0.2) (options (clearance outline) (anchor rect)) (primitives (gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0.4) (fill yes)))'), 1.25, 1.4),
     (_p(2, 0, "R2", net="B", shape='custom (at 0 0) (size 0.2 0.2) (options (clearance outline) (anchor rect)) (primitives (gr_line (start -2 0) (end 2 0) (width 0.4)))'), 2.05, 3),
-    (_p(2, 0, "R2", net="B", shape="trapezoid (at 0 0) (size 1 1) (rect_delta 0 0.5)"), 0.7, 2)],
+    (_p(2, 0, "R2", net="B", shape="trapezoid (at 0 0) (size 1 1) (rect_delta 0 0.5)"), 0.6, 2)],  # its slanted side: 0.5 at y 0, reached up to 0.61 (exact since issue 613)
     ids=["hole wider than the ring", "line width", "circle", "polygon line width", "custom pad with a line", "trapezoid"])
 def test_foreign_copper_is_never_read_too_small(item: str, near: float, far: float) -> None:
     """``near`` and ``far``: where a track of the net begins, its round end 0.1 before that."""
