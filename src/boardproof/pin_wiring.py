@@ -32,7 +32,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, write_layer
+from boardproof import sheet_authoring, sheet_editing as se, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = se.GRID
@@ -477,7 +477,7 @@ def parse_endpoint(spec: Any, where: str) -> dict[str, Any]:
             raise SheetAuthoringError("invalid_spec", f"{where}: a string endpoint must read 'REF.PIN' such as 'R1.2', got {spec!r}")
         return {"ref": ref, "pin": pin, "unit": None, "uuid": None}
     if not isinstance(spec, dict) or set(spec) - _ENDPOINT_KEYS:
-        raise SheetAuthoringError("invalid_spec", f"{where} must be 'REF.PIN' or an object with keys from {sorted(_ENDPOINT_KEYS)}")
+        raise SheetAuthoringError("invalid_spec", f"{where} must be 'REF.PIN' or an object with keys from {sorted(_ENDPOINT_KEYS)}{spec_check.hint(spec, _ENDPOINT_KEYS)}")
     ref = spec.get("ref", spec.get("reference"))
     uid = spec.get("uuid")
     pin = spec.get("pin")
@@ -578,7 +578,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
         for i, item in enumerate(connections):
             where = f"connections[{i}]"
             if not isinstance(item, dict) or set(item) - _CONNECTION_KEYS or "from" not in item or "to" not in item:
-                raise SheetAuthoringError("invalid_spec", f"{where} must be an object with 'from' and 'to' and optionally 'via', 'net_label', 'stub' (keys {sorted(_CONNECTION_KEYS)})")
+                raise SheetAuthoringError("invalid_spec", f"{where} must be an object with 'from' and 'to' and optionally 'via', 'net_label', 'stub' (keys {sorted(_CONNECTION_KEYS)}){spec_check.hint(item, _CONNECTION_KEYS)}")
             start = resolve(sheet, parse_endpoint(item["from"], f"{where}.from"), f"{where}.from")
             end = resolve(sheet, parse_endpoint(item["to"], f"{where}.to"), f"{where}.to")
             text = item.get("net_label")

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from boardproof import schematic_readability as readability
+from boardproof import schematic_readability as readability, spec_check
 from boardproof import sheet_editing as se
 from boardproof.sheet_authoring import SheetAuthoringError
 
@@ -52,11 +52,11 @@ def _justify_words(prop: Any) -> list[str]:
 def check_spec(arrange: Any) -> tuple[dict | None, float]:
     """``(selector or None for the whole sheet, gap)`` of the ``arrange`` argument."""
     if not isinstance(arrange, dict) or set(arrange) - {"selector", "gap"}:
-        raise SheetAuthoringError("invalid_spec", "arrange must be an object with optional keys 'selector' and 'gap', got " + repr(arrange))
+        raise SheetAuthoringError("invalid_spec", "arrange must be an object with optional keys 'selector' and 'gap', got " + repr(arrange) + spec_check.hint(arrange, ("selector", "gap")))
     selector = arrange.get("selector")
     if selector is not None and (not isinstance(selector, dict) or not selector or set(selector) - SELECTOR_KEYS):
         raise SheetAuthoringError(
-            "invalid_spec", f"arrange.selector must be a non-empty object with keys from {sorted(SELECTOR_KEYS)} (leave it out for the whole sheet)")
+            "invalid_spec", f"arrange.selector must be a non-empty object with keys from {sorted(SELECTOR_KEYS)} (leave it out for the whole sheet){spec_check.hint(selector, SELECTOR_KEYS)}")
     gap = arrange.get("gap", DEFAULT_GAP_MM)
     if isinstance(gap, bool) or not se.is_mm(gap) or gap < 0:
         raise SheetAuthoringError("invalid_spec", f"arrange.gap must be a number of mm from 0 (finite, within {se.MAX_MM:g}), got {gap!r}")

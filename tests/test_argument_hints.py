@@ -120,7 +120,7 @@ def test_accepted_inputs_are_unchanged():
     ok = _call(server, "toy", {"sch_path": "a", "count": 2, "ratio": 1})
     assert not ok.is_error and json.loads(_text(ok))["count"] == 2
     extra = _call(server, "toy", {"sch_path": "a", "count": 2, "ratio": 1, "bogus": 1})
-    assert not extra.is_error  # an unknown argument was ignored before and still is
+    assert not extra.is_error  # an unknown argument beside the parameters is dropped by the SDK; issue 645 changes that
     assert json.loads(_text(_call(server, "toy", {"sch_path": "a", "count": "3", "ratio": 1})))["count"] == 3
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, write_layer
+from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, spec_check, write_layer
 from boardproof.raw_geometry import Point, RawGeometryError
 
 Box = tuple[float, float, float, float]  # (min x, min y, max x, max y), page mm, y down
@@ -1176,10 +1176,10 @@ def plan_edge_placement(
     for spec in specs:
         ref = spec.get("reference") if isinstance(spec, dict) else None
         if not isinstance(ref, str) or not ref:
-            bad(ref, "invalid_spec", "each spec needs a 'reference' string")
+            bad(ref, "invalid_spec", "each spec needs a 'reference' string" + spec_check.hint(spec, _EDGE_KEYS))
             continue
-        if unknown := sorted(str(k) for k in set(spec) - _EDGE_KEYS):
-            bad(ref, "invalid_spec", f"unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_EDGE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _EDGE_KEYS):
+            bad(ref, "invalid_spec", unknown)
             continue
         if ref in seen:
             bad(ref, "duplicate_reference", "a reference appears in two specs")

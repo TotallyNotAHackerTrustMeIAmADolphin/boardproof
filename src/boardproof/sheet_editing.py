@@ -58,7 +58,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, write_layer
+from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = 1.27
@@ -465,6 +465,8 @@ _SELECTOR_KEYS = {
     "junction": {"uuids", "region", "net", "points"},
     "no_connect": {"uuids", "region", "points", "references", "pins"},
 }
+_MOVE_ONLY_KEYS = {"symbol": {"to", "offset"}, "label": {"to", "offset", "angle", "justify"}}  # what a move takes besides its selector
+_POSITION_KEYS = ("at", "offset", "angle", "justify", "as_drawn", "size")  # one property change of set_property_positions
 _LIST_KEYS = {"references", "uuids", "texts", "points", "pins"}
 
 
@@ -510,7 +512,7 @@ def _check_selectors(kind: str, selectors: Any) -> list[dict]:
     for i, sel in enumerate(selectors):
         if not isinstance(sel, dict) or not sel or set(sel) - allowed:
             raise SheetAuthoringError(
-                "invalid_spec", f"selectors[{i}] must be a non-empty object with keys from {sorted(allowed)}, got {sel!r}")
+                "invalid_spec", f"selectors[{i}] must be a non-empty object with keys from {sorted(allowed)}, got {sel!r}{spec_check.hint(sel, allowed)}")
         for key in _LIST_KEYS & set(sel):
             if not isinstance(sel[key], list) or not sel[key]:
                 raise SheetAuthoringError("invalid_spec", f"selectors[{i}].{key} must be a non-empty list")
@@ -1537,10 +1539,11 @@ def _plan_moves(kind: str, moves: Any, sheet: Sheet, snap: bool, grid: float) ->
         justify = spec.pop("justify", None) if kind == "label" else None
         turn_only = kind == "label" and (angle is not None or justify is not None) and to is None and offset is None
         if (to is None) == (offset is None) and not turn_only:
-            raise SheetAuthoringError("invalid_spec", f"moves[{i}] needs exactly one of 'to' (absolute [x, y]) or 'offset' (relative [dx, dy]){_move_hint(kind)}")
+            raise SheetAuthoringError("invalid_spec", f"moves[{i}] needs exactly one of 'to' (absolute [x, y]) or 'offset' (relative [dx, dy]){_move_hint(kind)}"
+                                      f"{spec_check.hint(spec, _SELECTOR_KEYS[kind] | _MOVE_ONLY_KEYS[kind])}")
         if not spec or set(spec) - _SELECTOR_KEYS[kind]:  # the same words as above, not select()'s "selectors[0]" (issue 267 review)
             raise SheetAuthoringError("invalid_spec", f"moves[{i}] must hold selector keys from {sorted(_SELECTOR_KEYS[kind])} and no other key "
-                                      f"(unknown: {sorted(set(spec) - _SELECTOR_KEYS[kind])}), got {move!r}; it also needs exactly one of 'to' or 'offset'{_move_hint(kind)}")
+                                      f"(unknown: {sorted(map(str, set(spec) - _SELECTOR_KEYS[kind]))}), got {move!r}{spec_check.hint(spec, _SELECTOR_KEYS[kind] | _MOVE_ONLY_KEYS[kind])}; it also needs exactly one of 'to' or 'offset'{_move_hint(kind)}")
         if angle is not None and (kind != "label" or isinstance(angle, bool) or not isinstance(angle, (int, float)) or angle not in (0, 90, 180, 270)):
             raise SheetAuthoringError("invalid_spec", f"moves[{i}].angle is for labels only and must be 0, 90, 180 or 270")
         for name, val in (("to", to), ("offset", offset)):
@@ -1877,14 +1880,16 @@ def set_property_positions(
         outcome = Outcome(check_nets=False)
         listed, seen = [], set()
         for i, item in enumerate(items):
+            if unknown := spec_check.unknown(item, _SELECTOR_KEYS["symbol"] | {"properties"}):
+                raise SheetAuthoringError("invalid_spec", f"items[{i}] has {unknown}")
             if not isinstance(item, dict) or not isinstance(item.get("properties"), dict) or not item["properties"]:
                 raise SheetAuthoringError("invalid_spec", f"items[{i}] needs 'properties': {{name: {{offset|at, angle, justify}}}}")
             spec = {k: v for k, v in item.items() if k != "properties"}
             nodes = select(sheet, "symbol", [spec])
             for name, change in item["properties"].items():
                 where = f"items[{i}].properties[{name!r}]"
-                if not isinstance(change, dict) or not change or set(change) - {"at", "offset", "angle", "justify", "as_drawn", "size"}:
-                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from ['at', 'offset', 'angle', 'justify', 'as_drawn', 'size']")
+                if not isinstance(change, dict) or not change or set(change) - set(_POSITION_KEYS):
+                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {list(_POSITION_KEYS)}{spec_check.hint(change, _POSITION_KEYS)}")
                 if "at" in change and "offset" in change:
                     raise SheetAuthoringError("invalid_spec", f"{where} takes 'at' (absolute) or 'offset' (from the symbol's origin), not both")
                 for key in ("at", "offset"):
@@ -1983,7 +1988,7 @@ def _check_text_items(items: Any) -> list[dict]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _TEXT_ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_TEXT_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_TEXT_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _TEXT_ITEM_KEYS)}")
         if "text" not in item:
             raise SheetAuthoringError("invalid_spec", f"{where} needs 'text', the new text")
         if not isinstance(item["text"], str):
@@ -2370,9 +2375,8 @@ def _check_replace_specs(replacements: Any) -> list[dict]:
     for i, spec in enumerate(replacements):
         if not isinstance(spec, dict):
             raise SheetAuthoringError("invalid_spec", f"replacements[{i}] must be an object")
-        unknown = sorted(set(spec) - _REPLACE_KEYS)
-        if unknown:
-            raise SheetAuthoringError("invalid_spec", f"replacements[{i}] has unknown keys {unknown}; allowed: {sorted(_REPLACE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _REPLACE_KEYS):
+            raise SheetAuthoringError("invalid_spec", f"replacements[{i}] has {unknown}")
         if ("reference" in spec) == ("uuid" in spec):
             raise SheetAuthoringError("invalid_spec", f"replacements[{i}] needs exactly one of reference and uuid")
         for key in ("reference", "uuid", "lib_id"):
@@ -2615,7 +2619,7 @@ def _property_value(spec: Any, where: str) -> tuple[str, bool | None]:
     hidden = None
     if isinstance(spec, dict):
         if "value" not in spec or set(spec) - {"value", "hidden"}:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be a string or an object with 'value' and optionally 'hidden', got {spec!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be a string or an object with 'value' and optionally 'hidden', got {spec!r}{spec_check.hint(spec, ('value', 'hidden'))}")
         value = spec["value"]
         if "hidden" in spec:
             hidden = spec["hidden"]
@@ -2641,7 +2645,7 @@ def _reference_hidden_only(spec: Any, where: str) -> bool:
             f"{where}: the Reference text cannot be set here (fix_annotation owns references); only its visibility, "
             f"as {{\"hidden\": true|false}}; nothing was written")
     if not isinstance(spec, dict) or set(spec) != {"hidden"} or not isinstance(spec["hidden"], bool):
-        raise SheetAuthoringError("invalid_spec", f"{where} must be exactly {{\"hidden\": true|false}}, got {spec!r}")
+        raise SheetAuthoringError("invalid_spec", f"{where} must be exactly {{\"hidden\": true|false}}, got {spec!r}{spec_check.hint(spec, ('hidden',))}")
     return spec["hidden"]
 
 
@@ -2653,7 +2657,7 @@ def _check_property_items(items: Any) -> list[dict]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _PROPERTY_ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_PROPERTY_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_PROPERTY_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _PROPERTY_ITEM_KEYS)}")
         if ("reference" in item) == ("uuid" in item):
             raise SheetAuthoringError("invalid_spec", f"{where} needs exactly one of 'reference' and 'uuid'")
         key = "reference" if "reference" in item else "uuid"

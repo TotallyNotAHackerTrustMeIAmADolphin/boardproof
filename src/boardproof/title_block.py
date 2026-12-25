@@ -35,7 +35,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 TEXT_FIELDS = ("title", "date", "rev", "company")
@@ -182,7 +182,7 @@ def check_items(items: Any) -> tuple[list[dict], list[dict]]:
     for i, item in enumerate(items):
         where = f"items[{i}]"
         if not isinstance(item, dict) or set(item) - _ITEM_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from {sorted(_ITEM_KEYS)}, got {item!r}{spec_check.hint(item, _ITEM_KEYS)}")
         sheet = item.get("sheet")
         if sheet is not None and not (isinstance(sheet, str) and sheet.strip()):
             raise SheetAuthoringError("invalid_spec", f"{where}.sheet must be a non-empty path string (a sheet of the project) or be left out")

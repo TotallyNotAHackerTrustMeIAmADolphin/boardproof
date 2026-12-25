@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, write_layer
+from boardproof import checkpoint, spec_check, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -103,17 +103,27 @@ def layer(node: Any) -> str:
     return str(child.values[0]) if child is not None and child.values else ""
 
 
+_WINDOW_SHAPE = {
+    "net": spec_check.need(spec_check.string), "layer": spec_check.need(spec_check.text), "expected": spec_check.need(spec_check.whole),
+    **{k: spec_check.need(spec_check.number) for k in ("x_min", "y_min", "x_max", "y_max")},
+}
+_MOVE_SHAPE = {
+    "net": spec_check.need(spec_check.string), "layer": spec_check.need(spec_check.text),
+    "from": spec_check.need(spec_check.point), "to": spec_check.need(spec_check.point),
+    "follow": spec_check.may(spec_check.flag), "expected": spec_check.may(spec_check.whole),
+}
+
+
 def _plan_windows(root: Any, windows: list[dict]) -> dict:
     nodes, table = _copper(root)
     members = _members(root)
     removed: list[dict] = []
     owner: dict[str, int] = {}
     for index, window in enumerate(windows):
-        try:
-            net, on_layer, expected = str(window["net"]), str(window["layer"]), int(window["expected"])
-            x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise _Refused(f"window {index} needs net, layer, x_min, y_min, x_max, y_max and expected: {exc}") from exc
+        if (problem := spec_check.problem(window, _WINDOW_SHAPE, f"window {index}")) is not None:
+            raise _Refused(problem)
+        net, on_layer, expected = window["net"], window["layer"], int(window["expected"])
+        x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
         if x0 > x1 or y0 > y1:
             raise _Refused(f"window {index} has x_min > x_max or y_min > y_max")
         hits = [
@@ -170,11 +180,10 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
     planned: dict[tuple[str, str], tuple[float, float]] = {}
     listed: list[dict] = []
     for index, move in enumerate(moves):
-        try:
-            net, on_layer = str(move["net"]), str(move["layer"])
-            expected, follow = int(move.get("expected", 1)), bool(move.get("follow", False))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise _Refused(f"move {index} needs net, layer, from and to: {exc}") from exc
+        if (problem := spec_check.problem(move, _MOVE_SHAPE, f"move {index}")) is not None:
+            raise _Refused(problem)
+        net, on_layer = move["net"], move["layer"]
+        expected, follow = int(move.get("expected", 1)), move.get("follow", False)
         src, dst = _point(move, "from"), _point(move, "to")
         hits: list[tuple[Any, str]] = []
         ours = [n for n in nodes if net_name(n, table) == net]

@@ -42,7 +42,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, board_outline, checkpoint, drc_compare, edge_loops, input_prep, raw_geometry, write_layer
+from boardproof import _self_check, board_outline, checkpoint, drc_compare, edge_loops, input_prep, raw_geometry, spec_check, write_layer
 
 for _name in ("_fp_transform", "_courtyard_box", "_copper_layers", "_zone_ring", "_fp_reference", "_copy_project"):
     if not hasattr(board_outline, _name):  # private helpers reused on purpose
@@ -321,22 +321,24 @@ def _check_name(name: Any) -> str | None:
     return None
 
 
+_RECT_KEYS = ("x", "y", "width", "height")
+
+
 def _norm_keepout(spec: Any, board_layers: list[str]) -> tuple[dict | None, str | None]:
     if not isinstance(spec, dict):
         return None, "each keepout must be an object"
+    if unknown := spec_check.unknown(spec, ("name", "rect", "polygon", "layers", "rules")):
+        return None, f"keepout {spec.get('name')}: {unknown}"
     problem = _check_name(spec.get("name"))
     if problem:
         return None, problem
     name = spec["name"]
-    unknown = set(spec) - {"name", "rect", "polygon", "layers", "rules"}
-    if unknown:
-        return None, f"keepout {name}: unknown key(s) {sorted(unknown)}"
     if ("rect" in spec) == ("polygon" in spec):
         return None, f"keepout {name}: give exactly one of rect and polygon"
     if "rect" in spec:
         rect = spec["rect"]
-        if not isinstance(rect, dict) or not all(_num(rect.get(k)) for k in ("x", "y", "width", "height")):
-            return None, f"keepout {name}: rect needs numeric x, y, width, height"
+        if not isinstance(rect, dict) or set(rect) - set(_RECT_KEYS) or not all(_num(rect.get(k)) for k in _RECT_KEYS):
+            return None, f"keepout {name}: rect needs numeric x, y, width, height{spec_check.hint(rect, _RECT_KEYS)}"
         if rect["width"] <= 0 or rect["height"] <= 0:
             return None, f"keepout {name}: rect width and height must be positive"
         x, y, w, h = (float(rect[k]) for k in ("x", "y", "width", "height"))
@@ -363,7 +365,7 @@ def _norm_keepout(spec: Any, board_layers: list[str]) -> tuple[dict | None, str 
     rules = dict(DEFAULT_RULES)
     given = spec.get("rules", {})
     if not isinstance(given, dict) or set(given) - set(RULES) or any(v not in ("allowed", "not_allowed") for v in given.values()):
-        return None, f"keepout {name}: rules must map {list(RULES)} to \"allowed\" or \"not_allowed\""
+        return None, f"keepout {name}: rules must map {list(RULES)} to \"allowed\" or \"not_allowed\"{spec_check.hint(given, RULES)}"
     rules.update(given)
     if "not_allowed" not in rules.values():
         return None, f"keepout {name}: every rule is allowed, so the keepout forbids nothing"
@@ -375,9 +377,8 @@ def _norm_slot(spec: Any, index: int) -> tuple[dict | None, str | None]:
     where = f"slot {index}"
     if not isinstance(spec, dict):
         return None, f"{where}: each slot must be an object"
-    unknown = set(spec) - {"x1", "y1", "x2", "y2", "width_mm", "ends"}
-    if unknown:
-        return None, f"{where}: unknown key(s) {sorted(unknown)}"
+    if unknown := spec_check.unknown(spec, ("x1", "y1", "x2", "y2", "width_mm", "ends")):
+        return None, f"{where}: {unknown}"
     for key in ("x1", "y1", "x2", "y2", "width_mm"):
         if not _num(spec.get(key)):
             return None, f"{where}: {key} is required and must be a finite number"

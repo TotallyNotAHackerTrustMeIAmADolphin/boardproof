@@ -109,7 +109,8 @@ def test_add_labels_rejects_unknown_kind(tmp_path, sch_tools):
     dest = tmp_path / "sch.kicad_sch"
     shutil.copy(FIXTURE, dest)
     result = sch_tools["add_labels"](str(dest), [{"kind": "bogus", "text": "X", "x": 0, "y": 0}])
-    assert result["status"] == "error"
+    assert (result["status"], result["ok"], result["code"]) == ("incomplete", False, "invalid_spec")  # as add_symbols says it
+    assert "specs[0].kind must be one of" in result["reason"] and dest.read_bytes() == FIXTURE.read_bytes()
 
 
 def test_check_connectivity_on_real_fixture(tmp_path, sch_tools):
@@ -298,7 +299,8 @@ def test_add_wires_forwards_snap_false_to_every_segment_including_corners(tmp_pa
     assert _diagonals(dest) == diagonals_before
 
 
-def test_add_wires_reports_partial_on_a_bad_spec(tmp_path, sch_tools):
+def test_add_wires_refuses_the_whole_call_for_one_bad_spec(tmp_path, sch_tools):
+    """Until issue 638 the good spec was drawn and the answer was partial."""
     dest = tmp_path / "sch.kicad_sch"
     shutil.copy(FIXTURE, dest)
     result = sch_tools["add_wires"](
@@ -308,9 +310,9 @@ def test_add_wires_reports_partial_on_a_bad_spec(tmp_path, sch_tools):
             {"p1": [200, 100], "p2": [230, 130], "route": "diagonal-please"},
         ],
     )
-    assert result["status"] == "partial", result
-    assert result["count"] == 1
-    assert [e["index"] for e in result["errors"]] == [1]
+    assert (result["status"], result["code"], result["count"]) == ("incomplete", "invalid_spec", 0), result
+    assert "specs[1].route must be one of" in result["reason"] and "specs[0]" not in result["reason"]
+    assert dest.read_bytes() == FIXTURE.read_bytes()
 
 
 def test_add_wires_all_specs_bad_is_incomplete(tmp_path, sch_tools):

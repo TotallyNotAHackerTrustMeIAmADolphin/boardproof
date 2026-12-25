@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_fill_pieces, zone_refill
+from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, spec_check, write_layer, zone_fill_pieces, zone_refill
 from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
@@ -177,7 +177,7 @@ def _with_rect(ring: list[Point], kind: str, rect: Any) -> list[Point]:
     from shapely.geometry import Polygon, box
 
     if not isinstance(rect, dict) or set(rect) != set(_RECT_KEYS) or not all(_num(rect[k]) for k in _RECT_KEYS):
-        raise _Refusal(f"{kind} needs exactly the numbers x, y, width and height, {_NUMBERS}")
+        raise _Refusal(f"{kind} needs exactly the numbers x, y, width and height, {_NUMBERS}{spec_check.hint(rect, _RECT_KEYS)}")
     if rect["width"] <= 0 or rect["height"] <= 0:
         raise _Refusal(f"{kind} width and height must be positive")
     zone = Polygon(ring)
@@ -226,9 +226,8 @@ def _select(zones: list[dict], edit: dict) -> dict:
 def _apply(zones: list[dict], edit: Any, rings: dict[str, list[Point]]) -> None:
     if not isinstance(edit, dict):
         raise _Refusal("each edit must be an object")
-    unknown = set(edit) - {"uuid", "name", "net", *_SHAPES}
-    if unknown:
-        raise _Refusal(f"unknown key(s) {sorted(map(str, unknown))}")
+    if unknown := spec_check.unknown(edit, ("uuid", "name", "net", *_SHAPES)):
+        raise _Refusal(unknown)
     shapes = [k for k in _SHAPES if k in edit]
     if len(shapes) != 1:
         raise _Refusal(f"give exactly one of {', '.join(_SHAPES)}")

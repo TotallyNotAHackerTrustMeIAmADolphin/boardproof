@@ -51,7 +51,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import board_rules, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
@@ -87,7 +87,7 @@ def _specs(value: Any, what: str) -> list[tuple[str, str]]:
     for i, item in enumerate(value):
         where = f"{what}[{i}]"
         if not isinstance(item, dict) or set(item) != _SPEC_KEYS:
-            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with exactly the keys old and new, got {item!r}")
+            raise SheetAuthoringError("invalid_spec", f"{where} must be an object with exactly the keys old and new, got {item!r}{spec_check.hint(item, _SPEC_KEYS)}")
         for key in ("old", "new"):
             if not isinstance(item[key], str) or not item[key]:
                 raise SheetAuthoringError("invalid_spec", f"{where}.{key} must be a non-empty string, got {item[key]!r}")

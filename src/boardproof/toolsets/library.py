@@ -1362,7 +1362,7 @@ def build(mcp: MCPServer) -> list[str]:
             "fetch_part_assets returned (symbol_path, footprint_dir, model_3d_dir): one symbol per file, "
             "easyeda2kicad as source. Not resolve_jlcpcb_assets output: its symbol_path is a many-symbol "
             "library (symbol_name picks one) and is rejected. "
-            "A part with no 3D model is not adopted. license is required (per part or for the call): state "
+            "A part with no 3D model is not adopted. license is required (per part or for the call; an empty text counts as not given): state "
             "the licence the USER gives you, never guess one. source and source_version default to "
             "easyeda2kicad and its installed version. The mandatory symbol properties are Footprint, "
             "Datasheet, LCSC, Source (name and version) and License; a part missing one is rejected. "

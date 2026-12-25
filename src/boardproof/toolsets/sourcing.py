@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
-from boardproof import write_layer
+from boardproof import spec_check, write_layer
 from boardproof.sourcing import PROVIDER_REGISTRY, PartResult
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.sourcing import parts_index, parts_index_refresh
@@ -531,6 +531,9 @@ def build(mcp: MCPServer) -> list[str]:
         """
         if not candidates:
             return {"status": "error", "reason": "candidates must be a non-empty list"}
+        for i, c in enumerate(candidates):
+            if unknown := spec_check.unknown(c, PartResult.model_fields):
+                return {"status": "error", "reason": f"candidates[{i}] has {unknown}"}
         try:
             parsed = [PartResult(**c) for c in candidates]
         except Exception as exc:  # noqa: BLE001 -- evidence-gated: malformed input is reported, not raised

@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
+from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 
@@ -280,7 +280,7 @@ def _normalise(variants: Any) -> list[dict]:
     out, names = [], set()
     for v in variants:
         if not isinstance(v, dict) or set(v) - {"name", "description", "symbols"}:
-            raise SheetAuthoringError("invalid_spec", f"a variant is {{name, description?, symbols}}: {v!r}")
+            raise SheetAuthoringError("invalid_spec", f"a variant is {{name, description?, symbols}}: {v!r}{spec_check.hint(v, ('name', 'description', 'symbols'))}")
         name = _text(v.get("name"), "variant name")
         if name.lower() == _DEFAULT.lower():
             raise SheetAuthoringError("invalid_spec", f"{_DEFAULT!r} is KiCad's placeholder for no variant, not a variant name")
@@ -296,7 +296,7 @@ def _normalise(variants: Any) -> list[dict]:
         rows, refs = [], set()
         for s in symbols:
             if not isinstance(s, dict) or set(s) - {"reference", "dnp", "fields"} or not ({"dnp", "fields"} & set(s)):
-                raise SheetAuthoringError("invalid_spec", f"a symbol entry is {{reference, dnp and/or fields}}: {s!r}")
+                raise SheetAuthoringError("invalid_spec", f"a symbol entry is {{reference, dnp and/or fields}}: {s!r}{spec_check.hint(s, ('reference', 'dnp', 'fields'))}")
             ref = _text(s.get("reference"), "reference")
             if ref in refs:
                 raise SheetAuthoringError("invalid_spec", f"reference {ref!r} is given twice in variant {name!r}")

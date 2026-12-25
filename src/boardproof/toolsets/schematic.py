@@ -29,11 +29,12 @@ import re
 import tempfile
 import threading
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, label_stubs, output_detail, pin_wiring, symbol_libs, write_layer
+from boardproof import connectivity_check, label_stubs, output_detail, pin_wiring, spec_check, symbol_libs, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
 from boardproof import kicad_cli
 
@@ -1278,6 +1279,48 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
         "note": f"the new symbols' instance data is keyed on {len(uses)} use path(s) of {path.name} in {Path(root_sch).name}'s tree"}
 
 
+_AXIS = spec_check.one_of("horizontal", "vertical")
+_WIRE_SHAPE = {
+    "p1": spec_check.need(spec_check.point), "p2": spec_check.need(spec_check.point),
+    "route": spec_check.may(spec_check.one_of("orthogonal", "direct")), "snap": spec_check.may(spec_check.flag),
+    "first": spec_check.may(_AXIS, null=True), "p1_axis": spec_check.may(_AXIS, null=True), "p2_axis": spec_check.may(_AXIS, null=True),
+}
+_LABEL_SHAPE = {
+    "kind": spec_check.need(spec_check.one_of("label", "global", "hier", "power", "no_connect")),
+    "x": spec_check.need(spec_check.number), "y": spec_check.need(spec_check.number), "text": spec_check.may(spec_check.string),
+    "rotation": spec_check.may(spec_check.number), "snap": spec_check.may(spec_check.flag),
+    "shape": spec_check.may(spec_check.one_of("input", "output", "bidirectional", "tri_state", "passive")),
+    "justify": spec_check.may(spec_check.anything), "stub": spec_check.may(spec_check.anything),  # checked below, by kind
+}
+
+
+def _label_kind_faults(spec: Mapping) -> list[str]:
+    """What depends on the kind of an add_labels spec; an unknown kind is the shape's fault to name."""
+    kind, found = spec.get("kind"), []
+    if _LABEL_SHAPE["kind"].kind(kind) is not None:
+        return found
+    if kind == "no_connect":
+        if spec.get("text"):
+            found.append(".text has no meaning for kind no_connect")
+    elif "text" not in spec:
+        found.append(" lacks the required key 'text'")
+    elif spec["text"] == "":
+        found.append(".text must not be empty")
+    if "shape" in spec and kind not in ("global", "hier"):
+        found.append(".shape is for kind global or hier only")
+    return found
+
+
+def _wire_or_label_refusal(specs: Any, shape: spec_check.Shape) -> dict | None:
+    """Why ``specs`` (add_wires, add_labels input) is refused as a whole before anything is read or written (issue 638)."""
+    from boardproof import sheet_authoring
+
+    reason = spec_check.problems(specs, shape, "specs", empty=True, extra=_label_kind_faults if shape is _LABEL_SHAPE else None)
+    if reason is None:
+        return None
+    return {**sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("invalid_spec", reason + "; nothing was written")), "count": 0}
+
+
 _ADD_SYMBOL_KEYS = frozenset({"lib_id", "x", "y", "ref", "value", "rotation", "footprint", "unit", "in_bom", "dnp", "snap", "mirror", "properties"})
 _MIRROR_AXES = ("x", "y")
 
@@ -1299,24 +1342,29 @@ def _symbol_spec_refusal(specs: Any) -> dict | None:
     for i, spec in enumerate(specs):
         if not isinstance(spec, dict):
             return refuse(f"specs[{i}] must be an object, got {spec!r}")
-        unknown = sorted(str(k) for k in set(spec) - _ADD_SYMBOL_KEYS)
-        if unknown:
-            return refuse(f"specs[{i}] has unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_ADD_SYMBOL_KEYS)}")
+        if unknown := spec_check.unknown(spec, _ADD_SYMBOL_KEYS):
+            return refuse(f"specs[{i}] has {unknown}")
         missing = [k for k in ("lib_id", "x", "y", "ref") if k not in spec]
         if missing:
             return refuse(f"specs[{i}] lacks required key(s) {', '.join(missing)}")
         for key in ("x", "y"):
             if isinstance(spec[key], bool) or not isinstance(spec[key], (int, float)) or not math.isfinite(spec[key]):
-                return refuse(f"specs[{i}].{key} must be a finite number in mm, got {spec[key]!r}")
+                return refuse(f"specs[{i}].{key} must be a finite number in mm, got {spec[key]!r}{spec_check.sent_as_text(spec[key])}")
         for key in ("lib_id", "ref"):
             if not isinstance(spec[key], str) or not spec[key]:
                 return refuse(f"specs[{i}].{key} must be a non-empty string, got {spec[key]!r}")
         rotation = spec.get("rotation", 0)
         if isinstance(rotation, bool) or not isinstance(rotation, (int, float)) or rotation not in (0, 90, 180, 270):
-            return refuse(f"specs[{i}].rotation must be 0, 90, 180 or 270, got {rotation!r}")
+            return refuse(f"specs[{i}].rotation must be 0, 90, 180 or 270, got {rotation!r}{spec_check.sent_as_text(rotation)}")
         unit = spec.get("unit", 1)
         if isinstance(unit, bool) or not isinstance(unit, int) or unit < 1:
-            return refuse(f"specs[{i}].unit must be a whole number from 1, got {unit!r}")
+            return refuse(f"specs[{i}].unit must be a whole number from 1, got {unit!r}{spec_check.sent_as_text(unit)}")
+        for key in ("in_bom", "dnp", "snap"):  # "false" would count as true
+            if key in spec and not isinstance(spec[key], bool):
+                return refuse(f"specs[{i}].{key} must be true or false, got {spec[key]!r}")
+        for key in ("value", "footprint"):
+            if spec.get(key) is not None and not isinstance(spec[key], str):
+                return refuse(f"specs[{i}].{key} must be a text, got {spec[key]!r} (write it in quotes)")
         mirror = spec.get("mirror", "")
         if not (isinstance(mirror, str) and mirror in ("", *_MIRROR_AXES)):
             return refuse(f"specs[{i}].mirror must be \"x\", \"y\" or \"\" (none), got {mirror!r}")
@@ -2196,6 +2244,10 @@ def build(mcp: MCPServer) -> list[str]:
           * `p1_axis` / `p2_axis`: "horizontal" | "vertical" (optional) --
             declare the axis the wire must leave p1 / enter p2 along, when
             the endpoint isn't on a pin this tool can look up itself.
+            `first`, `p1_axis` and `p2_axis` do nothing with route "direct".
+        One bad spec refuses the whole call with nothing written (invalid_spec, naming each
+        fault; of more than 10 bad specs the first 10 and a count of the rest): an unknown key
+        (with a close match), a missing p1 or p2, a value of the wrong type.
 
         ROUTING (archived backlog P2-06, found by looking at a rendered PDF, not by
         any automated check): kicad_tools' add_wire() draws one straight
@@ -2279,6 +2331,8 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
+        if (refused := _wire_or_label_refusal(specs, _WIRE_SHAPE)) is not None:
+            return refused
         if (refused := _refuse_carriage_returns(specs, "specs")) is not None:
             return refused
         if (refused := _old_format_refusal(path)) is not None:
@@ -2455,12 +2509,16 @@ def build(mcp: MCPServer) -> list[str]:
         and its result carries `instance_data` {reattached, reason, note} as add_symbols' does; labels, no-connects
         and the other kinds hold no instance data and do not depend on the tree; kind no_connect puts a marker at the
         given point and looks up no pin: a marker off a pin silences nothing, and add_no_connects, which picks pins from
-        the netlist and compares ERC before and after, is the path that looks at pins), rotation,
+        the netlist and compares ERC before and after, is the path that looks at pins), rotation (does nothing on a no_connect),
         shape (global/hier label direction), justify (label, global and hier only: one or more of the words left, right, top, bottom, mirror, such as "right bottom",
         never both left and right or both top and bottom, never empty; written, its words in KiCad order (left or right, then top or bottom, then mirror: "bottom right" is stored as "right bottom"), into the raw (justify ..) of
         the label and read back from the text before the write, a mismatch refuses the call and writes nothing; without justify the
         label keeps kicad_tools' default: "left bottom" for a local label, "left" for a global or hier label), snap (optional bool, default
         True -- see SNAP), stub (label, global and hier only: optional bool, default true -- see STUB).
+        One bad spec refuses the whole call with nothing written (invalid_spec, naming each fault; of more than 10 bad specs the first 10 and a count of the rest): an unknown key
+        (with a close match), a missing required key, a value of the wrong type (a text for a number; stub and justify are
+        checked after the rest, and only the first fault there is named), shape on
+        another kind, text on a no_connect.
 
         STUB (issue 523): a net label never sits directly on a pin. A label that lands on a visible pin of a part or of a sheet
         symbol goes 2.54 mm outward along the pin's axis (1.27 mm when that is not free) and a wire joins it to the pin; a pin that
@@ -2524,6 +2582,8 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
+        if (refused := _wire_or_label_refusal(specs, _LABEL_SHAPE)) is not None:
+            return refused
         if (refused := _refuse_carriage_returns(specs, "specs")) is not None:
             return refused
         _ensure_kicad_symbol_dir_set()

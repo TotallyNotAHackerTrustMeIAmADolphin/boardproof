@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, net_groups, raw_geometry, track_bundles, write_layer
+from boardproof import checkpoint, net_groups, raw_geometry, spec_check, track_bundles, write_layer
 from boardproof import track_edit as te
 from boardproof.changed_copper import check_changed_copper
 from boardproof.dangling_copper import _drc
@@ -42,13 +42,21 @@ def _norm(p: Any) -> tuple[float, float]:
     return te._r(p[0]), te._r(p[1])
 
 
+def _member(value: Any) -> str | None:
+    ok = isinstance(value, (list, tuple)) and len(value) == 2 and all(spec_check.point(p) is None for p in value)
+    return None if ok else "[[x, y], [x, y]] in mm"
+
+
+_BUNDLE_SHAPE = {"layer": spec_check.need(spec_check.text), "nets": spec_check.need(spec_check.texts),
+                 "member": spec_check.need(_member), "pitch_mm": spec_check.need(spec_check.positive)}
+
+
 def _plan_bundle(root: Any, report: dict, index: int, spec: dict, planned: dict) -> list[dict]:
-    try:
-        on_layer, nets, pitch = str(spec["layer"]), sorted(str(n) for n in spec["nets"]), spec["pitch_mm"]
-        member = sorted((_norm(spec["member"][0]), _norm(spec["member"][1])))
-    except (KeyError, TypeError, ValueError, IndexError) as exc:
-        raise _Refused(f"bundle {index} needs layer, nets, member [[x, y], [x, y]] and pitch_mm: {exc}") from exc
-    if isinstance(pitch, bool) or not isinstance(pitch, (int, float)) or not 0 < pitch <= MAX_PITCH_MM:
+    if (problem := spec_check.problem(spec, _BUNDLE_SHAPE, f"bundle {index}")) is not None:
+        raise _Refused(problem)
+    on_layer, nets, pitch = spec["layer"], sorted(spec["nets"]), spec["pitch_mm"]
+    member = sorted((_norm(spec["member"][0]), _norm(spec["member"][1])))
+    if pitch > MAX_PITCH_MM:
         raise _Refused(f"bundle {index}: pitch_mm must be a number above 0 and at most {MAX_PITCH_MM}")
     hits = [b for b in report["bundles"] if b["layer"] == on_layer and b["nets"] == nets
             and any(sorted((_norm(m["from"]), _norm(m["to"]))) == member for m in b["members"])]

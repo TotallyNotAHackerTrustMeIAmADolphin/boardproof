@@ -44,7 +44,7 @@ from typing import Any
 
 from kicad_tools.core import project_file as _pf
 
-from boardproof import checkpoint, dru, kicad_cli, raw_geometry, write_layer
+from boardproof import checkpoint, dru, kicad_cli, raw_geometry, spec_check, write_layer
 from boardproof import verify_board as gate
 
 # request argument -> key under board.design_settings.rules
@@ -57,6 +57,7 @@ _CONSTRAINT_KEYS = {
     "min_through_hole_diameter": "min_through_hole_diameter",
 }
 _CLASS_VALUE_KEYS = ("clearance", "track_width", "via_diameter", "via_drill")
+_CLASS_KEYS = ("name", "nets", "priority", *_CLASS_VALUE_KEYS)
 _MAX_MM = 100.0
 
 # What KiCad applies when a key is ABSENT from board.design_settings.rules. Measured
@@ -692,7 +693,7 @@ def _normalise_pairs(
     wanted: dict[tuple[str, str], float] = {}
     for raw in pairs or []:
         if not isinstance(raw, dict) or set(raw) - {"a", "b", "clearance"}:
-            return {}, set(), f"pair_clearances entries are {{a, b, clearance}} objects, got {raw!r}"
+            return {}, set(), f"pair_clearances entries are {{a, b, clearance}} objects, got {raw!r}{spec_check.hint(raw, ('a', 'b', 'clearance'))}"
         for side in ("a", "b"):
             problem = dru.class_name_problem(raw.get(side))
             if problem:
@@ -710,7 +711,7 @@ def _normalise_pairs(
     gone: set[tuple[str, str]] = set()
     for raw in removals or []:
         if not isinstance(raw, dict) or set(raw) - {"a", "b"}:
-            return {}, set(), f"remove_pair_clearances entries are {{a, b}} objects, got {raw!r}"
+            return {}, set(), f"remove_pair_clearances entries are {{a, b}} objects, got {raw!r}{spec_check.hint(raw, ('a', 'b'))}"
         for side in ("a", "b"):
             problem = dru.class_name_problem(raw.get(side))
             if problem:
@@ -970,7 +971,7 @@ def _normalise_request(
     for raw in netclasses or []:
         name = raw.get("name") if isinstance(raw, dict) else None
         if not isinstance(name, str) or not name.strip():
-            return {}, [], "every net class needs a non-empty name"
+            return {}, [], "every net class needs a non-empty name" + spec_check.hint(raw, _CLASS_KEYS)
         if name in seen:
             return {}, [], f"net class {name!r} is listed twice"
         seen.add(name)
@@ -994,9 +995,8 @@ def _normalise_request(
             not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority < 10_000
         ):
             return {}, [], f"net class {name!r}: priority must be an integer in [0, 10000)"
-        unknown_keys = set(raw) - {"name", "nets", "priority", *_CLASS_VALUE_KEYS}
-        if unknown_keys:
-            return {}, [], f"net class {name!r}: unknown keys {sorted(unknown_keys)}"
+        if unknown := spec_check.unknown(raw, _CLASS_KEYS):
+            return {}, [], f"net class {name!r}: {unknown}"
         classes.append(
             {"name": name, "values": values, "nets": list(dict.fromkeys(nets)), "priority": priority}
         )

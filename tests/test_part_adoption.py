@@ -132,6 +132,15 @@ def _props_of(sym_file: Path, name: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- propose
 
 
+def test_a_value_of_the_wrong_type_is_refused_and_never_replaced_by_the_default(project: Path, tmp_path: Path) -> None:
+    """Issue 638: a licence given as a list was dropped and the call-level licence proposed in its place."""
+    part = {**_part_assets(tmp_path, "C100"), "license": ["GPL-3.0"], "source": 5, "source_version": 6.0, "datasheet": 9}
+    result = _propose(project, [part], tmp_path / "out")
+    assert result["status"] == "blocked" and not result.get("revision_token")
+    for key in ("license", "source", "source_version", "datasheet"):
+        assert f"parts[0].{key} must be a text" in str(result), key
+
+
 def test_propose_writes_nothing_and_lists_the_batch(project: Path, tmp_path: Path) -> None:
     parts = [_part_assets(tmp_path, "C100"), _part_assets(tmp_path, "C200")]
     before = _digest(project.parent)

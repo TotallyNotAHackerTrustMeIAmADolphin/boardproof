@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import copper_width as cw
-from boardproof import raw_geometry, write_layer
+from boardproof import raw_geometry, spec_check, write_layer
 
 MAX_PATHS = 20
 MAX_PADS = 200
@@ -68,7 +68,7 @@ def _number(value: Any, low: float, high: float) -> bool:
 
 def _bad_path(path: Any) -> str | None:
     if not isinstance(path, dict) or set(path) != {"net", "source", "sink", "current_a"}:
-        return 'needs exactly the keys net, source, sink and current_a'
+        return 'needs exactly the keys net, source, sink and current_a' + spec_check.hint(path, ("net", "source", "sink", "current_a"))
     if not isinstance(path["net"], str) or not path["net"]:
         return "net must be a net name"
     for side in ("source", "sink"):

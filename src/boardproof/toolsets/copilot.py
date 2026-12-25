@@ -41,10 +41,12 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import spec_check
 from boardproof.ipc import adapter, connection, discovery
 
 #: Above this many items in one proposal, a live-watching human loses the
@@ -288,7 +290,8 @@ def _copilot_propose_moves(
     Args:
         moves: List of ``{"reference": "C1", "x_mm": 12.5, "y_mm": 30.0,
             "rotation_degrees": 90}``. ``x_mm``/``y_mm``/``rotation_degrees``
-            are each optional; omitted ones are left as they are.
+            are each optional; omitted ones are left as they are. ``x_mm`` and
+            ``y_mm`` only together.
         message: The undo-history entry the human will see in KiCad.
         use_selection: If true, restrict the plan to footprints the human
             currently has selected, and report anything in ``moves`` that
@@ -298,6 +301,9 @@ def _copilot_propose_moves(
     _prune_proposals()
     if not moves:
         return {"status": "error", "reason": "moves must not be empty"}
+
+    if (reason := spec_check.problems(moves, _PLANNED_MOVE_SHAPE, "moves")) is not None:
+        return {"status": "error", "code": "invalid_spec", "reason": reason}
 
     normalized: list[dict] = []
     for index, move in enumerate(moves):
@@ -536,6 +542,27 @@ def _copilot_apply_proposal(
     return _truncate(choice.annotate(result))
 
 
+# Checked before KiCad is asked, so a misspelt key is refused with or without a running KiCad (issue 638).
+_PLANNED_MOVE_SHAPE = {
+    "reference": spec_check.need(spec_check.text),
+    **{k: spec_check.may(spec_check.number, null=True) for k in ("x_mm", "y_mm", "rotation_degrees")},
+}
+_LIVE_TRACK_SHAPE = {
+    "start_mm": spec_check.need(spec_check.point), "end_mm": spec_check.need(spec_check.point),
+    "width_mm": spec_check.need(spec_check.positive), "layer": spec_check.need(spec_check.text),
+    "net": spec_check.may(spec_check.text, null=True),
+}
+_LIVE_SYMBOL_MOVE_SHAPE = {
+    "reference": spec_check.may(spec_check.text), "uuid": spec_check.may(spec_check.text),
+    "x_mm": spec_check.need(spec_check.number), "y_mm": spec_check.need(spec_check.number),
+    "rotation_deg": spec_check.may(spec_check.right_angle), "mirror": spec_check.may(spec_check.one_of("none", "x", "y")),
+}
+
+
+def _one_symbol_name(move: Mapping) -> list[str]:
+    return [] if ("reference" in move) != ("uuid" in move) else [" needs exactly one of 'reference' and 'uuid'"]
+
+
 def _copilot_add_tracks(
     tracks: list[dict],
     message: str = "boardproof copilot tracks",
@@ -565,8 +592,8 @@ def _copilot_add_tracks(
     """
     if not tracks:
         return {"status": "error", "reason": "tracks must not be empty"}
-    if not all(isinstance(t, dict) for t in tracks):
-        return {"status": "error", "reason": "every track must be an object"}
+    if (reason := spec_check.problems(tracks, _LIVE_TRACK_SHAPE, "tracks")) is not None:
+        return {"status": "error", "code": "invalid_spec", "reason": f"{reason}; nothing was written"}
     if len(tracks) > COPILOT_GRANULARITY_THRESHOLD and not acknowledge_large_batch:
         return {
             "status": "needs_acknowledgement",
@@ -616,8 +643,8 @@ def _copilot_move_symbols(
     """
     if not moves:
         return {"status": "error", "reason": "moves must not be empty"}
-    if not all(isinstance(m, dict) for m in moves):
-        return {"status": "error", "reason": "every move must be an object"}
+    if (reason := spec_check.problems(moves, _LIVE_SYMBOL_MOVE_SHAPE, "moves", extra=_one_symbol_name)) is not None:
+        return {"status": "error", "code": "invalid_spec", "reason": f"{reason}; nothing was written"}
     if len(moves) > COPILOT_GRANULARITY_THRESHOLD and not acknowledge_large_batch:
         return {
             "status": "needs_acknowledgement",
@@ -719,7 +746,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_propose_moves,
             "copilot_propose_moves",
-            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed.",
+            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); an unknown key is refused by name.",
             read_only,
         ),
         (
@@ -731,13 +758,13 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_add_tracks,
             "copilot_add_tracks",
-            "Add a batch of track segments (copper layers only) to the board open in the running KiCad as one undo step; live only, refuses without KiCad and never writes the file.",
+            "Add a batch of track segments (copper layers only) to the board open in the running KiCad as one undo step; live only, refuses without KiCad and never writes the file. Each track: {start_mm: [x, y], end_mm: [x, y], width_mm, layer, net?}, no defaults; an unknown key is refused by name.",
             mutating,
         ),
         (
             _copilot_move_symbols,
             "copilot_move_symbols",
-            "Move a batch of symbols on the sheet open in eeschema (position, optional final rotation 0/90/180/270 and mirror none/x/y; not a sheet used more than once) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
+            "Move a batch of symbols on the sheet open in eeschema (position, optional final rotation 0/90/180/270 and mirror none/x/y; not a sheet used more than once) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z. Each move: {reference | uuid, x_mm, y_mm, rotation_deg?, mirror?}; an unknown key is refused by name.",
             mutating,
         ),
     ]

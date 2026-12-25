@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, drc_limits, dru, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, drc_limits, dru, raw_geometry, spec_check, write_layer
 from boardproof.drc_compare import _as_one
 
 RULE_NAME = "boardproof_measure"
@@ -237,7 +237,7 @@ def report_measured_clearances(
     classes = {c["name"] for c in coverage["classes"]}
     for p in pairs:
         if not isinstance(p, dict) or set(p) - {"a", "b", "expect_mm"} or not {"a", "b"} <= set(p):
-            return _error(f"a pair is {{a, b, expect_mm?}}: {p!r}")
+            return _error(f"a pair is {{a, b, expect_mm?}}: {p!r}{spec_check.hint(p, ('a', 'b', 'expect_mm'))}")
         for side in ("a", "b"):
             if not isinstance(p[side], str) or not _NAME.match(p[side]):
                 return _error(f"class name {p[side]!r} cannot be used in a rule condition")

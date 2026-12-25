@@ -7,7 +7,8 @@ text. ``install`` wraps the server's ``call_tool`` once, for every tool, and rew
   the field is (the first line of its docstring ``Args`` entry, else its type) and shows one example
   call;
 * any other validation failure (wrong type and so on): the raw message stays and the example is
-  appended.
+  appended, and a key an object of the schema does not know is named with the known keys and a
+  close match (``spec_check.unknown``, issue 638).
 
 The wrapper never validates, never changes the arguments and never turns a refusal into an
 acceptance: it runs the original call and only changes the text of the error it raises. The example
@@ -23,6 +24,8 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
+
+from boardproof import spec_check
 
 _MAX_DEPTH = 6
 
@@ -175,6 +178,29 @@ def _describe(name: str, tool: Any) -> str:
     return first or _type_text(prop, schema)
 
 
+def _known_keys(schema: Any, loc: tuple, root: dict) -> list[str]:
+    """The property names of the object that ``loc`` (a path of keys and list positions) lies in."""
+    schema = _resolve(schema, root)
+    for option in [o for key in ("anyOf", "oneOf", "allOf") for o in schema.get(key, []) if isinstance(o, dict)]:
+        if known := _known_keys(option, loc, root):
+            return known
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    if len(loc) == 1:
+        return sorted(props)
+    return _known_keys(schema.get("items") if isinstance(loc[0], int) else props.get(loc[0]), loc[1:], root)
+
+
+def _unknown_keys(errors: list[Any], schema: dict) -> str:
+    """One sentence per unknown key pydantic refused: where, the key, the known keys, a close match."""
+    out = []
+    for error in errors:
+        loc = tuple(error["loc"])
+        if error.get("type") == "extra_forbidden" and (known := _known_keys(schema, loc, schema)):
+            where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in loc[:-1]).lstrip(".")
+            out.append(f"\n{where or 'the call'} has {spec_check.unknown({loc[-1]}, known)}")
+    return "".join(out[:10])
+
+
 def _hint_message(name: str, tool: Any, exc: ValidationError) -> str:
     schema = tool.parameters if isinstance(getattr(tool, "parameters", None), dict) else {}
     example = example_call(name, schema)
@@ -187,7 +213,7 @@ def _hint_message(name: str, tool: Any, exc: ValidationError) -> str:
             f"Error executing tool {name}: missing required {noun} {', '.join(parts)}. "
             f"Example call: {example}"
         )
-    return f"Error executing tool {name}: {exc}\nExample call: {example}"
+    return f"Error executing tool {name}: {exc}{_unknown_keys(errors, schema)}\nExample call: {example}"
 
 
 def install(mcp: Any) -> None:

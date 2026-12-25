@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry as rg, track_edit, write_layer
+from boardproof import output_detail, raw_geometry as rg, spec_check, track_edit, write_layer
 from boardproof.edge_loops import point_segment_distance
 
 Point = tuple[float, float]
@@ -149,12 +149,15 @@ def _items(root: Any) -> list[dict]:
     return out
 
 
+_WINDOW_SHAPE = {"layers": spec_check.need(spec_check.texts),
+                 **{k: spec_check.need(spec_check.number) for k in ("x_min", "y_min", "x_max", "y_max")}}
+
+
 def _window(index: int, spec: Any, copper: set[str]) -> tuple[tuple[float, float, float, float], list[str]]:
-    try:
-        box = tuple(rg.num(spec[k], k) for k in ("x_min", "y_min", "x_max", "y_max"))
-        layers = [str(v) for v in spec["layers"]]
-    except (KeyError, TypeError, rg.RawGeometryError) as exc:
-        raise _Bad(f"window {index} needs layers, x_min, y_min, x_max and y_max: {exc}") from exc
+    if (problem := spec_check.problem(spec, _WINDOW_SHAPE, f"window {index}")) is not None:
+        raise _Bad(problem)
+    box = tuple(float(spec[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
+    layers = list(spec["layers"])
     if box[0] > box[2] or box[1] > box[3]:
         raise _Bad(f"window {index} has x_min > x_max or y_min > y_max")
     unknown = sorted(set(layers) - copper)

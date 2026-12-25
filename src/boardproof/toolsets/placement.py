@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
+from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -347,17 +347,20 @@ def _validate_graphic_filters(filters: list[dict]) -> str | None:
     for i, f in enumerate(filters):
         if not isinstance(f, dict):
             return f"filters[{i}] must be an object"
-        unknown = set(f) - _GRAPHIC_FILTER_KEYS
-        if unknown:
-            return f"filters[{i}] has unknown keys: {sorted(unknown)} -- allowed: {sorted(_GRAPHIC_FILTER_KEYS)}"
+        if unknown := spec_check.unknown(f, _GRAPHIC_FILTER_KEYS):
+            return f"filters[{i}] has {unknown}"
+        for key in ("layer", "net_name", "shape"):
+            if f.get(key) is not None and not isinstance(f[key], str):
+                return f"filters[{i}].{key} must be a text, got {f[key]!r}"
         if all(f.get(k) is None for k in _GRAPHIC_FILTER_KEYS):
             return f"filters[{i}] specifies no criteria -- would match every graphic item on the board (including the board outline); refusing"
         shape = f.get("shape")
         if shape is not None and shape not in _GRAPHIC_SHAPES:
             return f"filters[{i}]: unknown shape {shape!r} -- must be one of {sorted(_GRAPHIC_SHAPES)}"
         bbox = f.get("bbox")
-        if bbox is not None and (not isinstance(bbox, (list, tuple)) or len(bbox) != 4):
-            return f"filters[{i}]: bbox must be [min_x, min_y, max_x, max_y]"
+        if bbox is not None and (not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or any(spec_check.number(v) for v in bbox)):
+            given = bbox if isinstance(bbox, (list, tuple)) else ()
+            return f"filters[{i}]: bbox must be [min_x, min_y, max_x, max_y], four finite numbers{spec_check.sent_as_text(*given)}"
     return None
 
 
@@ -900,8 +903,12 @@ def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
         if not isinstance(spec, dict):
             bad("invalid_spec", f"must be an object, got {spec!r}")
             continue
-        if unknown := sorted(str(k) for k in set(spec) - set(_PLACE_KEYS)):
-            bad("invalid_spec", f"has unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_PLACE_KEYS)}")
+        if unknown := spec_check.unknown(spec, _PLACE_KEYS):
+            bad("invalid_spec", f"has {unknown}")
+            continue
+        if no_number := [k for k in ("x", "y", "rotation") if spec.get(k) is not None and spec_check.number(spec[k])]:
+            bad("invalid_spec", f"({spec.get('reference')}) has " + " and ".join(f"{k} {spec[k]!r}" for k in no_number)
+                + "; x and y (mm) and rotation (degrees) must be finite numbers" + spec_check.sent_as_text(*(spec[k] for k in no_number)))
             continue
         ref, layer, library_id, value = (spec.get(k) for k in ("reference", "layer", "library_id", "value"))
         if layer is not None and (not isinstance(layer, str) or layer not in placement_anchor.SIDES):

@@ -116,9 +116,11 @@ def test_add_traces_batch(tmp_path):
     assert after["segment_count"] == 1
 
 
-def test_add_traces_reports_per_spec_errors_without_crashing(tmp_path):
+def test_add_traces_refuses_the_whole_call_for_one_malformed_spec(tmp_path):
+    """Before issue 638 the good spec was written and the answer was partial."""
     pcb = tmp_path / "board.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
+    before = pcb.read_bytes()
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
 
@@ -127,10 +129,9 @@ def test_add_traces_reports_per_spec_errors_without_crashing(tmp_path):
         {"start": "not-a-point", "end": [1, 1], "net": "VCC"},  # malformed on purpose
     ]
     result = tools["add_traces"](str(pcb), specs)
-    assert result["status"] == "partial"
-    assert result["added"] == 1
-    assert len(result["errors"]) == 1
-    assert result["errors"][0]["index"] == 1
+    assert (result["status"], result["code"], result["added"]) == ("error", "invalid_spec", 0)
+    assert "specs[1].start must be [x, y]" in result["reason"] and "specs[0]" not in result["reason"]
+    assert pcb.read_bytes() == before
 
 
 def test_add_traces_missing_file_is_incomplete():
