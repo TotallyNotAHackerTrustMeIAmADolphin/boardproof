@@ -12,6 +12,8 @@ import pytest
 
 from boardproof import group_edit, placement_anchor, raw_geometry, write_layer
 from tests.test_board_groups import FIXTURES, GHOST, SEG1, _fp_uuids, _group, _items
+from mcp.server.mcpserver import MCPServer
+from boardproof.toolsets import placement as placement_toolset
 
 PAIR = "dddddddd-0000-4000-8000-000000000001"
 OUTER = "dddddddd-0000-4000-8000-000000000002"
@@ -246,6 +248,13 @@ def test_the_create_self_check_fires(board: Path, tmp_path: Path, monkeypatch, c
     found = _propose_create(board, tmp_path)
     _after_save(monkeypatch, change)
     _confirm_refused(group_edit.confirm_create_group, board, found, tmp_path)
+
+
+@pytest.fixture
+def tools() -> dict:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    return {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 def test_the_pairs_are_registered_and_the_proposes_are_read_only(tools: dict) -> None:

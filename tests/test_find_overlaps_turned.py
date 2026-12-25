@@ -24,6 +24,13 @@ def _need_kicad_cli():
         pytest.skip("kicad-cli not installed")
 
 
+@pytest.fixture
+def tools() -> dict:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
 def test_one_shared_rule_not_a_second_copy():
     src = Path(sheet_overlaps.__file__).read_text(encoding="utf-8")
     assert "_upright_flips" not in src and "_flip(" not in src
