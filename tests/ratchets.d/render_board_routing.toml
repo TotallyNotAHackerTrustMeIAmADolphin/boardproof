@@ -1,0 +1,6 @@
+[read_only_tool_writes.render_board_routing]
+reason = "Issue 635: draws the pictures in memory with Pillow and writes the PNGs into the caller's output directory; no KiCad file is written."
+reaches = [
+    "board_routing_view.py | _picture | save",
+    "board_routing_view.py | render_board_routing | write_bytes",
+]

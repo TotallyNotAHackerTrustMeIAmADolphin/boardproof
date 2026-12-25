@@ -98,6 +98,14 @@ kicad_file = false
 note = "Issue 381: writes each rendered board region PNG (a raster the child process made, checked for the PNG signature and IEND chunk) into the caller's output directory; not a KiCad file."
 
 [[raw_write]]
+file = "board_routing_view.py"
+function = "render_board_routing"
+kind = "write_bytes"
+code = '''target.write_bytes(data)'''
+kicad_file = false
+note = "Issue 635: writes each routing view PNG, drawn in memory with Pillow, into the caller's output directory; not a KiCad file."
+
+[[raw_write]]
 file = "render_region.py"
 function = "render_region"
 kind = "write_bytes"
@@ -290,6 +298,22 @@ note = "Build ticket 12: replaces 4 in-place Schematic.write calls (add_symbols,
 # 4 kipy reads. Fix round: filled_polygons joined the family (1 more mutation read).
 
 # Mutation paths, named properties (ticket 07: placement.py, 6 lines).
+[[convenience_read]]
+file = "board_routing_view.py"
+function = "_outline_points"
+kind = "start"
+count = 1
+path = "advisory"
+note = "Issue 635: raw_geometry.Arc.start, that module's own dataclass read from raw tokens, for the thin outline of the routing picture."
+
+[[convenience_read]]
+file = "board_routing_view.py"
+function = "_outline_points"
+kind = "end"
+count = 1
+path = "advisory"
+note = "Issue 635: raw_geometry.Arc.end, that module's own dataclass read from raw tokens, for the thin outline of the routing picture."
+
 [[convenience_read]]
 file = "toolsets/placement.py"
 function = "build.align_footprints"
@@ -557,6 +581,13 @@ note = "Issue 636: raw_geometry.Arc.end, the raw (end ...) token of a contour ar
 # Schematic.write calls in toolsets/schematic.py with _write_schematic_utf8 (see
 # [[raw_write]]): 4 remain. Build ticket 25 (fix round 1) moved assign_footprints off
 # run_set_footprint onto write_layer.save: 3 remain.
+
+[[high_level_save]]
+file = "board_routing_view.py"
+function = "_picture"
+kind = "save"
+code = '''_with_strip(canvas.image, legend).save(data, format='PNG')'''
+note = "Issue 635: Pillow image save of the routing picture into a BytesIO in memory; not a KiCad file."
 
 [[high_level_save]]
 file = "sourcing/footprint_gen.py"

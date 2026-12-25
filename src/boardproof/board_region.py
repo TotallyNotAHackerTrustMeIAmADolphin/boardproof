@@ -31,13 +31,13 @@ def _refuse(code: str, reason: str, **details: Any) -> dict[str, Any]:
     return {"status": "incomplete", "ok": False, "code": code, "reason": reason, "authoritative": False, **details}
 
 
-def render_board_region(pcb_path: str, regions: Any, output_dir: str, dpi: Any = 300) -> dict[str, Any]:
-    """Read-only for the board: each ``[x1, y1, x2, y2]`` mm region of ``pcb_path`` as a PNG in ``output_dir``."""
+def read_regions(regions: Any, dpi: Any, dpi_max: int = DPI_MAX) -> list[tuple[float, float, float, float]] | dict[str, Any]:
+    """The checked ``[x1, y1, x2, y2]`` boxes of ``regions``, or the refusal; also for ``render_board_routing``."""
     if not isinstance(regions, list) or not regions:
         return _refuse("invalid_spec", "regions must be a non-empty list of [x1, y1, x2, y2] in board millimetres")
-    if isinstance(dpi, bool) or not isinstance(dpi, int) or not DPI_MIN <= dpi <= DPI_MAX:
-        return _refuse("invalid_spec", f"dpi must be an integer from {DPI_MIN} to {DPI_MAX}; got {dpi!r}")
-    boxes = []
+    if isinstance(dpi, bool) or not isinstance(dpi, int) or not DPI_MIN <= dpi <= dpi_max:
+        return _refuse("invalid_spec", f"dpi must be an integer from {DPI_MIN} to {dpi_max}; got {dpi!r}")
+    boxes: list[tuple[float, float, float, float]] = []
     for k, region in enumerate(regions):
         if not isinstance(region, (list, tuple)) or len(region) != 4:
             return _refuse("invalid_spec", f"region {k} must be [x1, y1, x2, y2]; got {region!r}")
@@ -51,7 +51,15 @@ def render_board_region(pcb_path: str, regions: Any, output_dir: str, dpi: Any =
         if pixels > MAX_PIXELS:
             return _refuse("region_too_large", f"region {k} would be about {pixels / 1e6:.0f} million pixels at {dpi} dpi; "
                            f"the limit is {MAX_PIXELS // 10**6} million: take a smaller region or a lower dpi")
-        boxes.append(box)
+        boxes.append(box)  # type: ignore[arg-type]
+    return boxes
+
+
+def render_board_region(pcb_path: str, regions: Any, output_dir: str, dpi: Any = 300) -> dict[str, Any]:
+    """Read-only for the board: each ``[x1, y1, x2, y2]`` mm region of ``pcb_path`` as a PNG in ``output_dir``."""
+    boxes = read_regions(regions, dpi)
+    if isinstance(boxes, dict):
+        return boxes
     board = Path(pcb_path)
     if not board.is_file() or board.suffix != ".kicad_pcb":
         return _refuse("file_not_found", f"board not found: {board}")

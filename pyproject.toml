@@ -34,6 +34,8 @@ dependencies = [
     "pydantic>=2.0",
     "httpx>=0.27",
     "pdfplumber>=0.11",
+    # board_routing_view.py draws with it; 10.1 is the first with a scalable default font.
+    "Pillow>=10.1",
     # easyeda2kicad is AGPL-3.0 (see src/boardproof/sourcing/asset_fetch.py): a core dependency
     # since issue 67 (fetching symbol, footprint and 3D model by LCSC id is essential), but
     # invoked only as an arm's-length subprocess (`python -m easyeda2kicad`), never imported.

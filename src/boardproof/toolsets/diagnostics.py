@@ -310,4 +310,42 @@ def build(mcp: MCPServer) -> list[str]:
             "openWorldHint": True,
         },
     )
-    return ["render_board_diagnostic", "render_schematic_diagnostic", "render_region", "render_board_region"]
+
+    def render_board_routing(
+        pcb_path: str, output_dir: str, regions: list[list[float]] | None = None, layers: list[str] | None = None,
+        one_picture_per_layer: bool = False, net_names: bool = True, dpi: int = 300, detail: bool = False,
+    ) -> dict:
+        """Render the routing of a board without its pours as PNGs: half transparent tracks, a dot at each track end, net names.
+
+        regions: a list of [x1, y1, x2, y2] in the board's own millimetres, each touching the board; none: the whole board.
+        layers: copper layer names; none: all. one_picture_per_layer: a PNG per layer instead of all in one. dpi: 50-2400. detail: the lists in full.
+
+        NOT a correctness check -- see pcb_run_drc and verify_board for that.
+        """
+        from boardproof import board_routing_view
+
+        return board_routing_view.render_board_routing(pcb_path, output_dir, regions, layers, one_picture_per_layer, net_names, dpi, detail)
+
+    mcp.add_tool(
+        render_board_routing,
+        name="render_board_routing",
+        description=(
+            "Render the routing of a PCB WITHOUT its pours as PNGs, to see what the pours hide in render_board_region: doubled "
+            "tracks, small steps, leftover pieces. Tracks and arcs are half transparent in KiCad's default colour of their layer (two on "
+            "top of each other look darker), with a dot at every track end, the pads, the vias with their holes (plated "
+            "through pads and through vias grey; a blind, buried or micro via, or an unplated pad on several layers, in the colours "
+            "of its two end layers) and one name per net and layer where there is room. A gap in the picture does not show a "
+            "missing connection, because a pour may close it; the strip under each picture says that the pours are not shown. For the whole board or for "
+            "regions [x1, y1, x2, y2] in the board's own millimetres (the numbers of the .kicad_pcb file: x to the right, y "
+            "downwards); all copper layers or those in layers; all in one picture, or one_picture_per_layer. The region "
+            "starts at the top left pixel, region_px gives its size. dpi is 50-2400 (default 300); a picture of more than about 30 million pixels is refused. "
+            "Not drawn but counted: zones, and graphics and texts on copper. Not shown: backdrills. An item that cannot be read "
+            "is listed in not_read, and the result is then incomplete, with the pictures; pads_drawn_as_box have a form that is only "
+            "known by its box; a ring KiCad may leave off (remove_unused_layers) is only outlined; names_without_room lists the "
+            "net names left out for lack of room; a pad or via on an unconnected-(...) net gets no name and is not listed. These lists "
+            "stop at 20 items unless detail=true; not_read always holds every item. The board is only read. Always returns authoritative: false: an image is never evidence. pcb_run_drc lists problems; it is not a "
+            "verdict either. Only verify_board gives a verdict on the board."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    return ["render_board_diagnostic", "render_schematic_diagnostic", "render_region", "render_board_region", "render_board_routing"]
