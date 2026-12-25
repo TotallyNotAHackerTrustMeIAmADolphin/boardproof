@@ -106,6 +106,9 @@
     "tests/test_schematic_toolset.py": {
       "B905": 2
     },
+    "tests/test_simulation_toolset.py": {
+      "F841": 1
+    },
     "tests/test_sourcing_lcsc.py": {
       "F401": 1
     }
