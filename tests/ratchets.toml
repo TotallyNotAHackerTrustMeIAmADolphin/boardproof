@@ -1070,8 +1070,9 @@ proof = [
     "tests/test_track_edit.py::test_self_check_fires_when_a_removed_segment_survives",
     "tests/test_bundle_pitch.py::test_confirm_self_check_fires_on_a_corrupted_bundle_write",
     "tests/test_via_edit.py::test_the_self_check_fires_on_a_corrupted_write",
+    "tests/test_track_width_edit.py::test_the_self_check_fires_on_a_corrupted_write",
 ]
-note = "Issue 298 (and issues 379 and 639: propose_bundle_pitch and propose_via_edits plan in the same shape and are applied here); reload compares the copy with the source node by node from the plan alone: exactly the planned segments and vias are gone, exactly the planned coordinate tokens hold their targets, the planned new vias stand at the end with exactly their tokens, every other node and child is unchanged."
+note = "Issue 298 (and issues 379, 639 and 668: propose_bundle_pitch, propose_via_edits and propose_track_width_edits plan in the same shape and are applied here); reload compares the copy with the source node by node from the plan alone: exactly the planned segments and vias are gone, exactly the planned coordinate tokens hold their targets, the planned new vias stand at the end with exactly their tokens, exactly the planned widths are set, every other node and child is unchanged."
 
 [writing_tool.create_sheets]
 self_check = "reload-verify"
@@ -3260,6 +3261,23 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 295: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one track_width rule on the net, so the widening must leave the segment not_checked. The write layer has no .kicad_dru kind."
+
+[read_only_tool_writes.propose_track_width_edits]
+reason = "Issue 668: copies the project into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned widths into two more copies there through write_layer.save, one of them with island removal off) and has kicad-cli refill, save and check each copy; net_groups.groups_of saves one more scratch copy, dru.load_probe another whose .kicad_dru gets two probe rules (write_layer.save_bytes). All are removed when the call ends and the board's own files are never written (tests/test_track_width_edit.py::test_widths_are_set_by_uuid_and_by_window_and_nothing_else_changes compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "checkpoint.py | copy_project | shutil.copytree",
+    "verify_board.py | _copy_project | shutil.copytree",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | save_bytes | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
+]
 
 [read_only_tool_writes.propose_via_edits]
 reason = "Issue 639: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned edit into the second copy through write_layer.save) to compare the open links of two kicad-cli DRC runs; net_groups.groups_of saves one more scratch copy with kicad-cli, as for propose_bundle_pitch. The directory is removed when the call ends and the board's own files are never written (tests/test_via_edit.py::test_one_call_adds_removes_and_moves_and_touches_nothing_else compares the source bytes)."

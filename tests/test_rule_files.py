@@ -312,6 +312,8 @@ def test_the_comparison_only_refills_are_the_frozen_list() -> None:
         ("net_propagation.py", "source_differences", "True"),
         ("schematic_import.py", "_refill_board", "True"),
         ("toolsets/manufacturing.py", "_refill_board", "True"),
+        ("track_width_edit.py", "_prove", "True"),
+        ("track_width_edit.py", "_prove", "True"),
         ("verify_board.py", "_verify_board", "True"),
         ("verify_board.py", "kicad_refill_in_place", "compare_only"),
         ("verify_board.py", "verify_board", "True"),

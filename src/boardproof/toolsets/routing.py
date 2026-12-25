@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3485,8 +3485,12 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: the vias the edits would add, remove and move, and what that cuts off."""
         return _via_edit.propose_via_edits(pcb_path, edits, output_dir)
 
+    def propose_track_width_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the widths the edits would set, proven by KiCad's DRC after a refill on scratch copies."""
+        return _track_width_edit.propose_track_width_edits(pcb_path, edits, output_dir)
+
     def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits proposal onto a new board revision."""
+        """Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch, propose_via_edits or propose_track_width_edits proposal onto a new board revision."""
         result = _track_edit.confirm_track_edit(pcb_path, revision_token)
         return _revision_checked(result, pcb_path)
 
@@ -3565,11 +3569,39 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_track_width_edits,
+        description=(
+            "Dry run of setting the width of named tracks, wider or narrower; writes nothing to the board and returns a "
+            "revision_token for confirm_track_edit. Each edit is {width_mm, uuids} or {width_mm, net, layer, x_min, y_min, "
+            "x_max, y_max, expected}, each with an optional below_class_width; the window takes the tracks and track arcs of the net on that layer with both ends "
+            "inside (bounds inclusive) and must match exactly `expected`. It sets the width it is given or refuses; "
+            "propose_track_widening instead looks for the widest width that fits per net. The whole call is refused on one "
+            "bad edit: an unknown or missing key, a uuid of no track, a wrong count, a track that is locked, a group member "
+            "or named twice, a width below the board's min_track_width, one that a custom track_width rule that holds does not "
+            "allow (changed gives the larger minimum as minimum_mm and minimum_from), or one below the net class track_width. KiCad's DRC does "
+            "not report the last, since the class width is only the preferred one: below_class_width true in an edit allows it on "
+            "purpose for the tracks of that edit, and never lifts the board minimum or a rule. A "
+            "rule that only may hold for the track and that the width would break, rules or classes that cannot be read, no class "
+            "track_width at all, an ignored copper check, or any custom rule of severity ignore or exclusion that could hide a finding on a track or a zone fill, "
+            "make the result incomplete, without a token. Then KiCad refills the zones of two scratch copies, without and "
+            "with the edit, and runs its DRC on both: a pour of another net gives way to a wider track, and any new error, "
+            "or any new clearance, short, crossing, hole, board edge or track width finding, refuses the call. Listed and "
+            "not refused: cut_fills, each filled area that the edit cuts into pieces or that KiCad then drops, with area and "
+            "place of each piece and kept false where KiCad drops it; cut_off, the open links that are new or not proven "
+            "old; necks, the paths between two pads of a narrowed net whose narrowest place got narrower by more than its tolerance_mm (status nothing_checked when no track gets narrower, incomplete "
+            "with the reason where a path cannot be measured, for example over 100 pad pairs; other nets are not measured: "
+            "compare_copper_width). The new revision keeps the zone fill stored before the edit: with refill_needed true run "
+            "propose_zone_refill on it next. Only a verify_board PASS says that a board is routed or done. "
+            + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         confirm_track_edit,
         description=(
-            "Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits proposal: writes a NEW board revision, "
+            "Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch, propose_via_edits or propose_track_width_edits proposal: writes a NEW board revision, "
             "reloaded from disk and compared with the source (exactly the listed segments and vias are gone, exactly the listed "
-            "coordinates hold their targets, the listed new vias are there, everything else is unchanged); a mismatch returns ok false and writes "
+            "coordinates hold their targets, the listed new vias are there, the listed widths are set, everything else is unchanged); a mismatch returns ok false and writes "
             "nothing. The revision_token is single use. This is not a routing or done claim: only a "
             "verify_board PASS on the new revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3922,6 +3954,7 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_track_end_moves",
         "propose_bundle_pitch",
         "propose_via_edits",
+        "propose_track_width_edits",
         "confirm_track_edit",
         "propose_track_end_snaps",
         "confirm_track_end_snaps",

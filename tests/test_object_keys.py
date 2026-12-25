@@ -64,6 +64,8 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "confirm_testpoint_placement": [{"pcb_path": PCB, "revision_token": "x", "width_paths": {"nets": ["GND"], "pads": ["J1.2", "D1.1"]}}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
     "propose_track_end_moves": [{"pcb_path": PCB, "moves": [{"net": "GND", "layer": "F.Cu", "from": [1, 1], "to": [2, 2], "follow": False, "expected": 1}]}],
+    "propose_track_width_edits": [{"pcb_path": PCB, "edits": [{"width_mm": 0.5, "uuids": ["x"], "below_class_width": True}, {"width_mm": 0.5, "net": "GND", "layer": "F.Cu", "x_min": 0,
+                                                              "y_min": 0, "x_max": 9, "y_max": 9, "expected": 1}]}],
     "propose_via_edits": [{"pcb_path": PCB, "edits": [{"action": "add", "at": [1, 1], "net": "GND", "size_mm": 0.6, "drill_mm": 0.3, "layers": ["F.Cu", "B.Cu"]},
                                                       {"action": "move", "uuid": "x", "to": [2, 2]}]}],
     "propose_bundle_pitch": [{"pcb_path": PCB, "bundles": [{"layer": "F.Cu", "nets": ["GND", "VCC"], "member": [[1, 1], [2, 2]], "pitch_mm": 0.5}]}],
