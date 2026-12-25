@@ -24,6 +24,8 @@ from tests import test_krt_decoupling_placement as decoupling
 from tests import test_placement_anchor_guards as guards
 from tests import test_pre_order_check as order
 from tests import test_track_end_snaps as snaps
+from tests import test_verify_board_stale_fill as fills
+from tests._kicad_faults import rewrite_bytes
 from tests.test_one_tree_per_call import _content, _count, _watch
 from tests.test_placement_anchor import _board as _parts_board
 from tests.test_placement_anchor import _tools
@@ -147,6 +149,36 @@ def test_the_self_check_of_an_edited_zone_reads_the_written_board_twice(tmp_path
     state = {"pcb": written, "fill_check": None, "nets": [], "before": {"errors": {}}}
     assert zone_outline_edit._verify(pcb, plan, state, None) == {"read": True}
     assert texts[written.read_text(encoding="utf-8")] == 2 and texts[pcb.read_text(encoding="utf-8")] == 1  # one is stripped of its fill
+
+
+# --------------------------------------------------------------------------- the stored fill comparison of the gate (issue 693)
+
+
+@pytest.mark.parametrize(("shift", "status"), [(0.01, "matches"), (0.5, "stale")])
+def test_the_stored_fill_comparison_reads_its_refilled_copy_once(shift, status, tmp_path, monkeypatch):
+    pcb = fills._copy(fills.OBSTACLE, tmp_path)
+    text, refilled = pcb.read_text(encoding="utf-8"), []
+
+    def refill(scratch):
+        fills._shift_stored_fill(scratch, shift)
+        refilled.append(scratch.read_text(encoding="utf-8"))
+        texts.clear()  # what the stand-in for KiCad read and wrote is not the comparison's
+
+    texts = _count(monkeypatch)
+    report = gate.stored_fill_report(pcb)
+    seen = _watch(monkeypatch)
+    assert gate.stored_fill_comparison(pcb, report, refill)["status"] == status
+    assert texts == {refilled[0]: 1, text: 1}
+    root, handed_over = seen[-2]  # the refilled copy, read for its zones and its teardrops; the board itself is read last
+    assert handed_over == _content(parse_string(refilled[0])) and _content(root) == handed_over
+
+
+def test_a_refilled_copy_that_cannot_be_read_is_not_compared(tmp_path):
+    pcb = fills._copy(fills.OBSTACLE, tmp_path)
+    report = gate.stored_fill_report(pcb)
+    compared = gate.stored_fill_comparison(pcb, report, lambda scratch: rewrite_bytes(scratch, lambda data: data[:-20]))
+    assert compared["status"] == "not_compared" and "the refill or the comparison failed" in compared["reason"]
+    assert [z["comparison"] for z in report["zones"]] == ["not_compared"]
 
 
 # --------------------------------------------------------------------------- track and placement tools

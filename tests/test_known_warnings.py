@@ -7,9 +7,9 @@ import shutil
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import parse_string
+from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import drc_compare, kicad_cli, known_warnings, rule_loosening, write_layer
+from boardproof import drc_compare, kicad_cli, known_warnings, raw_geometry, rule_loosening, write_layer
 from boardproof import verify_board as gate
 from boardproof.verify_board import pin_baseline_file, shape_for_display, verify_board
 from tests._fixture_copy import copy_fixture
@@ -347,3 +347,221 @@ def test_the_short_answer_lists_new_ones_first_and_groups_many() -> None:
     note = shape_for_display({**result, "warnings": [*kinds, *known[:3]]}, detail=False)["warnings_note"]
     assert "5 more group(s) of new warnings left out" in note and "known" not in note
     assert gate.shape_for_display(result, detail=True)["warnings"] == result["warnings"]
+
+
+# --------------------------------------------------------------------------- a renamed net (issue 693)
+
+RUN = {"parity": "proven", "kicad_version": "10.0.9"}
+VIA, VIA_2, PAD, PAD_2 = (f"aaaaaaaa-0000-4000-8000-0000000000{n}" for n in (10, 11, 20, 21))
+OLD, NEW = "/Lamp/A{slash}B", "/Light/A{slash}B"  # KiCad prints A/B
+
+
+def _net_board(*more: str) -> SExp:
+    """Two vias and one pad on OLD, one pad on GND, one track on the net EMPTY, which has no pad."""
+    vias = [f'(via (at {n} 5) (net "{OLD}") (uuid "{u}"))' for n, u in enumerate((VIA, VIA_2))]
+    pads = " ".join(f'(pad "{n}" smd rect (net "{net}") (uuid "{u}"))' for n, (net, u) in enumerate(((OLD, PAD), ("GND", PAD_2)), 1))
+    track = '(segment (net "EMPTY") (uuid "aaaaaaaa-0000-4000-8000-000000000040"))'
+    return parse_string(f"(kicad_pcb {' '.join(vias)} (footprint \"X\" {pads}) {track} {' '.join(more)})")
+
+
+def _rename(root: SExp, new: str = NEW, *, only: tuple[str, ...] = (), but: str = "", old: str = OLD) -> None:
+    for node in root.iter_all():
+        net = None if node.is_atom else raw_geometry.child(node, "net")
+        if net is not None and net.values == [old]:
+            uuid = raw_geometry.child(node, "uuid").values[0]
+            if uuid != but and (not only or uuid in only):
+                write_layer.set_string(net, 0, new)
+
+
+def _via(net: str, uuid: str = VIA, *, x: float = 0.0, more: tuple = (), **changed) -> dict:
+    return {"type": "via_dangling", "severity": "warning", "description": "Via is not connected or connected on only one layer",
+            "items": [{"uuid": uuid, "description": f"Via [{net.replace('{slash}', '/')}] on F.Cu - B.Cu", "pos": {"x": x, "y": 5.0}}, *more], **changed}
+
+
+def _state(root: SExp, warnings: list[dict]) -> dict:
+    return known_warnings.pinned(warnings, _cut(warnings), lambda: root, RUN)
+
+
+def _cut(warnings: list[dict]) -> list[str]:
+    return gate._cut_warnings(gate._truncated_codes(_report(violations=warnings)))
+
+
+def _compared(state: dict, root: SExp, now: list[dict], run: dict | None = None) -> dict:
+    new, said = known_warnings.compare({known_warnings.KEY: state}, now, _cut(now), lambda: root, changed=[], unproven=False, run=run or RUN)
+    assert len(new) == said["new"] and said["new"] + said["known"] == len(now)
+    return said
+
+
+def _since(root: SExp, before: list[dict], now: list[dict], change=_rename) -> dict:
+    state = _state(root, before)
+    change(root)
+    return _compared(state, root, now)
+
+
+def test_a_warning_whose_net_was_only_renamed_is_known_and_counted_apart() -> None:
+    said = _since(_net_board(), [_via(OLD), _via(OLD, VIA_2, x=1.0), _warning(1)], [_via(NEW), _via(NEW, VIA_2, x=1.0), _warning(1)])
+    assert (said["status"], said["new"], said["known"], said["matched_by_renamed_net"]) == ("compared", 0, 3, 2)
+    assert said["statement"].startswith("0 of 3 warning(s) are new since the pin.") and "2 of the known ones" in said["statement"]
+
+
+def test_the_words_of_the_real_kicad_cli_are_matched_across_a_renamed_net(tmp_path: Path) -> None:
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    copy_fixture(PASS_BASE, tmp_path / "b")
+    board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
+    _add_texts(board, f'(via (at 120 80) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "LED_ANODE") (uuid "{VIA}"))')
+    path = pin_baseline_file(board)["baseline_path"]
+    root = write_layer.load(board)
+    _rename(root, old="LED_ANODE")
+    write_layer.save(root, board)
+    result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=path)
+    [via] = [w for w in result["warnings"] if w["type"] == "via_dangling"]
+    assert "[/Light/A/B]" in via["items"][0]["description"] and "new_since_pin" not in via
+    said = result["warnings_since_pin"]
+    assert (said["status"], said["new"], said["matched_by_renamed_net"]) == ("compared", 0, 1), said
+
+
+def test_without_a_renamed_net_the_answer_says_that_none_was_matched_that_way() -> None:
+    said = _since(_net_board(), [_via(OLD)], [_via(OLD)], lambda _b: None)
+    assert (said["new"], said["matched_by_renamed_net"], said["statement"]) == (0, 0, "0 of 1 warning(s) are new since the pin.")
+
+
+OTHER = {"uuid": VIA_2, "description": "Via [/Light/A/B] on F.Cu - B.Cu", "pos": {"x": 1.0, "y": 5.0}}
+
+
+@pytest.mark.parametrize("now", [
+    [_via(NEW, type="silk_overlap")],
+    [_via(NEW, description="Via is somewhere else")],
+    [_via(NEW, x=0.01)],
+    [_via(NEW, VIA_2)],
+    [_via(NEW, "bbbbbbbb-0000-4000-8000-000000000010")],
+    [_via(NEW, more=(OTHER,))],
+    [_via(NEW, more=(_via(NEW)["items"][0],))],
+    [_via("/Light/C")],
+    [{**_via(NEW), "items": [{**_via(NEW)["items"][0], "description": "Track [/Light/A/B] on F.Cu"}]}],
+], ids=["type", "words", "place", "other item", "uuid not in the file", "one more item", "the item twice", "net not the file's", "item words"])
+def test_any_other_difference_beside_the_net_name_stays_new(now: list[dict]) -> None:
+    said = _since(_net_board(), [_via(OLD)], now)
+    assert (said["new"], said["matched_by_renamed_net"]) == (1, 0)
+
+
+def test_words_that_hold_the_net_twice_are_not_matched() -> None:
+    """A part or a pad may be called like the net: which of the two is the net is not told."""
+    then, now = ({**_via(net), "items": [{**_via(net)["items"][0], "description": f"Via [{shown}] of [{shown}]"}]}
+                 for net, shown in ((OLD, "/Lamp/A/B"), (NEW, "/Light/A/B")))
+    assert _since(_net_board(), [then], [now])["new"] == 1
+
+
+def test_a_via_that_moved_to_another_net_is_new() -> None:
+    said = _since(_net_board(), [_via(OLD)], [_via("GND")], lambda b: _rename(b, "GND", only=(VIA,)))
+    assert (said["new"], said["matched_by_renamed_net"]) == (1, 0)
+
+
+BOTH = {**_via(OLD), "type": "hole_to_hole", "items": [_via(OLD)["items"][0], _via(OLD, VIA_2, x=1.0)["items"][0]]}
+
+
+def test_a_net_that_was_split_is_no_renamed_net() -> None:
+    """All of the net but one via got the new name: the two vias of one net are on two nets now."""
+    now = {**BOTH, "items": [_via(NEW)["items"][0], BOTH["items"][1]]}
+    said = _since(_net_board(), [BOTH, _via(OLD)], [now, _via(NEW)], lambda root: _rename(root, but=VIA_2))
+    assert (said["new"], said["matched_by_renamed_net"]) == (2, 0)
+
+
+def test_a_net_that_was_joined_to_one_of_the_pin_is_no_renamed_net() -> None:
+    """The net without pads was there at the pin: the pads of the joined net are those of the old one."""
+    root = _net_board()
+    _rename(root, "EMPTY", only=(VIA_2,))
+    before = {**BOTH, "items": [BOTH["items"][0], _via("EMPTY", VIA_2, x=1.0)["items"][0]]}
+    now = {**BOTH, "items": [_via("EMPTY")["items"][0], before["items"][1]]}
+    said = _since(root, [before, _via(OLD)], [now, _via("EMPTY")], lambda root: _rename(root, "EMPTY"))
+    assert (said["new"], said["matched_by_renamed_net"]) == (2, 0)
+
+
+def test_a_net_joined_to_one_no_pinned_warning_names_is_no_renamed_net() -> None:
+    """The pin holds every net name of the board, not only those its warnings name."""
+    said = _since(_net_board(), [_via(OLD)], [_via("EMPTY")], lambda root: _rename(root, "EMPTY"))
+    assert (said["new"], said["matched_by_renamed_net"]) == (1, 0)
+
+
+def test_a_net_that_got_other_pads_with_its_new_name_is_no_renamed_net() -> None:
+    def joined(board: Path) -> None:
+        _rename(board)
+        _rename(board, old="GND")
+
+    assert _since(_net_board(), [_via(OLD)], [_via(NEW)], joined)["new"] == 1
+
+
+def test_a_net_without_a_pad_is_not_proven_to_be_renamed() -> None:
+    board = _net_board()
+    _rename(board, "GND", only=(PAD,))
+    assert _since(board, [_via(OLD)], [_via(NEW)])["new"] == 1
+
+
+def test_a_pad_whose_uuid_another_item_has_too_proves_no_renamed_net() -> None:
+    assert _since(_net_board(_silk_text(PAD, 1, 1)), [_via(OLD)], [_via(NEW)])["new"] == 1
+
+
+def test_two_warnings_that_fit_one_entry_stay_new() -> None:
+    assert _since(_net_board(), [_via(OLD)], [_via(NEW), _via(NEW)])["new"] == 2
+    assert _since(_net_board(), [_via(OLD), _via(OLD)], [_via(NEW)])["new"] == 1
+
+
+def test_an_entry_a_warning_matched_by_its_words_is_not_matched_again() -> None:
+    said = _since(_net_board(), [_via(OLD)], [_via(OLD, "bbbbbbbb-0000-4000-8000-000000000010"), _via(NEW)])
+    assert (said["new"], said["known"], said["matched_by_renamed_net"]) == (1, 1, 0)
+
+
+def test_an_error_is_never_matched_across_a_net_name(tmp_path: Path) -> None:
+    board, path = _pin(tmp_path, _via(OLD))
+    result = _grade(board, _via(NEW, severity="error"), baseline_path=path)
+    assert result["verdict"] == "FAIL" and len(result["violations"]) == 1 and result["warnings_since_pin"]["matched_by_renamed_net"] == 0
+    error = {"severity": "error"}
+    said = _since(_net_board(), [_via(OLD, **error)], [_via(NEW, **error)])  # even if one reached the comparison
+    assert (said["new"], said["matched_by_renamed_net"]) == (1, 0)
+
+
+@pytest.mark.parametrize("when", ["pin", "now"])
+def test_a_kind_whose_list_kicad_cut_is_not_matched_across_a_net_name(when: str) -> None:
+    many = [{**_warning(n, kind="via_dangling"), "description": f"other {n}"} for n in range(198)]
+    said = _since(_net_board(), [_via(OLD), *(many if when == "pin" else [])], [_via(NEW), *(many if when == "now" else [])])
+    assert said["status"] == "partly_compared" and said["matched_by_renamed_net"] == 0
+
+
+def test_a_matched_name_removes_no_doubt_of_the_comparison() -> None:
+    root = _net_board()
+    state = _state(root, [_via(OLD)])
+    _rename(root)
+    said = _compared(state, root, [_via(NEW)], {**RUN, "kicad_version": "10.0.8"})
+    assert (said["status"], said["new"], said["matched_by_renamed_net"]) == ("partly_compared", 0, 1) and "10.0.8" in said["statement"]
+    assert "1 of the known ones" in said["statement"]
+
+
+@pytest.mark.parametrize("when", ["pin", "now"])
+def test_nets_that_cannot_be_read_match_nothing_and_keep_the_comparison(monkeypatch, when: str) -> None:
+    real, calls = known_warnings._names, []
+
+    def names(root):
+        calls.append(1)
+        return known_warnings._NO_NAMES if len(calls) == (1 if when == "pin" else 2) else real(root)
+
+    monkeypatch.setattr(known_warnings, "_names", names)
+    said = _since(_net_board(), [_via(OLD), _warning(1)], [_via(NEW), _warning(1)])
+    assert (said["status"], said["new"], said["known"]) == ("compared", 1, 1)
+    monkeypatch.undo()
+    root = parse_string('(kicad_pcb (via (net 7) (uuid "a")))')  # a net number nothing declares
+    assert known_warnings._names(root) == known_warnings._NO_NAMES
+
+
+def test_a_baseline_pinned_before_the_uuids_were_stored_matches_by_words_only() -> None:
+    root = _net_board()
+    state = _state(root, [_via(OLD), _warning(1)])
+    del state["nets"]
+    for item in (i for e in state["entries"] for i in e["items"]):
+        item.pop("uuid", None)
+        item.pop("net", None)
+    state["digest"] = known_warnings._digest(state)
+    _rename(root)
+    said = _compared(state, root, [_via(NEW), _warning(1)])
+    assert (said["status"], said["new"], said["known"], said["matched_by_renamed_net"]) == ("compared", 1, 1, 0)

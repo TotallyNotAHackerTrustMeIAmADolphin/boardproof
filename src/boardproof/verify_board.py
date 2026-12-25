@@ -1670,8 +1670,9 @@ def stored_fill_comparison(
             before = (scratch.read_bytes(), scratch.stat().st_mtime_ns)
             refill(scratch)
             saved = (scratch.read_bytes(), scratch.stat().st_mtime_ns) != before  # issue 435: proof of a save
-            fresh = _zones_by_uuid(write_layer.load(scratch))
-            fresh_tears = _teardrop_nodes(write_layer.load(scratch))
+            refilled_root = write_layer.load(scratch)  # one parse for both: they only read it (issue 693)
+        fresh = _zones_by_uuid(refilled_root)
+        fresh_tears = _teardrop_nodes(refilled_root)
         stored_root = write_layer.load(pcb_path)
         stored_nodes = _zones_by_uuid(stored_root)
         seen: Counter[str] = Counter()  # zones of a uuid so far: this list and the report are both in file order

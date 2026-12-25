@@ -3910,6 +3910,13 @@ code = '''sys.stdout.buffer.write(line)'''
 note = "Issue 564: passes a protocol line to the client's stdout; a pipe, not a file."
 
 [[test_kicad_fault_call]]
+file = "test_one_tree_board_checks.py"
+function = "test_a_refilled_copy_that_cannot_be_read_is_not_compared"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(scratch, lambda data: data[:-20])'''
+note = "Issue 693: a refilled copy cut off at its end, as a save that broke off leaves it; the write layer writes only whole files."
+
+[[test_kicad_fault_call]]
 file = "test_utf8_mode.py"
 function = "test_a_board_saved_in_a_code_page_is_refused_and_left_as_it_is"
 kind = "rewrite_bytes"

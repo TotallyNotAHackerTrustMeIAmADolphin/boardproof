@@ -167,6 +167,10 @@
 ["jog_straightening.py"]
 "_width" = { width = 1 }
 
+# Issue 693: every item of the board that has a (net ...) of its own is asked, at any depth; the net and the ids are read as children.
+["known_warnings.py"]
+"_names" = { iter_all = 1 }
+
 ["manufacturing_profiles/compare.py"]
 "_pad_pth" = { drill = 1, offset = 1, shape = 1, size = 2 }
 "_placed_minima.number" = { computed = 1 }
