@@ -767,6 +767,23 @@ def test_the_overrides_name_no_prs_and_the_dispatch_files():
     assert "verifies the model of the first plugin dispatch" in text
 
 
+def test_every_plugin_name_in_the_dispatch_files_has_a_way_without_the_plugin():
+    # Issue 707: a cloud session can lack both plugins, so each name a dispatch file uses says what to do then.
+    used = set()
+    for path in AGENTS.glob("**/*.md"):
+        used |= set(re.findall(r"(?:mattpocock-skills|playbook):[a-z<][a-z<>-]*", path.read_text(encoding="utf-8")))
+    section = _section(DISPATCHING, "## Without the plugins")
+    assert used and [name for name in sorted(used) if name not in section] == []
+    for role in ("builder", "reviewer", "researcher"):
+        assert f"`docs/playbook/plugin/agents/{role}.md`" in section.replace("<role>", role), role
+        rules = _read(AGENTS / f"{role}.md")
+        assert re.search(r"mattpocock-skills:[a-z-]+,? when the session lists it", rules), role
+        assert "Without the plugins" in rules, role
+    assert "`general-purpose` with model opus and effort medium" in section
+    # The plugin's definitions stop an agent when PLAYBOOK_SCRATCH is unset, as it is without the plugin's set-up.
+    assert "without `PLAYBOOK_SCRATCH` does not apply" in section
+
+
 def test_history_points_to_the_open_owner_decision_and_marks_the_settled_list_as_history():
     text = _read(HISTORY)
     assert "issue #7" in text and "`needs-owner`" in text

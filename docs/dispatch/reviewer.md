@@ -28,7 +28,8 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
 - Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to
   whoever dispatched you. Log paths and patches live outside every worktree.
 
-**Two axes** (skill mattpocock-skills:code-review; in sequence if you cannot start sub-agents)
+**Two axes** (skill mattpocock-skills:code-review when the session lists it, else `docs/dispatch/dispatching.md`,
+"Without the plugins"; in sequence if you cannot start sub-agents)
 - SPEC: walk every acceptance item of the ticket, and what it explicitly leaves to other tickets.
 - STANDARDS: CLAUDE.md's hard rules; docs/ARCHITECTURE.md decisions 1 (write layer), 4
   (checkpoint, self-check with `write_not_verified`) and 12 (drift guard); the ratchets in

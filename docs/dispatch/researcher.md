@@ -1,5 +1,6 @@
 You answer one research question and write one findings file. CLAUDE.md is already in your
-context. Load skill mattpocock-skills:research.
+context. Load skill mattpocock-skills:research when the session lists it
+(`docs/dispatch/dispatching.md`, "Without the plugins").
 
 - Primary sources only. Tag every external claim VERIFIED (fetched and quoted), DOCUMENTED
   (publisher page read) or ASSUMED.

@@ -28,7 +28,8 @@ everything below and over the plugin's definition. The playbook is
 - Verify first: for each acceptance item, `git log main --grep` and `git grep <symbol> main`. Build
   only the gaps and list what was already there.
 - Reproduce first: a failing test or a recorded command comes before any fix.
-- Load mattpocock-skills:tdd unless your prompt names another skill. One red-green slice at a
+- Load mattpocock-skills:tdd, when the session lists it, unless your prompt names another skill
+  (`docs/dispatch/dispatching.md`, "Without the plugins"). One red-green slice at a
   time. Name the existing pattern you follow; if it looks stale for this case, flag it instead of
   extending it. Use the `mcp-builder` skill for tool schemas.
 - A tool that writes a sheet is probed with `kicad-cli` against every item of

@@ -11,7 +11,7 @@ playbook. The life of a session, its comments and the landing: `docs/WORKFLOW.md
 - The manager only manages: it starts and instructs the sessions, checks their verdicts and gives the go; it writes no code, runs no tests, reviews nothing, merges nothing and pushes nothing (owner, 2026-12-22: "You're now just the coordinator alright"; extended to merges and pushes on 2026-12-23, issue 580).
 - The session builds the ticket itself and starts no sub-agent except its independent reviewer (with `docs/dispatch/briefs/reviewer.md`), after the build and for each delta review.
 - Builders that share one container: at most 4 at once, on disjoint `Files:` lists. Each works in a worktree the plugin makes from a fresh `origin/main` (its `WorktreeCreate` hook, under `$PLAYBOOK_SCRATCH/work/`). Planning and research tickets need no worktree: they live in issues and their comments.
-- Agents are `playbook:builder`, `playbook:reviewer` and `playbook:researcher`, resumed with `SendMessage` for fixes; `general-purpose` only for ops work. The project's rules that add to them are `builder.md`, `reviewer.md` and `researcher.md` in this folder; a ticket session reads `builder.md` itself, whoever dispatches an agent (a ticket session for its reviewer) pastes `docs/dispatch/briefs/builder.md` or `reviewer.md` into the dispatch, and each agent reads its file first.
+- Agents are `playbook:builder`, `playbook:reviewer` and `playbook:researcher`, resumed with `SendMessage` for fixes; `general-purpose` only for ops work, or when the plugin is missing ("Without the plugins"). The project's rules that add to them are `builder.md`, `reviewer.md` and `researcher.md` in this folder; a ticket session reads `builder.md` itself, whoever dispatches an agent (a ticket session for its reviewer) pastes `docs/dispatch/briefs/builder.md` or `reviewer.md` into the dispatch, and each agent reads its file first.
 - Models: every worker (session, builder, reviewer, researcher) runs on the newest Opus with effort medium (owner, 2026-12-23: "I want the newest opus on medium"), so the reviewer is at least as strong as the builder. Whoever dispatches verifies the model of the first plugin dispatch.
 - After the trial of 2026-12-24 (issue 580): a ticket that neither writes a KiCad file nor makes a statement about a board (output size, texts, tests, scripts) is built on Sonnet 5.6, effort medium, unless it is `critical`; everything else on the newest Opus. The reviewer is always the newest Opus, effort medium.
 - "Autonomous" (P15) means two debating agents, then the main session decides and records it in the ticket.
@@ -25,6 +25,13 @@ Dispatch freely under 90% of the 5-hour window and of the week; from 90% of eith
 
 - P16: mattpocock-skills at the installed version. Extra skills: `kicad-verification`, `kicad-pcb`, `kicad-schematic`, `kicad-sourcing`, `kicad-manufacture` (project skills over the MCP toolsets) and `mcp-builder` for tool schemas.
 - P17 (a human-only skill needed while the owner is away): by hand from the templates, flagged as hand-written, never blocking.
+
+## Without the plugins
+
+A session has a plugin when it lists its agent types or skills. An Anthropic-hosted cloud session may lack both: it does not add the marketplaces of `extraKnownMarketplaces`, and its environment's setup script is its own copy, which need not install them (issue 707). Then:
+- `playbook:builder`, `playbook:reviewer`, `playbook:researcher`: dispatch `general-purpose` with model opus and effort medium, and have it read `docs/playbook/plugin/agents/<role>.md` (the text below its frontmatter), then `docs/dispatch/<role>.md`. `<scratch>` there is an absolute directory outside the repository that the dispatch names; its stop without `PLAYBOOK_SCRATCH` does not apply. Empty directory: `git submodule update --init docs/playbook`.
+- `mattpocock-skills:tdd`, `mattpocock-skills:code-review`, `mattpocock-skills:research`: go on without them; `builder.md`, `reviewer.md` and `researcher.md` hold the rules.
+- The plugin's hooks do not run: a builder in a shared container makes its own worktree (`git worktree add -b ticket-<n> <dir> origin/main`) and, with everything committed and pushed, runs `bash scripts/builder_check.sh` before the hand-back.
 
 ## Risk classes (P7)
 
