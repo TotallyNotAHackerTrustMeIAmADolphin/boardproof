@@ -10,7 +10,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import library_removal as lr
-from boardproof import write_layer
+from boardproof import sheet_tree, write_layer
 from boardproof.toolsets.library import _register_one
 from tests._fixture_copy import copy_fixture
 from tests.test_copper_width import FIXTURES, board, uid
@@ -144,6 +144,20 @@ def test_a_name_in_a_sheet_keeps_the_entry(tmp_path: Path, where: str) -> None:
     if kind == 0:
         assert names(found) == ([], [], [])  # the symbol stays, and with it the footprint it names, and the model
     assert "simple_led.kicad_sch" in reasons(found)
+
+
+@pytest.mark.parametrize("sheet", ["orphan.kicad_sch", "old/orphan.kicad_sch"])
+def test_a_use_in_a_sheet_outside_the_tree_keeps_the_entry(tmp_path: Path, sheet: str) -> None:
+    """Issue 731: no sheet refers to this one, and it alone names the entry."""
+    pcb = project(tmp_path)
+    orphan = pcb.parent / sheet
+    orphan.parent.mkdir(exist_ok=True)
+    shutil.copy(pcb.with_suffix(".kicad_sch"), orphan)
+    assert names(propose(pcb, tmp_path)) == (["OLD"], ["OLD"], ["lib/OLD.step"])  # the copy alone keeps nothing
+    edit(orphan, lambda root: _place(root, lib_id="project_parts:OLD"))
+    assert sheet_tree.walk(pcb.with_suffix(".kicad_sch")).unreferenced == (sheet,)
+    found = propose(pcb, tmp_path)
+    assert names(found) == ([], [], []) and sheet in reasons(found), found
 
 
 def test_an_embedded_symbol_and_its_exact_filter_count_and_a_wildcard_is_listed(tmp_path: Path) -> None:

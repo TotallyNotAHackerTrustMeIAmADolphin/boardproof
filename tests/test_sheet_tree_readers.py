@@ -749,6 +749,11 @@ _LISTING_ALLOWED = {
         "pcb.parent.iterdir()",
         "looks for a version in the name of every file beside the board, whatever it is; the schematic's revision and parts are read "
         "from the root: test_pre_order_check.py, test_a_sheet_outside_the_tree_counts_by_its_name_only"),
+    ("library_removal.py", "_plan"): (
+        "library_names.walk(project)",
+        "a removal is allowed only when every file that can name the entry was read (except in the folders reported as folders_not_searched), "
+        "so sheets outside the sheet tree count too: "
+        "test_library_removal.py, test_a_use_in_a_sheet_outside_the_tree_keeps_the_entry"),
 }
 _LISTING_CALLS = {"iterdir", "scandir", "listdir"}
 _GLOB_CALLS = {"glob", "rglob", "iglob"}
