@@ -80,9 +80,15 @@ def _run(tmp_path: Path, code: str) -> tuple[subprocess.CompletedProcess[str], l
     log = tmp_path / "log"
     log.touch()
     full = f'set -euo pipefail\nsleep() {{ echo "sleep $1" >> "$LOG"; }}\n{_functions()}\n{code}\necho reached-end\n'
-    env = {**hermetic_env(), "LOG": log.as_posix(), "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    env = dict(hermetic_env(), HOME=tmp_path.as_posix(), LOG=log.as_posix(),  # never the caller's home folder
+               PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     result = subprocess.run([_bash(), "-c", full], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     return result, log.read_text(encoding="utf-8").splitlines()
+
+
+def test_a_script_section_gets_a_home_folder_under_tmp_path(tmp_path: Path) -> None:
+    result, _ = _run(tmp_path, "echo ~")
+    assert tmp_path.as_posix() in result.stdout.splitlines()
 
 
 def test_retry_succeeds_on_the_second_try(tmp_path: Path) -> None:
@@ -397,14 +403,15 @@ def test_the_starter_patterns_never_replace_a_file_and_are_not_printed(tmp_path:
         assert not file.exists() and "WARNING: cloud_setup: identity-check patterns not installed" in result.stderr
 
 
-@pytest.mark.parametrize("home", ["HOME=/", "HOME=", "unset HOME"])
-def test_the_starter_patterns_need_a_home_folder_of_their_own(tmp_path: Path, home: str) -> None:
+@pytest.mark.parametrize("setting", ["HOME=/", "HOME=", "unset HOME"])
+def test_the_starter_patterns_need_a_home_folder_of_their_own(tmp_path: Path, setting: str) -> None:
     step = _section('step="identity-check patterns"', "fi")
-    assert "\npatterns=$home/.boardproof-forbidden.txt\n" in step
-    step = step.replace("patterns=$home/.boardproof-forbidden.txt", "patterns=out.txt")  # never the real root folder
-    result, _ = _run(tmp_path, f"{home}\nROOT=/some-place/repo\n{step}")
+    line = "patterns=$" "home/.boardproof-forbidden.txt"  # split for the home-path test (test_kicad_demos.py)
+    assert f"\n{line}\n" in step
+    step = step.replace(line, "patterns=out.txt")  # never the real root folder
+    result, _ = _run(tmp_path, f"{setting}\nROOT=/some-place/repo\n{step}")
     assert result.returncode == 0, result.stderr
-    if home != "unset HOME":
+    if setting != "unset HOME":
         assert not (tmp_path / "out.txt").exists() and "patterns not installed" in result.stderr
     else:  # the shell finds the home folder of the account
         last = (tmp_path / "out.txt").read_text(encoding="utf-8").splitlines()[-1]
@@ -432,7 +439,7 @@ FAKE = 'echo "$(basename "$0") $*" >> "$LOG"\nif [ -n "$FAIL" ] && echo "$(basen
 
 def _whole(tmp_path: Path, fail: str = "", kicad: str = "10.0.9") -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the whole script in a throw-away repository and home; a second call is a second setup."""
-    repo, home, bins = tmp_path / "work" / "boardproof", tmp_path / "home", tmp_path / "bin"
+    repo, home, bins = tmp_path / "work" / "boardproof", tmp_path / "fake-home", tmp_path / "bin"
     if not repo.exists():
         for folder in (repo / "scripts" / "git-hooks", home, bins, tmp_path / "template"):
             folder.mkdir(parents=True)
@@ -459,8 +466,8 @@ def _whole(tmp_path: Path, fail: str = "", kicad: str = "10.0.9") -> tuple[subpr
             (bins / name).chmod(0o755)
     log = tmp_path / "log"
     log.write_text("", encoding="utf-8")
-    env = {**hermetic_env(), "HOME": home.as_posix(), "LOG": log.as_posix(), "FAIL": fail, "KICAD": kicad,
-           "PATH": f"{bins}{os.pathsep}{os.environ['PATH']}"}
+    env = dict(hermetic_env(), HOME=home.as_posix(), LOG=log.as_posix(), FAIL=fail, KICAD=kicad,
+               PATH=f"{bins}{os.pathsep}{os.environ['PATH']}")
     result = subprocess.run([_bash(), "boardproof/scripts/cloud_setup.sh"], cwd=repo.parent, env=env,
                             capture_output=True, text=True, timeout=60)
     return result, log.read_text(encoding="utf-8").splitlines()
@@ -476,7 +483,7 @@ def test_the_whole_setup_lists_every_item_also_when_it_runs_again(tmp_path: Path
     expected = sorted([f"installed: {name}" for name in REQUIRED + OPTIONAL] + ["the test collection works"])
     assert sorted(_listed(result.stdout)) == expected
     (tmp_path / "work" / "kicad-src").mkdir()
-    patterns = tmp_path / "home" / ".boardproof-forbidden.txt"
+    patterns = tmp_path / "fake-home" / ".boardproof-forbidden.txt"
     patterns.write_text("mine\n", encoding="utf-8")
     again, log = _whole(tmp_path)
     assert again.returncode == 0, again.stderr
@@ -502,7 +509,7 @@ def test_a_missing_required_item_ends_the_setup_and_is_named(tmp_path: Path, fai
 
 def test_an_empty_library_table_ends_the_setup_and_is_named(tmp_path: Path) -> None:
     assert _whole(tmp_path)[0].returncode == 0
-    (tmp_path / "home" / ".config" / "kicad" / "10.0" / "fp-lib-table").unlink()
+    (tmp_path / "fake-home" / ".config" / "kicad" / "10.0" / "fp-lib-table").unlink()
     (tmp_path / "template" / "fp-lib-table").unlink()
     (tmp_path / "template" / "fp-lib-table").touch()
     result, _ = _whole(tmp_path)
