@@ -3637,6 +3637,13 @@ note = "Issue 73 review round 3: a test-local custom-rules file (.kicad_dru, the
 
 [[commit]]
 file = "assembly_variants.py"
+function = "_bom_copy"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(_project_file(root_file), copy_root.with_suffix('.kicad_pro'))'''
+note = "Issue 697: copies the .kicad_pro INTO a TemporaryDirectory beside the sheet copies of sheet_tree.copy_as_kicad_reads, which the read-back rewrites for kicad-cli's BOM; the project is only read."
+
+[[commit]]
+file = "assembly_variants.py"
 function = "_pos_text"
 kind = "shutil.copyfile"
 code = '''shutil.copyfile(pcb, work / pcb.name)'''

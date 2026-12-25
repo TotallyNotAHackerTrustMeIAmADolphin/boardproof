@@ -5363,7 +5363,8 @@ def build(mcp: MCPServer) -> list[str]:
         """Apply variants from propose_assembly_variants: the same sch_path and its revision_token. Refused when a
         sheet or the .kicad_pro changed since the proposal (drift_detected; propose again) or a file is open in
         KiCad. Each changed sheet is staged and checked first, then the sheets and the project file are saved with a
-        reload compare, and kicad-cli sch export bom --variant is read for each variant (the netlist for a part kept out of the BOM): when an override or DNP
+        reload compare, and kicad-cli sch export bom --variant is read for each variant (DNP, per placed unit, is what --exclude-dnp leaves out of a
+        scratch copy in which every unit has its own reference; a part kept out of the BOM is read from that copy too): when an override or DNP
         does not show, every file is restored and the call is refused (write_not_verified). When a .kicad_pcb sits
         beside the root sheet, the board gets the same variants (its variant list and each footprint's variant DNP and
         fields) and kicad-cli pcb export pos --variant --exclude-dnp is read for each variant: a DNP footprint must be

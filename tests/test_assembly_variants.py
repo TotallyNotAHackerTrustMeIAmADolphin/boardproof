@@ -305,7 +305,7 @@ def test_in_bom_no_of_a_variant_as_kicad_cli_reads_it_in_each_file_version(root,
     assert ("R1" in _bom(root, tmp_path, "FabA")) is listed
 
 
-def test_a_part_kept_out_of_the_bom_is_read_back_from_the_netlist(root):
+def test_a_part_kept_out_of_the_bom_is_read_back(root):
     assert rename_fixture.tools()["set_symbol_flags"](str(root), [{"reference": "R1", "in_bom": False}])["ok"] is True
     done = _confirm(root, SPEC)
     assert done["ok"] is True, done
@@ -320,7 +320,7 @@ def test_a_part_kept_out_of_the_bom_is_read_back_from_the_netlist(root):
 
 
 def test_a_field_named_like_a_flag_is_not_the_flag(root):
-    """KiCad's netlist writes both as a property of the part; only the flag has no value."""
+    """An empty user field named dnp, on a part out of the BOM."""
     t = rename_fixture.tools()
     assert t["set_properties"](str(root), [{"reference": "R1", "set": {"dnp": ""}}])["status"] == "ok"
     assert t["set_symbol_flags"](str(root), [{"reference": "R1", "in_bom": False}])["ok"] is True
@@ -329,23 +329,6 @@ def test_a_field_named_like_a_flag_is_not_the_flag(root):
     assert done["ok"] is True, done
     wrong = av._read_back_bom(root, [{"name": "FabA", "symbols": [{**edit, "dnp": True}]}])
     assert [m["dnp_expected"] for m in wrong] == [True]
-
-
-def test_what_the_netlist_says_of_parts_out_of_the_bom(tmp_path, monkeypatch):
-    out = '(property (name "exclude_from_bom"))'
-    comps = {
-        "R1": out,  # the variant changes nothing
-        "R2": out + '(property (name "dnp")) (variants (variant (name "V") (property (name "dnp") (value "0"))))',
-        "R3": '(property (name "exclude_from_bom") (value "")) (property (name "dnp"))',  # a field of that name, so in the BOM
-        "R4": '(variants (variant (name "V") (property (name "exclude_from_bom") (value "1")) (fields (field (name "Value") "2k"))))',
-        "R5": out + '(variants (variant (name "V") (property (name "exclude_from_bom") (value "0"))))',
-    }
-    parts = "".join(f'(comp (ref "{ref}") (value "1k") {text})' for ref, text in [*comps.items(), ("R6", out), ("R6", out)])
-    netlist = W.parse_string(f'(export (variants (variant (name "V"))) (components {parts}))')
-    monkeypatch.setattr(av.kicad_cli, "export_netlist", lambda *_a: None)
-    monkeypatch.setattr(av.write_layer, "load", lambda _path: netlist)
-    assert av._left_out_of_bom(tmp_path / "p", tmp_path) == {
-        ("V", "R1"): {"Value": "1k", "DNP": ""}, ("V", "R2"): {"Value": "1k", "DNP": ""}, ("V", "R4"): {"Value": "2k", "DNP": ""}}
 
 
 def test_a_sub_sheet_edit_after_the_proposal_is_drift(root):
@@ -393,3 +376,140 @@ def test_confirming_the_same_spec_twice_writes_no_sheet(root):
     assert again["written_files"] == [root.with_suffix(".kicad_pro").name], again["written_files"]
     assert {k: v for k, v in rename_fixture.snapshot(root).items() if k.endswith(".kicad_sch")} == sheets
 
+
+
+# --- issue 697: the flag is not the text of a field, and a sheet's variant counts -----------------
+
+
+def _dnp_of(root: Path, *rows: tuple[str, bool]) -> list[str]:
+    """The references whose DNP the read-back of variant FabA takes to differ from what is given."""
+    spec = [{"name": "FabA", "symbols": [{"reference": r, "dnp": d, "fields": {}} for r, d in rows]}]
+    return [m["reference"] for m in av._read_back(root, spec)]
+
+
+def test_a_user_field_named_dnp_is_not_read_as_the_dnp_flag(root):
+    t = rename_fixture.tools()
+    assert t["set_properties"](str(root), [{"reference": "R1", "set": {"DNP": "x"}}, {"reference": "R2", "set": {"dnp": ""}}])["status"] == "ok"
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": False, "fields": {"DNP": "y"}}, {"reference": "R2", "dnp": True}]}])
+    assert done["ok"] is True, done
+    assert _dnp_of(root, ("R1", False), ("R2", True)) == []
+    assert _dnp_of(root, ("R1", True), ("R2", False)) == ["R1", "R2"]
+
+
+def test_a_part_out_of_the_bom_under_a_dnp_sheet_that_the_variant_fits_is_read_as_fitted(root):
+    assert rename_fixture.tools()["set_symbol_flags"](str(root.parent / "sub.kicad_sch"), [{"reference": "R3", "in_bom": False}], root_sch=str(root))["ok"]
+    tree = W.load(root)
+    (sheet,) = av._kids(tree, "sheet")
+    (flag,) = av._kids(sheet, "dnp")
+    sheet.children[sheet.children.index(flag)] = SExp.list("dnp", W.symbol("yes"))
+    (path,) = sheet.find_children("instances")[0].find_children("project")[0].find_children("path")
+    path.children.append(SExp.list("variant", SExp.list("name", W.string("FabA")), SExp.list("dnp", W.symbol("no"))))
+    W.save(tree, root)
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R3", "dnp": False}]}])
+    assert done["ok"] is True, done
+    assert _dnp_of(root, ("R3", True)) == ["R3"]
+
+
+def test_a_part_off_the_board_and_out_of_the_bom_with_an_escape_in_its_value_is_read_back(root):
+    t = rename_fixture.tools()
+    assert t["set_symbol_flags"](str(root), [{"reference": "R2", "in_bom": False}])["ok"] is True
+    flagged = t["set_symbol_flags"](str(root), [{"reference": "R2", "on_board": False}], allow_connectivity_change=True)
+    assert flagged["ok"] is True, flagged
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R2", "dnp": True, "fields": {"Value": "a{slash}b"}}]}])
+    assert done["ok"] is True, done
+
+
+def test_fitted_is_not_taken_as_read_for_a_reference_that_two_parts_hold(root):
+    sub = root.parent / "sub.kicad_sch"
+    tree = W.load(sub)
+    sym = next(s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == "R3")
+    W.set_string(next(q for q in av._kids(sym, "property") if q.get_string(0) == "Reference"), 1, "R1")
+    for path in _paths_of(sym):
+        W.set_string(path.find_children("reference")[0], 0, "R1")
+    (flag,) = av._kids(sym, "dnp")
+    sym.children[sym.children.index(flag)] = SExp.list("dnp", W.symbol("yes"))
+    W.save(tree, sub)
+    assert _dnp_of(root, ("R1", False)) == ["R1"]
+
+
+def _set_child(node, tag: str, value: str) -> None:
+    (flag,) = av._kids(node, tag)
+    node.children[node.children.index(flag)] = SExp.list(tag, W.symbol(value))
+
+
+@pytest.mark.parametrize("in_bom", [True, False])
+def test_a_multi_unit_part_with_one_unit_under_a_dnp_sheet_is_not_fitted(root, in_bom):
+    t = rename_fixture.tools()
+    for sheet, unit in ((root, 1), (root.parent / "sub.kicad_sch", 2)):
+        added = t["add_symbols"](str(sheet), [{"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 60.96, "ref": "U9", "value": "LM324",
+                                               "unit": unit, "in_bom": in_bom}])
+        assert added["status"] == "ok", added
+    tree = W.load(root)
+    _set_child(av._kids(tree, "sheet")[0], "dnp", "yes")
+    W.save(tree, root)
+    before = rename_fixture.snapshot(root)
+    got = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "U9", "dnp": False, "fields": {"Value": "LM324DR"}}]}])
+    assert (got["ok"], got["code"]) == (False, "write_not_verified"), got
+    assert [(m["reference"], m["placed_units_that_differ"], m["placed_units"]) for m in got["mismatches"]] == [("U9", 1, 2)]
+    assert rename_fixture.snapshot(root) == before
+
+
+def test_a_stale_instance_path_is_not_a_second_part(root):
+    def add_stale(sym):
+        inst = av._kids(sym, "instances")[0]
+        (proj,) = av._kids(inst, "project")
+        (live,) = av._kids(proj, "path")
+        stale = "/".join(live.get_string(0).split("/")[:2]) + "/00000000-0000-0000-0000-0000000000bb"
+        proj.children.append(SExp.list("path", W.string(stale), SExp.list("reference", W.string("R3")), SExp.list("unit", W.number(1))))
+
+    _edit_symbol(root.parent / "sub.kicad_sch", "R3", add_stale)
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R3", "dnp": False, "fields": {"Value": "3k"}}]}])
+    assert done["ok"] is True, done
+
+
+def test_a_linked_sub_sheet_is_copied_as_kicad_reads_it(root):
+    sub = root.parent / "sub.kicad_sch"
+    assert rename_fixture.tools()["set_symbol_flags"](str(sub), [{"reference": "R3", "in_bom": False}], root_sch=str(root))["ok"] is True
+    (root.parent / "real").mkdir()
+    sub.rename(root.parent / "real" / "x.kicad_sch")
+    sub.symlink_to(Path("real") / "x.kicad_sch")
+    assert _dnp_of(root, ("R3", False)) == []
+
+
+@pytest.mark.parametrize("where", ["sheet", "variant"])
+def test_parts_a_sheet_or_an_old_variant_keeps_out_of_the_bom_are_read_back(root, where):
+    """Below file version 20260306 KiCad reads a variant's (in_bom yes) as "excluded from the BOM"."""
+    tree = W.load(root)
+    if where == "sheet":
+        _set_child(av._kids(tree, "sheet")[0], "in_bom", "no")
+        ref = "R3"
+    else:
+        W.set_number(tree.find_children("version")[0], 0, 20231120)
+        sym = next(s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == "R1")
+        (p,) = _paths_of(sym)
+        p.children.append(SExp.list("variant", SExp.list("name", W.string("FabA")), SExp.list("in_bom", W.symbol("yes"))))
+        ref = "R1"
+    W.save(tree, root)
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": ref, "dnp": True}]}])
+    assert done["ok"] is True, done
+
+
+def test_sheets_that_cannot_be_copied_leave_dnp_not_checked_and_restore_every_file(root, monkeypatch):
+    before = rename_fixture.snapshot(root)
+
+    def refuse(*_a):
+        raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+
+    monkeypatch.setattr(av.sheet_tree, "copy_as_kicad_reads", refuse)
+    got = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])
+    assert (got["ok"], got["code"]) == (False, "write_not_verified") and "not checked" in got["reason"], got
+    assert rename_fixture.snapshot(root) == before
+
+
+def test_fitted_is_not_taken_as_read_beside_a_unit_without_an_instance_entry(root):
+    def drop_entry(sym):
+        W.set_string(next(q for q in av._kids(sym, "property") if q.get_string(0) == "Reference"), 1, "R1")
+        sym.children.remove(av._kids(sym, "instances")[0])
+
+    _edit_symbol(root.parent / "sub.kicad_sch", "R3", drop_entry)
+    assert _dnp_of(root, ("R1", False)) == ["R1"]

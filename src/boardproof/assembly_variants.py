@@ -15,8 +15,8 @@ Checkpoint pattern (``checkpoint.Pending``, as ``property_rename``): the proposa
 ``revision_token`` bound to the root sheet, every sheet file and the ``.kicad_pro``. Confirm stages every sheet,
 checks each staged tree (``sheet_editing._staged_check``: only the addressed symbols changed) and that the staged
 variants read back as requested, saves each sheet and then the project with a reload compare, and finally reads
-the result back through ``kicad-cli sch export bom --variant``, for a part kept out of the BOM through the netlist; a mismatch restores every file
-(``write_not_verified``).
+the result back through ``kicad-cli sch export bom --variant``, for DNP and a part kept out of the BOM from a scratch copy of the project
+(``_bom_copy``); a mismatch restores every file (``write_not_verified``).
 """
 
 from __future__ import annotations
@@ -42,7 +42,6 @@ def _clock() -> float:
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
 _DRIFT = "drift_detected: a sheet, the project file or the board changed since the proposal; propose again"
 _DEFAULT = "< Default >"
-_BOM_FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description")  # kicad-cli BOM fields that are not user fields
 
 
 def _kids(node: SExp, tag: str) -> list[SExp]:
@@ -428,13 +427,12 @@ def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None
         return sheet_authoring.refusal(exc)
 
 
-def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path) -> dict[str, dict]:
-    """reference -> {field: value, "DNP": ...} from kicad-cli's BOM of ``variant`` (no grouping)."""
-    out = scratch / f"bom-{abs(hash(variant))}.csv"
-    cols = ["Reference", "${DNP}", *fields]
-    proc = kicad_cli._run(["sch", "export", "bom", "--variant", variant, "--fields", ",".join(cols),
-                           "--labels", ",".join(["Reference", "DNP", *fields]), "--group-by", "",
-                           "--output", str(out), str(root_file)], timeout=300)
+def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path, *extra: str) -> dict[str, dict]:
+    """reference -> {field: value} from kicad-cli's BOM of ``variant`` (no grouping)."""
+    out = scratch / f"bom-{abs(hash((str(root_file), variant, extra)))}.csv"
+    cols = ["Reference", *fields]
+    proc = kicad_cli._run(["sch", "export", "bom", "--variant", variant, "--fields", ",".join(cols), "--labels", ",".join(cols),
+                           "--group-by", "", *extra, "--output", str(out), str(root_file)], timeout=300)
     if proc.returncode != 0 or not out.is_file():
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} exited {proc.returncode}: {proc.stderr.strip()}")
     rows = {}
@@ -446,47 +444,55 @@ def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path) -> dic
     return rows
 
 
-def _left_out_of_bom(root_file: Path, scratch: Path) -> dict[tuple[str, str], dict]:
-    """(variant, reference) -> a row like those of ``_bom``, from kicad-cli's netlist, for every part that is excluded from the BOM in that
-    variant, by the variant or by its symbol: the BOM does not list it. The netlist states each part's own fields, ``dnp`` and
-    ``exclude_from_bom``, and per variant only what differs, with value 0 or 1 (netlist_exporter_xml.cpp at 10.0.9). It has no
-    part that is off the board, and writes a KiCad escape such as ``{slash}`` as its character: an edit of such a part or value is refused. A reference the netlist
-    has more than once is left out: which of them is meant is not known."""
-    parsed = write_layer.load(kicad_cli.export_netlist(root_file, scratch / "variants.net"))
+def _all_in_bom(node: SExp) -> bool:
+    """Set every (in_bom no) below ``node`` to yes and drop a variant's (in_bom ..), whose meaning depends on the file version."""
+    changed = False
+    for child in [c for c in node.children if not c.is_atom and c.name != "lib_symbols"]:
+        if child.name == "in_bom" and node.name == "variant":
+            node.children.remove(child)
+            changed = True
+        elif child.name == "in_bom" and child.get_string(0) == "no":
+            node.children[node.children.index(child)] = SExp.list("in_bom", write_layer.symbol("yes"))
+            changed = True
+        else:
+            changed |= _all_in_bom(child)
+    return changed
 
-    def flags(node: SExp, own: bool) -> dict[str, bool]:
-        # a flag of the part itself has no value (with one, an empty one too, it is a user field of that name); a variant's has 0 or 1
-        found = {}
-        for prop in _kids(node, "property"):
-            name = next((n.get_string(0) for n in _kids(prop, "name")), None)
-            value = next((v.get_string(0) or "" for v in _kids(prop, "value")), None)
-            if name in ("dnp", "exclude_from_bom") and (value is None if own else value in ("0", "1")):
-                found[name] = own or value == "1"
-        return found
 
-    def fields(node: SExp) -> dict[str, str]:
-        return {n.get_string(0): next((str(a.value) for a in f.children if a.is_atom), "") for group in _kids(node, "fields") for f in _kids(group, "field")
-                for n in _kids(f, "name")}
-
-    comps = [c for block in _kids(parsed, "components") for c in _kids(block, "comp")]
-    names = [v.get_string(0) for d in _kids(parsed, "variants") for w in _kids(d, "variant") for v in _kids(w, "name")]
-    refs = [next((r.get_string(0) for r in _kids(c, "ref")), "") for c in comps]
-    out = {}
-    for ref, comp in zip(refs, comps, strict=True):
-        if refs.count(ref) != 1:
-            continue
-        own = {v.get_string(0): w for group in _kids(comp, "variants") for w in _kids(group, "variant") for v in _kids(w, "name")}
-        for name in {*names, *own}:
-            changed = own.get(name, SExp.list("variant"))
-            state = {**flags(comp, True), **flags(changed, False)}
-            if state.get("exclude_from_bom"):
-                value = next((v.get_string(0) for v in _kids(comp, "value")), "")
-                out[(name, ref)] = {"Value": value, **fields(comp), **fields(changed), "DNP": "DNP" if state.get("dnp") else ""}
-    return out
+def _bom_copy(root_file: Path, scratch: Path) -> tuple[Path, dict[str, str]]:
+    """(root sheet, alias -> reference) of a copy of the project in ``scratch`` for kicad-cli's BOM to read. No symbol, sheet or variant keeps
+    a part out of the BOM there, and every placed symbol instance has a reference of its own: KiCad makes one row of all units of a
+    reference, and ``--exclude-dnp`` keeps that row while any of them is fitted. The project is not written."""
+    folder = scratch / "as-read"
+    try:
+        copy_root, _tree = sheet_tree.copy_as_kicad_reads(root_file, folder)
+    except sheet_tree.SheetsNotWhole as exc:
+        raise SheetAuthoringError("write_not_verified", f"DNP and parts kept out of the BOM are not checked, because the sheets cannot be copied for kicad-cli: {exc}; "
+                                  "every file was restored") from None
+    shutil.copyfile(_project_file(root_file), copy_root.with_suffix(".kicad_pro"))
+    files = sheet_tree.walk(copy_root).files  # refuses a file outside the copy, so no original is written below
+    root_uuid = sheet_editing._uuid(write_layer.load(copy_root))
+    aliases: dict[str, str] = {}
+    for f in files:
+        sheet = write_layer.load(f)
+        changed = _all_in_bom(sheet)
+        for sym in _kids(sheet, "symbol"):
+            for p in _instances(sym, root_uuid):
+                for node in _kids(p, "reference"):
+                    ref = node.get_string(0) or ""
+                    if ref.startswith("#"):  # power symbols and flags: in no BOM
+                        continue
+                    alias = f"BoardproofUnit{len(aliases) + 1}"  # no project names a part so
+                    aliases[alias] = ref
+                    write_layer.set_string(node, 0, alias)
+                    changed = True
+        if changed:
+            write_layer.save(sheet, f, sub_sheets=False)
+    return copy_root, aliases
 
 
 def _read_back(root_file: Path, spec: list[dict]) -> list[dict]:
-    """Mismatches between ``spec`` and what kicad-cli reports per variant: its BOM, and its netlist for a part the BOM leaves out."""
+    """Mismatches between ``spec`` and what kicad-cli reports per variant (``_read_back_bom``)."""
     # kicad-cli sch export writes or creates the project's .kicad_prl (viewer state): put it back as it was
     prl = root_file.with_suffix(".kicad_prl")
     saved = prl.read_bytes() if prl.is_file() else None
@@ -500,26 +506,40 @@ def _read_back(root_file: Path, spec: list[dict]) -> list[dict]:
 
 
 def _read_back_bom(root_file: Path, spec: list[dict]) -> list[dict]:
+    """A field is read from the BOM of the project. DNP, and every value of a part that BOM leaves out, come from the copy of ``_bom_copy``,
+    one row per placed symbol instance: every one of a reference must be as asked. DNP is what ``--exclude-dnp`` leaves out, which follows
+    the flag KiCad resolves (symbol, sheet and variant); the ``${DNP}`` column gives the text of a user field named dnp, in any case."""
     bad = []
-    left_out: dict[tuple[str, str], dict] | None = None
+    copy: tuple[Path, dict[str, str]] | None = None
     with tempfile.TemporaryDirectory(prefix="bp-variants-") as tmp:
         for v in spec:
+            name = v["name"]
             fields = sorted({f for s in v["symbols"] for f in s["fields"]})
-            rows = _bom(root_file, v["name"], fields, Path(tmp))
+            rows = _bom(root_file, name, fields, Path(tmp))
+            instances: dict[str, list[dict]] = {}
+            fitted: dict[str, dict] = {}
+            if any("dnp" in s or s["reference"] not in rows for s in v["symbols"]):
+                copy = copy or _bom_copy(root_file, Path(tmp))
+                copy_rows = _bom(copy[0], name, fields, Path(tmp))
+                fitted = _bom(copy[0], name, [], Path(tmp), "--exclude-dnp")
+                for alias, row in copy_rows.items():
+                    instances.setdefault(copy[1].get(alias, alias), []).append({**row, "Reference": alias})
             for s in v["symbols"]:
-                row = rows.get(s["reference"])
-                if row is None:
-                    if left_out is None:
-                        left_out = _left_out_of_bom(root_file, Path(tmp))
-                    row = left_out.get((v["name"], s["reference"]))
-                if row is None:
-                    bad.append({"variant": v["name"], "reference": s["reference"], "problem": "not in the kicad-cli BOM"})
+                ref = s["reference"]
+                units = instances.get(ref, [])
+                if not units and (ref not in rows or "dnp" in s):
+                    bad.append({"variant": name, "reference": ref, "problem": "not in the kicad-cli BOM"})
                     continue
-                if "dnp" in s and bool((row.get("DNP") or "").strip()) != s["dnp"]:
-                    bad.append({"variant": v["name"], "reference": s["reference"], "dnp_expected": s["dnp"], "dnp_read": row.get("DNP")})
+                if s.get("dnp") is False and any(u["Reference"] == ref for u in units):  # a unit without an instance entry has no alias
+                    bad.append({"variant": name, "reference": ref, "problem": "a placed unit has no instance entry, so whether every unit is fitted is not checked"})
+                if "dnp" in s and (wrong := [u for u in units if (u["Reference"] not in fitted) != s["dnp"]]):
+                    bad.append({"variant": name, "reference": ref, "dnp_expected": s["dnp"], "dnp_read": not s["dnp"],
+                                "placed_units_that_differ": len(wrong), "placed_units": len(units)})
                 for f, val in s["fields"].items():
-                    if (row.get(f) or "") != val:
-                        bad.append({"variant": v["name"], "reference": s["reference"], "field": f, "expected": val, "read": row.get(f)})
+                    for row in [rows[ref]] if ref in rows else units:
+                        if (row.get(f) or "") != val:
+                            bad.append({"variant": name, "reference": ref, "field": f, "expected": val, "read": row.get(f)})
+                            break
     return bad
 
 
@@ -631,7 +651,7 @@ def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict[str, A
         _PENDING.spend(revision_token)
         return {"status": "differs" if findings else "ok", "ok": True, "written": True, "written_files": written,
                 "variants": [v["name"] for v in spec], "registry": registry, "symbols": plan, "board_findings": findings,
-                "read_back": "kicad-cli sch export bom --variant (the netlist for a part kept out of the BOM) matched every override and DNP"
+                "read_back": "kicad-cli sch export bom --variant (DNP per placed unit, and a part kept out of the BOM, from a scratch copy) matched every override and DNP"
                 + ("; kicad-cli pcb export pos --variant left out exactly the DNP footprints and the default position file is unchanged"
                    if _board_file(root_file) else "; no .kicad_pcb beside the root sheet, board not written")}
     except SheetAuthoringError as exc:
