@@ -2190,6 +2190,44 @@ def build(mcp: MCPServer) -> list[str]:
             pair_tol_mm=pair_tol_mm, pair_group_max=pair_group_max, pair_patterns=pair_patterns
         )
 
+    def report_mirror_pairs(
+        pcb_path: str,
+        axis: str = "x",
+        at_mm: float | None = None,
+        parts: list[str] | None = None,
+        max_offset_mm: float = 3.0,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only mirror table: which part has its partner on the other side of an axis, and how far each pair is off in position and rotation.
+
+        axis "x": the upright line x = at_mm, halves left and right; "y": the level line y = at_mm, halves top and bottom (page frame, mm, y down).
+        at_mm omitted: the middle of the board outline's box. parts: references or globs such as ["F*", "J1"], omitted: every part.
+        Partners have the same footprint, lie on the same side of the board and at most max_offset_mm (default 3.0) from each other's mirrored
+        place. Each group of equal parts gets the one assignment with the smallest sum of offsets (two parts left alone count as one pair
+        at max_offset_mm). If another assignment is as good, its parts are in not_unique and no pair is chosen for them. A part's position is that of
+        report_board_tidiness' part_rows: the middle of its pads, not of its body.
+
+        Returns status, axis, counts and the lists pairs_off, rotation_not_measured (pairs at their place whose rotation is not known), not_unique (parts per half; with detail the candidates), without_partner (with the
+        nearest equal part, and what lies at_the_mirrored_place on the other board side or outside parts), on_axis (its pads reach over both sides of the axis; off_axis_mm, + to the right or bottom)
+        and, with detail=true, pairs_mirrored. Each list holds the first 12, not_listed says how many more; detail=true lists all. Each part meant is in one
+        count: 2 x pairs + parts_not_unique + parts_without_partner + parts_on_axis + parts_not_compared = parts_meant.
+        A pair: parts [left or top, right or bottom]; along_mm (+: the second lies at the larger coordinate along the axis) and across_mm (+: the
+        second is farther from the axis); rotation mirrored, turned_180, turned (rotation_off_deg: the second against the mirrored first, + counter-clockwise), any (one round pad) or not_measured; angles_deg as stored; values when
+        they differ. The mirrored rotation puts each pad on the mirror image of the pad of its number (rotation_by pad_numbers: two-pin parts,
+        single-row connectors), else, as for an IC with equal pads, the pads' shapes and sizes (pad_outlines: a half turn may then go unseen, read
+        angles_deg). It is not_measured with a custom, trapezoid or chamfered pad, a pad of another shape or size per layer, or where no angle fits (a DIP whose pad 1
+        has another shape). Two resistors left and right of an upright axis, both with pin 1 on the left, are turned_180; pads_look_mirrored true: the pads
+        without their numbers are mirrored (drills are not compared).
+
+        Status: findings (a pair is off, a partner is missing or not unique, or a part on the axis is off its line; read incomplete_reasons too),
+        none_found, incomplete (nothing listed, but parts without pads or library id, a pattern without a part, a group too large to assign or a rotation not measured),
+        nothing_checked. A measurement, not a verdict: a part can be placed or turned so on purpose. Not verify_board.
+        Refusals: status error with a reason (bad parameter, unreadable board, an outline whose middle cannot be measured: give at_mm).
+        """
+        from boardproof import mirror_pairs
+
+        return mirror_pairs.report_mirror_pairs(pcb_path, axis, at_mm, parts, max_offset_mm, detail)
+
     def find_copper_shorts(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:
         """Read-only fast short check in seconds, for use after each routing or editing step before the full DRC: every track, arc or via that touches, or comes closer than the pair's clearance to, a pad, track or via of another net. Zones are excluded.
 
@@ -2389,6 +2427,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_redundant_copper,
         find_track_end_misses,
         report_board_tidiness,
+        report_mirror_pairs,
         find_copper_shorts,
         report_sense_pairs,
         compare_drc_results,

@@ -156,16 +156,23 @@ def mini_diagonals(root: Any, max_mm: float) -> dict:
 # --- part rows ---
 
 
-def _middle(fp: raw_geometry.FootprintGeometry) -> tuple[float, float]:
-    """The middle of the box round every pad's size rectangle (own turn, drill offset) and custom outline, copper or not, on the page."""
-    corners = []
-    for p in fp.pads:
-        w, h = p.size_mm[0] / 2, p.size_mm[1] / 2
-        for x0, y0, x1, y1 in [(-w, -h, w, h), *([p.custom_box] if p.custom_box else [])]:
-            corners += [raw_geometry.place(p.local_mm, p.local_angle_deg, (x + p.offset_mm[0], y + p.offset_mm[1]))
-                        for x in (x0, x1) for y in (y0, y1)]
+def pad_corners(pad: raw_geometry.PadGeometry) -> list[tuple[float, float]]:
+    """The corners of a pad's size rectangle (own turn, drill offset) and of the box of its custom outline, in the footprint's own frame."""
+    w, h = pad.size_mm[0] / 2, pad.size_mm[1] / 2
+    return [raw_geometry.place(pad.local_mm, pad.local_angle_deg, (x + pad.offset_mm[0], y + pad.offset_mm[1]))
+            for x0, y0, x1, y1 in [(-w, -h, w, h), *([pad.custom_box] if pad.custom_box else [])] for x in (x0, x1) for y in (y0, y1)]
+
+
+def local_middle(fp: raw_geometry.FootprintGeometry) -> tuple[float, float]:
+    """The middle of the box round every pad's corners, copper or not, in the footprint's own frame."""
+    corners = [c for p in fp.pads for c in pad_corners(p)]
     xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-    return raw_geometry.place(fp.at_mm, fp.angle_deg, ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+
+def _middle(fp: raw_geometry.FootprintGeometry) -> tuple[float, float]:
+    """The part's position in every check of parts, mirror_pairs included: ``local_middle`` on the page."""
+    return raw_geometry.place(fp.at_mm, fp.angle_deg, local_middle(fp))
 
 
 def _axes(middles: list[tuple[float, float]]) -> list[tuple[str, list[tuple[float, float]]]]:

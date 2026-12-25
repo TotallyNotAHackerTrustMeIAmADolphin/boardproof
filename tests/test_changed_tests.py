@@ -327,8 +327,8 @@ def test_changed_without_a_change_or_with_a_path_runs_nothing(runnable):
 
 
 def test_a_table_of_a_commit_that_this_clone_does_not_hold_rules_nothing_out(runnable, tmp_path):
-    other = tmp_path / "table"
-    other.write_bytes(reach.dump(reach.Table("a" * 40, {t: set() for t in IDS})))
+    other = tmp_path / "reach.json.xz"
+    (tmp_path / "reach.json.xz").write_bytes(reach.dump(reach.Table("a" * 40, {t: set() for t in IDS})))
     (runnable / "docs/A.md").write_text("new", encoding="utf-8")
     choice = ct.choose(runnable, ct.Tree(runnable, "HEAD"), ct.Tree(runnable), ["docs/A.md"], IDS, 60, other)
     assert "which this clone does not hold: its age is unknown" in choice.notes[0]
