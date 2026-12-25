@@ -40,8 +40,6 @@ GATE_RUNS = 3
 _MAX_COPY_BYTES = 300 * 1024 * 1024
 _SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules"}
 
-# One level of nested brackets is part of the name (a bus net such as DATA[0]).
-_NET_TOKEN = re.compile(r"\[((?:[^\[\]]|\[[^\]]*\])+)\]")
 _DRU_SEVERITY = re.compile(r"\(\s*severity\s+\w+\s*\)")
 
 _Drc = Callable[..., dict]
@@ -81,13 +79,19 @@ def _graded_copy(pcb_path: Path) -> Iterator[Path]:
 # --- reading a report --------------------------------------------------------
 
 
-def _net_of(entry: dict) -> str | None:
-    """The net of an unconnected-items entry, from the bracketed token."""
-    for item in entry.get("items", []):
-        match = _NET_TOKEN.search(item.get("description", ""))
-        if match:
-            return match.group(1)
-    return None
+def _board_nets(load: Callable[[], Any], reassigned: set[str] | None, notes: list[str]) -> Any:
+    """``report_nets.BoardNets`` of the graded file, or None (with a note) when its nets cannot be read. ``reassigned``: the uuids of
+    copper that KiCad puts on another net than the file does (issue 332); they tell no net, the report's text does. None when that was
+    not compared: then no uuid is used."""
+    from boardproof import dangling_copper, report_nets  # they import checkpoint, which imports this module
+
+    try:
+        root = load()
+        known = {} if reassigned is None else dangling_copper.net_of_uuids(root, raw_geometry.net_table(root))
+        return report_nets.BoardNets.of_board(root, {u: n for u, n in known.items() if u not in (reassigned or ())})
+    except Exception as exc:  # noqa: BLE001 - fail closed: no net is named, never the printed text as if it were the name
+        notes.append(f"the nets of the board file could not be read, so no unconnected item names its net ({type(exc).__name__}: {exc})")
+        return None
 
 
 def _positions(entry: dict) -> tuple:
@@ -150,13 +154,16 @@ def _classify(report: dict) -> tuple[dict[tuple, dict], dict[tuple, dict], set[s
     return errors, warnings, unknown
 
 
-def _unconnected(report: dict) -> dict[tuple, dict]:
-    """Unconnected entries keyed by (net, positions). An entry whose net could not be
-    parsed gets an ordinal so distinct entries never collapse into one."""
+def _unconnected(report: dict, nets: Any = None) -> dict[tuple, dict]:
+    """Unconnected entries keyed by (net, texts, positions, ordinal). The net is the name in the board file (``nets``, a
+    ``report_nets.BoardNets``; issue 605), or None when it is not exactly one net of the board: then the items' texts
+    are part of the key, so entries of two such nets never collapse into one."""
     found: dict[tuple, dict] = {}
     seen: dict[tuple, int] = {}
     for entry in report.get("unconnected_items", []):
-        key = (_net_of(entry), _positions(entry))
+        net = nets.of_entry(entry) if nets is not None else None
+        texts = () if net is not None else tuple(sorted(str(i.get("description", "")) for i in entry.get("items", [])))
+        key = (net, texts, _positions(entry))
         ordinal = seen[key] = seen.get(key, 0) + 1  # repeats stay distinct, and merge across runs
         found[(*key, ordinal)] = entry
     return found
@@ -178,7 +185,7 @@ def _unclear_uuids(root: Any) -> set[str]:
     return {uid for uid, names in nets.items() if len(names) > 1}
 
 
-def _uncertain_nets(pcb_path: Path, entries: list[dict], notes: list[str]) -> list[bool]:
+def _uncertain_nets(load: Callable[[], Any], entries: list[dict], notes: list[str]) -> list[bool]:
     """Per unconnected entry, whether the net KiCad prints for it may be another item's: KiCad looks an item up by its uuid, and
     items of different nets, or one without a net, can share one (issue 575). It is a label: no entry is dropped, and the verdict does not read it."""
     if not entries:
@@ -186,7 +193,7 @@ def _uncertain_nets(pcb_path: Path, entries: list[dict], notes: list[str]) -> li
     from boardproof import drc_compare
 
     try:
-        unclear = _unclear_uuids(write_layer.load(pcb_path))
+        unclear = _unclear_uuids(load())
     except Exception as exc:  # noqa: BLE001 - not checked is not certain
         notes.append(f"which unconnected items name a certain net could not be checked ({type(exc).__name__}: {exc})")
         return [True] * len(entries)
@@ -1033,20 +1040,43 @@ VERDICT_SCOPE = (
 _MIN_FILL_POINTS = 3
 
 
+def _zone_layer_names(zone: Any) -> list[str]:
+    """The names in a zone's raw ``layers`` or ``layer``, as they stand in the file."""
+    node = zone.find("layers") if zone.find("layers") is not None else zone.find("layer")
+    return list(dict.fromkeys(str(v) for v in node.values)) if node is not None else []
+
+
+def _unknown_layer_names(names: list[str]) -> list[str]:
+    """The copper names of ``names`` that KiCad was not measured to know: a reason against PASS, whatever the refill fills."""
+    return [n for n in names if n.endswith(".Cu") and n not in raw_geometry._COPPER_NAMES and not raw_geometry._is_inner(n)]
+
+
 def _zone_copper_layers(zone: Any, board_copper: list[str]) -> list[str]:
-    """The copper layers a zone is meant to be filled on, from its raw ``layer`` / ``layers``."""
-    names: list[str] = []
-    layers = zone.find("layers")
-    layer = zone.find("layer")
-    if layers is not None:
-        names = [str(v) for v in layers.values]
-    elif layer is not None and layer.values:
-        names = [str(layer.values[0])]
-    out: list[str] = []
-    for name in names:
-        expanded = {"F&B.Cu": ["F.Cu", "B.Cu"], "*.Cu": board_copper}.get(name, [name])
-        out.extend(n for n in expanded if n.endswith(".Cu") and n not in out)
-    return out
+    """The copper layers a zone's names stand for (``raw_geometry.zone_copper_layers``): what the report expects until the
+    refill shows it (``_layers_from_refill``). Empty when that is not known."""
+    names = _zone_layer_names(zone)
+    if _unknown_layer_names(names):
+        return []
+    inner = [n for n in board_copper if raw_geometry._is_inner(n)]
+    return raw_geometry.zone_copper_layers(names, ["F.Cu", *inner, "B.Cu"])  # every board has the two outer ones
+
+
+def _layers_from_refill(zone: dict[str, Any]) -> None:
+    """Give a compared zone of the report the layers and the status that the stored fill and the refill show, in place of
+    what its names stand for. A zone that is not compared keeps them, and one with an unknown name stays undetermined."""
+    refilled = zone.get("refilled_layers")
+    if refilled is None or zone.get("unread"):
+        return
+    stored = zone["filled_layers"]
+    zone["intended_layers"] = sorted({*stored, *refilled}, key=_stack_order)
+    zone["missing_layers"] = [n for n in zone["intended_layers"] if n not in stored]
+    if not _unknown_layer_names(zone["layer_names"]):
+        zone["status"] = "present" if not zone["missing_layers"] else "partial" if stored else "none"
+
+
+def _stack_order(layer: str) -> tuple[int, int, str]:
+    inner = int(layer[2:-3]) if raw_geometry._is_inner(layer) else 0
+    return (0 if layer == "F.Cu" else 1 if inner else 2, inner, layer)
 
 
 def stored_fill_report(pcb_path: str | Path) -> dict[str, Any]:
@@ -1056,7 +1086,8 @@ def stored_fill_report(pcb_path: str | Path) -> dict[str, Any]:
     footprints are read too. Keepout rule
     areas are skipped. ``status`` per zone: ``present`` (fill copper on every intended
     layer), ``none`` (on no layer), ``partial`` (on some; ``missing_layers`` names the rest)
-    or ``undetermined`` (the intended layers or a fill's layer could not be read). A zone whose fill
+    or ``undetermined`` (the intended layers or a fill's layer could not be read). ``layer_names`` are the names in the file. The intended
+    layers are what these stand for, until ``stored_fill_comparison`` replaces them by those the refill and the file fill. A zone whose fill
     KiCad reads larger than stored (issue 600) also has ``read_wider_mm``; one that may hold copper this report
     does not read (another token than the known ones, or a zone outside the board and its footprints) is
     ``undetermined`` and has ``unread`` (why) and ``stray``. A board
@@ -1153,6 +1184,7 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
                 "uuid": _zone_uuid(zone),
                 "name": str(name.values[0]) if name is not None and name.values else "",
                 "net": _zone_net_label(zone, net_names),
+                "layer_names": _zone_layer_names(zone),
                 "intended_layers": intended,
                 "filled_layers": sorted(set(filled)),
                 "missing_layers": missing,
@@ -1187,6 +1219,8 @@ def _zone_net_label(zone: Any, table: dict[int, str] | None) -> str:
 
 def _stored_fill_problem(zone: dict[str, Any]) -> str:
     label = f"zone {zone['name'] or zone['uuid'] or '?'} (net {zone['net'] or '?'})"
+    if zone.get("only_in_refill"):
+        return f"{label}: {'; '.join(zone['differences'])}"
     layers = ", ".join(zone["intended_layers"]) or "unknown"
     if zone["status"] == "none" and zone["filled_layers"]:
         only = ", ".join(zone["filled_layers"])
@@ -1201,7 +1235,8 @@ def _stored_fill_problem(zone: dict[str, Any]) -> str:
         return f"{label}: no stored fill on {missing} (stored on the other intended layers)"
     if zone.get("unread"):
         return f"{label}: {_unread_text(zone)}"
-    return f"{label}: the stored fill could not be determined (intended layers: {layers}); not read as fine"
+    named = ", ".join(zone.get("layer_names", [])) or "none"
+    return f"{label}: the stored fill could not be determined (layers named in the file: {named}); not read as fine"
 
 
 # --- stored fill against the refilled fill (property B, stale detection) -----------
@@ -1309,10 +1344,10 @@ def _layer_difference(stored: dict[str, Any], fresh: dict[str, Any]) -> list[str
 
 
 def compare_zone_fill(
-    stored_zone: Any, refilled_zone: Any | None, intended: list[str], *, refill_saved: bool = False
+    stored_zone: Any, refilled_zone: Any | None, *, refill_saved: bool = False
 ) -> dict[str, Any]:
-    """``comparison`` of one zone: ``matches`` (every intended layer stored and equal within the
-    tolerance), ``stale`` (a stored layer differs), ``none`` (no stored fill to compare),
+    """``comparison`` of one zone: ``matches`` (every layer the refill fills is stored and equal within the
+    tolerance; what the zone's layer names say is not asked, issue 605), ``stale`` (a stored layer differs), ``none`` (no stored fill to compare),
     ``partial`` (the stored layers match, others are missing) or ``not_compared`` (anything
     unreadable, or the refilled copy has no such zone: never read as fine). Issue 435: a zone empty
     in the file and after the refill ``matches`` only when ``refill_saved`` proves the refill saved
@@ -1324,13 +1359,14 @@ def compare_zone_fill(
         if refilled_zone is None:
             return {"comparison": "not_compared", "differences": ["the refilled copy has no such zone"]}
         fresh = _fill_geometry(refilled_zone)
+        shown = {"refilled_layers": sorted(fresh, key=_stack_order)}
         if not stored:
             if fresh:
-                return {"comparison": "none", "differences": [f"no fill stored; the refill fills {', '.join(sorted(fresh))}"]}
+                return {**shown, "comparison": "none", "differences": [f"no fill stored; the refill fills {', '.join(sorted(fresh))}"]}
             if not refill_saved:
                 return {"comparison": "not_compared", "differences": [
                     "no fill stored and none after the refill, but the refill saved nothing (no proof it ran)"]}
-            return {"comparison": "matches", "differences": []}
+            return {**shown, "comparison": "matches", "differences": []}
     except (ValueError, IndexError, TypeError) as exc:
         return {"comparison": "not_compared", "differences": [f"fill not readable: {exc}"]}
     differences: list[str] = []
@@ -1340,10 +1376,13 @@ def compare_zone_fill(
             continue
         differences.extend(f"{layer}: {d}" for d in _layer_difference(stored[layer], fresh[layer]))
     if differences:
-        return {"comparison": "stale", "differences": differences}
+        return {**shown, "comparison": "stale", "differences": differences}
     # A layer the refill leaves empty too (e.g. one side of a zone fully blocked) is not missing.
-    missing = [layer for layer in intended if layer not in stored and layer in fresh]
-    return {"comparison": "partial" if missing else "matches", "differences": []}
+    missing = [layer for layer in shown["refilled_layers"] if layer not in stored]
+    if missing:
+        return {**shown, "comparison": "partial",
+                "differences": [f"no stored fill on {', '.join(missing)}, which the refill fills"]}
+    return {**shown, "comparison": "matches", "differences": []}
 
 
 def _zone_uuid(zone: Any) -> str:
@@ -1401,10 +1440,10 @@ def _own_refilled(node: Any, stored: list[Any], refilled: list[Any]) -> tuple[li
     return own, ""
 
 
-def _compare_with_own(node: Any, stored: list[Any], refilled: list[Any], intended: list[str], saved: bool) -> dict[str, Any]:
+def _compare_with_own(node: Any, stored: list[Any], refilled: list[Any], saved: bool) -> dict[str, Any]:
     """``compare_zone_fill`` of ``node`` with its own zone of the refilled copy, never with another one's data."""
     own, why = _own_refilled(node, stored, refilled)
-    results = [compare_zone_fill(node, z, intended, refill_saved=saved) for z in own]
+    results = [compare_zone_fill(node, z, refill_saved=saved) for z in own]
     if results and len({r["comparison"] for r in results}) == 1:
         return results[0]
     if why:
@@ -1597,7 +1636,7 @@ def stored_fill_comparison(
                 if zone["filled_layers"] and not saved:
                     zone["differences"] = ["the refill saved nothing (no proof it ran)"]
                     continue
-                zone.update(compare_zone_fill(node, pair, zone["intended_layers"], refill_saved=saved))
+                zone.update(compare_zone_fill(node, pair, refill_saved=saved))
                 continue
             if node is None:
                 zone["differences"] = ["the zone has no uuid in the original, or more than one"]
@@ -1605,21 +1644,26 @@ def stored_fill_comparison(
             if zone["filled_layers"] and not saved:  # issue 436: an unsaved copy equals the stored fill
                 zone["differences"] = ["the refill saved nothing (no proof it ran)"]
                 continue
-            zone.update(_compare_with_own(node, same, fresh.get(zone["uuid"], []), zone["intended_layers"], saved))
+            zone.update(_compare_with_own(node, same, fresh.get(zone["uuid"], []), saved))
         extra = [] if legacy else [key for key in fresh_by_key if key is not None and key not in stored_keys]
         for key in extra:  # a teardrop the refill regenerates and the file lacks: its copper is missing
             zones.append({
                 "uuid": "", "name": "", "net": str(key[2][-1]) if key[2] else "?",
                 "intended_layers": list(key[1]), "filled_layers": [], "missing_layers": list(key[1]),
-                "status": "none", "teardrop": True, "comparison": "stale",
+                "status": "none", "teardrop": True, "only_in_refill": True, "comparison": "stale",
                 "differences": ["the refill regenerates a teardrop the file does not hold"],
             })
         if None in fresh_by_key and not legacy:  # an unreadable regenerated teardrop is never fine
             zones.append({
                 "uuid": "", "name": "", "net": "?", "intended_layers": [], "filled_layers": [],
-                "missing_layers": [], "status": "undetermined", "teardrop": True, "comparison": "not_compared",
+                "missing_layers": [], "status": "undetermined", "teardrop": True, "only_in_refill": True, "comparison": "not_compared",
                 "differences": ["a teardrop in the refilled copy could not be read"],
             })
+        for zone in zones:
+            _layers_from_refill(zone)
+        if stored_fill.get("status") in ("present", "problems"):
+            stored_fill["problems"] = [_stored_fill_problem(z) for z in zones if z["status"] != "present"]
+            stored_fill["status"] = "problems" if stored_fill["problems"] else "present"
         repair = fill_repair(zones)
         for zone in zones:
             if zone.get("read_wider_mm"):
@@ -1673,6 +1717,9 @@ def _stored_fill_verdict(stored_fill: dict[str, Any] | None) -> tuple[list[str],
             findings.append(_stale_finding(zone))
         elif zone.get("status") in ("none", "partial") and zone.get("comparison") != "matches":
             findings.append(f"stored fill: {_stored_fill_problem(zone)}")
+        elif zone.get("comparison") in ("none", "partial") and zone.get("differences"):  # KiCad fills more than the file stores
+            label = f"zone {zone.get('name') or zone.get('uuid') or '?'} (net {zone.get('net') or '?'})"
+            findings.append(f"stored fill: {label}: {'; '.join(zone['differences'])}")
         elif zone.get("status") == "undetermined":
             reasons.append(f"stored fill: {_stored_fill_problem(zone)}")
         elif zone.get("comparison") != "matches":
@@ -2061,7 +2108,12 @@ def _verify_board(
     classified = [(*_deciding(errors, warnings, parity_grade), unknown)
                   for errors, warnings, unknown in map(_classify, reports)]
     errors_by_run = [errors for errors, _, _ in classified]
-    unconnected_by_run = [_unconnected(report) for report in reports]
+    load = functools.cache(lambda: write_layer.load(pcb_path))
+    nets = None
+    if any(report.get("unconnected_items") for report in [*reports, *([stored_report] if stored_report is not None else [])]):
+        reassigned = {d["uuid"] for d in [*net_differences, *nets_assigned_by_kicad]} if propagation_checked else None
+        nets = _board_nets(load, reassigned, notes)
+    unconnected_by_run = [_unconnected(report, nets) for report in reports]
     errors = _union(errors_by_run)
     warnings_by_run = [warnings for _, warnings, _ in classified]
     warnings = _union(warnings_by_run)
@@ -2079,7 +2131,7 @@ def _verify_board(
         errors |= {k: {**v, "stored_fill_only": True} for k, v in stored_errors.items() if k not in errors}
         unconnected_entries |= {
             k: {**v, "stored_fill_only": True}
-            for k, v in _unconnected(stored_report).items() if k not in unconnected_entries
+            for k, v in _unconnected(stored_report, nets).items() if k not in unconnected_entries
         }
         classified.append(({}, {}, stored_unknown))
         truncation_reports.append(stored_report)
@@ -2091,11 +2143,11 @@ def _verify_board(
     unknown = sorted({s for _, _, unknown_set in classified for s in unknown_set})
     if unknown:
         incomplete_reasons.append(f"unrecognised severity string(s) counted as errors: {unknown}")
-    unparsed = sum(1 for (net, _, _) in unconnected_entries if net is None)
+    unparsed = sum(1 for net, *_ in unconnected_entries if net is None)
     if unparsed:
         incomplete_reasons.append(
             f"net could not be determined for {unparsed} unconnected item(s): "
-            "resolve by position against the raw board"
+            "the report does not name exactly one net of the board file (net is null there); resolve by position against the raw board"
         )
     truncated = sorted({code for report in truncation_reports for code in _truncated_codes(report)})
     for code in truncated:
@@ -2141,7 +2193,7 @@ def _verify_board(
     labelled, labels_error = drc_labels.label_findings(pcb_path, [*errors.values(), *warnings.values()])
     labelled_errors, labelled_warnings = labelled[: len(errors)], labelled[len(errors):]
 
-    uncertain = _uncertain_nets(pcb_path, list(unconnected_entries.values()), notes)
+    uncertain = _uncertain_nets(load, list(unconnected_entries.values()), notes)
 
     # FAIL (demonstrably bad board) takes precedence over INCOMPLETE (missing evidence).
     if unconnected_entries or errors or net_differences:
@@ -2155,8 +2207,8 @@ def _verify_board(
         "unconnected": [
             {"net": net, "items": entry.get("items", []),
              **({"stored_fill_only": True} if entry.get("stored_fill_only") else {}),
-             **({"net_uncertain": True} if unsure else {})}
-            for ((net, _, _), entry), unsure in zip(unconnected_entries.items(), uncertain, strict=True)
+             **({"net_uncertain": True} if unsure or net is None else {})}
+            for ((net, *_), entry), unsure in zip(unconnected_entries.items(), uncertain, strict=True)
         ],
         "violations": labelled_errors,
         # FAIL reasons: the file states a net KiCad does not give this copper (issue 332).

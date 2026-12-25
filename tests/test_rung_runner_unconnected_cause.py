@@ -50,6 +50,14 @@ def test_unconnected_nets_name_the_cause_without_any_under_width_fact(request, t
     assert "under-width" not in attempt["detail"]
 
 
+def test_links_whose_net_is_not_known_are_a_cause_and_name_no_net(request, tmp_path):
+    gate = {**_FAIL_GATE, "unconnected": [{"net": None, "items": ["pad 1"]}] * 2}
+    report, _ = make_run(request.getfixturevalue("shared_project"), tmp_path, gate=lambda b: dict(gate))
+    attempt = report["attempts"][0]
+    assert attempt["cause"] == "unconnected-nets" and attempt["unconnected_nets"] == []
+    assert "2 unconnected item(s) whose net is not known" in attempt["detail"] and "None" not in attempt["detail"]
+
+
 def test_a_router_failure_keeps_its_own_cause_and_still_lists_the_nets(request, tmp_path):
     def backend(board, params, timeout_s, log):
         return {"status": "failure", "cause": "router-failure"}

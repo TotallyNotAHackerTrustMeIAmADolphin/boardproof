@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import report_nets, write_layer
+from boardproof import report_nets, verify_board, write_layer
 from boardproof.kicad_cli import run_drc
 from boardproof.report_nets import BoardNets, printed
 
@@ -142,8 +142,8 @@ def test_a_uuid_on_a_net_the_board_does_not_have_is_unknown() -> None:
 
 
 def test_no_module_beside_the_gate_reads_a_net_with_the_gates_own_token_reader() -> None:
-    """``verify_board._net_of`` gives the printed text, which is not the name in the file: comparing the two proved
-    an open pad connected (issue 593). Sees a call or reference by that name, not one built from strings."""
+    """``verify_board._net_of`` gave the printed text, which is not the name in the file: comparing the two proved
+    an open pad connected (issue 593). The gate itself uses ``BoardNets`` since issue 605, and the reader is gone. Sees a call or reference by that name, not one built from strings."""
     source = Path(report_nets.__file__).parent
     users = {
         path.name
@@ -152,4 +152,4 @@ def test_no_module_beside_the_gate_reads_a_net_with_the_gates_own_token_reader()
         if (isinstance(node, ast.Attribute) and node.attr == "_net_of" and getattr(node.value, "id", "") in ("gate", "verify_board"))
         or (isinstance(node, ast.ImportFrom) and node.module == "boardproof.verify_board" and any(a.name == "_net_of" for a in node.names))
     }
-    assert users == set()
+    assert users == set() and not hasattr(verify_board, "_net_of")

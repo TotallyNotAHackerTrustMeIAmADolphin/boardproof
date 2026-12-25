@@ -139,7 +139,7 @@ def choose_floor(prepared: dict, beautified: dict) -> tuple[str, dict, str]:
 
 
 def summarize(graded: dict) -> dict:
-    un = Counter(u["net"] for u in graded["unconnected"])
+    un = Counter(u["net"] or "(net not known)" for u in graded["unconnected"])  # null: the gate could not tell the net
     return {
         "verdict": graded["verdict"],
         "unstable": graded["unstable"],

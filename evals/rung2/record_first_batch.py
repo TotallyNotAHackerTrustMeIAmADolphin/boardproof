@@ -10,6 +10,11 @@ from collections import Counter
 from pathlib import Path
 
 
+def per_net(unconnected: list[dict]) -> dict:
+    """Open links per net; null is a link whose net the gate could not tell."""
+    return dict(sorted(Counter(u["net"] or "(net not known)" for u in unconnected).items()))
+
+
 def record(report: dict, krt_summary: dict, freerouting: dict | None) -> dict:
     rows = []
     for a in report["attempts"]:
@@ -19,7 +24,7 @@ def record(report: dict, krt_summary: dict, freerouting: dict | None) -> dict:
             "cause": a["cause"], "router_wall_s": round(a["router_wall_s"], 1),
             "backend_wall_s": round(a["backend_wall_s"], 1), "verify_wall_s": round(a["verify_wall_s"], 1),
             "gate_verdict": g["verdict"], "unconnected_edges": len(g["unconnected"]),
-            "unconnected_per_net": dict(sorted(Counter(u["net"] for u in g["unconnected"]).items())),
+            "unconnected_per_net": per_net(g["unconnected"]),
             "violation_count": len(g["violations"]),
             "violation_types": dict(Counter(v["type"] for v in g["violations"])),
             "list_complete": g["list_complete"], "unstable": g["unstable"],

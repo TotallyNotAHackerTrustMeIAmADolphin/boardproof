@@ -278,7 +278,8 @@ def test_reading_keeps_every_item_and_gives_a_shared_uuid_to_none(tmp_path: Path
 
 @pytest.mark.parametrize("nets", [("TA", "TB"), ("TA", "TA")], ids=["two-nets", "one-net"])
 def test_the_gate_says_when_the_net_of_an_open_link_is_not_certain(tmp_path: Path, nets: tuple[str, str]) -> None:
-    """Two footprints with the same pad uuids, one open link each: KiCad prints the net of one of them for both links."""
+    """Two footprints with the same pad uuids, one open link each: KiCad prints the net of one of them for both links,
+    so the gate names no net (issue 605)."""
     ids = [tps.uid(n) for n in ("q1", "q2", "pad1", "pad2", "r1", "r2", "r3")]
     pcb = shared._pass_board(tmp_path)
     root = write_layer.load(pcb)
@@ -294,7 +295,7 @@ def test_the_gate_says_when_the_net_of_an_open_link_is_not_certain(tmp_path: Pat
     if nets == ("TA", "TA"):
         assert rows == [("TA", False)] * 3 and not any("not certain" in n for n in result["notes"]), rows
     else:
-        assert rows in ([("TA", True)] * 2, [("TB", True)] * 2) and any("2 unconnected item(s)" in n and "not certain" in n for n in result["notes"]), result
+        assert rows == [(None, True)] * 2 and any("2 unconnected item(s)" in n and "not certain" in n for n in result["notes"]), result
 
 
 def test_the_gate_says_when_it_could_not_check_the_nets_of_open_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

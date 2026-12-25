@@ -264,6 +264,8 @@ def test_verify_board_never_passes_a_legacy_segment_fill(tmp_path: Path) -> None
     assert result["verdict"] == "INCOMPLETE", result["verdict"]
     [reason] = result["incomplete_reasons"]
     assert "segments" in reason and "fill_segments" in reason and gate.REPAIR_IN_KICAD in reason
+    [zone] = [z for z in result["stored_fill"]["zones"] if z["name"] == "segments"]  # the empty refill does not make it fine
+    assert zone["status"] == "undetermined" and any("fill_segments" in p for p in result["stored_fill"]["problems"]), result["stored_fill"]
 
 
 @pytest.mark.parametrize("fault", ["shared", "missing"])

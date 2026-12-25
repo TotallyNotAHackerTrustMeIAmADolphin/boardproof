@@ -560,11 +560,13 @@ def _attempt_core(
     # to (never instead of) the under-width fact. A cause the router or an invariant already gave
     # (timeout, crash, invariant) is the more specific one and stays.
     unconnected_nets = _unconnected_net_names(gate_result)
-    if unconnected_nets and status in ("FAIL", "INCOMPLETE") and cause in (None, "delivered-below-requested"):
+    unnamed = _unconnected_without_net(gate_result)
+    if (unconnected_nets or unnamed) and status in ("FAIL", "INCOMPLETE") and cause in (None, "delivered-below-requested"):
         cause = "unconnected-nets"
-    if unconnected_nets and status != "PASS":
+    if (unconnected_nets or unnamed) and status != "PASS":
         detail = (detail + "; " if detail else "") + (
-            f"{len(unconnected_nets)} net(s) unconnected: " + ", ".join(unconnected_nets)
+            "; ".join([*([f"{len(unconnected_nets)} net(s) unconnected: " + ", ".join(unconnected_nets)] if unconnected_nets else []),
+                       *([f"{unnamed} unconnected item(s) whose net is not known"] if unnamed else [])])
             + (f"; under-width delivery: {below_n} item(s)" if below_n else "")
             + ("; strict sizes violated" if facts_d.get("strict_sizes_violated") else "")
         )
@@ -599,9 +601,14 @@ def _attempt_core(
 
 
 def _unconnected_net_names(gate_result: dict) -> list[str]:
-    """The distinct net names of the gate's unconnected entries, sorted (empty when none)."""
-    names = {str(e.get("net")) for e in gate_result.get("unconnected", []) if isinstance(e, dict)}
+    """The distinct net names of the gate's unconnected entries, sorted (empty when none). An entry whose net the gate
+    could not tell (null, issue 605) has no name: ``_unconnected_without_net`` counts those."""
+    names = {str(e["net"]) for e in gate_result.get("unconnected", []) if isinstance(e, dict) and e.get("net") is not None}
     return sorted(names)
+
+
+def _unconnected_without_net(gate_result: dict) -> int:
+    return sum(1 for e in gate_result.get("unconnected", []) if isinstance(e, dict) and e.get("net") is None)
 
 
 def _floor_label(setup: dict | None) -> tuple[dict | None, bool, list[str]]:

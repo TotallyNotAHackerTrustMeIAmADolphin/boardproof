@@ -618,7 +618,7 @@ def _assess(
     for net, entry in entries:
         if net in plane_layers:
             continue
-        key = (entry["net"], _descriptions(entry))  # report against report: both as printed
+        key = (entry["net"], _descriptions(entry))  # gate against gate: the net as in the file, the texts as printed
         known_open[key] -= 1
         if known_open[key] < 0:
             reasons.append(

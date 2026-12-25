@@ -97,8 +97,10 @@ def build_server() -> MCPServer:
         a count and up to 3 examples each). warnings_cut says whether anything was left out of that
         view (true only then; with few warnings it is false and every warning is shown); detail=true
         lists every warning in `warnings`. Errors (violations) and the unconnected list are always complete.
-        net_uncertain on an unconnected entry: its item shares a uuid with one of another net or of none (or that could not be checked), so its
-        net and position may be the other one's.
+        net of an unconnected entry: the name in the board file (A{slash}B where KiCad prints A/B), or null with net_uncertain when
+        the report does not name exactly one net of the board; items keep KiCad's own text.
+        net_uncertain with a net: an item shares a uuid with one of another net or of none (or that could not be checked), so
+        the net and the position may be the other one's.
         unstable: the error or unconnected sets differed between the three runs (refuses a PASS downstream).
         warnings_unstable: the warning sets differed between the runs (e.g. 3 in one, 2 in another);
         it is reported apart, never changes the verdict and never sets unstable.

@@ -23,6 +23,7 @@ from mcp.client.client import Client
 from boardproof import kicad_cli
 from boardproof.server import build_server
 from boardproof.verify_board import snapshot_rules, verify_board
+from tests.test_report_nets import _board
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_PCB = FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
@@ -979,7 +980,8 @@ def test_report_without_unconnected_items_is_incomplete_not_clean() -> None:
     assert any("unconnected_items" in reason for reason in result["incomplete_reasons"])
 
 
-def test_net_name_with_brackets_is_kept_whole() -> None:
+def test_net_name_with_brackets_is_kept_whole(tmp_path: Path) -> None:
+    pcb = _board(tmp_path / "b.kicad_pcb", ["DATA[0]", "0"])
     entry = {
         "type": "unconnected_items",
         "severity": "error",
@@ -987,7 +989,7 @@ def test_net_name_with_brackets_is_kept_whole() -> None:
         "items": [{"uuid": "x", "description": "Pad 1 [DATA[0]] of U1", "pos": {"x": 1.0, "y": 0.0}}],
     }
 
-    result = verify_board(GOLDEN_PCB, parity="required", drc=_FakeDrc(_report(unconnected=[entry])))
+    result = verify_board(pcb, parity="not_applicable", parity_reason="fixture", drc=_FakeDrc(_report(unconnected=[entry])))
 
     assert result["verdict"] == "FAIL"
     assert [item["net"] for item in result["unconnected"]] == ["DATA[0]"]
