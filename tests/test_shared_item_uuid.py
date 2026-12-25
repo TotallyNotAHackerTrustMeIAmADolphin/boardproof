@@ -361,6 +361,41 @@ def test_a_link_the_removal_opens_between_pads_with_shared_uuids_is_refused(tmp_
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(("before", "after", "said", "not_said"), [
+    ("", "s", "1 unconnected pair(s) are new after the removal", ("opens", "cannot be told")),
+    ("ss", "sss", "the removal opens at least 1 unconnected pair(s) (2 before, 3 after); 3 DRC finding(s) on a uuid", ()),
+    ("sss", "sss", "cannot be told", ("opens",)),
+    ("sss", "ss", "cannot be told", ("opens",)),
+    ("s", "so", "the removal opens at least 1 unconnected pair(s) (1 before, 2 after); 1 unconnected pair(s) are new", ()),
+    ("o", "op", "1 unconnected pair(s) are new after the removal", ("opens", "cannot be told")),
+])
+def test_the_refusal_names_a_link_the_removal_opens_and_only_then(tmp_path: Path, before: str, after: str, said: str, not_said: tuple) -> None:
+    """A link on a shared uuid (``s``; ``o`` and ``p`` name uuids of one item each) counts as new; only more links than before prove that
+    one opened. The counts of the first three cases are KiCad's (10.0.9) for two pairs of pads with the same uuids."""
+    one, two, stub = (f"00000000-0000-4000-8000-0000000000{n}" for n in ("c1", "c2", "d1"))
+    pcb = copy_fixture(PASS_BASE, tmp_path / "board") / "verify_pass_base.kicad_pcb"
+    root = write_layer.load(pcb)
+    for text in (_pair("Q1", A, 139.7, one, two), _pair("Q2", B, 143.2, one, two),
+                 f'(segment (start 143.2 93.5) (end 145.6 93.5) (width 0.2) (layer "F.Cu") (net "TN") (uuid "{stub}"))'):
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+
+    def finding(kind: str, *uuids: str) -> dict:
+        return {"type": kind, "severity": "error", "description": kind, "items": [{"uuid": u, "description": u, "pos": {"x": 0, "y": 0}} for u in uuids]}
+
+    def drc(board: Path, refill_zones: bool) -> dict:
+        there = stub in board.read_text(encoding="utf-8")
+        ends = {"s": (one, two), "o": (A, B), "p": (A, A)}
+        return {"violations": [finding("track_dangling", stub)] * there,
+                "unconnected_items": [finding("unconnected_items", *ends[k]) for k in (before if there else after)]}
+
+    proposal = dangling_copper.propose_dangling_copper_removal(pcb, tmp_path / "out", drc=drc)
+    result = dangling_copper.confirm_dangling_copper_removal(pcb, proposal["revision_token"], drc=drc)
+    assert result.get("code") == "write_not_verified" and said in result["reason"], result
+    assert not [text for text in not_said if text in result["reason"]], result
+    assert not (tmp_path / "out").exists()
+
+
 def test_a_test_point_that_shares_its_footprint_uuid_is_refused_for_that_reason(tmp_path: Path) -> None:
     pcb = tps.board(tmp_path, tps.SIGNAL, tps.tp("TP1", "SIG"), tps.tp("TP2", "SIG", (152, 90)).replace(f'(uuid "{tps.uid("TP2")}")', f'(uuid "{tps.uid("TP1")}")'))
     found = tps.propose(pcb, tmp_path)
