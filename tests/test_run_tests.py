@@ -546,3 +546,9 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     assert finish(holder)[0] == 0
     done = run()
     assert done.returncode == 0 and f" {len(names)} passed" in done.stdout, done
+
+
+def test_a_worker_without_work_takes_some_from_another():
+    """Issue 650: with xdist's default the last slow tests of a run could all lie with one worker (a third of the time idle)."""
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "run_tests.py").read_text(encoding="utf-8")
+    assert '"-n", "4", "--dist", "worksteal", *args' in source

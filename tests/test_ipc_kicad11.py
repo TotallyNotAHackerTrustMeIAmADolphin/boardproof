@@ -1,6 +1,10 @@
-"""KiCad 11 nightly over the IPC API (build ticket 287).
+"""Live KiCad 11 nightly over the IPC API (build ticket 287).
 
-No test needs a running KiCad: the messages are read from bytes recorded there.
+Pure tests always run. Live tests skip with a stated reason unless an
+IPC-capable KiCad answers on the socket in ``KICAD_API_SOCKET``; the write
+tests additionally need ``BOARDPROOF_LIVE_WRITE_TESTS=1``, because they edit
+the open board (and undo the edit afterwards) and must never touch a KiCad
+the tester did not start for this purpose.
 
 Verified against KiCad 10.99.0-7296-g8ccc629833 (the nightly pinned in
 ``boardproof.ipc.sch_wire.VERIFIED_KICAD_BUILD``) with kicad-python 0.8.0.
@@ -141,7 +145,7 @@ class TestLabelAndSheetWireDecode:
         assert lbl.id.value == "31fa2a6a-0d2a-412b-b9af-cf277aca382c"
         assert (lbl.position.x, lbl.position.y) == (33_020_000, 30_480_000)
 
-    @pytest.mark.parametrize("drop", [3])
+    @pytest.mark.parametrize("drop", [1, 3])
     def test_label_without_id_or_text_raises(self, drop: int) -> None:
         parts = {1: _ld(1, _ld(1, b"u")), 2: _ld(2, _vi(1, 1)), 3: _ld(3, _ld(5, b"N"))}
         with pytest.raises(sch_wire.WireDecodeError):
@@ -153,7 +157,7 @@ class TestLabelAndSheetWireDecode:
         assert sheet.filename_field.value == "rp2040.kicad_sch"
         assert sheet.id.value == "5384e408-8f0c-411c-b558-df35c2e889ec"
 
-    @pytest.mark.parametrize("drop", [7])
+    @pytest.mark.parametrize("drop", [1, 7, 8])
     def test_sheet_missing_required_field_raises(self, drop: int) -> None:
         parts = {
             1: _ld(1, _ld(1, b"u")),
@@ -370,13 +374,13 @@ class TestBoardCommitFailures:
             return backend.add_tracks([self._TRACK], message="m")
         return backend.apply_footprint_moves([{"reference": "C1", "x_mm": 1, "y_mm": 2}], message="m")
 
-    @pytest.mark.parametrize("kind", ["tracks"])
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
     def test_failed_push_is_dropped(self, kind) -> None:
         result, board = self._run(kind, "push")
         assert result["status"] == "error" and result["applied"] is False and board.dropped
 
-    @pytest.mark.parametrize("kind", ["moves"])
-    @pytest.mark.parametrize("refusal", ["item"])
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    @pytest.mark.parametrize("refusal", ["item", "request", "missing"])
     def test_refused_item_is_dropped_not_applied(self, kind, refusal) -> None:
         """Issue 444: an item status other than ISC_OK, a bad request status or a missing result drops the commit."""
         from kipy.proto.common.commands import editor_commands_pb2 as ec
@@ -399,13 +403,13 @@ class TestBoardCommitFailures:
         assert result["status"] == "error" and "empty" in result["reason"]
         assert board.pushed == [] and not board.dropped
 
-    @pytest.mark.parametrize("kind", ["moves"])
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
     def test_failed_begin_says_nothing_was_sent(self, kind) -> None:
         result, board = self._run(kind, "begin")
         assert result["status"] == "error" and result["applied"] is False
         assert "nothing was sent" in result["reason"]
 
-    @pytest.mark.parametrize("kind", ["tracks"])
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
     def test_failed_drop_is_incomplete(self, kind) -> None:
         result, _ = self._run(kind, "drop")
         assert result["status"] == "incomplete" and result["applied"] is None, result
@@ -446,7 +450,7 @@ class TestAddTracks:
         assert bad_layer["status"] == "error" and "X.Cu" in bad_layer["reason"]
         assert board.created == [] and board.pushed == []
 
-    @pytest.mark.parametrize("layer", ["Edge.Cuts"])
+    @pytest.mark.parametrize("layer", ["F.SilkS", "Edge.Cuts", "B.Mask", "User.1"])
     def test_non_copper_layer_writes_nothing(self, layer: str) -> None:
         board = _FakeBoard()
         out = self._backend(board).add_tracks(
@@ -462,8 +466,19 @@ class TestAddTracks:
     @pytest.mark.parametrize(
         "spec",
         [
+            {"end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "layer": "F.Cu"},
+            {"start_mm": ["a", 0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
             {"start_mm": [0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": 0, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": -0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": float("nan"), "layer": "F.Cu"},
+            {"start_mm": [0, float("inf")], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": True, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": "0.2", "layer": "F.Cu"},
             {"start_mm": "12", "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": [True, 0], "width_mm": 0.2, "layer": "F.Cu"},
+            {"start_mm": [0, 0], "end_mm": ["1", 0], "width_mm": 0.2, "layer": "F.Cu"},
         ],
     )
     def test_malformed_track_is_an_error_and_writes_nothing(self, spec) -> None:
@@ -630,7 +645,20 @@ class TestMoveSymbols:
     @pytest.mark.parametrize(
         "move",
         [
+            {"reference": "U1", "x_mm": 1, "y_mm": 1},  # two units share the reference
+            {"reference": "R404", "x_mm": 1, "y_mm": 1},
+            {"uuid": "nope", "x_mm": 1, "y_mm": 1},
+            {"reference": "R9", "x_mm": 1, "y_mm": 1},  # not on the root sheet
+            {"reference": "R1", "uuid": "a", "x_mm": 1, "y_mm": 1},
+            {"x_mm": 1, "y_mm": 1},
             {"reference": "R1", "x_mm": True, "y_mm": 1},
+            {"reference": "R1", "x_mm": "1", "y_mm": 1},
+            {"reference": "R1", "x_mm": float("nan"), "y_mm": 1},
+            {"reference": "R1", "x_mm": 1, "y_mm": float("inf")},
+            {"reference": "R1", "x_mm": 1},
+            {"reference": "R1", "x_mm": 1e12, "y_mm": 1},
+            {"reference": 1, "x_mm": 1, "y_mm": 1},
+            {"reference": "R1", "x_mm": 1, "y_mm": 1, "rotation": 90},
             "R1",
         ],
     )
@@ -654,7 +682,7 @@ class TestMoveSymbols:
         assert _sch_backend(client).move_symbols([], message="m")["status"] == "error"
         assert client.begun == 0
 
-    @pytest.mark.parametrize("kwargs", [{"fail_update": True}])
+    @pytest.mark.parametrize("kwargs", [{"item_code": "ISC_INVALID_DATA"}, {"fail_update": True}])
     def test_kicad_refusal_drops_the_commit(self, kwargs) -> None:
         from kipy.proto.common.commands import editor_commands_pb2 as ec
 
@@ -678,7 +706,7 @@ class TestMoveSymbols:
         assert "rolled back" not in result["reason"] and "nothing was sent" in result["reason"]
         assert client.updates == [] and client.ends == []
 
-    @pytest.mark.parametrize("kwargs", [{"fail": "drop", "item_code": "ISC_INVALID_DATA"}])
+    @pytest.mark.parametrize("kwargs", [{"fail": "drop", "fail_update": True}, {"fail": "drop", "item_code": "ISC_INVALID_DATA"}])
     def test_failed_drop_is_incomplete_not_rolled_back(self, kwargs) -> None:
         result = _sch_backend(_SchClient(**kwargs)).move_symbols(
             [{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m"
@@ -709,14 +737,14 @@ class TestMoveSymbols:
         assert result["status"] == "error" and "no open sheet" in result["reason"], result
         assert client.begun == 0 and client.updates == []
 
-    @pytest.mark.parametrize("move", [{"reference": "R1", "x_mm": 1, "y_mm": 1}])
+    @pytest.mark.parametrize("move", [{"reference": "R1", "x_mm": 1, "y_mm": 1}, {"uuid": "a", "x_mm": 1, "y_mm": 1}])
     def test_symbol_on_another_sheet_is_refused(self, move) -> None:
         client = _SchClient(open_keys=("s",))
         result = _sch_backend(client, sheet="/sub/").move_symbols([move], message="m")
         assert result["status"] == "error" and "open sheet" in result["reason"], result
         assert client.begun == 0
 
-    @pytest.mark.parametrize("move", [{"uuid": "m", "x_mm": 1, "y_mm": 1}])
+    @pytest.mark.parametrize("move", [{"reference": "R5", "x_mm": 1, "y_mm": 1}, {"uuid": "m", "x_mm": 1, "y_mm": 1}])
     def test_symbol_of_a_sheet_used_twice_is_refused(self, move) -> None:
         # one screen, two instances: the same uuid is listed once per instance (R5, R105)
         client = _SchClient(open_keys=(), extra=((True, _sym("m", "R5")), (False, _sym("m", "R105"))))
@@ -736,6 +764,11 @@ class TestMoveSymbols:
         assert result["status"] == "unsupported"
 
 
+# ---------------------------------------------------------------------------
+# Live KiCad 11 nightly
+# ---------------------------------------------------------------------------
+
+
 def _live_documents() -> set[str]:
     if not os.environ.get("KICAD_API_SOCKET"):
         return set()
@@ -751,15 +784,13 @@ def _live_documents() -> set[str]:
     conn.close()
     return found
 
-_LIVE = _live_documents()
 
+_LIVE = _live_documents()
 _NO_LIVE = (
     "no IPC-capable KiCad with an open {kind} answers on KICAD_API_SOCKET "
     "(start the KiCad 11 nightly with the API enabled and point KICAD_API_SOCKET at its socket)"
 )
-
 _WRITES = os.environ.get("BOARDPROOF_LIVE_WRITE_TESTS") == "1"
-
 _NO_WRITES = "live write tests edit the open board; set BOARDPROOF_LIVE_WRITE_TESTS=1 only for a KiCad started on a scratch copy"
 
 
@@ -943,7 +974,8 @@ class TestOrientation:
 
     @pytest.mark.parametrize(
         "extra",
-        [{"mirror": "xy"}],
+        [{"rotation_deg": 45}, {"rotation_deg": 90.0}, {"rotation_deg": True}, {"rotation_deg": False}, {"rotation_deg": "90"},
+         {"mirror": "xy"}, {"mirror": None}, {"mirror": True}],
     )
     def test_bad_orientation_refuses_the_batch(self, extra, monkeypatch) -> None:
         monkeypatch.setitem(_ALL, "a", _oriented())  # readable orientation: only the bad value can refuse

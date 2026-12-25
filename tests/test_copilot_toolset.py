@@ -4,7 +4,13 @@ Runs tools through the real MCPServer.call_tool path (matches
 test_verification_toolset.py's convention) so the registration contract
 is exercised too, not just the bare functions.
 
-No test needs a running KiCad.
+Everything here that doesn't need a live KiCad connection runs always.
+The `requires_live_kicad`-gated class at the bottom exercises the real
+mutation round-trip (propose -> apply -> verify it landed, plus the
+stale-proposal-rejection path) against an actual running KiCad -- it was
+genuinely run this way during development (see tests/test_ipc.py's
+module docstring and the Phase 6 report) and skips cleanly, with a clear
+reason, wherever no live KiCad is reachable.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof.ipc import adapter, connection, discovery
 from boardproof.toolsets import copilot as copilot_toolset
+from tests.test_ipc import pin_live_socket, requires_live_kicad  # reuse the same live-KiCad gate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
@@ -90,6 +97,11 @@ async def test_toolset_survives_server_build() -> None:
     assert "copilot_status" in payload["tools"]
 
 
+# ---------------------------------------------------------------------------
+# Fail-closed behavior -- no live KiCad reachable
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_copilot_status_is_actionable_when_not_connected(mcp: MCPServer) -> None:
     out = await _call(mcp, "copilot_status")
@@ -98,11 +110,6 @@ async def test_copilot_status_is_actionable_when_not_connected(mcp: MCPServer) -
     assert out["autopilot_always_available"] is True
     assert "remedy" in out
     assert "Enable KiCad API" in out["remedy"]
-
-
-# ---------------------------------------------------------------------------
-# Fail-closed behavior -- no live KiCad reachable
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -258,6 +265,12 @@ async def test_copilot_apply_proposal_rejects_unknown_token(mcp: MCPServer) -> N
     assert "unknown or expired" in out["reason"]
 
 
+# ---------------------------------------------------------------------------
+# Mode-agnostic seam behaviour -- exercised via autopilot/auto against the file
+# fixture, no live KiCad required. This is the "same tool, both modes" claim.
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_get_board_state_autopilot_mode_reads_file(mcp: MCPServer) -> None:
     out = await _call(
@@ -283,12 +296,6 @@ async def test_get_board_state_auto_mode_falls_back_and_says_so(mcp: MCPServer) 
     assert out["source"] == "file"
     assert out["fell_back_to_file"] is True
     assert out["fell_back_reason"]
-
-
-# ---------------------------------------------------------------------------
-# Mode-agnostic seam behaviour -- exercised via autopilot/auto against the file
-# fixture, no live KiCad required. This is the "same tool, both modes" claim.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -391,3 +398,90 @@ def test_truncate_trims_oversized_list_sections() -> None:
     assert trimmed["truncated"] is True
     assert len(trimmed["footprints"]["items"]) < len(huge_items)
     assert trimmed["footprints"]["has_more"] is True
+
+
+# ---------------------------------------------------------------------------
+# Real, live KiCad mutation round-trip -- skips cleanly when unavailable
+# ---------------------------------------------------------------------------
+
+
+@requires_live_kicad
+class TestLiveCopilotMutation:
+    """The real propose/apply/verify/stale-rejection round trip.
+
+    Genuinely run against KiCad 10.0.5 pcbnew.exe during development on
+    tests/fixtures/golden_attiny1616_board -- see the Phase 6 report for
+    the full transcript. Restores every position it moves so the fixture
+    (which is a real design under test elsewhere) is left as found.
+    """
+
+    GOLDEN_PCB = FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
+
+    def _live_mcp(self) -> MCPServer:
+        server = MCPServer("test-live")
+        copilot_toolset.build(server)
+        return server
+
+    @pytest.fixture(autouse=True)
+    def _real_socket(self, monkeypatch: pytest.MonkeyPatch):
+        # Live tests must NOT inherit the unreachable-socket override from
+        # the module-level autouse fixture above: use the socket the skip check pinged.
+        pin_live_socket(monkeypatch)
+
+    def test_propose_apply_verify_and_stale_rejection(self) -> None:
+        choice = adapter.resolve_backend(adapter.MODE_COPILOT)
+        assert choice.ok, choice.error
+        backend = choice.backend
+
+        before = backend.board_state(include=["footprints"], limit=None)
+        row = next(r for r in before["footprints"]["items"] if r["reference"] == "C1")
+        original = (row["x_mm"], row["y_mm"], row["rotation_degrees"])
+        target = (original[0] + 2.0, original[1], original[2])
+
+        proposal = copilot_toolset._copilot_propose_moves(
+            moves=[{"reference": "C1", "x_mm": target[0], "y_mm": target[1]}],
+            message="test_ipc live round-trip",
+        )
+        assert proposal["status"] == "proposed"
+        token = proposal["revision_token"]
+
+        applied = copilot_toolset._copilot_apply_proposal(token)
+        assert applied["status"] == "applied"
+
+        after = backend.board_state(include=["footprints"], limit=None)
+        row_after = next(r for r in after["footprints"]["items"] if r["reference"] == "C1")
+        assert row_after["x_mm"] == pytest.approx(target[0])
+
+        # A second apply of the same (now-consumed) token must not silently
+        # no-op as "applied" -- the token is gone.
+        replay = copilot_toolset._copilot_apply_proposal(token)
+        assert replay["status"] == "error"
+
+        # Restore, then prove the stale-detection path with a fresh proposal.
+        restore = copilot_toolset._copilot_propose_moves(
+            moves=[{"reference": "C1", "x_mm": original[0], "y_mm": original[1]}],
+            message="test_ipc restore",
+        )
+        restore_applied = copilot_toolset._copilot_apply_proposal(restore["revision_token"])
+        assert restore_applied["status"] == "applied"
+
+        stale_setup = copilot_toolset._copilot_propose_moves(
+            moves=[{"reference": "C1", "x_mm": original[0] + 5.0, "y_mm": original[1]}],
+            message="test_ipc stale setup",
+        )
+        # Someone else (the "human") moves it in the meantime.
+        direct = copilot_toolset._copilot_propose_moves(
+            moves=[{"reference": "C1", "x_mm": original[0] + 1.0, "y_mm": original[1]}],
+            message="test_ipc simulated concurrent human edit",
+        )
+        copilot_toolset._copilot_apply_proposal(direct["revision_token"])
+
+        stale_result = copilot_toolset._copilot_apply_proposal(stale_setup["revision_token"])
+        assert stale_result["status"] == "stale"
+
+        # Clean up back to the original position.
+        cleanup = copilot_toolset._copilot_propose_moves(
+            moves=[{"reference": "C1", "x_mm": original[0], "y_mm": original[1]}],
+            message="test_ipc final cleanup",
+        )
+        copilot_toolset._copilot_apply_proposal(cleanup["revision_token"])

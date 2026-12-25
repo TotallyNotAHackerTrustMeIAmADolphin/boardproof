@@ -2,7 +2,7 @@
 
     python <worktree>/scripts/run_tests.py [--wait S] [--timeout S] <paths and pytest options>
 
-Runs ``<shared interpreter> -m pytest -n 4 <arguments>`` from the root of the worktree this script lies in
+Runs ``<shared interpreter> -m pytest -n 4 --dist worksteal <arguments>`` from the root of the worktree this script lies in
 (paths are relative to it), with that worktree's ``src`` first on the path, and prints the evidence, the
 short summary and the final summary line; the full output is in the log it names. ``boardproof.__file__``
 is read before the run, so an option that changes the import path (``-o pythonpath=``) is not covered. The lock
@@ -67,7 +67,7 @@ def _run(python: str, args: list[str], timeout: float, fd: int) -> int:
         return NOT_COUNTED
 
     print(f"log: {log}", flush=True)
-    rc = runner([python, "-m", "pytest", "-n", "4", *args], env, root, timeout, log)
+    rc = runner([python, "-m", "pytest", "-n", "4", "--dist", "worksteal", *args], env, root, timeout, log)
     out = gate._read(log)
     rootdir, summary = gate.rootdir(out), gate.final_summary(out)
     print(f"rootdir: {rootdir}")

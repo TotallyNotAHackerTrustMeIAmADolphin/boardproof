@@ -1,5 +1,22 @@
 """Tests for src/boardproof/ipc/ -- discovery, connection lifecycle, and the
-copilot/autopilot adapter seam. No test needs a running KiCad.
+copilot/autopilot adapter seam.
+
+Two tiers, per this project's standing testing convention (see
+test_kicad_cli.py's requires_kicad_cli, test_routing_toolset.py's
+_freerouting_available): pure-logic tests that always run, plus a small
+set of real-live-KiCad tests gated behind `requires_live_kicad` that skip
+cleanly with a stated reason when no KiCad instance with the IPC API
+enabled is actually reachable, so CI stays green without a GUI.
+
+The live tests were genuinely exercised by hand against a real KiCad
+10.0.5 pcbnew.exe process during development (see the Phase 6 report for
+the full transcript: connect, read board state, read/set selection,
+propose+apply a footprint move, verify it landed, simulate a concurrent
+human edit and confirm the proposal goes stale and is refused, then
+verify the not-connected failure mode after closing KiCad). They are
+marked `network`-adjacent via the same skip-on-absence pattern rather
+than `pytest.mark.network`, since they don't hit the internet -- they
+hit a local IPC socket that most CI runners simply won't have.
 """
 
 from __future__ import annotations
@@ -22,6 +39,11 @@ SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
 LIVE_SOCKET_URL = discovery.resolve_socket(probe=False).socket_url
 
 
+def pin_live_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point every connection in a live test at the socket the skip check examined."""
+    monkeypatch.setenv(discovery.SOCKET_ENV_VAR, LIVE_SOCKET_URL)
+
+
 def _live_kicad_available() -> bool:
     """True only if a real KiCad instance answers a ping right now."""
     try:
@@ -36,6 +58,17 @@ def _live_kicad_available() -> bool:
     finally:
         conn.close()
     return True
+
+
+requires_live_kicad = pytest.mark.skipif(
+    not _live_kicad_available(),
+    reason=(
+        "no running KiCad instance with the IPC API enabled was reachable on this machine "
+        "(Preferences -> Plugins -> 'Enable KiCad API', and KiCad must be running) -- this is "
+        "expected in CI/headless environments; see this project's dev transcript for a real "
+        "end-to-end run against KiCad 10.0.5"
+    ),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -326,6 +359,11 @@ def test_paginate_helper_shape() -> None:
     assert last_page["next_offset"] is None
 
 
+# ---------------------------------------------------------------------------
+# Real, live KiCad -- skips cleanly when unavailable
+# ---------------------------------------------------------------------------
+
+
 def _live_class_problems(path: Path) -> tuple[list[str], int]:
     """Problems in live classes (no autouse pin_live_socket, socket variable deleted) and their count."""
     problems = []
@@ -385,3 +423,50 @@ def test_skip_check_pings_the_pinned_socket(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(connection, "IpcConnection", _Recorder)
     assert _live_kicad_available() is False
     assert seen == [LIVE_SOCKET_URL]
+
+
+@requires_live_kicad
+class TestLiveKicadConnection:
+    """Exercised for real during development against KiCad 10.0.5 pcbnew.exe
+    (a throwaway KICAD_CONFIG_HOME with the API preference enabled, never the
+    developer's real KiCad settings). Kept enabled here so it runs again on
+    any machine that happens to have a live, API-enabled KiCad up -- and
+    skips cleanly everywhere else.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _live_socket(self, monkeypatch: pytest.MonkeyPatch):
+        pin_live_socket(monkeypatch)
+
+    def test_ping_and_version(self) -> None:
+        conn = connection.IpcConnection(timeout_ms=2000)
+        status = conn.connect()
+        assert status["status"] == "connected"
+        assert status["kicad_version"]
+        conn.close()
+
+    def test_board_state_matches_shape_of_file_backend(self) -> None:
+        choice = adapter.resolve_backend(adapter.MODE_COPILOT)
+        assert choice.ok, choice.error
+        result = choice.backend.board_state(include=["counts", "footprints"])
+        assert result["status"] == "ok"
+        assert result["source"] == "ipc"
+        file_backend = adapter.FileBackend(pcb_path=PCB_FIXTURE)
+        file_result = file_backend.board_state(include=["counts", "footprints"])
+        # Same top-level keys from both backends -- the seam's core claim.
+        assert set(result) & {"status", "mode", "source", "counts", "footprints"} == {
+            "status",
+            "mode",
+            "source",
+            "counts",
+            "footprints",
+        }
+        assert set(result["counts"]) == set(file_result["counts"])
+
+    def test_no_selection_reports_empty_not_error(self) -> None:
+        choice = adapter.resolve_backend(adapter.MODE_COPILOT)
+        assert choice.ok, choice.error
+        choice.backend._conn.board().clear_selection()  # noqa: SLF001 - test setup
+        result = choice.backend.selection(document="pcb")
+        assert result["status"] == "ok"
+        assert result["documents"]["pcb"]["count"] == 0
