@@ -353,7 +353,7 @@ def _fresh_checkout(tmp_path: Path) -> Path:
     run_git("checkout-index", f"--prefix={repo.as_posix()}/", "--",
             *(f"scripts/git-hooks/{h}" for h in HOOKS), cwd=ROOT)
     run_git("remote", "add", "origin", str(tmp_path / "remote.git"), cwd=repo)
-    run_git("config", "user.name", "x", cwd=repo)
+    run_git("config", "user.name", ALLOWED.split("+")[1].split("@")[0], cwd=repo)  # the hook checks the name too
     run_git("config", "user.email", ALLOWED, cwd=repo)
     return repo
 

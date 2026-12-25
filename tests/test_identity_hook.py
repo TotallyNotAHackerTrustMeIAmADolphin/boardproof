@@ -1,6 +1,6 @@
 """The identity guard (``scripts/git-hooks/commit-msg``, publish-prep ticket 03a item 5).
 
-A commit whose author or committer e-mail is not the public alias's noreply address is refused,
+A commit whose author or committer is not the public alias, by name and by its noreply address, is refused,
 in a throw-away repository with the hook installed the way the playbook installs the pre-push
 guard (a copy into the common git dir). Normal commits with the alias go through, also amends and
 a squash merge.
@@ -85,6 +85,17 @@ def test_wrong_author_environment_is_refused(tmp_path):
     repo = _repo(tmp_path)
     r = _commit(repo, env={"GIT_AUTHOR_EMAIL": WRONG})
     assert r.returncode != 0 and "the author e-mail" in r.stderr
+
+
+@pytest.mark.parametrize("variable", ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"])
+def test_another_name_with_the_alias_address_is_refused(tmp_path, variable):
+    # issue 718: the address alone let a real name through, from the environment or a half-set identity
+    repo = _repo(tmp_path)
+    r = _commit(repo, env={variable: "Real Person"})
+    assert r.returncode != 0
+    which = variable.split("_")[1].lower()
+    assert f"the {which} name" in r.stderr and "Real Person" not in r.stderr
+    assert _git(repo, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode != 0
 
 
 def test_empty_email_is_refused(tmp_path):

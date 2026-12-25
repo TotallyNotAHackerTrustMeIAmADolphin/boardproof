@@ -26,7 +26,7 @@ script also installs plugins for the user), run `bash scripts/cloud_setup.sh`.
 The script installs KiCad from the KiCad 10.0 PPA, the KiCad
 libraries and demo projects, OpenJDK 25 and ngspice, creates `.venv` with the `dev`, `krt` and `copilot` extras, installs the
 KRT router, downloads Freerouting and installs the `pre-push` and `commit-msg` hooks. It also clones the KiCad 10.0.7 source to `../kicad-src`, outside
-the repo, registers the MCP server for the user, writes a starter file of identity-check patterns when there is none, and installs the plugins that `.claude/settings.json` enables.
+the repo, sets the git identity of the checkout, writes an `.mcp.json` into the folder that holds the checkouts, writes a starter file of identity-check patterns when there is none, and installs the plugins that `.claude/settings.json` enables.
 The variables it expects (`FREEROUTING_JAR_PATH`, `JAVA_PATH`, `KICAD_PYTHON_PATH`, `BOARDPROOF_REPO`,
 `BOARDPROOF_FORBIDDEN_FILE`) are listed at the top of the script.
 
@@ -34,8 +34,34 @@ The variables it expects (`FREEROUTING_JAR_PATH`, `JAVA_PATH`, `KICAD_PYTHON_PAT
 plugins twice), with a time limit per try. The setup ends with a line that names the step when one of these is
 missing: the packages (KiCad 10, Java, ngspice), `pcbnew`, KiCad's library tables, `.venv` with boardproof, a git hook. A Freerouting download with a
 wrong SHA-256 ends it too and is never tried again. The submodules, the KRT router, the Freerouting download, the
-KiCad source, the MCP registration, the plugins and the test collection only warn. The last lines of the output list each of
-these items as installed or not installed, with the command that gets a missing one later.
+KiCad source, the git identity, the `.mcp.json`, the plugins and the test collection only warn. The last lines of the output list each of
+these items as installed or not installed, with the command or step that gets a missing one later.
+
+**The list in a file.** The script also writes that list to `.tools/cloud_setup.txt` in the boardproof checkout
+(git-ignored), one line as each item ends, so a setup that ends early leaves the lines up to there and the step it
+ended in. Its first line is the time of the run, which in a session started from a snapshot is the time the
+snapshot was built. The list holds fixed texts only: no machine path and no value of a variable.
+
+**Git identity.** The setup sets `user.name`, `user.email` and `user.useConfigOnly` for this repository only, to the
+values in [CONTRIBUTING.md](../../CONTRIBUTING.md), "Identity, before the first commit". Without them the
+`commit-msg` hook, which checks name and address, refuses a commit, because the cloud machine's own identity is
+another one. A checkout the setup
+did not run in needs the commands there. The script sets them in any clone it runs in by hand, too.
+
+**The MCP server.** In this repository the entry of its own `.mcp.json` is the one a cloud session uses. A session
+that starts in another repository does not read that file, so the setup writes one with the same server name into
+the folder that holds the checkouts, and registers nothing for the user (it removes an entry an older setup made).
+It reaches sessions that start in or under that folder, not elsewhere. A file that is there with other content is
+left alone, with a warning.
+
+- From the Claude Code documentation ([MCP](https://code.claude.com/docs/en/mcp), read 2026-12-25): a project
+  entry wins over a user entry of the same name, and cloud sessions outside a project's threads load `.mcp.json`
+  servers without asking.
+- Measured on 2026-12-25 with Claude Code 2.1.358 and `claude -p` in a scratch folder: below a folder with an
+  `.mcp.json`, a repository without one started that file's server, and a repository with its own `.mcp.json`
+  started its own; `claude mcp list` reported no conflict.
+- In a folder that is not trusted, `claude mcp list` shows a `.mcp.json` server as pending approval. That is not
+  what a cloud session does with it (previous two points).
 
 **How a change of the script reaches the environment.** From the Claude Code documentation
 ([cloud environments](https://code.claude.com/docs/en/cloud-environments), "Environment caching", read
@@ -43,7 +69,9 @@ these items as installed or not installed, with the command that gets a missing 
 text of the field or the allowed hosts change, and when the snapshot expires, after roughly two days. So a change
 merged here is not seen at once: wait for the expiry, or raise the count in the field's comment to rebuild now. A setup of more than about five
 minutes is not cached at all. Measured on 2026-12-25: the checkout in a session is newer than the snapshot, but the installed
-hooks and packages are those of the snapshot. Not measured yet: whether the plugins survive it (issue 709).
+hooks and packages are those of the snapshot. Measured on 2026-12-25 in a session that started from a snapshot
+(its setup script was skipped): both plugins were installed and enabled, the hooks were there, `.tools/`, the files
+the setup had written under the home folder and the submodule entries in `.git/config` were kept.
 
 ## What differs from Windows
 

@@ -55,7 +55,7 @@ def _bash() -> str:
 
 def _functions() -> str:
     found = re.findall(r"^\w+\(\) \{\n.*?^\}$", SCRIPT, re.M | re.S)
-    assert len(found) == 6  # issue 709 added ok, warn and need
+    assert len(found) == 7  # issue 709 added ok, warn and need; issue 718 record, which writes the closing list's file
     return "\n".join(found).replace("/var/cache/apt/cloud_setup", "apt-kept")
 
 
@@ -300,7 +300,7 @@ def test_a_plugin_or_mcp_server_that_cannot_be_installed_only_warns(tmp_path: Pa
     step = _section('step="Claude Code: MCP server and plugins"', PLUGIN_STEP[1])
     result, log = _run(tmp_path, f"ROOT=.\n{step}\n" + "printf '%s\\n' \"${summary[@]}\"")
     assert result.returncode == 0 and "reached-end" in result.stdout
-    for name in ("MCP server for the user", "plugin mattpocock-skills", "plugin playbook"):
+    for name in ("plugin mattpocock-skills", "plugin playbook"):
         assert f"WARNING, not installed: {name}. Later: claude " in result.stdout
         assert f"installed: {name}" not in result.stdout.replace(f"not installed: {name}", "")
     assert log.count("claude plugin install playbook@agent-playbook") == 2  # one pause, so two tries
@@ -431,7 +431,7 @@ REQUIRED = [
 ]
 OPTIONAL = [
     "identity-check patterns", "git submodules", "KRT router", "Freerouting 2.5.0", "KiCad source",
-    "MCP server for the user", "marketplace agent-playbook", "plugin mattpocock-skills", "plugin playbook",
+    "git identity", "MCP server for other repositories", "marketplace agent-playbook", "plugin mattpocock-skills", "plugin playbook",
 ]
 # Each fake logs its call and fails when the call matches $FAIL.
 FAKE = 'echo "$(basename "$0") $*" >> "$LOG"\nif [ -n "$FAIL" ] && echo "$(basename "$0") $*" | grep -qE "$FAIL"; then exit 1; fi\n'
@@ -442,7 +442,7 @@ def _whole(tmp_path: Path, fail: str = "", kicad: str = "10.0.9") -> tuple[subpr
     repo, home, bins = tmp_path / "work" / "boardproof", tmp_path / "fake-home", tmp_path / "bin"
     if not repo.exists():
         for folder in (repo / "scripts" / "git-hooks", home, bins, tmp_path / "template"):
-            folder.mkdir(parents=True)
+            folder.mkdir(parents=True, exist_ok=True)
         for hook in ("pre-push", "commit-msg"):
             shutil.copy(ROOT / "scripts" / "git-hooks" / hook, repo / "scripts" / "git-hooks")
         for table in ("sym-lib-table", "fp-lib-table"):
@@ -489,9 +489,8 @@ def test_the_whole_setup_lists_every_item_also_when_it_runs_again(tmp_path: Path
     assert again.returncode == 0, again.stderr
     assert sorted(line.replace(" (the file was there)", "") for line in _listed(again.stdout)) == expected
     assert patterns.read_text(encoding="utf-8") == "mine\n"
-    # claude mcp add refuses a name that is there, so the old entry goes first
-    calls = [line.split(" -- ")[0] for line in log if line.startswith("claude mcp")]
-    assert calls == ["claude mcp remove -s user boardproof", "claude mcp add -s user boardproof"]
+    # issue 718: an old user entry goes, and no new one is made
+    assert [line for line in log if line.startswith("claude mcp")] == ["claude mcp remove -s user boardproof"]
 
 
 @pytest.mark.parametrize(("fail", "kicad", "name"), [
@@ -517,7 +516,10 @@ def test_an_empty_library_table_ends_the_setup_and_is_named(tmp_path: Path) -> N
 
 
 def test_everything_optional_may_fail_together_and_is_named_with_its_command(tmp_path: Path) -> None:
-    result, _ = _whole(tmp_path, r"^git (submodule|clone)|^python scripts/setup_krt|^curl|^claude|pytest")
+    # issue 718: the MCP item is a file now, so a file of somebody else in its place makes it fail, not claude.
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / ".mcp.json").mkdir()
+    result, _ = _whole(tmp_path, r"^git (submodule|clone|config --local)|^python scripts/setup_krt|^curl|^claude|pytest")
     assert result.returncode == 0, result.stderr
     listed = _listed(result.stdout)
     for name in OPTIONAL[1:]:
@@ -534,3 +536,162 @@ def test_an_old_hook_that_the_copy_did_not_replace_ends_the_setup(tmp_path: Path
     hook.write_text("#!/bin/sh\n# old\n", encoding="utf-8", newline="\n")
     result, _ = _whole(tmp_path)
     assert result.returncode != 0 and "required, but missing: git hook commit-msg" in result.stderr
+
+
+# --- the closing list in a file, the git identity, one MCP registration (issue 718) ---
+
+
+def _list_file(tmp_path: Path) -> list[str]:
+    path = tmp_path / "work" / "boardproof" / ".tools" / "cloud_setup.txt"
+    return [line.removeprefix("cloud_setup: ") for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_closing_list_is_also_in_a_file_and_a_new_run_replaces_it(tmp_path: Path) -> None:
+    for fail in (r"^git (submodule|clone)|^curl|^claude|pytest", ""):
+        result, _ = _whole(tmp_path, fail)
+        assert result.returncode == 0, result.stderr
+        head, *listed = _list_file(tmp_path)
+        assert re.fullmatch(r"run of \d{4}-\d\d-\d\d \d\d:\d\d UTC", head)
+        assert listed == _listed(result.stdout)
+
+
+def test_a_setup_that_ends_early_leaves_its_list_with_the_step(tmp_path: Path) -> None:
+    result, _ = _whole(tmp_path, "^java ")
+    assert result.returncode != 0
+    listed = _list_file(tmp_path)
+    assert "installed: pcbnew under Python 3.12" in listed
+    assert listed[-1] == "ERROR: the setup ended in step: check of Java 25 (exit 1)"
+
+
+def test_the_closing_list_holds_no_machine_path_and_no_value_of_a_variable(tmp_path: Path, monkeypatch) -> None:
+    canary = "canary-7c1f"
+    for name in ("GITHUB_TOKEN", "KICAD_PPA", "BOARDPROOF_REPO", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"):
+        monkeypatch.setenv(name, canary)
+    result, _ = _whole(tmp_path, r"^git (submodule|clone)|^python scripts/setup_krt|^curl|^claude|pytest")
+    assert result.returncode == 0, result.stderr
+    text = "\n".join(_list_file(tmp_path))
+    machine_path = re.compile(r"(?<![\w.~:/-])/[A-Za-z]")
+    assert canary not in text and tmp_path.as_posix() not in text and not machine_path.search(text)
+    # No text of the list is built from a variable, also the warnings this run did not reach.
+    body = SCRIPT
+    for function in re.findall(r"^\w+\(\) \{\n.*?^\}$", SCRIPT, re.M | re.S):
+        body = body.replace(function, "")
+    calls = re.findall(r'(?<![\w$])(?:ok|warn|record|need) "([^"\n]*)"(?: "([^"\n]*)")?', body)
+    assert len(calls) > 30
+    built = [part for call in calls for part in call if "$" in part]
+    assert built == ["git hook $hook"]  # a loop over the two hooks' fixed names
+    assert [part for call in calls for part in call if machine_path.search(part)] == []
+
+
+def test_a_write_to_the_list_file_that_fails_later_does_not_end_the_setup(tmp_path: Path) -> None:
+    if not Path("/dev/full").exists():
+        pytest.skip("no /dev/full on this system")
+    result, _ = _run(tmp_path, "summary=()\nLIST=/dev/full\nok x\nwarn y z")
+    assert result.returncode == 0 and "reached-end" in result.stdout, result.stderr
+
+
+def test_a_list_file_that_cannot_be_written_does_not_end_the_setup(tmp_path: Path) -> None:
+    assert _whole(tmp_path)[0].returncode == 0
+    path = tmp_path / "work" / "boardproof" / ".tools" / "cloud_setup.txt"
+    path.unlink()
+    path.mkdir()
+    result, _ = _whole(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING: cloud_setup: the closing list is not written to a file" in result.stderr
+    assert "the test collection works" in _listed(result.stdout)
+
+
+ALIAS = "TotallyNotAHackerTrustMeIAmADolphin"
+ADDRESS = f"60357333+{ALIAS}@users.noreply.github.com"
+
+
+def _identity_step() -> str:
+    (step,) = re.findall(r'^step="git identity"\n(?:.+\n)+', SCRIPT, re.M)
+    return step
+
+
+def _config(clone: Path, key: str) -> str:
+    return run_git("config", "--local", "--get-all", key, cwd=clone, check=False, text=True).stdout
+
+
+def test_the_setup_sets_the_documented_identity_for_the_repository_only(tmp_path: Path) -> None:
+    documented = dict(re.findall(
+        r"^git config (user\.\w+) (\S+)$", (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8"), re.M
+    ))
+    assert documented == {"user.name": ALIAS, "user.email": ADDRESS, "user.useConfigOnly": "true"}
+    clone = _clone_with_hooks(tmp_path)
+    run_git("config", "user.email", "old@example.invalid", cwd=clone)
+    run_git("config", "--add", "user.email", "older@example.invalid", cwd=clone)
+    # A real-looking identity of the machine and of the environment: neither is taken over.
+    machine = tmp_path / "gitconfig"
+    machine.write_text("[user]\n\tname = Some Person\n\temail = person@example.invalid\n", encoding="utf-8")
+    before = machine.read_bytes()
+    env = (f"export GIT_CONFIG_GLOBAL={machine.as_posix()} EMAIL=env@example.invalid "
+           "GIT_AUTHOR_NAME=Env GIT_AUTHOR_EMAIL=env@example.invalid")
+    result, _ = _run(tmp_path, f"{env}\ncd clone\n{_identity_step()}")
+    assert result.returncode == 0, result.stderr
+    assert {key: _config(clone, key).strip() for key in documented} == documented
+    assert machine.read_bytes() == before
+    for which in ("AUTHOR", "COMMITTER"):
+        ident = run_git("var", f"GIT_{which}_IDENT", cwd=clone, text=True).stdout
+        assert ident.startswith(f"{ALIAS} <{ADDRESS}> ")
+
+
+@pytest.mark.parametrize("broken", ["user.name", "user.email", "user.useConfigOnly"])
+def test_an_identity_that_cannot_be_set_only_warns_and_leaves_no_address_without_the_name(
+    tmp_path: Path, broken: str
+) -> None:
+    clone = _clone_with_hooks(tmp_path)
+    git = shutil.which("git")
+    _fake(tmp_path, "bin/git", f'case "$*" in *{broken}*) exit 1;; esac\nexec "{git}" "$@"')
+    result, _ = _run(tmp_path, f"cd clone\n{_identity_step()}")
+    assert result.returncode == 0 and "reached-end" in result.stdout
+    assert "WARNING: cloud_setup: git identity not installed" in result.stderr
+    if broken == "user.name":
+        assert _config(clone, "user.email") == ""
+        # Also with the address already there, the hook refuses the machine's name with it.
+        run_git("config", "user.email", ADDRESS, cwd=clone)
+        run_git("config", "user.name", "Real Person", cwd=clone)
+        hook = ROOT / "scripts" / "git-hooks" / "commit-msg"
+        refused, _ = _run(tmp_path, f"cd clone\nsh '{hook.as_posix()}' message")
+        assert refused.returncode != 0 and "name" in refused.stderr
+
+
+def _server(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_other_repositories_get_the_server_from_the_folder_of_the_checkouts(tmp_path: Path) -> None:
+    result, _ = _whole(tmp_path)
+    assert result.returncode == 0, result.stderr
+    repo = tmp_path / "work" / "boardproof"
+    written = _server(repo.parent / ".mcp.json")
+    # The same name as the project's own entry, so that the nearer file wins in this repository.
+    assert written.keys() == _server(ROOT / ".mcp.json").keys() == {"boardproof"}
+    entry = written["boardproof"]
+    assert entry["command"].endswith("/work/boardproof/.venv/bin/python")
+    assert entry["args"] == [entry["command"].removesuffix(".venv/bin/python") + "scripts/mcp_server.py"]
+
+
+def test_an_mcp_file_of_somebody_else_is_kept_and_warned_about(tmp_path: Path) -> None:
+    assert _whole(tmp_path)[0].returncode == 0
+    path = tmp_path / "work" / ".mcp.json"
+    path.write_text("mine\n", encoding="utf-8")
+    result, _ = _whole(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert path.read_text(encoding="utf-8") == "mine\n"
+    assert "WARNING: cloud_setup: MCP server for other repositories not installed" in result.stderr
+
+
+@pytest.mark.parametrize("root", ["/repo", '/a"b/repo', "/a\\b/repo", "/a$b/repo"])
+def test_no_mcp_file_for_the_root_folder_or_a_path_json_cannot_hold(tmp_path: Path, root: str) -> None:
+    _fake(tmp_path, "bin/claude", "exit 0")
+    step = _section('step="Claude Code: MCP server and plugins"', 'mcp_json=')
+    step += "\n" + _section('if [ "$(cat', "fi")
+    line = 'mcp_file="$(dirname "$ROOT")/.mcp.json"'
+    assert f"\n{line}\n" in step
+    step = step.replace(line, "mcp_file=out.json")  # never the real folder
+    result, _ = _run(tmp_path, f"ROOT='{root}'\n{step}")
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "out.json").exists()
+    assert "MCP server for other repositories not installed" in result.stderr
