@@ -2513,7 +2513,7 @@ file = "test_custom_pad_box.py"
 function = "stacks"
 kind = "write_unchecked"
 code = '''write_unchecked(forms._footprint('F', _stacked(name, mode, 20)), library / f'{index}-{mode}.kicad_mod')'''
-note = "Issue 650: one of about 150 footprints; kicad-cli reads the whole folder once afterwards (_kicad_loads) in place of one parse check per file."
+note = "Issue 650: one of 18 footprints; kicad-cli reads the whole folder once afterwards (_kicad_loads) in place of one parse check per file."
 
 [[test_kicad_fault_call]]
 file = "test_verify_board_project_form.py"

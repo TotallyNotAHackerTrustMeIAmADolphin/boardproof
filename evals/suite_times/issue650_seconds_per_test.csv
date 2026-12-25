@@ -1,5 +1,4 @@
 file,test,seconds,part,result
-test_one.py,test_one,0.009,11,ran
 tests/test_add_dry_run.py,test_a_dry_run_is_refused_exactly_as_the_real_call_is[add_labels-4],0.096,08,ran
 tests/test_add_dry_run.py,test_a_dry_run_is_refused_exactly_as_the_real_call_is[add_labels-5],0.113,08,ran
 tests/test_add_dry_run.py,test_a_dry_run_is_refused_exactly_as_the_real_call_is[add_symbols-0],0.096,08,ran
