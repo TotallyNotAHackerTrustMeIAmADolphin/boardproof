@@ -7,18 +7,22 @@ library footprint and in copies turned by 30 degrees on the front and on the bac
 from __future__ import annotations
 
 import math
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from boardproof import footprint_courtyard as fc
+from boardproof import part_adoption as pa
 from boardproof import kicad_cli, raw_geometry, write_layer
 
-from tests._table import pick
 from tests import _kicad_demos, _kicad_oracle
+from tests._fixture_copy import copy_fixture
+from tests._kicad_faults import write_unchecked
 from tests.test_courtyard_hull import _tools
 from tests.test_courtyard_rewrite import _ref, make_project
+from tests.test_part_adoption import _part_assets, _propose, needs_cli
 
 _CHORD = 0.006  # KiCad flattens round outlines to 5 um here
 S = write_layer.SExp.list
@@ -207,6 +211,11 @@ def _kicad_python() -> Path:
     _kicad_demos.missing("no Python that can import pcbnew", what="KiCad's Python (pcbnew)")
 
 
+def _kicad_loads(library: Path, tmp: Path) -> None:
+    """The write layer's parse check, made once for the whole folder and not with one kicad-cli start per footprint (issue 650)."""
+    kicad_cli.upgrade_footprint_library(copy_fixture(library, tmp / "check.pretty"))
+
+
 @pytest.fixture(scope="module")
 def kicad(tmp_path_factory):
     """(library folder, board, what KiCad made of the pads), each form once turned by 20 degrees and once straight."""
@@ -215,15 +224,16 @@ def kicad(tmp_path_factory):
     library.mkdir()
     for name, pad in MEASURED.items():
         straight = [["at", 3, 1] if isinstance(c, list) and c[0] == "at" else c for c in pad]
-        write_layer.save(_footprint(name, pad), library / f"{name}.kicad_mod")
-        write_layer.save(_footprint(f"{name}-straight", straight), library / f"{name}-straight.kicad_mod")
+        write_unchecked(_footprint(name, pad), library / f"{name}.kicad_mod")
+        write_unchecked(_footprint(f"{name}-straight", straight), library / f"{name}-straight.kicad_mod")
+    _kicad_loads(library, tmp)
     python = _kicad_python()
     script = Path(__file__).with_name("_pcbnew_pad_copper.py")
     found = _kicad_oracle._run_pcbnew_script(python, script, [library, tmp / "forms.kicad_pcb"], tmp)
     return library, tmp / "forms.kicad_pcb", found
 
 
-@pytest.mark.parametrize("name", pick([n + s for n in MEASURED for s in ("", "-straight")], 42))
+@pytest.mark.parametrize("name", [n + s for n in MEASURED for s in ("", "-straight")])
 def test_the_measured_box_holds_the_copper_kicad_draws(kicad, name: str) -> None:
     library, _, found = kicad
     ours = fc._pads(write_layer.load(library / f"{name}.kicad_mod"))
@@ -253,6 +263,27 @@ def test_placed_copies_turned_and_flipped_are_measured_as_kicad_draws_them(kicad
     assert seen == 4 * len(MEASURED) and bad == []
 
 
+def _turned(turn, late, court=(2, -1.5, 4, 3.5), angle=0):
+    root = _footprint("T", _pad("rect", (4, 1), angle=angle), court=court)
+    root.children.insert(len(root.children) if late else 4, _node(["at", 0, 0, turn]))
+    return root
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_library_footprint_with_its_own_turn_is_refused(tmp_path: Path, late: bool) -> None:
+    """A pad after the (at): ``pcbnew`` takes the turn from its angle, ``fp upgrade`` drops the (at) and keeps the
+    angle. A pad before it: KiCad adds the turn to its angle. So no one reading of the angle is proven."""
+    pretty = tmp_path / "lib" / "project_parts.pretty"
+    pretty.mkdir(parents=True)
+    write_layer.save(_turned(90, late), pretty / "T.kicad_mod")
+    with pytest.raises(raw_geometry.RawGeometryError, match="turned"):
+        fc.check(write_layer.load(pretty / "T.kicad_mod"))
+    found = fc.list_adopted(tmp_path / "x.kicad_pcb")
+    assert found["status"] == "incomplete" and [u["footprint"] for u in found["unreadable"]] == ["T"]
+    assert _tools()["validate_klc"](str(pretty / "T.kicad_mod"))["checks"]["courtyard_encloses_pads"] is False
+    assert fc.check(_turned(0, late, court=BIG))["encloses"] is True  # an (at) without a turn changes nothing
+
+
 def test_a_placed_turn_that_follows_a_pad_is_unmeasured(tmp_path: Path) -> None:
     board = make_project(tmp_path, ok_too=True)
     root = write_layer.load(board)
@@ -275,7 +306,7 @@ STICKS_OUT = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("kind", pick(STICKS_OUT, 0))
+@pytest.mark.parametrize("kind", STICKS_OUT)
 def test_copper_outside_the_courtyard_is_not_enclosed_and_the_fix_encloses_it(kind: str) -> None:
     pad, court = STICKS_OUT[kind]
     root = _footprint("F", pad, court=court)
@@ -286,7 +317,7 @@ def test_copper_outside_the_courtyard_is_not_enclosed_and_the_fix_encloses_it(ki
     assert box[0] <= fit["pads_box"][0] - fc.MARGIN_MM + 1e-9 and box[2] >= fit["pads_box"][2] + fc.MARGIN_MM - 1e-9
 
 
-@pytest.mark.parametrize("kind", pick(UNMEASURED, 22))
+@pytest.mark.parametrize("kind", UNMEASURED)
 def test_a_form_that_is_not_proven_is_unmeasured_by_pad_and_nothing_is_written(kind: str) -> None:
     pad, word = UNMEASURED[kind]
     root = _footprint("F", _pad("rect", number="7"), pad, court=(-50, -50, 50, 50))  # a courtyard round anything
@@ -307,7 +338,7 @@ def test_every_unmeasured_pad_is_named() -> None:
     assert [p["pad"] for p in caught.value.pads] == ["1", "(unnumbered pad at 3, 1)", "4"]
 
 
-@pytest.mark.parametrize("mid, word", [((0.130973, -1.817552), "middle")])
+@pytest.mark.parametrize("mid, word", [((0.130973, -1.817552), "middle"), (None, "same point")])
 def test_a_courtyard_arc_kicad_draws_otherwise_never_encloses_a_pad(mid, word: str) -> None:
     """KiCad 10.0.9 reads the first as the other part of its circle: 1 mm wide, not the 4.4 mm its points say."""
     start, end = (-1.859996, 0.058484), (-0.841612, 2.264968)
@@ -332,6 +363,27 @@ def test_a_flat_courtyard_arc_is_not_called_almost_closed() -> None:
         fc._arc_points(arc((0, 0), (5, 0.000001), (10, 0)), "x")
 
 
+@pytest.mark.parametrize("gap, measured", [(1e-6, False), (2e-6, False), (1e-4, False), (4e-3, False), (6e-3, True)])
+@pytest.mark.parametrize("turn", [30, 200])
+def test_a_nearly_closed_courtyard_arc_is_unmeasured_on_a_board(tmp_path: Path, gap: float, measured: bool, turn: int) -> None:
+    """KiCad rounds the points of a placed courtyard arc again after turning it. With ends this close, 1 nm moves the
+    whole circle: at 10 mm radius and a gap of 2 nm by a millimetre, so the file's own box can be too large."""
+    board = make_project(tmp_path, ok_too=True)
+    root = write_layer.load(board)
+    c3 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C3")
+    for item in fc._crtyd_items(c3):
+        c3.children.remove(item)
+    half = math.degrees(gap / 20)
+    ends = (_on(10, half), _on(10, -half)) if gap > 1e-6 else ((10, 0), (10, gap))
+    c3.append(_node(["fp_arc", *_arc(ends[0], (-10, 0), ends[1])[1:],
+                     ["stroke", ["width", 0.05], ["type", "solid"]], ["layer", "'F.CrtYd"]]))  # fmt: skip
+    at = c3.find("at")
+    c3.children[c3.children.index(at)] = _node(["at", *at.values[:2], turn])
+    write_layer.save(root, board)
+    found = fc.list_board(board)
+    assert [(u["reference"], "almost closed" in u["reason"]) for u in found["unmeasured"]] == ([] if measured else [("C3", True)]), found
+
+
 def test_an_arc_almost_at_its_middle_is_measured_and_a_little_further_is_not() -> None:
     """Points rounded to 0.01 mm, as in KiCad's own CR2032 holder courtyard; KiCad's re-save keeps that box."""
     def arc(mid):
@@ -348,7 +400,11 @@ def test_an_arc_almost_at_its_middle_is_measured_and_a_little_further_is_not() -
 
 
 @pytest.mark.parametrize("arc, word", [
-    ((_on(20, 0), _on(20, 45 + 0.89), _on(20, 90)), "middle"),
+    (((0, 0), (99, 99), (198, 0)), None), (((0, 0), (101, 101), (202, 0)), "radius"),  # 100 mm
+    # quarter arcs of 20 mm radius, the mid moved along the arc by an angle: 0.0018 and 0.0024 mm of effect
+    ((_on(20, 0), _on(20, 45 + 0.77), _on(20, 90)), None), ((_on(20, 0), _on(20, 45 + 0.89), _on(20, 90)), "middle"),
+    # of 0.1 mm radius: 4.5 and 5.5 percent of it
+    ((_on(0.1, 0), _on(0.1, 45 + 2.58), _on(0.1, 90)), None), ((_on(0.1, 0), _on(0.1, 45 + 3.15), _on(0.1, 90)), "middle"),
 ])  # fmt: skip
 def test_the_limits_of_a_measured_arc(arc, word) -> None:
     node = _node(["gr_arc", *_arc(*arc)[1:]])
@@ -375,3 +431,44 @@ def test_the_library_list_and_validate_klc_never_pass_an_unmeasured_pad(tmp_path
     klc = {n: _tools()["validate_klc"](str(pretty / f"{n}.kicad_mod")) for n in ("STACK", "OFFSET")}
     assert [k["checks"]["courtyard_encloses_pads"] for k in klc.values()] == [False, False]
     assert "pad 1 has a padstack" in klc["STACK"]["courtyard"]["unmeasurable"] and klc["OFFSET"]["courtyard"]["uncovered_pads"] == ["1"]
+
+
+def test_the_board_list_shows_offset_copper_and_an_unmeasured_copy(tmp_path: Path) -> None:
+    board = make_project(tmp_path, ok_too=True)
+    root = write_layer.load(board)
+    copies = {_ref(n): n for n in root.children if not n.is_atom and n.name == "footprint"}
+    copies["C3"].find_all("pad")[0].append(_node(_offset(-1, 0)))  # its courtyard holds (at) and (size)
+    copies["C1"].find_all("pad")[0].append(_node(["padstack", ["mode", "front_inner_back"]]))
+    write_layer.save(root, board)
+    found = fc.list_board(board)
+    assert found["status"] == "incomplete" and [u["reference"] for u in found["unmeasured"]] == ["C1"], found
+    assert {v["reference"]: v["uncovered_pads"] for v in found["violations"]} == {"C2": ["1", "2"], "C3": ["1"]}
+
+
+def test_a_copy_with_two_places_is_unmeasured(tmp_path: Path) -> None:
+    board = make_project(tmp_path, ok_too=True)
+    root = write_layer.load(board)
+    c3 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C3")
+    c3.children.insert(c3.children.index(c3.find("at")) + 1, _node(["at", 20, 30, 90]))  # KiCad turns it by the last one
+    write_layer.save(root, board)
+    assert [(u["reference"], u["reason"]) for u in fc.list_board(board)["unmeasured"]] == [("C3", "a repeated at")]
+
+
+@needs_cli
+def test_adoption_writes_a_courtyard_round_offset_copper_and_rejects_a_padstack(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    shutil.rmtree(project.parent / "lib")  # adoption makes its own library
+    parts = []
+    for lcsc, extra in (("C100", _offset(-1, 0)), ("C200", ["padstack", ["mode", "front_inner_back"]])):
+        parts.append(_part_assets(tmp_path, lcsc))
+        file = next(Path(parts[-1]["footprint_dir"]).glob("*.kicad_mod"))
+        root = write_layer.load(file)
+        root.find_all("pad")[0].append(_node(extra))
+        write_layer.save(root, file)
+    refused = _propose(project, parts[1:], tmp_path / "no")
+    assert refused.get("revision_token") is None and "has a padstack" in str(refused), refused
+    proposed = _propose(project, parts[:1], tmp_path / "rev")
+    reach = proposed["parts"][0]["courtyard_check"]["pads_box"][0]
+    assert pa.confirm_adopt_parts(project, proposed["revision_token"])["status"] == "adopted"
+    written = fc.check(write_layer.load(tmp_path / "rev" / "lib" / "project_parts.pretty" / "R_C100.kicad_mod"))
+    assert written["encloses"] is True and written["courtyard_box"][0] <= reach - fc.MARGIN_MM + 1e-9

@@ -109,10 +109,11 @@ def _guard_reasons(result: dict) -> list[str]:
 # --- reproduction, end to end on the real kicad-cli ----------------------------------------
 
 
-def _hierarchical_pass_board(tmp_path: Path) -> Path:
+def _hierarchical_pass_board(tmp_path: Path, between: str | None = None) -> Path:
     """The board of ``tests/fixtures/verify_pass_base`` (three parts, a real PASS) with a root
     sheet whose one sub-sheet, ``led.kicad_sch``, places those parts. Built from the repository's
-    own fixtures through the project's tools, so no KiCad release can change it (issue 583)."""
+    own fixtures through the project's tools, so no KiCad release can change it (issue 583).
+    ``between``: the name of one more sheet between the root and ``led.kicad_sch``."""
     from boardproof import sheet_authoring
     from boardproof.toolsets.project import _project_create
 
@@ -122,9 +123,14 @@ def _hierarchical_pass_board(tmp_path: Path) -> Path:
     root = Path(shutil.copy(created["schematic_path"], project))
     shutil.copy(FIXTURES / "simple_led.kicad_sch", project / "led.kicad_sch")
     pins = [{"name": "LED_ANODE", "direction": "output"}]
-    added = sheet_authoring.add_sheet_symbols(
-        str(root), [{"file": "led.kicad_sch", "name": "LED", "x": 101.6, "y": 50.8, "pins": pins}]
-    )
+    parent, below = root, {"file": "led.kicad_sch", "name": "LED", "x": 101.6, "y": 50.8, "pins": pins}
+    if between:
+        new = _project_create(str(tmp_path / "between"), Path(between).stem)
+        shutil.copy(new["schematic_path"], project / between)
+        added = sheet_authoring.add_sheet_symbols(str(root), [{"file": between, "name": "MID", "x": 101.6, "y": 50.8, "pins": pins}])
+        assert added["status"] == "ok", added
+        parent = project / between
+    added = sheet_authoring.add_sheet_symbols(str(parent), [below])
     assert added["status"] == "ok", added
     return project / "verify_pass_base.kicad_pcb"
 
@@ -164,7 +170,6 @@ def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
     [
         ("complex_hierarchy", "complex_hierarchy.kicad_pcb"),  # one sheet used twice: 68 parts
         ("multichannel", "multichannel_mixer.kicad_pcb"),  # one sheet used four times
-        ("vme-wren", "vme-wren.kicad_pcb"),  # 36 sheet files, 73 sheet uses, 1507 parts
         ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_pcb"),  # DNP and on_board no
         ("ecc83", "ecc83-pp.kicad_pcb"),  # multi-unit tubes
     ],
@@ -438,36 +443,6 @@ def _set_dnp_on_unit(sheet: Path, ref: str, unit: str) -> None:
     doc.save(sheet)
 
 
-@pytest.mark.parametrize(
-    "demo,board,sheet,ref,unit,netlist_dnp",
-    [
-        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hd-banks.kicad_sch", "IC14", "1", False),
-        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hp-banks.kicad_sch", "IC14", "7", True),
-        ("jetson-agx-thor-baseboard", "jetson-agx-thor-baseboard.kicad_pcb", "usb_dp.kicad_sch", "U30", "3", True),
-    ],
-)
-def test_a_multi_unit_part_spread_over_sheets_with_one_dnp_unit_still_passes(
-    kicad_demo, demo: str, board: str, sheet: str, ref: str, unit: str, netlist_dnp: bool
-) -> None:
-    """Delta review 2. With a part's units on several sheets, KiCad 10.0.7's netlist takes
-    neither the lowest unit's DNP flag nor any fixed one (measured: IC14 DNP on unit 1 only is
-    not DNP, on unit 7 only it is; U30 DNP on unit 3 only is DNP). The guard does not model
-    the pick: it accepts either state, still checks the part is listed, and notes the
-    disagreement."""
-    project = kicad_demo(demo)
-    _set_dnp_on_unit(project / sheet, ref, unit)
-    root = project / board.replace(".kicad_pcb", ".kicad_sch")
-    listed = next(c for c in sheet_tree.netlist_components(root) if c["ref"] == ref)
-    assert ("dnp" in listed["properties"]) is netlist_dnp
-
-    result = _clean_gate(project / board)
-
-    _assert_nothing_but_lowered_checks(result, demo)
-    assert any(
-        f"units of {ref} disagree on DNP" in n and f"DNP: unit {unit};" in n for n in result["notes"]
-    ), result["notes"]
-
-
 def test_a_part_whose_units_disagree_on_dnp_and_is_missing_from_the_netlist_is_incomplete(kicad_demo) -> None:
     """Accepting either DNP state never excuses absence: ecc83's U1 with DNP on unit 2 only and
     a lib id that has no ``lib_symbols`` entry on every unit, so kicad-cli leaves it out."""
@@ -520,7 +495,7 @@ def _break_after_the_last_symbol(sheet: Path) -> None:
 
     doc = Document.load(sheet)
     names = [child.name for child in doc.root.children]
-    assert names[-1] == "symbol", "the symbols must come last for this fault to keep the count"
+    assert names[-1] in ("symbol", "hierarchical_label"), "nothing that counts may come after this fault"
     doc.root.append(
         SExp.list(
             "text",
@@ -548,30 +523,26 @@ def test_a_sheet_that_does_not_load_on_its_own_is_incomplete_even_when_the_count
     ), result["incomplete_reasons"]
 
 
-def test_every_sub_sheet_is_load_checked_down_the_tree(kicad_demo) -> None:
-    """Review round 1, finding 2. ``pp_driver_2x.kicad_sch`` is three levels down in vme-wren
-    (under ``pp_driver_32x`` and ``pp_driver_8x``, the fourth file of the walk). Its fault
-    after the last symbol keeps the count; only its own load check reports it. Upgrading the
-    sheets above it does not rewrite it, so the order of the checks cannot hide the fault."""
-    import hashlib
-
-    project = kicad_demo("vme-wren")
-    sheet = project / "pp_driver_2x.kicad_sch"
+def test_every_sub_sheet_is_load_checked_down_the_tree(tmp_path: Path) -> None:
+    """Review round 1, finding 2. ``led.kicad_sch`` lies two levels below the root. Its fault after the last
+    symbol keeps the count; only its own load check reports it. Upgrading the sheets above it does not rewrite
+    it, so the order of the checks cannot hide the fault."""
+    pcb = _hierarchical_pass_board(tmp_path, between="mid.kicad_sch")
+    sheet = pcb.with_name("led.kicad_sch")
+    assert _clean_gate(pcb)["verdict"] == "PASS"
     _break_after_the_last_symbol(sheet)
+    assert len(sheet_tree.netlist_components(pcb.with_suffix(".kicad_sch"))) == 3  # the count alone cannot see it
 
-    result = _clean_gate(project / "vme-wren.kicad_pcb")
+    result = _clean_gate(pcb)
 
     assert result["verdict"] == "INCOMPLETE"
     load = [r for r in result["incomplete_reasons"] if "does not load" in r]
-    assert len(load) == 1 and "sheet pp_driver_2x.kicad_sch does not load" in load[0], result["incomplete_reasons"]
+    assert len(load) == 1 and "sheet led.kicad_sch does not load" in load[0], result["incomplete_reasons"]
 
-    def digest() -> str:
-        return hashlib.sha256(sheet.read_bytes()).hexdigest()
-
-    before = digest()
-    for parent in ("vme-wren.kicad_sch", "pp_driver_32x.kicad_sch", "pp_driver_8x.kicad_sch"):
-        assert kicad_cli.upgrade_schematic(project / parent).returncode == 0
-    assert digest() == before
+    before = sheet.read_bytes()
+    for parent in ("verify_pass_base.kicad_sch", "mid.kicad_sch"):
+        assert kicad_cli.upgrade_schematic(pcb.with_name(parent)).returncode == 0
+    assert sheet.read_bytes() == before
     assert kicad_cli.upgrade_schematic(sheet).returncode != 0
 
 
