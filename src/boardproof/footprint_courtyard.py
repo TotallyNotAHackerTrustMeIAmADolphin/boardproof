@@ -211,11 +211,11 @@ def fix(root: Any, margin: float = MARGIN_MM) -> Box | None:
     return box
 
 
-def apply_box(root: Any, box: Box) -> None:
-    """Replace the courtyard items of ``root`` by one rectangle ``box`` (footprint-local mm), on the layer of
-    the first old courtyard item (``F.CrtYd`` without one). The caller decides the box."""
+def apply_box(root: Any, box: Box, layer: str | None = None) -> None:
+    """Replace the courtyard items of ``root`` by one rectangle ``box`` (footprint-local mm), on ``layer``; without
+    one, on the layer of the first old courtyard item (``F.CrtYd`` without one). The caller decides the box."""
     old = _crtyd_items(root)
-    layer = (old[0].find("layer").values[0] if old else "F.CrtYd")
+    layer = layer or (old[0].find("layer").values[0] if old else "F.CrtYd")
     for node in old:
         root.children.remove(node)
     x0, y0, x1, y1 = box

@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, footprint_courtyard, kicad_cli, raw_geometry, sheet_tree, write_layer
+from boardproof import checkpoint, drc_compare, footprint_courtyard, kicad_cli, placement_anchor, raw_geometry, sheet_tree, write_layer
 from boardproof.raw_geometry import RawGeometryError
 
 _clock = time.time  # replaced in tests
@@ -380,6 +380,8 @@ def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused
+    if "lib" not in entry:
+        return {"status": "error", "reason": "this revision_token is from propose_board_courtyard_rewrite: confirm it with confirm_board_courtyard_rewrite"}
     out_dir = Path(entry["out_dir"])
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the courtyard rewrite"):
         return {"status": "error", "reason": problem}
@@ -409,4 +411,311 @@ def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict
                 f"outside their courtyard and {len(built['unmeasured_copies'])} could not be measured."
                 + (" A short copy is out of date with its library footprint (compare_footprints_to_library shows how)." if short else "")
             )
+    return built
+
+
+# --- on the board only (issue 528) ------------------------------------------------------------
+
+_BOARD_DRIFT = "the project changed since the proposal was made: re-run propose_board_courtyard_rewrite"
+_SIDES = {"F.Cu": ("front", "F.CrtYd"), "B.Cu": ("back", "B.CrtYd")}
+_COURTYARD_SHAPES = ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve")
+_LIBRARY_SUFFIXES = (".kicad_mod", ".kicad_sym")
+
+BOARD_REWRITE_SENTENCE = (
+    "Only the courtyard of the named footprints on the board changes: it becomes one rectangle, the box of that copy's own "
+    "pads plus 0.25 mm joined with the box of its old courtyard, on the courtyard layer of the copy's side. No library file is "
+    "written, so the copy will differ from its library footprint and an update from the library replaces the courtyard again. "
+    "Copies of any library, back-side copies, rotated copies, locked copies and group members are taken. Refused and listed "
+    "with the reason: a reference no footprint or several footprints carry, a footprint on neither F.Cu nor B.Cu, a courtyard "
+    "whose bounding box already encloses every pad (the outline itself is not checked), "
+    "courtyard items on the other side's layer, a courtyard item that is not a shape or that a group lists, a pad or "
+    "courtyard that cannot be measured, and a footprint that KiCad reads differently from the file text."
+)
+
+
+class _Refuse(Exception):
+    pass
+
+
+def _layer_of(node: Any) -> str:
+    layer = raw_geometry.child(node, "layer")
+    return str(layer.get_string(0) or "") if layer is not None else ""
+
+
+def _listed_members(board: Any) -> set[str]:
+    """The uuids any group of the board lists, the groups inside footprints included."""
+    out: set[str] = set()
+    for holder in [board, *(n for n in board.children if not n.is_atom and n.name in _BOARD_FP)]:
+        for group in holder.children:
+            if not group.is_atom and group.name == "group" and (members := raw_geometry.child(group, "members")) is not None:
+                out.update(drc_compare._as_one(str(v)) for v in members.values)
+    return out
+
+
+def _board_entry(node: Any, listed: set[str], margin: float) -> dict:
+    """What would be written for this placed footprint; raises ``_Refuse`` with the reason."""
+    if (side := _SIDES.get(_layer_of(node))) is None:
+        raise _Refuse(f"the footprint is on neither F.Cu nor B.Cu ({_layer_of(node) or 'no layer'})")
+    name, layer = side
+    for item in footprint_courtyard._crtyd_items(node):
+        if (on := _layer_of(item)) != layer:
+            raise _Refuse(f"it has a courtyard item on {on} although it is on the {name} side: not corrected")
+        if item.name not in _COURTYARD_SHAPES:
+            raise _Refuse(f"it has a {item.name} on {layer}, which a correction would remove: not corrected")
+        if (uid := _uuid(item)) is not None and drc_compare._as_one(uid) in listed:
+            raise _Refuse("a group lists one of its courtyard items, which a correction would remove: not corrected")
+    try:
+        fit = footprint_courtyard.check(node, margin, placed=True)
+    except Exception as exc:  # noqa: BLE001 - unmeasurable is refused, never counted clean
+        raise _Refuse(f"the footprint cannot be measured: {exc}") from exc
+    if fit["encloses"]:
+        raise _Refuse("the box round its courtyard already encloses every pad: nothing to correct (the outline itself is not checked)")
+    return {
+        "reference": _reference(node), "footprint": _fp_name(node), "side": name, "courtyard_layer": layer,
+        "uncovered_pads": fit["uncovered_pads"], "courtyard_before": fit["courtyard_box"],
+        "courtyard_after": fit["will_be_set_to"], "fit": fit,
+    }  # fmt: skip
+
+
+def _board_plan(pcb: Path, references: list[str], margin: float = footprint_courtyard.MARGIN_MM) -> dict:
+    """Read-only: per named reference either a correction (with its ``index`` in the board) or a refusal."""
+    board = write_layer.load(pcb)
+    raw_geometry.board_copper_layers(board)  # the side of a footprint is read by name
+    by_ref: dict[str, list[tuple[int, Any]]] = {}
+    for index, node in enumerate(board.children):
+        if not node.is_atom and node.name in _BOARD_FP:
+            by_ref.setdefault(_reference(node), []).append((index, node))
+    listed = _listed_members(board)
+    found_entries: list[dict] = []
+    refused: list[dict] = []
+    for ref in dict.fromkeys(references):
+        found = by_ref.get(ref, [])
+        if not found:
+            refused.append({"reference": ref, "reason": "no footprint on the board has this reference"})
+        elif len(found) > 1:
+            known = placement_anchor.identities(board)
+            refused.append({
+                "reference": ref, "code": "ambiguous_reference", "reason": f"{len(found)} footprints carry this reference",
+                "which": [known[id(n)] for _i, n in found],
+            })  # fmt: skip
+        else:
+            try:
+                found_entries.append({**_board_entry(found[0][1], listed, margin), "index": found[0][0]})
+            except _Refuse as exc:
+                refused.append({"reference": ref, "reason": str(exc)})
+    reads: dict[int, Any] = {}
+    failed = "KiCad's re-save of the board lost this footprint"
+    if found_entries:
+        try:
+            reads = _board_as_kicad_reads(write_layer.load(pcb), [e["index"] for e in found_entries])
+        except Exception as exc:  # noqa: BLE001 - what KiCad reads is unknown: refused
+            failed = f"KiCad could not re-save the board to measure it: {exc}"
+    rewrite: list[dict] = []
+    for entry in found_entries:
+        fit = entry.pop("fit")
+        try:
+            if (read := reads.get(entry["index"])) is None:
+                raise RuntimeError(failed)
+            same = _read_the_same(fit, footprint_courtyard.check(read, margin, placed=True))
+        except Exception as exc:  # noqa: BLE001
+            refused.append({"reference": entry["reference"], "reason": f"the footprint cannot be measured: {exc}", "measurement_failed": True})
+            continue
+        if not same:
+            refused.append({"reference": entry["reference"], "reason": "the footprint cannot be measured: KiCad reads it differently from its text"})
+            continue
+        rewrite.append(entry)
+    return {"rewrite": rewrite, "refused": refused}
+
+
+def _board_digest(plan: dict) -> str:
+    return hashlib.sha256(repr([(e["index"], e["courtyard_layer"], e["courtyard_after"]) for e in plan["rewrite"]]).encode()).hexdigest()
+
+
+def propose_board_courtyard_rewrite(pcb_path: str | Path, references: list[str], output_dir: str | Path | None = None) -> dict:
+    """Dry run: per named footprint the courtyard before and after. Writes nothing."""
+    src = Path(pcb_path)
+    if not src.is_file():
+        return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+    if not isinstance(references, list) or not references or not all(isinstance(r, str) and r for r in references):
+        return {"status": "error", "reason": "references must be a non-empty list of reference designators"}
+    resolved = src.resolve()
+    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_board_courtyards"
+    if problem := checkpoint.output_dir_problem(src, out_dir, what="the courtyard correction"):
+        return {"status": "error", "reason": problem}
+    try:
+        plan = _board_plan(src, references)
+    except (RawGeometryError, Exception) as exc:  # noqa: BLE001
+        return {"status": "incomplete", "reason": f"could not plan the correction: {exc}"}
+    if not plan["rewrite"]:
+        return {"status": "nothing_to_do", "revision_token": None, "reason": "no named footprint can be corrected", **plan}
+    try:
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "digest": _board_digest(plan), "planned": [e["reference"] for e in plan["rewrite"]]})
+    except checkpoint.Refused as exc:
+        return {"status": "incomplete", "reason": str(exc)}
+    return {
+        "status": "proposed",
+        "revision_token": token,
+        "output_pcb": str(out_dir / src.name),
+        "note": (
+            "creates a new project revision; the original is untouched and no library file is written, so each corrected copy "
+            "will differ from its library footprint. A larger courtyard can give new courtyard overlaps in DRC; confirm names them. "
+            "Call confirm_board_courtyard_rewrite to apply."
+        ),
+        **plan,
+    }
+
+
+def _errors_of(pcb: Path, root: Any) -> dict:
+    return drc_compare.judged_run(kicad_cli.run_drc(pcb), pcb, root, by_uuid=True)
+
+
+def _board_write(src: Path, entry: dict, tmp: Path) -> dict:
+    pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
+    plan = _board_plan(pcb, entry["planned"])
+    if failed := [r for r in plan["refused"] if r.get("measurement_failed")]:
+        raise checkpoint.Failed("incomplete", f"{failed[0]['reference']}: {failed[0]['reason']} (nothing was changed; try again)")
+    if _board_digest(plan) != entry["digest"]:
+        raise checkpoint.Failed("error", _BOARD_DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
+    before_drc = _errors_of(pcb, write_layer.load(pcb))
+    board = write_layer.load(pcb)
+    before_board = [write_layer.serialise(n, compact=True) for n in board.children]
+    libraries = _library_files(tmp)
+    before_stripped = {}
+    for item in plan["rewrite"]:
+        node = board.children[item["index"]]
+        before_stripped[item["index"]] = _stripped(node)
+        footprint_courtyard.apply_box(node, item["courtyard_after"], item["courtyard_layer"])
+    write_layer.save(board, pcb)
+    return {
+        "pcb": pcb, "libraries": libraries, "items": plan["rewrite"], "before_board": before_board,
+        "before_stripped": before_stripped, "before_drc": before_drc,
+    }  # fmt: skip
+
+
+def _library_files(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.suffix in _LIBRARY_SUFFIXES and p.is_file()}
+
+
+def _courtyard_problem(node: Any, item: dict) -> tuple[str, Any, Any] | None:
+    """(what, expected, found) when ``node``'s courtyard is not exactly the planned rectangle on the planned layer."""
+    items = footprint_courtyard._crtyd_items(node)
+    want = item["courtyard_after"]
+    layers = sorted({_layer_of(i) for i in items})
+    if layers != [item["courtyard_layer"]]:
+        return "courtyard layer", [item["courtyard_layer"]], layers
+    if sorted(i.name for i in items) != (["fp_line"] * 4 if node.name == "module" else ["fp_rect"]):
+        return "courtyard shape", "one rectangle", sorted(i.name for i in items)
+    box = footprint_courtyard._courtyard(node)
+    if box is None or any(abs(a - b) > 1e-5 for a, b in zip(box, want, strict=True)):
+        return "courtyard box", want, box
+    return None
+
+
+def _board_verify(tmp: Path, state: dict) -> dict:
+    pcb: Path = state["pcb"]
+
+    def bad_at(what: str, expected: Any, actual: Any) -> dict:
+        return checkpoint.mismatch(pcb.name, what, expected, actual)
+
+    def refuse(bad: list[dict]) -> None:
+        if bad:
+            raise checkpoint.NotVerified(f"CRITICAL: {len(bad)} difference(s) between the intended correction and the saved files (first: {bad[0]['item']}); nothing is written", bad)
+
+    try:
+        fresh = write_layer.load(pcb)
+    except Exception as exc:  # noqa: BLE001
+        raise checkpoint.NotVerified(f"CRITICAL: file failed to re-parse: {exc}", [bad_at("board", "a board that parses", str(exc))]) from exc
+    after = [write_layer.serialise(n, compact=True) for n in fresh.children]
+    bad: list[dict] = []
+    if len(after) != len(state["before_board"]):
+        bad.append(bad_at("top-level nodes", len(state["before_board"]), len(after)))
+    targets = {i["index"]: i for i in state["items"]}
+    for index, (old, new) in enumerate(zip(state["before_board"], after, strict=False)):
+        if (item := targets.get(index)) is None:
+            if old != new:
+                bad.append(bad_at(f"top-level node {index}", "unchanged", "changed"))
+            continue
+        node = fresh.children[index]
+        if _stripped(node) != state["before_stripped"][index]:
+            bad.append(bad_at(f"{item['reference']} outside its courtyard", "unchanged", "changed"))
+        if problem := _courtyard_problem(node, item):
+            bad.append(bad_at(f"{item['reference']} {problem[0]}", problem[1], problem[2]))
+    now = _library_files(tmp)
+    for name in sorted(state["libraries"].keys() | now.keys()):
+        if state["libraries"].get(name) != now.get(name):
+            bad.append(checkpoint.mismatch(name, "library file", "unchanged", "missing" if name not in now else "changed or new"))
+    refuse(bad)
+    try:  # what KiCad itself reads, not only the file text
+        reads = _board_as_kicad_reads(write_layer.load(pcb), list(targets))
+    except Exception as exc:  # noqa: BLE001
+        raise checkpoint.NotVerified(f"KiCad could not re-save the written board to measure it: {exc}", [bad_at("KiCad re-save", "a board", str(exc))]) from exc
+    for index, item in targets.items():
+        try:
+            read = reads[index]
+            fit = footprint_courtyard.check(read, placed=True)
+            if problem := _courtyard_problem_as_read(read, item, fit):
+                bad.append(bad_at(f"{item['reference']} as KiCad reads it: {problem[0]}", problem[1], problem[2]))
+        except Exception as exc:  # noqa: BLE001 - unmeasured is never enclosed
+            bad.append(bad_at(f"{item['reference']} as KiCad reads it", "a footprint that measures", str(exc)))
+    refuse(bad)
+    try:
+        after_drc = _errors_of(pcb, fresh)
+    except (checkpoint.NotVerified, checkpoint.Failed):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise checkpoint.NotVerified(f"the DRC could not run on the written copy: {exc}", [bad_at("kicad-cli DRC", "a report", str(exc))]) from exc
+    new = drc_compare.new_findings(state["before_drc"], after_drc, pcb.name)
+    return {
+        "footprints_rewritten": [i["reference"] for i in state["items"]],
+        "new_drc_errors": [{k: v.get(k) for k in ("type", "severity", "description", "items")} for v in new],
+    }
+
+
+def _courtyard_problem_as_read(read: Any, item: dict, fit: dict) -> tuple[str, Any, Any] | None:
+    """As ``_courtyard_problem``, on KiCad's re-save: the layer, the box and that no pad is left outside."""
+    layers = sorted({_layer_of(i) for i in footprint_courtyard._crtyd_items(read)})
+    if layers != [item["courtyard_layer"]]:
+        return "courtyard layer", [item["courtyard_layer"]], layers
+    want, box = item["courtyard_after"], fit["courtyard_box"]
+    if box is None or any(abs(a - b) > 1e-5 for a, b in zip(box, want, strict=True)):
+        return "courtyard box", want, box
+    if not fit["encloses"]:
+        return "pads outside the courtyard", [], fit["uncovered_pads"]
+    return None
+
+
+def confirm_board_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict:
+    """Apply a board-only proposal onto a new project revision, verify it and run DRC before it is moved into place."""
+    src = Path(pcb_path)
+    entry, refused = _PENDING.claim(revision_token, src, drift_reason=_BOARD_DRIFT)
+    if refused:
+        return refused
+    if "planned" not in entry or "lib" in entry:
+        return {"status": "error", "reason": "this revision_token is from propose_courtyard_rewrite: confirm it with confirm_courtyard_rewrite"}
+    out_dir = Path(entry["out_dir"])
+    if problem := checkpoint.output_dir_problem(src, out_dir, what="the courtyard correction"):
+        return {"status": "error", "reason": problem}
+    built = checkpoint.build_revision(
+        out_dir,
+        source_pcb=src,
+        write=lambda tmp: _board_write(src, entry, tmp),
+        verify=_board_verify,
+        success="rewritten",
+        before_verified="courtyard correction failed before a revision was verified",
+        note=_KEPT,
+    )
+    if built.get("stale") or built["status"] == "rewritten":
+        _PENDING.spend(revision_token)
+    if built["status"] == "rewritten":
+        built["output_pcb"] = str(out_dir / src.name)
+        built["verified"] = (
+            "reloaded from disk and re-read by KiCad: only the courtyards of the listed footprints changed, each encloses its pads, "
+            "no library file changed"
+        )
+        new = len(built["new_drc_errors"])
+        built["note"] = (
+            (f"{new} error-level DRC finding(s) that the source does not have are listed in new_drc_errors. " if new else
+             "No error-level DRC finding that the source does not have. ")
+            + "The corrected copies differ from their library footprints. This is not a routing or done claim: only verify_board produces one."
+        )
     return built

@@ -68,7 +68,7 @@ from kicad_tools.schema import Footprint
 from kicad_tools.sexp.parser import SExp
 
 from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, symbol_flag_parity, write_layer
-from boardproof.courtyard_rewrite import REWRITE_SENTENCE
+from boardproof.courtyard_rewrite import BOARD_REWRITE_SENTENCE, REWRITE_SENTENCE
 from boardproof.footprint_library_update import UPDATE_SENTENCE
 from boardproof.silk_trim import TRIM_SENTENCE
 from boardproof.thermal_via_pad import PAD_SENTENCE
@@ -1026,6 +1026,20 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def propose_board_courtyard_rewrite(pcb_path: str, references: list[str], output_dir: str | None = None) -> dict:
+        from boardproof import courtyard_rewrite
+
+        return courtyard_rewrite.propose_board_courtyard_rewrite(pcb_path, references, output_dir)
+
+    def confirm_board_courtyard_rewrite(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import courtyard_rewrite
+
+        result = courtyard_rewrite.confirm_board_courtyard_rewrite(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        if isinstance(output, str):  # the gate field marks the source and the revision
+            return {**result, "pcb_path": output, "source_pcb": pcb_path}
+        return result
+
     def propose_silk_trim(
         pcb_path: str,
         footprints: list[str],
@@ -1222,7 +1236,8 @@ def build(mcp: MCPServer) -> list[str]:
             "at library_dir beside the board: rewritable is true when that tool would take the footprint, otherwise "
             "rewrite_blocker is its reason (not in the library, library footprint already encloses its pads, a copy on the "
             "back side, in a group or with a courtyard that cannot be measured, a copy under another library prefix); a footprint of another library must be adopted "
-            "first with propose_adopt_parts. A footprint that cannot be "
+            "first with propose_adopt_parts before that tool takes it. propose_board_courtyard_rewrite needs no adoption: it "
+            "corrects courtyards of placed footprints from any library, on the board only. A footprint that cannot be "
             "measured (a pad without size, a padstack or an unknown token, for example) is listed under unmeasured and makes the status incomplete. "
             "duplicate_references lists a reference used twice. Writes nothing."
         ),
@@ -1253,6 +1268,28 @@ def build(mcp: MCPServer) -> list[str]:
             "list_adopted_courtyard_errors on the new revision's board lists none of the rewritten footprints (it checks the "
             "library only; list_board_courtyard_errors checks the placed copies, but from the file text, not as KiCad re-saves it). The revision_token is single use and is refused if the "
             "project changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_board_courtyard_rewrite,
+        name="propose_board_courtyard_rewrite",
+        description=(
+            "Dry run for a list of reference designators of placed footprints (for example the rows of list_board_courtyard_errors): "
+            "show per footprint the side, the courtyard before and after and the pads outside it. Writes nothing; returns a "
+            "revision_token for confirm_board_courtyard_rewrite. " + BOARD_REWRITE_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_board_courtyard_rewrite,
+        name="confirm_board_courtyard_rewrite",
+        description=(
+            "Apply a propose_board_courtyard_rewrite proposal onto a new project revision (output_pcb; the source stays untouched), "
+            "reload it, have KiCad re-read it, run DRC before and after and only then move it into place. " + BOARD_REWRITE_SENTENCE
+            + " new_drc_errors lists the error-level DRC findings the source did not have (a larger courtyard can give "
+            "courtyards_overlap); they do not stop the write, so report them. A failed write check returns ok false and writes "
+            "nothing. The revision_token is single use and is refused if the project changed since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -1516,4 +1553,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts"]

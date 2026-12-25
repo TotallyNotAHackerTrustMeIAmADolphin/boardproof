@@ -16,7 +16,7 @@ from boardproof.server import build_server
 
 SEAMS = {"drc", "router", "fill", "connectivity_check", "footprint_dirs", "netlist_exporter", "_clock"}
 LIBRARY = Path(__file__).resolve().parents[1] / "src" / "boardproof" / "toolsets" / "library.py"
-TOOLS = ("propose_courtyard_rewrite", "confirm_courtyard_rewrite")
+TOOLS = ("propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite")
 
 
 def _calls_into_courtyard_rewrite(tree: ast.AST) -> list[ast.Call]:
@@ -29,7 +29,7 @@ def _calls_into_courtyard_rewrite(tree: ast.AST) -> list[ast.Call]:
 
 def test_the_wrappers_forward_no_seam_keyword() -> None:
     calls = _calls_into_courtyard_rewrite(ast.parse(LIBRARY.read_text(encoding="utf-8")))
-    assert len(calls) == 2, "expected exactly the propose and the confirm wrapper to call courtyard_rewrite"
+    assert len(calls) == len(TOOLS), "expected exactly the propose and confirm wrappers (issue 528 added the board-only pair) to call courtyard_rewrite"
     for call in calls:
         for kw in call.keywords:
             assert kw.arg is not None, "**kwargs forwarded into courtyard_rewrite"
@@ -65,5 +65,8 @@ def test_the_tool_text_says_what_is_refused_and_what_stays_put() -> None:
             return {t.name: t.description or "" for t in (await client.list_tools()).tools if t.name in TOOLS}
 
     found = asyncio.run(texts())
-    for text in found.values():
-        assert "without moving" in text and "back side" in text
+    for name, text in found.items():
+        if "board" in name:  # issue 528: the board-only pair takes back-side copies and writes no library
+            assert "back-side" in text and "No library file is written" in text and "differ from its library" in text
+        else:
+            assert "without moving" in text and "back side" in text

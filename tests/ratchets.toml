@@ -1149,6 +1149,15 @@ proof = [
 ]
 note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads. Each placed copy is then measured against its own pads; a short or unmeasured one gives rewritten_copies_still_short, not rewritten (issue 533)."
 
+[writing_tool.confirm_board_courtyard_rewrite]
+self_check = "reload-verify"
+proof = [
+    "tests/test_board_courtyard_rewrite.py::test_a_courtyard_written_too_small_is_caught",
+    "tests/test_board_courtyard_rewrite.py::test_a_footprint_that_moves_is_caught",
+    "tests/test_board_courtyard_rewrite.py::test_a_written_library_file_is_caught",
+]
+note = "Issue 528; reload checks that only the named footprints changed, only in their courtyard (one rectangle on the side's layer), KiCad's own re-save reads that box with every pad inside, no library file changed, and new error-level DRC findings are named."
+
 [writing_tool.confirm_library_footprint_update]
 self_check = "reload-verify"
 proof = [
@@ -1586,6 +1595,16 @@ reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
+]
+
+[read_only_tool_writes.propose_board_courtyard_rewrite]
+reason = "A copy of the board is saved through the write layer into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 528)."
+reaches = [
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
     "write_layer.py | _write_temp | open",
