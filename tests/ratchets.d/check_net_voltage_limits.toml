@@ -1,0 +1,8 @@
+[read_only_tool_writes.check_net_voltage_limits]
+reason = "Issue 625: reads the project through spice_compare.project_netlist, as compare_spice_netlist does (issue 662): the sheets and the .kicad_pro are copied into a TemporaryDirectory and the netlist is exported there; the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "spice_compare.py | project_netlist | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+]

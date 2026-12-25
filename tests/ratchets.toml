@@ -664,7 +664,7 @@ note = "Issue 616: copies the edited sheet (or the builder's temporary sibling s
 
 [[commit]]
 file = "spice_compare.py"
-function = "compare_spice_netlist"
+function = "project_netlist"
 kind = "shutil.copyfile"
 code = '''shutil.copyfile(project, copy.with_suffix('.kicad_pro'))'''
 note = "Issue 662: copies the project file INTO the TemporaryDirectory that holds the sheet copies for kicad-cli's netlist export; the project is only read."
