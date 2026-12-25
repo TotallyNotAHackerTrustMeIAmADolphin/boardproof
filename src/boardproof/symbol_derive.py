@@ -348,14 +348,36 @@ def _library(version: SExp, symbols: list[SExp]) -> SExp:
     return SExp.list("kicad_symbol_lib", copy.deepcopy(version), SExp.list("generator", write_layer.string("boardproof")), *symbols)
 
 
-def _drawings(library: Path, name: str, out: Path) -> list[str]:
-    """KiCad's own SVG of each unit of ``name``, without the title line (file name and date)."""
+def _exported(which: list[str], library: Path, what: str, out: Path) -> dict[str, str]:
+    """KiCad's own SVGs by file name without the extension, each without its title line (file name and date)."""
     out.mkdir(parents=True)
-    proc = kicad_cli._run(["sym", "export", "svg", "--symbol", name, "--output", str(out), str(library)])
+    proc = kicad_cli._run(["sym", "export", "svg", *which, "--output", str(out), str(library)])
     files = list(out.glob("*.svg"))
     if proc.returncode != 0 or not files:
-        raise _Refused("write_not_verified", f"check drawing_unchanged: kicad-cli drew no SVG of {name!r}: {(proc.stdout + proc.stderr).strip()[-500:]}; nothing was written", check="drawing_unchanged")
-    return sorted(re.sub(r"<title>.*?</title>", "", f.read_text(encoding="utf-8"), flags=re.DOTALL) for f in files)
+        raise _Refused("write_not_verified", f"check drawing_unchanged: kicad-cli drew no SVG of {what}: {(proc.stdout + proc.stderr).strip()[-500:]}; nothing was written", check="drawing_unchanged")
+    return {f.stem: re.sub(r"<title>.*?</title>", "", f.read_text(encoding="utf-8"), flags=re.DOTALL) for f in files}
+
+
+def _drawings(library: Path, name: str, out: Path) -> list[str]:
+    """KiCad's own SVG of each unit of ``name``."""
+    return sorted(_exported(["--symbol", name], library, repr(name), out).values())
+
+
+def _library_drawings(library: Path, names: list[str], out: Path) -> dict[str, list[str]]:
+    """``_drawings`` of each of ``names``, with one kicad-cli run for the whole ``library``: for a small library whose names
+    are plain (``_NAME``) and have one body style, so that a file is called ``<name>_unit<n>.svg`` (measured). Names that
+    differ only in case can share a file, so each is drawn alone then."""
+    if len(names) == 1 or len({n.casefold() for n in names}) != len(names):
+        return {name: _drawings(library, name, out / str(i)) for i, name in enumerate(names)}
+    drawn: dict[str, list[str]] = {name: [] for name in names}
+    for file, text in _exported([], library, "any symbol", out).items():
+        name = re.sub(r"_unit[0-9]+$", "", file)
+        if name in drawn:
+            drawn[name].append(text)
+    for name, texts in drawn.items():  # kicad-cli can leave a symbol out and still exit 0
+        if not texts:
+            raise _unproven("drawing_unchanged", f"kicad-cli drew no SVG of {name!r}")
+    return {name: sorted(texts) for name, texts in drawn.items()}
 
 
 def _with_fields_of(symbol: SExp, other: SExp) -> SExp:
@@ -459,8 +481,13 @@ def _prove(plans: list[dict], scratch: Path) -> None:
     library = scratch / "proof.kicad_sym"
     scratch.mkdir(parents=True)
     write_layer.save(_library(plans[0]["version"], [_with_fields_of(p["node"], p["root"]) for p in plans]), library)
-    for i, plan in enumerate(plans):
-        if _drawings(plan["source_copy"], _text(plan["root"]), scratch / f"a{i}") != _drawings(library, plan["name"], scratch / f"b{i}"):
+    derived = _library_drawings(library, [p["name"] for p in plans], scratch / "derived")
+    sources: dict[tuple[Path, str], list[str]] = {}  # one run per source symbol: its library can be large, and several plans can share it
+    for plan in plans:
+        source = (plan["source_copy"], _text(plan["root"]))
+        if source not in sources:
+            sources[source] = _drawings(*source, scratch / f"source{len(sources)}")
+        if sources[source] != derived[plan["name"]]:
             raise _unproven("drawing_unchanged", f"KiCad draws {plan['name']!r} differently from {plan['lib_id']}")
 
     def measure(derived: bool) -> tuple[dict[str, frozenset], Counter]:

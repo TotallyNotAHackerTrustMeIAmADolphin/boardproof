@@ -99,7 +99,7 @@ def test_a_change_of_the_kicad_environment_or_executable_misses(kicad_demo, monk
     assert len(seen) > quiet
 
 
-def test_boards_and_libraries_are_never_memoised(kicad_demo, monkeypatch) -> None:
+def test_boards_are_never_memoised(kicad_demo, monkeypatch) -> None:
     """Mutant M4: the memo also for ``pcb`` (board writers keep the real check every time)."""
     pcb = next(kicad_demo("pic_programmer").glob("*.kicad_pcb"))
     seen = _count_upgrades(monkeypatch)

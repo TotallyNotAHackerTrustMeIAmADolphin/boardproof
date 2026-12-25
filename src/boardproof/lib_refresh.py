@@ -169,18 +169,12 @@ def _library_tree(symbols: list[SExp], version: int) -> SExp:
 def _upgraded(symbols: list[SExp], version: int) -> SExp | str:
     """The library of ``symbols`` as this kicad-cli writes it, or why KiCad does not take it. Raises ``KicadCliError``
     when kicad-cli cannot run."""
-    with tempfile.TemporaryDirectory(prefix="boardproof-refresh-compare-") as tmp:
-        file = Path(tmp) / "compare.kicad_sym"
-        try:
-            write_layer.save(_library_tree(symbols, version), file)
-        except write_layer.WriteLayerError as exc:
-            if "exit_code" in exc.details:  # KiCad read the library and refused it
-                return str(exc)
-            raise kicad_cli.KicadCliError(str(exc)) from exc
-        done = kicad_cli._run(["sym", "upgrade", "--force", str(file)])
-        if done.returncode != 0:
-            return f"kicad-cli sym upgrade exited {done.returncode}: {((done.stdout or '') + (done.stderr or '')).strip()[-300:]}"
-        return write_layer.load(file)
+    try:
+        return write_layer.rewritten(_library_tree(symbols, version), "compare.kicad_sym")
+    except write_layer.WriteLayerError as exc:
+        if "exit_code" in exc.details:  # KiCad read the library and refused it
+            return str(exc)
+        raise kicad_cli.KicadCliError(str(exc)) from exc
 
 
 @lru_cache(maxsize=4)

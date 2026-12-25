@@ -776,8 +776,11 @@ def _exit_text(code: int) -> str:
 # Issue 172: a schematic that KiCad loaded once loads again. The parse check of every save re-ran
 # ``sch upgrade`` on every unchanged sub-sheet of the tree (35 runs, about 20 s on vme-wren). The memo keeps
 # ONLY successes, keyed by what decides the answer: the sha256 of the bytes that are checked, the kind, the
-# kicad-cli executable (path, size, mtime) and the KICAD* environment. It is a set in this process, bounded,
-# and boards, symbols and footprints are never in it (the board writers keep the real check every time).
+# file's extension (kicad-cli takes a symbol library by it; the rest of the name changes nothing, measured),
+# the kicad-cli executable (path, size, mtime) and the KICAD* environment. It is a set in this process, bounded.
+# Symbol libraries are in it since issue 681; boards and footprints never are (the board writers keep the real
+# check every time).
+_REMEMBERED_KINDS = ("sch", "sym")
 _LOAD_CHECK_MEMO_MAX = 4096
 _load_check_memo: set[tuple] = set()
 _load_check_lock = threading.Lock()
@@ -803,8 +806,8 @@ def _remember_load_ok(key: tuple) -> None:
 
 def _load_check_key(kind: str, target: Path, cli: Path) -> tuple | None:
     """The memo key of the file ``target`` (a scratch copy nobody else writes), or None when it is not
-    memoised (anything but a schematic file, an unreadable file or executable)."""
-    if kind != "sch" or not target.is_file():
+    memoised (anything but a schematic or symbol library file, an unreadable file or executable)."""
+    if kind not in _REMEMBERED_KINDS or not target.is_file():
         return None
     try:
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -812,17 +815,22 @@ def _load_check_key(kind: str, target: Path, cli: Path) -> tuple | None:
     except OSError:
         return None
     env = tuple(sorted((k, v) for k, v in os.environ.items() if k.upper().startswith(("KICAD", "KIPRJMOD"))))
-    return (kind, digest, str(cli), stat.st_size, stat.st_mtime_ns, env)
+    return (kind, digest, target.suffix, str(cli), stat.st_size, stat.st_mtime_ns, env)
 
 
-def _upgrade(kind: str, target: Path, shown: Path) -> None:
-    """Run ``kicad-cli <kind> upgrade --force`` on ``target`` (a scratch copy of ``shown``)."""
+def _upgrade(kind: str, target: Path, shown: Path, *, rewrite: bool = False) -> None:
+    """Run ``kicad-cli <kind> upgrade --force`` on ``target`` (a scratch copy of ``shown``), unless these bytes
+    are known to load. With ``rewrite`` it always runs: the caller needs the file KiCad writes, not only the check,
+    and a run that wrote none is an error."""
     cli = _kicad_cli()
     memo_key = _load_check_key(kind, target, cli)
-    if memo_key is not None:
+    if memo_key is not None and not rewrite:
         with _load_check_lock:
             if memo_key in _load_check_memo:
                 return
+    if rewrite:
+        os.utime(target, (10**9, 10**9))  # long ago, so that a file KiCad wrote shows, also with the same bytes
+        stamp = target.stat().st_mtime_ns  # as this file system keeps it
     try:
         proc = subprocess.run(
             [str(cli), kind, "upgrade", "--force", str(target)],
@@ -848,8 +856,23 @@ def _upgrade(kind: str, target: Path, shown: Path) -> None:
             exit_code=proc.returncode,
             output=output[-2000:],
         )
+    if rewrite and (not target.is_file() or target.stat().st_mtime_ns == stamp or target.stat().st_size == 0):
+        raise WriteLayerError("parse_check_failed", f"kicad-cli {kind} upgrade exited 0 but wrote no file for {shown.name}", file=str(shown))
     if memo_key is not None:
         _remember_load_ok(memo_key)
+
+
+def rewritten(root: SExp, name: str) -> SExp:
+    """The symbol library ``root`` as this kicad-cli writes it, from a scratch file called ``name``. The one ``sym
+    upgrade`` is also the parse check ``save`` would make of the same bytes, and fails with the same errors."""
+    kind = file_kind(root)
+    if kind != "sym":
+        raise WriteLayerError("unsupported_file", f"only a symbol library is rewritten, not a file of kind {kind!r}")
+    with tempfile.TemporaryDirectory(prefix="boardproof-rewritten-") as tmp:
+        file = Path(tmp) / name
+        _commit(_write_temp(_board_text(root) + "\n", file), file, lambda: None, None)
+        _upgrade(kind, file, file, rewrite=True)
+        return load(file)
 
 
 def _sub_sheets(root: SExp) -> list[str]:
