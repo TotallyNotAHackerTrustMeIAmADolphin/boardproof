@@ -220,15 +220,19 @@ def test_pinning_names_the_wrong_type(tmp_path: Path) -> None:
         _pin(board)
 
 
+WRONG_ON_PURPOSE = TESTS / "fixtures" / "issue643_cases" / "C07" / "C07.kicad_pro"  # its class clearance is a text
+
+
 def _projects() -> list[Path]:
     found = [*TESTS.rglob("*.kicad_pro"), *Path("/usr/share/kicad").rglob("*.kicad_pro")]
-    return [p for p in found if rule_files._read_project(p) is not None]
+    return [p for p in found if p != WRONG_ON_PURPOSE and rule_files._read_project(p) is not None]
 
 
 def test_every_project_file_of_the_tests_and_of_kicads_install_has_the_normal_form() -> None:
     projects = _projects()
     assert len(projects) > 20
     assert {str(p): wrong for p in projects if (wrong := rule_files.wrong_types(rule_files._read_project(p)))} == {}
+    assert rule_files.wrong_types(rule_files._read_project(WRONG_ON_PURPOSE))
 
 
 @real_kicad
