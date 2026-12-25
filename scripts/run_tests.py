@@ -1,6 +1,7 @@
 """One targeted test run, under the lock that all worktrees of this repository share (issue 569).
 
     python <worktree>/scripts/run_tests.py [--wait S] [--timeout S] <paths and pytest options>
+    python <worktree>/scripts/run_tests.py --changed [--limit S] [--base REV] [--wait S] [--timeout S]
 
 Runs ``<shared interpreter> -m pytest -n 4 --dist worksteal <arguments>`` from the root of the worktree this script lies in
 (paths are relative to it), with that worktree's ``src`` first on the path, and prints the evidence, the
@@ -20,6 +21,12 @@ Exit code: pytest's own, or
   (``--collect-only``, all skipped), the counts of selected tests and results differ, a worker crashed, the
   run was stopped early or the log holds an ``INTERNALERROR``, or the lock or the log could not be used;
 - 124: the ``--timeout`` was reached; a stopped run is no result.
+
+``--changed`` (issue 676) chooses the tests itself: those that reach what differs from the merge base with
+``origin/main``, uncommitted and new files included, the ones most likely to notice first, up to ``--limit`` seconds
+(``scripts/changed_tests.py`` says how). It collects the suite for that, about 20 s. The tests that reach the change
+and did not run are counted per file, and named in the file it prints. Without a usable table it says ``FALLBACK``
+and runs the changed test files and the quick guard checks only.
 
 The defaults for the wait and the time limit fit together into the 600 s limit of an agent's foreground command.
 """
@@ -43,7 +50,52 @@ import batch_gate as gate
 BUSY, NOT_COUNTED, TIMEOUT = 75, 76, 124
 
 
-def _run(python: str, args: list[str], timeout: float, fd: int) -> int:
+GUARDS = ("tests/test_ratchets.py", "tests/test_tool_registry.py", "tests/test_description_gate_wording.py",
+          "tests/test_output_gate_wording.py", "tests/test_write_guard.py", "tests/test_usage_log.py")  # CLAUDE.md P6
+OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
+                  "tests/test_skill_tool_names.py", "tests/test_wiki.py")
+
+
+def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str | None, limit: float) -> list[str] | str:
+    """The pytest arguments for the change, or why nothing can run. Prints the choice."""
+    import changed_tests
+
+    root = gate.ROOT
+    base = gate._git("rev-parse", "--verify", f"{base}^{{commit}}", root=root) if base else gate._git("merge-base", "HEAD", "origin/main", root=root)
+    paths = changed_tests.changed_paths(root, base)
+    print(f"change: {len(paths)} file(s) since {base[:9]}")
+    if not paths:
+        return "nothing differs"
+    rc = runner([python, "-m", "pytest", "--collect-only", "-q", "-m", "not network", "-p", "no:cacheprovider"], env, root,
+                gate.COLLECT_TIMEOUT_S, log)
+    out = gate._read(log)
+    ids = gate.collected_ids(out)
+    if rc != 0 or not ids:
+        print("\n".join(out.splitlines()[-30:]))
+        return f"the suite could not be collected (pytest exit code {rc})"
+    new = changed_tests.Tree(root)
+    try:
+        choice = changed_tests.choose(root, changed_tests.Tree(root, base), new, paths, ids, limit)
+    except ValueError as exc:
+        print(f"FALLBACK: {exc}. Only the changed test files and the quick guard checks run. Choose the rest by hand: the files"
+              f" nearest to the change and, for a changed tool, its cases (-k <tool>) in {' '.join(OVER_ALL_TOOLS)}")
+        files = {p for p in paths if changed_tests.is_test_file(p)} | set(GUARDS)
+        return sorted(files & new.names) or "no changed test file and no quick guard check is here"
+    print("\n".join(changed_tests.report(choice)))
+    names = log.with_name(f"{log.stem}-not-run.log")
+    names.write_text("\n".join([
+        f"# reach the change: {len(choice.not_run)}", *choice.not_run,
+        f"# may reach it, and why: {len(choice.may)}", *(f"{t}  # {choice.reasons[t]}" for t in choice.may),
+        f"# no sign of the change in the table: {len(choice.no_sign)}", *choice.no_sign]) + "\n", encoding="utf-8")
+    print(f"not run, by name: {names}")
+    if not choice.chosen:
+        return "no test in the time limit reaches the change"
+    chosen = log.with_name(f"{log.stem}-chosen.log")
+    chosen.write_text("\n".join(choice.chosen) + "\n", encoding="utf-8")
+    return [f"@{chosen}"]
+
+
+def _run(python: str, args: list[str], timeout: float, fd: int, changed: tuple[str | None, float] | None = None) -> int:
     root = gate.ROOT
     env = {**os.environ, "PYTHONPATH": str(root / "src")}
     env.pop("PYTEST_ADDOPTS", None)
@@ -66,6 +118,12 @@ def _run(python: str, args: list[str], timeout: float, fd: int) -> int:
         print(f"NOT COUNTED: boardproof does not come from {root / 'src'}; nothing ran")
         return NOT_COUNTED
 
+    if changed:
+        more = _changed(python, runner, env, log, *changed)
+        if isinstance(more, str):
+            print(f"NOT COUNTED: {more}; nothing ran")
+            return NOT_COUNTED
+        args = [*args, *more]
     print(f"log: {log}", flush=True)
     rc = runner([python, "-m", "pytest", "-n", "4", "--dist", "worksteal", *args], env, root, timeout, log)
     out = gate._read(log)
@@ -92,19 +150,27 @@ def main(argv: list[str] | None = None) -> int:
                                  epilog="Every other argument goes to pytest.")
     ap.add_argument("--wait", type=float, default=120, help="seconds to wait for a busy lock (default 120)")
     ap.add_argument("--timeout", type=gate._timeout, default=420, help="seconds the tests may take (default 420)")
+    ap.add_argument("--changed", action="store_true", help="choose the tests that reach the difference to origin/main")
+    ap.add_argument("--limit", type=gate._timeout, default=240, help="with --changed: seconds the chosen tests may take by their"
+                    " measured times (default 240)")
+    ap.add_argument("--base", help="with --changed: compare with this commit instead of the merge base with origin/main")
     args, rest = ap.parse_known_args(argv)
     if not 0 <= args.wait < math.inf:
         ap.error("--wait must be a finite number of seconds, 0 or more")
     paths = [p for p in (gate.ROOT / a.split("::")[0] for a in rest if a) if os.path.exists(p)]  # Path.exists raises on a long -k
     if any(not gate.inside(p, gate.ROOT) for p in paths) or any(a.startswith("@") for a in rest):
         ap.error("a path outside this worktree, or an @file that may name one (give an option's path as --option=PATH)")
-    if not paths:
+    if args.changed and rest:
+        ap.error("--changed chooses the tests itself: no path and no pytest option beside it")
+    if args.base and not args.changed:
+        ap.error("--base goes with --changed")
+    if not paths and not args.changed:
         ap.error("name at least one test path that exists in this worktree (the full suite is scripts/batch_gate.py)")
     signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))  # `timeout`: stop the tests too
     try:
         python = gate.default_python(gate.ROOT)
-        with gate.run_lock(gate.ROOT, f"run_tests.py {' '.join(rest)}", args.wait) as fd:
-            return _run(python, rest, args.timeout, fd)
+        with gate.run_lock(gate.ROOT, f"run_tests.py {' '.join(['--changed'] * args.changed + rest)}", args.wait) as fd:
+            return _run(python, rest, args.timeout, fd, (args.base, args.limit) if args.changed else None)
     except gate.LockBusy as exc:
         print(f"BUSY: waited {args.wait:g} s, nothing ran. The lock is held by: {exc}")
         return BUSY

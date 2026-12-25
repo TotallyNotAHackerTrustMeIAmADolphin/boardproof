@@ -85,7 +85,7 @@ Use an issue with no results of an earlier run on it: a second result of a shard
 What the lines mean: `docs/TESTING.md`, "The suite shared between containers".
 
 **The text for a session that only runs a shard.** The manager fills in `<sha>`, `<branch>` (that holds the sha), `<k>`, `<n>` and
-`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time (`CLAUDE.md` P5), so n is at most 8.
+`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time, beside the ticket sessions (`CLAUDE.md` P5), so n is at most 8.
 The 90 minutes fit n = 8, where the gate ends after 81 minutes at worst; for a smaller n take the worst case the gate prints at its start.
 
 > Run one shard of the full test suite and post its result. Change no file, commit nothing, push nothing, start no agent.
@@ -121,9 +121,8 @@ it when the newest verdict is CLEAN and names the full sha of the branch head. O
    reviewer reviews it first and the verdict is posted; otherwise post the size of the diff and go on.
 2. In a clean checkout of `main` equal to `origin/main`: `git merge --squash` of the exact reviewed
    head (after a conflict: of the merge commit from step 1).
-3. If that tree is the same as the tested head's, run nothing. Otherwise run the ticket's own tests, the
-   quick guard checks and lint, then, in the time left (`CLAUDE.md` P6), the tests of code that `main`
-   changed and the ticket touches. A run that hits a time limit is no pass: split it, and
+3. If that tree is the same as the tested head's, run nothing. Otherwise run
+   `python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6). A run that hits a time limit is no pass: split it, and
    never push on it. On a failure
    outside `scripts/known-red.txt`: do not push, post it as a comment.
 4. One commit with the ticket number and the test counts. Push `main`, never with force. Close the

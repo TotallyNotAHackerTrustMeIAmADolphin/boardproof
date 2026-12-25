@@ -1,0 +1,335 @@
+"""Issue 676: the tests of a change, chosen by what they reach (``scripts/changed_tests.py``,
+``scripts/run_tests.py --changed``). A made-up repository with a made-up table; the real suite is not touched."""
+
+from __future__ import annotations
+
+import importlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests._hermetic_git import apply_hermetic_env, run_git
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+ct = importlib.import_module("changed_tests")
+reach = importlib.import_module("reach_table")
+
+CORE = '''"""Core."""
+import functools
+import json
+LIMIT = 3
+DOUBLE = LIMIT * 2
+
+def used(x):
+    """Text."""
+    return x
+
+def limited(x):
+    return x < DOUBLE
+
+def outer():
+    def inner(a=1):
+        """Inner text."""
+        return a
+    return inner
+
+class Box:
+    size = 1
+    def grow(self):
+        return self.size
+    @property
+    def two(self): return 1
+    @two.setter
+    def two(self, value): self.size = value
+
+def holds():
+    class Inner:
+        def deep(self): return 5
+    return Inner
+
+for n in (1, 2):
+    def looped(): pass
+
+try:
+    def guarded(): pass
+except ImportError:
+    pass
+'''
+FILES = {
+    "src/boardproof/__init__.py": "", "src/boardproof/core.py": CORE,
+    "src/boardproof/user.py": "from boardproof import core\ndef calls():\n    return core.used(1)\n",
+    "docs/A.md": "a\n", "docs/B.md": "b\n",
+    "tests/test_a.py": "def test_one(): pass\ndef test_two(): pass\n",
+    "tests/test_spy.py": "from boardproof import core\ndef test_spy(monkeypatch): monkeypatch.setattr(core, 'used', None)\n",
+    "tests/test_names.py": "# reads docs/B.md through a helper\ndef test_text(): pass\n",
+}
+IDS = ["tests/test_a.py::test_one", "tests/test_a.py::test_two", "tests/test_spy.py::test_spy", "tests/test_names.py::test_text"]
+
+
+def git(root, *args):
+    return run_git("-C", str(root), *args, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    apply_hermetic_env(monkeypatch, identity=True)
+    root = tmp_path / "repo"
+    for name, text in FILES.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    git(root, "init", "-q")
+    commit(root)
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return root
+
+
+def commit(root):
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "c")
+
+
+def changed(root, **edits):
+    """The changes after replacing text: file -> (old, new), ``None`` as old writes the whole file."""
+    for name, (old, new) in edits.items():
+        path = root / name
+        path.write_text(new if old is None else path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    return ct.changes(ct.Tree(root, "HEAD"), ct.Tree(root), ct.changed_paths(root, "HEAD"))
+
+
+C = "src/boardproof/core.py"
+
+
+@pytest.mark.parametrize("old,new,functions,names,imports,unplaced", [
+    ("return x\n", "return x + 1\n", {"used"}, set(), set(), set()),
+    ("return x\n", "# why\n    return x\n", set(), set(), set(), set()),
+    ('"""Text."""', '"""Other."""', {"used"}, {"used"}, set(), set()),
+    ("def used(x)", "def used(x, y=0)", {"used"}, {"used"}, set(), set()),
+    ("(a=1)", "(a=2)", {"outer", "outer.<locals>.inner"}, set(), set(), set()),
+    ("return a\n", "return -a\n", {"outer.<locals>.inner"}, set(), set(), set()),
+    ("LIMIT = 3", "LIMIT = 4", set(), {"LIMIT"}, set(), set()),
+    ("size = 1", "size = 2", set(), {"Box"}, set(), set()),
+    ("import json\n", "", set(), set(), {"json"}, set()),
+    ('"""Core."""', '"""Kern."""', set(), {"__doc__"}, set(), set()),
+    ("return 1\n", "return 2\n", {"Box.two"}, set(), set(), set()),
+    ("return 5\n", "return 6\n", {"holds.<locals>.Inner.deep"}, set(), set(), set()),
+    ("except ImportError", "except ValueError", set(), set(), set(), {C}),
+    ("LIMIT = 3", "LIMIT = 3\nprint()", set(), set(), set(), {C}),
+    ("LIMIT = 3", "LIMIT = = 3", set(), set(), set(), {C}),
+], ids=["body", "comment", "docstring", "signature", "inner default", "inner body", "constant", "class value", "import",
+        "module docstring", "getter beside a setter", "class in a function", "except type", "loose statement", "no python"])
+def test_a_change_becomes_functions_and_names(repo, old, new, functions, names, imports, unplaced):
+    ch = changed(repo, **{C: (old, new)})
+    assert (ch.functions, ch.names, ch.imports, ch.unplaced, ch.files) == (
+        {f"{C}::{f}" for f in functions}, {(C, n) for n in names}, {(C, n) for n in imports}, unplaced, {C})
+
+
+def test_a_new_file_changes_its_folder_too(repo):
+    ch = changed(repo, **{"docs/NEW.md": (None, "n"), "tests/test_new.py": (None, "def test_n(): pass\n")})
+    (repo / "docs/deep/er").mkdir(parents=True)
+    assert changed(repo, **{"docs/deep/er/X.md": (None, "x")}).listed == {"docs/", "docs/deep/", "docs/deep/er/", "tests/"}, "up to a folder both have"
+    assert ch.files == {"docs/NEW.md", "tests/test_new.py"} and ch.listed == {"docs/", "tests/"} and ch.new_tests == {"tests/test_new.py"}
+
+
+def test_a_name_counts_for_what_mentions_it_also_through_another_name(repo):
+    mentions = ct.Mentions(ct.Tree(repo))
+    assert mentions.of([(C, "LIMIT")]) == {f"{C}::limited"}, "through DOUBLE"
+    assert mentions.of([(C, "used")]) == {"src/boardproof/user.py::calls", "tests/test_spy.py::test_spy"}, "a string in a test counts"
+    assert mentions.of([], [(C, "json")]) == set(), "an import counts in its own file"
+    (repo / "src/boardproof/__init__.py").write_text("from boardproof.core import used\n", encoding="utf-8")
+    (repo / "src/boardproof/user.py").write_text("import boardproof\ndef calls():\n    return boardproof.used(1)\n", encoding="utf-8")
+    assert ct.Mentions(ct.Tree(repo)).of([], [("src/boardproof/__init__.py", "used")]) == {"src/boardproof/user.py::calls"}, "taken from there"
+
+
+def pick(root, ch, tests, *, files=None, readers=(), once=(), unsure=(), ids=IDS, since=None, run_somewhere=True):
+    """``run_somewhere``: tests that are gone since ran each function, one each, so the table knows them all."""
+    functions = ch.functions | {f"{C}::{f}" for f in ct.parts(CORE).bodies} | {"src/boardproof/user.py::calls"}
+    gone = {f"tests/test_gone.py::t{n}": {f} for n, f in enumerate(sorted(functions))} if run_somewhere else {}
+    table = reach.Table("a" * 40, {t: set(r) for t, r in (gone | tests).items()}, files or {}, set(readers), set(once), set(unsure))
+    hit, own, may, notes = ct.candidates(ch, table, ct.Tree(root), ids, since or ct.Changes())
+    assert not (hit.keys() & may.keys() or own & (hit.keys() | may.keys()))
+    return hit, own, set(may), may
+
+
+NONE = dict.fromkeys(IDS, ())
+
+
+def test_a_constant_of_a_package_counts_for_what_takes_it_from_the_package(repo):
+    path = "src/boardproof/__init__.py"
+    (repo / path).write_text("LIM = 1\n", encoding="utf-8")
+    (repo / "src/boardproof/near.py").write_text("from . import LIM\ndef near(): return LIM\n", encoding="utf-8")
+    (repo / "tests/test_a.py").write_text("import boardproof as bp\ndef test_one(): bp.LIM\ndef test_two(): pass\n", encoding="utf-8")
+    (repo / "tests/test_spy.py").write_text("import boardproof\ntry:\n    def test_spy(monkeypatch): monkeypatch.setattr(boardproof, 'LIM', 2)\n"
+                                            "finally:\n    pass\n", encoding="utf-8")
+    assert ct.Mentions(ct.Tree(repo)).of([(path, "LIM")]) == {"src/boardproof/near.py::near", IDS[0], IDS[2]}
+
+
+def test_a_test_reaches_a_function_a_file_or_a_reader(repo):
+    ch = changed(repo, **{C: ("return x\n", "return -x\n"), "docs/A.md": ("a", "b")})
+    hit, own, may, _ = pick(repo, ch, NONE | {IDS[0]: {f"{C}::used"}, IDS[3]: {"src/boardproof/user.py::calls"}},
+                            readers={"src/boardproof/user.py::calls > docs/A.md"}, files={"tests/test_a.py": {"docs/A.md"}})
+    assert set(hit) == set(IDS) and own == may == set()
+    assert hit[IDS[0]] == {f"{C}::used": 1.0, "docs/A.md": 1.0} and hit[IDS[1]] == {"docs/A.md": 1.0}, "the collection reads for the file"
+    assert "src/boardproof/user.py::calls" in hit[IDS[3]], "the reader of a changed file"
+    assert "named in tests/test_spy.py::test_spy" in hit[IDS[2]], "it replaces the changed function and never runs it"
+
+
+INNER = {C: ("return a\n", "return -a\n")}
+
+
+@pytest.mark.parametrize("edit,tests,once,expected", [
+    ({"docs/A.md": ("a", "c")}, NONE | {IDS[1]: {"!python"}}, (), {IDS[1]}),
+    (INNER, NONE | {IDS[1]: {"!git"}}, (), {IDS[1]}),
+    (INNER, NONE | {IDS[1]: {"!kicad-cli"}}, (), set()),
+    ({"tests/data.kicad_x": (None, "d")}, NONE | {IDS[1]: {"!kicad-cli"}}, (), {IDS[1]}),
+    ({C: ("LIMIT = 3", "LIMIT = 4")}, NONE, {f"{C}::limited"}, set(IDS)),
+    ({C: ("    def grow", "    def visit_Call(self): pass\n    def grow")}, NONE, (), set(IDS)),
+    ({C: ("import json\n", "import json\nimport boardproof.user  # noqa\n")}, NONE, (), set(IDS)),
+    ({C: ("import json\n", "import json\nfrom boardproof.user import *\n")}, NONE, (), set(IDS)),
+    ({C: ("    def looped(): pass", "    def looped(): return 1")}, NONE, (), set(IDS)),
+    ({"tests/conftest.py": (None, "")}, NONE, (), set(IDS)),
+    ({"pyproject.toml": (None, "")}, NONE, (), set(IDS)),
+    ({"docs/B.md": ("b", "c")}, NONE, (), {IDS[3]}),
+    ({C: ("return a\n", "return -a\n")}, NONE | {IDS[1]: {"!python"}}, (), {IDS[1]}),
+    ({C: ("return a\n", "return -a\n")}, NONE | {IDS[1]: {reach.UNKNOWN}}, (), {IDS[1]}),
+    ({C: ("return a\n", "return -a\n")}, NONE, {f"{C}::outer.<locals>.inner"}, set(IDS)),
+    ({C: ("return a\n", "return -a\n")}, {t: () for t in IDS[1:]}, (), {IDS[0]}),
+    ({C: ("LIMIT = 3", "LIMIT = 3\nprint()")}, NONE, (), set(IDS)),
+], ids=["data for another process", "git", "kicad-cli and code", "kicad-cli and data", "constant once per process", "method found by its name", "import for its effect", "star import", "function in a loop", "conftest", "configuration", "named in the text", "another process", "recording failed", "once per process", "not in the table", "change at import"])
+def test_what_the_table_cannot_say_may_reach_the_change(repo, edit, tests, once, expected):
+    hit, own, may, _ = pick(repo, changed(repo, **edit), tests, once=once)
+    assert (hit, own, may) == ({}, set(), expected)
+
+
+def test_what_is_newer_than_the_table_may_reach_the_change(repo):
+    ch = changed(repo, **{C: ("return a\n", "return -a\n")})
+    assert pick(repo, ch, NONE, run_somewhere=False)[2] == set(IDS), "no test is recorded to run the changed function"
+    assert pick(repo, changed(repo, **{C: ("LIMIT = 3", "LIMIT = 4")}), NONE | {IDS[0]: {f"{C}::outer.<locals>.inner"}}, run_somewhere=False)[3][IDS[1]] == (
+        f"every test may: no test is recorded to run: {C}::limited"), "it only mentions the changed name"
+    case = "tests/test_names.py::test_text[new]"
+    assert pick(repo, ch, NONE, ids=[*IDS, case])[2] == {case}
+    since = ct.Changes(functions={"src/boardproof/user.py::calls"}, files={"src/boardproof/user.py"})
+    seen = NONE | {IDS[1]: {"src/boardproof/user.py::calls"}, "tests/test_gone.py::u": {"src/boardproof/user.py::calls"}}
+    assert pick(repo, ch, seen, since=since)[2] == {IDS[1]}
+    table = reach.Table("a" * 40, {t: set() for t in IDS})
+    assert set(ct.candidates(ch, table, ct.Tree(repo), IDS, None)[2]) == set(IDS), "the state of the table is not known"
+
+
+def test_a_kept_answer_hides_what_lies_behind_it_and_the_later_test_may_reach_it(repo):
+    ch = changed(repo, **{C: ("return a\n", "return -a\n")})
+    inner, keeper = f"{C}::outer.<locals>.inner", "src/boardproof/user.py::calls"
+    hit, _, may, _ = pick(repo, ch, NONE | {IDS[0]: {inner, keeper}, IDS[1]: {keeper}}, unsure={keeper, reach.LIMITS[0]})
+    assert (set(hit), may) == ({IDS[0]}, {IDS[1]})
+    assert pick(repo, ch, NONE | {IDS[0]: {inner}, IDS[1]: {keeper}}, unsure={keeper})[2] == set(), "nothing changed lies behind it"
+
+
+def test_a_python_file_that_left_may_reach_a_test_that_names_its_path(repo):
+    (repo / "tests/test_a.py").write_text("# asks for src/boardproof/user.py\ndef test_one(): pass\ndef test_two(): pass\n", encoding="utf-8")
+    commit(repo)
+    (repo / "src/boardproof/user.py").unlink()
+    may = pick(repo, changed(repo), NONE)[3]
+    assert {t for t, why in may.items() if why == "its file names a changed file"} == {IDS[0], IDS[1]}
+
+
+def test_changed_and_new_tests_are_the_tickets_own_and_a_new_case_reaches_what_its_function_does(repo):
+    ch = changed(repo, **{"tests/test_a.py": ("def test_one(): pass", "def test_one(): assert 1"), "tests/test_new.py": (None, "def test_n(): pass\n"),
+                          C: ("return x\n", "return -x\n")})
+    ids = [*IDS, "tests/test_new.py::test_n", "tests/test_names.py::test_text[new]"]
+    hit, own, may, _ = pick(repo, ch, NONE | {IDS[3]: {f"{C}::used"}}, ids=ids)
+    assert own == {IDS[0], "tests/test_new.py::test_n"} and may == set()
+    assert IDS[1] in hit and "tests/test_names.py::test_text[new]" in hit
+
+
+def test_a_kept_answer_hides_a_changed_file_too(repo):
+    keeper = "src/boardproof/user.py::calls"
+    ch = changed(repo, **{"docs/A.md": ("a", "c")})
+    assert pick(repo, ch, NONE | {IDS[0]: {"docs/A.md", keeper}, IDS[1]: {keeper}}, unsure={keeper})[2] == {IDS[1]}
+    assert pick(repo, ch, NONE | {"tests/test_gone.py::u": {"docs/A.md", keeper}, IDS[1]: {keeper}}, unsure={keeper})[2] == {IDS[1]}, (
+        "the test that met the change is gone")
+    assert pick(repo, ch, NONE | {IDS[1]: {keeper}}, files={"tests/test_gone.py": {"docs/A.md", keeper}}, unsure={keeper})[2] == {IDS[1]}, (
+        "a file met it while it was collected")
+
+
+def test_each_change_gets_a_test_before_one_change_gets_many_and_the_limit_holds():
+    many = {f"tests/test_m.py::test_{i}": {"a": 1.0} for i in range(6)}
+    hit = many | {"tests/test_x.py::rare": {"b": 1.0}, "tests/test_x.py::dear": {"a": 1.0, "b": 1.0}}
+    seconds = dict.fromkeys(many, 1.0) | {"tests/test_x.py::rare": 2.0, "tests/test_x.py::dear": 30.0, "own": 1.0, "maybe": 0.5, "maybe dear": 9.0}
+    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 1.0)  # 4 s on 4 workers, no test over 1 s
+    assert out.chosen[0] == "own" and out.seconds <= 4 and all(seconds[t] <= 1.0 for t in out.chosen)
+    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 3.0)
+    assert "tests/test_x.py::rare" in out.chosen[:3], "the change that nothing else covers"
+    assert out.seconds <= 12 and out.chosen[-1] == "maybe" and out.may == ["maybe dear"] and out.not_run == ["tests/test_x.py::dear"]
+    everything = {*out.chosen, *out.not_run, *out.may}
+    assert everything == {*hit, "own", "maybe", "maybe dear"}, "nothing is left out without a word"
+
+
+def test_a_test_without_a_time_costs_the_average_of_its_function_or_file_or_of_all():
+    seconds = {"tests/a.py::f[1]": 1.0, "tests/a.py::f[2]": 3.0, "tests/a.py::g": 8.0}
+    ids = ["tests/a.py::f[1]", "tests/a.py::f[3]", "tests/a.py::h", "tests/b.py::x"]
+    assert list(ct.cost(seconds, ids).values()) == [1.0, 2.0, 4.0, 4.0]
+
+
+# --------------------------------------------------------------------------- run_tests.py --changed
+
+
+@pytest.fixture
+def runnable(repo):
+    for name in ("run_tests.py", "batch_gate.py", "changed_tests.py", "reach_table.py"):
+        (repo / "scripts").mkdir(exist_ok=True)
+        shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
+    (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
+    (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
+    (repo / ct.SECONDS).parent.mkdir(parents=True)
+    (repo / ct.SECONDS).write_text("file,test,seconds,part,result\ntests/test_a.py,test_one,0.1,1,ran\n", encoding="utf-8")
+    commit(repo)
+    table = reach.Table(git(repo, "rev-parse", "HEAD"), {t: set() for t in IDS} | {IDS[0]: {f"{C}::used"}})
+    (repo / "evals/suite_times/reach.json.xz").write_bytes(reach.dump(table))
+    commit(repo)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
+
+
+def run(repo, *args):
+    done = subprocess.run([sys.executable, str(repo / "scripts/run_tests.py"), *args], capture_output=True, text=True, timeout=90,
+                          env={**os.environ, "BOARDPROOF_PYTHON": sys.executable})
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_changed_runs_the_choice_and_names_the_rest(runnable):
+    path = runnable / C
+    path.write_text(path.read_text(encoding="utf-8").replace("return x\n", "return -x\n"), encoding="utf-8")
+    rc, out = run(runnable, "--changed")
+    assert rc == 0 and "2 passed" in out, out
+    assert "1 commit(s) before HEAD; 0 of the 4 tests are not in it" in out and "reaches: 2 (test_a 1, test_spy 1)" in out
+    rc, out = run(runnable, "--changed", "--limit", "0.01")
+    assert rc == 76 and "no test in the time limit reaches the change; nothing ran" in out, "never the whole suite instead"
+    names = Path(re.search(r"not run, by name: (\S+)", out)[1]).read_text(encoding="utf-8").splitlines()
+    assert {t for t in names if not t.startswith("#")} == set(IDS), "every collected test is named"
+    (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
+    rc, out = run(runnable, "--changed")
+    assert "FALLBACK: no table of what the tests reach" in out and "Choose the rest by hand" in out and "chosen:" not in out
+    assert rc == 76 and "nothing ran" in out, "none of the lists' files is here, and that never means the whole suite"
+
+
+def test_changed_without_a_change_or_with_a_path_runs_nothing(runnable):
+    assert run(runnable, "--changed")[0] == 76
+    assert run(runnable, "--changed", "-k", "one")[0] == 2, "it would narrow the choice unseen"
+    (runnable / "tests/test_broken.py").write_text("import nothing_like_this\n", encoding="utf-8")
+    rc, out = run(runnable, "--changed")
+    assert rc == 76 and "the suite could not be collected" in out and "chosen:" not in out
+    assert run(runnable, "--changed", "tests/test_a.py")[0] == 2
+    assert run(runnable, "--base", "HEAD", "tests/test_a.py")[0] == 2
+
+
+def test_a_table_of_a_commit_that_this_clone_does_not_hold_rules_nothing_out(runnable, tmp_path):
+    other = tmp_path / "table"
+    other.write_bytes(reach.dump(reach.Table("a" * 40, {t: set() for t in IDS})))
+    (runnable / "docs/A.md").write_text("new", encoding="utf-8")
+    choice = ct.choose(runnable, ct.Tree(runnable, "HEAD"), ct.Tree(runnable), ["docs/A.md"], IDS, 60, other)
+    assert "which this clone does not hold: its age is unknown" in choice.notes[0]
+    assert {t for t, why in choice.why.items() if why == "may reach"} == set(IDS) and choice.no_sign == []

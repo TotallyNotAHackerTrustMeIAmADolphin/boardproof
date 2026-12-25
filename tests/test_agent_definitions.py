@@ -297,11 +297,11 @@ def test_p6_is_the_one_list_of_targeted_tests():
     for sentence in (
         "Budget: 10 minutes of test time per ticket for all stages together (before the review, the reviews, the landing), "
         "`critical` tickets too (owner, 2026-12-24: \"10 minutes should be all tests.\")",
-        "Order, until the time is used up: (1) the ticket's own tests (the test files it "
-        "adds or changes, plus those that cover its acceptance items); (2) the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
-        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py`, `tests/test_write_guard.py`, "
-        "`tests/test_usage_log.py` and `scripts/lint_gate.py`; (3) for a ticket that",
-        "(4) the files nearest to the change, best first.",
+        "**Before the review, and on the merged tree when it differs:** `python scripts/run_tests.py --changed` and `scripts/lint_gate.py`.",
+        "prints how old the table is and what did not run; those lines go into the Answer.",
+        "(the change reaches more than the limit holds), ask the manager for a full run on the branch head; the manager decides.",
+        "`FALLBACK` in its output means no usable table: it then runs the changed test files and the quick guard checks (`GUARDS` in "
+        "`scripts/run_tests.py`), and names what to add by hand.",
         "While building, only the tests of the code being changed; after a fix, only the tests of the fixed lines.",
         "When the whole suite keeps its time limit (issue 650), a ticket runs it once before the merge instead of these lists.",
         "Nothing that passed runs again on the same tree, by anybody.",
@@ -319,20 +319,17 @@ def test_p6_is_the_one_list_of_targeted_tests():
 
 def test_p6_lists_the_files_that_go_over_every_registered_tool():
     # Issue 582: a tool ticket that skipped them left a test red on `main` twice on 2026-12-23.
-    p6 = _claude_answer("P6")
-    listed = p6.split("the files that go over every registered tool:", 1)[1].split("(4)", 1)[0]
-    files = re.findall(r"`(tests/\w+\.py)`", listed)
-    # Issue 654: test_write_guard.py and test_usage_log.py scan all of `src/`, so they are quick guard checks.
+    # Since issue 676 the list is what `run_tests.py --changed` names when it has no table.
+    wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
+    files = re.findall(r'"(tests/\w+\.py)"', wrapper.split("OVER_ALL_TOOLS = (", 1)[1].split(")", 1)[0])
     assert files == ["tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
                      "tests/test_skill_tool_names.py", "tests/test_wiki.py"]
     assert [f for f in files if not (ROOT / f).is_file()] == []
-    assert ("(3) for a ticket that adds or changes a tool or its description, the cases of the changed tools (`-k <tool>`; "
-            "a file without cases per tool runs whole) in the files that go over every registered tool:") in p6
 
 
 def test_p6_names_the_interpreter_of_both_systems():
     p6 = _claude_answer("P6")
-    assert "`<main checkout>/.venv/bin/python -m pytest -n 4 <paths>`" in p6
+    assert "`<main checkout>/.venv/bin/python -m pytest -n 4 --dist worksteal <paths>`" in p6
     assert "`<main checkout>/.venv/Scripts/python.exe`" in p6
 
 
@@ -342,7 +339,8 @@ def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
     p5 = _claude_answer("P5")
     for sentence in (
         "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 8 cloud "
-        "sessions work at a time, while the 5-hour window is below 90% (owner, 2026-12-24).",
+        "sessions work at a time, while the 5-hour window is below 90% (owner, 2026-12-24); the sessions that only run one shard "
+        "of a full run, at most 8, do not count (owner, 2026-12-25).",
         "are in `docs/WORKFLOW.md`, \"Sessions\" and \"Landing\".",
         "it writes no code, runs no tests, reviews nothing, merges nothing and pushes nothing (owner, 2026-12-22: "
         "\"You're now just the coordinator alright\";",
@@ -355,13 +353,10 @@ def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
         assert _norm(sentence) in p5, sentence
     # Issue 594: the settings default is `opus`, so P5 no longer asks for the model in every dispatch.
     assert "Pass `opus` in every dispatch" not in p5
-    # Issue 646: the Sonnet trial is one line of its own; deleting that line is the whole way back.
-    trial = [line for line in CLAUDE.read_text(encoding="utf-8").splitlines() if "sonnet" in line.lower()]
-    assert len(trial) <= 1
-    for line in trial:
-        assert line.startswith("  - Trial over five tickets (owner, 2026-12-24; to go back, delete this line): a session for a "
-                               "ticket without the label `critical` builds on Sonnet 5.6, effort medium;")
-        assert line.endswith("its reviewer stays on the newest Opus, effort medium.")
+    # Issue 580: the trial ended as a narrower rule, one line of its own.
+    rule = [line for line in CLAUDE.read_text(encoding="utf-8").splitlines() if "sonnet" in line.lower()]
+    assert len(rule) == 1 and "neither writes a KiCad file nor makes a statement about a board" in rule[0]
+    assert "unless it is `critical`; everything else on the newest Opus. The reviewer is always the newest Opus" in rule[0]
     assert "Dispatch each unblocked, unclaimed ticket as its own session (P5)." in _section(CLAUDE, "## Working convention")
     assert _norm("you also start the reviewer, post every report as a comment on the ticket and land the ticket after `LAND`") in _read(
         AGENTS / "builder.md")
@@ -374,11 +369,11 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
     # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`. Since issue 569 it runs
     # them through scripts/run_tests.py, which adds P6's `-n 4`.
     p6 = _claude_answer("P6")
-    listed = p6.split("quick guard checks:", 1)[1].split("(3)", 1)[0]
     script = "\n".join(line for line in (ROOT / "scripts" / "builder_check.sh").read_text(encoding="utf-8").splitlines()
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
-    assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, listed), "scripts/run_tests.py"])
+    guards = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8").split("GUARDS = (", 1)[1].split(")", 1)[0]
+    assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, guards), "scripts/lint_gate.py", "scripts/run_tests.py"])
     assert len(re.findall(paths, script)) == 8
     assert "-m pytest" not in script and " -n" not in script
     wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
@@ -500,8 +495,8 @@ def test_the_landing_steps_stand_in_the_workflow_doc_only():
         "If `origin/main` conflicts with the branch, merge `origin/main` into the branch",
         "more than 30 changed lines or holds new logic, the same reviewer reviews it first",
         "`git merge --squash` of the exact reviewed head",
-        "If that tree is the same as the tested head's, run nothing. Otherwise run the ticket's own tests, the quick guard "
-        "checks and lint, then, in the time left (`CLAUDE.md` P6), the tests of code that `main` changed and the ticket touches.",
+        "If that tree is the same as the tested head's, run nothing. Otherwise run "
+        "`python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6).",
         "A run that hits a time limit is no pass: split it, and never push on it.",
         "do not push, post it as a comment",
         "Push `main`, never with force.",

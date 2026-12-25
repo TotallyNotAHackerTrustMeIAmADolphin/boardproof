@@ -42,6 +42,12 @@ them", "We can start as many builders as we want now cause the hardware is not t
 usage window. Why it changed: the managing session does no work of its own any more, a cloud session cannot send it a
 message, and at most 6 sessions work at a time (issue 580).
 
+## The test order by hand, 2026-12-24 to 2026-12-25 (superseded by CLAUDE.md P6, issue 676)
+
+> Order, until the time is used up: (1) the ticket's own tests (the test files it adds or changes, plus those that cover its acceptance items); (2) the quick guard checks; (3) for a ticket that adds or changes a tool or its description, the cases of the changed tools in the files that go over every registered tool; (4) the files nearest to the change, best first.
+
+Landings that left `main` red under it, because a test elsewhere read the changed code: #610, #612, #613, #650 and #651. The trial of building tickets on Sonnet (2026-12-24) ended as the narrower rule in P5; its figures are on issue 580.
+
 ## Test lists, models and sessions before 2026-12-24 (superseded by CLAUDE.md P5, P6 and P10 and `docs/WORKFLOW.md`, issue 646)
 
 The builder, the reviewer and the landing each ran the whole targeted list, a tool ticket the whole of the files over every
