@@ -31,6 +31,7 @@ MORE = {
                                          ["gr_line", ["start", 0.8, 0], ["end", 0.8, 3], ["width", 0.4]]),
     "ring": forms._custom("circle", (0.2, 0.2), ["gr_circle", ["center", 0, 0], ["end", 1, 0], ["width", 0.2], ["fill", "no"]]),
     "two_axes_trapezoid": forms._pad("trapezoid", (2, 1), ["rect_delta", 0.3, 0.4]),
+    "one_axis_trapezoid": forms._pad("trapezoid", (1, 1), ["rect_delta", 0, 0.5]),  # the foreign pad of test_open_links
     "roundrect_default": forms._pad("roundrect", (2, 1)),
 }
 # the forms whose copper is only held by a box, never drawn exactly

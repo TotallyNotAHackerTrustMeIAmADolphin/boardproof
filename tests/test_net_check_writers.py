@@ -21,7 +21,7 @@ from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_ste
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
-from tests.test_net_propagation import V1, _base, _first_segment, _stub_kicad
+from tests.test_net_propagation import _base, _first_segment, _stub_kicad
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
 
@@ -170,8 +170,8 @@ def test_real_kicad_finds_v1_in_a_revision(tiny_tapeout, tmp_path):
     copy_fixture(tiny_tapeout.parent, out)
     rev = out / tiny_tapeout.name
     board = write_layer.load_pcb(rev)
-    # board-local mm, as add_traces passes them
-    board.add_trace(tuple(V1["start"]), tuple(V1["end"]), width=0.2, layer="F.Cu", net="VBUS")
+    # V1 of issue 332 in board-local mm, as add_traces passes them: the demo's outline starts at (56.5, 53.5)
+    board.add_trace((10.1525, 62.5), (9.7, 62.5), width=0.2, layer="F.Cu", net="VBUS")
     write_layer.save_pcb(board, rev)
     result = net_propagation.with_net_check({"status": "edited"}, tiny_tapeout, rev)
     assert result["status"] == "incomplete", result
