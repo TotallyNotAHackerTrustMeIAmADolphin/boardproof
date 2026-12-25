@@ -354,7 +354,7 @@ _HOME_PATH = re.compile(  # home-path ratchet: own pattern
     r"|[\"']HOME(?:DRIVE|PATH)?[\"']|\$\{?HOME\b",  # the variables, $HOME  # home-path ratchet: own pattern
     re.I,
 )
-_OWN_PATTERN_LINES = 27  # lines of this file ending in _OWN; pinned so the marker cannot spread
+_OWN_PATTERN_LINES = 28  # lines of this file ending in _OWN; pinned so the marker cannot spread
 
 # Files KiCad itself wrote, whose provenance fields record where they were saved. No test
 # reads these fields as a location, and hard rule 1 forbids removing them by hand. The hit
@@ -371,6 +371,9 @@ _TEST_DATA: dict[str, tuple[str, ...]] = {
     "test_census_whole.py": (
         'monkeypatch.setenv("HOME", str(mid.parent.parent))',  # home-path ratchet: own pattern
         '"a.", "$HOME", "{slash}b"',  # home-path ratchet: own pattern
+    ),
+    "test_suite_shards.py": (  # made-up paths that the test expects to be replaced by <path>
+        r'/home/someone/krt; and C:\\Users\\someone\\x gone',  # home-path ratchet: own pattern
     ),
 }
 

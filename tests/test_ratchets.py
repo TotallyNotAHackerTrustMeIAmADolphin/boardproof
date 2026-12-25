@@ -45,9 +45,11 @@ import re
 import sys
 import tomllib
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -2439,12 +2441,14 @@ FIX_TEST_WRITE = (
 
 
 @cache
-def _test_modules() -> dict[str, ast.Module]:
+def _test_modules() -> Mapping[str, ast.Module]:
+    """Read-only, because every test of a worker gets the same object: a test that added its probe to it turned
+    another red whenever it ran first (issue 677)."""
     modules = {}
     for path in sorted(TESTS.rglob("*.py")):
         rel = path.relative_to(TESTS).as_posix()
         modules[rel] = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    return modules
+    return MappingProxyType(modules)
 
 
 FIX_FAULT_CALL = (
@@ -2775,7 +2779,7 @@ def test_fault_scanners_follow_a_top_level_import_between_test_modules() -> None
     uses = [(s.function, s.kind) for s in scan(FaultHelperUseScanner, modules) if s.file == "test_probe.py"]
     assert uses == [("t", "unclassified _r")]
     # End to end, the reviewer's repro against the real tree.
-    real = _test_modules()
+    real = dict(_test_modules())
     real["test_probe_e2e.py"] = ast.parse(
         "from test_gate_field import faults as ff\ndef t(tmp_path):\n"
         "    ff.rewrite_bytes(tmp_path / 'x.kicad_pcb', lambda data: data.replace(b'GND', b'VCC'))\n"
