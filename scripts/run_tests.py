@@ -23,11 +23,18 @@ Exit code: pytest's own, or
 - 124: the ``--timeout`` was reached; a stopped run is no result.
 
 ``--changed`` (issue 676) chooses the tests itself: those that reach what differs from the merge base with
-``origin/main``, uncommitted and new files included, the ones most likely to notice first, up to ``--limit`` seconds
-(``scripts/changed_tests.py`` says how). It collects the suite for that, about 20 s. The tests that reach the change
+``origin/main``, uncommitted and new files included, the ones most likely to notice first, as many as are expected to
+run within ``--limit`` seconds of wall time (``scripts/changed_tests.py`` says how). ``--limit`` is also the deadline
+of that run (``--timeout``, if it is less), of a ``FALLBACK`` run too, which has no estimate. Collecting the suite and choosing come on top, about 25 s. The estimate behind the choice is measured for some hundred
+tests; for thousands it can miss, and the run then ends at its limit with exit code 124 and names every test without a
+result (issue 720). The tests that reach the change
 and did not run are counted per file, and named in the file it prints. Without a usable table it says ``FALLBACK``
 and runs the changed test files and the quick guard checks only. When anything runs, it adds ``ALWAYS``, the publishability
 check of the tracked files as they are staged or committed (issue 710): any change can bring a hit or an archive.
+
+A run that ends without a result for every selected test (the time limit, a signal such as ``timeout`` sends, a
+crash, an early stop) says so, counts what passed, failed, was skipped and did not run or finish, and names them all
+in the file it prints (issue 713). It is no pass.
 
 The defaults for the wait and the time limit fit together into the 600 s limit of an agent's foreground command.
 """
@@ -37,6 +44,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import json
 import math
 import os
 import signal
@@ -58,6 +66,58 @@ OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py",
                   "tests/test_skill_tool_names.py", "tests/test_wiki.py")
 
 
+def _progress(path: Path) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """(selected tests, test -> passed | failed | skipped for those that have a result, test -> failure text) of the
+    file that ``pytest_plugins/run_progress.py`` wrote. A test is finished at its teardown; a failure counts at once."""
+    selected: list[str] = []
+    phases: dict[str, dict[str, str]] = {}
+    texts: dict[str, str] = {}
+    for line in gate._read(path).splitlines() if path.exists() else []:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # the line that was being written when the run was stopped
+        if "selected" in entry:
+            selected = entry["selected"]
+            continue
+        phases.setdefault(entry["id"], {})[entry["when"]] = entry["outcome"]
+        if entry["text"]:
+            texts[entry["id"]] = entry["text"]
+    done = {}
+    for test, seen in phases.items():
+        if "failed" in seen.values():
+            done[test] = "failed"
+        elif "teardown" in seen:
+            done[test] = "skipped" if "skipped" in seen.values() else "passed"
+    return selected, done, texts
+
+
+def _partial(log: Path, chosen: list[str], stopped: bool) -> None:
+    """Names what passed, failed and did not run, when a selected test has no result or the run was ``stopped``."""
+    selected, done, texts = _progress(log.with_name(f"{log.stem}-progress.log"))
+    selected = selected or chosen
+    selected += [t for t in done if t not in selected]
+    kinds = {kind: [t for t in selected if done.get(t) == kind] for kind in ("passed", "failed", "skipped")}
+    kinds["did not run or finish"] = [t for t in selected if t not in done]
+    if not stopped and not (selected and kinds["did not run or finish"]):
+        return
+    if not selected:
+        print("partial run: stopped before the tests were collected, none ran")
+        return
+    print(f"partial run of {len(selected)} selected tests: " + ", ".join(f"{len(tests)} {kind}" for kind, tests in kinds.items()))
+    for test in kinds["failed"]:
+        print(f"FAILED {test}")
+    left: dict[str, int] = {}
+    for test in kinds["did not run or finish"]:
+        left[test.partition("::")[0]] = left.get(test.partition("::")[0], 0) + 1
+    if left:
+        print("did not run or finish, per file: " + ", ".join(f"{Path(f).stem} {n}" for f, n in left.items()))
+    names = log.with_name(f"{log.stem}-partial.log")
+    names.write_text("".join(f"# {kind}: {len(tests)}\n" + "".join(f"{t}\n" for t in tests) for kind, tests in kinds.items())
+                     + "".join(f"\n# failure of {t}\n{text}\n" for t, text in texts.items()), encoding="utf-8")
+    print(f"every test by name: {names}", flush=True)
+
+
 def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str | None, limit: float) -> list[str] | str:
     """The pytest arguments for the change, or why nothing can run. Prints the choice."""
     import changed_tests
@@ -77,20 +137,17 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
         return f"the suite could not be collected (pytest exit code {rc})"
     new = changed_tests.Tree(root)
     try:
-        choice = changed_tests.choose(root, changed_tests.Tree(root, base), new, paths, ids, limit)
+        choice = changed_tests.choose(root, changed_tests.Tree(root, base), new, paths, ids, limit, always=[ALWAYS])
     except ValueError as exc:
         print(f"FALLBACK: {exc}. Only the changed test files and the quick guard checks run. Choose the rest by hand: the files"
               f" nearest to the change and, for a changed tool, its cases (-k <tool>) in {' '.join(OVER_ALL_TOOLS)}")
         files = {p for p in paths if changed_tests.is_test_file(p)} | set(GUARDS)
         always = [ALWAYS] if ALWAYS in ids and ALWAYS.partition("::")[0] not in files else []
         return sorted(files & new.names) + always or "no changed test file and no quick guard check is here"
-    if choice.chosen and ALWAYS in ids and ALWAYS not in choice.chosen:
-        for left in choice.not_run, choice.may, choice.no_sign:
-            if ALWAYS in left:
-                left.remove(ALWAYS)
-        choice.chosen.append(ALWAYS)
-        choice.why[ALWAYS] = "always"
-        choice.notes.append(f"always: {ALWAYS} (about 6 s, not in the seconds below)")
+    if choice.why.get(ALWAYS) == "always":
+        choice.notes.append(f"always: {ALWAYS}")
+    elif choice.chosen and ALWAYS in ids and ALWAYS not in choice.chosen:
+        choice.notes.append(f"always: does not fit the limit: {ALWAYS}")
     print("\n".join(changed_tests.report(choice)))
     names = log.with_name(f"{log.stem}-not-run.log")
     names.write_text("\n".join([
@@ -101,13 +158,13 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
     if not choice.chosen:
         return "no test in the time limit reaches the change"
     chosen = log.with_name(f"{log.stem}-chosen.log")
-    chosen.write_text("\n".join(choice.chosen) + "\n", encoding="utf-8")
+    chosen.write_text("\n".join(changed_tests.run_order(choice.chosen, ids)) + "\n", encoding="utf-8")
     return [f"@{chosen}"]
 
 
 def _run(python: str, args: list[str], timeout: float, fd: int, changed: tuple[str | None, float] | None = None) -> int:
     root = gate.ROOT
-    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root / "src"), str(root / "scripts" / "pytest_plugins")])}
     env.pop("PYTEST_ADDOPTS", None)
     log_dir = Path(tempfile.gettempdir()) / "boardproof-test-runs"
     if gate.inside(log_dir, root):
@@ -128,18 +185,35 @@ def _run(python: str, args: list[str], timeout: float, fd: int, changed: tuple[s
         print(f"NOT COUNTED: boardproof does not come from {root / 'src'}; nothing ran")
         return NOT_COUNTED
 
+    chosen: list[str] = []
     if changed:
-        more = _changed(python, runner, env, log, *changed)
+        base, limit = changed
+        timeout = min(limit, timeout)  # the choice is made for it, and the run ends at it
+        try:
+            more = _changed(python, runner, env, log, base, timeout)
+        except BaseException:
+            print("STOPPED while choosing: no test ran, no result", flush=True)
+            raise
         if isinstance(more, str):
             print(f"NOT COUNTED: {more}; nothing ran")
             return NOT_COUNTED
         args = [*args, *more]
+        if more[0].startswith("@"):
+            chosen = Path(more[0][1:]).read_text(encoding="utf-8").splitlines()
     print(f"log: {log}", flush=True)
-    rc = runner([python, "-m", "pytest", "-n", "4", "--dist", "worksteal", *args], env, root, timeout, log)
+    args = ["-p", "run_progress", *args]
+    env["BOARDPROOF_PROGRESS"] = str(log.with_name(f"{log.stem}-progress.log"))
+    try:
+        rc = runner([python, "-m", "pytest", "-n", "4", "--dist", "worksteal", *args], env, root, timeout, log)
+    except BaseException:
+        print("STOPPED from outside: no result")
+        _partial(log, chosen, stopped=True)
+        raise
     out = gate._read(log)
     rootdir, summary = gate.rootdir(out), gate.final_summary(out)
     print(f"rootdir: {rootdir}")
     print("\n".join(gate._summary_lines(out) or out.splitlines()[-1 if summary else -40:]))
+    _partial(log, chosen, stopped=rc is None)
     if rc is None:
         print(f"TIMEOUT after {timeout:g} s: no result, split the run")
         return TIMEOUT
@@ -161,8 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wait", type=float, default=120, help="seconds to wait for a busy lock (default 120)")
     ap.add_argument("--timeout", type=gate._timeout, default=420, help="seconds the tests may take (default 420)")
     ap.add_argument("--changed", action="store_true", help="choose the tests that reach the difference to origin/main")
-    ap.add_argument("--limit", type=gate._timeout, default=240, help="with --changed: seconds the chosen tests may take by their"
-                    " measured times (default 240)")
+    ap.add_argument("--limit", type=gate._timeout, default=240, help="with --changed: wall seconds the run of the chosen tests"
+                    " may take; it is chosen for that and stopped there (default 240)")
     ap.add_argument("--base", help="with --changed: compare with this commit instead of the merge base with origin/main")
     args, rest = ap.parse_known_args(argv)
     if not 0 <= args.wait < math.inf:

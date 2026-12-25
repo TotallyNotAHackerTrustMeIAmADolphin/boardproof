@@ -50,7 +50,8 @@ def trees(tmp_path, monkeypatch):
     a, b = tmp_path / "a", tmp_path / "b"
     for d in ("scripts", "tests", "src/boardproof"):
         (a / d).mkdir(parents=True)
-    for name in ("run_tests.py", "batch_gate.py"):
+    (a / "scripts/pytest_plugins").mkdir()
+    for name in ("run_tests.py", "batch_gate.py", "pytest_plugins/run_progress.py"):
         shutil.copy(ROOT / "scripts" / name, a / "scripts" / name)
     (a / "src/boardproof/__init__.py").write_text("", encoding="utf-8")
     (a / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
@@ -312,6 +313,21 @@ def test_pytest_addopts_of_the_shell_is_ignored(trees, monkeypatch):
     assert rc == 0 and "1 passed" in out, out
 
 
+HANGS_AT_EXIT = """import atexit, time
+def pytest_configure(config):
+    if hasattr(config, "workerinput"):  # a worker, not the process that reports for the run
+        atexit.register(time.sleep, 30)
+"""
+
+
+def test_a_worker_that_does_not_exit_costs_seconds_and_not_the_run(trees):
+    # Issue 713: xdist waits 10 s by default, after every test has passed.
+    a, _ = trees
+    (a / "tests/conftest.py").write_text(HANGS_AT_EXIT, encoding="utf-8")
+    rc, out = finish(start(a, "--timeout", "8", "tests/test_ok.py"))
+    assert rc == 0 and "1 passed" in out, out
+
+
 def test_a_timeout_is_no_result_and_frees_the_lock(trees):
     a, b = trees
     rc, out = finish(start(a, "--timeout", "3", "tests/test_slow.py"))
@@ -388,7 +404,9 @@ def test_a_terminated_wrapper_stops_its_tests_and_frees_the_lock(trees):
     a, b = trees
     holder = slow_run(a)
     holder.send_signal(signal.SIGTERM)  # what `timeout` sends
-    assert finish(holder)[0] == 128 + signal.SIGTERM
+    rc, out = finish(holder)
+    assert rc == 128 + signal.SIGTERM
+    assert "STOPPED from outside: no result" in out and "1 did not run or finish" in out, out  # issue 713
     assert finish(start(b, "--wait", "0", "tests/test_ok.py"))[0] == 0
 
 

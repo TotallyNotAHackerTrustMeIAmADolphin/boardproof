@@ -259,13 +259,46 @@ def test_each_change_gets_a_test_before_one_change_gets_many_and_the_limit_holds
     many = {f"tests/test_m.py::test_{i}": {"a": 1.0} for i in range(6)}
     hit = many | {"tests/test_x.py::rare": {"b": 1.0}, "tests/test_x.py::dear": {"a": 1.0, "b": 1.0}}
     seconds = dict.fromkeys(many, 1.0) | {"tests/test_x.py::rare": 2.0, "tests/test_x.py::dear": 30.0, "own": 1.0, "maybe": 0.5, "maybe dear": 9.0}
-    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 1.0)  # 4 s on 4 workers, no test over 1 s
-    assert out.chosen[0] == "own" and out.seconds <= 4 and all(seconds[t] <= 1.0 for t in out.chosen)
-    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 3.0)
+    # Issue 713: the limit is the wall time of the run (start, files and the end of it included), no longer 4 x summed.
+    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 7.0)
+    assert out.chosen[0] == "own" and out.wall <= 7 and "tests/test_x.py::dear" in out.not_run
+    out = ct.order(hit, {"own"}, {"maybe": "x", "maybe dear": "x"}, seconds, 14.0)
     assert "tests/test_x.py::rare" in out.chosen[:3], "the change that nothing else covers"
-    assert out.seconds <= 12 and out.chosen[-1] == "maybe" and out.may == ["maybe dear"] and out.not_run == ["tests/test_x.py::dear"]
+    assert out.wall <= 14 and out.chosen[-1] == "maybe" and out.may == ["maybe dear"] and out.not_run == ["tests/test_x.py::dear"]
     everything = {*out.chosen, *out.not_run, *out.may}
     assert everything == {*hit, "own", "maybe", "maybe dear"}, "nothing is left out without a word"
+
+
+def test_many_short_tests_cost_their_files_and_their_number_and_long_ones_the_end_of_the_run():
+    # Issue 713: 1200 tests of 10 ms are 3 s on 4 workers by their seconds; their 400 files alone take far longer.
+    hit = {f"tests/test_{f}.py::test_{i}": {"a": 1.0} for f in range(400) for i in range(3)}
+    out = ct.order(hit, set(), {}, dict.fromkeys(hit, 0.01), 30.0)
+    files = len({t.partition("::")[0] for t in out.chosen})
+    assert 0 < len(out.chosen) < len(hit) and out.wall <= 30 and {*out.chosen, *out.not_run} == set(hit)
+    assert out.wall == pytest.approx(ct.estimate(len(out.chosen), files, out.seconds, 0.01))
+    assert ct.estimate(999, 100, 0, 0) == pytest.approx(2 + 0.02 * 100 + 3.5 + (0.0015 * 999 + 1.0 * 100) / 4)
+    # measured: 2011 short tests of 65 files had 146 to go after 29 s
+    assert ct.estimate(2011, 65, 19.2, 0.1) > 45
+    # inferred, not measured: 4000 tests of 346 files, 46 s recorded and 0.1 s each, need about 121 s (late module fixtures)
+    assert 121 <= ct.estimate(4000, 346, 46, 0.1) <= 130
+    # measured: 21 tests of 21 files, 197.9 s recorded and at most 17.4 s each, took 58.2 s
+    assert 58.2 <= ct.estimate(21, 21, 197.9, 17.4) <= 75
+
+
+@pytest.mark.parametrize("where,limit,chosen", [("reach", 240, True), ("may", 240, True), ("reach", 9, False)])
+def test_the_check_of_always_is_chosen_or_named(where, limit, chosen):
+    # Review 1 of issue 713: with nothing else chosen it was in no list at all.
+    guard, other = "g.py::check", "t.py::a"
+    hit = {guard: {"a": 1.0}} | ({} if chosen else {other: {"a": 1.0}})
+    reached, may = (hit, {}) if where == "reach" else ({}, dict.fromkeys(hit, "x"))
+    out = ct.order(reached, set(), may, {guard: 11.0, other: 0.1}, limit, [guard])
+    assert sorted(out.chosen + out.not_run + out.may) == sorted(hit) and (guard in out.chosen) is chosen
+    assert not chosen or out.why[guard] == "always"
+
+
+def test_the_tests_of_a_file_run_together_in_the_order_of_the_collection():
+    ids = ["a.py::1", "a.py::2", "b.py::1", "b.py::2"]
+    assert ct.run_order(["b.py::2", "a.py::2", "b.py::1", "a.py::1"], ids) == ["b.py::1", "b.py::2", "a.py::1", "a.py::2"]
 
 
 def test_a_test_without_a_time_costs_the_average_of_its_function_or_file_or_of_all():
@@ -279,8 +312,8 @@ def test_a_test_without_a_time_costs_the_average_of_its_function_or_file_or_of_a
 
 @pytest.fixture
 def runnable(repo):
-    for name in ("run_tests.py", "batch_gate.py", "changed_tests.py", "reach_table.py"):
-        (repo / "scripts").mkdir(exist_ok=True)
+    for name in ("run_tests.py", "batch_gate.py", "changed_tests.py", "reach_table.py", "pytest_plugins/run_progress.py"):
+        (repo / "scripts" / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
     (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
     (repo / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n", encoding="utf-8")
@@ -324,17 +357,52 @@ def test_changed_always_takes_the_publishability_check_along(runnable):
     assert guard.partition("::")[2] in (ROOT / "tests/test_gate_publishable.py").read_text(encoding="utf-8")
     file = runnable / "tests/test_gate_publishable.py"
     file.write_text("import pytest\n\n@pytest.mark.parametrize('n', range(9))\ndef test_other(n): pass\n\ndef test_the_real_tracked_files_are_publishable(): pass\n", encoding="utf-8")
+    rows = "".join(f"tests/test_gate_publishable.py,test_other[{n}],100,1,ran\n" for n in range(9))
+    rows += "".join(f"tests/{t},0.1,1,ran\n" for t in ("test_a.py,test_one", "test_a.py,test_two", "test_spy.py,test_spy"))
+    (runnable / ct.SECONDS).write_text("file,test,seconds,part,result\n" + rows +
+                                       f"tests/test_gate_publishable.py,{guard.partition('::')[2]},6,1,ran\n", encoding="utf-8")
     commit(runnable)
     git(runnable, "update-ref", "refs/remotes/origin/main", "HEAD")
     path.write_text(path.read_text(encoding="utf-8").replace("return -x\n", "return x + 0\n"), encoding="utf-8")
-    rc, out = run(runnable, "--changed", "--limit", "0.1")  # too short for all that may reach the change
+    rc, out = run(runnable, "--changed", "--limit", "30")  # too short for all that may reach the change (issue 713: wall time)
     assert rc == 0 and guard in Path(re.search(r"log: (\S+)\.log", out)[1] + "-chosen.log").read_text(encoding="utf-8").splitlines(), out
     assert "  always: 1 (test_gate_publishable 1)" in out
+    assert Path(re.search(r"log: (\S+)\.log", out)[1] + "-chosen.log").read_text(encoding="utf-8").startswith(guard), "first"
     rest = Path(re.search(r"not run, by name: (\S+)", out)[1]).read_text(encoding="utf-8")
     assert "test_other[8]" in rest and guard not in rest, "it is not in both lists"
+    # issue 713: at 14 s the recorded 6 s would fit (about 12 s of wall time), the measured 11 s do not (about 17 s)
+    rc, out = run(runnable, "--changed", "--limit", "14")
+    assert rc == 0 and f"does not fit the limit: {guard}" in out, out
+    assert f"\n{guard}  # " in Path(re.search(r"not run, by name: (\S+)", out)[1]).read_text(encoding="utf-8"), "named"
     (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
     rc, out = run(runnable, "--changed")
     assert "FALLBACK" in out and rc == 0 and "1 passed" in out, out
+
+
+def test_changed_ends_at_its_limit_and_names_what_passed_failed_and_did_not_run(runnable):
+    # Issue 713: the recorded times are wrong here (one test hangs), and the run still ends at --limit with a result.
+    (runnable / "tests/test_a.py").write_text("def test_one(): pass\ndef test_two(): assert 0, 'why two'\n", encoding="utf-8")
+    (runnable / "tests/test_spy.py").write_text("import time\ndef test_spy(): time.sleep(60)\n", encoding="utf-8")
+    (runnable / ct.SECONDS).write_text("file,test,seconds,part,result\ntests/test_a.py,test_one,0.01,1,ran\n"
+                                       "tests/test_spy.py,test_spy,0.1,1,ran\ntests/test_a.py,test_two,0.5,1,ran\n", encoding="utf-8")
+    choosing = runnable / "scripts/changed_tests.py"  # a shorter end, so that the test waits less
+    choosing.write_text(choosing.read_text(encoding="utf-8").replace("END_S = 3.5", "END_S = 1.0"), encoding="utf-8")
+    commit(runnable)
+    table = reach.Table(git(runnable, "rev-parse", "HEAD"), {t: {f"{C}::used"} for t in IDS[:3]} | {IDS[3]: set()})
+    (runnable / "evals/suite_times/reach.json.xz").write_bytes(reach.dump(table))
+    commit(runnable)
+    git(runnable, "update-ref", "refs/remotes/origin/main", "HEAD")
+    path = runnable / C
+    path.write_text(path.read_text(encoding="utf-8").replace("return x\n", "return -x\n"), encoding="utf-8")
+    rc, out = run(runnable, "--changed", "--limit", "6")
+    assert rc == 124 and "TIMEOUT after 6 s: no result" in out, out
+    assert "partial run of 3 selected tests: 1 passed, 1 failed, 0 skipped, 1 did not run or finish" in out, out
+    assert f"FAILED {IDS[1]}" in out and "did not run or finish, per file: test_spy 1" in out, out
+    names = Path(re.search(r"every test by name: (\S+)", out)[1]).read_text(encoding="utf-8")
+    assert f"# passed: 1\n{IDS[0]}\n# failed: 1\n{IDS[1]}\n" in names and f"# did not run or finish: 1\n{IDS[2]}\n" in names
+    assert "why two" in names, "the failure is not lost with the summary that never came"
+    chosen = Path(re.search(r"log: (\S+)\.log", out)[1] + "-chosen.log").read_text(encoding="utf-8").split()
+    assert chosen == IDS[:3], "by value the spy test comes second; the tests of a file run together"
 
 
 def test_changed_without_a_change_or_with_a_path_runs_nothing(runnable):

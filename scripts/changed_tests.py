@@ -15,7 +15,8 @@ in the history, without running anything:
    changed function or read a changed file. What the table cannot say makes a test "may reach", never "does not".
 4. **The order** (``order``): changed and new tests; then, one at a time, the test with the most weight per second,
    where a change counts less the more tests reach it and the more of them are chosen already, until the time is used
-   up; last, in the time left, the tests that may reach the change.
+   up; last, in the time left, the tests that may reach the change. The time is the wall time that ``estimate``
+   expects the run to take, and ``run_order`` puts the tests of a file together for the run (issue 713).
 5. **Every other test is counted and listed too**, as one without a sign of the change in the table. That is what the
    table shows, no proof: no test is left out without a word.
 
@@ -46,7 +47,19 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = Path("evals/suite_times/reach.json.xz")  # both relative to the tree's root
 SECONDS = Path("evals/suite_times/issue650_seconds_per_test.csv")
 WORKERS = 4
-LIMIT_S = 240.0  # what the chosen tests may take together, by their measured seconds on 4 workers
+LIMIT_S = 240.0  # the wall time the run of the chosen tests may take, as ``estimate`` expects it
+# Measured for issue 713 (a cloud container, 4 cores, -n 4; the figures are a comment there):
+START_S = 2.0  # until the first test: 2.4 s with tests from 21 files
+START_FILE_S = 0.02  # and 8.8 s with tests from 346: the workers collect each file
+TEST_S = 0.0015  # worker time between two tests
+END_S = 3.5  # after the last test: 1.3 s, and up to 2 s for the workers to exit (pytest_plugins/run_progress.py)
+ALWAYS_S = 11.0  # the check that run_tests.py always takes: the record lacks it, it took 10.9 s
+FILE_S = 1.0  # module fixtures, which the recorded seconds book on one test only: 110 s over 117 file starts
+# A module fixture built at the end of a run (a late file, or a worker that takes over the rest of another's) is waited
+# for in full, and the record shows its test with milliseconds. Without this term, runs of up to 893 tests ended inside
+# the estimate; 2011 tests (65 files) and 4000 (346 files) did not.
+LATE_S = 16.7  # the longest setup among the tests still running when the 4000 were stopped
+LATE_TESTS = 1000  # a step: a choice can stop at 999 tests with up to LATE_S of its limit unused
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -353,6 +366,7 @@ class Choice:
     no_sign: list[str] = field(default_factory=list)  # the table shows no way from them to the change, not run
     reasons: dict[str, str] = field(default_factory=dict)  # test that may reach it -> why that cannot be ruled out
     seconds: float = 0.0  # of the chosen tests, summed
+    wall: float = 0.0  # what ``estimate`` expects their run to take
     why: dict[str, str] = field(default_factory=dict)  # chosen test -> new | reaches | may reach | always (run_tests.py)
     notes: list[str] = field(default_factory=list)
 
@@ -494,18 +508,66 @@ def cost(seconds: dict[str, float], ids: Iterable[str]) -> dict[str, float]:
             for t in ids}
 
 
+def estimate(tests: int, files: int, summed: float, longest: float) -> float:
+    """The wall seconds of a run of ``tests`` tests from ``files`` files, grouped by file, whose recorded seconds are
+    ``summed`` and at most ``longest`` each. The last term is how far the last of the workers can run past their mean
+    when each takes the next test as it gets free (the bound of list scheduling); from ``LATE_TESTS`` tests on, ``LATE_S``
+    comes on top.
+
+    The estimate is measured for some hundred tests. For a choice of thousands it is an expectation that can miss: the
+    cost of a module fixture is in no record (issue 720). It is no upper bound; a run that misses it is stopped at
+    its limit and is no pass."""
+    if not tests:
+        return 0.0
+    work = summed + TEST_S * tests + FILE_S * files
+    late = LATE_S if tests >= LATE_TESTS else 0.0
+    return START_S + START_FILE_S * files + END_S + work / WORKERS + longest * (WORKERS - 1) / WORKERS + late
+
+
+def run_order(chosen: list[str], ids: list[str]) -> list[str]:
+    """``chosen`` as it has to run: the tests of a file together, so that its module fixtures are built once per
+    worker and not again at each change of file; the files by their first chosen test, and within a file in the
+    order of ``ids``, the collection."""
+    place = {t: n for n, t in enumerate(ids)}
+    files: dict[str, list[str]] = {}
+    for test in chosen:
+        files.setdefault(test.partition("::")[0], []).append(test)
+    return [t for tests in files.values() for t in sorted(tests, key=lambda t: place.get(t, len(place)))]
+
+
 def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str], seconds: dict[str, float],
-          limit: float) -> Choice:
-    """``limit`` is wall time; the seconds of the chosen tests together stay within ``limit * WORKERS``."""
+          limit: float, always: Iterable[str] = ()) -> Choice:
+    """``limit`` is wall time: ``estimate`` of the chosen tests stays within it. A test of ``always`` that fits it
+    alone has its time set aside first, and is chosen when any test is chosen or it is in ``reach`` or ``may`` itself.
+    One that does not fit is treated like every other test."""
     out = Choice()
-    budget = limit * WORKERS
+    files: set[str] = set()
+    longest = 0.0
+    count = 0
+
+    def add(test: str) -> None:
+        nonlocal longest, count
+        out.seconds += seconds[test]
+        longest = max(longest, seconds[test])
+        count += 1
+        files.add(test.partition("::")[0])
+
+    always = [t for t in always if t not in own and estimate(1, 1, seconds[t], seconds[t]) <= limit]
+    for test in always:
+        add(test)
+    asked: set[str] = set()  # those of ``always`` that are in one of the lists to choose from
 
     def take(test: str, why: str) -> bool:
-        if out.seconds + seconds[test] > budget or seconds[test] > limit:
+        if test in always:
+            asked.add(test)
+            return True
+        file = test.partition("::")[0]
+        if estimate(count + 1, len(files) + (file not in files), out.seconds + seconds[test],
+                    max(longest, seconds[test])) > limit:
             return False
         out.chosen.append(test)
         out.why[test] = why
-        out.seconds += seconds[test]
+        add(test)
         return True
 
     out.not_run += [t for t in sorted(own, key=lambda t: (seconds[t], t)) if not take(t, "new")]
@@ -540,6 +602,12 @@ def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str]
 
     # a reason of its own first, then what holds for every test
     out.may = [t for t in sorted(may, key=lambda t: (may[t].startswith(EVERYONE), seconds[t], t)) if not take(t, "may reach")]
+    if out.chosen or asked:
+        out.chosen[:0] = always  # first: a run that is stopped has done them
+        out.why |= dict.fromkeys(always, "always")
+        out.wall = estimate(count, len(files), out.seconds, longest)
+    else:
+        out.seconds = 0.0
     return out
 
 
@@ -555,7 +623,7 @@ def table_age(root: Path, sha: str) -> str:
 
 
 def choose(root: Path, old: Tree, new: Tree, paths: Iterable[str], ids: Iterable[str] | None, limit: float,
-           table_file: Path | None = None) -> Choice:
+           table_file: Path | None = None, always: Iterable[str] = ()) -> Choice:
     """ValueError when there is no usable table. ``ids`` None takes the tests of the table."""
     try:
         table = reach_table.load((table_file or root / TABLE).read_bytes())
@@ -570,8 +638,10 @@ def choose(root: Path, old: Tree, new: Tree, paths: Iterable[str], ids: Iterable
         since = None  # a shallow clone, or a table of another repository
     reach, own, may, notes = candidates(ch, table, new, ids, since)
     seconds = cost(read_seconds((root / SECONDS).read_text(encoding="utf-8")), ids)
-    out = order(reach, own, may, seconds, limit)
-    out.no_sign = [t for t in ids if t not in reach and t not in own and t not in may]
+    always = [t for t in always if t in seconds]
+    seconds |= {t: max(seconds[t], ALWAYS_S) for t in always}
+    out = order(reach, own, may, seconds, limit, always)
+    out.no_sign = [t for t in ids if t not in reach and t not in own and t not in may and t not in out.why]
     out.reasons = may
     unknown = sum(t not in table.tests for t in ids)
     out.notes = [f"table: {len(table.tests)} tests, {table_age(root, table.sha)}; {unknown} of the {len(ids)} tests are not in it",
@@ -595,7 +665,7 @@ def report(choice: Choice) -> list[str]:
         return ", ".join(f"{Path(f).stem} {n}" for f, n in first[:8]) + more
 
     kinds = {why: [t for t in choice.chosen if choice.why[t] == why] for why in ("new", "reaches", "may reach", "always")}
-    lines = [*choice.notes, f"chosen: {len(choice.chosen)} tests, {choice.seconds:.0f} s summed, about {choice.seconds / WORKERS:.0f} s on {WORKERS} workers"]
+    lines = [*choice.notes, f"chosen: {len(choice.chosen)} tests, {choice.seconds:.0f} s summed, about {choice.wall:.0f} s of wall time on {WORKERS} workers"]
     lines += [f"  {why}: {len(tests)} ({files(tests)})" for why, tests in kinds.items() if tests]
     lines.append(f"not run, reach the change: {len(choice.not_run)}" + (f" ({files(choice.not_run)})" if choice.not_run else ""))
     lines.append(f"not run, may reach it: {len(choice.may)}" + (f" ({files(choice.may)})" if choice.may else ""))
@@ -606,7 +676,7 @@ def report(choice: Choice) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--commit", required=True, help="a commit; its difference to its parent is the change")
-    ap.add_argument("--limit", type=float, default=LIMIT_S, help=f"seconds the chosen tests may take (default {LIMIT_S:g})")
+    ap.add_argument("--limit", type=float, default=LIMIT_S, help=f"wall seconds the chosen tests may take (default {LIMIT_S:g})")
     ap.add_argument("--table", type=Path, help=f"another table than {TABLE}")
     ap.add_argument("--find", nargs="*", default=[], help="say for each test id or part of one where it is in the choice")
     args = ap.parse_args(argv)
