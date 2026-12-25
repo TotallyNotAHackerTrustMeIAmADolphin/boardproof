@@ -213,14 +213,18 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
             continue
         if node.name == "via":
             at, size = node_xy(node, "at"), node_num(node, "size")
-            span = node.find("layers")
+            span = raw_geometry.child(node, "layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [layers[0], layers[-1]]
             if any(n not in layers for n in names) or len(names) < 2:
                 g.reasons.append(f"a via at {at} names layers {names} that the board lacks")
                 continue
             lo, hi = sorted(layers.index(n) for n in (names[0], names[-1]))
+            if raw_geometry.post_machined(node):
+                g.reasons.append(f"a via at {at} is counterbored or countersunk: the layers it still joins are not read")
+                continue
             disc = ellipse(at, (size, size), 0.0)
-            on = layers[lo: hi + 1]
+            gone = raw_geometry.drilled_out(node, layers)
+            on = [name for name in layers[lo: hi + 1] if name not in gone]
             for layer in on:
                 shapes[layer].append(("poly", disc))
             links.append((on, disc))

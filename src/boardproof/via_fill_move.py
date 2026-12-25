@@ -78,15 +78,19 @@ def _plan(pcb: Path) -> dict:
         if node.is_atom or node.name != "via":
             continue
         net = raw_geometry.net_name(node, table)
-        names = [str(v) for v in node.find("layers").values]
+        names = [str(v) for v in raw_geometry.child(node, "layers").values]
         lo, hi = sorted(board.index(n) for n in (names[0], names[-1]))
         span = board[lo: hi + 1]
+        gone = raw_geometry.drilled_out(node, board)  # a fill keeps off the via there
         zones = [(n, g) for n, g in scene.zones if g.net == net and not g.keepout]
-        zone_layers = [lay for lay in span if any(lay in raw_geometry.zone_copper_layers(g.layers, board) for _n, g in zones)]
+        zone_layers = [lay for lay in span if lay not in gone and any(lay in raw_geometry.zone_copper_layers(g.layers, board) for _n, g in zones)]
         if not zone_layers:
             continue
         x, y = node_xy(node, "at")
         row = {"uuid": raw_geometry.direct_uuid(node), "net": net, "at": [x, y], "layers": names, "locked": is_locked(node)}
+        if raw_geometry.post_machined(node):  # a fill keeps off it on layers that are not read here
+            incomplete.append(row | {"reason": "it is counterbored or countersunk: the layers a zone can still join it on are not read"})
+            continue
         unfilled = [lay for lay in zone_layers if not any(la == lay and n == net for la, n, _r in scene.fills)]
         if unfilled:
             incomplete.append(row | {"reason": f"zone of {net} with no stored fill on {', '.join(unfilled)}: refill the zones first"})
@@ -205,7 +209,8 @@ def _verify(tmp: Path, state: dict) -> dict:
             net = raw_geometry.net_name(node, table)
             zone_layers = {lay for z, g in scene.zones if g.net == net and not g.keepout for lay in raw_geometry.zone_copper_layers(g.layers, board)}
             lo, hi = sorted(board.index(n) for n in (m["layers"][0], m["layers"][-1]))
-            for lay in [la for la in board[lo: hi + 1] if la in zone_layers]:
+            gone = raw_geometry.drilled_out(node, board)
+            for lay in [la for la in board[lo: hi + 1] if la in zone_layers - gone]:
                 if not _inside(tuple(m["to"]), [r for la, n, r in scene.fills if la == lay and n == net]):
                     wrong.append(mm(name, f"via {m['uuid']} on {lay}", "inside the stored fill of its net", "outside"))
     except Exception as exc:  # noqa: BLE001

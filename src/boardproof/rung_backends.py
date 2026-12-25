@@ -347,8 +347,8 @@ def pour_zones(board: str | Path) -> list[dict]:
                 filled = any(n.name == "filled_polygon" for n in child.iter_all())
                 if child.find("keepout") is not None and not filled:
                     continue
-                layer = child.find("layer")
-                layers = child.find("layers")
+                layer = raw_geometry.child(child, "layer")
+                layers = raw_geometry.child(child, "layers")
                 first = (str(layer.values[0]) if layer is not None and layer.values
                          else (str(layers.values[0]) if layers is not None and layers.values else ""))
                 out.append({
@@ -764,7 +764,7 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
             micro = any(str(v) == "micro" for v in node.values if not hasattr(v, "children"))
             prefix, floors = ("microvia", ("min_microvia_diameter", "min_microvia_drill")) if micro else (
                 "via", _VIA_FLOOR_KEYS)
-            layers = node.find("layers")
+            layers = raw_geometry.child(node, "layers")
             layer = "-".join(str(v) for v in layers.values) if layers is not None else None
             checks = [("diameter", "size", f"{prefix}_diameter", floors[0]),
                       ("drill", "drill", f"{prefix}_drill", floors[1])]

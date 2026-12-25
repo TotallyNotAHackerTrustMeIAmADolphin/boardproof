@@ -511,7 +511,7 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
         for node in remove:
             root.children.remove(node)
         layers = [v for v in pad.layers if v not in _APERTURES]  # the windows open the mask and the paste
-        target.children[target.children.index(target.find("layers"))] = _node("layers", *(string(v) for v in layers))
+        target.children[target.children.index(raw_geometry.child(target, "layers"))] = _node("layers", *(string(v) for v in layers))
         new = _build(pad, one["plan"], spec)
         at = root.children.index(target) + 1
         root.children[at:at] = new

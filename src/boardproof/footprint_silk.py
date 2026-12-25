@@ -118,7 +118,7 @@ class _Pad:
             self.cy += ox * self.sin + oy * self.cos
         self.poly: list[Pt] | None = None
         chamfered = has_chamfer(pad)
-        layers = pad.find("layers")
+        layers = raw_geometry.child(pad, "layers")
         self.layers = [str(v) for v in layers.values] if layers is not None else []
         self.approximate: str | None = None
         self.radius = 0.0

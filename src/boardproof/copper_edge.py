@@ -58,7 +58,7 @@ def _copper(root: Any) -> list[dict]:
             sizes = [node.find("size")] + [s for ps in raw_geometry._children(node, "padstack")
                                            for lay in raw_geometry._children(ps, "layer") for s in raw_geometry._children(lay, "size")]
             r = max(raw_geometry.num(s.values[0], f"{what} size") for s in sizes) / 2
-            geom, layers = Point(_pt(node.find("at"), what)).buffer(r), [str(v) for v in node.find("layers").values]
+            geom, layers = Point(_pt(node.find("at"), what)).buffer(r), [str(v) for v in raw_geometry.child(node, "layers").values]
         else:
             pts = [_pt(node.find("start"), what), _pt(node.find("end"), what)]
             if node.name == "arc":

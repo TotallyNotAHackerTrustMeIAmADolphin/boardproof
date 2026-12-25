@@ -87,8 +87,8 @@ def _item_index(pcb: Path) -> dict[str, Any]:
         if node.is_atom or node.name not in {"segment", "arc", "via", "zone"}:
             continue
         uuid = raw_geometry.direct_uuid(node)
-        layer = node.find("layer")
-        layers = node.find("layers")
+        layer = raw_geometry.child(node, "layer")
+        layers = raw_geometry.child(node, "layers")
         names = [str(v) for v in (layer.values if layer is not None else layers.values if layers is not None else [])]
         point = None if node.name == "zone" else node.find("start")
         if point is None and node.name == "via":

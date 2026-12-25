@@ -156,14 +156,14 @@ class _Scene:
             self.reasons.append(f"{len(self.unflashed)} pad ring(s) are read as copper although KiCad draws them only where a track or via connects "
                                 f"(remove_unused_layers) or their layer is not resolved, so an area under one can be missed: "
                                 f"{', '.join(self.unflashed[:10])}{', ...' if len(self.unflashed) > 10 else ''}")
-        drawn = len(self.items)
+        sure: list[tuple[str, str, tuple]] = []
         for node in root.children:
             if node.is_atom or node.name not in ("segment", "arc", "via"):
                 continue
             net = raw_geometry.net_name(node, table)
             if node.name == "via":
                 at, size = cp.node_xy(node, "at"), cp.node_num(node, "size")
-                span = node.find("layers")
+                span = raw_geometry.child(node, "layers")
                 names = [str(v) for v in span.values] if span is not None and span.values else [board[0], board[-1]]
                 if len(names) < 2 or any(n not in board for n in names):
                     self.reasons.append(f"a via at {at} names layers {names} that the board lacks")
@@ -171,6 +171,11 @@ class _Scene:
                 lo, hi = sorted(board.index(n) for n in (names[0], names[-1]))
                 disc = cp.ellipse(at, (size, size), 0.0)
                 self.items += [(name, net, ("poly", disc)) for name in board[lo: hi + 1]]
+                if raw_geometry.post_machined(node):
+                    self.reasons.append(f"a via at {at} is counterbored or countersunk: the layers it still joins are not read")
+                    continue
+                gone = raw_geometry.drilled_out(node, board)
+                sure += [(name, net, ("poly", disc)) for name in board[lo: hi + 1] if name not in gone]
                 continue
             layer = cp.node_layer(node)
             if layer not in board:
@@ -178,8 +183,9 @@ class _Scene:
             pts = [cp.node_xy(node, "start"), cp.node_xy(node, "end")]
             if node.name == "arc":
                 pts = cp.arc_points(cp.node_xy(node, "start"), cp.node_xy(node, "mid"), cp.node_xy(node, "end"))
-            self.items.append((layer, net, ("line", pts, cp.node_num(node, "width"))))
-        self.sure = pads_of + self.items[drawn:]
+            sure.append((layer, net, ("line", pts, cp.node_num(node, "width"))))
+            self.items.append(sure[-1])
+        self.sure = pads_of + sure
         self._graphics(root, board)
         zone_nodes = [c for c in root.children if not c.is_atom and c.name == "zone"]
         self.zones = list(zip(zone_nodes, raw_geometry.read_zones(root)[: len(zone_nodes)], strict=True))

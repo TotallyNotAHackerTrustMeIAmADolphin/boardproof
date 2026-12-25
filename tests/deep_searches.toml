@@ -1,0 +1,485 @@
+# The calls in src/boardproof that search all descendants of a node for a token (tests/test_ratchets.py, DeepSearchScanner; issue 684).
+#
+# ["<file>"], then per function: { <token> = <count> }. "computed": a name that is not a literal; "passed on": the method without a call;
+# "<token> by helper": a literal handed to a function that searches for its parameter, matched
+# by its bare name (the three of raw_geometry and footprint_courtyard are raw_geometry._pair, which searches
+# nothing: it is handed the node that _one found).
+# Reviewed in issue 684 against the writer of KiCad 10.0.9: the token is the first of its name in every item asked, or the search
+# through the descendants is meant, or the value found deeper changes no answer. Union-finds and str.find with a computed argument are in
+# it too, because the scan does not know the type. A new reader takes raw_geometry.child. A count goes up only with a
+# reason in the ticket (FIX_DEEP in the test) and must go down when a call goes.
+
+["_self_check.py"]
+"_child_value" = { computed = 1 }
+
+["alignment_offsets.py"]
+"_pt" = { computed = 1 }
+"find_alignment_offsets" = { layer = 1, size = 1 }
+
+["board_outline.py"]
+"_courtyard_box" = { at = 1 }
+"_footprint_points" = { at = 1 }
+"_fp_transform" = { at = 1 }
+"_hole_extent_radius" = { computed = 1 }
+"_layer" = { layer = 1 }
+"_overlaps" = { name = 1, size = 1, width = 1 }
+"_pad_boxes" = { at = 1 }
+"_plan" = { name = 3 }
+"_table_libraries" = { name = 1, type = 1 }
+"_uuid" = { uuid = 1 }
+"_write" = { at = 1, attr = 1 }
+"_xy" = { computed = 1 }
+
+["board_tidiness.py"]
+"mini_diagonals" = { layer = 1 }
+
+["board_window.py"]
+"_items" = { size = 1, width = 1 }
+
+["changed_copper.py"]
+"_drill" = { drill = 1 }
+"_num" = { computed = 1 }
+"_read_items" = { layer = 3, name = 1 }
+
+["connector_pin_labels.py"]
+"_cached_outline" = { size = 1 }
+"_content" = { "passed on" = 1 }
+"_label_state" = { size = 2 }
+"_shape_geometry" = { "passed on" = 3 }
+
+["copper_edge.py"]
+"_copper" = { at = 1, end = 1, layer = 2, mid = 1, size = 1, start = 1, width = 1 }
+
+["copper_path_check.py"]
+"node_layer" = { layer = 1 }
+"node_num" = { computed = 1 }
+
+["copper_resistance.py"]
+"_Path._join" = { computed = 2 }
+"_Path.network" = { computed = 3 }
+"_stackup" = { layer = 1, type = 1 }
+
+["copper_shorts.py"]
+"find_copper_shorts" = { layer = 1, size = 1, width = 1 }
+
+["copper_width.py"]
+"_drill_sizes" = { drill = 1 }
+"_read_nets" = { layer = 1, net = 1 }
+"_wide_hole" = { size = 1 }
+"_zone_fills" = { name = 1 }
+
+["copper_width_compare.py"]
+"_Surroundings._track" = { computed = 1, width = 1 }
+
+["courtyard_rewrite.py"]
+"_board_as_kicad_reads" = { property = 1 }
+"_plan" = { layer = 2, uuid = 2 }
+"_reference" = { property = 1 }
+
+["critical_nets.py"]
+"_pt" = { computed = 1 }
+"_width" = { width = 1 }
+"report_critical_nets" = { layer = 1, uuid = 3 }
+
+["dangling_copper.py"]
+"_describe" = { layer = 1 }
+"_num" = { computed = 1 }
+"_uuid" = { uuid = 1 }
+"net_of_uuids" = { net = 1 }
+
+["default_class_nets.py"]
+"_read_board" = { width = 1 }
+
+["drc_compare.py"]
+"_uuids" = { iter_all = 1 }
+
+["drc_labels.py"]
+"_index" = { layer = 1 }
+"_points.xy" = { computed = 1 }
+
+["edge_loops.py"]
+"_layer" = { layer = 1 }
+"_uuid" = { uuid = 1 }
+"_xy" = { computed = 1 }
+
+["erc_sheets.py"]
+"_uuid_files" = { uuid = 2 }
+
+["fab_rules.py"]
+"_block_span" = { computed = 2 }
+
+["floating_connections.py"]
+"_atom" = { computed = 1 }
+
+["footprint_courtyard.py"]
+"_board_reference" = { property = 1 }
+"_copper_box" = { "rect_delta by helper" = 1 }
+"_crtyd_items" = { layer = 1 }
+"_pads" = { at = 1, pad = 1 }
+"apply_box" = { layer = 1 }
+"list_board" = { layer = 2 }
+
+["footprint_library_diff.py"]
+"_angle_of" = { at = 1 }
+"_point_local" = { at = 1 }
+"_position" = { at = 1 }
+
+["footprint_library_update.py"]
+"_fresh_uuid" = { uuid = 1 }
+"_pad_nets" = { uuid = 1 }
+"_plan" = { tstamp = 1 }
+"_rotate_at" = { at = 1 }
+"_to_board" = { angle = 2, at = 1 }
+"_verify" = { uuid = 1 }
+
+["footprint_silk.py"]
+"_Pad.__init__" = { at = 1, offset = 1, roundrect_rratio = 1, size = 1 }
+"_filled" = { fill = 1 }
+"_layer" = { layer = 1 }
+"_points" = { angle = 1, mid = 1 }
+"_trapezoid" = { rect_delta = 1 }
+"_width" = { width = 2 }
+"_xy" = { computed = 1 }
+"check" = { pad = 1 }
+
+["group_edit.py"]
+"_plan_move" = { computed = 1 }
+
+["group_lock.py"]
+"_plan" = { computed = 1 }
+
+["input_prep.py"]
+"_node_at" = { at = 1, start = 1 }
+"_node_layer" = { layer = 1 }
+"_node_uuid" = { uuid = 1 }
+"_write" = { layer = 1 }
+
+["isolation.py"]
+"_Copper._read" = { at = 1, name = 1, size = 1, width = 1 }
+"_existing_keepouts" = { computed = 3, name = 1 }
+
+["jog_straightening.py"]
+"_width" = { width = 1 }
+
+["manufacturing_profiles/compare.py"]
+"_pad_pth" = { drill = 1, offset = 1, shape = 1, size = 2 }
+"_placed_minima.number" = { computed = 1 }
+
+["measured_clearance.py"]
+"_item_index" = { at = 1, start = 1 }
+
+["model_paths.py"]
+"_embedded" = { name = 2 }
+"check_board" = { computed = 1 }
+
+["net_groups.py"]
+"_around" = { iter_all = 4 }
+"_fills" = { iter_all = 1 }
+"_renetted.places" = { iter_all = 1 }
+
+["net_propagation.py"]
+"_item_id" = { computed = 1 }
+"copper_nets" = { net = 1 }
+
+["orphan_footprints.py"]
+"_plan" = { uuid = 1 }
+
+["pad_stitching_vias.py"]
+"_flashed.flag" = { computed = 1 }
+
+["pad_vias.py"]
+"_machined" = { size = 1 }
+"_via.size" = { computed = 1 }
+
+["part_adoption.py"]
+"_pin_records.walk" = { name = 1 }
+"_pins.walk" = { name = 1 }
+"_scratch_board" = { layer = 1, mid = 1 }
+"_tail_intervals_mm" = { at = 1, size = 1 }
+
+["part_rotation_score.py"]
+"_Board.__init__" = { attr = 1 }
+
+["placement_anchor.py"]
+"_angle_nodes" = { angle = 2, at = 2 }
+"_courtyard_points" = { layer = 1 }
+"_drilled_box" = { drill = 1 }
+"_frame" = { at = 1 }
+"_frame.strip" = { at = 1 }
+"_local_points" = { end = 3, mid = 1, start = 2 }
+"_set_at" = { at = 1 }
+"cutout_boxes" = { layer = 2 }
+"read_parts" = { layer = 1 }
+"write_poses.edit" = { at = 1 }
+
+["pour_step.py"]
+"_copper_items" = { at = 1, computed = 1, layer = 1, size = 1, width = 1 }
+"_detach_pads" = { net = 1, pad = 1 }
+"_fill_findings" = { fill = 2, thermal_bridge_width = 1 }
+"_filled_rings" = { layer = 1, uuid = 1 }
+"_footprint_reference" = { property = 1 }
+"_net_names" = { pad = 1 }
+"_net_of" = { net = 1, net_name = 1 }
+"_node_key" = { uuid = 1 }
+"_pad_records" = { at = 2, pad = 1, size = 1, uuid = 1 }
+"_resolved_net" = { net = 1 }
+"_zone_info" = { layer = 1, uuid = 1 }
+"_zone_reach" = { clearance = 1, fill = 1, thermal_gap = 1 }
+
+["raw_geometry.py"]
+"_contour" = { computed = 1 }
+"_drill_offset" = { drill = 1, offset = 1 }
+"_entry_pieces" = { "rect_delta by helper" = 1 }
+"_extent" = { "rect_delta by helper" = 1 }
+"_on_edge_cuts" = { layer = 1 }
+"_outline_item" = { end = 1, mid = 1, start = 1 }
+"_outline_item.pt" = { computed = 1 }
+"_pad" = { drill = 1, offset = 1 }
+"_padstack" = { shape = 1 }
+"_side" = { layer = 1 }
+"_size" = { size = 1 }
+"_uuid" = { uuid = 1 }
+"_width" = { width = 2 }
+"_zone" = { name = 1, net = 1, net_name = 1 }
+"courtyard_extent" = { layer = 1 }
+"fill_read_wider_mm" = { computed = 1 }
+"net_name" = { net = 1 }
+"read_origins.point" = { computed = 1 }
+
+["redundant_copper.py"]
+"find_redundant_copper" = { layer = 1, size = 1, width = 1 }
+
+["reference_text_placement.py"]
+"_Shape.__init__" = { "passed on" = 2 }
+
+["report_nets.py"]
+"BoardNets.of_board" = { net = 1 }
+"uuids_on_several_nets" = { iter_all = 1 }
+
+["routers/kicad_placer_tools.py"]
+"_raw_board_origin" = { computed = 1, layer = 2, start = 1 }
+"_raw_poses" = { at = 1 }
+"_raw_reference" = { property = 1 }
+
+["routers/kicad_routing_tools.py"]
+"_copper_nets.same_layer" = { layer = 1 }
+
+["rung_backends.py"]
+"_anchor_kind" = { options = 1 }
+"_half_stroke" = { width = 1 }
+"_neck_network" = { layer = 1 }
+"_neck_pads" = { at = 2, layer = 1, pad = 1, size = 1 }
+"_npth_without_copper" = { drill = 1, offset = 1, size = 1 }
+"_pad_local_box" = { primitives = 1, size = 1 }
+"_pad_radius" = { layer = 1, shape = 1 }
+"_primitive_reach" = { computed = 1 }
+"_pts_item_reach" = { computed = 1 }
+"_raw_mm" = { computed = 1 }
+"_raw_xy" = { computed = 1 }
+"_shape_reach" = { offset = 1, primitives = 1, rect_delta = 1, size = 1 }
+"pour_zones.walk" = { iter_all = 1 }
+"under_width_items" = { layer = 1 }
+
+["schematic_import.py"]
+"_apply_symbol_link" = { attr = 1 }
+"_attr_flags" = { attr = 1 }
+"_build_inner" = { at = 1 }
+"_copper_items" = { net_name = 1 }
+"_dangling_net_reference" = { net = 1 }
+"_drc_without_pads" = { uuid = 1 }
+"_drop_net_numbers" = { net = 1, pad = 1 }
+"_fields_problem" = { layer = 1 }
+"_footprint_facts" = { at = 1 }
+"_islands" = { computed = 1, layer = 1 }
+"_islands.zone_shape" = { fill = 1, layer = 3 }
+"_item_shape" = { layer = 2 }
+"_item_shape.nums" = { computed = 1 }
+"_item_text" = { uuid = 1 }
+"_new_property" = { at = 1, layer = 1 }
+"_outline_bbox" = { computed = 1, end = 1, layer = 1 }
+"_pad_labels" = { uuid = 1 }
+"_read_lib_table" = { name = 1 }
+"_rename_copper" = { net = 1, net_name = 1 }
+"_shift_at" = { at = 1 }
+"_stale_net_evidence" = { net = 2 }
+"_swap_all" = { at = 1 }
+"_swap_footprint" = { at = 1, uuid = 2 }
+"_swap_plan" = { layer = 1 }
+"_sync_fields" = { attr = 1 }
+"_uuid_nets" = { net = 1, uuid = 1 }
+"_verify" = { at = 1, attr = 1 }
+
+["schematic_parity.py"]
+"_compare" = { uuid = 1 }
+"board_pads" = { attr = 1, uuid = 1 }
+"schematic_nets.text" = { computed = 1 }
+
+["schematic_readability.py"]
+"_Nets.union" = { computed = 2 }
+"_Nets.wire_at" = { computed = 1 }
+"_at" = { at = 1 }
+"_font_size" = { size = 1 }
+"_pair" = { computed = 1 }
+"_rule_unlabelled" = { computed = 1 }
+"_shape_label_box" = { shape = 1 }
+"_yes" = { computed = 1 }
+
+["sense_pairs.py"]
+"report_sense_pairs" = { layer = 1, net = 1, uuid = 3 }
+
+["sheet_editing.py"]
+"net_classes_of" = { name = 1 }
+"nets_from" = { name = 1 }
+
+["sheet_style.py"]
+"_Graph.__init__" = { computed = 1 }
+"_Graph.bus_names" = { computed = 1 }
+"_Graph.group" = { computed = 1 }
+"_Graph.piece" = { computed = 1 }
+"_Hierarchy.doubt" = { computed = 2 }
+"_Hierarchy.net" = { computed = 1 }
+"_Union.join" = { computed = 2 }
+"_local_label_in_block" = { computed = 1 }
+"_sense_net_join" = { computed = 2 }
+
+["silk_minimums.py"]
+"_is_hidden" = { hide = 1 }
+"_record" = { size = 1 }
+
+["silk_overlap.py"]
+"_hidden" = { hide = 1 }
+"_text_outline" = { end = 1, size = 2, start = 1 }
+
+["silk_text_proof.py"]
+"stored_uuids" = { iter_all = 1 }
+
+["silk_trim.py"]
+"_apply" = { computed = 2, uuid = 2 }
+"_plan_footprint" = { pad = 1 }
+
+["spice_compare.py"]
+"_logical_lines" = { computed = 1 }
+
+["stitching_vias.py"]
+"_verify" = { uuid = 2 }
+"_zone_fills" = { uuid = 1 }
+
+["symbol_libs.py"]
+"_rows" = { name = 1 }
+
+["testpoint_distance.py"]
+"_Board._zones.read" = { layer = 1 }
+
+["testpoint_placement.py"]
+"_named_by" = { iter_all = 1 }
+
+["testpoint_places.py"]
+"_last_x" = { iter_all = 1 }
+
+["testpoint_rule.py"]
+"read" = { computed = 2 }
+
+["thermal_via_pad.py"]
+"_existing" = { layer = 1 }
+"_pad_facts" = { drill = 1 }
+"_unread_form" = { drill = 1, offset = 1, options = 1, rect_delta = 1, size = 1 }
+
+["title_block.py"]
+"_read_netlist" = { name = 1 }
+
+["toolsets/placement.py"]
+"_graphic_node_bbox" = { end = 1 }
+"_graphic_node_layer" = { layer = 1 }
+"_graphic_node_net_name" = { net = 1 }
+"_graphic_node_points" = { computed = 1 }
+"_graphic_node_uuid" = { uuid = 1 }
+"_on_edge_cuts" = { layer = 1 }
+"_place_spec_problems" = { layer = 1 }
+"_plan_flips" = { layer = 1 }
+"_read_outline" = { mid = 1 }
+"_round_at_to_nm" = { at = 1 }
+"_xy" = { computed = 1 }
+
+["toolsets/routing.py"]
+"_copper_key" = { computed = 1, layer = 1, type = 1 }
+"_number" = { computed = 1 }
+"_round_new_copper_to_nm" = { computed = 1 }
+"_trace_report" = { layer = 1, width = 1 }
+"build.add_traces" = { uuid = 1 }
+
+["toolsets/schematic.py"]
+"_netlist_census" = { name = 2 }
+"_sheet_symbol_uuids" = { uuid = 3 }
+"_stale_instance_refs" = { uuid = 5 }
+"_stock_power_uuids" = { uuid = 1 }
+"_symbol_uuid" = { uuid = 1 }
+
+["track_bundles.py"]
+"report_track_bundles" = { layer = 1, net = 1, uuid = 3 }
+
+["track_detours.py"]
+"find_track_detours" = { layer = 1, size = 1 }
+
+["track_edit.py"]
+"_apply" = { computed = 2 }
+"_via_read" = { drill = 1, size = 1 }
+"layer" = { layer = 1 }
+"uuid" = { uuid = 1 }
+"xy" = { computed = 1 }
+
+["track_end_misses.py"]
+"find_track_end_misses" = { layer = 1 }
+
+["track_jogs.py"]
+"_ForeignCopper.__init__" = { layer = 1 }
+"_pt" = { computed = 1 }
+"_width" = { width = 1 }
+"find_track_jogs" = { layer = 1, size = 1, uuid = 3 }
+
+["track_merge.py"]
+"_apply" = { computed = 1 }
+"_plan" = { layer = 1, width = 1 }
+"_pt" = { computed = 1 }
+"_segment_ends" = { layer = 1 }
+
+["track_widening.py"]
+"_set_widths" = { width = 1 }
+"_width" = { width = 1 }
+
+["track_width_changes.py"]
+"find_track_width_changes" = { layer = 1, uuid = 3, width = 1 }
+
+["track_width_edit.py"]
+"_cut_fills" = { name = 1 }
+"_keep_islands" = { fill = 1 }
+"_plan" = { width = 1 }
+
+["verify_board.py"]
+"_fill_geometry" = { layer = 1 }
+"_is_teardrop" = { attr = 1, type = 1 }
+"_read_stored_fill" = { layer = 1, name = 1 }
+"_teardrop_key" = { attr = 1, layer = 1, net = 1, type = 1 }
+"_unclear_uuids" = { iter_all = 1 }
+"_zone_layer_names" = { layer = 1 }
+
+["via_contact.py"]
+"add_causes" = { net = 1 }
+
+["via_fill_move.py"]
+"_write" = { at = 1 }
+
+["via_reduction.py"]
+"_lock_others" = { computed = 1 }
+"_plan" = { net = 1 }
+"_uuid" = { uuid = 1 }
+
+["zone_islands.py"]
+"_graphic" = { fill = 1, type = 2, width = 2 }
+"_text_box" = { at = 1, size = 1 }
+"_zone_clearance" = { clearance = 1 }
+
+["zone_refill.py"]
+"_fill_points" = { layer = 1, uuid = 1 }
+"_transplant" = { fill = 2 }
+"_zone_uuids" = { uuid = 1 }
+"without_fill" = { fill = 1 }

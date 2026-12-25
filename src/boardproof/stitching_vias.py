@@ -196,7 +196,7 @@ def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
 def _read_via(node: Any, table: dict[int, str]) -> dict:
     x, y = node_xy(node, "at")
     return {"x": x, "y": y, "size": node_num(node, "size"), "drill": node_num(node, "drill"),
-            "layers": [str(v) for v in node.find("layers").values], "net": raw_geometry.net_name(node, table)}
+            "layers": [str(v) for v in raw_geometry.child(node, "layers").values], "net": raw_geometry.net_name(node, table)}
 
 
 def _verify(tmp: Path, state: dict) -> dict:

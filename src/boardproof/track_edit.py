@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, spec_check, write_layer
+from boardproof import checkpoint, raw_geometry, spec_check, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -266,7 +266,7 @@ def _via_read(node: Any, table: dict[int, str]) -> dict:
     kinds = [str(c.value) for c in node.children if c.is_atom]
     extra = sorted(c.name for c in node.children if not c.is_atom and c.name not in ("at", "size", "drill", "layers", "net", "uuid"))
     return {"uuid": uuid(node), "at": list(xy(node, "at")), "net": net_name(node, table), "size_mm": _r(node.find("size").values[0]),
-            "drill_mm": _r(node.find("drill").values[0]), "layers": [str(v) for v in node.find("layers").values],
+            "drill_mm": _r(node.find("drill").values[0]), "layers": [str(v) for v in raw_geometry.child(node, "layers").values],
             "type": " ".join(kinds) or "through", **({"extra": extra} if extra else {})}
 
 

@@ -635,7 +635,7 @@ def _overlaps(root: Any, holes: list[dict], geometry: list[dict] | None = None) 
                             "item": _uuid(node),
                             "name": label,
                             "net": raw_geometry.net_name(node, net_names),
-                            "layer": _layer(node),
+                            "layer": "/".join(str(v) for tag in ("layer", "layers") for v in getattr(raw_geometry.child(node, tag), "values", ())),
                         }
                     )
             elif node.name in ("segment", "arc"):

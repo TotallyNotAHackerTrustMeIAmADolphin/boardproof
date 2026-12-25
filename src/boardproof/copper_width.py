@@ -559,7 +559,7 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
         if node.name == "via":
             try:
                 at, size, drill = node_xy(node, "at"), node_num(node, "size"), node_num(node, "drill")
-                span = node.find("layers")
+                span = raw_geometry.child(node, "layers")
                 ends = [str(v) for v in span.values] if span is not None else []
                 lo, hi = sorted((layers.index(ends[0]), layers.index(ends[1])))
                 name = raw_geometry.net_name(node, table)
@@ -599,8 +599,8 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
             if net is None:
                 continue
             layer = node_layer(node)
-            if node.find("layer") is None and node.find("layers") is not None:  # with a solder mask opening
-                on = [str(v) for v in node.find("layers").values if str(v).endswith(".Cu")]
+            if node.find("layer") is None and raw_geometry.child(node, "layers") is not None:  # with a solder mask opening
+                on = [str(v) for v in raw_geometry.child(node, "layers").values if str(v).endswith(".Cu")]
                 layer = on[0] if len(on) == 1 else ""
             if node.name != "segment":
                 if layer in layers:

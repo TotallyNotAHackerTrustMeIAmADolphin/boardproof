@@ -34,7 +34,7 @@ NOT_CHECKED = [
     "A local (clearance) on a pad or footprint is not read: the result is incomplete and only shorts are listed there.",
     "Hole clearance (KiCad's hole_clearance: copper against a drilled hole) is not checked.",
     f"Arcs are measured as chords within {ARC_SAGITTA_MM} mm of the arc.",
-    "A via is copper on every layer of its (layers a b) span; unused-layer removal on vias is not read.",
+    "A via is copper on every layer of its (layers a b) span, also where a backdrill takes its ring; unused-layer removal on vias is not read.",
     "Not a DRC and not a verify_board verdict; only a verify_board PASS certifies a board.",
 ]
 
@@ -98,7 +98,9 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
             pad_nodes = [c for c in node.children if not c.is_atom and c.name == "pad"]
             for pad, pnode in zip(fp.pads, pad_nodes, strict=True):
                 label = f"{fp.reference or '?'}.{pad.number or '?'}"
-                if pnode.find("clearance") is not None or node.find("clearance") is not None:
+                # its own, the footprint's or that of a padstack layer; not the (options (clearance outline)) of a custom pad
+                holders = [node, pnode, *(la for ps in raw_geometry._children(pnode, "padstack") for la in raw_geometry._children(ps, "layer"))]
+                if any(raw_geometry.child(h, "clearance") is not None for h in holders):
                     local.add(label)
                 try:
                     pads.append((raw_geometry.net_name(pnode, table), label, pad))
@@ -126,7 +128,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                     raise raw_geometry.RawGeometryError("its per-layer padstack sizes are not read")
                 if size is None or not size.values:
                     raise raw_geometry.RawGeometryError("no (size d)")
-                span = [str(v) for v in (node.find("layers").values if node.find("layers") is not None else [])]
+                span = [str(v) for v in (raw_geometry.child(node, "layers").values if raw_geometry.child(node, "layers") is not None else [])]
                 if len(span) != 2 or not set(span) <= set(order):
                     raise raw_geometry.RawGeometryError(f"layers {span} are not two copper layers of the board")
                 i, j = sorted(order.index(x) for x in span)

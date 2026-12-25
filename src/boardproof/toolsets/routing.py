@@ -1022,7 +1022,7 @@ def _number(node: Any, tag: str, index: int = 0) -> float | None:
 def _copper_key(node: Any, nets: dict[int, str]) -> tuple:
     name = raw_geometry.net_name(node, nets)  # an unknown net form raises RawGeometryError
     if node.name == "via":
-        layers = node.find("layers")
+        layers = raw_geometry.child(node, "layers")
         kind = node.find("type")
         return ("via", _number(node, "at"), _number(node, "at", 1), _number(node, "size"), _number(node, "drill"),
                 tuple(str(v) for v in layers.values) if layers is not None else (),

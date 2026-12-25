@@ -980,7 +980,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
             polys.append(zone_shape(n, z))
             pts.append([])
             continue
-        layer = n.find("layer") if n.name != "via" else n.find("layers")
+        layer = n.find("layer") if n.name != "via" else raw_geometry.child(n, "layers")
         layers = tuple(str(v) for v in layer.values) if layer is not None else ()
         if n.name == "via":
             layers = span(layers)
@@ -1578,7 +1578,7 @@ def _item_shape(node: Any, board_layers: list[str]) -> tuple[list[str], float, l
         return [float(v) for v in child.values]
 
     if node.name == "via":
-        names = [str(v) for v in node.find("layers").values] if node.find("layers") is not None else []
+        names = [str(v) for v in raw_geometry.child(node, "layers").values] if raw_geometry.child(node, "layers") is not None else []
         ends = [board_layers.index(n) for n in names if n in board_layers]
         if len(ends) != 2:
             raise RawGeometryError(f"via {raw_geometry.direct_uuid(node)}: layers {names} are not two board copper layers")
@@ -1882,7 +1882,7 @@ def propose_schematic_import(
 def _set_quoted_child(fp: Any, name: str, value: str) -> None:
     from kicad_tools.sexp import SExp
 
-    old = fp.find(name)
+    old = raw_geometry.child(fp, name)  # a rule area in the footprint has a (sheetname) of its own
     if old is not None:
         fp.remove(old)
     fp.append(SExp.list(name, SExp.quoted_atom(value)))
@@ -1952,7 +1952,7 @@ def _verify(
             )
         for key in ("path", "sheetname", "sheetfile"):
             if spec.get("path"):
-                node = fp.find(key)
+                node = raw_geometry.child(fp, key)
                 got_v = str(node.values[0]) if node is not None and node.values else None
                 if got_v != spec[key if key == "path" else key]:
                     return (

@@ -142,7 +142,7 @@ def _via(node: Any, setup: dict, index: int) -> _Hole:
             raise RawGeometryError(f"{what}: ({name} {value}) is not positive")
         return value
 
-    layers = node.find("layers")
+    layers = raw_geometry.child(node, "layers")
     names = {str(v) for v in layers.values} if layers is not None else set()
     if len(names) != 2 or any(n not in ("F.Cu", "B.Cu") and not raw_geometry._is_inner(n) for n in names):
         raise RawGeometryError(f"{what}: its layers {sorted(names)} are not two copper layers")

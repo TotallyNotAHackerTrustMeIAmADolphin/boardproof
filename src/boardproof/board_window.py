@@ -87,7 +87,7 @@ def _pad_layers(pad: rg.PadGeometry, copper: list[str], what: str) -> set[str]:
 
 
 def _via_layers(node: Any, copper: list[str]) -> set[str]:
-    child = node.find("layers")
+    child = rg.child(node, "layers")
     ends = [str(v) for v in (child.values if child is not None else [])]
     if len(ends) < 2 or any(e not in copper for e in ends[:2]):
         raise rg.RawGeometryError(f"via {track_edit.uuid(node)} has no readable (layers start end)")

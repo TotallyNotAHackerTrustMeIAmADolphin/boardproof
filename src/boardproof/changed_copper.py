@@ -237,7 +237,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
         if node.name == "via":
             at, size = _xy(node, "at"), _num(node, "size")
             item.at = at
-            span = node.find("layers")
+            span = raw_geometry.child(node, "layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [layers[0], layers[-1]]
             if names[0] not in layers or names[-1] not in layers:
                 raise raw_geometry.RawGeometryError(f"via {item.uuid} names layers {names} that the board lacks")
@@ -272,7 +272,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             ring = [(raw_geometry.num(p.values[0], "fill x"), raw_geometry.num(p.values[1], "fill y")) for p in pts.children if not p.is_atom and p.name == "xy"]
             if len(ring) >= 3:
                 item.shapes.append((str(layer.values[0]), Polygon(ring).buffer(0), 0.0))
-        stated = [str(v) for tag in ("layer", "layers") for found in [node.find(tag)] if found is not None for v in found.values]
+        stated = [str(v) for tag in ("layer", "layers") for found in [raw_geometry.child(node, tag)] if found is not None for v in found.values]
         try:
             declared = set(raw_geometry.zone_copper_layers(stated, layers))
         except raw_geometry.RawGeometryError as exc:

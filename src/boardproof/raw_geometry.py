@@ -287,6 +287,35 @@ def _children(node: Any, name: str) -> list[Any]:
     return [c for c in node.children if not c.is_atom and c.name == name]
 
 
+def child(node: Any, name: str) -> Any | None:
+    """The first direct child ``name`` of ``node``, or None: the token of the item itself.
+
+    ``node.find(name)`` of ``kicad_tools`` searches all descendants. KiCad writes tokens of the same name deeper, some before
+    the item's own: the ``(layers)`` of a ``(backdrill ...)`` before those of its via or pad, the ``(layer)`` of a via's
+    padstack or a zone's fill, the ``(sheetname)`` of a rule area in a footprint (issue 684)."""
+    return next((c for c in node.children if not c.is_atom and c.name == name), None)
+
+
+def drilled_out(node: Any, stack: list[str]) -> set[str]:
+    """The copper layers of ``stack`` that the ``(backdrill ...)`` and ``(tertiary_drill ...)`` of a via take: from the first
+    to the last layer each names, as ``PCB_VIA::IsBackdrilledOrPostMachined``. No ring is left there
+    and no zone joins it; KiCad's connectivity still joins a track that ends there, and its DRC reports that track."""
+    out: set[str] = set()
+    for name in ("backdrill", "tertiary_drill"):
+        for drill in _children(node, name):
+            ends = _strings(drill, "layers")
+            if len(ends) != 2 or not set(ends) <= set(stack):
+                raise RawGeometryError(f"the layers {list(ends)} of a ({name} ...) are not two copper layers of the board")
+            i, j = sorted(stack.index(e) for e in ends)
+            out.update(stack[i: j + 1])
+    return out
+
+
+def post_machined(node: Any) -> bool:
+    """Whether a counterbore or countersink widens the hole: how many layers it takes depends on the stackup, not read here."""
+    return bool(_children(node, "front_post_machining") or _children(node, "back_post_machining"))
+
+
 def at_of(node: Any, what: str) -> tuple[float, float, float]:
     own = _children(node, "at")  # direct children only: find() also returns a nested pad's or text's (at)
     at = own[0] if own else None
@@ -999,7 +1028,7 @@ def read_pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
 
 
 def _rratio(pad: Any, what: str) -> float:
-    node = pad.find("roundrect_rratio")
+    node = child(pad, "roundrect_rratio")
     return num(node.values[0], f"{what} roundrect_rratio") if node is not None and node.values else 0.25
 
 
@@ -1216,7 +1245,7 @@ def _zone(node: Any, owner: Any) -> ZoneGeometry:
         net_text = ""
     layers: list[str] = []
     for tag in ("layer", "layers"):
-        found = node.find(tag)
+        found = child(node, tag)  # find("layer") would give the layer of a fill for a zone on several
         if found is not None:
             layers += [str(v) for v in found.values]
     polygons = _children(node, "polygon")

@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, kicad_cli, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, write_layer
 from boardproof.drc_limits import truncated_codes
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -72,7 +72,7 @@ def _describe(node: Any, table: dict[int, str]) -> dict:
             "kind": "via",
             "net": net_name(node, table),
             "at": _num(node, "at")[:2],
-            "layers": [str(v) for v in node.find("layers").values],
+            "layers": [str(v) for v in raw_geometry.child(node, "layers").values],
         }
     return {
         "kind": "track" if node.name == "segment" else "arc",

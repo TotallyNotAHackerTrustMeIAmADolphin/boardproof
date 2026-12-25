@@ -95,10 +95,13 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
             continue
         try:
             net = raw_geometry.net_name(node, table)
-            span = node.find("layers")
+            span = raw_geometry.child(node, "layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [copper[0], copper[-1]]
             lo, hi = sorted(copper.index(n) for n in (names[0], names[-1]))
-            vias.append((net, copper[lo: hi + 1], Polygon(ellipse(node_xy(node, "at"), (node_num(node, "size"),) * 2, 0.0))))
+            if raw_geometry.post_machined(node):
+                raise raw_geometry.RawGeometryError(f"the one at {node_xy(node, 'at')} is counterbored or countersunk: the layers it still joins are not read")
+            gone = raw_geometry.drilled_out(node, copper)
+            vias.append((net, [name for name in copper[lo: hi + 1] if name not in gone], Polygon(ellipse(node_xy(node, "at"), (node_num(node, "size"),) * 2, 0.0))))
         except Exception as exc:  # noqa: BLE001
             unreadable.append(f"via: {exc}")
     pads: list[tuple[str, str, bool, Any, Any, str]] = []  # net, layer, through-hole, copper surely there, all copper, name

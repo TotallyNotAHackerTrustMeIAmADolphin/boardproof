@@ -23,6 +23,9 @@ the frozen list in ``ratchets.toml`` (next to this file):
    ``kicad_tools`` called outside ``boardproof.write_layer``: they open a board or schematic without
    the file-version check (issue 213). The list starts empty; the readers are ``write_layer.load``,
    ``load_pcb`` and ``load_model``.
+   **Deep searches.** ``find``, ``find_all`` and ``iter_all`` of ``kicad_tools`` search all descendants. A call that asks for
+   one of ``DEEP_TOKENS``, a list chosen by hand from KiCad's writer (issue 684), or for a computed name, is listed per function with its count in
+   ``deep_searches.toml``. A new one reads the direct child with ``raw_geometry.child``.
 6. **Writing tools.** Every registered tool that is not annotated read-only is classified, and
    a classified tool may not be annotated read-only. A writing tool without a proven
    reload-and-compare self-check is listed, and only the tools frozen on 2026-10-19 may be.
@@ -1216,6 +1219,82 @@ TEXT_READERS = frozenset({"read_text", "read_bytes", "read"})
 ROOT_PACKAGES = ("kicad_tools", "boardproof")
 
 
+# The tokens of a via, pad, track, zone, footprint or graphic that readers ask for. KiCad writes some of them deeper in the item too
+# (docs/ARCHITECTURE.md, known facts, issue 684); for ``layers`` the list has no entry, and it stays that way.
+DEEP_TOKENS = frozenset(
+    {"layers", "layer", "size", "drill", "net", "net_name", "uuid", "at", "start", "mid", "end", "width", "name", "clearance", "sheetname",
+     "sheetfile", "path", "property", "pad", "attr", "type", "fill", "options", "primitives", "rect_delta", "roundrect_rratio", "locked",
+     "offset", "zone_connect", "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "thermal_bridge_angle", "thermal_gap", "thermal_bridge_width", "chamfer", "chamfer_ratio", "shape", "angle", "tstamp", "hide"}
+)  # fmt: skip
+# A choice of these that KiCad writes deeper before the item's own or without one, by hand and not complete (locked, offset and shape
+# can stand deeper as well): a call that hands one of them to a searching helper is listed too.
+SHADOWED_TOKENS = frozenset(
+    {"layers", "layer", "clearance", "sheetname", "options", "primitives", "rect_delta", "roundrect_rratio", "chamfer", "chamfer_ratio",
+     "zone_connect", "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "thermal_bridge_angle", "thermal_gap",
+     "thermal_bridge_width"}
+)  # fmt: skip
+DEEP_SEARCHES = Path(__file__).with_name("deep_searches.toml")
+FIX_DEEP = (
+    "read the item's own token with raw_geometry.child(node, name): find() also returns that of a descendant, such as the (layers) of a "
+    "(backdrill ...) before those of its via. Where the search through all descendants is meant, or KiCad writes the token nowhere deeper "
+    "(its writer decides, not a sample), raise the count in tests/deep_searches.toml and say so in the ticket."
+)
+
+
+@cache
+def _searching_helpers(trees: tuple[ast.Module, ...]) -> frozenset[str]:
+    """The names of the functions that hand one of their own parameters to ``find`` or ``find_all``."""
+    out = set()
+    for tree in trees:
+        for f in ast.walk(tree):
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own = {a.arg for a in [*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs]}
+                if any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in ("find", "find_all")
+                       and any(isinstance(a, ast.Name) and a.id in own for a in [*c.args, *(k.value for k in c.keywords)]) for c in ast.walk(f)):
+                    out.add(f.name)
+    return frozenset(out)
+
+
+class DeepSearchScanner(_Scanner):
+    """Every ``find`` / ``find_all`` call with a token of ``DEEP_TOKENS`` or a name that is not a literal, every ``iter_all`` call, and
+    each of the three methods passed on without a call (``get = node.find``). A function that searches for one of its own parameters is
+    a helper: a call, by its bare name, that hands it a literal of ``SHADOWED_TOKENS`` is listed as ``<token> by helper``. The receiver's type is not known: a union-find's ``find(i)``
+    counts as well. Not seen: the other tokens of ``DEEP_TOKENS`` handed to a helper, a helper imported under another name, a literal that reaches one through a variable, a
+    loop or a second helper. It catches accidents, not evasion: ``getattr`` with a string, or a walk over the descendants written out."""
+
+    METHODS = ("find", "find_all", "iter_all")
+
+    def __init__(self, file: str, modules: dict[str, ast.Module] | None = None) -> None:
+        super().__init__(file, modules)
+        self.helpers = _searching_helpers(tuple(self.modules.values()))
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in self.METHODS:
+            asked = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+            literal = isinstance(asked, ast.Constant)
+            if func.attr == "iter_all":
+                self.hit(node, "iter_all")
+            elif not literal:
+                self.hit(node, "computed")
+            elif asked.value in DEEP_TOKENS:
+                self.hit(node, str(asked.value))
+            self.visit(func.value)
+            for part in [*node.args, *(k.value for k in node.keywords)]:
+                self.visit(part)
+            return
+        if _call_name(func) in self.helpers:
+            for part in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(part, ast.Constant) and part.value in SHADOWED_TOKENS:
+                    self.hit(node, f"{part.value} by helper")
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self.METHODS:
+            self.hit(node, "passed on")
+        self.generic_visit(node)
+
+
 class DirectReadScanner(_Scanner):
     """Every way to open a KiCad file through ``kicad_tools`` without the write layer's version
     check (issue 213). Names are resolved to their dotted origin: every ``import`` and ``from ...
@@ -1609,6 +1688,45 @@ def test_high_level_saves_are_the_frozen_list() -> None:
 
 def test_no_board_or_schematic_is_opened_without_the_version_check() -> None:
     _assert_ratchet("Direct read", scan(DirectReadScanner), "direct_kicad_read", FIX_DIRECT_READ, by_code=True)
+
+
+def test_deep_searches_are_the_reviewed_list() -> None:
+    with DEEP_SEARCHES.open("rb") as fh:
+        listed = tomllib.load(fh)
+    assert not [f for f, functions in listed.items() if any(k.startswith("layers") for kinds in functions.values() for k in kinds)], (
+        "layers is asked of the direct children only")
+    frozen = {(file, function, kind): {"file": file, "function": function, "kind": kind, "count": count}
+              for file, functions in listed.items() for function, kinds in functions.items() for kind, count in kinds.items()}
+    problems = ratchet_failures(scan(DeepSearchScanner), frozen, fix=FIX_DEEP)
+    if problems:
+        pytest.fail(f"Deep-search ratchet ({DEEP_SEARCHES.name}):\n  " + "\n  ".join(problems), pytrace=False)
+
+
+def test_deep_search_scanner_catches_each_form() -> None:
+    text = """
+def f(node, names, other, raw_geometry):
+    node.find("layers")
+    node.find(name="layer")
+    [node.find(n) for n in names]
+    node.find("a").find_all("size")
+    get = node.find
+    list(node.iter_all())
+    node.find("solder_mask_margin")
+def token(node, tag):
+    return node.find(tag)
+def h(via, m):
+    token(via, "layers")
+    m.token(via, tag="layer")
+    token(via, "at")
+def g(node, raw_geometry):
+    node.find("polygon")
+    raw_geometry.child(node, "layers")
+    node.find_child("layers")
+"""
+    found = [(s.function, s.kind) for s in scan(DeepSearchScanner, {"probe.py": ast.parse(text)})]
+    assert sorted(found) == [
+        *(("f", kind) for kind in ("computed", "iter_all", "layer", "layers", "passed on", "size", "solder_mask_margin")),
+        ("h", "layer by helper"), ("h", "layers by helper"), ("token", "computed")]
 
 
 DIRECT_READ_RED = {

@@ -95,7 +95,7 @@ def _bounded(items: list[dict]) -> dict:
 
 
 def _names(node: Any, tag: str) -> list[str]:
-    child = node.find(tag)
+    child = raw_geometry.child(node, tag)
     return [str(v) for v in child.values] if child is not None else []
 
 

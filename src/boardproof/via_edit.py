@@ -91,7 +91,7 @@ def _find(edit: Mapping, index: int, vias: list[Any], table: dict[int, str]) -> 
 
 
 def _layers_of(via: Any, stack: list[str]) -> list[str]:
-    node = via.find("layers")
+    node = raw_geometry.child(via, "layers")
     names = [str(v) for v in node.values] if node is not None and node.values else [stack[0], stack[-1]]
     if names[0] not in stack or names[-1] not in stack:
         raise raw_geometry.RawGeometryError(f"via {te.uuid(via)} names layers {names} that the board lacks")

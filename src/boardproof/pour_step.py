@@ -179,7 +179,7 @@ def _zone_info(node: Any, table: dict[int, str] | None = None) -> dict | None:
         return None
     table = table or {}
     layers: list[str] = []
-    layers_node = node.find("layers")
+    layers_node = raw_geometry.child(node, "layers")
     layer_node = node.find("layer")
     if layers_node is not None:
         layers = [str(v) for v in layers_node.values]
@@ -987,7 +987,7 @@ def _copper_items(root: Any, plane_nets: set[str], table: dict[int, str]) -> lis
         if net not in plane_nets:
             continue
         if node.name == "via":
-            at, size, layers = node.find("at"), node.find("size"), node.find("layers")
+            at, size, layers = node.find("at"), node.find("size"), raw_geometry.child(node, "layers")
             if at is None or size is None:
                 continue
             items.append({

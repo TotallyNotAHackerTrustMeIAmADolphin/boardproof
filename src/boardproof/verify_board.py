@@ -1096,7 +1096,7 @@ _MIN_FILL_POINTS = 3
 
 def _zone_layer_names(zone: Any) -> list[str]:
     """The names in a zone's raw ``layers`` or ``layer``, as they stand in the file."""
-    node = zone.find("layers") if zone.find("layers") is not None else zone.find("layer")
+    node = raw_geometry.child(zone, "layers") if raw_geometry.child(zone, "layers") is not None else zone.find("layer")
     return list(dict.fromkeys(str(v) for v in node.values)) if node is not None else []
 
 
@@ -1190,7 +1190,7 @@ def _stray_zones(root: Any, known: list[Any]) -> list[tuple[Any, str]]:
 def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
     root = write_layer.load(pcb_path)
     board_copper: list[str] = []
-    table = root.find("layers")
+    table = raw_geometry.child(root, "layers")
     if table is not None:
         for entry in table.children:
             name = entry.values[0] if entry.values else None  # (0 "F.Cu" signal): number is the node name
@@ -1490,7 +1490,7 @@ def _zone_nodes(root: Any) -> dict[str, Any]:
 def _zone_identity(zone: Any) -> tuple:
     """What tells zones with one uuid apart, as KiCad writes it: name, priority, layers and outline."""
     def values(name: str) -> tuple:
-        node = zone.find(name)
+        node = raw_geometry.child(zone, name)
         return tuple(map(str, node.values)) if node is not None else ()
 
     outline = tuple(write_layer.serialise(p, compact=True) for p in zone.find_all("polygon"))
@@ -1544,7 +1544,7 @@ def _teardrop_key(zone: Any) -> tuple | None:
     if attr is None or pts is None or any(c.name != "xy" for c in pts.children):
         return None
     kind = attr.find("type")
-    layers = zone.find("layers") if zone.find("layers") is not None else zone.find("layer")
+    layers = raw_geometry.child(zone, "layers") if raw_geometry.child(zone, "layers") is not None else zone.find("layer")
     net = zone.find("net")
     outline = tuple((round(float(c.values[0]), _TEARDROP_OUTLINE_DIGITS), round(float(c.values[1]), _TEARDROP_OUTLINE_DIGITS))
                     for c in pts.find_all("xy"))
