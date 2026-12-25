@@ -139,7 +139,7 @@ class _Mesh:
     def nodes(self) -> set[int]:
         return {int(t) for t in self.ties if t >= 0}
 
-    def _seed(self) -> None:
+    def _seed(self, finest: float = _FINEST_MM) -> None:
         """Inner points on a quadtree: far apart in the middle of a wide sheet, close together near its outline."""
         import shapely
 
@@ -148,7 +148,7 @@ class _Mesh:
         size = max(self.pts.max(axis=0))
         x, y = np.array([size / 2]), np.array([size / 2])
         kept = []
-        while len(x) and size > _FINEST_MM / 2:
+        while len(x) and size > finest / 2:
             p = shapely.points(x + self.origin[0], y + self.origin[1])
             gap = outline.query_nearest(p, all_matches=False, return_distance=True)[1]
             inside = shapely.contains(poly, p)
@@ -196,6 +196,8 @@ class _Mesh:
             raise Unsettled("the outline could not be meshed (it did not settle)")
         middle = self.pts[tri].mean(axis=1) + self.origin
         self.inside = shapely.contains_xy(self.sheet.copper, middle[:, 0], middle[:, 1])
+        u, v = (self.pts[tri[:, i]] - self.pts[tri[:, 0]] for i in (1, 2))
+        self.inside &= np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]) > 1e-12  # three points in a row: no triangle
         self.delaunay = mesh
         self.row = np.cumsum(self.inside) - 1  # simplex index -> row in tri
         self.tri = tri[self.inside]
@@ -222,6 +224,8 @@ class _Mesh:
         self.side_keys, inverse = np.unique(keys, return_inverse=True)
         self.side = inverse.reshape(keys.shape)
         self.side_touch = np.full(len(self.side_keys), -1, dtype=np.int64)
+        if not np.isin(_keys(*self.segs[tied].T, n), self.side_keys).all():  # searchsorted would put it on another side
+            raise Unsettled("the mesh does not cover the copper")
         self.side_touch[np.searchsorted(self.side_keys, _keys(*self.segs[tied].T, n))] = self.touch[tied]
 
     def elements(self, continuous: bool, siemens: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

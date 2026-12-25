@@ -156,6 +156,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "pcb_validate_proposed_placements": [{"pcb_path": PCB, "placements": {"R1": [5, 5, 0]}}],
     "report_measured_clearances": [{"pcb_path": PCB, "pairs": [{"a": "Default", "b": "Default", "expect_mm": 0.2}]}],
     "report_copper_resistance": [{"pcb_path": PCB, "paths": [{"net": "GND", "source": ["J1.2"], "sink": ["D1.1"], "current_a": 1}], "copper_um": {"F.Cu": 35, "B.Cu": 35}}],
+    "report_copper_width": [{"pcb_path": PCB, "nets": ["GND"], "cuts": [{"net": "GND", "source": ["J1.2"], "sink": ["D1.1"]}]}],
     "find_default_class_power_nets": [{"pcb_path": PCB, "patterns": {"supply": ["VCC"]}}],
     "check_changed_copper": [{"pcb_path": PCB, "confirm_result": {}}],
     "compare_drc_results": [{"baseline": {}, "current": {}}],

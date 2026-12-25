@@ -1945,6 +1945,7 @@ def build(mcp: MCPServer) -> list[str]:
         pads: list[str] | None = None,
         resolution_mm: float = 0.005,
         detail: bool = False,
+        cuts: list[dict] | None = None,
     ) -> dict:
         """Read-only batch report: the narrowest copper width between pads of a net, over tracks, vias, pads and the stored zone fill, with where it is.
 
@@ -1958,10 +1959,20 @@ def build(mcp: MCPServer) -> list[str]:
         a path uses no via twice, and drills that overlap count as one. Pads of one footprint with the same number are
         one pad (reaching any counts). Board-edge cutouts and slots are not cut out of the copper.
         via_transitions lists the vias and plated pads the reported path changes layer through, with barrel circumference.
-        It is NOT proof that a power path is good: parallel copper is not added up, via barrels are not widths, and it
+        It is NOT proof that a power path is good: paths do not add up parallel copper, via barrels are not widths, and it
         says nothing about resistance, current density, heating or length (a wide path can still crowd the current).
         The figure never exceeds the drawn copper and is at most resolution_mm (default 0.005) and 0.2 percent under it.
         A net with a zone needs kicad-cli: one refill of a scratch copy confirms the stored fill; nothing is saved.
+        cuts: 1 to 10 objects {"net": "VBUS", "source": ["J1.1", "J1.2"], "sink": ["U3.5"]} (net one of nets; the pads of a side
+        are one terminal over their whole copper). Adds cuts to the result: total_width_mm, the minimum cut between the two
+        sides, which is the copper width added over all parallel routes and layers; per_layer_mm and barrels_mm split it (they
+        add up to it); neck says where the cut lies (layer, x_mm, y_mm, width_mm; the 10 widest of neck_places parts);
+        barrels_in_cut lists the vias and plated pads it goes through, each counted with at most its drill circumference.
+        total_width_mm is a lower bound: never over the real cut of the drawn copper; it can be under it (see cuts_accuracy
+        and cuts_not_checked), no bound is stated. It is NOT an equal share of current per route and no current rating. A cut on a
+        large ground net can take minutes. A cut row without a figure (total_width_mm null) has status no_path (no drawn
+        copper joins the sides) or incomplete (the reasons above, pads that touch, copper joining them narrower than about
+        0.01 mm, more than 40000 triangles, a solver time limit, no scipy). pads selects only the single-path pairs, not cuts.
         Size: counts come first (counts_by_kind by path status); paths holds the 50 narrowest, detail=true all.
 
         Status: measured (paths are measured or no_path: no drawn copper joins the two pads; footprint copper graphics
@@ -1970,11 +1981,11 @@ def build(mcp: MCPServer) -> list[str]:
         unconfirmed zone fill, copper narrower than resolution_mm, an unsettled via search or an unknown net: the
         affected paths have width_mm null),
         nothing_checked (no pad pair). Not DRC, not a verdict on the board and not verify_board. Refusals: status error
-        with a reason (file not found, bad parameter, unknown pad, more than 100 pairs, unreadable board).
+        with a reason (file not found, bad parameter, unknown pad, more than 100 pairs, unreadable board, a bad cut or one with a pad its net has not).
         """
         from boardproof import copper_width
 
-        return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail)
+        return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail, cuts)
 
     def compare_copper_width(
         before_pcb_path: str,

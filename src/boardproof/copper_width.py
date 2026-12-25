@@ -2,7 +2,8 @@
 
 Read-only. The figure is the widest-path bottleneck: the largest ``w`` for which a disc of diameter ``w`` can travel
 through the net's copper from one pad to the other. It is ONE corridor: parallel copper is not added up, so it is not a
-cross-section, a resistance or a current rating.
+cross-section, a resistance or a current rating. The width added over all parallel routes between two groups of pads is
+the argument ``cuts`` (``copper_cut``, issue 703).
 
 Method: per copper layer the copper (tracks, pads, via discs, stored zone fill) less every drill hole is one shapely
 geometry. For a width ``w`` it is eroded by ``w/2`` (the boundary's segments are buffered and subtracted, which avoids
@@ -19,13 +20,14 @@ the net's paths ``incomplete`` with no width.
 
 from __future__ import annotations
 
+import importlib
 import math
 from collections import deque
 from pathlib import Path
 from typing import Any
 
 from boardproof import decoupling_check as dc
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, spec_check, write_layer
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 
 DEFAULT_RESOLUTION_MM = 0.005
@@ -41,7 +43,7 @@ _SPOT_STEPS = 4  # the bottleneck spot is within this many resolutions of the wi
 _JOIN_MM = 1e-6  # two bits of one eroded piece closer than this touch
 
 NOT_CHECKED = [
-    "One corridor only: parallel copper is not added up. Not a cross-section, resistance, temperature or current figure; "
+    "paths is one corridor only: parallel copper is not added up there (cuts adds it). Not a cross-section, resistance, temperature or current figure; "
     "a wide narrowest point alone does not show that a power path is good (current crowding, length and vias are not seen).",
     "Via and plated-hole barrels are not widths: width_mm is copper on the layers. via_transitions lists the barrels of one "
     "widest path; how many vias share the current is not counted.",
@@ -708,23 +710,79 @@ def measure_pairs(read: dict[str, _Net], jobs: list[tuple[str, str, str]], resol
     return paths, reasons
 
 
+def _cuts_problem(cuts: Any, names: list[str]) -> str | None:
+    from boardproof import copper_cut
+
+    if cuts is None:
+        return None
+    if not isinstance(cuts, list) or not 1 <= len(cuts) <= copper_cut.MAX_CUTS:
+        return f"cuts must be a list of 1 to {copper_cut.MAX_CUTS} objects, or omitted"
+    for i, cut in enumerate(cuts):
+        if not isinstance(cut, dict) or set(cut) != {"net", "source", "sink"}:
+            return f"cuts[{i}] needs exactly the keys net, source and sink" + spec_check.hint(cut, ("net", "source", "sink"))
+        if cut["net"] not in names:
+            return f"cuts[{i}]: its net must be one of nets"
+        for side in ("source", "sink"):
+            if not isinstance(cut[side], list) or not cut[side] or not all(isinstance(p, str) and p for p in cut[side]):
+                return f'cuts[{i}]: {side} must be a list of at least one "REF.number" string'
+        if set(cut["source"]) & set(cut["sink"]):
+            return f"cuts[{i}]: a pad is both source and sink"
+    return None
+
+
+def _measure_cuts(read: dict[str, _Net], cuts: list[dict]) -> tuple[list[dict], list[str]]:
+    """One row per cut, and why single ones have no figure. A net's own ``reasons`` are listed with the paths."""
+    from boardproof import copper_cut
+
+    try:
+        importlib.import_module("scipy.optimize")
+        missing = None
+    except ImportError:
+        missing = "scipy is not installed, so no cut was calculated (it comes with the krt extra)"
+    rows: list[dict] = []
+    reasons: list[str] = []
+    for i, cut in enumerate(cuts):
+        net = read[cut["net"]]
+        found: dict = {"status": "incomplete"}
+        why = missing
+        if not net.reasons and not missing:
+            try:
+                found = copper_cut.measure_cut(net, cut["source"], cut["sink"])
+            except _Unsettled as exc:
+                why = str(exc)
+            except Exception as exc:  # noqa: BLE001 - a failed calculation is never a width
+                why = f"the calculation failed: {type(exc).__name__}: {exc}"
+        if why:
+            reasons.append(f"cuts[{i}] {cut['net']}: {why}")
+        elif net.reasons:
+            reasons.append(f"cuts[{i}] {cut['net']}: no figure, see the reasons of this net")
+        rows.append({**cut, "total_width_mm": None, "per_layer_mm": {}, "barrels_mm": None, "neck": [], **found})
+    return rows, reasons
+
+
 def report_copper_width(
     pcb_path: str | Path,
     nets: list[str],
     pads: list[str] | None = None,
     resolution_mm: float = DEFAULT_RESOLUTION_MM,
     detail: bool = False,
+    cuts: list[dict] | None = None,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
-    if problem := arguments_problem(nets, pads, resolution_mm, detail):
+    if problem := arguments_problem(nets, pads, resolution_mm, detail) or _cuts_problem(cuts, nets):
         return _error(problem)
     names = list(dict.fromkeys(nets))
     try:
         _root, read = read_board(src, names)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
+
+    for i, cut in enumerate(cuts or []):
+        net = read[cut["net"]]
+        if (unknown := sorted(set(cut["source"] + cut["sink"]) - set(net.terminals))) and not net.reasons:
+            return _error(f"cuts[{i}]: pads not found on net {cut['net']!r}: {unknown}")
 
     reasons: list[str] = []
     jobs: list[tuple[str, str, str]] = []
@@ -747,10 +805,13 @@ def report_copper_width(
 
     paths, unsettled = measure_pairs(read, jobs, resolution_mm)
     reasons.extend(unsettled)
+    rows, unsettled = _measure_cuts(read, cuts or [])
+    reasons.extend(unsettled)
+    cut_nets = {cut["net"] for cut in cuts or []}
     for name in names:
-        if name not in unnamed:
+        if name not in unnamed or name in cut_nets:
             reasons.extend(f"{name}: {r}" for r in dict.fromkeys(read[name].reasons))
-    status = "incomplete" if reasons else "measured" if paths else "nothing_checked"
+    status = "incomplete" if reasons else "measured" if paths or rows else "nothing_checked"
     paths.sort(key=lambda p: (p["width_mm"] is not None, p["width_mm"] or 0.0, p["net"], p["pads"]))
     return {
         "status": status,
@@ -762,4 +823,17 @@ def report_copper_width(
                      "its true width at the narrowest point, never over it (rounded copper is drawn slightly inside)"),
         "not_checked": NOT_CHECKED,
         "note": "Read-only; not a verdict on the board and not verify_board. A narrowest width alone does not prove a power path good.",
+        **(_cut_texts(rows) if cuts else {}),
+    }
+
+
+def _cut_texts(rows: list[dict]) -> dict:
+    from boardproof import copper_cut
+
+    return {
+        "cuts": rows,
+        "figures": ("paths[].width_mm: the widest single path, parallel copper not added up. cuts[].total_width_mm: the minimum "
+                    "cut between source and sink, the width added over all parallel routes. It is not an equal share of current."),
+        "cuts_accuracy": copper_cut.ACCURACY,
+        "cuts_not_checked": copper_cut.NOT_CHECKED,
     }
