@@ -5324,12 +5324,17 @@ def build(mcp: MCPServer) -> list[str]:
     def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict:
         """List the KiCad 10 assembly variants of a project: each variant's name and description from the
         .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that
-        variant, with dnp (the variant's DNP, or the symbol's own when the variant leaves it) and fields (the field
-        values the variant overrides). Every sheet of the tree is read (root_sch, optional as for the other sheet
-        tools). When a .kicad_pcb sits beside the root sheet, its variant data is compared with the schematic's:
-        status is differs and board_findings lists each disagreement (a variant missing from the board's list or only
-        on the board, a reference with no footprint, a variant DNP that differs, and a base DNP that differs between
-        board and schematic). Refusals: file_not_found,
+        variant (including parts whose DNP differs because of a sheet symbol's variant), with dnp (KiCad's effective
+        DNP from symbol, sheet symbols and variant, read from kicad-cli sch export bom --exclude-dnp on a scratch
+        copy, or null when it cannot be told) and fields (the field values the variant overrides). Every sheet of the
+        tree is read (root_sch, optional as for the other sheet tools). When a part's DNP cannot be told (copy
+        refused, kicad-cli failed, missing instance entry, placed units disagreeing on DNP, or absent from the BOM
+        copy), status is incomplete, dnp_unknown names each variant and reference, incomplete_reasons holds
+        project-level reasons, and those entries are not compared on the board. When a .kicad_pcb sits beside the
+        root sheet, its variant data is compared with the schematic's: status is differs (when every part's DNP is
+        resolved) and board_findings lists each disagreement (a variant missing from the board's list or only on the board, a
+        reference with no footprint, a variant DNP that differs, and a base DNP that differs between board and
+        schematic). Refusals: file_not_found,
         parent_not_in_tree, project_not_found (no .kicad_pro beside the root sheet).
         """
         from boardproof import assembly_variants

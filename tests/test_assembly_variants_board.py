@@ -170,3 +170,51 @@ def test_the_board_takes_part_in_the_drift_guard(root):
     write_layer.save(board, root.with_suffix(".kicad_pcb"))
     done = av.confirm_assembly_variants(str(root), found["revision_token"])
     assert done["ok"] is False and "drift" in (done.get("code", "") + done.get("reason", "")), done
+
+
+def test_list_board_comparison_uses_sheet_dnp_and_sheet_variant(root):
+    # Register FabA with R1 override only (R3 and R10 have no symbol variant entries of their own).
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"Value": "22k"}}]}])["ok"] is True
+    tree = write_layer.load(root)
+    sub_node = av._kids(tree, "sheet")[0]
+    flag = av._kids(sub_node, "dnp")[0]
+    sub_node.children[sub_node.children.index(flag)] = av.SExp.list("dnp", write_layer.symbol("yes"))
+    (path,) = sub_node.find_children("instances")[0].find_children("project")[0].find_children("path")
+    path.children.append(av.SExp.list("variant", av.SExp.list("name", write_layer.string("FabA")),
+                                      av.SExp.list("dnp", write_layer.symbol("no"))))
+    write_layer.save(tree, root)
+
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "differs", got
+    # FOLLOW-UP #2: R3 and R10 have no symbol variant entry of their own, yet appear in FabA because Sub's variant fits them.
+    fab_a = {r["reference"]: r for r in next(v for v in got["variants"] if v["name"] == "FabA")["symbols"]}
+    assert fab_a["R3"] == {"reference": "R3", "dnp": False, "fields": {}}
+    assert fab_a["R10"] == {"reference": "R10", "dnp": False, "fields": {}}
+    # In schematic: R3 and R10 are DNP in base (from Sub) and fitted in FabA (from Sub's variant).
+    # On board: R3 and R10 are fitted in base and fitted in FabA -> base DNP differs for both, FabA does not differ.
+    base_diffs = {(f["reference"], f["schematic_dnp"], f["board_dnp"]) for f in got["board_findings"]
+                  if f.get("problem") == "base DNP differs between board and schematic"}
+    assert ("R3", True, False) in base_diffs and ("R10", True, False) in base_diffs, got["board_findings"]
+    assert not [f for f in got["board_findings"] if f.get("variant") == "FabA" and f.get("reference") in ("R3", "R10")], got["board_findings"]
+
+
+def test_board_disagreements_skips_unknown_dnp(root, monkeypatch):
+    # (a) row["dnp"] is None when copy_as_kicad_reads refuses: no false DNP disagreement for R1.
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])["ok"] is True
+
+    def refuse(*_a):
+        raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+
+    monkeypatch.setattr(av.sheet_tree, "copy_as_kicad_reads", refuse)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    assert not [f for f in got["board_findings"] if f.get("variant") == "FabA" and f.get("reference") == "R1"], got["board_findings"]
+
+    # (b) Unlisted reference whose (variant, ref) is in sch_unknown: no "DNP differs in this variant on the board only".
+    board = write_layer.load(root.with_suffix(".kicad_pcb"))
+    fp = next(f for f in av._kids(board, "footprint") if any(p.get_string(1) == "R10" for p in av._kids(f, "property")))
+    fp.children.append(parse_string('(variant (name "FabA") (dnp yes))'))
+    findings = av._board_disagreements({"FabA": []}, board, {"R10": False}, sch_unknown={("FabA", "R10")})
+    assert not [f for f in findings if f.get("variant") == "FabA" and f.get("reference") == "R10"], findings
+
+

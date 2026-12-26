@@ -513,3 +513,153 @@ def test_fitted_is_not_taken_as_read_beside_a_unit_without_an_instance_entry(roo
 
     _edit_symbol(root.parent / "sub.kicad_sch", "R3", drop_entry)
     assert _dnp_of(root, ("R1", False)) == ["R1"]
+
+
+# --- issue 732: list_assembly_variants reads DNP and variants of sheet symbols -------------------
+
+
+def _sheet_variant(sheet_node, name: str, dnp: str) -> None:
+    (path,) = sheet_node.find_children("instances")[0].find_children("project")[0].find_children("path")
+    path.children.append(SExp.list("variant", SExp.list("name", W.string(name)), SExp.list("dnp", W.symbol(dnp))))
+
+
+def test_list_reads_sheet_symbol_dnp_sheet_variant_and_nested_sheets(root):
+    t = rename_fixture.tools()
+    sub = root.parent / "sub.kicad_sch"
+    assert t["create_sheets"](str(root), [{"file": "inner.kicad_sch"}])["status"] == "ok"
+    placed = t["add_sheet_symbols"](
+        str(sub),
+        [{"file": "inner.kicad_sch", "name": "Inner", "x": 121.92, "y": 50.8,
+          "pins": [{"name": "P", "direction": "input"}]}],
+        root_sch=str(root),
+    )
+    assert placed["status"] == "ok", placed
+    inner = root.parent / "inner.kicad_sch"
+    assert t["add_symbols"](str(inner), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R20", "value": "1k"}])["status"] == "ok"
+
+    # Register FabA and FabB; give R10 a field override only, R20 a FabB dnp=no override (still under DNP Sub/Inner),
+    # and R3 its own base dnp=yes. Sub is DNP in base and fitted in FabA; Inner is DNP in base and variants.
+    assert _confirm(root, [
+        {"name": "FabA", "symbols": [{"reference": "R10", "fields": {"Value": "1k1"}}]},
+        {"name": "FabB", "symbols": [{"reference": "R20", "dnp": False}]},
+    ])["ok"] is True
+
+    tree = W.load(root)
+    sub_node = av._kids(tree, "sheet")[0]
+    _set_child(sub_node, "dnp", "yes")
+    _sheet_variant(sub_node, "FabA", "no")
+    W.save(tree, root)
+
+    st = W.load(sub)
+    _set_child(av._kids(st, "sheet")[0], "dnp", "yes")
+    _set_child(next(s for s in av._kids(st, "symbol") if av.sheet_editing._ref(s) == "R3"), "dnp", "yes")
+    W.save(st, sub)
+
+    it = W.load(inner)
+    r20 = next(s for s in av._kids(it, "symbol") if av.sheet_editing._ref(s) == "R20")
+    (r20_path,) = _paths_of(r20)
+    r20_path.children.append(SExp.list("variant", SExp.list("name", W.string("FabB")), SExp.list("dnp", W.symbol("no"))))
+    W.save(it, inner)
+
+    got = av.list_assembly_variants(str(root))
+    assert got["ok"] is True and got["dnp_unknown"] == [], got
+    by_name = {v["name"]: {r["reference"]: r for r in v["symbols"]} for v in got["variants"]}
+
+    # FabA fits Sub (not Inner): R10 is fitted despite no dnp entry of its own; R3 stays DNP (own flag); R20 stays DNP (Inner).
+    assert by_name["FabA"]["R10"]["dnp"] is False and by_name["FabA"]["R10"]["fields"] == {"Value": "1k1"}
+    assert "R3" not in by_name["FabA"] or by_name["FabA"]["R3"]["dnp"] is True
+    assert "R20" not in by_name["FabA"] or by_name["FabA"]["R20"]["dnp"] is True
+    # FabB does NOT fit Sub or Inner: R20's own dnp=no cannot override the DNP ancestor sheets.
+    assert by_name["FabB"]["R20"]["dnp"] is True
+
+
+def test_list_reports_incomplete_when_dnp_cannot_be_told(root, monkeypatch):
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])["ok"] is True
+
+    def refuse(*_a):
+        raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+
+    monkeypatch.setattr(av.sheet_tree, "copy_as_kicad_reads", refuse)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    refs = {u["reference"] for u in got["dnp_unknown"]}
+    assert {"R1", "R2", "R3", "R10"} <= refs, got
+    fab_a = next(v for v in got["variants"] if v["name"] == "FabA")
+    assert next(r for r in fab_a["symbols"] if r["reference"] == "R1")["dnp"] is None
+
+
+def test_list_reports_incomplete_for_split_multi_unit_and_missing_instance(root):
+    t = rename_fixture.tools()
+    for sheet, unit in ((root, 1), (root.parent / "sub.kicad_sch", 2)):
+        assert t["add_symbols"](str(sheet), [
+            {"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 60.96, "ref": "U9", "value": "LM324", "unit": unit}
+        ])["status"] == "ok"
+    tree = W.load(root)
+    _set_child(av._kids(tree, "sheet")[0], "dnp", "yes")
+    W.save(tree, root)
+
+    def drop_entry(sym):
+        sym.children.remove(av._kids(sym, "instances")[0])
+
+    _edit_symbol(root.parent / "sub.kicad_sch", "R3", drop_entry)
+
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    unknown_refs = {u["reference"] for u in got["dnp_unknown"]}
+    assert {"U9", "R3"} <= unknown_refs, got
+
+
+def test_list_reports_incomplete_when_kicad_cli_fails(root, monkeypatch):
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])["ok"] is True
+
+    def fail(*_a, **_k):
+        raise kicad_cli.KicadCliError("kicad-cli timed out after 300s")
+
+    monkeypatch.setattr(kicad_cli, "_run", fail)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    assert any("timed out" in r for r in got["incomplete_reasons"]), got
+    unknown_pairs = {(u["variant"], u["reference"]) for u in got["dnp_unknown"]}
+    for v in (None, "FabA"):
+        for ref in ("R1", "R2", "R3", "R10"):
+            assert (v, ref) in unknown_pairs, got
+
+
+def test_list_names_uninstanced_symbol_when_copy_fails(root, monkeypatch):
+    def drop_entry(sym):
+        sym.children.remove(av._kids(sym, "instances")[0])
+
+    _edit_symbol(root.parent / "sub.kicad_sch", "R3", drop_entry)
+
+    def refuse(*_a):
+        raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+
+    monkeypatch.setattr(av.sheet_tree, "copy_as_kicad_reads", refuse)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    assert "R3" in {u["reference"] for u in got["dnp_unknown"]}, got
+
+
+def test_list_reports_incomplete_when_multi_unit_field_overrides_differ(root):
+    t = rename_fixture.tools()
+    for unit in (1, 2):
+        assert t["add_symbols"](str(root), [
+            {"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 60.96 + (unit - 1) * 30.48,
+             "ref": "U9", "value": "LM324", "unit": unit}
+        ])["status"] == "ok"
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "U9", "fields": {"Value": "LM324A"}}]}])["ok"] is True
+
+    tree = W.load(root)
+    u9s = [s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == "U9"]
+    assert len(u9s) == 2
+    (_p1,) = _paths_of(u9s[1])
+    v1 = next(v for v in av._kids(_p1, "variant") if any(x.get_string(0) == "FabA" for x in av._kids(v, "name")))
+    f1 = next(f for f in av._kids(v1, "field") if any(x.get_string(0) == "Value" for x in av._kids(f, "name")))
+    W.set_string(next(x for x in av._kids(f1, "value")), 0, "LM324B")
+    W.save(tree, root)
+
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete", got
+    assert any("U9" in r and "FabA" in r for r in got["incomplete_reasons"]), got
+
+

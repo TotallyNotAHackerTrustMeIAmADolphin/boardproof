@@ -191,10 +191,17 @@ def _pos_text(pcb: Path, variant: str | None, scratch: Path) -> str:
     return out.read_text(encoding="utf-8-sig")
 
 
-def _board_disagreements(sch_variants: dict[str, list[dict]], board: SExp, sch_base: dict[str, bool]) -> list[dict]:
+def _board_disagreements(
+    sch_variants: dict[str, list[dict]],
+    board: SExp,
+    sch_base: dict[str, bool],
+    sch_unknown: set[tuple[str | None, str]] | frozenset[tuple[str | None, str]] = frozenset(),
+) -> list[dict]:
     """Every place where the board's variant data differs from the schematic's (issue 421, never a silent pass).
 
-    ``sch_base``: reference -> the symbol's own DNP. Effective DNP is compared per variant on both sides."""
+    ``sch_base``: reference -> KiCad's resolved base DNP (symbol and sheet symbols). Effective DNP is compared
+    per variant on both sides; entries whose schematic DNP is unknown (``None`` or in ``sch_unknown``) are not
+    compared."""
     out = []
     lst = next(iter(_kids(board, "variants")), None)
     board_names = {n.get_string(0) for v in (_kids(lst, "variant") if lst is not None else []) for n in _kids(v, "name")}
@@ -210,11 +217,11 @@ def _board_disagreements(sch_variants: dict[str, list[dict]], board: SExp, sch_b
             fp = fps.get(row["reference"])
             if fp is None:
                 out.append({"variant": name, "reference": row["reference"], "problem": "no footprint on the board"})
-            elif _fp_variant_dnp(fp, name) != row["dnp"]:
+            elif row["dnp"] is not None and _fp_variant_dnp(fp, name) != row["dnp"]:
                 out.append({"variant": name, "reference": row["reference"], "schematic_dnp": row["dnp"], "board_dnp": _fp_variant_dnp(fp, name)})
         listed = {row["reference"] for row in rows}
         for ref, fp in sorted(fps.items()):
-            if ref not in listed and ref in sch_base and _fp_variant_dnp(fp, name) != sch_base[ref]:
+            if ref not in listed and ref in sch_base and (name, ref) not in sch_unknown and _fp_variant_dnp(fp, name) != sch_base[ref]:
                 out.append({"variant": name, "reference": ref, "problem": "DNP differs in this variant on the board only",
                             "schematic_dnp": sch_base[ref], "board_dnp": _fp_variant_dnp(fp, name)})
     for name in sorted(board_names - set(sch_variants)):
@@ -244,31 +251,100 @@ def _resolve(sch_path: str, root_sch: str | None) -> tuple[Path, Any, Path]:
     return root_file, tree, _project_file(root_file)
 
 
+def _resolve_dnp(
+    root_file: Path,
+    scan: dict[str, list[tuple[Path, SExp, SExp, SExp]]],
+    variants: list[str],
+    tree: Any = None,
+) -> tuple[dict[str | None, dict[str, bool]], list[dict[str, Any]], list[str]]:
+    """Effective DNP (symbol, sheet symbols and variants) for the default (None) and every variant in ``variants``,
+    read from ``kicad-cli sch export bom --exclude-dnp`` on ``_bom_copy`` (issue 697's read-back, no second rule).
+
+    Returns ``(resolved, unknown, reasons)``: ``resolved[variant][ref]`` is ``bool`` for every part whose placed
+    units agree and were all aliased; ``unknown`` lists every part/variant whose DNP could not be told; ``reasons``
+    holds project-level reasons when the copy or kicad-cli failed."""
+    non_power_set = {ref for ref in scan if not ref.startswith("#")}
+    if tree is not None:
+        for path in tree.files:
+            for sym in _kids(write_layer.load(path), "symbol"):
+                ref = next((v for n, v, _ in map(sheet_tree.property_parts, _kids(sym, "property")) if n == "Reference"), "")
+                if ref and not ref.startswith("#"):
+                    non_power_set.add(ref)
+    non_power = sorted(non_power_set)
+    resolved: dict[str | None, dict[str, bool]] = {None: {}, **{name: {} for name in variants}}
+    unknown: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="bp-variants-list-") as tmp:
+            scratch = Path(tmp)
+            copy_root, aliases = _bom_copy(root_file, scratch)
+            all_rows = _bom(copy_root, None, [], scratch)
+            by_ref: dict[str, list[str]] = {}
+            for alias in all_rows:
+                by_ref.setdefault(aliases.get(alias, alias), []).append(alias)
+            all_refs = sorted(set(non_power) | {ref for ref in by_ref if not ref.startswith("#")})
+            unaliased = {ref for ref in all_refs if any(u == ref for u in by_ref.get(ref, []))}
+            for name in (None, *variants):
+                fitted = _bom(copy_root, name, [], scratch, "--exclude-dnp")
+                for ref in all_refs:
+                    units = by_ref.get(ref, [])
+                    if not units:
+                        unknown.append({"variant": name, "reference": ref, "problem": "not in the kicad-cli BOM copy"})
+                    elif ref in unaliased:
+                        unknown.append({"variant": name, "reference": ref,
+                                        "problem": "a placed unit has no instance entry, so whether every unit is fitted is not checked"})
+                    else:
+                        states = {u not in fitted for u in units}
+                        if len(states) > 1:
+                            unknown.append({"variant": name, "reference": ref,
+                                            "problem": "placed units disagree on DNP (some fitted, some DNP)"})
+                        else:
+                            resolved[name][ref] = next(iter(states))
+    except (SheetAuthoringError, kicad_cli.KicadCliError) as exc:
+        reasons.append(str(exc))
+        for name in (None, *variants):
+            for ref in non_power:
+                unknown.append({"variant": name, "reference": ref, "problem": str(exc)})
+    return resolved, unknown, reasons
+
+
 def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict[str, Any]:
     try:
         root_file, tree, pro = _resolve(sch_path, root_sch)
         registry = _registry(pro)
-        found: dict[str, list[dict]] = {}
+        found: dict[str, dict[str, dict]] = {}
+        field_conflicts: list[str] = []
         scan = _scan(tree, root_file)
-        sch_base = {ref: _symbol_dnp(rows[0][2]) for ref, rows in scan.items()}
         for ref, rows in sorted(scan.items()):
-            seen = set()
-            for _f, _r, sym, p in rows:
+            for _f, _r, _sym, p in rows:
                 for name, row in _variant_rows(p).items():
-                    key = (name, json.dumps(row, sort_keys=True))
-                    if key in seen:  # the units of one part carry the same entry
-                        continue
-                    seen.add(key)
-                    dnp = row.get("dnp", _symbol_dnp(sym))
-                    found.setdefault(name, []).append({"reference": ref, "dnp": dnp, "fields": row["fields"]})
+                    bucket = found.setdefault(name, {})
+                    if ref not in bucket:
+                        bucket[ref] = {"reference": ref, "fields": dict(row["fields"])}
+                    elif bucket[ref]["fields"] != row["fields"]:
+                        note = f"variant {name!r} has differing field overrides across placed units of {ref}"
+                        if note not in field_conflicts:
+                            field_conflicts.append(note)
         names = [e.get("name", "") for e in registry] + sorted(set(found) - {e.get("name", "") for e in registry})
-        variants = [{"name": n, "description": next((e.get("description", "") for e in registry if e.get("name") == n), ""),
-                     "in_project_file": any(e.get("name") == n for e in registry), "symbols": found.get(n, [])} for n in names]
+        resolved, dnp_unknown, incomplete_reasons = _resolve_dnp(root_file, scan, names, tree=tree)
+        incomplete_reasons.extend(field_conflicts)
+        sch_base = resolved[None]
+        unknown_keys = {(u["variant"], u["reference"]) for u in dnp_unknown}
+        variants = []
+        for n in names:
+            entries = dict(found.get(n, {}))
+            for ref, dnp in resolved[n].items():
+                if ref in sch_base and dnp != sch_base[ref] and ref not in entries:
+                    entries[ref] = {"reference": ref, "fields": {}}
+            symbols = [{**entries[ref], "dnp": resolved[n].get(ref)} for ref in sorted(entries)]
+            variants.append({"name": n, "description": next((e.get("description", "") for e in registry if e.get("name") == n), ""),
+                             "in_project_file": any(e.get("name") == n for e in registry), "symbols": symbols})
         pcb = _board_file(root_file)
-        findings = _board_disagreements({v["name"]: v["symbols"] for v in variants}, write_layer.load(pcb), sch_base) if pcb else []
-        return {"status": "differs" if findings else "ok", "ok": True, "root": tree.rel(root_file), "project_file": pro.name,
+        findings = _board_disagreements({v["name"]: v["symbols"] for v in variants}, write_layer.load(pcb), sch_base, unknown_keys) if pcb else []
+        status = "incomplete" if dnp_unknown or incomplete_reasons else ("differs" if findings else "ok")
+        return {"status": status, "ok": True, "root": tree.rel(root_file), "project_file": pro.name,
                 "variants": variants, "variant_count": len(variants), "board_file": pcb.name if pcb else None,
-                "board_findings": findings}
+                "board_findings": findings, "dnp_unknown": dnp_unknown, "incomplete_reasons": incomplete_reasons}
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
 
@@ -427,12 +503,15 @@ def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None
         return sheet_authoring.refusal(exc)
 
 
-def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path, *extra: str) -> dict[str, dict]:
-    """reference -> {field: value} from kicad-cli's BOM of ``variant`` (no grouping)."""
+def _bom(root_file: Path, variant: str | None, fields: list[str], scratch: Path, *extra: str) -> dict[str, dict]:
+    """reference -> {field: value} from kicad-cli's BOM of ``variant`` (None: the default; no grouping)."""
     out = scratch / f"bom-{abs(hash((str(root_file), variant, extra)))}.csv"
     cols = ["Reference", *fields]
-    proc = kicad_cli._run(["sch", "export", "bom", "--variant", variant, "--fields", ",".join(cols), "--labels", ",".join(cols),
-                           "--group-by", "", *extra, "--output", str(out), str(root_file)], timeout=300)
+    args = ["sch", "export", "bom", "--fields", ",".join(cols), "--labels", ",".join(cols),
+            "--group-by", "", *extra, "--output", str(out), str(root_file)]
+    if variant is not None:
+        args[3:3] = ["--variant", variant]
+    proc = kicad_cli._run(args, timeout=300)
     if proc.returncode != 0 or not out.is_file():
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} exited {proc.returncode}: {proc.stderr.strip()}")
     rows = {}
