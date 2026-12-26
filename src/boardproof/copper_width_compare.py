@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -247,6 +248,9 @@ def compare_copper_width(
     resolution_mm: float = cw.DEFAULT_RESOLUTION_MM,
     detail: bool = False,
     time_limit_s: float | None = None,
+    *,
+    cancel: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict:
     """``time_limit_s`` None: calculated in this process, without a limit."""
     began = time.monotonic()
@@ -274,11 +278,11 @@ def compare_copper_width(
         "resolution_mm": resolution_mm,
         "detail": detail,
     }
-    if time_limit_s is None:
+    if time_limit_s is None and cancel is None:
         report = calculate(request, lambda _part: None)
     else:
         with tempfile.TemporaryDirectory(prefix="boardproof_width_compare_") as tmp:
-            report = _limited(request, Path(tmp), time_limit_s, began)
+            report = _limited(request, Path(tmp), time_limit_s, began, cancel=cancel, progress=progress)
     if "parameters" in report:
         report["parameters"]["time_limit_s"] = time_limit_s
     return report
@@ -429,9 +433,17 @@ def _worker_command() -> list[str]:
     return [sys.executable, "-P", "-X", "utf8", "-m", "boardproof._width_compare_worker"]
 
 
-def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
-    """``calculate`` in a child process that is ended ``limit`` seconds after ``began``. Its scratch files lie in ``tmp``."""
-    from boardproof.routers.kicad_placer_tools import _kill_tree
+def _limited(
+    request: dict,
+    tmp: Path,
+    limit: float | None,
+    began: float,
+    *,
+    cancel: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> dict:
+    """``calculate`` in a child process ended at ``limit`` seconds after ``began`` or on ``cancel``. Its scratch files lie in ``tmp``."""
+    from boardproof import _cancellable_child
 
     parts_file, errors_file = tmp / "parts.jsonl", tmp / "errors.txt"
     source = str(Path(__file__).resolve().parents[1])  # the same code as here
@@ -443,17 +455,22 @@ def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
         "after_pcb_path": str(Path(request["after_pcb_path"]).absolute()),
     }
     (tmp / "request.json").write_text(json.dumps(payload), encoding="utf-8")
+    if progress is not None:
+        progress(f"compare_copper_width: starting {len(request['nets'])} net(s)")
     late = False
+    cancelled = False
+    timeout = None if limit is None else max(0.0, limit - (time.monotonic() - began))
     with errors_file.open("wb") as errors, subprocess.Popen(
             [*_worker_command(), str(tmp)], stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as child:
-        try:
-            child.wait(max(0.0, limit - (time.monotonic() - began)))
-        except BaseException as exc:
-            _kill_tree(child)
-            late = isinstance(exc, subprocess.TimeoutExpired)
-            if not late:
-                raise
+        late, cancelled = _cancellable_child.wait_child(
+            child,
+            timeout=timeout,
+            cancel=cancel,
+            on_poll=_cancellable_child.parts_progress(parts_file, "compare_copper_width", progress),
+        )
+    if cancelled:
+        return cw._error("cancelled")
     parts: dict[int, dict] = {}
     jobs: list[tuple[str, str, str]] = []
     unnamed: list[str] = []
@@ -475,7 +492,7 @@ def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
                 sides = reasons.setdefault(text, [])
                 if side not in sides:
                     sides.append(side)
-    if late:
+    if late and limit is not None:
         missing = f"the time limit of {limit:g} s was reached first. Ask for fewer pads or nets, or allow a larger time_limit_s or resolution_mm"
     else:
         tail = errors_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]

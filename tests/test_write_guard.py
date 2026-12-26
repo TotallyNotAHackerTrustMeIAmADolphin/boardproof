@@ -523,6 +523,8 @@ NON_KICAD_RAW = {
     ("toolsets/simulation.py", "run_spice_simulation"): "SPICE run output file",
     ("render_region.py", "render_region"): "the region PNG in the caller's output directory (issue 98)",
     ("board_region.py", "render_board_region"): "the board region PNGs in the caller's output directory (issue 381)",
+    ("copper_width.py", "_limited"): "the JSON request and the output of the child process in the call's own TemporaryDirectory (issue 730)",
+    ("copper_width_compare.py", "_limited"): "the JSON request and the output of the child process in the call's own TemporaryDirectory (issue 727; missed in NON_KICAD_RAW until issue 730)",
     ("copper_resistance.py", "_limited"): "the JSON request and the output of the child process in the call's own TemporaryDirectory (issue 704)",
     ("copper_resistance.py", "_pictures"): "current density PNGs into the call's own TemporaryDirectory (issue 704)",
     ("copper_resistance.py", "_publish"): "moves the finished current density PNGs from there into the caller's image_dir (issue 704)",

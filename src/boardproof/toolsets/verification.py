@@ -1975,13 +1975,14 @@ def build(mcp: MCPServer) -> list[str]:
         found = zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets, detail=True)
         return finder_summary.view("find_zone_fill_pieces", found, detail)
 
-    def report_copper_width(
+    async def report_copper_width(
         pcb_path: str,
         nets: list[str],
         pads: list[str] | None = None,
         resolution_mm: float = 0.005,
         detail: bool = False,
         cuts: list[dict] | None = None,
+        ctx: Context | None = None,
     ) -> dict:
         """Read-only batch report: the narrowest copper width between pads of a net, over tracks, vias, pads and the stored zone fill, with where it is.
 
@@ -2019,11 +2020,15 @@ def build(mcp: MCPServer) -> list[str]:
         nothing_checked (no pad pair). Not DRC, not a verdict on the board and not verify_board. Refusals: status error
         with a reason (file not found, bad parameter, unknown pad, more than 100 pairs, unreadable board, a bad cut or one with a pad its net has not).
         """
-        from boardproof import copper_width
+        from boardproof import _cancellable_child, copper_width
 
-        return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail, cuts)
+        return await _cancellable_child.run_cancellable(
+            lambda cancel, progress: copper_width.report_copper_width(
+                pcb_path, nets, pads, resolution_mm, detail, cuts, cancel=cancel, progress=progress),
+            ctx,
+        )
 
-    def compare_copper_width(
+    async def compare_copper_width(
         before_pcb_path: str,
         after_pcb_path: str,
         nets: list[str],
@@ -2032,6 +2037,7 @@ def build(mcp: MCPServer) -> list[str]:
         resolution_mm: float = 0.005,
         detail: bool = False,
         time_limit_s: float = 120.0,
+        ctx: Context | None = None,
     ) -> dict:
         """Read-only batch report: which paths between pads got narrower copper from one state of a board to another, where, and what stands there now.
 
@@ -2068,12 +2074,16 @@ def build(mcp: MCPServer) -> list[str]:
         a reason (file not found, the same file twice, bad parameter, a pad on neither board, more than 100 pairs,
         unreadable board).
         """
-        from boardproof import copper_width_compare
+        from boardproof import _cancellable_child, copper_width_compare
 
-        return copper_width_compare.compare_copper_width(
-            before_pcb_path, after_pcb_path, nets, pads, tolerance_mm, resolution_mm, detail, time_limit_s)
+        return await _cancellable_child.run_cancellable(
+            lambda cancel, progress: copper_width_compare.compare_copper_width(
+                before_pcb_path, after_pcb_path, nets, pads, tolerance_mm, resolution_mm, detail, time_limit_s,
+                cancel=cancel, progress=progress),
+            ctx,
+        )
 
-    def report_copper_resistance(
+    async def report_copper_resistance(
         pcb_path: str,
         paths: list[dict],
         copper_temp_c: float = 20.0,
@@ -2082,6 +2092,7 @@ def build(mcp: MCPServer) -> list[str]:
         tolerance_percent: float = 2.0,
         time_limit_s: float = 120.0,
         image_dir: str | None = None,
+        ctx: Context | None = None,
     ) -> dict:
         """Read-only batch report: DC resistance, voltage drop, loss and where the current crowds, between pads of a net, over tracks, vias, pads and the stored zone fill.
 
@@ -2114,10 +2125,14 @@ def build(mcp: MCPServer) -> list[str]:
         incomplete_reasons). A calculation, not a rating, not DRC, not a verdict on the board and not verify_board.
         Refusals: status error with a reason (file not found, bad parameter, unknown pad, unreadable board or stackup).
         """
-        from boardproof import copper_resistance
+        from boardproof import _cancellable_child, copper_resistance
 
-        return copper_resistance.report_copper_resistance(
-            pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent, time_limit_s, image_dir)
+        return await _cancellable_child.run_cancellable(
+            lambda cancel, progress: copper_resistance.report_copper_resistance(
+                pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent, time_limit_s, image_dir,
+                cancel=cancel, progress=progress),
+            ctx,
+        )
 
     def find_track_detours(
         pcb_path: str,

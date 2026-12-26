@@ -329,6 +329,7 @@ def test_a_loop_at_one_potential_carries_nothing(tmp_path: Path) -> None:
 
 
 def test_the_tool_passes_the_limit_and_the_folder_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
     from mcp.server.mcpserver import MCPServer
 
     from boardproof.toolsets import verification
@@ -337,10 +338,10 @@ def test_the_tool_passes_the_limit_and_the_folder_on(tmp_path: Path, monkeypatch
     verification.build(mcp)
     tool = {t.name: t.fn for t in mcp._tool_manager.list_tools()}["report_copper_resistance"]  # type: ignore[attr-defined]
     seen = []
-    monkeypatch.setattr(cr, "_limited", lambda request, _tmp, limit, _began: seen.append((limit, request["pictures"])) or {"paths": []})
+    monkeypatch.setattr(cr, "_limited", lambda request, _tmp, limit, _began, **_kw: seen.append((limit, request["pictures"])) or {"paths": []})
     pcb = str(board(tmp_path, *BIG, seg((100, 80), (120, 80))))
-    tool(pcb, PATHS)
-    tool(pcb, PATHS, time_limit_s=33, image_dir=str(tmp_path / "out"))
+    anyio.run(lambda: tool(pcb, PATHS))
+    anyio.run(lambda: tool(pcb, PATHS, time_limit_s=33, image_dir=str(tmp_path / "out")))
     assert seen == [(120, False), (33, True)]
 
 

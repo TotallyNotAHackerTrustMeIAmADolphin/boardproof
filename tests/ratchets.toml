@@ -154,6 +154,30 @@ kicad_file = false
 note = "Issue 727: the request (JSON) for the child process, in the call's own TemporaryDirectory; not a KiCad file."
 
 [[raw_write]]
+file = "_width_worker.py"
+function = "main"
+kind = "open"
+code = '''(folder / 'parts.jsonl').open('w', encoding='utf-8', newline='\n')'''
+kicad_file = false
+note = "Issue 730: the child process hands over the report as one JSON line in the parent's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_width.py"
+function = "_limited"
+kind = "open"
+code = '''errors_file.open('wb')'''
+kicad_file = false
+note = "Issue 730: standard output and error of the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_width.py"
+function = "_limited"
+kind = "write_text"
+code = '''(tmp / 'request.json').write_text(json.dumps(request), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 730: the request (JSON) for the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
 file = "copper_resistance.py"
 function = "_limited"
 kind = "open"
@@ -3866,8 +3890,10 @@ use = "fixture"
 note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
 
 [read_only_tool_writes.report_copper_width]
-reason = "Issue 537: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before measuring it; the board's own files are never written (tests/test_copper_width.py::test_the_stored_fill_is_measured_when_a_refill_confirms_it compares the source bytes)."
+reason = "Issue 730: writes the request and answers of its child process into its own TemporaryDirectory so an MCP cancel kills the child and frees its memory. Issue 537: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before measuring it; the board's own files are never written (tests/test_copper_width.py::test_the_stored_fill_is_measured_when_a_refill_confirms_it compares the source bytes)."
 reaches = [
+    "copper_width.py | _limited | open",
+    "copper_width.py | _limited | write_text",
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",
     "reduced_tables.py | _copy_settings | shutil.copytree",

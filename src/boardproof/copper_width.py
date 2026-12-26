@@ -21,8 +21,15 @@ the net's paths ``incomplete`` with no width.
 from __future__ import annotations
 
 import importlib
+import json
 import math
+import os
+import subprocess
+import sys
+import tempfile
+import threading
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -778,12 +785,26 @@ def report_copper_width(
     resolution_mm: float = DEFAULT_RESOLUTION_MM,
     detail: bool = False,
     cuts: list[dict] | None = None,
+    *,
+    cancel: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
     if problem := arguments_problem(nets, pads, resolution_mm, detail) or _cuts_problem(cuts, nets):
         return _error(problem)
+    if cancel is not None:
+        request = {
+            "pcb_path": str(src.absolute()),
+            "nets": list(nets),
+            "pads": list(pads) if pads is not None else None,
+            "resolution_mm": resolution_mm,
+            "detail": detail,
+            "cuts": cuts,
+        }
+        with tempfile.TemporaryDirectory(prefix="boardproof_width_") as tmp:
+            return _limited(request, Path(tmp), cancel=cancel, progress=progress)
     names = list(dict.fromkeys(nets))
     try:
         _root, read = read_board(src, names)
@@ -848,3 +869,41 @@ def _cut_texts(rows: list[dict]) -> dict:
         "cuts_accuracy": copper_cut.ACCURACY,
         "cuts_not_checked": copper_cut.NOT_CHECKED,
     }
+
+
+def _worker_command() -> list[str]:
+    """The one place the child process is named (tests replace it)."""
+    return [sys.executable, "-P", "-X", "utf8", "-m", "boardproof._width_worker"]
+
+
+def _limited(
+    request: dict,
+    tmp: Path,
+    *,
+    cancel: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> dict:
+    """``report_copper_width`` in a child process ended on ``cancel``. Its scratch files lie in ``tmp``."""
+    from boardproof import _cancellable_child
+
+    parts_file, errors_file = tmp / "parts.jsonl", tmp / "errors.txt"
+    source = str(Path(__file__).resolve().parents[1])  # the same code as here
+    env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp)),
+           "PYTHONPATH": os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))}
+    (tmp / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    if progress is not None:
+        progress(f"report_copper_width: starting {len(request['nets'])} net(s)")
+    with errors_file.open("wb") as errors, subprocess.Popen(
+            [*_worker_command(), str(tmp)], stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as child:
+        _late, cancelled = _cancellable_child.wait_child(child, cancel=cancel)
+    if cancelled:
+        return _error("cancelled")
+    for line in (parts_file.read_text(encoding="utf-8") if parts_file.is_file() else "").splitlines(keepends=True):
+        if not line.endswith("\n"):
+            break
+        part = json.loads(line)
+        if "report" in part:
+            return part["report"]
+    tail = errors_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+    return _error(f"the calculation ended early (exit code {child.returncode}{': ' + tail[0] if tail else ''})")
