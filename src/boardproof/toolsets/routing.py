@@ -1420,31 +1420,35 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
       shape as a real board's 12 real shorts, including a power rail
       shorted directly to another.
 
-    ``root`` is the raw board (``write_layer.load``): a zone's net is read from its own
-    S-expression through the shared reader (hard rule 2); a net of an unknown form, or a zone
-    the raw board lacks, raises ``raw_geometry.RawGeometryError`` (the caller refuses).
+    ``root`` is the raw board (``write_layer.load``): a zone's stored fill and net are read
+    from its own S-expression through the shared reader (hard rule 2), never ``Zone.is_filled``
+    (which is ``True`` for any ``(fill yes ...)``, even an outline-only zone with no stored
+    fill; issue 744) or ``Zone.filled_polygons``. A net of an unknown form, or a zone the raw
+    board lacks, raises ``raw_geometry.RawGeometryError`` (the caller refuses).
 
-    Returns None if the board has no filled copper-pour zone (a board
-    with only keepout rule areas, or only unfilled zone definitions, is
-    fine). Otherwise a dict naming every such zone, for an evidence-gated
-    refusal -- never a silent skip.
+    Returns None if the board has no zone with stored fill (``filled_polygon`` or legacy
+    KiCad 5 ``fill_segments``). A board with only keepout rule areas without stored fill,
+    unfilled zone definitions, or outline-only zones (no stored fill to be routed through) is
+    allowed; a ``keepout`` child cannot hide stored fill. Otherwise returns a dict naming every
+    zone with stored fill, for an evidence-gated refusal -- never a silent skip.
     """
-    try:
-        zones = list(getattr(board, "zones", []) or [])
-    except Exception:  # noqa: BLE001 - detection must never crash routing
+    zones = list(getattr(board, "zones", []) or [])
+    raw_zones = [c for c in root.children if not c.is_atom and c.name == "zone"]
+    if not zones and not raw_zones:
         return None
+    # Top-level zones only: the model's ``zones`` does not list footprint-nested ones (they stay unread, as before).
+    raw_of = dict(zip(map(id, zones), _align_raw(zones, raw_zones, "zone", _same_zone), strict=True))
     pours = [
         zone
         for zone in zones
-        if getattr(zone, "keepout", None) is None
-        and (getattr(zone, "is_filled", False) or getattr(zone, "filled_polygons", None))
+        if any(
+            not child.is_atom and child.name in ("filled_polygon", "fill_segments")
+            for child in raw_of[id(zone)].children
+        )
     ]
     if not pours:
         return None
     nets = raw_geometry.net_table(root)
-    raw_zones = [c for c in root.children if not c.is_atom and c.name == "zone"]
-    # Top-level zones only: the model's ``zones`` does not list footprint-nested ones (they stay unread, as before).
-    raw_of = dict(zip(map(id, zones), _align_raw(zones, raw_zones, "zone", _same_zone), strict=True))
     return {
         "filled_zone_count": len(pours),
         "filled_zones": [

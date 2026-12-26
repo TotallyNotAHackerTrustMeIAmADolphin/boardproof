@@ -66,12 +66,21 @@ def _copy_fixture(src: Path, dest_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def _root(*zone_nets: str):
+RUNG1_POURED_PCB = (
+    Path(__file__).parent.parent / "evals" / "rung1" / "layout_run" / "07_poured" / "rung1_usbc_attiny1616.kicad_pcb"
+)
+_STORED_FILL = '(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))'
+
+
+def _root(*zone_nets: str, extras: tuple[str, ...] = ()):
     """A raw board with one zone per net text, uuid z0, z1, ... (in memory, never a file)."""
     from kicad_tools.sexp import parse_string
 
-    zones = "".join(f'(zone (net "{n}") (layer "F.Cu") (uuid "z{i}"))' for i, n in enumerate(zone_nets))
-    return parse_string(f"(kicad_pcb (version 20260206) {zones})")
+    parts = []
+    for i, n in enumerate(zone_nets):
+        extra = extras[i] if i < len(extras) else ""
+        parts.append(f'(zone (net "{n}") (layer "F.Cu") (uuid "z{i}") {extra})')
+    return parse_string(f"(kicad_pcb (version 20260206) {''.join(parts)})")
 
 
 @dataclass
@@ -96,16 +105,24 @@ def test_report_none_when_board_has_no_zones():
 
 def test_report_none_for_keepout_only_zone():
     # A KiCad `(zone ... (keepout ...))` rule area -- both backends DO
-    # already honor these; only copper-pour zones are the P4-06 gap.
+    # already honor these; only copper-pour zones with stored fill are the P4-06 gap.
     board = _FakeBoard(zones=[_FakeZone(net_name="", layer="F.Cu", is_filled=False, keepout=object())])
-    assert routing_toolset._pre_existing_filled_zone_report(board, _root("")) is None
+    assert routing_toolset._pre_existing_filled_zone_report(board, _root("", extras=("(keepout)",))) is None
 
 
 def test_report_none_for_unfilled_zone_definition():
     # A zone was defined (e.g. queued via ZoneGenerator) but never actually
     # filled -- no real copper exists yet, so nothing to route across.
     board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False, filled_polygons=[])])
-    assert routing_toolset._pre_existing_filled_zone_report(board, _root("")) is None
+    assert routing_toolset._pre_existing_filled_zone_report(board, _root("GND")) is None
+
+
+def test_report_none_for_outline_only_fill_yes_zone():
+    # kicad_tools sets Zone.is_filled=True for any `(fill yes ...)`, even when
+    # the file has no stored `(filled_polygon ...)` (issue 744).
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=True, filled_polygons=[])])
+    root = _root("GND", extras=("(fill yes (thermal_gap 0.2) (thermal_bridge_width 0.2))",))
+    assert routing_toolset._pre_existing_filled_zone_report(board, root) is None
 
 
 def test_report_detects_filled_pour():
@@ -115,10 +132,30 @@ def test_report_detects_filled_pour():
             _FakeZone(net_name="", uuid="z1", layer="F.Cu", is_filled=False, keepout=object()),  # ignored
         ]
     )
-    report = routing_toolset._pre_existing_filled_zone_report(board, _root("GND", ""))
+    report = routing_toolset._pre_existing_filled_zone_report(
+        board, _root("GND", "", extras=(_STORED_FILL, "(keepout)"))
+    )
     assert report is not None
     assert report["filled_zone_count"] == 1
     assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 1}]
+
+
+def test_report_detects_legacy_fill_segments():
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False, filled_polygons=[])])
+    root = _root("GND", extras=('(fill_segments (layer "F.Cu") (pts (xy 0 0) (xy 1 0)))',))
+    report = routing_toolset._pre_existing_filled_zone_report(board, root)
+    assert report is not None
+    assert report["filled_zone_count"] == 1
+    assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 0}]
+
+
+def test_report_detects_keepout_zone_that_also_has_stored_fill():
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False, keepout=object())])
+    root = _root("GND", extras=(f"(keepout) {_STORED_FILL}",))
+    report = routing_toolset._pre_existing_filled_zone_report(board, root)
+    assert report is not None
+    assert report["filled_zone_count"] == 1
+    assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 0}]
 
 
 def test_report_on_the_real_zone_obstacle_fixture():
@@ -130,6 +167,13 @@ def test_report_on_the_real_zone_obstacle_fixture():
     assert report["filled_zone_count"] == 1
     assert report["filled_zones"][0]["net"] == "GND"
     assert report["filled_zones"][0]["layer"] == "F.Cu"
+
+
+def test_report_none_on_the_real_rung1_outline_only_fixture():
+    from kicad_tools.schema import PCB
+
+    board = PCB.load(RUNG1_POURED_PCB)
+    assert routing_toolset._pre_existing_filled_zone_report(board, write_layer.load(RUNG1_POURED_PCB)) is None
 
 
 def test_report_none_on_the_plain_no_zone_fixture():
@@ -197,6 +241,22 @@ def test_propose_route_does_not_refuse_without_zones(tmp_path, monkeypatch):
     assert "P4-06" not in result["reason"]
     assert result["reason"] == "no attempt produced a usable route"
     assert "stubbed" in result["attempts"][0]["error"]
+
+
+def test_propose_route_does_not_refuse_on_outline_only_rung1_fixture(tmp_path, monkeypatch):
+    # Rung 1's 07_poured board has a GND zone with (fill yes ...) and NO
+    # stored (filled_polygon ...) (issue 744). Neither backend must be refused
+    # as "pre-existing filled copper zone(s)".
+    _stub_out_freerouting_subprocess(monkeypatch)
+    pcb = _copy_fixture(RUNG1_POURED_PCB, tmp_path)
+    tools = _tools()
+
+    result = tools["propose_route_with_retry"](str(pcb))  # default backend="freerouting"
+
+    assert "P4-06" not in result["reason"]
+    assert "filled_zones" not in result
+    assert "filled_zone_count" not in result
+    assert "zone_obstacle_warning" not in result
 
 
 def test_propose_route_acknowledged_lets_execution_proceed_past_the_guard(tmp_path, monkeypatch):
