@@ -2,6 +2,8 @@
 
 LCSC, JLCPCB, jlcparts, datasheets, PDF parsing, BOM and EasyEDA. Split from `docs/ARCHITECTURE.md` (issue 504).
 
+**Sourcing and fab data**
+
 - **Smaller defects.** The ratsnest (`get_unrouted_nets`) reports nets as unrouted that `kicad-cli` shows as connected, so `kicad-cli` wins. `ComponentState.bounds` is a naive box; use `kicad_tools.geometry.courtyard`. `zones.auto_create_zones_for_pour_nets(replace_existing=True)` crashes on Windows (it reads the file without `encoding=`). `PCB.export_manufacturing()` crashes on its default live LCSC lookup; use `AssemblyPackage` with `auto_lcsc=False`. The bundled JLCPCB profile is stale (2-layer annular ring 0.15 against the real 0.18), so `manufacturing_profiles/` is authoritative. (0.24.0, build ticket 71: `auto_create_zones_for_pour_nets` is source-identical to 0.23.0's and was not rerun; the JLCPCB profile was fixed in 0.23.0, see the upstream queue.)
 - LCSC sits behind Akamai Bot Manager and answers with an HTTP 200 carrying `{"code":500}`, so the provider raises instead of returning `[]`. `jlcpcb.com/partdetail/<LCSC>` is not walled and carries ratings (tool not built, P1-25). Nexar and Digi-Key providers are **not built** (they need credentials). Microchip's site does not serve the ATtiny1616 datasheet PDF to scripts.
 - `search_parts` on the LCSC provider returns 500 (bot protection). JLCPCB's public `selectSmtComponentList` works unauthenticated and is a provider candidate. `lcsc.com/datasheet` URLs return HTML; `wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/<file>` returns the PDF. `inspect_datasheet` found no structured tables in 6 PDFs.

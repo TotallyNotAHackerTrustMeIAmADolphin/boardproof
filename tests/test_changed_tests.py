@@ -354,7 +354,7 @@ def scan_ids():
     ("evals/run.py", "test_project_types_design_rules.py::test_the_project_files_of_the_repository_are_read_as_written"),
     ("tests/fixtures/issue643_cases/C01/a.txt", "test_issue643_cases.py::test_every_input_has_its_recorded_bytes"),
     (".claude/settings.json", "test_session_settings.py"),
-    ("docs/ARCHITECTURE.md", "test_find_overlaps_pin_text_findings.py::test_the_wording_of_tool_text_skill_and_architecture_is_pinned"),
+    ("docs/known-facts/schematic.md", "test_find_overlaps_pin_text_findings.py::test_the_wording_of_tool_text_skill_and_architecture_is_pinned"),
 ])
 def test_a_changed_file_takes_the_tests_that_read_its_folder(changed, expected, scan_ids):
     taken = ct.scans({changed}, scan_ids)

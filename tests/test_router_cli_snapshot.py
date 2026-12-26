@@ -405,7 +405,7 @@ def test_router_commit_follows_commondir_for_a_worktree_on_a_branch(tmp_path):
 
 def test_the_pin_is_the_v0_23_8_release_and_the_binary_version_note_is_recorded():
     """Issue 64: the checkout is v0.23.8; its prebuilt binary still reports 0.23.7 (the crate version
-    was not bumped), and docs/ARCHITECTURE.md says so next to the pin so nobody reads it as a mismatch."""
+    was not bumped), and docs/known-facts/geometry-and-kicad-tools.md says so next to the pin so nobody reads it as a mismatch."""
     snapshot = krt.load_cli_snapshot()
     assert snapshot["router_version"] == "0.23.8"
     assert snapshot["router_commit"] == PINNED_COMMIT

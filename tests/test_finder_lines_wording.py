@@ -32,7 +32,11 @@ def offenders(text: str) -> list[str]:
 
 
 def test_no_doc_says_a_changed_finder_returns_lines() -> None:
-    files = sorted((ROOT / ".claude" / "skills").glob("**/SKILL.md")) + [ROOT / "docs/ARCHITECTURE.md"]
+    files = (
+        sorted((ROOT / ".claude" / "skills").glob("**/SKILL.md"))
+        + [ROOT / "docs/ARCHITECTURE.md"]
+        + sorted((ROOT / "docs" / "known-facts").glob("*.md"))
+    )
     bad = {str(p.relative_to(ROOT)): offenders(p.read_text(encoding="utf-8")) for p in files}
     assert not {k: v for k, v in bad.items() if v}
 
