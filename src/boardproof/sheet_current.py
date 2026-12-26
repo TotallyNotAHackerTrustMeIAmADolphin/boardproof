@@ -239,8 +239,30 @@ class _Mesh:
             self._condensed[continuous] = _Condensed(self, continuous)
         return self._condensed[continuous]
 
+    def _encroached(self, added: np.ndarray) -> np.ndarray:
+        """Outline segments whose diametral circle strictly contains a point of ``added`` (issue 742).
+
+        Without splitting them, bisecting interior diagonals of a thin angled strip drives points arbitrarily close to an
+        unsplit outer edge and creates needle triangles that wreck the stiffness matrix conditioning.
+        """
+        import shapely
+
+        mask = np.zeros(len(self.segs), dtype=bool)
+        if not len(added) or not len(self.segs):
+            return mask
+        a, b = self.pts[self.segs[:, 0]], self.pts[self.segs[:, 1]]
+        mid = (a + b) / 2
+        r = np.hypot(b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]) / 2
+        tree = shapely.STRtree(shapely.box(mid[:, 0] - r, mid[:, 1] - r, mid[:, 0] + r, mid[:, 1] + r))
+        mi, si = tree.query(shapely.points(added), predicate="intersects")
+        if len(mi):
+            m, sa, sb = added[mi], a[si], b[si]
+            dot = (m[:, 0] - sa[:, 0]) * (m[:, 0] - sb[:, 0]) + (m[:, 1] - sa[:, 1]) * (m[:, 1] - sb[:, 1])
+            mask[si[dot < -1e-12 * (r[si] ** 2)]] = True
+        return mask
+
     def refine(self, marked: np.ndarray) -> None:
-        """Split the longest side of every marked triangle."""
+        """Split the longest side of every marked triangle, plus any outline segment encroached by an added interior point."""
         self.refined = True
         n = len(self.pts)
         p = self.pts[self.tri[marked]]
@@ -250,8 +272,9 @@ class _Mesh:
         on_outline = np.isin(keys, seg_keys)
         inner = keys[~on_outline]
         middle = (self.pts[inner // n] + self.pts[inner % n]) / 2
-        if on_outline.any():
-            self._split(np.flatnonzero(np.isin(seg_keys, keys[on_outline])))
+        split = np.isin(seg_keys, keys[on_outline]) | self._encroached(middle)
+        if split.any():
+            self._split(np.flatnonzero(split))
         if len(middle):
             self._add(middle)
         self.triangulate()

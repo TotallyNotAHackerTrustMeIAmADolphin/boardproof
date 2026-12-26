@@ -109,6 +109,47 @@ def test_very_sharp_corners_are_meshed() -> None:
     assert got.low_ohm > 9  # more than the full strip
 
 
+@pytest.mark.parametrize("width", [0.05, 0.1, 0.25])
+@pytest.mark.parametrize("angle", [0, 1, 7, 15, 30, 73])
+def test_thin_straight_tracks_at_odd_angles_match_formula(width: float, angle: int) -> None:
+    """Issue 742: thin straight tracks between square pads at odd angles (especially 7 deg) must settle near L / (w * t * sigma)."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    grow = 0.003
+    rad = math.radians(angle)
+    x1, y1 = 100.0, 80.0
+    x2, y2 = x1 + 20.0 * math.cos(rad), y1 + 20.0 * math.sin(rad)
+    p1 = box(x1 - 0.05, y1 - 0.05, x1 + 0.05, y1 + 0.05)
+    p2 = box(x2 - 0.05, y2 - 0.05, x2 + 0.05, y2 + 0.05)
+    track = LineString([(x1, y1), (x2, y2)]).buffer(width / 2, cap_style="round")
+    c1, c2 = p1.buffer(grow, join_style="mitre"), p2.buffer(grow, join_style="mitre")
+    bare = unary_union([p1, p2, track]).simplify(0.002).difference(unary_union([c1, c2]))
+    if bare.geom_type != "Polygon":
+        bare = max((g for g in bare.geoms if g.geom_type == "Polygon"), key=lambda g: g.area)
+    siemens = T / RHO
+    got = sc.solve([sc.Sheet(bare, siemens, [sc.Contact(c1, 0), sc.Contact(c2, 1)])], [], 2, 0, 1, 0.02)
+    expected = (20.0 - 0.1 - 2 * grow) / (width * siemens)
+    mid = (got.low_ohm + got.high_ohm) / 2
+    assert mid == pytest.approx(expected, rel=0.05)
+    assert got.high_ohm - got.low_ohm <= 0.02 * mid
+
+
+def test_encroached_edge_cases() -> None:
+    """Direct checks on _Mesh._encroached: empty input, zero-length segment, exact boundary, collinear, negative coords, NaN."""
+    import numpy as np
+
+    poly = box(-2, -1, 2, 1)
+    mesh = sc._Mesh(sc.Sheet(poly, 1.0, [sc.Contact(box(-2.5, -1, -2, 1), 0), sc.Contact(box(2, -1, 2.5, 1), 1)]), build=False)
+    # Use a controlled segment array: normal [-2, 0]..[2, 0] (r=2) and degenerate [0, 0]..[0, 0]
+    mesh.pts = np.array([[-2.0, 0.0], [2.0, 0.0], [0.0, 0.0]])
+    mesh.segs = np.array([[0, 1], [2, 2]])
+    assert not mesh._encroached(np.empty((0, 2))).any()
+    assert mesh._encroached(np.array([[0.0, 0.5]])).tolist() == [True, False]  # strictly inside, negative-coord seg
+    for outside in ([[0.0, 2.0]], [[2.0, 0.0]], [[-2.0, 0.0]], [[3.0, 0.0]], [[float("nan"), 0.0]]):
+        assert not mesh._encroached(np.array(outside)).any(), outside
+
+
 # --- boards ----------------------------------------------------------------------------------------------------------
 
 
