@@ -262,7 +262,7 @@ def test_the_wording_of_tool_text_skill_and_architecture_is_pinned():
     skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
     line = next(ln for ln in skill.splitlines() if ln.startswith("11. "))
     assert "`text_over_pin_text` names a label, free text or visible property text whose box covers the pin number or pin name" in line
-    arch = (root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    arch = (root / "docs/known-facts/schematic.md").read_text(encoding="utf-8")
     assert "`find_overlaps`, issue 225 (`sheet_overlaps.py`, kicad-cli 10.0.7;" in arch
     assert "`schematic_readability._ADVANCE` is a per-character advance table" in arch
     assert "so a box is shorter than the drawn text" not in arch

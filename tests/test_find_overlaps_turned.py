@@ -107,7 +107,7 @@ def test_the_wording_of_tool_text_skill_and_architecture_is_pinned(tools):
     assert "Known limit: on a symbol turned 90 or 270" not in text and "which this check does not" not in text
     skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
     assert "the Reference and Value boxes of a turned or mirrored part are placed as KiCad draws them" in skill
-    arch = (root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    arch = (root / "docs/known-facts/schematic.md").read_text(encoding="utf-8")
     assert "`find_overlaps` places a placed symbol's property boxes as drawn (issue 223;" in arch
     assert "since issue 223 `find_overlaps` uses the same `drawn_box`" in arch
     assert "`find_overlaps` places a box by the stored angle alone" not in arch

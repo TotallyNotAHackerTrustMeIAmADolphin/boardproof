@@ -409,7 +409,7 @@ def test_the_pin_is_the_v0_23_8_release_and_the_binary_version_note_is_recorded(
     snapshot = krt.load_cli_snapshot()
     assert snapshot["router_version"] == "0.23.8"
     assert snapshot["router_commit"] == PINNED_COMMIT
-    text = (Path(__file__).resolve().parents[1] / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parents[1] / "docs/known-facts/geometry-and-kicad-tools.md").read_text(encoding="utf-8")
     pin_paragraph = next(p for p in text.splitlines() if p.startswith("- **KRT checkout pinned to"))
     assert "v0.23.8" in pin_paragraph and PINNED_COMMIT[:8] in pin_paragraph
     assert "reports `0.23.7`" in pin_paragraph and "not a mismatch" in pin_paragraph

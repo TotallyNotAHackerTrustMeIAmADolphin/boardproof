@@ -357,7 +357,7 @@ async def test_a_call_through_the_server_returns_the_report(tmp_path: Path) -> N
 def test_skill_and_architecture_name_the_check() -> None:
     root = Path(__file__).resolve().parents[1]
     skill = " ".join((root / ".claude/skills/kicad-verification/SKILL.md").read_text(encoding="utf-8").split())
-    arch = " ".join((root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8").split())
+    arch = " ".join((root / "docs/known-facts/routing.md").read_text(encoding="utf-8").split())
     assert "check_ground_copper_paths" in skill and "approximate" in skill
     assert "check_ground_copper_paths" in arch and "no_copper_path" in arch
 
