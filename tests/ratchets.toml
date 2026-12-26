@@ -4053,3 +4053,17 @@ kind = "write_text"
 count = 1
 use = "stub"
 note = "Placeholders (one letter) for KiCad's two library-table templates, so that the faked setup run can copy them; only their presence is checked, nothing parses them (issue 709)."
+
+[[test_kicad_fault_call]]
+file = "test_verify_board_under_width.py"
+function = "_touch_refill"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(pcb, lambda b: b)'''
+note = "Issue 743: fake refill stub updates mtime of the scratch copy with unchanged bytes so verify_board's stored-fill check sees the refill saved without invoking kicad-cli."
+
+[[test_kicad_fault_call]]
+file = "test_verify_board_under_width.py"
+function = "test_unreadable_project_is_not_checked_never_none_found"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
+note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."

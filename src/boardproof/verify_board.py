@@ -1805,6 +1805,51 @@ def _stored_fill_verdict(stored_fill: dict[str, Any] | None) -> tuple[list[str],
 # --- the gate ----------------------------------------------------------------
 
 
+def _under_width_not_checked(reason: str) -> dict[str, Any]:
+    return {
+        "status": "not_checked",
+        "reason": reason,
+        "checked": None,
+        "items": None,
+        "forced_count": None,
+        "unforced_count": None,
+    }
+
+
+def _under_width(pcb_path: str | Path) -> dict[str, Any]:
+    """List every track, arc and via narrower than its net class (issue 743).
+
+    Reuses ``rung_backends._project_rules``, ``under_width_items`` and ``classify_necks``.
+    Reporting only: listed beside the verdict and never changes ``PASS``. Any unreadable
+    project, net class, copper node or neighbouring pad returns ``status: "not_checked"``
+    with ``items: None`` (never an empty list).
+    """
+    from collections import Counter
+
+    from boardproof import rung_backends
+
+    board = Path(pcb_path)
+    try:
+        project = rung_backends._project_rules(board)
+        items, checked = rung_backends.under_width_items(board, Counter(), project)
+        classified = rung_backends.classify_necks(board, items, project)
+    except Exception as exc:  # noqa: BLE001 - report not_checked, never fail open
+        return _under_width_not_checked(f"{type(exc).__name__}: {exc}"[:500])
+    out = [
+        {**item, "forced": item.get("neck_verdict") == "necked"}
+        for item in classified
+    ]
+    forced = sum(1 for item in out if item["forced"])
+    return {
+        "status": "checked",
+        "reason": None,
+        "checked": checked,
+        "items": out,
+        "forced_count": forced,
+        "unforced_count": len(out) - forced,
+    }
+
+
 def _incomplete_result(
     parity: str,
     parity_reason: str | None,
@@ -1823,6 +1868,7 @@ def _incomplete_result(
         "nets_assigned_by_kicad": [],
         "warnings": [],
         "warnings_since_pin": known_warnings.not_compared("the board was not graded"),
+        "under_width": _under_width_not_checked("the board was not graded"),
         "unstable": False,
         "warnings_unstable": False,
         "runs": 0,
@@ -2335,6 +2381,7 @@ def _verify_board(
         "nets_assigned_by_kicad": nets_assigned_by_kicad,
         "warnings": labelled_warnings,
         "warnings_since_pin": since_pin,
+        "under_width": _under_width(pcb_path),
         "labels_error": labels_error,
         "unstable": unstable,
         "warnings_unstable": warnings_unstable,

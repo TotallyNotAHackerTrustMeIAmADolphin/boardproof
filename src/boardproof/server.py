@@ -137,6 +137,15 @@ def build_server() -> MCPServer:
         its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
         so read it beside a PASS too. In rule_changes, loosened true (note "(loosened)") means proven by the changed values, null (note
         "(direction unknown: it can loosen)") that a removed, added, moved or re-conditioned rule can loosen or tighten: never read null as harmless.
+        under_width: every track, arc and via narrower than its net class (or board minimum, where larger), read from the
+        raw board against its .kicad_pro (reusing the ladder's under_width_items and classify_necks). Listed beside the
+        verdict and never changes PASS (list-only). Always complete, never shortened or grouped. Each item holds net,
+        netclass, kind, layer, dimension, start/end (tracks and arcs) or at (vias), delivered_mm, required_mm,
+        required_from, forced (true for a forced neck at a pad entry within the protocol length bound, false otherwise),
+        neck_verdict and neck_reason (plus neck_pad, neck_pad_limit_mm, neck_distance_mm, neck_bound_mm and length_mm when
+        forced). status is "checked" (checked counts copper items examined; forced_count and unforced_count summarise the
+        complete items list) or "not_checked" with reason and items null when the project, net classes, copper or a
+        neighbouring pad cannot be read (never read not_checked as none found).
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
