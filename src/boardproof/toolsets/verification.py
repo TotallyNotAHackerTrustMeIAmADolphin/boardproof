@@ -2429,10 +2429,12 @@ def build(mcp: MCPServer) -> list[str]:
         changes on every refill. Items sharing a UUID within a file are never matched by guess: they are listed in
         unmatched with reason shared_uuid and mark coverage incomplete. Remaining items match by unique UUID first, then
         by exact rounded (position, layer) when unique on both sides (for router-rewritten UUIDs). Reports removed, added,
-        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, and modified rows,
-        grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless detail=true). Optional
-        nets filters to rows touching those net names. Status: findings, none_found (equal within tolerance and every item
-        read), incomplete (unreadable items with no findings; never none_found), or error (missing file or bad input).
+        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, keepout_changed,
+        and modified rows, grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless
+        detail=true). Optional nets filters change rows to those net names; unreadable items and shared-UUID items are always
+        reported and mark coverage_complete false. Status: findings (any change or unmatched shared-UUID row; read
+        summary.coverage_complete), none_found (zero findings and coverage_complete true), incomplete (unreadable items with
+        no findings; never none_found), or error (missing file or bad input).
         Not a DRC run and not verify_board.
         """
         from boardproof import board_diff

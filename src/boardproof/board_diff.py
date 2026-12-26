@@ -43,6 +43,7 @@ _CHANGE_BY_FIELD = {
     "drill": "drill_changed",
     "moved": "moved",
     "outline": "outline_changed",
+    "keepout": "keepout_changed",
 }
 
 
@@ -56,7 +57,7 @@ class _Item:
     width_mm: float | None = None
     size_mm: float | None = None
     drill_mm: float | None = None
-    outline: tuple[tuple[float, float], ...] | None = None
+    outline: tuple[tuple[tuple[float, float], ...], ...] | None = None
     keepout: bool = False
 
 
@@ -99,21 +100,25 @@ def _canon_pair(a: tuple[float, float], b: tuple[float, float]) -> tuple[tuple[f
     return (a, b) if a <= b else (b, a)
 
 
-def _parse_zone_outline(node: Any) -> tuple[tuple[float, float], ...]:
-    pts_all: list[tuple[float, float]] = []
+def _parse_zone_outline(node: Any) -> tuple[tuple[tuple[float, float], ...], ...]:
+    polys: list[tuple[tuple[float, float], ...]] = []
     for child in node.children:
         if child.is_atom or child.name != "polygon":
             continue
         pts_node = raw_geometry.child(child, "pts")
         if pts_node is None:
             raise raw_geometry.RawGeometryError("zone polygon missing (pts ...)")
+        pts: list[tuple[float, float]] = []
         for p in pts_node.children:
             if p.is_atom or p.name != "xy" or len(p.values) < 2:
                 raise raw_geometry.RawGeometryError("zone polygon has malformed (xy ...)")
-            pts_all.append((raw_geometry.num(p.values[0], "xy.x"), raw_geometry.num(p.values[1], "xy.y")))
-    if len(pts_all) < 3:
-        raise raw_geometry.RawGeometryError("zone outline has fewer than 3 points")
-    return tuple(pts_all)
+            pts.append((raw_geometry.num(p.values[0], "xy.x"), raw_geometry.num(p.values[1], "xy.y")))
+        if len(pts) < 3:
+            raise raw_geometry.RawGeometryError("zone polygon has fewer than 3 points")
+        polys.append(tuple(pts))
+    if not polys:
+        raise raw_geometry.RawGeometryError("zone outline has no polygons")
+    return tuple(polys)
 
 
 def _parse_item(node: Any, table: dict[int, str]) -> _Item:
@@ -168,15 +173,17 @@ def _read_root_items(root: Any, side: str) -> tuple[list[_Item], list[dict[str, 
     return items, unreadable
 
 
-def _read_board_items(path: Path, side: str) -> tuple[list[_Item], list[dict[str, Any]]]:
-    return _read_root_items(write_layer.load(path), side)
-
-
 def _pt_dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
 def _pos_key(item: _Item, decimals: int = 3) -> tuple[Any, ...]:
+    if item.kind == "zone":
+        polys = tuple(
+            tuple((_round_mm(p[0], decimals), _round_mm(p[1], decimals)) for p in poly)
+            for poly in (item.outline or ())
+        )
+        return (item.kind, item.layers, polys)
     pts = tuple((_round_mm(p[0], decimals), _round_mm(p[1], decimals)) for p in item.coords)
     return (item.kind, item.layers, pts)
 
@@ -184,11 +191,10 @@ def _pos_key(item: _Item, decimals: int = 3) -> tuple[Any, ...]:
 def _format_coords(item: _Item) -> Any:
     if item.kind == "via":
         return [_round_mm(item.coords[0][0]), _round_mm(item.coords[0][1])]
-    if item.kind == "track":
+    if item.kind in ("track", "arc"):
         return [[_round_mm(p[0]), _round_mm(p[1])] for p in item.coords]
-    if item.kind == "arc":
-        return [[_round_mm(p[0]), _round_mm(p[1])] for p in item.coords]
-    return [[_round_mm(p[0]), _round_mm(p[1])] for p in (item.outline or ())]
+    polys = [[[_round_mm(p[0]), _round_mm(p[1])] for p in poly] for poly in (item.outline or ())]
+    return polys[0] if len(polys) == 1 else polys
 
 
 def _item_summary(item: _Item) -> dict[str, Any]:
@@ -222,8 +228,13 @@ def _diff_fields(a: _Item, b: _Item, pos_tol_mm: float) -> list[str]:
     if a.drill_mm is not None and b.drill_mm is not None and abs(a.drill_mm - b.drill_mm) > _DIM_TOL_MM:
         changed.append("drill")
     if a.kind == "zone":
+        if a.keepout != b.keepout:
+            changed.append("keepout")
         oa, ob = a.outline or (), b.outline or ()
-        if len(oa) != len(ob) or any(_pt_dist(p, q) > pos_tol_mm for p, q in zip(oa, ob, strict=True)):
+        if len(oa) != len(ob) or any(
+            len(pa) != len(pb) or any(_pt_dist(p, q) > pos_tol_mm for p, q in zip(pa, pb, strict=True))
+            for pa, pb in zip(oa, ob, strict=True)
+        ):
             changed.append("outline")
     else:
         if len(a.coords) != len(b.coords) or any(
@@ -237,6 +248,14 @@ def _line_for(row: dict[str, Any]) -> str:
     return f"{row['kind']}\t{row['change']}\t{row['net']}\t{row['uuid']}\t{row['position']}"
 
 
+def _validate_args(pos_tol_mm: float, nets: list[str] | None) -> dict[str, Any] | None:
+    if isinstance(pos_tol_mm, bool) or not isinstance(pos_tol_mm, (int, float)) or not math.isfinite(pos_tol_mm) or pos_tol_mm < 0:
+        return _error(f"pos_tol_mm must be a finite number >= 0, got {pos_tol_mm!r}")
+    if nets is not None and (not isinstance(nets, list) or not all(isinstance(n, str) for n in nets)):
+        return _error("nets must be a list of net name strings or null")
+    return None
+
+
 def compare_board_roots(
     before_root: Any,
     after_root: Any,
@@ -248,10 +267,8 @@ def compare_board_roots(
     detail: bool = False,
 ) -> dict[str, Any]:
     """Compare tracks, arcs, vias, and zone outlines between two parsed board trees."""
-    if isinstance(pos_tol_mm, bool) or not isinstance(pos_tol_mm, (int, float)) or not math.isfinite(pos_tol_mm) or pos_tol_mm < 0:
-        return _error(f"pos_tol_mm must be a finite number >= 0, got {pos_tol_mm!r}")
-    if nets is not None and (not isinstance(nets, list) or not all(isinstance(n, str) for n in nets)):
-        return _error("nets must be a list of net name strings or null")
+    if err := _validate_args(pos_tol_mm, nets):
+        return err
 
     try:
         before_items, before_bad = _read_root_items(before_root, "before")
@@ -282,10 +299,8 @@ def compare_board_revisions(
     detail: bool = False,
 ) -> dict[str, Any]:
     """Compare tracks, arcs, vias, and zone outlines between two PCB revisions."""
-    if isinstance(pos_tol_mm, bool) or not isinstance(pos_tol_mm, (int, float)) or not math.isfinite(pos_tol_mm) or pos_tol_mm < 0:
-        return _error(f"pos_tol_mm must be a finite number >= 0, got {pos_tol_mm!r}")
-    if nets is not None and (not isinstance(nets, list) or not all(isinstance(n, str) for n in nets)):
-        return _error("nets must be a list of net name strings or null")
+    if err := _validate_args(pos_tol_mm, nets):
+        return err
 
     before_path = Path(before_pcb_path)
     after_path = Path(after_pcb_path)
@@ -359,16 +374,14 @@ def _diff_items(
         a_rem: list[_Item] = []
         for it in b_list:
             if it.uuid and it.uuid in dup_uuids:
-                if _keep(it):
-                    unmatched.append({"side": "before", "kind": kind, **_item_summary(it), "reason": "shared_uuid"})
-                    shared_uuid_count += 1
+                unmatched.append({"side": "before", "kind": kind, **_item_summary(it), "reason": "shared_uuid"})
+                shared_uuid_count += 1
             else:
                 b_rem.append(it)
         for it in a_list:
             if it.uuid and it.uuid in dup_uuids:
-                if _keep(it):
-                    unmatched.append({"side": "after", "kind": kind, **_item_summary(it), "reason": "shared_uuid"})
-                    shared_uuid_count += 1
+                unmatched.append({"side": "after", "kind": kind, **_item_summary(it), "reason": "shared_uuid"})
+                shared_uuid_count += 1
             else:
                 a_rem.append(it)
 

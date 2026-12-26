@@ -203,3 +203,62 @@ def test_tool_registered_in_verification_toolset() -> None:
     tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
     out = tools["compare_board_revisions"](str(SIMPLE_LED), str(SIMPLE_LED))
     assert out["status"] == "none_found"
+
+
+def test_net_filter_does_not_hide_shared_uuid_incompleteness() -> None:
+    via_a = _via("dup", "VCC", (1, 1))
+    via_b = _via("dup", "VCC", (2, 2))
+    result = board_diff.compare_board_roots(
+        _root(f"{via_a} {via_b}"), _root(f"{via_a} {via_b}"), nets=["GND"]
+    )
+    assert result["status"] != "none_found", result
+    assert result["summary"]["coverage_complete"] is False
+    assert result["summary"]["unmatched_shared_uuid"] > 0
+    assert result["incomplete_reasons"]
+
+
+def test_multi_polygon_zone_outline_not_flattened() -> None:
+    p1 = "(polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))"
+    p2 = "(polygon (pts (xy 2 0) (xy 3 0) (xy 3 1) (xy 2 1)))"
+    p3 = "(polygon (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 0)))"
+    p4 = "(polygon (pts (xy 3 0) (xy 3 1) (xy 2 1)))"
+    before = _root(f'(zone (net "GND") (layer "B.Cu") (uuid "z1") {p1} {p2})')
+    after = _root(f'(zone (net "GND") (layer "B.Cu") (uuid "z1") {p3} {p4})')
+    result = board_diff.compare_board_roots(before, after)
+    assert result["status"] == "findings", result
+    assert [(r["kind"], r["change"]) for r in result["changes"]] == [("zone", "outline_changed")]
+
+
+def test_zone_keepout_change_reported() -> None:
+    pts = [(0, 0), (2, 0), (2, 2), (0, 2)]
+    before = _root(_zone("z1", "GND", pts))
+    after = _root(_zone("z1", "GND", pts, fill="(keepout)"))
+    result = board_diff.compare_board_roots(before, after)
+    assert result["status"] == "findings", result
+    assert [(r["kind"], r["change"]) for r in result["changes"]] == [("zone", "keepout_changed")]
+
+
+def test_reversed_segment_endpoints_and_via_layers_compare_equal() -> None:
+    before = _root(_seg("t1", "GND", (0, 0), (5, 0)) + " " + _via("v1", "GND", (1, 2), layers=("F.Cu", "B.Cu")))
+    after = _root(_seg("t1", "GND", (5, 0), (0, 0)) + " " + _via("v1", "GND", (1, 2), layers=("B.Cu", "F.Cu")))
+    result = board_diff.compare_board_roots(before, after)
+    assert result["status"] == "none_found", result
+
+
+def test_invalid_pos_tol_mm_returns_error() -> None:
+    for bad in (-0.1, True, float("nan"), float("inf")):
+        out = board_diff.compare_board_roots(_root(""), _root(""), pos_tol_mm=bad)
+        assert out["status"] == "error" and out["ok"] is False
+
+
+def test_changes_truncated_unless_detail_true() -> None:
+    segs = " ".join(_seg(f"t{i}", "GND", (i, 0), (i, 1)) for i in range(60))
+    summary = board_diff.compare_board_roots(_root(""), _root(segs), detail=False)
+    assert summary["changes_count"] == 60
+    assert summary["changes_truncated"] is True
+    assert len(summary["changes"]) == 50
+
+    full = board_diff.compare_board_roots(_root(""), _root(segs), detail=True)
+    assert full["changes_count"] == 60
+    assert full["changes_truncated"] is False
+    assert len(full["changes"]) == 60
