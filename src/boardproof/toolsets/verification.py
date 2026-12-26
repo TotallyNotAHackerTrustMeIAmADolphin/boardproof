@@ -2416,6 +2416,31 @@ def build(mcp: MCPServer) -> list[str]:
 
         return dru_diff.compare_custom_rules(dru_path, other_dru_path, git_revision, detail, baseline_path)
 
+    def compare_board_revisions(
+        before_pcb_path: str,
+        after_pcb_path: str,
+        pos_tol_mm: float = 0.001,
+        nets: list[str] | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only: compare tracks, arcs, vias, and zone outlines between two revisions of a board.
+
+        Reads raw S-expressions from both files; stored zone fill (filled_polygon / fill_segments) is ignored because fill
+        changes on every refill. Items sharing a UUID within a file are never matched by guess: they are listed in
+        unmatched with reason shared_uuid and mark coverage incomplete. Remaining items match by unique UUID first, then
+        by exact rounded (position, layer) when unique on both sides (for router-rewritten UUIDs). Reports removed, added,
+        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, and modified rows,
+        grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless detail=true). Optional
+        nets filters to rows touching those net names. Status: findings, none_found (equal within tolerance and every item
+        read), incomplete (unreadable items with no findings; never none_found), or error (missing file or bad input).
+        Not a DRC run and not verify_board.
+        """
+        from boardproof import board_diff
+
+        return board_diff.compare_board_revisions(
+            before_pcb_path, after_pcb_path, pos_tol_mm=pos_tol_mm, nets=nets, detail=detail
+        )
+
     def find_default_class_power_nets(
         pcb_path: str,
         power_nets: list[str] | None = None,
@@ -2500,6 +2525,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_sense_pairs,
         compare_drc_results,
         compare_custom_rules,
+        compare_board_revisions,
         compare_spice_netlist,
         check_symbol_pins_vs_pads,
         find_floating_connections,
