@@ -23,7 +23,7 @@ OLD_DIR = "tests/fixtures/uw/r1krt/in"
 CURRENT = ROOT / CURRENT_DIR / "rung1_usbc_attiny1616.kicad_pcb"
 OLD_STAGE = ROOT / OLD_DIR / "rung1_usbc_attiny1616.kicad_pcb"
 BOARDS = ((CURRENT_DIR, CURRENT), (OLD_DIR, OLD_STAGE))
-ARCHITECTURE = ROOT / "docs/ARCHITECTURE.md"
+ARCHITECTURE = ROOT / "docs/known-facts/geometry-and-kicad-tools.md"
 needs_krt = pytest.mark.needs_krt
 
 _ROW = re.compile(r"^\s*\|[^|]*`(?P<path>[^`]+)`[^|]*\|(?P<cells>(?:[^|]*\|){6})\s*$")

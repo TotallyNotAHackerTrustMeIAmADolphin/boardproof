@@ -26,7 +26,7 @@ def test_every_skill_on_disk_is_tracked():
 def test_every_skill_cited_by_source_or_tickets_is_tracked():
     tracked = _tracked()
     cited = set()
-    for root in ("src", "tests", "docs/ARCHITECTURE.md", "docs/ROADMAP.md"):
+    for root in ("src", "tests", "docs/ARCHITECTURE.md", "docs/known-facts", "docs/ROADMAP.md"):
         base = REPO / root
         files = [base] if base.is_file() else [p for p in base.rglob("*") if p.is_file() and p.suffix in {".py", ".md", ".toml"}]
         for p in files:
