@@ -297,7 +297,7 @@ async def test_the_tool_is_a_read_only_verification_tool_with_pinned_wording() -
         "excluded_footprints_on_supply_nets",
         "never report all_checked_within_bound alone",
         "excluded_by_reference_rule_on_supply_nets",
-        "3V3_EN, 5V_DETECT",
+        "3V3_EN, 5V_PGOOD or 5V_DETECT",
         "Only rect, trapezoid and custom pads are measured exactly",
         "duplicate_reference",
     ):
@@ -573,7 +573,31 @@ def test_name_match_is_case_insensitive_and_ground_wins() -> None:
     assert dc.classify_net("gnd", set(), True)[0] == "ground"
     assert dc.classify_net("Vss", set(), True)[0] == "ground"
     assert dc.classify_net("GNDA", set(), True)[0] == "ground"
-    assert dc.classify_net("3V3_EN", set(), True)[0] == "power"  # the documented limit of the suffix branch
+    assert dc.classify_net("3V3_EN", set(), True)[0] == "other"
+
+
+@pytest.mark.parametrize("net", [
+    "+3V3", "+5V", "12V", "+1V8", "+3.3V", "-5V", "+1V15",
+    "+3V3A", "3V3D", "+1.8VA", "+5VA", "3V3P", "3V3S", "5VF", "+3v3a",
+    "+5V_USB", "3V3_ANA", "3V3_DIG", "+3V3_AON", "+5V_SOM", "+3V3_AUX",
+    "+12V_FMC", "3V3_M2", "3V3_LDO", "3V3_MCU", "5V_IO", "3V3_CORE",
+    "5V_SYS", "3V3_REG", "12V_OUT", "12V_IN", "3V3_RF", "3V3_FILT",
+    "5V_EXT", "3V3_RTC", "5V_PWR", "+5V_USB2", "/pwr/+3V3A", "/usb/+5V_USB",
+])
+def test_voltage_with_rail_suffix_is_a_supply(net: str) -> None:
+    kind, basis = dc.classify_net(net, set(), True)
+    assert kind == "power" and basis.startswith("name_pattern:"), (net, kind, basis)
+
+
+@pytest.mark.parametrize("net", [
+    "3V3_EN", "5V_PGOOD", "5V_DETECT", "3V3_PG", "3V3_OK", "12V_EN", "20V_EN",
+    "5V_RESET", "3V3_RST", "5V_SENSE", "3V3_STAT", "5V_FAULT", "3V3_INT", "5V_ALERT",
+    "12V_BOOT", "12V_FB", "12V_MODE1", "12V_PHASE", "12V_SW", "3V3_FB", "3V3_SW",
+    "3V3_SCL", "3V3_SDA", "5V_CTRL", "3V3_SHDN", "5V_VALID", "3V3_READY",
+    "5VPG", "3V3EN", "/DCDC/12V_FB", "/DCDC/20V_EN", "3V3_CUSTOM_RAIL",
+])
+def test_voltage_signal_or_unknown_suffix_is_not_a_supply(net: str) -> None:
+    assert dc.classify_net(net, set(), True) == ("other", "")
 
 
 def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:

@@ -12,8 +12,14 @@ within the tolerance. ``near`` only names neighbours: it is not a proof of the c
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import subprocess
+import sys
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +30,13 @@ NEAR_MM = 2.0  # an item counts as near when it is within this of the disc that 
 NEAR_LISTED = 5
 _SAME_MM = 0.001
 AT_PAD_MM = 1.0  # a thermal spoke lies within its gap of the pad
-_ORDER = ("lost", "narrower", "unknown", "joined", "wider", "no_path", "within_tolerance")
+TIME_LIMIT_S = (5, 3600)
+_ORDER = ("lost", "narrower", "not_calculated", "unknown", "joined", "wider", "no_path", "within_tolerance")
 _UNCHANGED = ("no_path", "within_tolerance")  # only counted without detail
+
+
+def _number(value: Any, low: float, high: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and low <= value <= high
 
 NOTE = ("Read-only; a narrower path is not an error by itself, and this is not DRC and not verify_board. One corridor per path: "
         "parallel copper, via barrels and length are not compared (report_copper_resistance sees them). Only the narrowest place "
@@ -235,7 +246,12 @@ def compare_copper_width(
     tolerance_mm: float = DEFAULT_TOLERANCE_MM,
     resolution_mm: float = cw.DEFAULT_RESOLUTION_MM,
     detail: bool = False,
+    time_limit_s: float | None = None,
 ) -> dict:
+    """``time_limit_s`` None: calculated in this process, without a limit."""
+    began = time.monotonic()
+    if time_limit_s is not None and not _number(time_limit_s, *TIME_LIMIT_S):
+        return cw._error(f"time_limit_s must be a number in [{TIME_LIMIT_S[0]}, {TIME_LIMIT_S[1]}]")
     sources = {"before": Path(before_pcb_path), "after": Path(after_pcb_path)}
     for side, src in sources.items():
         if not src.is_file():
@@ -249,6 +265,82 @@ def compare_copper_width(
         return cw._error("tolerance_mm must be a finite number above 0")
     if tolerance_mm < resolution_mm:  # the widths step by the resolution: a coarser one hides a change
         return cw._error(f"tolerance_mm ({tolerance_mm}) must be at least resolution_mm ({resolution_mm})")
+    request = {
+        "before_pcb_path": str(sources["before"]),
+        "after_pcb_path": str(sources["after"]),
+        "nets": list(nets),
+        "pads": list(pads) if pads is not None else None,
+        "tolerance_mm": tolerance_mm,
+        "resolution_mm": resolution_mm,
+        "detail": detail,
+    }
+    if time_limit_s is None:
+        report = calculate(request, lambda _part: None)
+    else:
+        with tempfile.TemporaryDirectory(prefix="boardproof_width_compare_") as tmp:
+            report = _limited(request, Path(tmp), time_limit_s, began)
+    if "parameters" in report:
+        report["parameters"]["time_limit_s"] = time_limit_s
+    return report
+
+
+def _report(
+    jobs: list[tuple[str, str, str]],
+    parts: dict[int, dict],
+    reasons: dict[str, list[str]],
+    unnamed: list[str],
+    unread: list[str],
+    tolerance_mm: float,
+    resolution_mm: float,
+    detail: bool,
+    missing: str = "",
+) -> dict:
+    """Build the comparison answer from finished path parts; any unfinished path is ``not_calculated``."""
+    compared: list[dict] = []
+    extra_reasons: list[str] = []
+    for i, job in enumerate(jobs):
+        if i in parts:
+            compared.append(parts[i]["row"])
+        else:
+            compared.append({
+                "net": job[0],
+                "pads": [job[1], job[2]],
+                "change": "not_calculated",
+                "before_mm": None,
+                "after_mm": None,
+                "difference_mm": None,
+            })
+            extra_reasons.append(f"{job[0]}: {job[1]} to {job[2]}: not calculated: {missing}")
+    compared.sort(key=lambda r: (_ORDER.index(r["change"]), -abs(r["difference_mm"] or 0.0), r["net"], r["pads"]))
+    shown = compared if detail else [r for r in compared if r["change"] not in _UNCHANGED]
+    incomplete = [f"{' and '.join(sides)}: {text}" for text, sides in reasons.items()] + extra_reasons
+    not_done = bool(extra_reasons) or bool(missing)
+    if missing and not extra_reasons:
+        incomplete.append(f"not calculated: {missing}")
+    return {
+        "status": "incomplete" if (incomplete or not_done or any(r["change"] in ("unknown", "not_calculated") for r in compared))
+        else "measured" if compared else "nothing_checked",
+        **output_detail.capped("paths", compared, True, "change"),
+        **{k: v for k, v in output_detail.capped("paths", shown, detail, None).items() if k != "paths_count"},
+        "narrowest_at_end_pad_count": sum(1 for r in compared if r.get("narrowest_at_end_pad", False) is not False),
+        "incomplete_reasons": incomplete,
+        "nets_without_named_pads": unnamed,
+        **(output_detail.listing("near_not_read", unread, detail) if unread else {}),
+        "parameters": {"tolerance_mm": tolerance_mm, "resolution_mm": resolution_mm},
+        "accuracy": (f"each width is at most {resolution_mm} mm and 0.2 percent under its true value, never over it, so a "
+                     "difference is off by at most that much either way"),
+        "note": NOTE,
+    }
+
+
+def calculate(request: dict, done: Callable[[dict], None]) -> dict:
+    """Measure and compare a checked request pair by pair. ``done`` receives ``meta`` then each finished path."""
+    sources = {"before": Path(request["before_pcb_path"]), "after": Path(request["after_pcb_path"])}
+    nets = request["nets"]
+    pads = request["pads"]
+    tolerance_mm = request["tolerance_mm"]
+    resolution_mm = request["resolution_mm"]
+    detail = request["detail"]
     names = list(dict.fromkeys(nets))
     roots, reads = {}, {}
     for side, src in sources.items():
@@ -281,20 +373,41 @@ def compare_copper_width(
     if len(jobs) > cw.MAX_PAIRS:
         return cw._error(f"{len(jobs)} pad pairs, over the cap of {cw.MAX_PAIRS}: name the pads to compare in pads")
 
-    rows: dict[str, dict[tuple, dict]] = {}
     for side, read in reads.items():
-        there = [job for job in jobs if {job[1], job[2]} <= set(read[job[0]].terminals)]
-        measured, unsettled = cw.measure_pairs(read, there, resolution_mm)
-        rows[side] = dict(zip(there, measured, strict=True))
-        whole = [f"{name}: {why}" for name in names if name not in unnamed for why in read[name].reasons]
-        for text in dict.fromkeys([*unsettled, *whole]):
-            reasons.setdefault(text, []).append(side)
+        for name in names:
+            if name not in unnamed:
+                for text in dict.fromkeys(read[name].reasons):
+                    sides = reasons.setdefault(f"{name}: {text}", [])
+                    if side not in sides:
+                        sides.append(side)
 
-    compared: list[dict] = []
+    done({"meta": {"jobs": [list(j) for j in jobs], "unnamed": unnamed, "reasons": reasons}})
+
+    parts: dict[int, dict] = {}
     around: dict[str, _Surroundings] = {}
-    for job in jobs:
-        absent = {"net": job[0], "pads": [job[1], job[2]], "status": "incomplete", "width_mm": None}
-        old, new = (rows[side].get(job, absent) for side in sources)
+    absent_base = {"status": "incomplete", "width_mm": None}
+    for i, job in enumerate(jobs):
+        pair_reasons: list[tuple[str, str]] = []
+        measured_pair: dict[str, dict] = {}
+        for side, read in reads.items():
+            net_name, a, b = job
+            if {a, b} <= set(read[net_name].terminals):
+                measured, unsettled = cw.measure_pairs(read, [job], resolution_mm)
+                measured_pair[side] = measured[0]
+                for text in dict.fromkeys(unsettled):
+                    sides = reasons.setdefault(text, [])
+                    if side not in sides:
+                        sides.append(side)
+                    pair_reasons.append((text, side))
+                for text in dict.fromkeys(read[net_name].reasons):
+                    key = f"{net_name}: {text}"
+                    sides = reasons.setdefault(key, [])
+                    if side not in sides:
+                        sides.append(side)
+                    pair_reasons.append((key, side))
+            else:
+                measured_pair[side] = {"net": net_name, "pads": [a, b], **absent_base}
+        old, new = measured_pair["before"], measured_pair["after"]
         row = _compared(old, new, tolerance_mm)
         if row["change"] in ("lost", "narrower", "joined", "wider"):
             around = around or {side: _Surroundings(root) for side, root in roots.items()}
@@ -304,23 +417,70 @@ def compare_copper_width(
         elif row["change"] == "within_tolerance":
             found_at = [_at_end_pad(reads[side][job[0]], r) for side, r in (("before", old), ("after", new))]
             row["narrowest_at_end_pad"] = True if True in found_at else None if None in found_at else False
-        compared.append(row)
-    compared.sort(key=lambda r: (_ORDER.index(r["change"]), -abs(r["difference_mm"] or 0.0), r["net"], r["pads"]))
-    shown = compared if detail else [r for r in compared if r["change"] not in _UNCHANGED]
+        part = {"path": i, "row": row, "pair_reasons": pair_reasons}
+        parts[i] = part
+        done(part)
     unread = [f"{side}: {why}" for side, s in around.items() for why in s.unread]
-    return {
-        "status": "incomplete" if reasons or any(r["change"] == "unknown" for r in compared) else "measured" if compared else "nothing_checked",
-        **output_detail.capped("paths", compared, True, "change"),
-        **{k: v for k, v in output_detail.capped("paths", shown, detail, None).items() if k != "paths_count"},
-        "narrowest_at_end_pad_count": sum(1 for r in compared if r.get("narrowest_at_end_pad", False) is not False),
-        "incomplete_reasons": [f"{' and '.join(sides)}: {text}" for text, sides in reasons.items()],
-        "nets_without_named_pads": unnamed,
-        **(output_detail.listing("near_not_read", unread, detail) if unread else {}),
-        "parameters": {"tolerance_mm": tolerance_mm, "resolution_mm": resolution_mm},
-        "accuracy": (f"each width is at most {resolution_mm} mm and 0.2 percent under its true value, never over it, so a "
-                     "difference is off by at most that much either way"),
-        "note": NOTE,
+    return _report(jobs, parts, reasons, unnamed, unread, tolerance_mm, resolution_mm, detail)
+
+
+def _worker_command() -> list[str]:
+    """The one place the child process is named (tests replace it)."""
+    return [sys.executable, "-P", "-X", "utf8", "-m", "boardproof._width_compare_worker"]
+
+
+def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
+    """``calculate`` in a child process that is ended ``limit`` seconds after ``began``. Its scratch files lie in ``tmp``."""
+    from boardproof.routers.kicad_placer_tools import _kill_tree
+
+    parts_file, errors_file = tmp / "parts.jsonl", tmp / "errors.txt"
+    source = str(Path(__file__).resolve().parents[1])  # the same code as here
+    env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp)),
+           "PYTHONPATH": os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))}
+    payload = {
+        **request,
+        "before_pcb_path": str(Path(request["before_pcb_path"]).absolute()),
+        "after_pcb_path": str(Path(request["after_pcb_path"]).absolute()),
     }
+    (tmp / "request.json").write_text(json.dumps(payload), encoding="utf-8")
+    late = False
+    with errors_file.open("wb") as errors, subprocess.Popen(
+            [*_worker_command(), str(tmp)], stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as child:
+        try:
+            child.wait(max(0.0, limit - (time.monotonic() - began)))
+        except BaseException as exc:
+            _kill_tree(child)
+            late = isinstance(exc, subprocess.TimeoutExpired)
+            if not late:
+                raise
+    parts: dict[int, dict] = {}
+    jobs: list[tuple[str, str, str]] = []
+    unnamed: list[str] = []
+    reasons: dict[str, list[str]] = {}
+    for line in (parts_file.read_text(encoding="utf-8") if parts_file.is_file() else "").splitlines(keepends=True):
+        if not line.endswith("\n"):
+            break  # the child was ended while it wrote this one
+        part = json.loads(line)
+        if "report" in part:
+            return part["report"]
+        if "meta" in part:
+            meta = part["meta"]
+            jobs = [tuple(j) for j in meta["jobs"]]
+            unnamed = list(meta["unnamed"])
+            reasons = {k: list(v) for k, v in meta["reasons"].items()}
+        elif "path" in part:
+            parts[part["path"]] = part
+            for text, side in part.get("pair_reasons", []):
+                sides = reasons.setdefault(text, [])
+                if side not in sides:
+                    sides.append(side)
+    if late:
+        missing = f"the time limit of {limit:g} s was reached first. Ask for fewer pads or nets, or allow a larger time_limit_s or resolution_mm"
+    else:
+        tail = errors_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+        missing = f"the calculation ended early (exit code {child.returncode}{': ' + tail[0] if tail else ''})"
+    return _report(jobs, parts, reasons, unnamed, [], request["tolerance_mm"], request["resolution_mm"], request["detail"], missing)
 
 
 def width_paths_problem(width_paths: Any) -> str | None:

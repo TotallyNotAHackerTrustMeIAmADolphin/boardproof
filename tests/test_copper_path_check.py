@@ -381,3 +381,41 @@ def test_a_missing_library_is_an_error_naming_it_never_an_ok(tmp_path: Path, mon
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "scipy" else real(name, *a))
     out = cp.check_ground_copper_paths(build(tmp_path, WHOLE))
     assert out["status"] == "error" and "scipy" in out["reason"]
+
+
+def test_capacitor_on_voltage_with_suffix_is_checked_without_power_nets(tmp_path: Path) -> None:
+    pcb = build(tmp_path, WHOLE)
+    root = write_layer.load(pcb)
+    root.children.append(parse_string('(net 4 "+3V3A")'))
+    for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
+        for pad in (c for c in fp.children if not c.is_atom and c.name == "pad"):
+            net = pad.find("net")
+            if net is not None and len(net.values) > 1 and str(net.values[1]) == "VCC":
+                write_layer.set_number(net, 0, 4)
+                write_layer.set_string(net, 1, "+3V3A")
+    write_layer.save(root, pcb)
+    report = cp.check_ground_copper_paths(pcb)
+    assert [r["supply_net"] for r in report["capacitors"]["items"]] == ["+3V3A"]
+    assert not any("no_supply_pad_on_capacitor" in s["reason"] for s in report["skipped"])
+
+
+def test_unrecognised_capacitor_net_names_net_and_points_to_power_nets(tmp_path: Path) -> None:
+    pcb = build(tmp_path, WHOLE)
+    root = write_layer.load(pcb)
+    root.children.append(parse_string('(net 4 "RAIL_CUSTOM")'))
+    for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
+        for pad in (c for c in fp.children if not c.is_atom and c.name == "pad"):
+            net = pad.find("net")
+            if net is not None and len(net.values) > 1 and str(net.values[1]) == "VCC":
+                write_layer.set_number(net, 0, 4)
+                write_layer.set_string(net, 1, "RAIL_CUSTOM")
+    write_layer.save(root, pcb)
+    report = cp.check_ground_copper_paths(pcb)
+    skip = next(s for s in report["skipped"] if s["reference"] == "C1")
+    assert skip["reason"].startswith("no_supply_pad_on_capacitor")
+    assert "RAIL_CUSTOM" in skip["reason"]
+    assert "power_nets" in skip["reason"]
+    assert skip["unrecognised_nets"] == ["RAIL_CUSTOM"]
+    # And passing power_nets checks it:
+    fixed = cp.check_ground_copper_paths(pcb, power_nets=["RAIL_CUSTOM"])
+    assert [r["supply_net"] for r in fixed["capacitors"]["items"]] == ["RAIL_CUSTOM"]

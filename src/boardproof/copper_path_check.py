@@ -515,7 +515,18 @@ def check_ground_copper_paths(
         ground = [(p, n) for p, n in pads if kind(n) == "ground"]
         for gp, gnet in ground:
             if not supply:
-                skipped.append({"reference": fp.reference, "reason": "no_supply_pad_on_capacitor", "net": gnet})
+                other_nets = sorted({n for _p, n in pads if n and kind(n) == "other"})
+                if other_nets:
+                    listed = ", ".join(other_nets)
+                    pronoun = "them" if len(other_nets) > 1 else "it"
+                    skipped.append({
+                        "reference": fp.reference,
+                        "reason": f"no_supply_pad_on_capacitor: {listed} not recognised as a supply net; pass {pronoun} in power_nets",
+                        "net": gnet,
+                        "unrecognised_nets": other_nets,
+                    })
+                else:
+                    skipped.append({"reference": fp.reference, "reason": "no_supply_pad_on_capacitor", "net": gnet})
                 continue
             sp, snet = supply[0]
             best, unmeasured = None, False

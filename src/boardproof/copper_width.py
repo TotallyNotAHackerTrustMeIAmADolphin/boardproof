@@ -250,6 +250,7 @@ class _Net:
         self.copper: dict[str, Any] = {}
         self._pieces: dict[tuple, list] = {}
         self._touching: dict[tuple, tuple[dict, dict]] = {}
+        self._segments: dict[str, Any] = {}
 
     def close(self, holes: list[Any]) -> None:
         from shapely.ops import unary_union
@@ -281,15 +282,21 @@ class _Net:
             if not exact:
                 self._pieces[key] = _polygons(copper.buffer(-width / 2 * _ERODE_FACTOR, quad_segs=_ERODE_QUAD))
                 return self._pieces[key]
-            segments = []
-            for poly in _polygons(copper):
-                for ring in (poly.exterior, *poly.interiors):
-                    xy = list(ring.coords)
-                    segments.extend(zip(xy, xy[1:], strict=False))
-            if segments:
-                # one buffer per segment, then union: far faster than buffering a MultiLineString
-                band = shapely.union_all(shapely.buffer(
-                    shapely.linestrings(segments), width / 2 * _ERODE_FACTOR, quad_segs=_ERODE_QUAD))
+            if layer not in self._segments:
+                segments = []
+                for poly in _polygons(copper):
+                    for ring in (poly.exterior, *poly.interiors):
+                        xy = list(ring.coords)
+                        segments.extend(zip(xy, xy[1:], strict=False))
+                self._segments[layer] = shapely.linestrings(segments) if segments else None
+            lines = self._segments[layer]
+            if lines is not None:
+                # one buffer per segment, then union in batches: same exact geometry, faster than one flat union_all
+                bufs = shapely.buffer(lines, width / 2 * _ERODE_FACTOR, quad_segs=_ERODE_QUAD)
+                if len(bufs) > 32:
+                    band = shapely.union_all([shapely.union_all(bufs[i:i + 32]) for i in range(0, len(bufs), 32)])
+                else:
+                    band = shapely.union_all(bufs)
                 self._pieces[key] = _polygons(copper.difference(band))
             else:
                 self._pieces[key] = []
@@ -461,16 +468,20 @@ class _Net:
         as narrow as the whole way, as (layer, piece index, anchor, anchor)."""
         nodes, junctions = way
         anchors = [("pad", a), *(("junction", j) for j in junctions), ("pad", b)]
+        if len(nodes) == 1:
+            layer, index = nodes[0]
+            return {layer: round(k * resolution, 4)}, (layer, index, anchors[0], anchors[1])
         out: dict[str, int] = {}
         narrowest: tuple | None = None
         for (layer, index), one, two in zip(nodes, anchors, anchors[1:], strict=False):
 
-            def ok(m: int, layer: str = layer, one: tuple = one, two: tuple = two) -> bool:
-                touched, reached = self.touching(layer, m * resolution)
+            def ok(m: int, exact: bool = True, layer: str = layer, one: tuple = one, two: tuple = two) -> bool:
+                touched, reached = self.touching(layer, m * resolution, exact)
                 return any(all(key in (touched if kind == "junction" else reached).get(i, []) for kind, key in (one, two))
                            for i in set(touched) | set(reached))
 
-            widest = _largest(ok, k)
+            guess = _largest(lambda m, _ok=ok: _ok(m, False), k)
+            widest = _largest(lambda m, _ok=ok: _ok(m, True), max(guess, k))
             out[layer] = min(widest, out.get(layer, widest))
             if narrowest is None and widest == k:
                 narrowest = (layer, index, one, two)

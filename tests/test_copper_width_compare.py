@@ -298,3 +298,151 @@ def test_what_cannot_be_compared_is_refused(tmp_path: Path) -> None:
     assert "J9.1" in reason(one, two, ["VCC"], pads=["J1.1", "J9.1"])
     typo = cmp.compare_copper_width(one, two, ["VCCC"])
     assert typo["status"] == "incomplete" and typo["incomplete_reasons"][0].startswith("before and after: VCCC")
+
+
+# --- time limit (issue 727, following issue 704) -------------------------------------------------------------------
+
+
+def _limited_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    limit: float = 1.5,
+    lines: list[str] | None = None,
+) -> tuple[dict, float]:
+    import sys
+    import time
+
+    script = tmp_path / "worker.py"
+    prefix = "".join(line + "\n" for line in (lines or []))
+    script.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "folder = pathlib.Path(sys.argv[1])\n"
+        f"out = open(folder / 'parts.jsonl', 'w', encoding='utf-8')\n"
+        f"out.write({prefix!r})\n"
+        "out.flush()\n"
+        f"{body}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cmp, "_worker_command", lambda: [sys.executable, str(script)])
+    folder = tmp_path / "work"
+    folder.mkdir(exist_ok=True)
+    request = {
+        "before_pcb_path": "b.kicad_pcb",
+        "after_pcb_path": "a.kicad_pcb",
+        "nets": ["VCC"],
+        "pads": None,
+        "tolerance_mm": 0.05,
+        "resolution_mm": 0.005,
+        "detail": False,
+    }
+    began = time.monotonic()
+    return cmp._limited(request, folder, limit, began), time.monotonic() - began
+
+
+def test_at_the_limit_the_finished_path_is_returned_and_the_other_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import os
+    import time
+
+    done_row = {"net": "VCC", "pads": ["J1.1", "J2.1"], "change": "narrower", "before_mm": 2.0, "after_mm": 1.0, "difference_mm": -1.0}
+    meta = json.dumps({"meta": {"jobs": [["VCC", "J1.1", "J2.1"], ["VCC", "J1.1", "J3.1"]], "unnamed": [], "reasons": {}}})
+    first = json.dumps({"path": 0, "row": done_row, "pair_reasons": []})
+    pid = tmp_path / "pid"
+    body = (
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid)!r}, 'w').write(str(child.pid))\n"
+        "out.write('{\"path\": 1, \"row\": {\"net\": \"VCC\",')\n"
+        "out.flush()\n"
+        "time.sleep(60)"
+    )
+    report, took = _limited_worker(tmp_path, monkeypatch, body, lines=[meta, first])
+    assert took < 10 and report["status"] == "incomplete"
+    assert report["counts_by_kind"] == {"narrower": 1, "not_calculated": 1}
+    by_pads = {tuple(r["pads"]): r for r in report["paths"]}
+    assert by_pads[("J1.1", "J2.1")] == done_row
+    assert by_pads[("J1.1", "J3.1")] == {
+        "net": "VCC", "pads": ["J1.1", "J3.1"], "change": "not_calculated",
+        "before_mm": None, "after_mm": None, "difference_mm": None,
+    }
+    [reason] = report["incomplete_reasons"]
+    assert reason.startswith("VCC: J1.1 to J3.1: not calculated: the time limit of 1.5 s")
+    if os.name != "nt":
+        for _ in range(50):
+            stat = Path(f"/proc/{pid.read_text()}/stat")
+            if not stat.exists() or stat.read_text().split()[2] == "Z":
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("the grandchild still runs")
+
+
+def test_at_the_limit_before_meta_is_incomplete_not_complete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report, took = _limited_worker(tmp_path, monkeypatch, "time.sleep(60)", limit=1.0, lines=[])
+    assert took < 10 and report["status"] == "incomplete"
+    assert report["paths"] == []
+    assert any("not calculated: the time limit of 1 s" in r for r in report["incomplete_reasons"])
+
+
+def test_a_worker_that_dies_is_not_a_complete_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    done_row = {"net": "VCC", "pads": ["J1.1", "J2.1"], "change": "narrower", "before_mm": 2.0, "after_mm": 1.0, "difference_mm": -1.0}
+    meta = json.dumps({"meta": {"jobs": [["VCC", "J1.1", "J2.1"], ["VCC", "J1.1", "J3.1"]], "unnamed": [], "reasons": {}}})
+    first = json.dumps({"path": 0, "row": done_row, "pair_reasons": []})
+    report, _took = _limited_worker(tmp_path, monkeypatch, "sys.exit('out of memory')", limit=30, lines=[meta, first])
+    assert report["status"] == "incomplete"
+    assert report["counts_by_kind"] == {"narrower": 1, "not_calculated": 1}
+    assert "ended early (exit code 1: out of memory)" in report["incomplete_reasons"][0]
+
+
+def test_the_real_worker_gives_the_same_report_and_leaves_nothing_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    before = board(tmp_path / "b", *ENDS, seg((100, 80), (120, 80), 2.0))
+    after = board(tmp_path / "a", *ENDS, seg((100, 80), (120, 80), 1.0))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(cmp.tempfile, "tempdir", str(scratch))
+    here = cmp.compare_copper_width(before, after, ["VCC"], time_limit_s=None)
+    there = cmp.compare_copper_width(before, after, ["VCC"], time_limit_s=100)
+    assert (here["parameters"].pop("time_limit_s"), there["parameters"].pop("time_limit_s")) == (None, 100)
+    assert there["status"] == "measured"
+    assert json.dumps(there, sort_keys=True) == json.dumps(here, sort_keys=True)
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("bad", [4, True, False, float("inf"), float("nan"), 3601, "10"])
+def test_a_bad_time_limit_is_refused(tmp_path: Path, bad: object) -> None:
+    one = board(tmp_path / "b", *ENDS, TRACK)
+    two = board(tmp_path / "a", *ENDS, TRACK)
+    report = cmp.compare_copper_width(one, two, ["VCC"], time_limit_s=bad)  # type: ignore[arg-type]
+    assert report["status"] == "error" and "time_limit_s" in report["reason"]
+
+
+def test_a_worker_that_dies_after_the_last_path_is_still_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    done_row = {"net": "VCC", "pads": ["J1.1", "J2.1"], "change": "within_tolerance", "before_mm": 2.0, "after_mm": 2.0, "difference_mm": 0.0}
+    meta = json.dumps({"meta": {"jobs": [["VCC", "J1.1", "J2.1"]], "unnamed": [], "reasons": {}}})
+    first = json.dumps({"path": 0, "row": done_row, "pair_reasons": []})
+    report, _took = _limited_worker(tmp_path, monkeypatch, "sys.exit('out of memory')", limit=30, lines=[meta, first])
+    assert report["status"] == "incomplete"
+    assert any("ended early (exit code 1: out of memory)" in r for r in report["incomplete_reasons"])
+
+
+def test_not_calculated_is_shown_when_detail_is_false() -> None:
+    done_row = {"net": "VCC", "pads": ["J1.1", "J2.1"], "change": "within_tolerance", "before_mm": 2.0, "after_mm": 2.0, "difference_mm": 0.0}
+    report = cmp._report(
+        [("VCC", "J1.1", "J2.1"), ("VCC", "J1.1", "J3.1")],
+        {0: {"row": done_row}},
+        {},
+        [],
+        [],
+        0.05,
+        0.005,
+        detail=False,
+        missing="the time limit of 5 s was reached first",
+    )
+    assert report["status"] == "incomplete"
+    assert [r["change"] for r in report["paths"]] == ["not_calculated"]

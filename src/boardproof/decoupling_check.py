@@ -35,8 +35,17 @@ MAX_PAD_GAP_MM = 1.5
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 2000
 
+# A voltage rail name may carry a single domain letter (+3V3A, 3V3D) or an underscore plus a rail-domain suffix
+# (+5V_USB, 3V3_ANA, +3V3_AON). Signals such as 3V3_EN, 5V_PGOOD or 12V_FB are not matched (fail closed: pass power_nets).
+_VOLTAGE_RAIL_SUFFIX = (
+    r"(?:[ADPSF]|_(?:[ADPSF]|ANA|ANALOG|DIG|DIGITAL|PWR|POWER|IO|USB|BUS|BAT|BATT|MCU|CPU|SOC|SOM"
+    r"|CORE|SYS|AUX|AON|STBY|STB|MAIN|SEC|PRI|EXT|IN|OUT|REG|LDO|FILT|FILTERED|ISO|DRV|MOT|MOTOR"
+    r"|MEM|DDR|SRAM|FLASH|LED|LCD|DISP|ADC|DAC|PLL|RF|WIFI|BLE|GPS|LTE|CELL|CAN|ETH|SD|FMC|M2"
+    r"|AMP|AUDIO|MIC|SPK|LOGIC|LOAD|PROT|FUSED|BKP|BACKUP|RTC|RAW|UNREG|CLEAN|HV|LV|RAIL"
+    r"|VCC|VDD|AVDD|DVDD)\d*)?"
+)
 POWER_NAME_PATTERNS = (
-    r"^[+-]?\d+(\.\d+)?V\d*(_\w+)?$",
+    rf"^[+-]?\d+(\.\d+)?V\d*{_VOLTAGE_RAIL_SUFFIX}$",
     r"^[ADP]?V(CC|DD|BUS|BAT|BATT|IN)\w*$",
 )
 GROUND_NAME_PATTERN = r"^([ADPCS]?GND\w*|VSS\w*|0V)$"

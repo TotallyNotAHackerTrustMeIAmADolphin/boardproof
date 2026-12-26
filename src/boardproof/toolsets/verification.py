@@ -1479,9 +1479,9 @@ def build(mcp: MCPServer) -> list[str]:
         (the board file has no pin type, so a GND-like or output pin on a supply net counts too). capacitors and ics replace the
         C<digits> and U<digits> reference rules; unknown_references names a reference that is not on the board, and
         classification.excluded_by_reference_rule_on_supply_nets lists every other footprint with a pad on a supply net (a Q, a
-        J, a REF**, or one you left out), so an exclusion is never silent. Limit of the name rule: a voltage name with a
-        suffix (3V3_EN, 5V_DETECT) is classified as a supply net although it may be a control signal; name nets in
-        power_nets and set use_name_patterns false when that matters.
+        J, a REF**, or one you left out), so an exclusion is never silent. A voltage name may carry a single domain letter
+        (+3V3A, 3V3D) or an underscore plus a rail-domain suffix (+5V_USB, 3V3_ANA); signals such as 3V3_EN, 5V_PGOOD or 5V_DETECT
+        are not classified as supply nets. Name any unrecognised rail in power_nets (and set use_name_patterns false when that matters).
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
@@ -2004,6 +2004,7 @@ def build(mcp: MCPServer) -> list[str]:
         tolerance_mm: float = 0.05,
         resolution_mm: float = 0.005,
         detail: bool = False,
+        time_limit_s: float = 120.0,
     ) -> dict:
         """Read-only batch report: which paths between pads got narrower copper from one state of a board to another, where, and what stands there now.
 
@@ -2014,8 +2015,11 @@ def build(mcp: MCPServer) -> list[str]:
         .kicad_pro and .kicad_dru beside it, because a net with a zone needs one kicad-cli refill of a scratch copy per
         board. Nothing is saved.
         Per path: change, before_mm, after_mm, difference_mm. change is narrower or wider (by more than tolerance_mm),
-        lost (joined before, no drawn copper joins the pads now), joined (the reverse), unknown (one side is not measured:
+        lost (joined before, no drawn copper joins the pads now), joined (the reverse), not_calculated (the time limit was
+        reached before this path finished, or the worker ended early), unknown (one side is not measured:
         not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
+        time_limit_s (5 to 3600, default 120) counts for the whole call, the refills included. When it is reached, the paths
+        finished so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
         place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
         break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
         copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,
@@ -2028,10 +2032,10 @@ def build(mcp: MCPServer) -> list[str]:
         zone by thermal spokes is often that place itself and hides a loss in the zone behind it: narrowest_at_end_pad_count
         counts the within_tolerance paths whose narrowest place lies within 1 mm of an end pad or is not located (detail=true marks them).
         For those name other pads of the net, with a solid connection.
-        Size: counts_by_kind counts every path; paths holds the changed and unknown ones (first 50) with 5 near items each,
+        Size: counts_by_kind counts every path; paths holds the changed, not_calculated and unknown ones (first 50) with 5 near items each,
         detail=true every path and item. tolerance_mm must be at least resolution_mm. near_not_read names items that could not be read for near.
 
-        Status: measured, incomplete (at least one path or net is unknown; read incomplete_reasons), nothing_checked. A
+        Status: measured, incomplete (at least one path or net is unknown or not_calculated; read incomplete_reasons), nothing_checked. A
         narrower path is not an error by itself: not DRC, not a verdict on the board and not verify_board. Parallel copper, via
         barrels and length are not compared; report_copper_resistance on each board shows them. Refusals: status error with
         a reason (file not found, the same file twice, bad parameter, a pad on neither board, more than 100 pairs,
@@ -2040,7 +2044,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import copper_width_compare
 
         return copper_width_compare.compare_copper_width(
-            before_pcb_path, after_pcb_path, nets, pads, tolerance_mm, resolution_mm, detail)
+            before_pcb_path, after_pcb_path, nets, pads, tolerance_mm, resolution_mm, detail, time_limit_s)
 
     def report_copper_resistance(
         pcb_path: str,

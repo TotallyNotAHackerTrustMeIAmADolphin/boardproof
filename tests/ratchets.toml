@@ -130,6 +130,30 @@ kicad_file = false
 note = "Issue 704: the child process hands over each finished path as one JSON line in the parent's own TemporaryDirectory; not a KiCad file."
 
 [[raw_write]]
+file = "_width_compare_worker.py"
+function = "main"
+kind = "open"
+code = '''(folder / 'parts.jsonl').open('w', encoding='utf-8', newline='\n')'''
+kicad_file = false
+note = "Issue 727: the child process hands over each finished path as one JSON line in the parent's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_width_compare.py"
+function = "_limited"
+kind = "open"
+code = '''errors_file.open('wb')'''
+kicad_file = false
+note = "Issue 727: standard output and error of the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_width_compare.py"
+function = "_limited"
+kind = "write_text"
+code = '''(tmp / 'request.json').write_text(json.dumps(payload), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 727: the request (JSON) for the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
 file = "copper_resistance.py"
 function = "_limited"
 kind = "open"
@@ -3448,8 +3472,10 @@ use = "fixture"
 note = "Issue 295: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one track_width rule on the net, so the widening must leave the segment not_checked. The write layer has no .kicad_dru kind."
 
 [read_only_tool_writes.propose_track_width_edits]
-reason = "Issue 668: copies the project into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned widths into two more copies there through write_layer.save, one of them with island removal off) and has kicad-cli refill, save and check each copy; net_groups.groups_of saves one more scratch copy, dru.load_probe another whose .kicad_dru gets two probe rules (write_layer.save_bytes). All are removed when the call ends and the board's own files are never written (tests/test_track_width_edit.py::test_widths_are_set_by_uuid_and_by_window_and_nothing_else_changes compares the source bytes)."
+reason = "Issue 668: copies the project into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned widths into two more copies there through write_layer.save, one of them with island removal off) and has kicad-cli refill, save and check each copy; net_groups.groups_of saves one more scratch copy, dru.load_probe another whose .kicad_dru gets two probe rules (write_layer.save_bytes). Also reaches copper_width_compare._limited (issue 727 scratch files, not used without time_limit_s). All are removed when the call ends and the board's own files are never written (tests/test_track_width_edit.py::test_widths_are_set_by_uuid_and_by_window_and_nothing_else_changes compares the source bytes)."
 reaches = [
+    "copper_width_compare.py | _limited | open",
+    "copper_width_compare.py | _limited | write_text",
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",
     "reduced_tables.py | _copy_settings | shutil.copytree",
@@ -3850,8 +3876,10 @@ reaches = [
 ]
 
 [read_only_tool_writes.compare_copper_width]
-reason = "Issue 636: measures two boards with copper_width.read_board, which refills a scratch copy of each project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy); the boards' own files are never written (tests/test_copper_width_compare.py::test_a_new_zone_that_takes_copper_is_named compares the bytes of both)."
+reason = "Issue 727: writes the request and answers of its child process into its own TemporaryDirectory. Issue 636: measures two boards with copper_width.read_board, which refills a scratch copy of each project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy); the boards' own files are never written (tests/test_copper_width_compare.py::test_a_new_zone_that_takes_copper_is_named compares the bytes of both)."
 reaches = [
+    "copper_width_compare.py | _limited | open",
+    "copper_width_compare.py | _limited | write_text",
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",
     "reduced_tables.py | _copy_settings | shutil.copytree",
