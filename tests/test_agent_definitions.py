@@ -413,17 +413,18 @@ def test_a_full_run_has_the_shard_limit_and_the_minutes_the_gate_prints():
 
 def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
     # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`. Since issue 569 it runs
-    # them through scripts/run_tests.py, which adds P6's `-n 4`.
+    # them through scripts/run_tests.py, which adds P6's `-n 4`. Since issue 631 it passes `--guards` so GUARDS
+    # lives in one place only.
     p6 = _p6_in_full()
     script = "\n".join(line for line in (ROOT / "scripts" / "builder_check.sh").read_text(encoding="utf-8").splitlines()
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
-    guards = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8").split("GUARDS = (", 1)[1].split(")", 1)[0]
-    assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, guards), "scripts/lint_gate.py", "scripts/run_tests.py"])
-    assert len(re.findall(paths, script)) == 8
+    assert sorted(re.findall(paths, script)) == ["scripts/lint_gate.py", "scripts/run_tests.py"]
+    assert " --guards" in script
     assert "-m pytest" not in script and " -n" not in script
     wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
     assert '"-m", "pytest", "-n", "4", "--dist", "worksteal", *args]' in wrapper
+    assert "if args.guards:" in wrapper and "*GUARDS" in wrapper
     assert set(re.findall(r"-n (\d+)", p6)) == {"4"}
     assert "runs `scripts/builder_check.sh`: the quick guard checks; no other test run goes beside it." in p6
 

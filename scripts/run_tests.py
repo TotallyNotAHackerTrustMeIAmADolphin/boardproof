@@ -1,6 +1,7 @@
 """One targeted test run, under the lock that all worktrees of this repository share (issue 569).
 
     python <worktree>/scripts/run_tests.py [--wait S] [--timeout S] <paths and pytest options>
+    python <worktree>/scripts/run_tests.py --guards [--wait S] [--timeout S] [pytest options]
     python <worktree>/scripts/run_tests.py --changed [--limit S] [--base REV] [--wait S] [--timeout S]
 
 Runs ``<shared interpreter> -m pytest -n 4 --dist worksteal <arguments>`` from the root of the worktree this script lies in
@@ -61,8 +62,33 @@ import batch_gate as gate
 BUSY, NOT_COUNTED, TIMEOUT = 75, 76, 124
 
 
-GUARDS = ("tests/test_ratchets.py", "tests/test_tool_registry.py", "tests/test_description_gate_wording.py",
-          "tests/test_output_gate_wording.py", "tests/test_write_guard.py", "tests/test_usage_log.py")  # CLAUDE.md P6
+GUARDS = (  # CLAUDE.md P6; single source of truth used by `run_tests.py --guards` and scripts/builder_check.sh (issue 631).
+    "tests/test_ratchets.py",
+    "tests/test_tool_registry.py",
+    "tests/test_description_gate_wording.py",
+    "tests/test_output_gate_wording.py",
+    "tests/test_write_guard.py",
+    "tests/test_usage_log.py",
+    # Whole-src / whole-tests / tracked-file scans from issue 626 that each take under 10 s alone (checked post-#618).
+    # Left out for taking > 10 s alone (measured serially):
+    #   tests/test_shared_pad_uuid.py::test_every_module_can_be_imported_first (22.76 s)
+    #   tests/test_krt_required.py::test_no_test_module_decides_a_krt_skip_on_its_own (16.21 s)
+    #   tests/test_subprocess_decoding.py::test_every_subprocess_call_in_src_names_its_decoding (14.75 s)
+    #   tests/test_sheet_tree_readers.py::test_no_reader_in_src_globs_for_schematics_or_uses_kicad_tools_tree_walkers (10.95 s)
+    "tests/test_schematic_one_serialiser.py::test_no_module_uses_kicad_tools_own_to_sexp_text_except_through_parse_string",
+    "tests/test_hermetic_git.py::test_no_test_runs_a_bare_subprocess_git_call",
+    "tests/test_rung_backends_under_width.py::test_the_check_has_one_call_site_and_no_backend_copy",
+    "tests/test_pour_step.py::test_no_registered_tool_forwards_the_test_seams_of_the_pour_step",
+    "tests/test_drc_before_after.py::test_there_is_one_definition_of_the_limits",
+    "tests/test_drc_before_after.py::test_only_the_shared_functions_feed_the_comparison",
+    "tests/test_pre_order_check.py::test_only_the_pre_order_check_hands_a_gate_run_over",
+    "tests/test_ladder_data_home.py::test_no_test_reads_the_scratch_folder",
+    "tests/test_docs_layout.py",
+    "tests/test_retired_stubs.py",
+    "tests/test_skills_tracked.py",
+    "tests/test_gitignore.py",
+    "tests/test_agent_definitions.py::test_hand_made_worktrees_are_history_only",
+)
 ALWAYS = "tests/test_gate_publishable.py::test_the_real_tracked_files_are_publishable"
 OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
                   "tests/test_skill_tool_names.py", "tests/test_wiki.py")
@@ -143,7 +169,8 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
     except ValueError as exc:
         print(f"FALLBACK: {exc}. Only the changed test files and the quick guard checks run. Choose the rest by hand: the files"
               f" nearest to the change and, for a changed tool, its cases (-k <tool>) in {' '.join(OVER_ALL_TOOLS)}")
-        files = {p for p in paths if changed_tests.is_test_file(p)} | set(GUARDS)
+        files = {p for p in paths if changed_tests.is_test_file(p)} | {g for g in GUARDS if "::" not in g}
+        guard_nodes = [g for g in GUARDS if "::" in g and g.partition("::")[0] in new.names and g.partition("::")[0] not in files]
         listed = changed_tests.scans(paths, ids)
         try:
             seconds = changed_tests.cost(changed_tests.read_seconds((root / changed_tests.SECONDS).read_text(encoding="utf-8")), listed)
@@ -155,8 +182,9 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
         if slow:
             print(f"always: not taken, over {changed_tests.SLOW_S:g} s summed: {changed_tests.by_function(slow, seconds)}")
         always = [ALWAYS] if ALWAYS in ids and ALWAYS.partition("::")[0] not in files else []
-        always += dict.fromkeys(t.partition("[")[0] for t in listed if t not in slow and t.partition("::")[0] not in files)
-        return sorted(files & new.names) + always or "no changed test file and no quick guard check is here"
+        always += [t for t in dict.fromkeys(t.partition("[")[0] for t in listed if t not in slow and t.partition("::")[0] not in files)
+                   if t not in guard_nodes]
+        return sorted((files & new.names) | set(guard_nodes)) + always or "no changed test file and no quick guard check is here"
     if choice.why.get(ALWAYS) == "always":
         choice.notes.append(f"always: {ALWAYS}")
     elif choice.chosen and ALWAYS in ids and ALWAYS not in choice.chosen:
@@ -248,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
                                  epilog="Every other argument goes to pytest.")
     ap.add_argument("--wait", type=float, default=120, help="seconds to wait for a busy lock (default 120)")
     ap.add_argument("--timeout", type=gate._timeout, default=420, help="seconds the tests may take (default 420)")
+    ap.add_argument("--guards", action="store_true", help="run the quick guard checks listed in GUARDS")
     ap.add_argument("--changed", action="store_true", help="choose the tests that reach the difference to origin/main")
     ap.add_argument("--limit", type=gate._timeout, default=240, help="with --changed: wall seconds the run of the chosen tests"
                     " may take; it is chosen for that and stopped there (default 240)")
@@ -255,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
     args, rest = ap.parse_known_args(argv)
     if not 0 <= args.wait < math.inf:
         ap.error("--wait must be a finite number of seconds, 0 or more")
+    if args.guards and args.changed:
+        ap.error("--guards cannot be combined with --changed")
+    label = ["--guards", *rest] if args.guards else ["--changed"] * args.changed + rest
+    if args.guards:
+        rest = [*rest, *GUARDS]
     paths = [p for p in (gate.ROOT / a.split("::")[0] for a in rest if a) if os.path.exists(p)]  # Path.exists raises on a long -k
     if any(not gate.inside(p, gate.ROOT) for p in paths) or any(a.startswith("@") for a in rest):
         ap.error("a path outside this worktree, or an @file that may name one (give an option's path as --option=PATH)")
@@ -267,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))  # `timeout`: stop the tests too
     try:
         python = gate.default_python(gate.ROOT)
-        with gate.run_lock(gate.ROOT, f"run_tests.py {' '.join(['--changed'] * args.changed + rest)}", args.wait) as fd:
+        with gate.run_lock(gate.ROOT, f"run_tests.py {' '.join(label)}", args.wait) as fd:
             return _run(python, rest, args.timeout, fd, (args.base, args.limit) if args.changed else None)
     except gate.LockBusy as exc:
         print(f"BUSY: waited {args.wait:g} s, nothing ran. The lock is held by: {exc}")

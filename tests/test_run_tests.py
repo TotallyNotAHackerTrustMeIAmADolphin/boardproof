@@ -7,6 +7,7 @@ worktree of it, and real pytest runs. The Windows branch of ``_try_lock`` is run
 from __future__ import annotations
 
 import errno
+import importlib.util
 import os
 import re
 import shutil
@@ -25,6 +26,10 @@ from tests.test_batch_gate import root as root  # noqa: F401
 from tests.test_batch_gate import run_main
 
 ROOT = Path(__file__).resolve().parents[1]
+_rt_spec = importlib.util.spec_from_file_location("run_tests", ROOT / "scripts" / "run_tests.py")
+run_tests = importlib.util.module_from_spec(_rt_spec)
+sys.modules["run_tests"] = run_tests
+_rt_spec.loader.exec_module(run_tests)
 BUSY, NOT_COUNTED, TIMEOUT = 75, 76, 124
 posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and lock inheritance")
 
@@ -548,9 +553,12 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     text = (b / "scripts/builder_check.sh").read_text(encoding="utf-8")
     (b / "scripts/builder_check.sh").write_text(re.sub(r"--wait \d+", "--wait 0", text), encoding="utf-8")
     (b / "scripts/lint_gate.py").write_text("print('lint: OK')\n", encoding="utf-8")
-    names = re.findall(r"tests/\w+\.py", re.sub(r"(?m)^#.*", "", text))  # the comments name a test file too
-    for name in names:
-        (b / name).write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    by_file: dict[str, list[str]] = {}
+    for entry in run_tests.GUARDS:
+        file_part, _, func = entry.partition("::")
+        by_file.setdefault(file_part, []).append(func or "test_ok")
+    for file_part, funcs in by_file.items():
+        (b / file_part).write_text("".join(f"def {fn}():\n    pass\n" for fn in funcs), encoding="utf-8")
     (a / ".venv/bin").mkdir(parents=True)
     (a / ".venv/bin/python").symlink_to(sys.executable)
 
@@ -563,7 +571,43 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     (a.parent / "go").touch()
     assert finish(holder)[0] == 0
     done = run()
-    assert done.returncode == 0 and f" {len(names)} passed" in done.stdout, done
+    assert done.returncode == 0 and f" {len(run_tests.GUARDS)} passed" in done.stdout, done
+
+
+def test_guards_cannot_be_combined_with_changed():
+    with pytest.raises(SystemExit) as exc:
+        run_tests.main(["--guards", "--changed"])
+    assert exc.value.code == 2
+
+
+def test_fallback_keeps_node_id_guard_entries(tmp_path, monkeypatch):
+    """Issue 631 review B1: FALLBACK must keep ::func entries in GUARDS instead of dropping them via files & new.names."""
+    apply_hermetic_env(monkeypatch, identity=True)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import changed_tests
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_whole.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    (tmp_path / "tests/test_part.py").write_text("def test_keep(): pass\ndef test_other(): pass\n", encoding="utf-8")
+    run_git("-C", str(tmp_path), "init", "-q")
+    run_git("-C", str(tmp_path), "add", "-A")
+    run_git("-C", str(tmp_path), "commit", "-q", "-m", "start")
+    monkeypatch.setattr(run_tests, "GUARDS", ("tests/test_whole.py", "tests/test_part.py::test_keep"))
+    monkeypatch.setattr(changed_tests, "changed_paths", lambda root, base: ["src/mod.py"])
+    monkeypatch.setattr(changed_tests, "choose", lambda *a, **kw: (_ for _ in ()).throw(ValueError("no table")))
+    monkeypatch.setattr(changed_tests, "scans", lambda paths, ids: [])
+    monkeypatch.setattr(run_tests.gate, "ROOT", tmp_path)
+    collected = "tests/test_whole.py::test_a\ntests/test_part.py::test_keep\ntests/test_part.py::test_other\n"
+    monkeypatch.setattr(run_tests.gate, "collected_ids", lambda out: collected.splitlines())
+
+    def fake_runner(cmd, env, root, timeout, log):
+        log.write_text(collected, encoding="utf-8")
+        return 0
+
+    got = run_tests._changed(sys.executable, fake_runner, {}, tmp_path / "log.txt", "HEAD", 60)
+    assert isinstance(got, list), got
+    assert "tests/test_whole.py" in got
+    assert "tests/test_part.py::test_keep" in got
 
 
 def test_a_worker_without_work_takes_some_from_another():
