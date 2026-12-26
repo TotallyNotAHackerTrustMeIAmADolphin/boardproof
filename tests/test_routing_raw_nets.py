@@ -26,7 +26,8 @@ LOG = """
 
 def _zone_board(zone_net: str, table: str = "", uuid: str = "z0"):
     root = parse_string(
-        f'(kicad_pcb (version 20240108) {table} (zone {zone_net} (layer "F.Cu") (uuid "{uuid}")))'
+        f'(kicad_pcb (version 20240108) {table} (zone {zone_net} (layer "F.Cu") (uuid "{uuid}")'
+        f' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))))'
     )
     zone = SimpleNamespace(uuid="z0", is_filled=True, keepout=None, layer="F.Cu", priority=0, filled_polygons=[1])
     return SimpleNamespace(zones=[zone]), root

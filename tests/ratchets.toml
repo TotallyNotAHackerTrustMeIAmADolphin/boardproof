@@ -402,22 +402,6 @@ count = 1
 path = "mutation"
 note = "Footprint.position, the base of the computed move."
 
-[[convenience_read]]
-file = "toolsets/routing.py"
-function = "_pre_existing_filled_zone_report"
-kind = "is_filled"
-count = 1
-path = "mutation"
-note = "getattr(zone, 'is_filled'): the filled-zone guard of propose_route_with_retry decides by the property, True for any (fill yes) zone, and an exception reads as 'no filled zones' (fails open; docs/ARCHITECTURE.md known facts). Missed by ticket 07's grep (getattr form)."
-
-[[convenience_read]]
-file = "toolsets/routing.py"
-function = "_pre_existing_filled_zone_report"
-kind = "filled_polygons"
-count = 1
-path = "mutation"
-note = "getattr(zone, 'filled_polygons'): the same filled-zone guard's second test, a kicad_tools property rather than the raw (filled_polygon ...) nodes."
-
 # Mutation paths, same family (ticket 07: 12 lines in the KRT and Freerouting delta code).
 [[convenience_read]]
 file = "routers/kicad_routing_tools.py"
