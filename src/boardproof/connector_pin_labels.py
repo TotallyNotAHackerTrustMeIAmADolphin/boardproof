@@ -295,11 +295,23 @@ def _hidden(node: Any) -> bool:
 _TEXTS = {"gr_text", "gr_text_box", "fp_text", "fp_text_box", "property"}
 
 
+def _mask_margins(*nodes: Any) -> list[float]:
+    """Solder mask margins set by ``nodes`` in order (pad, footprint, board setup; or graphic, board setup)."""
+    found = [c for n in nodes if n is not None for tag in ("solder_mask_margin", "pad_to_mask_clearance") for c in _kids(n, tag)]
+    return [raw_geometry.num(c.values[0], c.name) for c in found]
+
+
 def _mask_margin(*nodes: Any) -> float:
     """The largest solder mask margin that one of ``nodes`` sets, never below 0: a pad, its footprint and the board setup, or
     a graphic and the board setup. KiCad takes the innermost one; the largest can only keep a label further away."""
-    found = [c for n in nodes if n is not None for tag in ("solder_mask_margin", "pad_to_mask_clearance") for c in _kids(n, tag)]
-    return max([0.0, *(raw_geometry.num(c.values[0], c.name) for c in found)])
+    return max([0.0, *_mask_margins(*nodes)])
+
+
+def effective_mask_margin(*nodes: Any) -> float:
+    """The solder mask margin KiCad applies: the first (innermost) one set in ``nodes`` (pad, footprint, board setup; or
+    graphic, board setup), or 0.0 when none is set."""
+    margins = _mask_margins(*nodes)
+    return margins[0] if margins else 0.0
 
 
 def _side_view(root: Any, side: str, skip: set[str], pcb: Path | None = None) -> dict:

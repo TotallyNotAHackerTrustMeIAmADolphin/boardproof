@@ -1889,6 +1889,33 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
 
+    def report_mask_opening_distances(
+        pcb_path: str,
+        min_mm: float | None = None,
+        side: str | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch report: distance of foreign tracks, vias and zone pours to every solder mask opening.
+
+        For every solder mask opening on a side (pads, untented vias, mask graphics), finds the nearest track
+        (segment or arc), via or stored zone pour of another net on that side, reporting both
+        distance_to_opening_mm and distance_to_copper_mm (when the opening has copper on that side), sorted
+        smallest first. Copper strictly inside an opening of another net gets its own row with bare=true
+        (sorted first). Passing min_mm marks rows below it with below_min=true (and all bare rows).
+
+        KiCad's solder_mask_bridge DRC reports no distances and misses untented vias and mask graphics
+        (measured with kicad-cli 10.0.9). Mask margins use the innermost-wins order (pad, footprint, board
+        setup) from connector_pin_labels.effective_mask_margin. Unreadable openings, copper items, or a
+        sibling .kicad_dru naming solder_mask_expansion set coverage_complete=false and status="incomplete"
+        (never none found).
+
+        Size: counts come first; rows holds the first 50 unless detail=true. Not a verdict on the board
+        and not verify_board.
+        """
+        from boardproof import mask_opening_distance
+
+        return mask_opening_distance.report_mask_opening_distances(pcb_path, min_mm=min_mm, side=side, detail=detail)
+
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2517,6 +2544,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         check_testpoint_distances,
+        report_mask_opening_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
