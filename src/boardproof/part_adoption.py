@@ -21,7 +21,8 @@ What is machine-checked (each per part, fail closed; ``fail`` and ``incomplete``
 revision out of place):
 
 - ``model_path_project_relative``: the saved footprint's model path starts with ``${KIPRJMOD}/``,
-  has no ``..`` and no drive, and lies in the library's ``.3dshapes`` folder;
+  has no ``..``, no ``$`` variable, no drive, and no symlink escape, and lies in the library's
+  ``.3dshapes`` folder inside the project;
 - ``model_file_present``: that path resolves, in the revision, to a non-empty file;
 - ``mandatory_properties``: Footprint (naming a footprint that exists in a library the project's
   fp-lib-table lists), Datasheet, LCSC (equal to the part's id), Source (with a version) and
@@ -51,6 +52,7 @@ through the write layer (rule 1).
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 import struct
@@ -483,9 +485,37 @@ _PART_SHAPE = {key: spec_check.may(spec_check.string, null=True) for key in _PAR
 }
 
 
+def _resolve_model_source(key: str, value: str, project_dir: Path) -> Path | str:
+    """Resolve a local model file path or a KiCad variable path (e.g. ``${KICAD10_3DMODEL_DIR}/...``
+    or ``${KISYS3DMOD}/...``). Returns the existing file Path or an error string."""
+    if "${" in value or "$(" in value:
+        from boardproof import model_paths  # here: model_paths reaches toolsets.library, which imports this module
+        from boardproof.footprint_proof import _VARIABLE, Unproven
+
+        try:
+            resolver = model_paths._Models(project_dir / "_adopt.kicad_pcb", set())
+            text = value.replace("\\", "/") if os.sep != "\\" else value
+            expanded = _VARIABLE.sub(lambda m: resolver._variable(m[1] if m[1] is not None else m[2]), text)
+            if "$" in expanded:
+                return f"{key} {value!r} holds a $ variable form that cannot be resolved"
+            path = Path(expanded)
+            if not path.is_absolute():
+                return f"{key} {value!r} does not resolve to an absolute file path ({expanded!r})"
+        except Unproven as exc:
+            return f"{key} {value!r} cannot be resolved: {exc}"
+        except Exception as exc:  # noqa: BLE001 - fail closed on resolver errors
+            return f"{key} {value!r} cannot be resolved: {type(exc).__name__}: {exc}"
+    else:
+        path = Path(value)
+    if not path.is_file():
+        return f"{key} {value!r} is not an existing file"
+    return path
+
+
 def _plan_part(
     spec: Any,
     index: int,
+    project_dir: Path,
     paths: dict[str, Path],
     existing: dict[str, dict[str, str]],
     defaults: dict[str, str | None],
@@ -545,7 +575,17 @@ def _plan_part(
         problems.append(fp_found)
         fp_found = None
 
-    model_path = path_of("model_path", "model_3d_path", kind="file")
+    model_path: Path | None = None
+    for key in ("model_path", "model_3d_path"):
+        value = spec.get(key)
+        if value is None:
+            continue
+        resolved = _resolve_model_source(key, str(value), project_dir)
+        if isinstance(resolved, str):
+            problems.append(resolved)
+        else:
+            model_path = resolved
+        break
     if model_path is None and spec.get("model_path") is None and spec.get("model_3d_path") is None:
         model_dir = path_of("model_3d_dir", kind="dir")
         if model_dir is not None and fp_found is not None:
@@ -555,7 +595,10 @@ def _plan_part(
             else:
                 model_path = picked
         elif spec.get("model_3d_dir") is None:
-            problems.append("a 3D model is required: model_path or model_3d_dir (a part without one is not adopted)")
+            problems.append(
+                "a 3D model is required: model_path (a local file or ${KICAD*_3DMODEL_DIR}/...) or model_3d_dir "
+                "(a part without one is not adopted)"
+            )
     if model_path is not None and model_path.suffix.lower() not in MODEL_SUFFIXES:
         problems.append(f"model {model_path.name} is not one of {', '.join(MODEL_SUFFIXES)}")
         model_path = None
@@ -658,6 +701,17 @@ def _plan_part(
         if target.exists() and target.read_bytes() != model_path.read_bytes():
             problems.append(f"{target.name} already exists in {paths['models'].name} with other content")
         entry["model"] = model_path.name
+        if sym_found and fp_found and len(_model_nodes(fp_found[0])) <= 1:
+            old_model_uri = _model_uri(fp_found[0])
+            new_model_uri = f"{URI_PREFIX}{paths['models'].relative_to(project_dir).as_posix()}/{model_path.name}"
+            if old_model_uri is None:
+                entry["normalised"].append(
+                    f"the footprint has no (model ...) node: adding {new_model_uri!r} for supplied model {model_path.name!r}"
+                )
+            elif old_model_uri != new_model_uri:
+                entry["normalised"].append(
+                    f"the footprint's model path {old_model_uri!r} is rewritten to {new_model_uri!r}"
+                )
     if fp_found and expected is not None:
         found = entry["dimension_check"] = part_checks.check_dimensions(fp_found[0], expected)
         if found["result"] == "mismatch":
@@ -686,7 +740,7 @@ def _plan(project_dir: Path, parts: Any, library_name: Any, library_dir: Any, de
     existing = _existing_symbols(paths["symbols"])
     if isinstance(existing, str):
         return existing
-    planned = [_plan_part(spec, i, paths, existing, defaults) for i, spec in enumerate(parts)]
+    planned = [_plan_part(spec, i, project_dir, paths, existing, defaults) for i, spec in enumerate(parts)]
     seen: Counter = Counter(p["lcsc_id"] for p in planned if p["lcsc_id"])
     for p in planned:
         if p["lcsc_id"] and seen[p["lcsc_id"]] > 1 and p["status"] != "rejected":
@@ -1243,14 +1297,20 @@ def _sha(path: Path) -> str:
 
 
 def _expand(uri: str, project: Path) -> Path | None:
-    """The file a ``${KIPRJMOD}/...`` path names inside ``project``; None for any other shape."""
+    """The file a ``${KIPRJMOD}/...`` path names inside ``project``; None for any other shape
+    (including variables, traversal, null bytes, or symlinks that leave ``project``)."""
     if not uri.startswith(URI_PREFIX):
         return None
     rest = uri[len(URI_PREFIX) :]
-    parts = rest.replace("\\", "/").split("/")
-    if not rest or any(p in ("", ".", "..") or ":" in p for p in parts):
+    if not rest or "\x00" in rest or "$" in rest:
         return None
-    return project.joinpath(*parts)
+    parts = rest.replace("\\", "/").split("/")
+    if any(p in ("", ".", "..") or ":" in p for p in parts):
+        return None
+    candidate = project.joinpath(*parts)
+    if not candidate.resolve().is_relative_to(project.resolve()):
+        return None
+    return candidate
 
 
 def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
@@ -1326,7 +1386,12 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
 
         uri = _model_uri(fp_root) or ""
         target = _expand(uri, tmp)
-        in_models = target is not None and target.parent.resolve() == paths["models"].resolve()
+        in_models = (
+            target is not None
+            and not target.is_symlink()
+            and target.resolve().parent == paths["models"].resolve()
+            and target.resolve().is_relative_to(tmp.resolve())
+        )
         checks.append(
             {
                 "check": "model_path_project_relative",
