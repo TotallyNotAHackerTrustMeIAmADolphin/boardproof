@@ -98,7 +98,7 @@ Only `verify_board` can say `PASS`, and it needs all of this: nothing unconnecte
 
 A `verify_board` PASS means the board is connected and DRC-clean. It does not mean the layout is good. That stays your call.
 
-**How far does it go without you?** boardproof is made for an agent and a person together. We also measure what autorouters do alone on our reference boards, and publish every attempt. No plain PASS yet. In the current round the better router finished a small USB-C board in 3 of 5 runs, each marked `PASS (necked)`: a track had to get narrower at a tight pad. [All the numbers](docs/TESTING.md#acceptance-ladder).
+**How far does it go without you?** boardproof is made for an agent and a person together. We also measure what autorouters do alone on our reference boards, and publish every attempt. No plain PASS yet. In the current round the better router finished a small USB-C board in 3 of 5 runs, each marked `PASS (necked)`: a track had to get narrower at a tight pad. [All the numbers](docs/TESTING.md#acceptance-ladder). On the same board, an agent (Sonnet 5.6, effort medium) with only the boardproof tools and no human help finished 4 of 5 counted runs as `PASS (necked)` and 1 not passed, with two void runs replaced (one board and one model, so no rung or Autonomous tier is claimed; [agent runs](docs/TESTING.md#agent-runs-on-rung-1-ticket-741)).
 
 ## An example
 
