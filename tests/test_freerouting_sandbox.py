@@ -487,3 +487,58 @@ def test_max_passes_outside_1_to_9999_or_not_an_int_is_refused(tmp_path, bad):
         routing_toolset.freerouting_max_passes_option(jar, bad)
     with pytest.raises(routing_toolset.FreeroutingError, match="max_passes"):
         routing_toolset.freerouting_max_passes_option(tmp_path / "none.jar", bad)
+
+
+# --- issue 747: disable Freerouting usage statistics (-da) ---------------------------------------
+# Measured on Freerouting 2.5.0 with JVM TLS handshake logging (api.freerouting.app vs api.github.com):
+# without -da, a run contacts both api.freerouting.app (analytics) and api.github.com (VersionChecker);
+# with -da, api.freerouting.app is not contacted, while VersionChecker still runs unconditionally.
+
+NO_ANALYTICS = "-da"
+
+
+def test_the_command_builder_always_passes_disable_analytics(tmp_path):
+    args = routing_toolset.freerouting_command(Path("java"), Path("f.jar"), tmp_path, "-help")
+    assert args.count(NO_ANALYTICS) == 1
+    assert args.index("-jar") < args.index(NO_ANALYTICS) < args.index("-help")
+
+
+def test_disable_analytics_is_not_a_lever():
+    for kwargs in ({}, {"fanout_enabled": False}, {"neck_width_um": 100}):
+        assert NO_ANALYTICS not in routing_toolset.freerouting_router_options(**kwargs)
+
+
+def test_run_freerouting_and_the_probe_both_pass_disable_analytics(tmp_path, monkeypatch):
+    jar = tmp_path / "f.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setattr(routing_toolset, "find_java", lambda: Path("java"))
+    monkeypatch.setattr(routing_toolset, "find_freerouting_jar", lambda: jar)
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"] = list(args)
+        Path(args[args.index("-do") + 1]).write_text("(session)")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(routing_toolset.subprocess, "run", fake_run)
+    routing_toolset.run_freerouting(tmp_path / "a.dsn", tmp_path / "a.ses", timeout=4)
+    assert seen["args"].count(NO_ANALYTICS) == 1
+    _result, probe_seen = _probe_with(monkeypatch, tmp_path, _BANNER)
+    assert probe_seen["args"].count(NO_ANALYTICS) == 1
+
+
+@needs_freerouting
+def test_a_real_freerouting_run_does_not_contact_analytics(tmp_path, fixture_dsn):
+    dsn, ses = tmp_path / "board.dsn", tmp_path / "board.ses"
+    _kicad_dsn(fixture_dsn, dsn)
+    with routing_toolset.freerouting_sandbox() as sandbox:
+        cmd = routing_toolset.freerouting_command(
+            routing_toolset.find_java(), routing_toolset.find_freerouting_jar(), sandbox,
+            "-de", str(dsn), "-do", str(ses), "-mp", "2", "-mt", "1")
+        cmd[1:1] = ["-Djavax.net.debug=ssl:handshake:verbose"]
+        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=120, cwd=sandbox)
+    out = (routing_toolset.decode_jvm_output(proc.stdout) + routing_toolset.decode_jvm_output(proc.stderr)).lower()
+    assert ses.exists()
+    assert "javax.net.ssl" in out and "clienthello" in out, "expected TLS handshake debug output from -Djavax.net.debug"
+    assert "api.freerouting.app" not in out
+

@@ -8,9 +8,13 @@ first tool in this codebase to actually implement that pattern for a
 real "require a human checkpoint" case, rather than just describing it
 -- see docs/ARCHITECTURE.md's 2026-09-02 status-honesty note).
 
-Freerouting is GPLv3 -- invoked only as a loopback-only local
-subprocess (java -jar freerouting.jar), never imported as a library,
-same arm's-length pattern already used for kicad-cli and easyeda2kicad.
+Freerouting is GPLv3 -- invoked only as a local subprocess
+(java -jar freerouting.jar), never imported as a library, same
+arm's-length pattern already used for kicad-cli and easyeda2kicad.
+Every run passes `-da` to disable its usage analytics
+(`api.freerouting.app`); Freerouting 2.5.0 still runs an unconditional
+`VersionChecker` against
+`api.github.com/repos/freerouting/freerouting/releases/latest`.
 
 **Since build ticket 46 (2026-10-20) the DSN and the SES go through KiCad itself:**
 `pcbnew.ExportSpecctraDSN` and `pcbnew.ImportSpecctraSES`, run in KiCad's bundled
@@ -1101,13 +1105,17 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
     ``--gui.enabled=false`` (build ticket 117) is part of every command: Freerouting 2.5.0's
     configuration has ``gui.enabled: true``, so without it every run opened the main window
     and an "Autorouter" confirmation dialog (measured per process id with the window title);
-    with it the process has no window and writes the same session file and score. It is fixed
-    here, not a lever of ``freerouting_router_options``, and it sets a command-line value
+    with it the process has no window and writes the same session file and score. ``-da``
+    (issue 747) sets ``usageAndDiagnosticData.disableAnalytics = true``, disabling analytics
+    requests to ``api.freerouting.app`` (verified by JVM TLS handshake logging; SES output is
+    unchanged). Freerouting 2.5.0 still runs an unconditional ``VersionChecker`` thread against
+    ``https://api.github.com/repos/freerouting/freerouting/releases/latest``. Both flags are
+    fixed here, not levers of ``freerouting_router_options``, and set command-line values
     only: ``freerouting.json`` is never written."""
     return [
         str(java), "-XX:-UsePerfData", f"-Djava.io.tmpdir={sandbox}",
         "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar", str(jar),
-        f"--user_data_path={sandbox}", "--gui.enabled=false", *args,
+        f"--user_data_path={sandbox}", "--gui.enabled=false", "-da", *args,
     ]
 
 
@@ -1172,8 +1180,9 @@ def run_freerouting(
     neck_width_um: int | None = None,
     java_path: str | None = None,
 ) -> dict:
-    """Run Freerouting without a window (``--gui.enabled=false``, see ``freerouting_command``)
-    as a loopback-only local subprocess.
+    """Run Freerouting without a window (``--gui.enabled=false``) and with usage analytics
+    disabled (``-da``, see ``freerouting_command``) as a local subprocess. Freerouting 2.5.0
+    still runs an unconditional ``VersionChecker`` against ``api.github.com``.
 
     `-mt 1` is deliberate, not a default: Freerouting 2.3.0 itself warns
     "Multi-threaded route optimization is broken and it is known to

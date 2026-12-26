@@ -153,7 +153,7 @@ Autorouters, ngspice and the JLCPCB part library are extras: [docs/INSTALL.md](d
 
 ## Good to know
 
-- **What leaves your computer.** The tools run locally, but what they return, such as net names and pictures, goes to the model behind your agent. Part searches and datasheets go online, and Freerouting has usage statistics of its own, on by default. boardproof's own [usage log](docs/INSTALL.md#usage-log-local-anonymous-off-with-one-variable) stays local.
+- **What leaves your computer.** The tools run locally, but what they return, such as net names and pictures, goes to the model behind your agent. Part searches and datasheets go online. boardproof starts Freerouting with `-da`, which switches off its usage statistics (`api.freerouting.app`); Freerouting 2.5.0 still checks GitHub (`api.github.com`) for a newer release. boardproof's own [usage log](docs/INSTALL.md#usage-log-local-anonymous-off-with-one-variable) stays local.
 - **Keep your project in git.** Writes are checked before they replace a file, but an undo you control is better.
 - **Not there yet:** schematics with several sheets are not safe with every tool, online part search mostly fails because LCSC blocks it, automatic placement is basic, and macOS is untested. [Open defects](docs/ROADMAP.md).
 
