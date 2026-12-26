@@ -15,7 +15,15 @@ from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import argument_hints, kicad_cli, outside_changes, unexpected_errors, usage_log, write_layer
+from boardproof import (
+    argument_hints,
+    kicad_cli,
+    outside_changes,
+    read_from,
+    unexpected_errors,
+    usage_log,
+    write_layer,
+)
 from boardproof.gate_state import GateState, attach_gate_field
 from boardproof.supervisor import Supervisor
 from boardproof.toolsets.registry import ToolsetRegistry, startup_names
@@ -28,6 +36,7 @@ def build_server() -> MCPServer:
     mcp = MCPServer("boardproof")
     argument_hints.install(mcp)
     unexpected_errors.install(mcp)
+    read_from.install(mcp)
     registry = ToolsetRegistry(mcp)
     gate_state = GateState()
 
