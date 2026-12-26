@@ -46,3 +46,15 @@ already serves as the single-call summary over the main tidiness finders):
    - `verify_board`: only its `PASS`, with a fresh `gate` showing `stale: false`, counts as routed or done.
 
 Post-routing field scripts and the tools that replace them: [From a field script to a tool](finishing-and-pour.md#from-a-field-script-to-a-tool).
+
+## Staged Freerouting (field-project notes, issue 525)
+
+Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts to mutate boards; these describe what a staged routing tool must do:
+
+- **Per stage:** lock every existing track (protects hand routing in Freerouting); export Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run full DRC (`pcb_run_drc`).
+- **Zones and pours:** do not go through Freerouting; refill after every import.
+- **Stage size and pass limit:** stages of 3 to 9 nets with everything else locked solved what one big run did not (on that board, one big run left 15 to 46 open connections with wide spread on the same placement). Raising the pass limit from 6 to 40 solved the last nets.
+- **Placement plateaus:** when routing plateaus, placement is the problem, not the router. For an LQFP on 2 layers: pre-route fanout first, place decoupling caps at the corners, keep buses in pin order, and rotate the IC so pins face their partner.
+- **Custom rules:** Freerouting ignores KiCad custom rules and zone clearances (one run connected nets and broke isolation rules). A KiCad DRC after every import is mandatory.
+- **Via count:** do not use Freerouting to cut via count (no gain on that board). Plan the routing for a tidy result.
+- **Environment / Windows:** Java may not be on `PATH` (call by full path); in Git Bash, net names with `/` need `MSYS_NO_PATHCONV=1`; Python wants drive-letter paths with forward slashes. Run one router or DRC process at a time, and stop processes only by own PID or path.

@@ -54,3 +54,12 @@ in short:
 5. Store the fill with `propose_zone_refill` / `confirm_zone_refill`, then check the stored fill: a
    DRC that refills can look clean while the stored fill fails.
 6. Only a `verify_board` PASS is routed or done ([Done means PASS](done-means-pass.md)).
+
+## Aesthetic preferences (one field project)
+
+One owner's preferences from one 2-layer board (the automated aesthetic check is issue 519); confirm them for your board:
+
+- **Routing:** planned, straight tracks with few bends and straight pad exits; no stubs, tiny steps, zigzags, mini 45° jogs, detours, sudden width changes, or duplicate copper. Keep same-direction tracks as close as the rules allow (e.g. 0.35 mm pitch at 0.2 / 0.15 mm rules) with equal spacing inside a bundle for better ground pours. On that board, vias in SMD pads were allowed where the pad was big enough — this is **not** a default and requires a recorded owner decision per board ([kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md)).
+- **Silkscreen:** pin names at every header, titles at connectors, logo and title block (name, author, revision, date) on the back, zero silk overlap.
+- **Review:** done on 2D copper images per region (top red, bottom blue, vias yellow), never on the 3D render.
+- **Not stated — ask the owner:** hidden vs visible reference designators, rounded corners, solder mask colour.

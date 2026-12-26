@@ -21,3 +21,10 @@ description: Use when producing manufacturing outputs for a finished KiCad board
 5. **Panelize as one parameterized call, then re-verify.** `panelize_board` takes the whole panel specification at once (grid, spacing, mousebites vs. v-cuts, framing, tooling holes, fiducials) — never one knob per call. It runs real DRC on both the source board and the resulting panel so you can tell whether panelization *introduced* violations rather than inheriting pre-existing ones; report that difference, don't report the panel's raw count. If KiKit isn't installed it returns `status: incomplete` with install instructions and no output file — it never passes the source board off as a panel.
 
 6. **Never hand-edit exported or KiCad files** to make an artifact look right. If the package is wrong, fix the board through the tools and export again.
+
+7. **Field-project export notes (`kicad-cli` 10, one-board practice lessons):**
+   - Gerbers use `F.Cu`, `B.Cu`, `F.Paste`, `B.Paste`, `F.Silkscreen`, `B.Silkscreen`, `F.Mask`, `B.Mask`, `Edge.Cuts`; drill is Excellon, mm units, separate plated and non-plated files.
+   - BOM conventions: fields `Value`, `Reference`, `Footprint`, `LCSC` labelled `Comment`, `Designator`, `Footprint`, `LCSC Part #`; group by part number plus footprint (otherwise equal values in 1206 and 0603 collapse into one row); exclude DNP; mark testpoints `in_bom: no`; list net ties and jumpers separately (they have no part number).
+   - CPL: CSV, mm, both sides, DNP excluded, remapped to the fab's columns (`designator`, `mid X`, `mid Y`, `layer`, `rotation`). Typical offsets to *check in the fab's preview* (not shipped defaults): often `-90` degrees for SOT-23, SOT-223, MSOP/VSSOP, SOIC and LQFP, and `180` degrees for SMA/SMC diodes and some connectors.
+   - After every copper change: refill zones, save, run DRC on the saved fill, and rebuild a fresh Gerber zip.
+   - Check the payment route before preparing an order for a specific fab: some buyers can only pay on invoice, and not every fab offers it.
