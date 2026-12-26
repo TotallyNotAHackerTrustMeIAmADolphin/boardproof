@@ -243,17 +243,54 @@ def test_propose_route_does_not_refuse_without_zones(tmp_path, monkeypatch):
     assert "stubbed" in result["attempts"][0]["error"]
 
 
+def test_report_none_for_empty_filled_polygon_node():
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False, filled_polygons=[])])
+    root = _root("GND", extras=('(filled_polygon (layer "F.Cu") (pts))',))
+    assert routing_toolset._pre_existing_filled_zone_report(board, root) is None
+
+
 def test_propose_route_does_not_refuse_on_outline_only_rung1_fixture(tmp_path, monkeypatch):
     # Rung 1's 07_poured board has a GND zone with (fill yes ...) and NO
-    # stored (filled_polygon ...) (issue 744). Neither backend must be refused
-    # as "pre-existing filled copper zone(s)".
-    _stub_out_freerouting_subprocess(monkeypatch)
+    # stored (filled_polygon ...) (issue 744). Prove execution passes the
+    # zone guard and actually reaches the Freerouting DSN export step.
+    called = []
+
+    def _export_stub(*_args, **_kwargs):
+        called.append("export_dsn")
+        raise routing_toolset.KicadSpecctraError("stubbed: reached DSN export")
+
+    monkeypatch.setattr(routing_toolset, "export_dsn_with_kicad", _export_stub)
     pcb = _copy_fixture(RUNG1_POURED_PCB, tmp_path)
     tools = _tools()
 
     result = tools["propose_route_with_retry"](str(pcb))  # default backend="freerouting"
 
+    assert called == ["export_dsn"]
     assert "P4-06" not in result["reason"]
+    assert "could not read the board's zone nets" not in result["reason"]
+    assert "stubbed: reached DSN export" in result["reason"]
+    assert "filled_zones" not in result
+    assert "filled_zone_count" not in result
+    assert "zone_obstacle_warning" not in result
+
+
+def test_propose_route_krt_does_not_refuse_on_outline_only_rung1_fixture(tmp_path, monkeypatch):
+    # Same outline-only rung 1 fixture through backend="kicad_routing_tools":
+    # prove execution passes the zone guard and reaches the KRT helper.
+    called = []
+
+    def _krt_stub(*_args, **_kwargs):
+        called.append("krt")
+        return routing_toolset._incomplete("stubbed: reached krt backend")
+
+    monkeypatch.setattr(routing_toolset, "_propose_with_kicad_routing_tools", _krt_stub)
+    pcb = _copy_fixture(RUNG1_POURED_PCB, tmp_path)
+    tools = _tools()
+
+    result = tools["propose_route_with_retry"](str(pcb), backend="kicad_routing_tools")
+
+    assert called == ["krt"]
+    assert result["reason"] == "stubbed: reached krt backend"
     assert "filled_zones" not in result
     assert "filled_zone_count" not in result
     assert "zone_obstacle_warning" not in result

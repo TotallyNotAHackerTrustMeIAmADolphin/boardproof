@@ -1404,13 +1404,13 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
       bookkeeping for "is THIS zone's OWN net already connected" or
       "steer softly near this zone's edge" (`plane_fragility`'s cost
       field) -- never a hard block fed to the grid for a DIFFERENT net.
-    * `kicad_tools.export.dsn.KiCadToDSNExporter` (the Freerouting path)
-      never mentions zones, pours, or keepouts anywhere in its source
-      (`_generate_structure`/`_generate_placement`/`_generate_wiring` --
-      verified by reading all three, zero matches) -- a filled zone is
-      invisible to Freerouting too. It is not merely unprotected: it is
-      never told the zone exists, so the DSN/SES path has the same
-      exposure as KRT, not a smaller one.
+    * The Freerouting path uses KiCad's ``pcbnew.ExportSpecctraDSN`` (since
+      build ticket 46), which exports a zone's outline as a plane rather than
+      its stored fill; whether Freerouting keeps clear of a pre-existing
+      stored fill is not measured. (The older
+      ``kicad_tools.export.dsn.KiCadToDSNExporter`` -- no longer used here --
+      likewise exports top-level non-keepout zone outlines with a net and >=3
+      points as ``(plane ...)`` even without stored fill.)
     * Reproduced directly (2026-09-12): a 3-pad fixture with a real,
       `kicad-cli`-filled GND zone straddling the direct path between two
       LED_ANODE pads, routed through KRT with `--escalation board`,
@@ -1419,6 +1419,11 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
       against the board's own 0.3mm zone-clearance rule. Same failure
       shape as a real board's 12 real shorts, including a power rail
       shorted directly to another.
+    * An outline-only zone (no stored ``filled_polygon`` / ``fill_segments``)
+      has no stored fill copper in the file to be routed through before KiCad
+      refills. For KRT this is measured in ``rung_backends._pour_problem``
+      (ticket 23, KRT 0.22.0 + the real gate: no short and no clearance
+      error under refill) and Protocol 10 on rung 1 (``docs/TESTING.md``).
 
     ``root`` is the raw board (``write_layer.load``): a zone's stored fill and net are read
     from its own S-expression through the shared reader (hard rule 2), never ``Zone.is_filled``
@@ -1426,8 +1431,8 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
     fill; issue 744) or ``Zone.filled_polygons``. A net of an unknown form, or a zone the raw
     board lacks, raises ``raw_geometry.RawGeometryError`` (the caller refuses).
 
-    Returns None if the board has no zone with stored fill (``filled_polygon`` or legacy
-    KiCad 5 ``fill_segments``). A board with only keepout rule areas without stored fill,
+    Returns None if the board has no zone with stored fill (a non-empty ``filled_polygon`` or
+    legacy KiCad 5 ``fill_segments``). A board with only keepout rule areas without stored fill,
     unfilled zone definitions, or outline-only zones (no stored fill to be routed through) is
     allowed; a ``keepout`` child cannot hide stored fill. Otherwise returns a dict naming every
     zone with stored fill, for an evidence-gated refusal -- never a silent skip.
@@ -1438,14 +1443,17 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
         return None
     # Top-level zones only: the model's ``zones`` does not list footprint-nested ones (they stay unread, as before).
     raw_of = dict(zip(map(id, zones), _align_raw(zones, raw_zones, "zone", _same_zone), strict=True))
-    pours = [
-        zone
-        for zone in zones
-        if any(
-            not child.is_atom and child.name in ("filled_polygon", "fill_segments")
-            for child in raw_of[id(zone)].children
-        )
-    ]
+
+    def _has_stored_fill(raw: Any) -> bool:
+        for child in raw.children:
+            if child.is_atom or child.name not in ("filled_polygon", "fill_segments"):
+                continue
+            pts = raw_geometry.child(child, "pts")
+            if pts is not None and any(not p.is_atom for p in pts.children):
+                return True
+        return False
+
+    pours = [zone for zone in zones if _has_stored_fill(raw_of[id(zone)])]
     if not pours:
         return None
     nets = raw_geometry.net_table(root)
@@ -2976,7 +2984,8 @@ def build(mcp: MCPServer) -> list[str]:
                 f"zone(s) -- refusing to route (archived backlog P4-06). Neither the "
                 f"kicad_routing_tools backend nor the freerouting/DSN backend treats filled "
                 f"zone copper as a routing obstacle for a different net (confirmed by reading "
-                f"both backends' code and reproducing a real 0.0mm-clearance short); routing "
+                f"KRT's code and reproducing a real 0.0mm-clearance short; KiCad's DSN exporter "
+                f"sends a zone's outline as a plane, not its stored fill); routing "
                 f"this board as-is risks the same failure that produced 12 real shorts on "
                 f"a real board, including a power rail shorted directly to another. Pass "
                 f"acknowledge_unmodeled_zone_risk=True only once you've verified out of band "
