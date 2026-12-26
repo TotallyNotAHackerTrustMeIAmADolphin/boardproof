@@ -584,6 +584,40 @@ def _register_layout_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         annotations=_READ_ONLY,
         description=(
+            "Dry run of making a confirmed board revision the project's board: hashes the source project "
+            "and revision_pcb_path, parses revision_pcb_path (version check), writes nothing, and returns "
+            "a revision_token for confirm_apply_revision. Use this instead of copying a revision file "
+            "with cp. Returns nothing_to_do when the two files are byte-identical. "
+            "This tool gives no verdict: only verify_board does."
+        ),
+    )
+    def propose_apply_revision(pcb_path: str, revision_pcb_path: str) -> dict:
+        from boardproof import apply_revision
+
+        return apply_revision.propose_apply_revision(pcb_path, revision_pcb_path)
+
+    @mcp.tool(
+        annotations=_DESTRUCTIVE,
+        description=(
+            "Apply a propose_apply_revision proposal: replaces pcb_path with the revision board through "
+            "the write layer (drift guard on both the source project and the revision board, KiCad lock "
+            "guard, version check, kicad-cli parse check, reload self-check comparing tag counts and the "
+            "serialised S-expression, and atomic os.replace recorded in outside_changes). "
+            "Refuses with drift_detected (token spent) if either changed since the proposal; "
+            "a self-check mismatch returns ok false and leaves the original untouched. "
+            "The revision_token is single use. "
+            "This tool gives no verdict: only verify_board does. "
+            + write_layer.LOCK_SENTENCE
+        ),
+    )
+    def confirm_apply_revision(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import apply_revision
+
+        return apply_revision.confirm_apply_revision(pcb_path, revision_token)
+
+    @mcp.tool(
+        annotations=_READ_ONLY,
+        description=(
             "Dry run of setting the board's design rules (minimum clearance, track width, via "
             "diameter, via annular width (KiCad also applies it to PTH pad rings), "
             "through-hole diameter, and named net classes with "
