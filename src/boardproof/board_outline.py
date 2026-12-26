@@ -1167,6 +1167,7 @@ def confirm_board_outline(pcb_path: str | Path, revision_token: str, *, drc: Any
     _PENDING.spend(revision_token)
     return {
         "status": "built",
+        "apply_revision": checkpoint.APPLY_REVISION_HINT,
         "output_pcb": str(out_dir / src.name),
         "outline": {**plan["rect"], "corner_radius": plan["corner_radius"]},
         "origin": plan["origin"],

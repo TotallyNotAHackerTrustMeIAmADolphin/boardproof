@@ -839,6 +839,7 @@ def confirm_keepouts_and_slots(pcb_path: str | Path, revision_token: str, *, drc
     _PENDING.spend(revision_token)
     return {
         "status": "built",
+        "apply_revision": checkpoint.APPLY_REVISION_HINT,
         "output_pcb": str(out_dir / src.name),
         **_summary(plan),
         "drc_watched": built["drc_watched"],

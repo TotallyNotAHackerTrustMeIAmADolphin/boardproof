@@ -787,5 +787,5 @@ def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) 
     if built["status"] != "applied":
         return built
     _PENDING.spend(revision_token)
-    return {"status": "applied", "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
+    return {"status": "applied", "apply_revision": checkpoint.APPLY_REVISION_HINT, "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
             "note": "only the moved texts' (at x y) changed; run verify_board on the revision."}

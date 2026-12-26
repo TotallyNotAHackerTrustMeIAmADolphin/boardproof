@@ -180,7 +180,7 @@ def test_a_verified_revision_is_moved_into_place_and_the_source_is_untouched(boa
         success="built",
         before_verified="the stand-in failed before a revision was verified",
     )
-    assert result == {"status": "built", "output": GOLDEN_NAME}
+    assert result == {"status": "built", "apply_revision": checkpoint.APPLY_REVISION_HINT, "output": GOLDEN_NAME}
     assert json.loads((out / board.with_suffix(".kicad_pro").name).read_text(encoding="utf-8"))["x_test_drift"]
     assert _tree_bytes(board.parent) == before
     assert sorted(p.name for p in (tmp_path / "deep").iterdir()) == ["rev"]
@@ -272,7 +272,7 @@ def test_an_empty_output_directory_the_caller_made_is_used(board: Path, tmp_path
         out, source_pcb=board, write=lambda tmp: _write_marker(tmp, board), verify=lambda tmp, s: {}, success="applied",
         before_verified="unused",
     )
-    assert result == {"status": "applied"}
+    assert result == {"status": "applied", "apply_revision": checkpoint.APPLY_REVISION_HINT}
     assert (out / GOLDEN_NAME).is_file()
 
 

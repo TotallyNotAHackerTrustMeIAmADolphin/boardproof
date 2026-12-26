@@ -61,6 +61,10 @@ MAX_ENTRIES = 32
 WRITE_NOT_VERIFIED = "write_not_verified"
 NO_PROPOSAL = "no pending proposal for this revision_token"
 PATH_MISMATCH = "pcb_path does not match the path this proposal was made for"
+APPLY_REVISION_HINT = (
+    "To make this revision the project's board instead of copying it by hand, call "
+    "propose_apply_revision(pcb_path, revision_pcb_path) and confirm_apply_revision."
+)
 
 _TOKEN = re.compile(r"([0-9a-f]{64})-([0-9a-f]{16})-c[0-9a-f]{8}")
 _TAG = re.compile(r"-c([0-9a-f]{8})\Z")
@@ -445,7 +449,7 @@ def build_revision(
         except OSError as exc:
             return fail("incomplete", f"could not move the verified revision into place: {exc}")
         committed = True
-        return {"status": success, **fields}
+        return {"status": success, "apply_revision": APPLY_REVISION_HINT, **fields}
     finally:
         if not committed:
             shutil.rmtree(tmp, ignore_errors=True)
