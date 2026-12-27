@@ -95,6 +95,8 @@ RESULT_WORDS = frozenset(
      "differences",
      # issue 642: warnings_since_pin of verify_board and known_warnings of pin_rule_baseline; fixed literals
      "compared", "not_read",
+     # issue 743: verify_board._under_width status; a fixed literal
+     "checked",
      # issue 292: confirm_library_footprint_update
      "updated",
      # issue 299: report_critical_nets, the named nets were read (neighbours are from tracks only)

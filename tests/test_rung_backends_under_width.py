@@ -508,8 +508,13 @@ def test_the_check_has_one_call_site_and_no_backend_copy():
                     called = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
                     if called == "under_width_items":
                         callers.append((path.name, func.name))
-    assert sorted(set(callers)) == [("rung_backends.py", "run"), ("rung_backends.py", "with_under_width_check")]
-    assert len(callers) == 2  # the same call seen from the closure and from its enclosing function
+    # issue 743: verify_board._under_width reuses under_width_items (list-only, never changes the verdict).
+    assert sorted(set(callers)) == [
+        ("rung_backends.py", "run"),
+        ("rung_backends.py", "with_under_width_check"),
+        ("verify_board.py", "_under_width"),
+    ]
+    assert len(callers) == 3  # rung_backends (closure + enclosing function) and verify_board._under_width
 
 
 @pytest.mark.parametrize("name", ["krt", "freerouting"])
