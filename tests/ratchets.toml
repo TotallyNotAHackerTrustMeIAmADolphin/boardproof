@@ -315,11 +315,11 @@ note = "The os.open (O_APPEND) for the os.write above. Ticket 07's grep keyed on
 
 [[raw_write]]
 file = "sourcing/datasheet.py"
-function = "fetch_datasheet"
+function = "_fetch_pdf_url"
 kind = "open"
 code = '''dest.open('wb')'''
 kicad_file = false
-note = "Datasheet PDF download."
+note = "Datasheet PDF download (extracted from fetch_datasheet in issue 587)."
 
 [[raw_write]]
 file = "sourcing/jlcpcb_basic.py"
@@ -1485,7 +1485,7 @@ reaches = []
 
 [not_a_file_writer.fetch_datasheet]
 reason = "Downloads a datasheet PDF, not a KiCad file."
-reaches = ["sourcing/datasheet.py | fetch_datasheet | open"]
+reaches = ["sourcing/datasheet.py | _fetch_pdf_url | open"]
 
 [not_a_file_writer.inspect_datasheet]
 reason = "Renders PNG crops of datasheet pages into the caller-given image_dir (issue 39), not a KiCad file."

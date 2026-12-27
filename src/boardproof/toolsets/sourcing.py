@@ -709,13 +709,19 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "error", "reason": f"chosen_index out of range (0..{len(candidates) - 1})"}
         return {"status": "confirmed", "chosen": candidates[chosen_index]}
 
-    def fetch_datasheet(url: str, output_dir: str) -> dict:
-        """Download a candidate part's datasheet PDF to output_dir.
-        Evidence-gated: a bad URL, timeout, or non-PDF response is reported
-        explicitly (status: incomplete), never written to disk as if it
-        were a real PDF and never raised unhandled.
+    def fetch_datasheet(url: str | None = None, output_dir: str = "", items: list[str] | None = None) -> dict:
+        """Download one or more candidate datasheet PDFs to output_dir.
+        Pass either a single url (an http(s) URL or an LCSC number such as
+        "C20069112") or items (a list of up to 20 URLs and/or LCSC numbers).
+        For an LCSC number, the tool resolves the expiring signed PDF URL
+        from the JLCPCB partdetail page, verifies the returned componentCode
+        and URL match the requested part, downloads it at once, and never
+        returns or stores the signed URL. Evidence-gated: a bad URL, missing
+        link, part mismatch, timeout, or non-PDF response is reported
+        explicitly (status: incomplete), never written to disk as a fake PDF
+        and never raised unhandled.
         """
-        return _fetch_datasheet(url, output_dir)
+        return _fetch_datasheet(url, output_dir, items=items)
 
     def inspect_datasheet(
         pdf_path: str, query: str | None = None, package: str | None = None, image_dir: str | None = None
@@ -1069,7 +1075,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         fetch_datasheet,
         name="fetch_datasheet",
-        description="Download a candidate part's datasheet PDF to output_dir. Evidence-gated: a bad URL/timeout/non-PDF response is reported explicitly, never written to disk as a fake PDF.",
+        description="Download one or more candidate datasheet PDFs to output_dir. Accepts a single url (http(s) URL or LCSC number such as C20069112) or items (list of up to 20 URLs/LCSC numbers). For LCSC numbers, resolves the expiring signed PDF URL from JLCPCB partdetail, verifies the part matches, downloads immediately, and never returns or stores the signed URL. Evidence-gated: bad URL, missing link, part mismatch, timeout, or non-PDF response is reported as incomplete, never written as a fake PDF.",
         annotations={
             "readOnlyHint": False,  # writes a file to output_dir
             "destructiveHint": False,
