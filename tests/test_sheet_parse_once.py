@@ -172,3 +172,127 @@ def test_the_parse_once_spy_sees_a_second_parse_of_a_sheet(kicad_demo, monkeypat
         walked = len(seen)
         write_layer.load(root)  # the mutant: one more parse of a sheet
     assert walked == len(tree.files) and len(seen) == walked + 1
+
+
+def test_parity_doubts_parses_each_sheet_at_most_once(kicad_demo, monkeypatch) -> None:
+    """_parity_doubts shares one per-call memo between _annotation_problems_in and sheet_tree.walk."""
+    project = kicad_demo("complex_hierarchy")
+    root = project / "complex_hierarchy.kicad_sch"
+    sheets = len(sheet_tree.walk(root).files)
+    assert sheets > 1
+
+    # Stub netlist_components so this test does not depend on kicad-cli runtime.
+    netlist_calls = 0
+
+    def fake_netlist_components(*_a, **_kw):
+        nonlocal netlist_calls
+        netlist_calls += 1
+        return []
+
+    monkeypatch.setattr(sheet_tree, "netlist_components", fake_netlist_components)
+    with counted_sheet_parses(monkeypatch) as seen:
+        gate._parity_doubts(root)
+    assert netlist_calls == 1
+    assert len(seen) == sheets, f"{len(seen)} parses for {sheets} sheets: {seen}"
+    assert len(seen) == len(set(seen))
+
+    # A second call owns a fresh memo and parses each sheet again.
+    with counted_sheet_parses(monkeypatch) as seen_second:
+        gate._parity_doubts(root)
+    assert netlist_calls == 2
+    assert len(seen_second) == sheets
+
+
+def test_netlist_count_problems_calls_placed_instances_once_and_filters_on_board(kicad_demo, monkeypatch) -> None:
+    """_netlist_count_problems calls placed_instances once, passes full records to netlist_disagreement,
+    and excludes off-board symbols from its own counted set."""
+    project = kicad_demo("complex_hierarchy")
+    root = project / "complex_hierarchy.kicad_sch"
+    real_placed = sheet_tree.placed_instances
+    real_disagreement = sheet_tree.netlist_disagreement
+    calls: dict[str, object] = {"placed": 0, "records_passed": None}
+
+    def spy_placed(tree, project=None, *, on_board_only=False):
+        calls["placed"] = int(calls["placed"]) + 1  # type: ignore[arg-type]
+        assert on_board_only is False
+        records = real_placed(tree, project=project, on_board_only=on_board_only)
+        # Inject one synthetic off-board symbol to verify it is passed to netlist_disagreement
+        # yet excluded from _netlist_count_problems' own placed set.
+        if records:
+            off_board = {**records[0], "ref": "OFFBOARD1", "on_board": "no"}
+            records = [*records, off_board]
+        return records
+
+    def spy_disagreement(tree, netlist_refs, *, records=None):
+        calls["records_passed"] = records
+        return real_disagreement(tree, netlist_refs, records=records)
+
+    monkeypatch.setattr(sheet_tree, "placed_instances", spy_placed)
+    monkeypatch.setattr(sheet_tree, "netlist_disagreement", spy_disagreement)
+    monkeypatch.setattr(sheet_tree, "netlist_components", lambda *_a, **_kw: [])
+
+    problems = gate._netlist_count_problems(root)
+    assert calls["placed"] == 1
+    assert calls["records_passed"] is not None
+    assert any(r["ref"] == "OFFBOARD1" and r["on_board"] == "no" for r in calls["records_passed"])  # type: ignore[attr-defined]
+    # Because netlist_components returned [], the real report lists missing on-board parts;
+    # OFFBOARD1 must not appear anywhere in problems.
+    assert any("missing from the netlist" in p for p in problems)
+    assert not any("OFFBOARD1" in p for p in problems)
+
+
+def test_placed_instances_hoists_rel_and_memoizes_path_key_per_call(kicad_demo, monkeypatch) -> None:
+    """placed_instances calls tree.rel once per sheet use and path_key once per distinct path string."""
+    project = kicad_demo("complex_hierarchy")
+    root = project / "complex_hierarchy.kicad_sch"
+    tree = sheet_tree.walk(root)
+
+    rel_calls = 0
+    real_rel = sheet_tree.SheetTree.rel
+
+    def spy_rel(self, path):
+        nonlocal rel_calls
+        rel_calls += 1
+        return real_rel(self, path)
+
+    key_calls: list[str] = []
+    real_path_key = sheet_tree.path_key
+
+    def spy_path_key(path: str):
+        key_calls.append(path)
+        return real_path_key(path)
+
+    monkeypatch.setattr(sheet_tree.SheetTree, "rel", spy_rel)
+    monkeypatch.setattr(sheet_tree, "path_key", spy_path_key)
+
+    first = sheet_tree.placed_instances(tree)
+    assert len(first) > len(tree.uses)
+    assert rel_calls == len(tree.uses)
+    assert len(key_calls) == len(set(key_calls)), "path_key was called twice for the same path in one call"
+
+    # A second call has its own fresh key_cache (no cross-call caching).
+    first_count = len(key_calls)
+    second = sheet_tree.placed_instances(tree)
+    assert second == first
+    assert len(key_calls) == 2 * first_count
+
+
+def test_netlist_disagreement_reports_duplicates_with_counter(kicad_demo) -> None:
+    """netlist_disagreement finds duplicate netlist references identically with Counter."""
+    project = kicad_demo("complex_hierarchy")
+    root = project / "complex_hierarchy.kicad_sch"
+    tree = sheet_tree.walk(root)
+    records = sheet_tree.placed_instances(tree)
+    placed_refs = sorted({r["ref"] for r in records if not r["ref"].startswith("#") and r["on_board"] == "yes"})
+    assert len(placed_refs) >= 2
+
+    # No duplicates
+    clean_problems = sheet_tree.netlist_disagreement(tree, placed_refs, records=records)
+    assert not any("listed more than once" in p for p in clean_problems)
+
+    # Duplicates: one repeated twice, one repeated three times, passed out of order
+    dup_refs = [*placed_refs, placed_refs[1], placed_refs[0], placed_refs[0]]
+    dup_problems = sheet_tree.netlist_disagreement(tree, dup_refs, records=records)
+    expected = f"listed more than once in kicad-cli's netlist: {placed_refs[0]}, {placed_refs[1]}"
+    assert expected in dup_problems
+

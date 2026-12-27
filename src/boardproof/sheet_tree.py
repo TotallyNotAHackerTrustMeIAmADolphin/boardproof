@@ -458,7 +458,8 @@ def netlist_disagreement(
         problems.append(
             "in kicad-cli's netlist but not placed in any sheet of the tree: " + ", ".join(sorted(listed - placed))
         )
-    twice = sorted(ref for ref in listed if netlist.count(ref) > 1)
+    ref_counts = Counter(netlist)
+    twice = sorted(ref for ref in listed if ref_counts[ref] > 1)
     if twice:
         problems.append("listed more than once in kicad-cli's netlist: " + ", ".join(twice))
     return problems
@@ -569,11 +570,20 @@ def placed_instances(
             counts[path] = _unit_counts(sheet)
         return sheet
 
-    root_key = path_key(tree.uses[0][1]) if tree.uses else ()  # None: unproven, refused through unproven_paths
+    key_cache: dict[str, tuple[str, ...] | None] = {}
+
+    def cached_key(path: str) -> tuple[str, ...] | None:
+        if path not in key_cache:
+            key_cache[path] = path_key(path)
+        return key_cache[path]
+
+    root_key = cached_key(tree.uses[0][1]) if tree.uses else ()  # None: unproven, refused through unproven_paths
     legacy_table, _ = _read_legacy_table(tree.uses[0][0], tree) if tree.uses else ({}, [])
 
     out: list[dict[str, str]] = []
     for sheet, use_path in tree.uses:
+        rel_sheet = tree.rel(sheet)
+        use_key = cached_key(use_path)
         for symbol in sheet_of(sheet).find_children("symbol"):
             on_board = not any(_atom(n, 0) == "no" for n in symbol.find_children("on_board"))
             if on_board_only and not on_board:
@@ -586,14 +596,13 @@ def placed_instances(
                 for proj in instances.find_children("project")
                 for entry in proj.find_children("path")
             ]
-            use_key = path_key(use_path)
-            unproven = [f"instance path {_atom(e, 0)!r}" for _, e in all_entries if path_key(_atom(e, 0)) is None]
+            unproven = [f"instance path {_atom(e, 0)!r}" for _, e in all_entries if cached_key(_atom(e, 0)) is None]
             if use_key is None:
                 unproven.append(f"sheet use path {use_path!r}")
             # kicad-cli compares paths as id vectors (path_key), not as strings, and ignores the project name
-            entries = [(proj, e) for proj, e in all_entries if use_key is not None and path_key(_atom(e, 0)) == use_key]
+            entries = [(proj, e) for proj, e in all_entries if use_key is not None and cached_key(_atom(e, 0)) == use_key]
             entries.sort(key=lambda e: e[0] != project)  # this project's entry first (see the docstring)
-            symbol_key = path_key("/" + _uuid(symbol))
+            symbol_key = cached_key("/" + _uuid(symbol))
             legacy_key = (
                 use_key[len(root_key) :] + symbol_key
                 if None not in (use_key, symbol_key, root_key)
@@ -619,7 +628,7 @@ def placed_instances(
                     "ref": ref,
                     "unit": unit,
                     "lib_id": _atom(lib[0], 0) if lib else "",
-                    "sheet": tree.rel(sheet),
+                    "sheet": rel_sheet,
                     "path": use_path,
                     "uuid": _uuid(symbol),
                     "value": _property(symbol, "Value"),

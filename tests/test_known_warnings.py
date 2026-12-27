@@ -162,7 +162,7 @@ def test_a_schematic_kicad_did_not_read_is_no_proof_of_parity(tmp_path: Path, br
     assert "schematic parity" in reason and " and ".join({"pin": "at the pin", "now": "now"}[w] for w in broken_at) in reason
 
 
-@pytest.mark.parametrize("check", ["_annotation_problems", "_netlist_count_problems"])
+@pytest.mark.parametrize("check", ["_annotation_problems_in", "_netlist_count_problems"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_each_check_of_the_sheets_at_the_pin_decides_alone(tmp_path: Path, monkeypatch, check: str, fails: bool) -> None:
     def finds(*_a) -> list[str]:

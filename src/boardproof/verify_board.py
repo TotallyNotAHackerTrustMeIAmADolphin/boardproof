@@ -382,7 +382,8 @@ def _snapshot_with_warnings(pcb_path: Path, drc: _Drc | None) -> dict:
 def _parity_doubts(sheet: Path) -> list[str]:
     """The gate's own checks of the sheet tree, for the pin. ``sheet`` is on a scratch copy: the load check rewrites sub-sheets."""
     try:
-        return [*_annotation_problems(sheet), *_netlist_count_problems(sheet)]
+        memo: dict[Path, Any] = {}
+        return [*_annotation_problems_in(sheet, memo), *_netlist_count_problems(sheet, None, None, memo)]
     except Exception as exc:  # noqa: BLE001 - not checked is not proven, and the pin of the rules goes on
         return [f"{type(exc).__name__}: {exc}"]
 
@@ -936,7 +937,10 @@ def _units(units: set[str]) -> str:
 
 
 def _netlist_count_problems(
-    root_sheet: Path, notes: list[str] | None = None, timeout: float | None = None
+    root_sheet: Path,
+    notes: list[str] | None = None,
+    timeout: float | None = None,
+    parsed: dict[Path, Any] | None = None,
 ) -> list[str]:
     """Why kicad-cli's netlist of ``root_sheet`` cannot stand for the sheet tree, or ``[]``.
 
@@ -954,15 +958,16 @@ def _netlist_count_problems(
     from boardproof import sheet_tree
 
     try:
-        tree = sheet_tree.walk(root_sheet)
+        tree = sheet_tree.walk(root_sheet, parsed)
         if tree.problems:
             return [
                 f"{_GUARD}: the sheet tree cannot be counted ({'; '.join(tree.problems)}): "
                 "the netlist parity compares against cannot be verified"
             ]
-        records = sheet_tree.placed_instances(tree, on_board_only=True)
+        all_records = sheet_tree.placed_instances(tree)
+        records = [r for r in all_records if r["on_board"] == "yes"]
         components = sheet_tree.netlist_components(root_sheet, timeout)
-        disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components])
+        disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components], records=all_records)
     except Exception as exc:  # noqa: BLE001 - the guard fails closed, never raises
         return [
             f"{_GUARD} could not run ({type(exc).__name__}: {exc}): "
