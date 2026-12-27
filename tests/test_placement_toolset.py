@@ -235,6 +235,39 @@ def test_move_reference_designators_to_layer(board_with_three_chips):
     assert result["moved_count"] >= 1
 
 
+def test_move_reference_designators_to_layer_show_hidden(board_with_three_chips):
+    from boardproof import raw_geometry, silk_overlap, write_layer
+
+    pcb_path = board_with_three_chips
+    root = write_layer.load(pcb_path)
+    for fp in root.children:
+        if not fp.is_atom and fp.name == "footprint" and raw_geometry.reference_of(fp) == "R1":
+            prop = next(c for c in fp.children if not c.is_atom and c.name == "property" and str(c.values[0]) == "Reference")
+            prop.append(write_layer.parse_string("(hide yes)"))
+            break
+    write_layer.save(root, pcb_path)
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+
+    bad = tools["move_reference_designators_to_layer"](pcb_path, ["R1"], "F.SilkS", show_hidden="yes")
+    assert bad["status"] == "error"
+
+    default_res = tools["move_reference_designators_to_layer"](pcb_path, ["R1"], "F.SilkS")
+    assert default_res["status"] == "ok" and "shown_count" not in default_res
+    reloaded = write_layer.load(pcb_path)
+    fp_r1 = next(c for c in reloaded.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == "R1")
+    prop_r1 = next(c for c in fp_r1.children if not c.is_atom and c.name == "property" and str(c.values[0]) == "Reference")
+    assert silk_overlap._hidden(prop_r1) is True
+
+    shown_res = tools["move_reference_designators_to_layer"](pcb_path, ["R1"], "F.SilkS", show_hidden=True)
+    assert shown_res["status"] == "ok" and shown_res["shown_count"] == 1
+    reloaded2 = write_layer.load(pcb_path)
+    fp_r1_2 = next(c for c in reloaded2.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == "R1")
+    prop_r1_2 = next(c for c in fp_r1_2.children if not c.is_atom and c.name == "property" and str(c.values[0]) == "Reference")
+    assert silk_overlap._hidden(prop_r1_2) is False
+
+
 def test_propose_then_confirm_autoplacement(board_with_three_chips):
     from kicad_tools.schema import PCB
 

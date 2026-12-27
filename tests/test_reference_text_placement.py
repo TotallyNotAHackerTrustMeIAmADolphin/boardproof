@@ -784,3 +784,166 @@ def test_two_texts_kicad_gives_the_same_uuid_are_both_reported(tmp_path, node, s
     reasons = {n["reference"]: n["reason"] for n in result["not_placed"]}
     assert result["moved"] == [] and sorted(reasons) == ["R8", "R9"] and "same uuid" in reasons["R9"]
     assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
+# --- issue 558: show_hidden, allow_rotate, relocation refinement --------------------------------
+
+
+def _hidden_fp(ref: str, at: tuple, text_at: tuple = (0, 0), layer: str = "F.SilkS", hide: str = "(hide yes)") -> str:
+    pads = "".join(
+        f'(pad "{n}" smd rect (at {x} 0 {at[2]}) (size 1 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "{_uid(ref + n)}"))'
+        for n, x in (("1", -1), ("2", 1))
+    )
+    return (
+        f'(footprint "T:{ref}" (layer "F.Cu") (uuid "{_uid(ref)}") (at {at[0]} {at[1]} {at[2]})'
+        f' (property "Reference" "{ref}" (at {text_at[0]} {text_at[1]} {at[2]}) (layer "{layer}") {hide} (uuid "{_uid(ref + "/ref")}")'
+        f' (effects (font (size 1.0 1.0) (thickness 0.15))))'
+        f'{pads})'
+    )
+
+
+def test_show_hidden_default_leaves_hidden_reference_in_not_placed(tmp_path):
+    pcb = _board(tmp_path, "h0", [_hidden_fp("R9", (148, 92, 0))])
+    res = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path))
+    assert res["status"] == "nothing_to_do"
+    assert [n["reference"] for n in res["not_placed"]] == ["R9"]
+    assert "hidden" in res["not_placed"][0]["reason"]
+
+
+def test_show_hidden_unhides_and_places_hidden_silk_reference(tmp_path):
+    pcb = _board(tmp_path, "h1", [_hidden_fp("R9", (148, 92, 0))])
+    proposed = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path), show_hidden=True)
+    assert proposed["status"] == "proposed", proposed
+    assert proposed["moved"][0]["reference"] == "R9"
+    assert proposed["moved"][0]["shown"] is True
+    assert "R9" in proposed["references"]["hidden"]
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["status"] == "applied", done
+    out = Path(done["output_pcb"])
+    assert not silk_overlap._hidden(_ref_text(out, "R9")[1])
+    assert silk_overlap._hidden(_ref_text(pcb, "R9")[1])
+    assert all(_outline(out, "R9").distance(p) >= 0.15 - 1e-9 for p in _pads(out))
+
+
+def test_show_hidden_unhides_already_clear_reference(tmp_path):
+    pcb = _board(tmp_path, "hclear", [_hidden_fp("R9", (148, 92, 0), text_at=(0, -3))])
+    proposed = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path), show_hidden=True)
+    assert proposed["status"] == "proposed", proposed
+    assert proposed["moved"][0]["shown"] is True
+    assert proposed["moved"][0]["before"] == proposed["moved"][0]["after"]
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["status"] == "applied", done
+    assert not silk_overlap._hidden(_ref_text(Path(done["output_pcb"]), "R9")[1])
+
+
+def test_show_hidden_refuses_hidden_reference_on_fab_layer(tmp_path):
+    pcb = _board(tmp_path, "hfab", [_hidden_fp("R9", (148, 92, 0), layer="F.Fab")])
+    res = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path), show_hidden=True)
+    assert res["status"] == "nothing_to_do"
+    assert res["not_placed"][0]["reference"] == "R9"
+    assert "not on a silk layer" in res["not_placed"][0]["reason"]
+
+
+def test_self_check_fires_when_unhide_is_dropped(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, "hbad", [_hidden_fp("R9", (148, 92, 0))])
+    proposed = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path), show_hidden=True)
+    monkeypatch.setattr(rtp, "_unhide", lambda node: False)
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["ok"] is False and done["code"] == "write_not_verified", done
+    assert "still hidden" in done["reason"]
+
+
+def test_allow_rotate_places_long_reference_at_90_degrees_and_verifies(tmp_path):
+    # Two vertical silk walls leave a narrow vertical slot beside R1234 where horizontal text cannot fit.
+    # At 0 deg, "R1234" is wider than ~4.5 mm; at 90 deg it is only ~1.4 mm wide.
+    fp = _fp("R1234", (148, 87, 0))
+    walls = [
+        f'(gr_line (start {x} 78.5) (end {x} 96.5) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{_uid("wall" + str(x))}"))'
+        for x in (145.6, 150.4)
+    ]
+    # Also block above/below outside the corridor near the footprint.
+    caps = [
+        f'(gr_line (start 145.6 {y}) (end 150.4 {y}) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{_uid("cap" + str(y))}"))'
+        for y in (81.5, 92.5)
+    ]
+    pcb = _board(tmp_path, "rot", [fp, *walls, *caps])
+    no_rot = rtp.propose_reference_text_placement(pcb, ["R1234"], output_dir=_out(tmp_path), allow_rotate=False)
+    assert no_rot["status"] == "nothing_to_do", no_rot
+    assert [n["reference"] for n in no_rot["not_placed"]] == ["R1234"]
+
+    proposed = rtp.propose_reference_text_placement(pcb, ["R1234"], output_dir=_out(tmp_path), allow_rotate=True)
+    assert proposed["status"] == "proposed", proposed
+    move = proposed["moved"][0]
+    assert move["angle_before"] == 0.0 and move["angle_after"] == 90.0
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["status"] == "applied", done
+    assert raw_geometry.at_of(_ref_text(Path(done["output_pcb"]), "R1234")[1], "R1234")[2] == 90.0
+
+
+def test_self_check_fires_when_angle_change_is_dropped(tmp_path, monkeypatch):
+    fp = _fp("R1234", (148, 87, 0))
+    walls = [
+        f'(gr_line (start {x} 78.5) (end {x} 96.5) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{_uid("w2" + str(x))}"))'
+        for x in (145.6, 150.4)
+    ]
+    caps = [
+        f'(gr_line (start 145.6 {y}) (end 150.4 {y}) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{_uid("c2" + str(y))}"))'
+        for y in (81.5, 92.5)
+    ]
+    pcb = _board(tmp_path, "rotbad", [fp, *walls, *caps])
+    proposed = rtp.propose_reference_text_placement(pcb, ["R1234"], output_dir=_out(tmp_path), allow_rotate=True)
+    assert proposed["status"] == "proposed", proposed
+    monkeypatch.setattr(rtp, "_set_angle", lambda node, angle: None)
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["ok"] is False and done["code"] == "write_not_verified", done
+    assert "angle" in done["reason"]
+
+
+def test_invalid_boolean_flags_return_error(tmp_path):
+    pcb = _board(tmp_path, "badbool", [_fp("R9", (148, 92, 0))])
+    assert rtp.propose_reference_text_placement(pcb, ["R9"], show_hidden="yes")["status"] == "error"
+    assert rtp.propose_reference_text_placement(pcb, ["R9"], allow_rotate=1)["status"] == "error"
+
+
+def test_solve_relocation_refinement_is_order_independent():
+    """When A's first slot is B's only free slot (and A has a backup slot), both A and B are placed in either order."""
+    from types import SimpleNamespace
+
+    from shapely.geometry import box as sbox
+
+    board = sbox(0, 0, 20, 20)
+    shared = (5.0, 5.0)
+    backup = (15.0, 5.0)
+
+    def mk_text(uid: str, ref: str, slots: list[tuple[float, float]]):
+        t = SimpleNamespace(
+            uid=uid, ref=ref, layer="F.SilkS", field=True, index=0 if ref == "A" else 1,
+            pose=(0.0, 0.0, 0.0), at=(0.0, 0.0), angle=0.0, was_hidden=False,
+            placed=lambda anchor, angle=None: sbox(anchor[0] - 0.5, anchor[1] - 0.5, anchor[0] + 0.5, anchor[1] + 0.5),
+            geom=sbox(-0.5, -0.5, 0.5, 0.5),
+            _slots=slots,
+        )
+        return t
+
+    a = mk_text("uA", "A", [shared, backup])
+    b = mk_text("uB", "B", [shared])
+
+    class _FakePlan(rtp._Plan):
+        def _slots(self, text, angle=None):
+            yield from text._slots
+
+    from shapely import STRtree
+
+    for order in (["uA", "uB"], ["uB", "uA"]):
+        scene = SimpleNamespace(
+            board=board,
+            fixed={"F.SilkS": STRtree([])},
+            moving={"F.SilkS": (STRtree([]), [])},
+            courtyards={"F.SilkS": []},
+            texts={"uA": a, "uB": b},
+        )
+        plan = _FakePlan(scene, 0.15, {})
+        rest = rtp._solve(plan, order, {"uA": [{"uB"}], "uB": [{"uA"}]})
+        assert rest == [], f"order={order} failed to place all: moved={list(plan.moved)}"
+        assert set(plan.moved) == {"uA", "uB"}
+

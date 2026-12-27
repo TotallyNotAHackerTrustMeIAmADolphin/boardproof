@@ -8,8 +8,12 @@ free text) that a ``silk_overlap``, ``silk_over_copper`` or ``silk_edge_clearanc
 A field may go anywhere around its footprint (candidate slots along the four sides of the hull of its pads and
 silk, nearest first; a slot over another footprint's courtyard only when no other is free, and then named).
 Free text (a pin label, a polarity mark) means something where it stands, so it is nudged by at most
-``_NUDGE_MM``. Position is all that changes: size, stroke, angle, layer and visibility stay. A text without a
-free slot is listed in ``not_placed`` with the reason and stays where it is.
+``_NUDGE_MM``. By default only the position changes: size, stroke, angle, layer and visibility stay.
+With ``show_hidden=True``, hidden Reference texts on a silk layer are made visible and placed; with
+``allow_rotate=True``, fields also try the perpendicular (+90 deg) angle when the original angle does not fit.
+After the greedy pass, a bounded relocation pass tries moving a single blocking label to another free slot
+so that an otherwise unplaced text fits. A text without a free slot is listed in ``not_placed`` with the reason
+and stays where it is.
 
 The geometry below only suggests slots; KiCad's DRC decides (``silk_text_proof``). Propose applies the moves to
 a scratch copy, runs the DRC before and after, gives up every slot KiCad objects to and plans again, until no
@@ -189,6 +193,7 @@ class _Text:
         self.layer = str(silk_overlap._layer(node))
         self.kind = str(node.values[0])
         self.fp_locked, self.locked = _locked(fp), _locked(node)
+        self.was_hidden = silk_overlap._hidden(node)
         content = str(node.values[1])
         self.field = node.name == "property" or self.kind in ("reference", "value") or content in ("${REFERENCE}", "${VALUE}", "%R", "%V", ref)
         self.at = raw_geometry.at_of(node, f"text of {ref or '?'}")[:2]
@@ -197,8 +202,9 @@ class _Text:
         self.anchor = raw_geometry.place(pose[:2], pose[2], self.at)
         self.geom = self.placed(self.anchor)
 
-    def placed(self, anchor: tuple[float, float]) -> Any:
-        return Polygon([raw_geometry.place(anchor, self.angle, p) for p in self.corners]).buffer(self.half)
+    def placed(self, anchor: tuple[float, float], angle: float | None = None) -> Any:
+        use_angle = self.angle if angle is None else angle
+        return Polygon([raw_geometry.place(anchor, use_angle, p) for p in self.corners]).buffer(self.half)
 
     def label(self) -> dict:
         return {"reference": self.ref, "text": "Reference" if self.kind == "reference" else self.kind, "uuid": self.uid}
@@ -239,12 +245,13 @@ class _Scene:
     """What a silk text on each side must keep away from, and the texts themselves. ``pcb``, the file of ``root``, lets KiCad plot
     the board texts this module cannot size; without it they are not measured."""
 
-    def __init__(self, root: Any, pcb: Path | None = None) -> None:
+    def __init__(self, root: Any, pcb: Path | None = None, show_hidden: bool = False) -> None:
         try:
             self.board = copper_edge._board_area(root)
         except Exception as exc:  # noqa: BLE001 - an outline that cannot be read refuses the whole call
             raise _Refused(f"the board edge is not understood: {exc}") from exc
         self.pcb = pcb
+        self.show_hidden = show_hidden
         self.plotted: list[Any] = []  # board texts measured by KiCad's plot
         self.unsure: list[tuple[str, Any, str]] = []  # silk layer, the line of a board text of uncertain length (None: all of the layer), reason
         self.silk: list[dict] = []  # measured silk: owner, node, uuid, geom, text, layer, index
@@ -257,6 +264,7 @@ class _Scene:
         self.bodies: dict[int, list] = {}
         self.courtyards: dict[str, list] = {layer: [] for layer in _SIDE_COPPER}
         self.references = _reference_report(root)
+        self.hidden_off_silk: set[str] = set()
         self.by_ref: dict[str, list[str]] = {}
         setup, copper = root.find_child("setup"), raw_geometry.board_copper_layers(root)
         self.repeated = silk_text_proof.repeated_uuids(root)
@@ -329,7 +337,11 @@ class _Scene:
         silk = [layer for layer in _SIDE_COPPER if on & {layer, "*.SilkS", "F&B.SilkS"}]
         mask = [layer for layer, (_, m, _) in _SIDE_COPPER.items() if on & {m, "*.Mask", "F&B.Mask"}]
         text = node.name in ("property", "fp_text", "fp_text_box", "gr_text", "gr_text_box")
-        if not (silk or mask) or (text and silk_overlap._hidden(node)):
+        hidden = text and silk_overlap._hidden(node)
+        want_hidden = hidden and self.show_hidden and _is_reference(node) and bool(silk)
+        if hidden and self.show_hidden and _is_reference(node) and not silk:
+            self.hidden_off_silk.add(ref)
+        if not (silk or mask) or (hidden and not want_hidden):
             return
         uid = raw_geometry.direct_uuid(node)
         if index < 0 and self.pcb is not None and drawn_text.needs_plot(node):
@@ -374,10 +386,11 @@ class _Scene:
             if node.name in ("property", "fp_text", "fp_text_box"):
                 self.unmeasured.append((node, self.not_measured[-1], silk_text_proof.matchable(node)))
             return
-        for layer in silk:
-            self.silk.append({"owner": owner, "node": node, "uuid": uid, "geom": geom, "text": text, "layer": layer, "index": index})
-            if not text and index >= 0:
-                self.bodies[index].append(geom)
+        if not want_hidden:
+            for layer in silk:
+                self.silk.append({"owner": owner, "node": node, "uuid": uid, "geom": geom, "text": text, "layer": layer, "index": index})
+                if not text and index >= 0:
+                    self.bodies[index].append(geom)
         for layer in mask:
             self.blocked[layer].append(geom)
 
@@ -412,27 +425,50 @@ def _to_local(fp_at: tuple, angle: float, point: tuple) -> tuple[float, float]:
 
 
 class _Plan:
-    """One pass over the wanted texts. ``barred`` holds the positions KiCad objected to, per text."""
+    """One pass over the wanted texts. ``barred`` holds the positions (and optional angles) KiCad objected to, per text."""
 
-    def __init__(self, scene: _Scene, clearance: float, barred: dict[str, list]) -> None:
+    def __init__(self, scene: _Scene, clearance: float, barred: dict[str, list], allow_rotate: bool = False) -> None:
         self.scene, self.clearance, self.barred = scene, clearance, barred
+        self.allow_rotate = allow_rotate
         self.board = scene.board.buffer(-clearance)
         self.moved: dict[str, tuple] = {}  # uid -> (new local (x, y), geometry, references whose courtyard it covers)
+        self.angles: dict[str, float] = {}  # uid -> chosen board-absolute angle
 
-    def free(self, text: _Text, geom: Any) -> bool:
+    def _angles(self, text: _Text) -> list[float]:
+        if not (self.allow_rotate and text.field):
+            return [text.angle]
+        perp = round((text.angle + 90.0) % 180.0, _DIGITS) + 0.0
+        return [text.angle] if abs((perp - text.angle) % 180.0) <= _EPS else [text.angle, perp]
+
+    def _is_barred(self, text: _Text, local: tuple[float, float], angle: float) -> bool:
+        radius = 0.2 if text.field else 0.05
+        for b in self.barred.get(text.uid, []):
+            bx, by = b[0], b[1]
+            if len(b) >= 3 and abs((b[2] - angle) % 180.0) > _EPS:
+                continue
+            if math.dist(local, (bx, by)) < radius:
+                return True
+        return False
+
+    def _clear_static(self, text: _Text, geom: Any) -> bool:
         reach = self.clearance + _EPS
         if not self.board.contains(geom) or len(self.scene.fixed[text.layer].query(geom, predicate="dwithin", distance=reach)):
             return False
         tree, uids = self.scene.moving[text.layer]
-        if any(uids[i] != text.uid and uids[i] not in self.moved for i in tree.query(geom, predicate="dwithin", distance=reach)):
-            return False
-        return all(uid == text.uid or self.scene.texts[uid].layer != text.layer or geom.distance(g) >= reach
-                   for uid, (_, g, _) in self.moved.items())
+        return not any(uids[i] != text.uid and uids[i] not in self.moved for i in tree.query(geom, predicate="dwithin", distance=reach))
+
+    def _moved_blockers(self, text: _Text, geom: Any) -> list[str]:
+        reach = self.clearance + _EPS
+        return [uid for uid, (_, g, _) in self.moved.items()
+                if uid != text.uid and self.scene.texts[uid].layer == text.layer and geom.distance(g) < reach]
+
+    def free(self, text: _Text, geom: Any) -> bool:
+        return self._clear_static(text, geom) and not self._moved_blockers(text, geom)
 
     def covered(self, text: _Text, geom: Any) -> list[str]:
         return [ref for index, ref, yard in self.scene.courtyards[text.layer] if index != text.index and yard.intersects(geom)]
 
-    def _slots(self, text: _Text) -> Iterator[tuple[float, float]]:
+    def _slots(self, text: _Text, angle: float | None = None) -> Iterator[tuple[float, float]]:
         if not text.field:
             for step in range(1, 6):
                 r = _NUDGE_MM * step / 5
@@ -442,7 +478,7 @@ class _Plan:
         bounds = [g.bounds for g in self.scene.bodies[text.index]] or [Point(text.pose[:2]).bounds]
         bx0, by0 = min(b[0] for b in bounds), min(b[1] for b in bounds)
         bx1, by1 = max(b[2] for b in bounds), max(b[3] for b in bounds)
-        tx0, ty0, tx1, ty1 = text.placed((0.0, 0.0)).bounds
+        tx0, ty0, tx1, ty1 = text.placed((0.0, 0.0), angle).bounds
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
 
         def slides(span: float) -> list[float]:
@@ -457,43 +493,103 @@ class _Plan:
             slots += [(g + 0.3 * abs(s), (x, cy + s)) for x in (bx0 - g - tx1, bx1 + g - tx0) for s in along]
         yield from (at for _, at in sorted(slots, key=lambda s: s[0]))
 
-    def place(self, text: _Text) -> bool:
+    def place(self, text: _Text, *, skip_near: tuple[float, float] | None = None) -> bool:
         fallback = None
-        radius = 0.2 if text.field else 0.05
-        for slot in self._slots(text):
-            local = _to_local(text.pose[:2], text.pose[2], slot)
-            if any(math.dist(local, b) < radius for b in self.barred.get(text.uid, [])):
-                continue
-            geom = text.placed(raw_geometry.place(text.pose[:2], text.pose[2], local))
-            if not self.free(text, geom):
-                continue
-            over = self.covered(text, geom)
-            if not over:
-                self.moved[text.uid] = (local, geom, [])
-                return True
-            fallback = fallback or (local, geom, over)
+        for angle in self._angles(text):
+            for slot in self._slots(text, angle):
+                local = _to_local(text.pose[:2], text.pose[2], slot)
+                if skip_near is not None and math.dist(local, skip_near) < 0.05:
+                    continue
+                if self._is_barred(text, local, angle):
+                    continue
+                geom = text.placed(raw_geometry.place(text.pose[:2], text.pose[2], local), angle)
+                if not self.free(text, geom):
+                    continue
+                over = self.covered(text, geom)
+                if not over:
+                    self.moved[text.uid] = (local, geom, [])
+                    self.angles[text.uid] = angle
+                    return True
+                fallback = fallback or (local, angle, geom, over)
         if fallback:
-            self.moved[text.uid] = fallback
+            local, angle, geom, over = fallback
+            self.moved[text.uid] = (local, geom, over)
+            self.angles[text.uid] = angle
         return fallback is not None
 
 
+_REFINE_SLOTS = 24  # cap candidate slots inspected per unplaced text during relocation refinement
+_REFINE_PASSES = 2
+
+
+def _try_relocate(plan: _Plan, text: _Text) -> bool:
+    """Try placing ``text`` into a slot blocked only by one other moved text, moving that blocker elsewhere."""
+    checked = 0
+    for angle in plan._angles(text):
+        for slot in plan._slots(text, angle):
+            checked += 1
+            if checked > _REFINE_SLOTS * len(plan._angles(text)):
+                return False
+            local = _to_local(text.pose[:2], text.pose[2], slot)
+            if plan._is_barred(text, local, angle):
+                continue
+            geom = text.placed(raw_geometry.place(text.pose[:2], text.pose[2], local), angle)
+            if not plan._clear_static(text, geom):
+                continue
+            blockers = plan._moved_blockers(text, geom)
+            if len(blockers) != 1:
+                continue
+            blocker_uid = blockers[0]
+            saved = plan.moved.pop(blocker_uid)
+            saved_angle = plan.angles.pop(blocker_uid, plan.scene.texts[blocker_uid].angle)
+            plan.moved[text.uid] = (local, geom, plan.covered(text, geom))
+            plan.angles[text.uid] = angle
+            if plan.place(plan.scene.texts[blocker_uid], skip_near=saved[0]):
+                return True
+            del plan.moved[text.uid]
+            plan.angles.pop(text.uid, None)
+            plan.moved[blocker_uid] = saved
+            plan.angles[blocker_uid] = saved_angle
+    return False
+
+
 def _solve(plan: _Plan, wanted: list[str], partners: dict[str, list[set[str]]]) -> list[str]:
-    """Place the wanted texts; returns the uuids left without a slot. A text that is free where it stands stays:
-    without a finding at once, with one only when every finding's partner is a text that moved away. A slot that a later
-    move vacates is tried again until nothing changes."""
+    """Place the wanted texts; returns the uuids left without a slot. A visible text that is free where it stands stays:
+    without a finding at once, with one only when every finding's partner is a text that moved away. A hidden reference
+    being shown is always recorded in ``plan.moved`` so it is unhidden and checked. A slot that a later move vacates is
+    tried again until nothing changes, then a bounded relocation pass tries moving a single blocking label to reduce
+    unplaced texts."""
     left = list(wanted)
     while True:
         rest = []
         for uid in left:
             text = plan.scene.texts[uid]
             solved = all(others & set(plan.moved) for others in partners.get(uid, []))
-            if solved and not plan.barred.get(uid) and plan.free(text, text.geom):
+            if not text.was_hidden and solved and not plan.barred.get(uid) and plan.free(text, text.geom):
+                continue
+            if text.was_hidden and not plan._is_barred(text, text.at, text.angle) and plan.free(text, text.geom):
+                plan.moved[uid] = (text.at, text.geom, plan.covered(text, text.geom))
+                plan.angles[uid] = text.angle
                 continue
             if not plan.place(text):
                 rest.append(uid)
         if not rest or len(rest) == len(left):
-            return rest
+            break
         left = rest
+    for _ in range(_REFINE_PASSES):
+        if not rest:
+            break
+        still = []
+        progressed = False
+        for uid in rest:
+            if _try_relocate(plan, plan.scene.texts[uid]):
+                progressed = True
+            else:
+                still.append(uid)
+        rest = still
+        if not progressed:
+            break
+    return rest
 
 
 def _no_slot(text: _Text, clearance: float, objected: list[str]) -> str:
@@ -510,6 +606,51 @@ def _set_at(node: Any, x: float, y: float) -> None:
     write_layer.set_number(at, 1, y)
 
 
+def _set_angle(node: Any, angle: float) -> None:
+    at = next(c for c in node.children if not c.is_atom and c.name == "at")
+    if len(at.values) >= 3:
+        write_layer.set_number(at, 2, angle)
+    else:
+        at.append(write_layer.number(angle))
+
+
+def _unhide(node: Any) -> bool:
+    """Remove every ``hide`` atom or ``(hide yes)`` child that ``silk_overlap._hidden`` reads. Returns True if anything changed."""
+    changed = False
+    for holder in (node, node.find_child("effects")):
+        if holder is None:
+            continue
+        for child in list(holder.children):
+            if child.is_atom and str(child.value) == "hide":
+                holder.remove(child)
+                changed = True
+            elif not child.is_atom and child.name == "hide" and (not child.values or str(child.values[0]) == "yes"):
+                holder.remove(child)
+                changed = True
+    return changed
+
+
+def _restore_hidden(node: Any, had_hide: list[tuple[str, Any]]) -> None:
+    """Re-attach ``hide`` tokens captured on a scratch node before trying another turn."""
+    for where, token in had_hide:
+        holder = node if where == "node" else node.find_child("effects")
+        if holder is not None:
+            holder.append(token)
+
+
+def _capture_hidden(node: Any) -> list[tuple[str, Any]]:
+    saved: list[tuple[str, Any]] = []
+    for where, holder in (("node", node), ("effects", node.find_child("effects"))):
+        if holder is None:
+            continue
+        for child in holder.children:
+            if child.is_atom and str(child.value) == "hide":
+                saved.append((where, child))
+            elif not child.is_atom and child.name == "hide" and (not child.values or str(child.values[0]) == "yes"):
+                saved.append((where, child))
+    return saved
+
+
 def _text_nodes(root: Any) -> dict[str, Any]:
     return {raw_geometry.direct_uuid(c): c for fp in _footprints(root) for c in fp.children
             if not c.is_atom and c.name in ("property", "fp_text")}
@@ -518,14 +659,19 @@ def _text_nodes(root: Any) -> dict[str, Any]:
 def _apply(root: Any, moved: list[dict]) -> None:
     nodes = _text_nodes(root)
     for move in moved:
-        _set_at(nodes[move["uuid"]], *move["after"])
+        node = nodes[move["uuid"]]
+        _set_at(node, *move["after"])
+        if "angle_after" in move:
+            _set_angle(node, move["angle_after"])
+        if move.get("shown"):
+            _unhide(node)
 
 
-def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: float) -> tuple[list[str], list[dict]]:
+def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: float, show_hidden: bool = False) -> tuple[list[str], list[dict]]:
     """(uuids to look at, the ones refused with the reason)."""
     refused: list[dict] = []
     if refs is None:
-        wanted = [uid for uid in scene.texts if any(uid in key[2] for key in named)]
+        wanted = [uid for uid, t in scene.texts.items() if any(uid in key[2] for key in named) or (show_hidden and t.was_hidden)]
         refused += [{**t["label"], "reason": t["reason"]} for t in scene.unnamed]
     else:
         wanted = []
@@ -535,7 +681,7 @@ def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: fl
             unnamed = [t for t in scene.unnamed if t["label"]["reference"] == ref and t["label"]["text"] == "Reference"]
             refused += [{**t["label"], "reason": t["reason"]} for t in unnamed]
             if not uids and not unnamed:
-                refused.append({"reference": ref, "reason": _why_absent(scene, ref)})
+                refused.append({"reference": ref, "reason": _why_absent(scene, ref, show_hidden=show_hidden)})
     out = []
     for uid in wanted:
         text = scene.texts[uid]
@@ -548,7 +694,9 @@ def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: fl
     return out, refused
 
 
-def _why_absent(scene: _Scene, ref: str) -> str:
+def _why_absent(scene: _Scene, ref: str, show_hidden: bool = False) -> str:
+    if show_hidden and (ref in scene.hidden_off_silk or ref in scene.references["not_on_silk_layer"]):
+        return "the reference text is not on a silk layer"
     if ref in scene.references["hidden"]:
         return "the reference text is hidden"
     if ref in scene.references["not_on_silk_layer"]:
@@ -559,10 +707,10 @@ def _why_absent(scene: _Scene, ref: str) -> str:
     return "footprint not found on the board"
 
 
-def _search(pcb: Path, refs: list[str] | None, clearance: float) -> dict:
+def _search(pcb: Path, refs: list[str] | None, clearance: float, show_hidden: bool = False, allow_rotate: bool = False) -> dict:
     """Plan on ``pcb`` (a scratch copy, overwritten) and prove the plan with KiCad's DRC."""
     source = ip._parse(pcb)
-    scene = _Scene(source, pcb)
+    scene = _Scene(source, pcb, show_hidden=show_hidden)
     nameless = [node for node in (*(t["node"] for t in scene.unnamed), *(node for node, _, _ in scene.unmeasured)) if not silk_text_proof.matchable(node)]
     given = silk_text_proof.give_uuids(nameless)
     if given:
@@ -572,7 +720,7 @@ def _search(pcb: Path, refs: list[str] | None, clearance: float) -> dict:
     looked_at = list(scene.texts) if refs is None else [u for r in dict.fromkeys(refs) for u in scene.by_ref.get(r, [])]
     named = silk_text_proof.of_texts(pcb, looked_at, before, _silk_items)
     live = Counter({k: n for k, n in named.items() if k[1] != "exclusion"})
-    wanted, not_placed = _select(scene, refs, live, clearance)
+    wanted, not_placed = _select(scene, refs, live, clearance, show_hidden=show_hidden)
     unmeasured = {item["uuid"] for _, item, matchable in scene.unmeasured if matchable}
     if refs is None:  # a named text this module cannot measure is reported, never dropped
         seen = {i for key in silk_text_proof.naming(before, unmeasured, excluded=False) for i in key[2]}
@@ -584,26 +732,49 @@ def _search(pcb: Path, refs: list[str] | None, clearance: float) -> dict:
                 doubt = "" if sure else "; KiCad's list is cut off, so whether a finding names this text is not known"
                 not_placed.append({"reference": item["reference"], "text": item["item"], "uuid": uid, "reason": f"not measured: {item['reason']}{doubt}"})
     partners = {uid: [set(key[2]) - {uid} for key in live if uid in key[2]] for uid in wanted}
+    saved_hide = {uid: _capture_hidden(scene.texts[uid].node) for uid in wanted if scene.texts[uid].was_hidden}
+    saved_at_len = {uid: len(scene.texts[uid].node.find_child("at").values) for uid in wanted}
     barred: dict[str, list] = {}
     objected: dict[str, list[str]] = {}
     given_up: set[str] = set()
     for turn in range(_ROUNDS + len(wanted) + 1):
-        plan = _Plan(scene, clearance, barred)
+        plan = _Plan(scene, clearance, barred, allow_rotate=allow_rotate)
         rest = _solve(plan, [u for u in wanted if u not in given_up], partners)
-        moved = [{**scene.texts[uid].label(), "layer": scene.texts[uid].layer, "before": list(scene.texts[uid].at), "after": list(local),
-                  **({"over_courtyard_of": over} if over else {})} for uid, (local, _, over) in plan.moved.items()]
+        moved = []
+        for uid, (local, _, over) in plan.moved.items():
+            text = scene.texts[uid]
+            angle = plan.angles.get(uid, text.angle)
+            entry = {**text.label(), "layer": text.layer, "before": list(text.at), "after": list(local)}
+            if abs((angle - text.angle) % 360.0) > _EPS:
+                entry["angle_before"] = text.angle
+                entry["angle_after"] = angle
+            if text.was_hidden:
+                entry["shown"] = True
+            if over:
+                entry["over_courtyard_of"] = over
+            moved.append(entry)
         if not moved:
             drc, objections = _drc_block(before, before, Counter(), Counter()), {}
         else:
-            for uid in wanted:  # back to the source's positions, then this turn's plan
-                _set_at(scene.texts[uid].node, *scene.texts[uid].at)
+            for uid in wanted:  # back to the source's positions, angles and visibility, then this turn's plan
+                node = scene.texts[uid].node
+                _set_at(node, *scene.texts[uid].at)
+                at = node.find_child("at")
+                while len(at.values) > saved_at_len[uid]:
+                    at.remove(at.children[-1])
+                if saved_at_len[uid] >= 3:
+                    _set_angle(node, scene.texts[uid].angle)
+                if uid in saved_hide and not silk_overlap._hidden(node):
+                    _restore_hidden(node, saved_hide[uid])
             _apply(source, moved)
             write_layer.save(source, pcb)
             drc, objections = _judge(pcb, list(plan.moved), before, named, stored)
         if not objections:
             break
         for uid, codes in objections.items():
-            barred.setdefault(uid, []).append(plan.moved[uid][0])
+            local, _, _ = plan.moved[uid]
+            angle = plan.angles.get(uid, scene.texts[uid].angle)
+            barred.setdefault(uid, []).append((local[0], local[1], angle))
             objected[uid] = codes
             if turn >= _ROUNDS:
                 given_up.add(uid)
@@ -684,18 +855,23 @@ def _unrelated(findings: silk_text_proof.Findings, moved: set[str]) -> Counter:
 # --- the pair ------------------------------------------------------------------------------------
 
 
-def _bad_input(refs: Any, clearance: Any) -> str | None:
+def _bad_input(refs: Any, clearance: Any, show_hidden: Any = False, allow_rotate: Any = False) -> str | None:
     if refs is not None and (not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r for r in refs)):
         return "refs must be a non-empty list of reference strings, or left out for every text KiCad's DRC names"
     if isinstance(clearance, bool) or not isinstance(clearance, (int, float)) or not math.isfinite(clearance) or clearance < 0:
         return f"clearance_mm must be a finite number >= 0, got {clearance!r}"
+    if not isinstance(show_hidden, bool):
+        return f"show_hidden must be a boolean, got {show_hidden!r}"
+    if not isinstance(allow_rotate, bool):
+        return f"allow_rotate must be a boolean, got {allow_rotate!r}"
     return None
 
 
 def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | None = None, output_dir: str | Path | None = None,
-                                     clearance_mm: float = DEFAULT_CLEARANCE_MM) -> dict:
+                                     clearance_mm: float = DEFAULT_CLEARANCE_MM, show_hidden: bool = False,
+                                     allow_rotate: bool = False) -> dict:
     """Dry run: the planned moves with KiCad's DRC before and after; writes nothing but a scratch copy it removes."""
-    bad = _bad_input(refs, clearance_mm)
+    bad = _bad_input(refs, clearance_mm, show_hidden=show_hidden, allow_rotate=allow_rotate)
     if bad:
         return {"status": "error", "reason": bad}
     src = Path(pcb_path)
@@ -705,7 +881,7 @@ def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | Non
     try:
         with tempfile.TemporaryDirectory() as tmp:
             pcb = checkpoint.copy_project(src, Path(tmp) / "project", outputs=(out_dir.name,), max_bytes=gate._MAX_COPY_BYTES)
-            plan = _search(pcb, refs, float(clearance_mm))
+            plan = _search(pcb, refs, float(clearance_mm), show_hidden=show_hidden, allow_rotate=allow_rotate)
     except (_Refused, silk_text_proof.Capped) as exc:
         return {"status": "incomplete", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - unreadable, or no DRC, means incomplete
@@ -737,8 +913,9 @@ def _write(src: Path, tmp: Path, entry: dict) -> dict:
 
 
 def _verify(state: dict, entry: dict) -> dict:
-    """From a fresh parse: node counts kept, each moved text at its planned position, every other token of the board
-    as in the source, and KiCad's DRC with nothing new and no silk finding on a moved text."""
+    """From a fresh parse: node counts kept, each moved text at its planned position (and planned angle/visibility
+    when changed), every other token of the board as in the source, and KiCad's DRC with nothing new and no silk
+    finding on a moved text."""
     name = state["pcb"].name
     fresh = ip._parse(state["pcb"])
     after_counts = ip._tag_counts(fresh)
@@ -751,14 +928,31 @@ def _verify(state: dict, entry: dict) -> dict:
     if wrong:
         raise checkpoint.NotVerified("CRITICAL: a moved text is not at its expected (at) after save+reload", [
             checkpoint.mismatch(name, f"{m['text']} of {m['reference']} (at)", m["after"], actual[m["uuid"]]) for m in wrong])
-    source = ip._parse(state["src"])  # with the moved texts' (at) set, it must be the revision token for token
+    wrong_angle = [m for m in entry["moved"] if "angle_after" in m and (
+        m["uuid"] not in nodes or abs((raw_geometry.at_of(nodes[m["uuid"]], "text")[2] - m["angle_after"]) % 360.0) > _EPS)]
+    if wrong_angle:
+        raise checkpoint.NotVerified("CRITICAL: a rotated text is not at its expected angle after save+reload", [
+            checkpoint.mismatch(name, f"{m['text']} of {m['reference']} (angle)", m["angle_after"],
+                                raw_geometry.at_of(nodes[m["uuid"]], "text")[2] if m["uuid"] in nodes else None)
+            for m in wrong_angle])
+    still_hidden = [m for m in entry["moved"] if m.get("shown") and (m["uuid"] not in nodes or silk_overlap._hidden(nodes[m["uuid"]]))]
+    if still_hidden:
+        raise checkpoint.NotVerified("CRITICAL: a text requested to be shown is still hidden after save+reload", [
+            checkpoint.mismatch(name, f"{m['text']} of {m['reference']} (hide)", False, True) for m in still_hidden])
+    source = ip._parse(state["src"])  # with the planned edits applied, it must be the revision token for token
+    planned = {m["uuid"]: m for m in entry["moved"]}
     for uid, node in _text_nodes(source).items():
-        if uid in actual:
-            write_layer.set_number(node.find_child("at"), 0, actual[uid][0])
-            write_layer.set_number(node.find_child("at"), 1, actual[uid][1])
+        if uid in planned:
+            move = planned[uid]
+            write_layer.set_number(node.find_child("at"), 0, move["after"][0])
+            write_layer.set_number(node.find_child("at"), 1, move["after"][1])
+            if "angle_after" in move:
+                _set_angle(node, move["angle_after"])
+            if move.get("shown"):
+                _unhide(node)
     diff = _self_check.reload_differences(source=source, removed=[], written=[], memory=state["memory"], reloaded=fresh)
     if diff["missing"] or diff["unexpected"]:
-        raise checkpoint.NotVerified("CRITICAL: the revision differs from the source in more than the moved texts' positions",
+        raise checkpoint.NotVerified("CRITICAL: the revision differs from the source in more than the moved texts' positions, angles or visibility",
                                      checkpoint.reload_mismatches(name, diff))
     try:
         drc, objections = _judge(state["pcb"], list(actual), state["before"], state["named"], state["stored"])
@@ -787,5 +981,14 @@ def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) 
     if built["status"] != "applied":
         return built
     _PENDING.spend(revision_token)
+    changed_angle = any("angle_after" in m for m in built["moved"])
+    changed_hide = any(m.get("shown") for m in built["moved"])
+    what = "positions"
+    if changed_angle and changed_hide:
+        what = "positions, angles and hidden flags"
+    elif changed_angle:
+        what = "positions and angles"
+    elif changed_hide:
+        what = "positions and hidden flags"
     return {"status": "applied", "apply_revision": checkpoint.APPLY_REVISION_HINT, "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
-            "note": "only the moved texts' (at x y) changed; run verify_board on the revision."}
+            "note": f"only the moved texts' {what} changed; run verify_board on the revision."}

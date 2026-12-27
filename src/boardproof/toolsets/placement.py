@@ -1308,7 +1308,7 @@ def build(mcp: MCPServer) -> list[str]:
             **(_written_frame(after_root) if placed or moved else frame),
         }
 
-    def move_reference_designators_to_layer(pcb_path: str, refs: list[str], layer: str) -> dict:
+    def move_reference_designators_to_layer(pcb_path: str, refs: list[str], layer: str, show_hidden: bool = False) -> dict:
         """Move a batch of footprints' reference-designator SILKSCREEN TEXT
         to a different layer in one call (e.g. "F.Fab" so refs don't appear
         on manufactured silkscreen) -- this does NOT flip which side of the
@@ -1316,12 +1316,16 @@ def build(mcp: MCPServer) -> list[str]:
         renders. Named precisely to avoid the archived backlog P1-14 mistake
         (a tool whose name implied more than it actually did): the only
         underlying kicad_tools method here is PCB.move_references_to_layer,
-        which moves reference-text layer assignment only.
+        which moves reference-text layer assignment only. When show_hidden is
+        true, also removes hide flags from those matched reference texts.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
+        import fnmatch
 
+        if not isinstance(show_hidden, bool):
+            return {"status": "error", "reason": f"show_hidden must be a boolean, got {show_hidden!r}"}
         path = Path(pcb_path)
         if not path.exists():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
@@ -1331,15 +1335,29 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
 
         moved_count = 0
+        shown_count = 0
         try:
             for ref in refs:
                 moved_count += board.move_references_to_layer(layer, pattern=ref)
+            if show_hidden and refs:
+                for child in board._sexp.children:
+                    if child.is_atom or child.name != "footprint":
+                        continue
+                    fp_ref = raw_geometry.reference_of(child)
+                    if not any(fnmatch.fnmatch(fp_ref, pat) for pat in refs):
+                        continue
+                    for node in child.children:
+                        if reference_text_placement._is_reference(node) and reference_text_placement._unhide(node):
+                            shown_count += 1
             write_layer.save_pcb(board, path)
         except Exception as exc:  # noqa: BLE001
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
             return {"status": "incomplete", "reason": str(exc)}
-        return {"status": "ok", "requested": len(refs), "moved_count": moved_count, "layer": layer}
+        result = {"status": "ok", "requested": len(refs), "moved_count": moved_count, "layer": layer}
+        if show_hidden:
+            result["shown_count"] = shown_count
+        return result
 
     @_with_frame
     @_fail_closed
@@ -1892,10 +1910,15 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(group_edit.confirm_move_group(pcb_path, revision_token, detail), pcb_path)
 
-    def propose_reference_text_placement(pcb_path: str, refs: list[str] | None = None, output_dir: str | None = None, clearance_mm: float = reference_text_placement.DEFAULT_CLEARANCE_MM) -> dict:
+    def propose_reference_text_placement(
+        pcb_path: str, refs: list[str] | None = None, output_dir: str | None = None,
+        clearance_mm: float = reference_text_placement.DEFAULT_CLEARANCE_MM,
+        show_hidden: bool = False, allow_rotate: bool = False,
+    ) -> dict:
         from boardproof import reference_text_placement
 
-        return reference_text_placement.propose_reference_text_placement(pcb_path, refs, output_dir, clearance_mm)
+        return reference_text_placement.propose_reference_text_placement(
+            pcb_path, refs, output_dir, clearance_mm, show_hidden=show_hidden, allow_rotate=allow_rotate)
 
     def confirm_reference_text_placement(pcb_path: str, revision_token: str) -> dict:
         from boardproof import reference_text_placement
@@ -2808,12 +2831,16 @@ def build(mcp: MCPServer) -> list[str]:
             "that KiCad's silk_overlap, silk_over_copper and silk_edge_clearance findings on it go away. Leave refs out for every "
             "visible footprint text such a finding names; give refs to look at only those footprints' Reference texts and move the "
             "ones closer than clearance_mm (default 0.15) to a mask opening, other silk or the board edge. Fields go to the nearest "
-            "free slot around their footprint; free text (a pin label, a polarity mark) is nudged by at most 0.5 mm. A board text whose "
+            "free slot around their footprint; free text (a pin label, a polarity mark) is nudged by at most 0.5 mm. After placing "
+            "texts sequentially, a bounded relocation pass tries moving a single blocking label to another free slot so an otherwise "
+            "unplaced text fits (this reduces order sensitivity but is not a global optimum). A board text whose "
             "length can differ elsewhere (a date, a path, a TrueType face not proven installed here, on Windows every one) keeps its line across the board free of moves, "
-            "and a text in that line is in not_placed with that board text named; one that may have any size does so for its whole layer. Only the position "
-            "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. Runs KiCad's DRC "
+            "and a text in that line is in not_placed with that board text named; one that may have any size does so for its whole layer. By default only the position "
+            "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. With show_hidden=true, hidden Reference texts on a silk "
+            "layer are also unhidden and placed (hidden references on other layers stay untouched); with allow_rotate=true, field texts also try the perpendicular "
+            "(+90 degree) angle when the original angle does not fit. Runs KiCad's DRC "
             "on a scratch copy before and after (about 5 to 20 s a run) and gives up any position it objects to. Returns moved (old "
-            "and new footprint-local (at x y); over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
+            "and new footprint-local (at x y), plus angle_before/angle_after when rotated and shown=true when unhidden; over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
             "references (the hidden, those on another layer, the missing or unannotated), not_measured, and drc: before, after, removed and new "
             "findings; without_footprint_text counts those that moving text cannot clear, cut_off_at_kicads_cap the types KiCad stops "
             "listing at 199 or 499 (removed stays exact), ignored_by_the_project the silk checks that are switched off, so their 0 says nothing. "
@@ -2826,7 +2853,8 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_reference_text_placement",
         description=(
             "Apply a propose_reference_text_placement proposal onto a new board revision (output_pcb; the source stays "
-            "untouched): only each moved text's (at x y) changes. Before the revision is moved into place it is reloaded and compared "
+            "untouched): only each moved text's (at x y) changes, plus its angle or hide flag when the proposal included "
+            "angle_after or shown=true. Before the revision is moved into place it is reloaded and compared "
             "with the source token by token, and KiCad's DRC runs before and after: a silk finding on a moved text or a new "
             "finding returns ok false and leaves nothing behind. Returns moved and drc (before, after, removed, new). The "
             "revision_token is single use and is refused if the board changed since the proposal. Only a verify_board PASS is a "
@@ -2868,7 +2896,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         move_reference_designators_to_layer,
         name="move_reference_designators_to_layer",
-        description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on." + " " + write_layer.LOCK_SENTENCE),
+        description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on. With show_hidden=true, also removes hide flags from those matched reference texts (returns shown_count)." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
