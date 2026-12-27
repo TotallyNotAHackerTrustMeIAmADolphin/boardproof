@@ -4178,3 +4178,32 @@ function = "test_unparseable_keepout_refused_incomplete"
 kind = "write_unchecked"
 code = '''write_unchecked(root, pcb)'''
 note = "Issue 489 (4dae097): injects malformed keepout zones to prove propose_guided_route refuses them as incomplete; the unknown copper layer (Inner9.Cu) is refused by write_layer.save's kicad-cli pcb upgrade parse check (exit -11)."
+
+[[raw_write]]
+file = "freerouting_staged.py"
+function = "propose_staged_freerouting"
+kind = "write_text"
+code = '''filtered_dsn.write_text(filtered_text, encoding='utf-8')'''
+kicad_file = false
+note = "Issue 525: writes the filtered Specctra DSN for a single routing stage into the call's own TemporaryDirectory; not a KiCad file and removed when propose returns."
+
+[read_only_tool_writes.propose_staged_freerouting]
+reason = "Issue 525: dry run that copies the project into a TemporaryDirectory (checkpoint.copy_project), exports and filters Specctra DSN per stage, runs Freerouting on the scratch DSN, and applies stage copper to the scratch copy via routing._apply_specs / write_layer; the source board is never written (tests/test_freerouting_staged.py::test_propose_staged_runs_subsets_with_pass_limit_and_plateau_hint checks the original bytes are unchanged)."
+reaches = [
+    "freerouting_staged.py | propose_staged_freerouting | write_text",
+    "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
+    "write_layer.py | reserve_temp | os.open",
+    "write_layer.py | _write_temp | open",
+    "checkpoint.py | copy_project | shutil.copytree",
+    "toolsets/routing.py | _trial_copy | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+]
+
+[writing_tool.confirm_staged_freerouting]
+self_check = "reload-verify"
+proof = [
+    "tests/test_freerouting_staged.py::test_confirm_staged_self_check_fires_write_not_verified",
+]
+note = "Issue 525: applies the proposed staged Freerouting diff onto a new revision via checkpoint.build_revision and routing._apply_specs (write_layer), reloads the written board and compares raw_copper_delta against expected_copper before committing; refuses with write_not_verified on mismatch and leaves the source untouched."

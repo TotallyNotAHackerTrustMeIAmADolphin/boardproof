@@ -531,6 +531,7 @@ NON_KICAD_RAW = {
     ("copper_resistance.py", "_Maps._drawn"): "current density maps of the whole board (PNG) into the call's own TemporaryDirectory (issue 738)",
     ("current_density_map.py", "BoardMap.draw"): "Pillow image save into a BytesIO in memory (issue 738)",
     ("current_density_view.py", "draw"): "Pillow image save into a BytesIO in memory (issue 704)",
+    ("freerouting_staged.py", "propose_staged_freerouting"): "filtered Specctra DSN file in the call's own TemporaryDirectory, never a KiCad file (issue 525)",
     ("board_routing_view.py", "_picture"): "Pillow image save into a BytesIO in memory (issue 635)",
     ("board_routing_view.py", "render_board_routing"): "the routing view PNGs in the caller's output directory (issue 635)",
     ("sourcing/parts_index_refresh.py", "refresh"): "moves the validated downloaded parts index (a SQLite file) over the old one in the user's index directory, never a KiCad file; the target is refused inside a git repository or a KiCad project folder (issue 200)",

@@ -81,6 +81,8 @@ def test_build_registers_expected_tools():
         "confirm_jog_straightening",
         "propose_guided_route",
         "confirm_guided_route",
+        "propose_staged_freerouting",
+        "confirm_staged_freerouting",
     }
 
 
