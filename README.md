@@ -121,7 +121,21 @@ Check first that I have KiCad 10. Ask me before you install anything else.
 When it runs, tell me what I can ask it.
 ```
 
-**Or do it yourself, in one line.** You need [KiCad 10](https://www.kicad.org/download/) and [uv](https://docs.astral.sh/uv/getting-started/installation/). For Claude Code:
+**As a Claude Code plugin (server and skills together).** You need [KiCad 10](https://www.kicad.org/download/) and [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```
+claude plugin install boardproof --marketplace TotallyNotAHackerTrustMeIAmADolphin/boardproof
+```
+
+Or inside a Claude Code session:
+
+```
+/plugin install boardproof --marketplace TotallyNotAHackerTrustMeIAmADolphin/boardproof
+```
+
+*(Manifests and skill paths are checked by the test suite; `claude plugin validate` and a clean install on Linux and Windows have not been run yet.)*
+
+**Or server only (no skills), in one line.** For Claude Code:
 
 ```
 claude mcp add --scope user boardproof -- uvx --from "boardproof[krt,copilot] @ https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof/archive/refs/heads/main.zip" boardproof

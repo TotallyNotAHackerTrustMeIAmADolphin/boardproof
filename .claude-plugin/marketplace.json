@@ -1,0 +1,13 @@
+{
+  "name": "boardproof",
+  "owner": {
+    "name": "TotallyNotAHackerTrustMeIAmADolphin"
+  },
+  "plugins": [
+    {
+      "name": "boardproof",
+      "source": "./",
+      "description": "KiCad 10 MCP server and companion skills for schematic capture, part sourcing, PCB placement, routing, verification, simulation, and manufacturing."
+    }
+  ]
+}

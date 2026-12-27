@@ -1,0 +1,28 @@
+{
+  "name": "boardproof",
+  "description": "KiCad 10 MCP server and companion skills for schematic capture, part sourcing, PCB placement, routing, verification, simulation, and manufacturing.",
+  "author": {
+    "name": "TotallyNotAHackerTrustMeIAmADolphin"
+  },
+  "homepage": "https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof",
+  "repository": "https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof",
+  "license": "MIT",
+  "keywords": [
+    "kicad",
+    "pcb",
+    "schematic",
+    "eda",
+    "mcp"
+  ],
+  "skills": "./.claude/skills",
+  "mcpServers": {
+    "boardproof": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "boardproof[krt,copilot] @ https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof/archive/refs/heads/main.zip",
+        "boardproof"
+      ]
+    }
+  }
+}

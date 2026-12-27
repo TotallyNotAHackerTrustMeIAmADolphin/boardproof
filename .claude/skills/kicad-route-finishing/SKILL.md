@@ -85,7 +85,7 @@ Read the status of every report before its rows. `none_found` counts only with `
 
 Planned, not built: a project file check after a save, and new or existing marking of DRC findings inside the proposal tools (issue 317, parked; meanwhile `compare_drc_results`). Use neither until it lands, and never script a stand-in; do the part by hand through `propose_track_end_moves` or `propose_track_window_clear` with `add_traces`, by image, or put the change on the blocked list.
 
-A board saved by KiCad into a project folder from a folder without its project file replaced that `.kicad_pro` with defaults (docs/ARCHITECTURE.md known facts). The project's own tools copy the whole project directory, so make copies through them, and let `compare_drc_results` show when a DRC ran with other rules.
+A board saved by KiCad into a project folder from a folder without its project file replaced that `.kicad_pro` with defaults ([docs/ARCHITECTURE.md](https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof/blob/main/docs/ARCHITECTURE.md) known facts). The project's own tools copy the whole project directory, so make copies through them, and let `compare_drc_results` show when a DRC ran with other rules.
 
 ## The whole-board pass
 
