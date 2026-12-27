@@ -4171,3 +4171,10 @@ function = "test_unreadable_project_is_not_checked_never_none_found"
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
 note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."
+
+[[test_kicad_fault_call]]
+file = "test_guided_route.py"
+function = "test_unparseable_keepout_refused_incomplete"
+kind = "write_unchecked"
+code = '''write_unchecked(root, pcb)'''
+note = "Issue 489 (4dae097): injects malformed keepout zones to prove propose_guided_route refuses them as incomplete; the unknown copper layer (Inner9.Cu) is refused by write_layer.save's kicad-cli pcb upgrade parse check (exit -11)."

@@ -2049,10 +2049,10 @@ def build(mcp: MCPServer) -> list[str]:
         board. Nothing is saved.
         Per path: change, before_mm, after_mm, difference_mm. change is narrower or wider (by more than tolerance_mm),
         lost (joined before, no drawn copper joins the pads now), joined (the reverse), not_calculated (the time limit was
-        reached before this path finished, or the worker ended early), unknown (one side is not measured:
+        reached before this path was measured, or the worker ended early), unknown (one side is not measured:
         not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
         time_limit_s (5 to 3600, default 120) counts for the whole call, the refills included. When it is reached, the paths
-        finished so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
+        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
         place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
         break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
         copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,

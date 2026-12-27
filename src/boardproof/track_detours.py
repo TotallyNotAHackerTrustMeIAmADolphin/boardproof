@@ -458,7 +458,7 @@ def find_track_detours(
                     continue
                 dist, frac = _nearest(at, a, mid, b)
                 if dist <= radius and layer in gone:
-                    gap = gap or (_VIA, f"a track on {layer} passes the via at ({at[0]:.4f}, {at[1]:.4f})")
+                    gap = gap or (_VIA, f"a track on {layer} crosses the via at ({at[0]:.4f}, {at[1]:.4f})")
                 elif dist <= radius:
                     node = ("s", j, round(frac, 9))
                     splits.setdefault(j, []).append((frac, node))

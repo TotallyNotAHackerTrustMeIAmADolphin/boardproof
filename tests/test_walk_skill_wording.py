@@ -160,7 +160,7 @@ def test_the_hierarchical_item_describes_the_guard_not_an_unsafe_toolset():
                    "`instance_reason`: `tree_problems`, `root_not_found` or `walk_failed`) and write nothing",
                    "Wires, junctions, labels and no-connects hold no instance data"):
         assert needle in item, needle
-    arch = (REPO / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
+    arch = (REPO / "docs" / "known-facts" / "schematic.md").read_text(encoding="utf-8")
     bullet = next(line for line in arch.splitlines() if line.startswith("- **Hierarchical schematics.**"))
     assert "no guard" not in bullet and "unproven_instance_data" in bullet
 

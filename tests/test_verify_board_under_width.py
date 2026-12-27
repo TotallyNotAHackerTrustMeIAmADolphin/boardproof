@@ -249,6 +249,6 @@ def test_tool_description_and_docs_mention_under_width() -> None:
     assert "not_checked" in desc
     assert "PASS" in desc
 
-    testing_doc = (Path(__file__).parent.parent / "docs" / "TESTING.md").read_text(encoding="utf-8")
+    testing_doc = (Path(__file__).parent.parent / "docs/TESTING.md").read_text(encoding="utf-8")
     assert "under_width" in testing_doc
     assert "forced" in testing_doc

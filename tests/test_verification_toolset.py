@@ -74,6 +74,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "report_sense_pairs",
         "compare_drc_results",
         "compare_custom_rules",
+        "compare_board_revisions",
         "compare_spice_netlist",
         "check_symbol_pins_vs_pads",
         "find_floating_connections",

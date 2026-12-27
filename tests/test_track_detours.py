@@ -254,7 +254,7 @@ def test_a_via_ring_that_may_be_gone_in_mid_track_is_not_measured(tmp_path: Path
 
     monkeypatch.setattr(raw_geometry, "unsure_rings", lambda *_a: {"F.Cu"})
     report = find(board(tmp_path, *LOOP, via(144, 95)))
-    assert report["status"] == "incomplete" and "passes the via" in report["incomplete_reasons"][0]
+    assert report["status"] == "incomplete" and "crosses the via" in report["incomplete_reasons"][0]
 
 
 def test_an_unproven_pad_beside_a_mid_track_is_not_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
