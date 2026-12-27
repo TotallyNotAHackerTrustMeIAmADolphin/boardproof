@@ -1,4 +1,4 @@
-"""Staged Freerouting autorouter tool: propose_staged_freerouting / confirm_staged_freerouting (issue 525).
+"""Staged Freerouting autorouter tool: propose_staged_freerouting / confirm_staged_freerouting (issues 525, 541).
 
 Reuses the existing Freerouting infrastructure in ``boardproof.toolsets.routing``
 (``find_java``, ``find_freerouting_jar``, ``export_dsn_with_kicad``, ``run_freerouting``,
@@ -12,7 +12,14 @@ Design contracts:
   a missing or unverified jar with a clear reason.
 - Source boards are never modified by ``propose_staged_freerouting``; all stages run on
   a scratch copy in a ``TemporaryDirectory`` with existing copper locked (exported as
-  ``fix`` wiring by ``pcbnew_specctra.py``).
+  ``fix`` wiring by ``pcbnew_specctra.py``). Earlier stages (e.g. sense or power nets)
+  have their resulting copper applied to the scratch board through ``write_layer`` and
+  locked for subsequent stages.
+- When ``keepout_pours=True`` (default) or ``keepout_corridors`` are supplied, polygon
+  keepouts are extracted from raw S-expressions (``raw_geometry``, CLAUDE.md hard rule 2),
+  validated for finite polygon vertices and known copper layers, and injected into each
+  stage's Specctra DSN ``(structure ...)`` section. Unparseable zones, arcs in outlines,
+  missing DSN units/layers, or invalid corridor specs fail closed.
 - Every DSN warning surfaces ``.kicad_dru`` custom rules, pair-rule defects, non-default
   netclasses, and isolation classes so the caller knows what Specctra DSN does not
   reliably carry over.
@@ -22,6 +29,9 @@ Design contracts:
 - ``confirm_staged_freerouting`` applies the diff onto a new revision through
   ``checkpoint.build_revision`` and ``write_layer`` (drift guard, lock guard, reload
   self-check with ``write_not_verified``).
+- Copper pours, zone refills, pad stitching vias (issue 488), cut-off pour stitching
+  vias, and testpoint placement on routed copper (issue 522) are separate steps. No
+  custom A* rip-up router is provided or invoked.
 - Hard rule 3: never claims a board is routed or done; only a ``verify_board`` PASS
   counts.
 """
@@ -29,6 +39,7 @@ Design contracts:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -48,10 +59,18 @@ _DRIFT = (
     "re-run propose_staged_freerouting"
 )
 _OUTPUT_SUFFIX = "_freerouting_staged"
+_SEPARATE_STEPS_NOTE = (
+    "Copper pours/zone refills (propose_add_or_merge_zones, propose_zone_refill / confirm_zone_refill), "
+    "ground SMD pad stitching vias (issue 488: propose_pad_stitching_vias / confirm_pad_stitching_vias), "
+    "cut-off pour stitching vias (propose_stitching_vias / confirm_stitching_vias), and testpoint placement "
+    "on existing routed copper (issue 522: propose_testpoint_placement / confirm_testpoint_placement) "
+    "are separate steps. No custom A* rip-up router is provided or invoked."
+)
 _NOT_ROUTED_NOTE = (
     "Staged Freerouting output is NOT a routed or done verdict (hard rule 3): "
     "only a verify_board PASS counts. Check custom rules, netclasses and isolation "
-    "after import and run verify_board on the resulting revision."
+    "after import and run verify_board on the resulting revision. "
+    + _SEPARATE_STEPS_NOTE
 )
 
 _ISOLATION_NAME_RE = re.compile(r"(?:isol|creepage|high[_-]?volt|\bhv\b|mains|safe(?:ty)?)", re.IGNORECASE)
@@ -259,6 +278,14 @@ def _tokenize_dsn(text: str) -> list[tuple[str, bool]]:
         elif ch.isspace():
             i += 1
         elif ch == '"':
+            if (
+                len(tokens) >= 2
+                and tokens[-2] == ("(", False)
+                and tokens[-1] == ("string_quote", False)
+            ):
+                tokens.append(('"', False))
+                i += 1
+                continue
             j = i + 1
             buf: list[str] = []
             while j < n and text[j] != '"':
@@ -315,6 +342,8 @@ def _format_dsn(node: Any, indent: int = 0) -> str:
         return val
     if not node:
         return "()"
+    if len(node) == 2 and node[0] == ("string_quote", False) and node[1] == ('"', False):
+        return '(string_quote ")'
     has_sublist = any(isinstance(c, list) for c in node)
     if not has_sublist:
         return "(" + " ".join(_format_dsn(c) for c in node) + ")"
@@ -443,6 +472,215 @@ def filter_dsn_nets(dsn_text: str, target_nets: list[str] | set[str]) -> tuple[s
 
 
 # ---------------------------------------------------------------------------
+# Specctra DSN keepouts over copper pours and caller-supplied corridors (#541)
+# ---------------------------------------------------------------------------
+
+
+def _validate_polygon(points: Any, what: str) -> list[list[float]]:
+    """Validate a polygon as >=3 finite ``(x, y)`` pairs (rejecting booleans and non-finite values)."""
+    if not isinstance(points, (list, tuple)) or len(points) < 3:
+        raise ValueError(f"{what}: polygon must contain at least 3 [x, y] points")
+    result: list[list[float]] = []
+    for idx, pt in enumerate(points):
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError(f"{what}: polygon point {idx} must be a 2-element [x, y] pair")
+        x, y = pt
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            raise ValueError(f"{what}: polygon point {idx} coordinates must be numbers, not {pt!r}")
+        fx, fy = float(x), float(y)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError(f"{what}: polygon point {idx} coordinates must be finite, got {pt!r}")
+        result.append([fx, fy])
+    return result
+
+
+def extract_pour_keepouts(pcb_path: str | Path) -> list[dict[str, Any]]:
+    """Extract copper-pour zone outlines as keepout specs from raw S-expressions.
+
+    Reads the board copper stack via ``raw_geometry.copper_stack`` and all zones via
+    ``raw_geometry.read_zones`` (CLAUDE.md hard rule 2). Rule areas (``zone.keepout``)
+    are skipped because KiCad's Specctra exporter already emits them. Raises
+    ``raw_geometry.RawGeometryError`` or ``ValueError`` (fail closed) on unparseable
+    zones, unknown/unproven layer specs, outlines with arcs, or polygons with <3 points.
+    """
+    root = write_layer.load(pcb_path)
+    copper_layers = raw_geometry.copper_stack(root)
+    zones = raw_geometry.read_zones(root)
+    keepouts: list[dict[str, Any]] = []
+    for idx, zone in enumerate(zones, start=1):
+        if zone.keepout:
+            continue
+        label = zone.name or zone.net or zone.uuid or f"zone_{idx}"
+        if not zone.layers:
+            raise ValueError(f"copper pour zone '{label}' has no (layer ...) or (layers ...) entry")
+        layers = raw_geometry.zone_copper_layers(zone.layers, copper_layers)
+        if not layers:
+            continue
+        if zone.holes:
+            raise ValueError(
+                f"copper pour zone '{label}' contains {len(zone.holes)} hole polygon(s), "
+                "which cannot be emitted faithfully as a single solid DSN keepout polygon"
+            )
+        pts: list[tuple[float, float]] = []
+        for item in zone.outline.items:
+            if isinstance(item, raw_geometry.Arc):
+                raise ValueError(
+                    f"copper pour zone '{label}' outline contains an arc segment, "
+                    "which cannot be emitted faithfully as a straight-segment DSN keepout polygon"
+                )
+            pts.append(item)
+        polygon = _validate_polygon(pts, f"copper pour zone '{label}'")
+        keepouts.append({
+            "name": f"pour_{idx}_{label}",
+            "source": "copper_pour",
+            "net": zone.net,
+            "layers": layers,
+            "polygon": polygon,
+        })
+    return keepouts
+
+
+def _normalize_corridors(
+    corridors: Any,
+    copper_layers: list[str],
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Validate caller-supplied keepout corridors against the board's copper layers."""
+    if corridors is None:
+        return [], None
+    if not isinstance(corridors, list):
+        return None, "keepout_corridors must be a list of dicts with 'polygon' and 'layers'"
+    normalized: list[dict[str, Any]] = []
+    for idx, entry in enumerate(corridors, start=1):
+        if not isinstance(entry, dict):
+            return None, f"keepout_corridors[{idx}] must be a dict with 'polygon' and 'layers'"
+        name = str(entry.get("name") or f"corridor_{idx}").strip()
+        if not name:
+            return None, f"keepout_corridors[{idx}] name must be non-empty"
+        raw_layers = entry.get("layers")
+        if not isinstance(raw_layers, list) or not raw_layers or not all(isinstance(ly, str) and ly.strip() for ly in raw_layers):
+            return None, f"keepout corridor '{name}' must specify a non-empty list of copper layer names"
+        try:
+            layers = raw_geometry.zone_copper_layers(raw_layers, copper_layers)
+        except raw_geometry.RawGeometryError as exc:
+            return None, f"keepout corridor '{name}': {exc}"
+        if not layers:
+            return None, f"keepout corridor '{name}' matched no copper layers on this board"
+        try:
+            polygon = _validate_polygon(entry.get("polygon"), f"keepout corridor '{name}'")
+        except ValueError as exc:
+            return None, str(exc)
+        normalized.append({
+            "name": name,
+            "source": "corridor",
+            "layers": layers,
+            "polygon": polygon,
+        })
+    return normalized, None
+
+
+def _dsn_unit_and_scale(root: list[Any]) -> tuple[str, float]:
+    """Read ``(unit <name>)`` from a parsed DSN tree and return ``(unit_name, unit_per_mm)``."""
+    unit_name: str | None = None
+    for child in root:
+        if isinstance(child, list) and len(child) >= 2 and _atom_text(child[0]) == "unit":
+            unit_name = _atom_text(child[1])
+            break
+    if unit_name is None:
+        for child in root:
+            if isinstance(child, list) and child and _atom_text(child[0]) == "parser":
+                for sub in child[1:]:
+                    if isinstance(sub, list) and len(sub) >= 2 and _atom_text(sub[0]) == "unit":
+                        unit_name = _atom_text(sub[1])
+                        break
+    if unit_name is None:
+        raise ValueError("DSN is missing a (unit ...) declaration")
+    unit_lower = unit_name.lower()
+    scale = routing_toolset._DSN_UNIT_PER_MM.get(unit_lower)
+    if scale is None:
+        raise ValueError(f"unsupported DSN unit {unit_name!r}")
+    return unit_lower, scale
+
+
+def add_dsn_keepouts(
+    dsn_text: str,
+    keepouts: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """Inject validated ``(keepout ...)`` polygons into a Specctra DSN's ``(structure ...)`` section.
+
+    Coordinates are converted from KiCad board millimetres to the DSN's declared ``(unit ...)``
+    with Y negated (Specctra Y-up vs KiCad Y-down). Fails closed with ``ValueError`` if the
+    DSN lacks ``(unit ...)`` or ``(structure ...)``, declares no ``(layer ...)`` entries in
+    ``(structure ...)``, or if a keepout has invalid geometry or references an undeclared layer.
+    """
+    tree = _parse_dsn(dsn_text)
+    if not keepouts:
+        return _format_dsn(tree) + "\n", {
+            "keepouts_added": 0,
+            "by_source": {},
+            "items": [],
+        }
+
+    unit_name, unit_per_mm = _dsn_unit_and_scale(tree)
+    structure: list[Any] | None = None
+    for child in tree:
+        if isinstance(child, list) and child and _atom_text(child[0]) == "structure":
+            structure = child
+            break
+    if structure is None:
+        raise ValueError("DSN is missing a (structure ...) section")
+
+    declared_layers: set[str] = set()
+    for item in structure[1:]:
+        if isinstance(item, list) and len(item) >= 2 and _atom_text(item[0]) == "layer":
+            layer_name = _atom_text(item[1])
+            if layer_name:
+                declared_layers.add(layer_name)
+    if not declared_layers:
+        raise ValueError(
+            "DSN (structure ...) declares no (layer ...) entries; cannot validate keepout layers"
+        )
+
+    added_items: list[dict[str, Any]] = []
+    by_source: Counter[str] = Counter()
+    total_nodes = 0
+    for idx, ko in enumerate(keepouts, start=1):
+        if not isinstance(ko, dict):
+            raise ValueError(f"keepout {idx} must be a dict")
+        name = str(ko.get("name") or f"keepout_{idx}").strip()
+        if not name:
+            raise ValueError(f"keepout {idx} has an empty name")
+        layers = ko.get("layers")
+        if not isinstance(layers, list) or not layers or not all(isinstance(ly, str) and ly for ly in layers):
+            raise ValueError(f"keepout '{name}' must have a non-empty list of layer names")
+        polygon = _validate_polygon(ko.get("polygon"), f"keepout '{name}'")
+        source = str(ko.get("source") or "custom")
+        unknown = [ly for ly in layers if ly not in declared_layers]
+        if unknown:
+            raise ValueError(
+                f"keepout '{name}' references layer(s) {unknown} not declared in DSN (structure ...)"
+            )
+        for layer in layers:
+            poly_node: list[Any] = [("polygon", False), (layer, False), ("0", False)]
+            for x, y in polygon:
+                y_neg = 0.0 if y == 0.0 else -y
+                poly_node.append((routing_toolset._dsn_number(x * unit_per_mm), False))
+                poly_node.append((routing_toolset._dsn_number(y_neg * unit_per_mm), False))
+            ko_node: list[Any] = [("keepout", False), (name, True), poly_node]
+            structure.append(ko_node)
+            total_nodes += 1
+        by_source[source] += 1
+        added_items.append({"name": name, "source": source, "layers": list(layers), "vertices": len(polygon)})
+
+    return _format_dsn(tree) + "\n", {
+        "keepouts_added": total_nodes,
+        "unit": unit_name,
+        "unit_per_mm": unit_per_mm,
+        "by_source": dict(by_source),
+        "items": added_items,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Plateau placement hint (raw S-expression pad coordinates — hard rule 2)
 # ---------------------------------------------------------------------------
 
@@ -551,6 +789,8 @@ def _normalize_stages(stages: Any, default_max_passes: int) -> tuple[list[dict[s
 
     normalized: list[dict[str, Any]] = []
     for idx, entry in enumerate(stages, start=1):
+        role: str | None = None
+        lock_after = True
         if isinstance(entry, list):
             nets = entry
             mp = default_max_passes
@@ -559,13 +799,34 @@ def _normalize_stages(stages: Any, default_max_passes: int) -> tuple[list[dict[s
             nets = entry.get("nets")
             mp = entry.get("max_passes", default_max_passes)
             name = str(entry.get("name") or f"stage_{idx}")
+            raw_role = entry.get("role")
+            if raw_role is not None:
+                if not isinstance(raw_role, str) or not raw_role.strip():
+                    return None, f"stage {idx} ('{name}') role must be a non-empty string when supplied"
+                role = raw_role.strip()
+            if "lock_after" in entry:
+                if not isinstance(entry["lock_after"], bool):
+                    return None, f"stage {idx} ('{name}') lock_after must be a boolean"
+                if entry["lock_after"] is not True:
+                    return None, (
+                        f"stage {idx} ('{name}') lock_after=False is not supported: "
+                        "pcbnew_specctra.py always locks existing copper on the scratch copy "
+                        "so earlier stages (e.g. sense or power nets) remain fixed for later stages."
+                    )
+                lock_after = True
         else:
             return None, f"stage {idx} must be a list of net names or a dict with 'nets'"
         if not isinstance(nets, list) or not nets or not all(isinstance(n, str) and n.strip() for n in nets):
             return None, f"stage {idx} ('{name}') must specify a non-empty list of net name strings"
         if type(mp) is not int or not (_PASS_LIMIT_MIN <= mp <= _PASS_LIMIT_MAX):
             return None, f"stage {idx} ('{name}') max_passes must be an integer in {_PASS_LIMIT_MIN}..{_PASS_LIMIT_MAX}"
-        normalized.append({"name": name, "nets": list(dict.fromkeys(nets)), "max_passes": mp})
+        normalized.append({
+            "name": name,
+            "nets": list(dict.fromkeys(nets)),
+            "max_passes": mp,
+            "role": role,
+            "lock_after": lock_after,
+        })
     return normalized, None
 
 
@@ -624,6 +885,8 @@ def propose_staged_freerouting(
     java_path: str | None = None,
     lock_nets: list[str] | None = None,
     lock_all_existing: bool = True,
+    keepout_pours: bool = True,
+    keepout_corridors: list[dict[str, Any]] | None = None,
     output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run staged Freerouting net subsets on a scratch copy and propose the result.
@@ -638,6 +901,9 @@ def propose_staged_freerouting(
     norm_stages, err = _normalize_stages(stages, max_passes)
     if err or norm_stages is None:
         return {"status": "error", "ok": False, "reason": err or "invalid stages"}
+
+    if not isinstance(keepout_pours, bool):
+        return {"status": "error", "ok": False, "reason": "keepout_pours must be a boolean"}
 
     if lock_all_existing is not True:
         return {
@@ -673,6 +939,7 @@ def propose_staged_freerouting(
     try:
         board = write_layer.load_pcb(src)
         raw_geometry.board_copper_layers(board._sexp)
+        copper_layers = raw_geometry.copper_stack(board._sexp)
     except Exception as exc:  # noqa: BLE001
         return _incomplete(f"could not load board: {exc}")
 
@@ -680,6 +947,19 @@ def propose_staged_freerouting(
     out_dir = Path(output_dir) if output_dir is not None else checkpoint.default_output_dir(src, _OUTPUT_SUFFIX)
     if problem := checkpoint.output_dir_problem(src, out_dir, what="staged Freerouting"):
         return {"status": "error", "ok": False, "reason": problem}
+
+    # Validate and collect DSN keepouts (copper pours + caller corridors) before invoking Freerouting.
+    corridor_keepouts, corridor_err = _normalize_corridors(keepout_corridors, copper_layers)
+    if corridor_err or corridor_keepouts is None:
+        return {"status": "error", "ok": False, "reason": corridor_err or "invalid keepout_corridors"}
+
+    pour_keepouts: list[dict[str, Any]] = []
+    if keepout_pours:
+        try:
+            pour_keepouts = extract_pour_keepouts(src)
+        except (raw_geometry.RawGeometryError, ValueError) as exc:
+            return _incomplete(f"could not extract copper pour keepouts from raw S-expressions: {exc}")
+    all_keepouts = pour_keepouts + corridor_keepouts
 
     # Resolve & verify Java + pinned Freerouting jar SHA-256.
     try:
@@ -697,6 +977,7 @@ def propose_staged_freerouting(
     stage_reports: list[dict[str, Any]] = []
     plateau_hints: list[dict[str, Any]] = []
     all_flags: set[str] = set()
+    prior_routed_nets: set[str] = set()
 
     with tempfile.TemporaryDirectory(prefix="boardproof_fr_staged_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -707,6 +988,7 @@ def propose_staged_freerouting(
         for idx, stage in enumerate(norm_stages, start=1):
             stage_dir = tmp / f"stage_{idx}"
             stage_dir.mkdir(parents=True, exist_ok=True)
+            locked_from_prior = sorted(prior_routed_nets)
             try:
                 export = routing_toolset.export_dsn_with_kicad(scratch_pcb, stage_dir / "dsn")
                 dsn_path = Path(export["dsn_path"])
@@ -722,6 +1004,13 @@ def propose_staged_freerouting(
                         f"stage {idx} ({stage['name']}): target net(s) not present in DSN: "
                         f"{filter_report['nets_missing']}"
                     )
+
+                keepout_report: dict[str, Any] = {"keepouts_added": 0, "by_source": {}, "items": []}
+                if all_keepouts:
+                    try:
+                        filtered_text, keepout_report = add_dsn_keepouts(filtered_text, all_keepouts)
+                    except ValueError as exc:
+                        return _incomplete(f"stage {idx} ({stage['name']}): could not inject DSN keepouts: {exc}")
 
                 filtered_dsn = stage_dir / "stage.dsn"
                 filtered_dsn.write_text(filtered_text, encoding="utf-8")
@@ -767,11 +1056,15 @@ def propose_staged_freerouting(
 
             stage_reports.append({
                 "name": stage["name"],
+                "role": stage["role"],
                 "nets": stage["nets"],
                 "max_passes": stage["max_passes"],
                 "lock_all_existing": True,
+                "lock_after": stage["lock_after"],
                 "lock_nets": sorted(locked_set),
+                "locked_from_prior_stages": locked_from_prior,
                 "dsn_filter": filter_report,
+                "dsn_keepouts": keepout_report,
                 "trace_count": len(imported["trace_specs"]),
                 "via_count": len(imported["via_specs"]),
                 "open_before": prev_open,
@@ -782,6 +1075,12 @@ def propose_staged_freerouting(
                 "freerouting_log": log,
                 "ses_import": imported.get("import"),
             })
+            routed_in_stage = {
+                str(spec["net"])
+                for spec in (*imported["trace_specs"], *imported["via_specs"])
+                if isinstance(spec, dict) and isinstance(spec.get("net"), str) and spec["net"]
+            }
+            prior_routed_nets.update(routed_in_stage)
             prev_open = open_after
             open_by_net = open_by_net_after
 
@@ -793,6 +1092,10 @@ def propose_staged_freerouting(
     if diff.get("arcs_not_applied"):
         all_flags.add("arcs_not_applied")
     router_flags = sorted(all_flags)
+    stage_order = [
+        {"name": s["name"], "role": s["role"], "nets": s["nets"], "lock_after": s["lock_after"]}
+        for s in norm_stages
+    ]
 
     payload = {
         "out_dir": str(out_dir),
@@ -800,6 +1103,12 @@ def propose_staged_freerouting(
         "via_specs": diff["via_specs"],
         "expected_copper": diff["expected_copper"],
         "stages": stage_reports,
+        "stage_order": stage_order,
+        "dsn_keepouts": {
+            "keepout_pours": keepout_pours,
+            "pour_keepout_count": len(pour_keepouts),
+            "corridor_keepout_count": len(corridor_keepouts),
+        },
         "dsn_warnings": warnings,
         "plateau_hints": plateau_hints,
         "router_flags": router_flags,
@@ -822,10 +1131,13 @@ def propose_staged_freerouting(
         "unrouted_after_scratch": prev_open,
         "open_by_net_after_scratch": open_by_net,
         "stages": stage_reports,
+        "stage_order": stage_order,
+        "dsn_keepouts": payload["dsn_keepouts"],
         "dsn_warnings": warnings,
         "plateau_hints": plateau_hints,
         "router_flags": router_flags,
         "requires_acknowledgement": bool(router_flags),
+        "separate_steps": _SEPARATE_STEPS_NOTE,
         "note": _NOT_ROUTED_NOTE,
     }
 
@@ -953,5 +1265,6 @@ def confirm_staged_freerouting(
     )
     if built["status"] == "confirmed":
         _PENDING.spend(revision_token)
+        built["separate_steps"] = _SEPARATE_STEPS_NOTE
         built["note"] = _NOT_ROUTED_NOTE
     return built

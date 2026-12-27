@@ -4130,6 +4130,8 @@ def build(mcp: MCPServer) -> list[str]:
         java_path: str | None = None,
         lock_nets: list[str] | None = None,
         lock_all_existing: bool = True,
+        keepout_pours: bool = True,
+        keepout_corridors: list[dict] | None = None,
         output_dir: str | None = None,
     ) -> dict:
         """Dry run: route staged net subsets with pinned Freerouting on a scratch copy."""
@@ -4143,6 +4145,8 @@ def build(mcp: MCPServer) -> list[str]:
             java_path=java_path,
             lock_nets=lock_nets,
             lock_all_existing=lock_all_existing,
+            keepout_pours=keepout_pours,
+            keepout_corridors=keepout_corridors,
             output_dir=output_dir,
         )
 
@@ -4158,13 +4162,23 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Dry run of staged Freerouting autorouting; writes nothing to the source board and returns a "
             "revision_token for confirm_staged_freerouting. Runs each stage's net subset sequentially on a "
-            "scratch copy with existing copper kept fixed, using an explicit max_passes limit (default 40). "
-            "Finds Java with find_java and verifies the external Freerouting jar's SHA-256 against the pinned "
-            "2.5.0 digest (never bundles or auto-downloads the jar; refuses missing or unverified jars). "
+            "scratch copy with existing copper kept fixed (so you can route sense or power nets in an earlier "
+            "stage and lock the resulting copper for later stages; optional stage dict keys: name, role, nets, "
+            "max_passes, lock_after=True), using an explicit max_passes limit (default 40). Carries copper-pour "
+            "keepouts (keepout_pours=True by default) and caller-supplied corridor keepouts (keepout_corridors: "
+            "list of {name?, layers, polygon}) from raw S-expressions into each stage's Specctra DSN "
+            "(structure ...), failing closed on unparseable zones, arcs in outlines, or invalid layer/polygon "
+            "specs. Finds Java with find_java and verifies the external Freerouting jar's SHA-256 against the "
+            "pinned 2.5.0 digest (never bundles or auto-downloads the jar; refuses missing or unverified jars). "
             "Surfaces dsn_warnings when .kicad_dru custom rules, pair-rule defects, non-default netclasses, or "
             "isolation classes exist, because Specctra DSN does not reliably carry them over. When a stage "
             "fails to reduce the open connection count, computes a placement_hint (bottleneck net and densest "
-            "pad cluster from raw S-expression positions). This is not a routed or done claim: only a "
+            "pad cluster from raw S-expression positions). Copper pours/zone refills (propose_add_or_merge_zones, "
+            "propose_zone_refill / confirm_zone_refill), ground SMD pad stitching vias (issue 488: "
+            "propose_pad_stitching_vias / confirm_pad_stitching_vias), cut-off pour stitching vias "
+            "(propose_stitching_vias / confirm_stitching_vias), and testpoint placement on existing routed "
+            "copper (issue 522: propose_testpoint_placement / confirm_testpoint_placement) are separate steps. "
+            "No custom A* rip-up router is provided or invoked. This is not a routed or done claim: only a "
             "verify_board PASS counts."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -4175,8 +4189,13 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_staged_freerouting proposal: writes a NEW board revision through checkpoint and "
             "write_layer (never a hand edit), verifies the written copper matches the proposed delta (refuses "
             "with write_not_verified and leaves the source untouched on mismatch), enforces drift guard and "
-            "single-use revision_token, and runs kicad-cli DRC on the new revision. This is not a routed or "
-            "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
+            "single-use revision_token, and runs kicad-cli DRC on the new revision. Copper pours/zone refills "
+            "(propose_add_or_merge_zones, propose_zone_refill / confirm_zone_refill), ground SMD pad stitching "
+            "vias (issue 488: propose_pad_stitching_vias / confirm_pad_stitching_vias), cut-off pour stitching "
+            "vias (propose_stitching_vias / confirm_stitching_vias), and testpoint placement on existing routed "
+            "copper (issue 522: propose_testpoint_placement / confirm_testpoint_placement) are separate steps; "
+            "no custom A* rip-up router is provided or invoked. This is not a routed or done claim: only a "
+            "verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

@@ -679,3 +679,527 @@ def test_filter_dsn_nets_reports_missing_targets_and_propose_refuses(
     res = fs.propose_staged_freerouting(pcb, [["NO_SUCH_NET"]], output_dir=tmp_path / "out")
     assert res["status"] == "incomplete"
     assert "NO_SUCH_NET" in res["reason"]
+
+
+# ---------------------------------------------------------------------------
+# Issue 541: pour/corridor keepouts, sense/power first then lock, separate steps
+# ---------------------------------------------------------------------------
+
+SAMPLE_DSN_WITH_UNIT = """(pcb board.dsn
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+    (layer B.Cu (type signal))
+  )
+  (network
+    (net VCC (pins R1-1 U1-1))
+    (net SIG_A (pins R1-2 U1-2))
+    (net SIG_B (pins R2-1 U1-3))
+    (net GND (pins R2-2 U1-4))
+    (class kicad_default SIG_A SIG_B
+      (circuit (use_via Via))
+      (rule (width 200) (clearance 200))
+    )
+    (class Power VCC GND
+      (circuit (use_via Via_PWR))
+      (rule (width 500) (clearance 250))
+    )
+  )
+  (wiring
+    (wire (path F.Cu 200 0 0 100 0) (net GND) (type fix))
+  )
+)
+"""
+
+
+def _add_raw_zone_to_pcb(pcb: Path, zone_sexp: Any) -> None:
+    """Append a zone S-expression node to a tmp_path board through write_layer (never raw text)."""
+    from boardproof import write_layer
+
+    root = write_layer.load(pcb)
+    root.children.append(zone_sexp)
+    write_layer.save(root, pcb)
+
+
+def test_extract_pour_keepouts_reads_raw_pours_and_skips_rule_areas(tmp_path: Path) -> None:
+    from kicad_tools.sexp import SExp
+
+    pcb = _make_synthetic_project(tmp_path)
+    pour = SExp.list("zone",
+        SExp.list("net", 1),
+        SExp.list("net_name", "GND"),
+        SExp.list("name", "gnd_pour"),
+        SExp.list("layer", "F.Cu"),
+        SExp.list("polygon",
+            SExp.list("pts",
+                SExp.list("xy", 1.0, 2.0),
+                SExp.list("xy", 10.0, 2.0),
+                SExp.list("xy", 10.0, 8.0),
+                SExp.list("xy", 1.0, 8.0),
+            ),
+        ),
+    )
+    rule_area = SExp.list("zone",
+        SExp.list("name", "ant_keepout"),
+        SExp.list("layer", "F.Cu"),
+        SExp.list("keepout",
+            SExp.list("tracks", "not_allowed"),
+        ),
+        SExp.list("polygon",
+            SExp.list("pts",
+                SExp.list("xy", 20.0, 20.0),
+                SExp.list("xy", 25.0, 20.0),
+                SExp.list("xy", 25.0, 25.0),
+            ),
+        ),
+    )
+    _add_raw_zone_to_pcb(pcb, pour)
+    _add_raw_zone_to_pcb(pcb, rule_area)
+
+    keepouts = fs.extract_pour_keepouts(pcb)
+    assert len(keepouts) == 1
+    assert keepouts[0]["source"] == "copper_pour"
+    assert keepouts[0]["net"] == "GND"
+    assert keepouts[0]["layers"] == ["F.Cu"]
+    assert keepouts[0]["polygon"] == [[1.0, 2.0], [10.0, 2.0], [10.0, 8.0], [1.0, 8.0]]
+
+
+def test_extract_pour_keepouts_fails_closed_on_bad_layer_or_missing_polygon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kicad_tools.sexp import SExp
+    from boardproof import raw_geometry, write_layer
+
+    pcb = _make_synthetic_project(tmp_path)
+
+    root_bad_layer = write_layer.load(pcb)
+    root_bad_layer.children.append(
+        SExp.list("zone",
+            SExp.list("name", "bad_layer_zone"),
+            SExp.list("layer", "InnerMystery.Cu"),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 0.0, 0.0),
+                    SExp.list("xy", 5.0, 0.0),
+                    SExp.list("xy", 5.0, 5.0),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(write_layer, "load", lambda _p: root_bad_layer)
+    with pytest.raises(raw_geometry.RawGeometryError):
+        fs.extract_pour_keepouts(pcb)
+
+    monkeypatch.undo()
+    root_no_poly = write_layer.load(pcb)
+    root_no_poly.children.append(
+        SExp.list("zone",
+            SExp.list("name", "no_poly_zone"),
+            SExp.list("layer", "F.Cu"),
+        ),
+    )
+    monkeypatch.setattr(write_layer, "load", lambda _p: root_no_poly)
+    with pytest.raises(raw_geometry.RawGeometryError, match="polygon"):
+        fs.extract_pour_keepouts(pcb)
+
+
+def test_add_dsn_keepouts_scales_to_unit_negates_y_and_parses() -> None:
+    keepouts = [
+        {
+            "name": "gnd_corridor",
+            "source": "corridor",
+            "layers": ["F.Cu", "B.Cu"],
+            "polygon": [[1.0, 2.0], [3.5, 2.0], [3.5, 4.25]],
+        }
+    ]
+    out, report = fs.add_dsn_keepouts(SAMPLE_DSN_WITH_UNIT, keepouts)
+    assert report["keepouts_added"] == 2
+    assert report["unit"] == "um"
+    assert report["unit_per_mm"] == 1000.0
+    assert report["by_source"] == {"corridor": 1}
+    assert '(keepout "gnd_corridor"' in out
+    assert "(polygon F.Cu 0 1000 -2000 3500 -2000 3500 -4250)" in out
+    assert "(polygon B.Cu 0 1000 -2000 3500 -2000 3500 -4250)" in out
+    fs._parse_dsn(out)
+
+
+def test_add_dsn_keepouts_fails_closed_on_missing_unit_or_unknown_layer() -> None:
+    ko = [{"name": "c1", "layers": ["F.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    # SAMPLE_DSN has no (unit ...) declaration.
+    with pytest.raises(ValueError, match="unit"):
+        fs.add_dsn_keepouts(SAMPLE_DSN, ko)
+
+    bad_layer_ko = [{"name": "c1", "layers": ["In99.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    with pytest.raises(ValueError, match="not declared"):
+        fs.add_dsn_keepouts(SAMPLE_DSN_WITH_UNIT, bad_layer_ko)
+
+    no_struct = "(pcb x (unit um) (network))"
+    with pytest.raises(ValueError, match="structure"):
+        fs.add_dsn_keepouts(no_struct, ko)
+
+
+def test_propose_staged_injects_pour_and_corridor_keepouts_and_locks_prior_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kicad_tools.sexp import SExp
+
+    pcb = _make_synthetic_project(tmp_path)
+    _add_raw_zone_to_pcb(
+        pcb,
+        SExp.list("zone",
+            SExp.list("net", 1),
+            SExp.list("net_name", "GND"),
+            SExp.list("name", "gnd_pour"),
+            SExp.list("layer", "B.Cu"),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 0.0, 0.0),
+                    SExp.list("xy", 10.0, 0.0),
+                    SExp.list("xy", 10.0, 10.0),
+                    SExp.list("xy", 0.0, 10.0),
+                ),
+            ),
+        ),
+    )
+
+    calls: list[dict[str, Any]] = []
+    _stub_pipeline(monkeypatch, tmp_path, open_sequence=[3, 2, 0], run_calls=calls)
+
+    # Override fake_export to emit a DSN with (unit um).
+    def export_with_unit(pcb_path: Path, work_dir: Path) -> dict[str, Any]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        dsn = work_dir / "board.dsn"
+        dsn.write_text(SAMPLE_DSN_WITH_UNIT, encoding="utf-8")
+        return {
+            "source_pcb": str(pcb_path),
+            "snapshot_pcb": str(pcb_path),
+            "source_sha256": "stub",
+            "dsn_path": str(dsn),
+            "exporter": "stub",
+        }
+
+    import_calls = {"n": 0}
+
+    def staged_import(_e: dict[str, Any], _s: Path, _w: Path) -> dict[str, Any]:
+        import_calls["n"] += 1
+        net = "SIG_A" if import_calls["n"] == 1 else "VCC"
+        return {
+            "trace_specs": [{"net": net, "layer": "F.Cu", "start": [0, 0], "end": [1, 0], "width_mm": 0.2}],
+            "via_specs": [],
+            "expected_copper": [],
+            "removed_copper": 0,
+            "import": {"skipped_items": 0},
+        }
+
+    monkeypatch.setattr(routing_toolset, "export_dsn_with_kicad", export_with_unit)
+    monkeypatch.setattr(routing_toolset, "import_ses_with_kicad", staged_import)
+    monkeypatch.setattr(routing_toolset, "_apply_specs", lambda *a, **kw: {"status": "ok"})
+
+    res = fs.propose_staged_freerouting(
+        pcb,
+        [
+            {"name": "sense_first", "role": "sense", "nets": ["SIG_A"], "max_passes": 15},
+            {"name": "power_second", "role": "power", "nets": ["VCC"], "max_passes": 25},
+        ],
+        keepout_pours=True,
+        keepout_corridors=[
+            {"name": "gnd_corridor", "layers": ["F.Cu"], "polygon": [[2, 2], [4, 2], [4, 6], [2, 6]]}
+        ],
+        output_dir=tmp_path / "out",
+    )
+    assert res["status"] == "pending_confirmation", res
+    assert len(calls) == 2
+    for call in calls:
+        assert '(keepout "pour_1_gnd_pour"' in call["dsn"]
+        assert '(keepout "gnd_corridor"' in call["dsn"]
+
+    assert res["dsn_keepouts"] == {
+        "keepout_pours": True,
+        "pour_keepout_count": 1,
+        "corridor_keepout_count": 1,
+    }
+    assert [s["role"] for s in res["stage_order"]] == ["sense", "power"]
+    assert res["stages"][0]["locked_from_prior_stages"] == []
+    assert res["stages"][1]["locked_from_prior_stages"] == ["SIG_A"]
+    assert res["stages"][0]["lock_after"] is True
+    assert res["stages"][1]["lock_after"] is True
+
+    # Separate steps note present on both propose and confirm.
+    for text in (res["separate_steps"], res["note"]):
+        assert "propose_pad_stitching_vias" in text
+        assert "488" in text
+        assert "propose_testpoint_placement" in text
+        assert "522" in text
+        assert "propose_zone_refill" in text
+        assert "No custom A*" in text
+
+    done = fs.confirm_staged_freerouting(
+        pcb, res["revision_token"], drc=lambda _p: {"violations": [], "unconnected_items": []}
+    )
+    assert done["status"] == "confirmed"
+    assert "propose_pad_stitching_vias" in done["separate_steps"]
+    assert "No custom A*" in done["note"]
+
+
+def test_propose_refuses_lock_after_false_and_invalid_corridors(tmp_path: Path) -> None:
+    pcb = _make_synthetic_project(tmp_path)
+
+    bad_lock = fs.propose_staged_freerouting(
+        pcb, [{"name": "sense", "nets": ["SIG_A"], "lock_after": False}], output_dir=tmp_path / "out1"
+    )
+    assert bad_lock["status"] == "error"
+    assert bad_lock["ok"] is False
+    assert "lock_after=False" in bad_lock["reason"]
+
+    bad_poly = fs.propose_staged_freerouting(
+        pcb,
+        [["SIG_A"]],
+        keepout_corridors=[{"name": "c", "layers": ["F.Cu"], "polygon": [[0, 0], [1, 1]]}],
+        output_dir=tmp_path / "out2",
+    )
+    assert bad_poly["status"] == "error"
+    assert bad_poly["ok"] is False
+    assert "at least 3" in bad_poly["reason"]
+
+    bad_bool = fs.propose_staged_freerouting(
+        pcb,
+        [["SIG_A"]],
+        keepout_corridors=[{"name": "c", "layers": ["F.Cu"], "polygon": [[True, 0], [1, 0], [1, 1]]}],
+        output_dir=tmp_path / "out3",
+    )
+    assert bad_bool["status"] == "error"
+    assert bad_bool["ok"] is False
+    assert "numbers" in bad_bool["reason"]
+
+    bad_layer = fs.propose_staged_freerouting(
+        pcb,
+        [["SIG_A"]],
+        keepout_corridors=[{"name": "c", "layers": ["NoSuch.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}],
+        output_dir=tmp_path / "out4",
+    )
+    assert bad_layer["status"] == "error"
+    assert bad_layer["ok"] is False
+
+
+def test_dsn_parser_handles_string_quote_directive() -> None:
+    """KiCad ExportSpecctraDSN emits (string_quote ") in (parser ...); it must not open a string."""
+    dsn = """(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu (type signal))
+  )
+  (network
+    (net SIG_A (pins R1-1 U1-1))
+    (class kicad_default SIG_A (rule (width 200)))
+  )
+)
+"""
+    filtered, report = fs.filter_dsn_nets(dsn, ["SIG_A"])
+    assert report["nets_kept"] == ["SIG_A"]
+    assert '(string_quote ")' in filtered
+    out, ko_report = fs.add_dsn_keepouts(
+        filtered,
+        [{"name": "k1", "source": "corridor", "layers": ["F.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}],
+    )
+    assert ko_report["keepouts_added"] == 1
+    assert '(string_quote ")' in out
+    fs._parse_dsn(out)
+
+
+# ---------------------------------------------------------------------------
+# Round 0 review fixes (BLOCKS 1-3, FOLLOW-UP 1-4)
+# ---------------------------------------------------------------------------
+
+
+def test_add_dsn_keepouts_refuses_structure_without_layer_declarations() -> None:
+    """BLOCKS #1: empty declared_layers must fail closed, not skip layer validation."""
+    dsn = "(pcb x (unit um) (structure (boundary (path pcb 0 0 0 1000 0 1000 1000))) (network))"
+    ko = [{"name": "c1", "layers": ["In99.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}]
+    with pytest.raises(ValueError, match="layer|not declared"):
+        fs.add_dsn_keepouts(dsn, ko)
+
+
+def test_locked_from_prior_stages_excludes_zero_copper_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLOCKS #2: a stage that emitted zero traces/vias must not appear in locked_from_prior_stages."""
+    pcb = _make_synthetic_project(tmp_path)
+    calls: list[dict[str, Any]] = []
+    _stub_pipeline(monkeypatch, tmp_path, open_sequence=[3, 3, 2, 2], run_calls=calls)
+
+    # Override export to emit (unit um) and import to yield no copper in stage 1, copper in stage 2.
+    def export_with_unit(pcb_path: Path, work_dir: Path) -> dict[str, Any]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        dsn = work_dir / "board.dsn"
+        dsn.write_text(SAMPLE_DSN_WITH_UNIT, encoding="utf-8")
+        return {"source_pcb": str(pcb_path), "snapshot_pcb": str(pcb_path), "source_sha256": "stub", "dsn_path": str(dsn)}
+
+    import_calls = {"n": 0}
+
+    def staged_import(_e: dict[str, Any], _s: Path, _w: Path) -> dict[str, Any]:
+        import_calls["n"] += 1
+        if import_calls["n"] == 1:
+            return {"trace_specs": [], "via_specs": [], "expected_copper": [], "removed_copper": 0, "import": {"skipped_items": 0}}
+        return {
+            "trace_specs": [{"net": "VCC", "layer": "F.Cu", "start": [0, 0], "end": [1, 0], "width_mm": 0.2}],
+            "via_specs": [],
+            "expected_copper": [],
+            "removed_copper": 0,
+            "import": {"skipped_items": 0},
+        }
+
+    monkeypatch.setattr(routing_toolset, "export_dsn_with_kicad", export_with_unit)
+    monkeypatch.setattr(routing_toolset, "import_ses_with_kicad", staged_import)
+    monkeypatch.setattr(routing_toolset, "_apply_specs", lambda *a, **kw: {"status": "ok"})
+
+    res = fs.propose_staged_freerouting(
+        pcb,
+        [
+            {"name": "empty_sense", "role": "sense", "nets": ["SIG_A"]},
+            {"name": "power", "role": "power", "nets": ["VCC"]},
+            {"name": "rest", "role": "signal", "nets": ["SIG_B"]},
+        ],
+        keepout_pours=False,
+        output_dir=tmp_path / "out",
+    )
+    assert res["status"] == "pending_confirmation", res
+    assert res["stages"][1]["locked_from_prior_stages"] == []
+    assert res["stages"][2]["locked_from_prior_stages"] == ["VCC"]
+
+
+def test_extract_pour_keepouts_refuses_arc_missing_layer_and_holes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLOCKS #3 (arc & missing layer) + FOLLOW-UP #1 (zone.holes)."""
+    from kicad_tools.sexp import SExp
+    from boardproof import write_layer
+
+    pcb = _make_synthetic_project(tmp_path)
+
+    # Arc segment in outline.
+    root_arc = write_layer.load(pcb)
+    root_arc.children.append(
+        SExp.list("zone",
+            SExp.list("name", "arc_zone"),
+            SExp.list("layer", "F.Cu"),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 0.0, 0.0),
+                    SExp.list("arc",
+                        SExp.list("start", 0.0, 0.0),
+                        SExp.list("mid", 1.0, 1.0),
+                        SExp.list("end", 2.0, 0.0),
+                    ),
+                    SExp.list("xy", 2.0, 2.0),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(write_layer, "load", lambda _p: root_arc)
+    with pytest.raises(ValueError, match="arc"):
+        fs.extract_pour_keepouts(pcb)
+
+    # Missing (layer ...) / (layers ...).
+    monkeypatch.undo()
+    root_no_layer = write_layer.load(pcb)
+    root_no_layer.children.append(
+        SExp.list("zone",
+            SExp.list("name", "no_layer_zone"),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 0.0, 0.0),
+                    SExp.list("xy", 5.0, 0.0),
+                    SExp.list("xy", 5.0, 5.0),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(write_layer, "load", lambda _p: root_no_layer)
+    with pytest.raises(ValueError, match="layer"):
+        fs.extract_pour_keepouts(pcb)
+
+    # Hole polygon inside pour zone.
+    monkeypatch.undo()
+    root_hole = write_layer.load(pcb)
+    root_hole.children.append(
+        SExp.list("zone",
+            SExp.list("name", "hole_zone"),
+            SExp.list("layer", "F.Cu"),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 0.0, 0.0),
+                    SExp.list("xy", 10.0, 0.0),
+                    SExp.list("xy", 10.0, 10.0),
+                    SExp.list("xy", 0.0, 10.0),
+                ),
+            ),
+            SExp.list("polygon",
+                SExp.list("pts",
+                    SExp.list("xy", 2.0, 2.0),
+                    SExp.list("xy", 4.0, 2.0),
+                    SExp.list("xy", 4.0, 4.0),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(write_layer, "load", lambda _p: root_hole)
+    with pytest.raises(ValueError, match="hole"):
+        fs.extract_pour_keepouts(pcb)
+
+
+def test_validate_polygon_rejects_non_finite_coordinates(tmp_path: Path) -> None:
+    """BLOCKS #3: NaN and Inf coordinates must be rejected."""
+    with pytest.raises(ValueError, match="finite"):
+        fs._validate_polygon([[float("nan"), 0.0], [1.0, 0.0], [1.0, 1.0]], "test")
+    with pytest.raises(ValueError, match="finite"):
+        fs._validate_polygon([[float("inf"), 0.0], [1.0, 0.0], [1.0, 1.0]], "test")
+
+    pcb = _make_synthetic_project(tmp_path)
+    res = fs.propose_staged_freerouting(
+        pcb,
+        [["SIG_A"]],
+        keepout_corridors=[{"name": "bad", "layers": ["F.Cu"], "polygon": [[float("nan"), 0], [1, 0], [1, 1]]}],
+        output_dir=tmp_path / "out",
+    )
+    assert res["status"] == "error"
+    assert "finite" in res["reason"]
+
+
+def test_add_dsn_keepouts_case_insensitive_unit_and_no_negative_zero() -> None:
+    """FOLLOW-UP #2 (uppercase unit) and FOLLOW-UP #4 (0 instead of -0)."""
+    dsn = """(pcb board.dsn
+  (unit UM)
+  (structure
+    (layer F.Cu (type signal))
+  )
+  (network)
+)
+"""
+    out, report = fs.add_dsn_keepouts(
+        dsn,
+        [{"name": "k1", "layers": ["F.Cu"], "polygon": [[0, 0], [1, 0], [1, 1]]}],
+    )
+    assert report["unit"] == "um"
+    assert report["unit_per_mm"] == 1000.0
+    assert "(polygon F.Cu 0 0 0 1000 0 1000 -1000)" in out
+    assert "-0" not in out
+
+
+def test_propose_refuses_non_bool_keepout_pours(tmp_path: Path) -> None:
+    """FOLLOW-UP #3: non-boolean keepout_pours must be refused."""
+    pcb = _make_synthetic_project(tmp_path)
+    res = fs.propose_staged_freerouting(
+        pcb, [["SIG_A"]], keepout_pours="false", output_dir=tmp_path / "out"  # type: ignore[arg-type]
+    )
+    assert res["status"] == "error"
+    assert res["ok"] is False
+    assert "boolean" in res["reason"]
+
+
+
