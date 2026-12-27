@@ -1,0 +1,842 @@
+"""Tests for propose_guided_route / confirm_guided_route (issue 489)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import pytest
+from kicad_tools.sexp import parse_string
+
+from boardproof import guided_route as gr, write_layer
+from boardproof.changed_copper import check_changed_copper
+from tests.test_orphan_footprints import _cli
+
+pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
+
+
+def _default_pro(
+    clearance: float = 0.2,
+    track_width: float = 0.25,
+    via_diameter: float = 0.6,
+    via_drill: float = 0.3,
+    min_clearance: float = 0.15,
+    min_track_width: float = 0.15,
+    min_via_diameter: float = 0.45,
+    min_via_drill: float = 0.2,
+    min_copper_edge_clearance: float = 0.3,
+) -> dict[str, Any]:
+    return {
+        "board": {
+            "design_settings": {
+                "rules": {
+                    "min_clearance": min_clearance,
+                    "min_hole_clearance": 0.25,
+                    "min_track_width": min_track_width,
+                    "min_via_diameter": min_via_diameter,
+                    "min_via_drill": min_via_drill,
+                    "min_copper_edge_clearance": min_copper_edge_clearance,
+                }
+            }
+        },
+        "net_settings": {
+            "classes": [
+                {
+                    "name": "Default",
+                    "clearance": clearance,
+                    "track_width": track_width,
+                    "via_diameter": via_diameter,
+                    "via_drill": via_drill,
+                }
+            ],
+            "meta": {"version": 4},
+        },
+    }
+
+
+def make_board(
+    tmp_path: Path,
+    *,
+    extra_nodes: tuple[str, ...] = (),
+    pads: tuple[tuple[str, str, float, float, str, int, str], ...] | None = None,
+    outline: str = "(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer \"Edge.Cuts\") (uuid \"eeeeeeee-0000-4000-8000-000000000001\"))",
+    pro: dict[str, Any] | None = None,
+    write_pro: bool = True,
+    dru_text: str | None = None,
+    name: str = "board.kicad_pcb",
+) -> Path:
+    """Create a minimal valid 2-layer KiCad board + matching .kicad_pro under ``tmp_path`` via write_layer."""
+    if pads is None:
+        pads = (
+            ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+            ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+            ("R3", "1", 10.0, 4.0, "smd", 2, "OTHER"),
+            ("R4", "1", 10.0, 16.0, "smd", 2, "OTHER"),
+        )
+    nets: dict[int, str] = {0: ""}
+    for _ref, _p, _x, _y, _kind, net_id, net_name in pads:
+        nets[net_id] = net_name
+    net_defs = "\n  ".join(f'(net {nid} "{nname}")' for nid, nname in sorted(nets.items()))
+
+    fps = []
+    for idx, (ref, pnum, x, y, kind, net_id, net_name) in enumerate(pads, start=1):
+        layers = '"*.Cu" "*.Mask"' if kind == "thru_hole" else '"F.Cu" "F.Paste" "F.Mask"'
+        drill = "(drill 0.5)" if kind == "thru_hole" else ""
+        size = "(size 1.2 1.2)" if kind == "thru_hole" else "(size 0.8 0.8)"
+        shape = "circle" if kind == "thru_hole" else "rect"
+        fps.append(
+            f'(footprint "Test:Pad" (layer "F.Cu") (uuid "aaaaaaaa-0000-4000-8000-{idx:012d}") (at {x} {y})'
+            f' (property "Reference" "{ref}" (at 0 -1.5 0) (layer "F.SilkS") (uuid "bbbbbbbb-0000-4000-8000-{idx:012d}"))'
+            f' (property "Value" "R" (at 0 1.5 0) (layer "F.Fab") (uuid "cccccccc-0000-4000-8000-{idx:012d}"))'
+            f' (pad "{pnum}" {kind} {shape} (at 0 0) {size} {drill} (layers {layers})'
+            f' (net {net_id} "{net_name}") (uuid "dddddddd-0000-4000-8000-{idx:012d}")))'
+        )
+    body = "\n  ".join([net_defs, outline, *fps, *extra_nodes])
+    sexp = f"""(kicad_pcb (version 20241229) (generator "pcbnew")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (35 "F.Paste" user)
+    (48 "B.Fab" user)
+    (49 "F.Fab" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  {body}
+)"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    pcb = src_dir / name
+    root = parse_string(sexp)
+    write_layer.save(root, pcb)
+    if write_pro:
+        pro_data = _default_pro() if pro is None else pro
+        write_layer.save_project(pro_data, pcb.with_suffix(".kicad_pro"))
+    if dru_text is not None:
+        pcb.with_suffix(".kicad_dru").write_text(dru_text, encoding="utf-8")
+    return pcb
+
+
+def _raw_segments(pcb: Path) -> list[dict[str, Any]]:
+    root = write_layer.load(pcb)
+    out = []
+    for n in root.children:
+        if not n.is_atom and n.name == "segment":
+            s = n.find("start")
+            e = n.find("end")
+            w = n.find("width")
+            la = n.find("layer")
+            net = n.find("net")
+            out.append({
+                "start": (float(str(s.values[0])), float(str(s.values[1]))),
+                "end": (float(str(e.values[0])), float(str(e.values[1]))),
+                "width": float(str(w.values[0])),
+                "layer": str(la.values[0]),
+                "net_id": int(str(net.values[0])),
+            })
+    return out
+
+
+def _raw_vias(pcb: Path) -> list[dict[str, Any]]:
+    root = write_layer.load(pcb)
+    out = []
+    for n in root.children:
+        if not n.is_atom and n.name == "via":
+            at = n.find("at")
+            size = n.find("size")
+            drill = n.find("drill")
+            net = n.find("net")
+            out.append({
+                "at": (float(str(at.values[0])), float(str(at.values[1]))),
+                "size": float(str(size.values[0])),
+                "drill": float(str(drill.values[0])),
+                "net_id": int(str(net.values[0])),
+            })
+    return out
+
+
+def test_simple_single_net_propose_and_confirm(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    orig_bytes = pcb.read_bytes()
+
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert prop["revision_token"]
+    assert prop["segment_count"] >= 1
+    assert prop["via_count"] == 0
+    assert prop["routed"][0]["net"] == "SIG"
+    assert prop["no_path"] == []
+    assert prop["clearance"]["status"] == "complete"
+    assert prop["clearance"]["summary"]["violations"] == 0
+    assert "only a verify_board PASS" in prop["note"]
+    assert pcb.read_bytes() == orig_bytes
+
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    assert "only a verify_board PASS" in done["note"]
+    assert pcb.read_bytes() == orig_bytes
+
+    out_pcb = Path(done["output_pcb"])
+    segs = _raw_segments(out_pcb)
+    assert len(segs) >= 1
+    assert segs[0]["net_id"] == 1
+    assert segs[0]["layer"] == "F.Cu"
+    # Verify pad-to-pad start and end points match raw pad centres (4, 10) and (16, 10)
+    endpoints = {pt for s in segs for pt in (s["start"], s["end"])}
+    assert (4.0, 10.0) in endpoints
+    assert (16.0, 10.0) in endpoints
+
+    cc = check_changed_copper(out_pcb, uuids=done["added_uuids"])
+    assert cc["status"] == "complete"
+    assert cc["summary"]["violations"] == 0
+
+    # Single-use token: second confirm refused
+    again = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert again["status"] != "applied"
+
+
+def test_grid_anchored_at_start_pad_centre_with_offset(tmp_path: Path) -> None:
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000099")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 8.5) (xy 12 8.5) (xy 12 12) (xy 8 12))))'
+    )
+    pcb = make_board(
+        tmp_path,
+        extra_nodes=(ko,),
+        pads=(
+            ("R1", "1", 4.37, 10.23, "smd", 1, "SIG"),
+            ("R2", "1", 15.81, 10.23, "smd", 1, "SIG"),
+        ),
+    )
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    assert len(segs) > 1
+    endpoints = {pt for s in segs for pt in (s["start"], s["end"])}
+    assert any(math.hypot(x - 4.37, y - 10.23) < 1e-5 for x, y in endpoints)
+    assert any(math.hypot(x - 15.81, y - 10.23) < 1e-5 for x, y in endpoints)
+    # Every intermediate vertex (excluding the off-grid end pad centre) must lie on the grid anchored at (4.37, 10.23).
+    intermediate = [pt for pt in endpoints if math.hypot(pt[0] - 15.81, pt[1] - 10.23) > 1e-5]
+    assert len(intermediate) >= 2
+    for x, y in intermediate:
+        dx_rem = abs(((x - 4.37) / 0.5) - round((x - 4.37) / 0.5)) * 0.5
+        dy_rem = abs(((y - 10.23) / 0.5) - round((y - 10.23) / 0.5)) * 0.5
+        assert dx_rem < 1e-5 and dy_rem < 1e-5, f"vertex {(x, y)} not on grid anchored at (4.37, 10.23)"
+
+
+def test_missing_kicad_pro_refused_issue_480(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, write_pro=False)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "incomplete", prop
+    assert prop["revision_token"] is None
+    assert "480" in prop["reason"] or "project" in prop["reason"].lower()
+
+
+def test_unreadable_kicad_dru_refused(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, dru_text='(version 1)\n(rule "bad" (constraint clearance\n')
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "incomplete", prop
+    assert prop["revision_token"] is None
+
+
+def test_keepout_tracks_not_allowed_detours_around(tmp_path: Path) -> None:
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000001")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 7) (xy 12 7) (xy 12 13) (xy 8 13))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(ko,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    # Ensure no segment passes through the keepout interior (x in [8, 12], y in [7, 13])
+    for s in segs:
+        mid_x = (s["start"][0] + s["end"][0]) / 2.0
+        mid_y = (s["start"][1] + s["end"][1]) / 2.0
+        assert not (8.0 < mid_x < 12.0 and 7.0 < mid_y < 13.0), f"segment entered keepout: {s}"
+
+
+def test_keepout_wall_uses_via_to_b_cu_when_allowed(tmp_path: Path) -> None:
+    # Full vertical keepout wall across F.Cu blocking direct planar route; B.Cu is free.
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000002")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 9 0.5) (xy 11 0.5) (xy 11 19.5) (xy 9 19.5))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(ko,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}],
+        grid_mm=1.0,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert prop["via_count"] >= 2
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    vias = _raw_vias(Path(done["output_pcb"]))
+    assert len(vias) >= 2
+
+
+def test_unreachable_net_returns_no_path_with_blocking_window(tmp_path: Path) -> None:
+    # Full vertical keepout wall on F.Cu while only F.Cu is allowed -> unreachable!
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000003")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 9 0.1) (xy 11 0.1) (xy 11 19.9) (xy 9 19.9))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(ko,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=1.0,
+        max_nodes=2000,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "no_path", prop
+    assert prop["revision_token"] is None
+    assert prop["segment_count"] == 0
+    assert prop["via_count"] == 0
+    assert len(prop["no_path"]) == 1
+    np_entry = prop["no_path"][0]
+    assert np_entry["net"] == "SIG"
+    assert np_entry["status"] == "no_path"
+    win = np_entry["blocking_window"]
+    assert win["min_x"] < win["max_x"] and win["min_y"] < win["max_y"]
+
+
+def test_partial_batch_never_writes_unreachable_net(tmp_path: Path) -> None:
+    # Box R1/R2? No, box R4 (OTHER) inside a tiny F.Cu keepout square while SIG can still route at y=10.
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000004")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 14) (xy 12 14) (xy 12 18) (xy 8 18))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(ko,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [
+            {"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]},
+            {"net": "OTHER", "start": "R3.1", "end": "R4.1", "layers": ["F.Cu"]},
+        ],
+        grid_mm=1.0,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert [r["net"] for r in prop["routed"]] == ["SIG"]
+    assert [r["net"] for r in prop["no_path"]] == ["OTHER"]
+    assert "blocking_window" in prop["no_path"][0]
+
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    assert all(s["net_id"] == 1 for s in segs), "unreachable net OTHER must have 0 segments written"
+
+
+def test_foreign_filled_zone_is_obstacle(tmp_path: Path) -> None:
+    zone = (
+        '(zone (net 2) (net_name "OTHER") (layer "F.Cu") (uuid "88888888-0000-4000-8000-000000000001")'
+        ' (polygon (pts (xy 8 7) (xy 12 7) (xy 12 13) (xy 8 13)))'
+        ' (filled_polygon (layer "F.Cu") (pts (xy 8 7) (xy 12 7) (xy 12 13) (xy 8 13))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(zone,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    for s in segs:
+        mid_x = (s["start"][0] + s["end"][0]) / 2.0
+        mid_y = (s["start"][1] + s["end"][1]) / 2.0
+        assert not (8.0 < mid_x < 12.0 and 7.0 < mid_y < 13.0), f"segment crossed foreign zone: {s}"
+
+
+def test_project_clearance_from_kicad_pro_controls_routing(tmp_path: Path) -> None:
+    # Two foreign pads leave a 2.0 mm centre-to-centre gap at x=10 (y=9 and y=11, size 0.8 each -> 1.2 mm copper gap).
+    # With small clearance (0.2), track (0.25) fits through the middle at y=10 (needs 0.25 + 2*0.2 = 0.65 < 1.2).
+    # With large clearance (0.6), gap is blocked (needs 0.25 + 2*0.6 = 1.45 > 1.2) -> route must detour around!
+    pads = (
+        ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+        ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+        ("B1", "1", 10.0, 9.0, "smd", 2, "OTHER"),
+        ("B2", "1", 10.0, 11.0, "smd", 2, "OTHER"),
+    )
+    p_tight = make_board(tmp_path / "tight", pads=pads, pro=_default_pro(clearance=0.2, min_clearance=0.15))
+    prop_t = gr.propose_guided_route(
+        p_tight,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "tight" / "out",
+    )
+    assert prop_t["status"] == "proposed", prop_t
+    assert prop_t["segment_count"] == 1  # straight through y=10
+
+    p_wide = make_board(tmp_path / "wide", pads=pads, pro=_default_pro(clearance=0.6, min_clearance=0.15))
+    prop_w = gr.propose_guided_route(
+        p_wide,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "wide" / "out",
+    )
+    assert prop_w["status"] == "proposed", prop_w
+    assert prop_w["segment_count"] > 1  # must detour around the gap
+
+
+def test_waypoints_and_start_direction(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{
+            "net": "SIG",
+            "start": "R1.1",
+            "end": "R2.1",
+            "layers": ["F.Cu"],
+            "waypoints": [[10.0, 6.0]],
+            "start_direction": "N",
+        }],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    # First segment starts at (4, 10) and heads in KiCad N direction (0, -1) -> y decreases
+    first = [s for s in segs if (4.0, 10.0) in (s["start"], s["end"])]
+    assert first, segs
+    other = first[0]["end"] if first[0]["start"] == (4.0, 10.0) else first[0]["start"]
+    assert abs(other[0] - 4.0) < 1e-6 and other[1] < 10.0, first[0]
+    # Waypoint (10, 6) was visited
+    pts = {pt for s in segs for pt in (s["start"], s["end"])}
+    assert any(math.hypot(x - 10.0, y - 6.0) <= 0.6 for x, y in pts)
+
+
+def test_drift_refuses_confirm(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed"
+    # Mutate .kicad_pro after proposal -> drift guard must refuse confirm!
+    pro_path = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro_path.read_text(encoding="utf-8"))
+    data["net_settings"]["classes"][0]["clearance"] = 0.25
+    write_layer.save_project(data, pro_path)
+
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "error", done
+    assert "changed" in done["reason"].lower()
+
+
+def test_self_check_fires_on_corrupted_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path)
+    orig_bytes = pcb.read_bytes()
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+
+    real_write = gr._write_plan
+
+    def corrupt_write(src: Path, segs: list, vias: list, out_dir: Path) -> dict:
+        bad = [{**s, "width_mm": s["width_mm"] + 0.1} for s in segs]
+        return real_write(src, bad, vias, out_dir)
+
+    monkeypatch.setattr(gr, "_write_plan", corrupt_write)
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["ok"] is False
+    assert done["code"] == "write_not_verified"
+    assert pcb.read_bytes() == orig_bytes
+    assert not (tmp_path / "out" / "board.kicad_pcb").exists()
+
+
+def test_invalid_inputs_refused(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    # Unknown net
+    r = gr.propose_guided_route(pcb, [{"net": "NOPE", "start": "R1.1", "end": "R2.1"}])
+    assert r["status"] == "error"
+    # Wrong pad net
+    r = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R3.1"}])
+    assert r["status"] == "error"
+    # Width below min_track_width
+    r = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "width_mm": 0.05}])
+    assert r["status"] == "error"
+    # Unknown key
+    r = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "bogus": 1}])
+    assert r["status"] == "error"
+    # Bad grid
+    r = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1"}], grid_mm=0.0)
+    assert r["status"] == "error"
+
+
+def test_unparseable_keepout_refused_incomplete(tmp_path: Path) -> None:
+    from tests._kicad_faults import write_unchecked
+
+    cases = [
+        # Unknown copper layer
+        '(zone (net 0) (net_name "") (layer "Inner9.Cu") (uuid "99999999-0000-4000-8000-000000000010")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 7) (xy 12 7) (xy 12 13) (xy 8 13))))',
+        # Missing polygon
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000011")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)))',
+        # Fewer than 3 vertices
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000012")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 7) (xy 12 7))))',
+        # Unsupported (arc ...) vertex
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000013")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 8 7) (arc (start 8 7) (mid 10 6) (end 12 7)) (xy 12 13) (xy 8 13))))',
+    ]
+    for i, ko in enumerate(cases):
+        pcb = make_board(tmp_path / f"case{i}")
+        root = write_layer.load(pcb)
+        root.append(parse_string(ko))
+        write_unchecked(root, pcb)
+        prop = gr.propose_guided_route(
+            pcb,
+            [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+            grid_mm=0.5,
+            output_dir=tmp_path / f"case{i}" / "out",
+        )
+        assert prop["status"] == "incomplete", (i, prop)
+        assert prop["revision_token"] is None
+
+
+def test_unmeasured_pad_copper_refused_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import changed_copper, raw_geometry
+
+    pcb = make_board(tmp_path)
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise raw_geometry.UnmeasuredCopper("synthetic unmeasured pad")
+
+    monkeypatch.setattr(changed_copper, "_pad_shape", boom)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] in ("incomplete", "blocked"), prop
+    assert prop["revision_token"] is None
+
+
+def test_duplicate_pad_ref_refused_incomplete(tmp_path: Path) -> None:
+    pcb = make_board(
+        tmp_path,
+        pads=(
+            ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+            ("R1", "1", 16.0, 10.0, "smd", 1, "SIG"),
+        ),
+    )
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R1.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "incomplete", prop
+    assert "duplicate" in prop["reason"].lower()
+
+
+def test_connectivity_check_exact_ref_pad_and_transitive_disconnect(tmp_path: Path) -> None:
+    # 3-pad SIG net where R1.1 connects to R10.10? No, R1.1 and R2.1 are disconnected on board
+    # while R10.10 sits nearby with a similar REF prefix.
+    pcb = make_board(
+        tmp_path,
+        pads=(
+            ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+            ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+            ("R10", "10", 10.0, 10.0, "smd", 1, "SIG"),
+        ),
+    )
+    assert gr._pads_connected_on_board(pcb, "SIG", "R1.1", "R2.1") is False
+    assert gr._pads_connected_on_board(pcb, "SIG", "R1.1", "R10.10") is False
+
+
+def test_missing_edge_clearance_refused(tmp_path: Path) -> None:
+    pro = _default_pro()
+    del pro["board"]["design_settings"]["rules"]["min_copper_edge_clearance"]
+    pcb = make_board(tmp_path, pro=pro)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "incomplete", prop
+    assert "min_copper_edge_clearance" in prop["reason"]
+
+
+def test_via_below_board_minimum_refused(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}],
+        via_size_mm=0.2,
+        via_drill_mm=0.1,
+        grid_mm=1.0,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "error", prop
+    assert "min_via_diameter" in prop["reason"]
+
+    prop2 = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}],
+        via_size_mm=0.5,
+        via_drill_mm=0.5,
+        grid_mm=1.0,
+        output_dir=tmp_path / "out2",
+    )
+    assert prop2["status"] == "error", prop2
+    assert "smaller than via_size_mm" in prop2["reason"]
+
+
+def test_self_check_fires_on_corrupted_via_layers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ko = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000020")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 9 0.5) (xy 11 0.5) (xy 11 19.5) (xy 9 19.5))))'
+    )
+    pcb = make_board(tmp_path, extra_nodes=(ko,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}],
+        grid_mm=1.0,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert prop["via_count"] >= 1
+
+    real_write = gr._write_plan
+
+    def corrupt_via_layers(src: Path, segs: list, vias: list, out_dir: Path) -> dict:
+        bad_vias = [{**v, "layers": ["F.Cu", "F.Cu"]} for v in vias]
+        return real_write(src, segs, bad_vias, out_dir)
+
+    monkeypatch.setattr(gr, "_write_plan", corrupt_via_layers)
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["ok"] is False
+    assert done["code"] == "write_not_verified"
+
+
+def test_self_check_fires_on_extra_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+
+    real_write = gr._write_plan
+
+    def add_extra_seg(src: Path, segs: list, vias: list, out_dir: Path) -> dict:
+        extra = {"start": [1.0, 1.0], "end": [2.0, 1.0], "width_mm": 0.25, "layer": "F.Cu", "net": "SIG"}
+        return real_write(src, [*segs, extra], vias, out_dir)
+
+    monkeypatch.setattr(gr, "_write_plan", add_extra_seg)
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["ok"] is False
+    assert done["code"] == "write_not_verified"
+
+
+def test_4layer_through_via_checks_unlisted_layers(tmp_path: Path) -> None:
+    # 4-layer board where route allows only F.Cu and In1.Cu, and B.Cu has a full vias not_allowed keepout.
+    # Because through-vias span all 4 layers, the router must NOT place a via through B.Cu.
+    ko_f = (
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000030")'
+        ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 9 0.5) (xy 11 0.5) (xy 11 19.5) (xy 9 19.5))))'
+    )
+    ko_b = (
+        '(zone (net 0) (net_name "") (layer "B.Cu") (uuid "99999999-0000-4000-8000-000000000031")'
+        ' (keepout (tracks allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+        ' (polygon (pts (xy 0.5 0.5) (xy 19.5 0.5) (xy 19.5 19.5) (xy 0.5 19.5))))'
+    )
+    sexp = f"""(kicad_pcb (version 20241229) (generator "pcbnew")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" signal)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+    (39 "F.Mask" user)
+    (35 "F.Paste" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "SIG")
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "eeeeeeee-0000-4000-8000-000000000001"))
+  (footprint "Test:Pad" (layer "F.Cu") (uuid "aaaaaaaa-0000-4000-8000-000000000001") (at 4 10)
+    (property "Reference" "R1" (at 0 -1.5 0) (layer "F.Mask") (uuid "bbbbbbbb-0000-4000-8000-000000000001"))
+    (pad "1" smd rect (at 0 0) (size 0.8 0.8) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "SIG") (uuid "dddddddd-0000-4000-8000-000000000001")))
+  (footprint "Test:Pad" (layer "F.Cu") (uuid "aaaaaaaa-0000-4000-8000-000000000002") (at 16 10)
+    (property "Reference" "R2" (at 0 -1.5 0) (layer "F.Mask") (uuid "bbbbbbbb-0000-4000-8000-000000000002"))
+    (pad "1" smd rect (at 0 0) (size 0.8 0.8) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "SIG") (uuid "dddddddd-0000-4000-8000-000000000002")))
+  {ko_f}
+  {ko_b}
+)"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    pcb = src_dir / "board.kicad_pcb"
+    write_layer.save(parse_string(sexp), pcb)
+    write_layer.save_project(_default_pro(), pcb.with_suffix(".kicad_pro"))
+
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "In1.Cu"]}],
+        grid_mm=1.0,
+        max_nodes=2000,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "no_path", prop
+    assert prop["via_count"] == 0
+
+
+def test_edge_cutout_avoided(tmp_path: Path) -> None:
+    from shapely.geometry import LineString, Polygon
+
+    slot = '(gr_rect (start 8 7) (end 12 13) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "eeeeeeee-0000-4000-8000-000000000002"))'
+    pcb = make_board(tmp_path, extra_nodes=(slot,))
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    cutout = Polygon([(8, 7), (12, 7), (12, 13), (8, 13)])
+    for s in _raw_segments(Path(done["output_pcb"])):
+        assert not LineString([s["start"], s["end"]]).intersects(cutout), s
+
+
+def test_kicad_dru_clearance_steers_route(tmp_path: Path) -> None:
+    pads = (
+        ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+        ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+        ("B1", "1", 10.0, 9.0, "smd", 2, "OTHER"),
+        ("B2", "1", 10.0, 11.0, "smd", 2, "OTHER"),
+    )
+    dru = '(version 1)\n(rule "wide_sig_other"\n  (constraint clearance (min 0.6mm))\n  (condition "A.NetName == \'SIG\' && B.NetName == \'OTHER\'"))\n'
+    pcb = make_board(tmp_path, pads=pads, pro=_default_pro(clearance=0.2, min_clearance=0.15), dru_text=dru)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert prop["segment_count"] > 1  # custom .kicad_dru forces detour around y=10 gap
+
+
+def test_start_direction_vector(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(
+        pcb,
+        [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"], "start_direction": [0, -1]}],
+        grid_mm=0.5,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    segs = _raw_segments(Path(done["output_pcb"]))
+    first = [s for s in segs if (4.0, 10.0) in (s["start"], s["end"])]
+    assert first, segs
+    other = first[0]["end"] if first[0]["start"] == (4.0, 10.0) else first[0]["start"]
+    assert abs(other[0] - 4.0) < 1e-6 and other[1] < 10.0, first[0]
+
+
+def test_multi_net_sequential_collision_avoidance(tmp_path: Path) -> None:
+    # Two crossing nets on F.Cu only: SIG goes horizontally y=10, OTHER goes vertically x=10.
+    # Sequential routing on F.Cu must route SIG first, then OTHER must find no_path (or detour) without crossing SIG!
+    pcb = make_board(
+        tmp_path,
+        pads=(
+            ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+            ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+            ("R3", "1", 10.0, 4.0, "smd", 2, "OTHER"),
+            ("R4", "1", 10.0, 16.0, "smd", 2, "OTHER"),
+        ),
+    )
+    prop = gr.propose_guided_route(
+        pcb,
+        [
+            {"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]},
+            {"net": "OTHER", "start": "R3.1", "end": "R4.1", "layers": ["F.Cu"]},
+        ],
+        grid_mm=1.0,
+        output_dir=tmp_path / "out",
+    )
+    assert prop["status"] == "proposed", prop
+    assert [r["net"] for r in prop["routed"]] == ["SIG", "OTHER"]
+    assert prop["no_path"] == []
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    from shapely.geometry import LineString
+
+    segs = _raw_segments(Path(done["output_pcb"]))
+    sig_lines = [LineString([s["start"], s["end"]]) for s in segs if s["net_id"] == 1]
+    other_lines = [LineString([s["start"], s["end"]]) for s in segs if s["net_id"] == 2]
+    assert sig_lines and other_lines
+    for sl in sig_lines:
+        for ol in other_lines:
+            assert not sl.intersects(ol), f"net SIG crossed OTHER: {sl} vs {ol}"
