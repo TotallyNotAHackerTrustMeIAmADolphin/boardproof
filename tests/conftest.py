@@ -39,6 +39,9 @@ from tests._cli_replay import pytest_unconfigure as pytest_unconfigure
 # Issue 451 item 3: an in-process memo of repeated netlist exports (BOARDPROOF_NO_NETLIST_MEMO=1 turns it off)
 from tests import _netlist_memo
 
+# Part of issue 650: an in-process memo of repeated kicad-cli run_erc calls (BOARDPROOF_NO_ERC_MEMO=1 turns it off)
+from tests import _erc_memo
+
 # Issue 678: the first import of the rung-1 project, run once per process and copied for each case
 from tests import _kept_import
 
@@ -56,6 +59,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", _krt.MARKER_HELP)
     _cli_replay.pytest_configure(config)
     config.addinivalue_line("markers", f"{_netlist_memo.MARKER}: the kicad-cli netlist export is never memoised in this test")
+    config.addinivalue_line("markers", f"{_erc_memo.MARKER}: the kicad-cli ERC run is never memoised in this test")
 
 
 def pytest_runtest_setup(item):
@@ -155,6 +159,22 @@ def _netlist_memo_marker(request):
     _netlist_memo.disabled_for_test = request.node.get_closest_marker(_netlist_memo.MARKER) is not None
     yield
     _netlist_memo.disabled_for_test = False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _erc_memo_installed():
+    from boardproof import kicad_cli
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(kicad_cli, "run_erc", _erc_memo.run_erc)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _erc_memo_marker(request):
+    _erc_memo.disabled_for_test = request.node.get_closest_marker(_erc_memo.MARKER) is not None
+    yield
+    _erc_memo.disabled_for_test = False
 
 
 @pytest.fixture(autouse=True)

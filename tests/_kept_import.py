@@ -23,13 +23,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from boardproof import checkpoint, kicad_cli, schematic_import, write_layer
-from tests import _netlist_memo, _test_times
+from tests import _erc_memo, _netlist_memo, _test_times
 from tests._fixture_copy import copy_fixture
 
 _WATCHED = (schematic_import, kicad_cli, write_layer, checkpoint)
-# conftest.py wraps these two for the session: the real function and that wrapper are both unpatched, anything else is not
+# conftest.py wraps these three for the session: the real function and that wrapper are both unpatched, anything else is not
 _MEMOISED = {
     (kicad_cli.__name__, "export_netlist"): (_netlist_memo._REAL_EXPORT, _netlist_memo.export_netlist),
+    (kicad_cli.__name__, "run_erc"): (_erc_memo._REAL_RUN_ERC, _erc_memo.run_erc),
     (schematic_import.__name__, "_kicad_cli_export"): (_netlist_memo._REAL_SI_EXPORT, _netlist_memo.si_export),
 }
 

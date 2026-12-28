@@ -45,7 +45,7 @@ _SNAPSHOT = {
     (m.__name__, k): v
     for m in _WATCHED
     for k, v in vars(m).items()
-    if (m, k) not in ((kicad_cli, "export_netlist"), (si, "_kicad_cli_export"))
+    if (m, k) not in ((kicad_cli, "export_netlist"), (kicad_cli, "run_erc"), (si, "_kicad_cli_export"))
 }
 
 _cache: dict[str, str] = {}  # key -> output text with the root's path forms as markers
