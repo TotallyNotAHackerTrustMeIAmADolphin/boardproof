@@ -9,6 +9,8 @@ edits. Two batch tools rename in one transaction over the whole sheet tree:
   ``/<sheet path>/<text>`` is a local label or hierarchical label with ``<text>`` on that sheet
   (the sheet path is the chain of sheet names; the root is ``/``), and a hierarchical label's
   sheet pins on the parent sheet symbols are renamed with it so the two sides stay in sync;
+  with ``follow_sheet_pins=True``, a sheet pin wired to a renamed local label and its matching
+  hierarchical label on the child sheet are renamed too;
   a name without a leading ``/`` is a global label or a power symbol's Value, on every sheet.
 - ``rename_ref``: a reference, every unit of the part on every sheet. KiCad reads the reference of
   a symbol from its instance data at the sheet use's path (``(instances (project (path .. (reference
@@ -34,14 +36,17 @@ reload-and-compare, ``os.replace``). Decision 4, the order of work for every cal
 5. only then the real write, one file after the other, every file reloaded and compared; a failure
    restores the files already written.
 
-Never touched: a project file, library, PCB. A net-class assignment or pattern of the project file
-that names the old net and would stop matching is refused (``net_rule_orphaned``); a custom rules
+Never touched: a library or PCB. The project file is touched only when ``update_net_rules=True`` and
+an exact-name ``netclass_patterns`` or dict ``netclass_assignments`` entry must be updated, written
+through ``write_layer.save_project`` with reload-and-diff self-check. A net-class assignment or
+pattern that would stop matching and is not updated is refused (``net_rule_orphaned``); a custom rules
 file that mentions the old net name is reported as a warning. The board keeps its old names until it
 is updated from the schematic.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import tempfile
@@ -71,6 +76,11 @@ class Session:
     news: dict[Path, SExp]
     changed: dict[Path, set[str]] = field(default_factory=dict)   # file -> uuids of nodes changed in place
     original_bytes: dict[Path, bytes] = field(default_factory=dict)  # each sheet as read, for a byte-exact restore
+    pro_path: Path | None = None
+    pro_original_bytes: bytes | None = None
+    pro_original_data: dict[str, Any] | None = None
+    pro_new_data: dict[str, Any] | None = None
+    pro_changed: bool = False
 
     def touch(self, file: Path, node: SExp) -> None:
         self.changed.setdefault(file, set()).add(se._uuid(node))
@@ -264,6 +274,211 @@ def _find_targets(session: Session, names: dict[str, str], prefix: str, text: st
     return out
 
 
+def _wire_reachable_keys(root: SExp, seeds: list[tuple[float, float]]) -> set[tuple[float, float]]:
+    """Raw (x, y) grid keys reachable from ``seeds`` along wire segments on ``root``."""
+    adj: dict[tuple[float, float], list[tuple[float, float]]] = {}
+    for wire in _kids(root, "wire"):
+        ends = se._wire_ends(wire)
+        if len(ends) < 2:
+            continue
+        keys = [se._key(x, y) for x, y in ends]
+        for a, b in zip(keys[:-1], keys[1:], strict=True):
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+    seen: set[tuple[float, float]] = set()
+    stack = [se._key(x, y) for x, y in seeds]
+    while stack:
+        pt = stack.pop()
+        if pt in seen:
+            continue
+        seen.add(pt)
+        stack.extend(adj.get(pt, ()))
+    return seen
+
+
+def _follow_sheet_pins(session: Session, targets: list[_Target]) -> list[_Target]:
+    """Find sheet pin + child hierarchical label pairs wired to local labels in ``targets``.
+
+    Reads raw ``(at x y)`` coordinates and wire segment endpoints. Refuses when a wired sheet
+    symbol points outside the tree or to a sheet file used by more than one sheet symbol.
+    """
+    tree = session.tree
+    labels_by_file: dict[Path, list[_Target]] = {}
+    for t in targets:
+        if t.kind == "label":
+            labels_by_file.setdefault(t.file, []).append(t)
+    existing_ids = {id(t.node) for t in targets}
+    extra: list[_Target] = []
+    for file, label_targets in labels_by_file.items():
+        root = session.news[file]
+        seeds = [se._at(t.node)[:2] for t in label_targets]
+        reachable = _wire_reachable_keys(root, seeds)
+        for sheet in _kids(root, "sheet"):
+            matched_pins = [p for p in _kids(sheet, "pin") if se._key(*se._at(p)[:2]) in reachable]
+            if not matched_pins:
+                continue
+            child = _sheet_file(tree, file, sheet)
+            if child is None:
+                raise SheetAuthoringError(
+                    "sheet_path_unresolved",
+                    f"follow_sheet_pins: sheet symbol {se._uuid(sheet)} on {tree.rel(file)} points outside the project tree; nothing was written",
+                )
+            uses = [p for f, p in tree.uses if f.resolve() == child]
+            if len(uses) > 1:
+                raise SheetAuthoringError(
+                    "sheet_used_more_than_once",
+                    f"follow_sheet_pins: {child.name} is used by {len(uses)} sheet symbols, so renaming its hierarchical label "
+                    "would rename it for every use; nothing was written",
+                )
+            child_root = session.news[child]
+            for pin in matched_pins:
+                pin_name = pin.get_string(0)
+                if id(pin) not in existing_ids:
+                    extra.append(_Target(file, pin, "sheet_pin", pin_name, sheet))
+                    existing_ids.add(id(pin))
+                for hier in _kids(child_root, "hierarchical_label"):
+                    if _same(hier.get_string(0), pin_name) and id(hier) not in existing_ids:
+                        extra.append(_Target(child, hier, "hierarchical_label", pin_name))
+                        existing_ids.add(id(hier))
+    return extra
+
+
+def _literal_net_pattern_ok(net: str) -> bool:
+    """True when ``net`` is safe to store as an exact-match KiCad netclass pattern."""
+    return (
+        bool(net)
+        and board_rules._pattern_syntax_problem(net) is None
+        and not any(ch in board_rules._SPECIAL for ch in net)
+    )
+
+
+def _plan_project_rule_updates(
+    session: Session,
+    mapping: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Plan exact-name edits to ``netclass_patterns`` and dict ``netclass_assignments`` in ``.kicad_pro``.
+
+    Returns ``(updated_rules, remaining_orphaned)``. Only updates exact-match ``pattern == old``
+    entries when ``new_net`` is a safe literal pattern, and dict ``netclass_assignments`` entries
+    in a single pass (supporting swaps without overwriting un-renamed keys). Non-exact patterns
+    and list-format assignments are left in ``remaining_orphaned`` so the caller refuses honestly
+    unless ``allow_orphaned_net_rules`` is true.
+    """
+    pro = session.tree.root.resolve().with_suffix(".kicad_pro")
+    if not pro.is_file():
+        return [], []
+    orig_bytes = pro.read_bytes()
+    try:
+        orig_data = board_rules._read_project(pro)
+    except (OSError, ValueError) as exc:
+        raise SheetAuthoringError(
+            "project_file_unreadable",
+            f"{pro.name} cannot be read as JSON ({exc}); the net rules cannot be updated; nothing was written",
+        ) from exc
+    if not isinstance(orig_data, dict):
+        raise SheetAuthoringError(
+            "project_file_unreadable",
+            f"{pro.name} root JSON value is not an object; the net rules cannot be updated; nothing was written",
+        )
+    new_data = copy.deepcopy(orig_data)
+    settings = new_data.get("net_settings")
+    if not isinstance(settings, dict):
+        return [], []
+
+    updated: list[dict[str, Any]] = []
+    remaining: list[dict[str, str]] = []
+    changed = False
+
+    # netclass_patterns: update only exact-name entries where new_net is a safe literal.
+    patterns = settings.get("netclass_patterns")
+    if isinstance(patterns, list):
+        kept_pairs = {
+            (str(e.get("netclass", "")), e.get("pattern"))
+            for e in patterns
+            if isinstance(e, dict)
+            and isinstance(e.get("pattern"), str)
+            and not (e["pattern"] in mapping and mapping[e["pattern"]] != e["pattern"])
+        }
+        new_patterns: list[Any] = []
+        patterns_changed = False
+        for entry in patterns:
+            if not (isinstance(entry, dict) and isinstance(entry.get("pattern"), str)):
+                new_patterns.append(entry)
+                continue
+            pat = entry["pattern"]
+            klass = str(entry.get("netclass", ""))
+            if pat in mapping and mapping[pat] != pat:
+                new_net = mapping[pat]
+                if not _literal_net_pattern_ok(new_net):
+                    remaining.append({"rule": "netclass_pattern", "pattern": pat, "netclass": klass, "net": pat})
+                    new_patterns.append(entry)
+                    continue
+                if (klass, new_net) in kept_pairs:
+                    # Target already has this exact rule; drop the orphaned duplicate entry.
+                    updated.append({"rule": "netclass_pattern", "netclass": klass, "from": pat, "to": new_net, "deduplicated": True})
+                    patterns_changed = True
+                    continue
+                kept_pairs.add((klass, new_net))
+                entry["pattern"] = new_net
+                updated.append({"rule": "netclass_pattern", "netclass": klass, "from": pat, "to": new_net})
+                patterns_changed = True
+                new_patterns.append(entry)
+            else:
+                new_patterns.append(entry)
+        if patterns_changed:
+            settings["netclass_patterns"] = new_patterns
+            changed = True
+
+    # netclass_assignments: single-pass dict key rename (handles swaps cleanly).
+    raw_assign = settings.get("netclass_assignments")
+    if isinstance(raw_assign, dict):
+        renamed_keys = {k: mapping[k] for k in raw_assign if k in mapping and mapping[k] != k}
+        if renamed_keys:
+            new_assign: dict[str, Any] = {}
+            for k, v in raw_assign.items():
+                if k in renamed_keys:
+                    new_net = renamed_keys[k]
+                    if new_net in raw_assign and new_net not in renamed_keys:
+                        # Target net already has its own assignment; keep target's assignment untouched and report removal.
+                        updated.append({"rule": "netclass_assignment", "from": k, "to": new_net, "deduplicated": True})
+                        changed = True
+                        continue
+                    new_assign[new_net] = v
+                    updated.append({"rule": "netclass_assignment", "from": k, "to": new_net})
+                    changed = True
+                else:
+                    new_assign[k] = v
+            settings["netclass_assignments"] = new_assign
+    elif isinstance(raw_assign, list):
+        for item in raw_assign:
+            name = str(item.get("netname", item)) if isinstance(item, dict) else str(item)
+            if name in mapping and mapping[name] != name:
+                remaining.append({"rule": "netclass_assignment", "net": name})
+
+    if changed:
+        session.pro_path = pro
+        session.pro_original_bytes = orig_bytes
+        session.pro_original_data = orig_data
+        session.pro_new_data = new_data
+        session.pro_changed = True
+    return updated, remaining
+
+
+def _verify_project_data(orig_data: dict[str, Any], new_data: dict[str, Any], reloaded: Any) -> list[str]:
+    """Self-check a written ``.kicad_pro``: reloaded JSON equals ``new_data`` and only net rules changed."""
+    problems: list[str] = []
+    if reloaded != new_data:
+        problems.append("reloaded project file JSON does not match the intended update")
+        return problems
+    # Confirm nothing outside net_settings.netclass_patterns / netclass_assignments changed.
+    allowed = {"/net_settings/netclass_patterns", "/net_settings/netclass_assignments"}
+    diffs = board_rules._leaf_diff(orig_data, reloaded)
+    for d in diffs:
+        if not any(d == a or d.startswith(a + "[") or d.startswith(a + "/") for a in allowed):
+            problems.append(f"unexpected project file change at {d}")
+    return problems
+
+
 def _check_net_text(new: str, where: str) -> None:
     if "/" in new:
         raise SheetAuthoringError("invalid_spec", f"{where} {new!r} holds a slash; give the new name without a sheet path (the scope of the net stays what it is)")
@@ -294,7 +509,16 @@ def _staged_files(session: Session) -> None:
                                   interface_problems=fresh[:MAX_LISTED])
 
 
-def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allow_orphaned: bool, before: dict[str, frozenset]) -> dict[str, Any]:
+def _plan_nets(
+    session: Session,
+    specs: list[tuple[str, str]],
+    merge: bool,
+    allow_orphaned: bool,
+    before: dict[str, frozenset],
+    *,
+    follow_sheet_pins: bool = False,
+    update_net_rules: bool = False,
+) -> dict[str, Any]:
     names = _name_paths(session)
     olds = {o for o, _n in specs}
     assignments, patterns, dru_text = _project_rules(session.tree)
@@ -328,6 +552,8 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
                 "no_label_carries_net",
                 f"{where}: no label, hierarchical label, global label or power symbol with the text {text!r} carries {old!r} "
                 "(a net can be named by a pin: a hidden power pin, or a pin of the same name tied by KiCad); renaming it would need the symbol changed; nothing was written")
+        if follow_sheet_pins and prefix:
+            targets.extend(_follow_sheet_pins(session, targets))
         renamed_away = new_net in olds
         exists_as = new_net in before and not renamed_away
         probe = _find_targets(session, names, prefix, new, count_only=True)
@@ -356,11 +582,30 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
         if dru_text and old in dru_text:
             warnings.append({"code": "rules_file_mentions_net", "net": old, "note": f"the custom rules file ({session.tree.root.with_suffix('.kicad_dru').name}) mentions {old!r}; check it after the rename"})
         rows.append({"old": old, "new": new_net, "merge": merging, "targets": targets, "pins_joined": sorted(f"{r}.{p}" for r, p in before.get(new_net, ())) if merging else []})
+    updated_rules: list[dict[str, Any]] = []
+    has_renamed_assignment = any(a in mapping and mapping[a] != a for a in assignments)
+    if update_net_rules and (orphaned or has_renamed_assignment):
+        updated_rules, remaining = _plan_project_rule_updates(session, mapping)
+        updated_pat_from = {u["from"] for u in updated_rules if u["rule"] == "netclass_pattern"}
+        updated_assign_from = {u["from"] for u in updated_rules if u["rule"] == "netclass_assignment"}
+        orphaned = [
+            o for o in orphaned
+            if not (o["rule"] == "netclass_pattern" and o["pattern"] in updated_pat_from)
+            and not (o["rule"] == "netclass_assignment" and o["net"] in updated_assign_from)
+        ]
+        for r in remaining:
+            if r not in orphaned:
+                orphaned.append(r)
     if orphaned and not allow_orphaned:
+        hint = (
+            "update_net_rules only rewrites exact-name netclass_patterns and dict netclass_assignments entries. "
+            if update_net_rules
+            else "Pass update_net_rules true to rewrite exact-name rules, "
+        )
         raise SheetAuthoringError(
             "net_rule_orphaned",
             f"the project file has {len(orphaned)} net-class rule(s) that name the old net and would stop matching the new name: {orphaned[0]}; "
-            "this tool does not edit the project file. Change the rule first, or repeat with allow_orphaned_net_rules true to rename anyway and leave the rule orphaned; nothing was written",
+            f"{hint}change the rule first, or repeat with allow_orphaned_net_rules true to rename anyway and leave the rule orphaned; nothing was written",
             orphaned_rules=orphaned[:MAX_LISTED])
     if orphaned:
         warnings.append({"code": "net_rule_orphaned", "rules": orphaned[:MAX_LISTED], "note": "these rules no longer match; fix them in KiCad's board setup"})
@@ -374,7 +619,7 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
     for row in rows:
         listed = []
         for t in row["targets"]:
-            text, new_text = _scope(row["old"])[1], _scope(row["new"])[1]
+            new_text = _scope(row["new"])[1]
             node = t.node if t.kind != "power_symbol" else se._property(t.node, "Value")
             index = 1 if t.kind == "power_symbol" else 0
             try:
@@ -382,9 +627,9 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
             except write_layer.InvalidStringError as exc:
                 raise SheetAuthoringError("invalid_spec", f"the name {new_text!r} cannot be written: {exc}") from exc
             session.touch(t.file, t.owner or t.node)
-            listed.append({"sheet": session.tree.rel(t.file), "kind": t.kind, "uuid": se._uuid(t.node), "from": text, "to": new_text})
+            listed.append({"sheet": session.tree.rel(t.file), "kind": t.kind, "uuid": se._uuid(t.node), "from": t.old, "to": new_text})
         row["targets"] = listed
-    return {"rows": rows, "mapping": mapping, "warnings": warnings}
+    return {"rows": rows, "mapping": mapping, "warnings": warnings, "updated_net_rules": updated_rules}
 
 
 def _expected_nets(before: dict[str, frozenset], mapping: dict[str, str]) -> dict[str, frozenset]:
@@ -426,37 +671,78 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
     files = sorted({f.resolve() for f in tree.files})
     if path.resolve() not in files:
         raise SheetAuthoringError("parent_not_in_tree", f"{path.name} is not reached from the root sheet {root.name}", **tree.report())
-    with write_layer.path_lock(files):
+    pro_candidate = tree.root.resolve().with_suffix(".kicad_pro")
+    lock_files = sorted({*files, pro_candidate}) if pro_candidate.is_file() else files
+    with write_layer.path_lock(lock_files):
         session = _session(tree)
         before_nets, before_components = _nets_and_components(tree, None)
         report = plan(session, before_nets, before_components)
         _staged_files(session)
         changed_files = sorted(session.changed, key=lambda f: tree.rel(f))
-        if not dry_run:
-            write_layer.check_writable(*changed_files)
-            write_layer.check_not_read_only(*changed_files)
+        pro_changed = session.pro_changed and session.pro_path is not None and session.pro_new_data is not None and session.pro_original_data is not None
+        if pro_changed:
+            problems = _verify_project_data(session.pro_original_data, session.pro_new_data, session.pro_new_data)
+            if problems:
+                raise SheetAuthoringError("write_not_verified", "project file staged check failed: " + "; ".join(_first(problems)) + "; nothing was written")
+        write_targets = [*changed_files, session.pro_path] if pro_changed else changed_files
+        if not dry_run and write_targets:
+            write_layer.check_writable(*write_targets)
+            write_layer.check_not_read_only(*write_targets)
         report["verify"](session, changed_files, before_nets, before_components)
         result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, "dry_run": dry_run, **report["result"]}
-        result["files_changed"] = [tree.rel(f) for f in changed_files]
-        if dry_run or not changed_files:
-            if not changed_files:
+        result["files_changed"] = [tree.rel(f) for f in write_targets]
+        if dry_run or not write_targets:
+            if not write_targets:
                 result["note"] = "nothing to change; nothing was written"
             return result
-        written: list[Path] = []
+        written: list[tuple[Path, bytes]] = []
         try:
             for file in changed_files:
                 write_layer.save(session.news[file], file, verify=se._expected_verify(session.news[file]))
-                written.append(file)
+                written.append((file, session.original_bytes[file]))
+            if pro_changed:
+                pro_path = session.pro_path
+                orig_pro = session.pro_original_data
+                new_pro = session.pro_new_data
+
+                def _check_pro(temp: Path) -> None:
+                    try:
+                        reloaded = json.loads(temp.read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as exc:
+                        raise SheetAuthoringError("write_not_verified", f"{pro_path.name} did not parse back as JSON ({exc}); nothing was written") from exc
+                    pro_problems = _verify_project_data(orig_pro, new_pro, reloaded)
+                    if pro_problems:
+                        raise SheetAuthoringError("write_not_verified", f"{pro_path.name} failed self-check: " + "; ".join(_first(pro_problems)) + "; nothing was written")
+
+                write_layer.save_project(new_pro, pro_path, verify=_check_pro)
+                written.append((pro_path, session.pro_original_bytes))
             for file in changed_files:
                 if write_layer.serialise(write_layer.load(file), compact=True) != write_layer.serialise(session.news[file], compact=True):
                     raise SheetAuthoringError("write_not_verified", f"check reload_equals_serialised: {file.name} does not read back as the edited tree; the files written so far are being restored")
+            if pro_changed:
+                try:
+                    reloaded = json.loads(session.pro_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise SheetAuthoringError("write_not_verified", f"check reload_equals_serialised: {session.pro_path.name} did not parse back as JSON ({exc}); the files written so far are being restored") from exc
+                pro_problems = _verify_project_data(session.pro_original_data, session.pro_new_data, reloaded)
+                if pro_problems:
+                    raise SheetAuthoringError("write_not_verified", f"{session.pro_path.name} does not read back as the edited rules; the files written so far are being restored")
         except BaseException as failure:
             not_restored: list[str] = []
-            for file in written:
+            for file, data in written:
                 try:
-                    # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
-                    data = session.original_bytes[file]
-                    write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
+                    if pro_changed and file == session.pro_path:
+                        orig_pro = session.pro_original_data
+
+                        def _check_restored_pro(temp: Path, orig: dict[str, Any] = orig_pro, name: str = file.name) -> None:
+                            restored = json.loads(temp.read_text(encoding="utf-8"))
+                            if restored != orig:
+                                raise SheetAuthoringError("write_not_verified", f"{name} did not restore to its original JSON")
+
+                        write_layer.save_project(orig_pro, file, verify=_check_restored_pro)
+                    else:
+                        # Hard rule 1 holds: these are the bytes this call read under its path_lock, put back unchanged.
+                        write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
                 except Exception:  # noqa: BLE001 - reported below, never swallowed
                     not_restored.append(tree.rel(file))
             if not_restored:
@@ -483,15 +769,40 @@ def _guarded(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[st
         return sheet_authoring.kicad_cli_refusal(exc, sch_path)
 
 
-def rename_net(sch_path: str, renames: list[dict], root_sch: str | None = None, *, merge: bool = False,
-               allow_orphaned_net_rules: bool = False, dry_run: bool = False) -> dict[str, Any]:
+def rename_net(
+    sch_path: str,
+    renames: list[dict],
+    root_sch: str | None = None,
+    *,
+    merge: bool = False,
+    allow_orphaned_net_rules: bool = False,
+    follow_sheet_pins: bool = False,
+    update_net_rules: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
     """Rename nets: every label, hierarchical label with its sheet pins, global label and power symbol value that names them."""
 
     def plan(session: Session, before: dict[str, frozenset], before_components: list[dict]) -> dict[str, Any]:
-        if not isinstance(merge, bool) or not isinstance(allow_orphaned_net_rules, bool):
-            raise SheetAuthoringError("invalid_spec", "merge and allow_orphaned_net_rules must be true or false")
+        if (
+            not isinstance(merge, bool)
+            or not isinstance(allow_orphaned_net_rules, bool)
+            or not isinstance(follow_sheet_pins, bool)
+            or not isinstance(update_net_rules, bool)
+        ):
+            raise SheetAuthoringError(
+                "invalid_spec",
+                "merge, allow_orphaned_net_rules, follow_sheet_pins and update_net_rules must be true or false",
+            )
         specs = _specs(renames, "renames")
-        planned = _plan_nets(session, specs, merge, allow_orphaned_net_rules, before)
+        planned = _plan_nets(
+            session,
+            specs,
+            merge,
+            allow_orphaned_net_rules,
+            before,
+            follow_sheet_pins=follow_sheet_pins,
+            update_net_rules=update_net_rules,
+        )
         mapping = {o: n for o, n in planned["mapping"].items() if o != n}
 
         def verify(sess: Session, changed: list[Path], b_nets: dict[str, frozenset], b_comp: list[dict]) -> None:
@@ -518,6 +829,8 @@ def rename_net(sch_path: str, renames: list[dict], root_sch: str | None = None, 
         else:
             body["connectivity"] = {"changed": False, "note": "the netlist after equals the netlist before with the nets renamed"}
         body["connectivity"]["nets_before"] = len(before)
+        if planned["updated_net_rules"]:
+            body["updated_net_rules"] = planned["updated_net_rules"]
         if planned["warnings"]:
             body["warnings"] = planned["warnings"]
         body["note"] = "the board keeps its old net names until it is updated from the schematic"

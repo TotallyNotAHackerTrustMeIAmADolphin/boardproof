@@ -1083,3 +1083,27 @@ def test_the_bus_vector_sentence_is_true_with_and_without_its_exception(tmp_path
     star = board_rules.propose_board_rules(
         board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": ["*"]}], output_dir=tmp_path / "out")
     assert star.get("bus_net") != "D[0..1]", star
+
+
+# Issue 458 item 7: uncompilable regex patterns have NO substring fallback in KiCad 10.0.9;
+# they match only as a literal / wildcard, and board_rules agrees on allowlisted patterns while
+# refusing non-allowlisted ones with UnsupportedNetclassPattern.
+@pytest.mark.parametrize(
+    ("pattern", "nets"),
+    [
+        ("+3V3", ["+3V3", "3V3", "X+3V3", "+3V3X", "X+3V3X"]),
+        ("(AB", ["(AB", "X(AB", "(ABX", "X(ABX", "AB"]),
+        ("AB)", ["AB)", "XAB)", "AB)X", "XAB)X", "AB"]),
+        ("^(AB$", ["^(AB$", "X^(AB$X", "(AB", "AB"]),
+        ("^+3V3$", ["^+3V3$", "X^+3V3$X", "+3V3", "3V3"]),
+        ("NET(1", ["NET(1", "XNET(1", "NET(1X", "XNET(1X"]),
+    ],
+)
+def test_uncompilable_allowlisted_patterns_have_no_substring_fallback(tmp_path, kicad_python, pattern, nets) -> None:
+    board = _project(tmp_path / "proj", GOLDEN, [("HIT", 0, (), {"track_width": 0.4})], [("HIT", pattern)])
+    kicad = _kicad(board, nets)
+    for net in nets:
+        assert board_rules._pattern_syntax_problem(pattern) is None
+        expected = "HIT" if board_rules._pattern_matches(pattern, net) else "Default"
+        assert kicad[net]["name"] == expected, (pattern, net, kicad[net])
+

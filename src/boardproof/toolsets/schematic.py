@@ -4880,6 +4880,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def rename_net(
         sch_path: str, renames: list[dict], merge: bool = False, allow_orphaned_net_rules: bool = False,
+        follow_sheet_pins: bool = False, update_net_rules: bool = False,
         dry_run: bool = False, root_sch: str | None = None,
     ) -> dict:
         """Rename nets in one call, with every place that carries the name changed in the same transaction over the
@@ -4899,20 +4900,28 @@ def build(mcp: MCPServer) -> list[str]:
         What changes, by scope. A name without a leading slash: every global label with that text and every power
         symbol whose Value is that text, on every sheet. `/<path>/<text>`: the local labels and hierarchical labels
         with that text on that sheet, and, for a hierarchical label, the sheet pins of that name on every sheet
-        symbol that uses the sheet's file. A sheet pin that is only wired to a renamed label keeps its own name (the
-        net is named by the label). KiCad joins a local label and a global label of the same text, so a rename
+        symbol that uses the sheet's file. A sheet pin that is only wired to a renamed label keeps its own name
+        unless follow_sheet_pins is true, which also renames each wired sheet pin and its matching hierarchical
+        label on the child sheet (following raw coordinates and wire segment endpoints, not mid-segment
+        T-junctions; refusing reused sheets with sheet_used_more_than_once). KiCad joins a local label
+        and a global label of the same text, so a rename
         that would leave them apart is refused as write_not_verified by the netlist comparison. A label text
         with a slash, typed as A/B or stored as A{slash}B, is named /A{slash}B in the netlist and is renamed by that
         name. A sheet file used by more than one sheet symbol cannot have a local name renamed
         for one use only and is refused (sheet_used_more_than_once). Every touched object keeps its uuid, position and
-        effects; the project file, the libraries and the board are never touched.
+        effects; the libraries and the board are never touched, and the project file is touched only when
+        update_net_rules is true and an exact-name net rule must be updated.
 
         The name must be free: when the new name already exists (a net of the netlist, or a label or power symbol
         of that text in the scope) the call is refused with name_exists, naming the existing net and its pins. merge
         true is the explicit way to join: the two nets become one, which CHANGES CONNECTIVITY, and the result says so
         under connectivity.merged (from, into, pins_joined); without merge connectivity never changes. A net-class
         assignment or pattern of the project file that names the old net and would stop matching the new name is
-        refused (net_rule_orphaned, rules listed), because the project file is not edited here;
+        refused (net_rule_orphaned, rules listed) unless update_net_rules or allow_orphaned_net_rules is true.
+        update_net_rules true updates exact-name netclass_patterns (when the new name has no wildcard or regex
+        special characters) and dict netclass_assignments entries through write_layer.save_project with JSON
+        reload-and-diff self-check; non-exact regex or wildcard patterns still refuse with net_rule_orphaned unless
+        allow_orphaned_net_rules is true.
         allow_orphaned_net_rules true renames anyway and lists the orphaned rules as a warning. A pattern that
         matches the new name but not the old one is a warning (net_rule_gained): the net joins that class on the
         board. Patterns are read as KiCad reads them: a pattern matches as a wildcard (* and ?) or as an anchored
@@ -4926,19 +4935,25 @@ def build(mcp: MCPServer) -> list[str]:
         any other difference refuses the call (write_not_verified, the sheet unchanged, differences listed). Every
         node of every sheet the call did not select is checked unchanged, no sheet pin and hierarchical label may
         disagree that did not before, and every written file is reloaded and compared before it replaces the
-        original; if a write fails the files already written are restored byte for byte
+        original; if a write fails, written sheets are restored byte for byte (and a written project file is
+        restored through write_layer.save_project)
         and a file that could not be restored is named in restore_failed. dry_run true runs all
         of this and writes nothing (would_rename). sch_path is any sheet of the project; root_sch names the root
         sheet when it cannot be found. Returns renamed (per net: old, new, merge, targets with sheet, kind,
         uuid, from, to), count,
-        connectivity, files_changed, warnings and written.
+        connectivity, files_changed, warnings, updated_net_rules (when any) and written.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
         from boardproof import sheet_rename
 
-        return sheet_rename.rename_net(sch_path, renames, root_sch, merge=merge, allow_orphaned_net_rules=allow_orphaned_net_rules, dry_run=dry_run)
+        return sheet_rename.rename_net(
+            sch_path, renames, root_sch,
+            merge=merge, allow_orphaned_net_rules=allow_orphaned_net_rules,
+            follow_sheet_pins=follow_sheet_pins, update_net_rules=update_net_rules,
+            dry_run=dry_run,
+        )
 
     def rename_ref(sch_path: str, renames: list[dict], dry_run: bool = False, root_sch: str | None = None) -> dict:
         """Rename references in one call over the whole sheet tree: every unit of a multi-unit part, on every sheet,

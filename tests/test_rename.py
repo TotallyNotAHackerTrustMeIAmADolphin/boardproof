@@ -824,3 +824,302 @@ def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tool, spec
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert sch in saved  # the sheet was written before the failure
     assert sch.read_bytes() == before
+
+
+# --------------------------------------------------------------------------- issue 458: follow_sheet_pins
+
+
+def test_follow_sheet_pins_renames_sheet_pin_and_hier_label(root, tools):
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "I2C_SDA"}], follow_sheet_pins=True)
+    assert result["ok"] is True and result["written"] is True, result
+    assert _texts(root, "label") == ["I2C_SDA", "I2C_SDA"]
+    assert _pins(root) == ["CLK", "I2C_SDA"]
+    assert sorted(_texts(_sub(root), "hierarchical_label")) == ["CLK", "I2C_SDA"]
+    assert sorted(result["files_changed"]) == ["demo.kicad_sch", "sub.kicad_sch"]
+    assert F.nets(root) == {
+        "/I2C_SDA": ["R1.2", "R10.1"],
+        "/Sub/CLK": ["R3.2"],
+        "/Sub/LOC": ["R10.2"],
+        "GL": ["R2.1", "R3.1"],
+        "VCC": ["R1.1"],
+        "unconnected-(R2-Pad2)": ["R2.2"],
+    }
+
+
+def test_follow_sheet_pins_dry_run_writes_nothing(root, tools):
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "I2C_SDA"}], follow_sheet_pins=True, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["dry_run"] is True, result
+    kinds = {t["kind"] for t in result["would_rename"][0]["targets"]}
+    assert kinds == {"label", "sheet_pin", "hierarchical_label"}
+    assert F.snapshot(root) == before
+
+
+def test_follow_sheet_pins_follows_wire_segments_and_mismatched_pin_name(root, tools):
+    # Add a wire from sheet pin CLK to a local label ROOT_CLK at the far end.
+    top = write_layer.load(root)
+    sheet = next(c for c in top.children if not c.is_atom and c.name == "sheet")
+    clk_pin = next(p for p in sheet.find_children("pin") if p.get_string(0) == "CLK")
+    px, py, _a = sheet_editing._at(clk_pin)
+    end_x = round(px + 5.08, 4)
+    added = tools["add_wires"](str(root), [{"p1": [px, py], "p2": [end_x, py], "snap": False}])
+    assert added["status"] == "ok", added
+    assert tools["add_labels"](str(root), [{"kind": "label", "x": end_x, "y": py, "text": "ROOT_CLK", "snap": False, "stub": False}])["status"] == "ok"
+    result = tools["rename_net"](str(root), [{"old": "/ROOT_CLK", "new": "EXT_CLK"}], follow_sheet_pins=True)
+    assert result["ok"] is True and result["written"] is True, result
+    assert _pins(root) == ["EXT_CLK", "SDA"]
+    assert sorted(_texts(_sub(root), "hierarchical_label")) == ["EXT_CLK", "SDA"]
+    targets = {(t["kind"], t["from"], t["to"]) for t in result["renamed"][0]["targets"]}
+    assert ("sheet_pin", "CLK", "EXT_CLK") in targets
+    assert ("hierarchical_label", "CLK", "EXT_CLK") in targets
+    assert F.nets(root)["/EXT_CLK"] == ["R3.2"]
+
+
+def test_follow_sheet_pins_refuses_reused_sheet(root, tools):
+    top = write_layer.load(root)
+    sheet = next(c for c in top.children if not c.is_atom and c.name == "sheet")
+    twin = copy.deepcopy(sheet)
+    write_layer.set_string(twin.find_children("uuid")[0], 0, "00000000-0000-0000-0000-000000000099")
+    write_layer.set_string(sheet_editing._property(twin, "Sheetname"), 1, "Sub2")
+    sheet_editing._set_at(twin, 152.4, 50.8)
+    top.children.insert(top.children.index(sheet) + 1, twin)
+    write_layer.save(top, root)
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "I2C_SDA"}], follow_sheet_pins=True)
+    _refuses(result, "sheet_used_more_than_once", before, root)
+
+
+def test_follow_sheet_pins_and_update_net_rules_reject_non_bool(root, tools):
+    before = F.snapshot(root)
+    for kw in ({"follow_sheet_pins": "yes"}, {"update_net_rules": 1}):
+        result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], **kw)
+        _refuses(result, "invalid_spec", before, root)
+
+
+# --------------------------------------------------------------------------- issue 458: update_net_rules
+
+
+def test_update_net_rules_updates_exact_pattern_and_assignment(root, tools):
+    _set_project(
+        root,
+        netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}, {"netclass": "Other", "pattern": "/Sub/LOC"}],
+        netclass_assignments={"/SDA": "Fast", "/Sub/LOC": "Other"},
+    )
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    assert result["ok"] is True and result["written"] is True, result
+    assert "demo.kicad_pro" in result["files_changed"]
+    assert result["updated_net_rules"] == [
+        {"rule": "netclass_pattern", "netclass": "Fast", "from": "/SDA", "to": "/DATA"},
+        {"rule": "netclass_assignment", "from": "/SDA", "to": "/DATA"},
+    ]
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_patterns"] == [
+        {"netclass": "Fast", "pattern": "/DATA"},
+        {"netclass": "Other", "pattern": "/Sub/LOC"},
+    ]
+    assert pro["net_settings"]["netclass_assignments"] == {"/DATA": "Fast", "/Sub/LOC": "Other"}
+    assert F.nets(root)["/DATA"] == ["R1.2", "R10.1"]
+
+
+def test_update_net_rules_handles_swap_cleanly(root, tools):
+    _set_project(
+        root,
+        netclass_patterns=[{"netclass": "Fast", "pattern": "/Sub/CLK"}, {"netclass": "Fast", "pattern": "/Sub/LOC"}],
+        netclass_assignments={"/Sub/CLK": "Fast", "/Sub/LOC": "Slow"},
+    )
+    result = tools["rename_net"](
+        str(root),
+        [{"old": "/Sub/CLK", "new": "LOC"}, {"old": "/Sub/LOC", "new": "CLK"}],
+        update_net_rules=True,
+    )
+    assert result["ok"] is True and result["written"] is True, result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_patterns"] == [
+        {"netclass": "Fast", "pattern": "/Sub/LOC"},
+        {"netclass": "Fast", "pattern": "/Sub/CLK"},
+    ]
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/LOC": "Fast", "/Sub/CLK": "Slow"}
+
+
+def test_update_net_rules_refuses_non_exact_regex_or_wildcard_pattern(root, tools):
+    for pat in ("/SD*", "/S.A"):
+        _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": pat}])
+        before = F.snapshot(root)
+        result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+        _refuses(result, "net_rule_orphaned", before, root)
+        assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": pat, "netclass": "Fast", "net": "/SDA"}]
+
+
+def test_update_net_rules_refuses_new_name_with_regex_special_chars(root, tools):
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA+1"}], update_net_rules=True)
+    _refuses(result, "net_rule_orphaned", before, root)
+
+
+def test_update_net_rules_dry_run_writes_nothing(root, tools):
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["dry_run"] is True, result
+    assert "demo.kicad_pro" in result["files_changed"]
+    assert result["updated_net_rules"] == [{"rule": "netclass_pattern", "netclass": "Fast", "from": "/SDA", "to": "/DATA"}]
+    assert F.snapshot(root) == before
+
+
+def test_update_net_rules_corrupted_project_write_fires_write_not_verified(root, tools, monkeypatch):
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+    real_save_project = write_layer.save_project
+
+    def corrupt_save(data, path, *, verify=None):
+        bad = copy.deepcopy(data)
+        bad["net_settings"]["netclass_patterns"][0]["pattern"] = "/WRONG"
+        return real_save_project(bad, path, verify=verify)
+
+    monkeypatch.setattr(write_layer, "save_project", corrupt_save)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert root.with_suffix(".kicad_pro").read_bytes() == before["demo.kicad_pro"]
+
+
+def test_update_net_rules_failure_restores_written_sheet_byte_for_byte(root, tools, monkeypatch):
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+
+    def boom(data, path, *, verify=None):
+        raise write_layer.WriteLayerError("io_error", "simulated disk error writing .kicad_pro")
+
+    monkeypatch.setattr(write_layer, "save_project", boom)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    monkeypatch.undo()
+    assert result["ok"] is False, result
+    assert F.snapshot(root) == before
+
+
+def test_update_net_rules_refuses_when_project_file_is_locked_in_kicad(root, tools):
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    lock = root.parent / f"~{root.with_suffix('.kicad_pro').name}.lck"
+    lock.write_text("locked\n", encoding="utf-8")
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert F.snapshot(root) == before
+
+
+def test_update_net_rules_handles_swap_with_assignments_only(root, tools):
+    """Round 0 BLOCKS 1: swap with netclass_assignments only must still update .kicad_pro."""
+    _set_project(root, netclass_patterns=[], netclass_assignments={"/Sub/CLK": "Fast", "/Sub/LOC": "Slow"})
+    result = tools["rename_net"](
+        str(root),
+        [{"old": "/Sub/CLK", "new": "LOC"}, {"old": "/Sub/LOC", "new": "CLK"}],
+        update_net_rules=True,
+    )
+    assert result["ok"] is True and result["written"] is True, result
+    assert "demo.kicad_pro" in result["files_changed"]
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/LOC": "Fast", "/Sub/CLK": "Slow"}
+
+
+def test_update_net_rules_merge_reports_dropped_assignment(root, tools):
+    """Round 0 BLOCKS 2: merging into a net that already has an assignment must never silently drop the source entry."""
+    _set_project(
+        root,
+        netclass_patterns=[{"netclass": "Fast", "pattern": "/Sub/CLK"}],
+        netclass_assignments={"/Sub/CLK": "Fast", "/Sub/LOC": "Slow"},
+    )
+    result = tools["rename_net"](
+        str(root),
+        [{"old": "/Sub/CLK", "new": "LOC"}],
+        merge=True,
+        update_net_rules=True,
+    )
+    assert result["ok"] is True and result["written"] is True, result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/LOC": "Slow"}
+    reported = [
+        u for u in result.get("updated_net_rules", [])
+        if u.get("rule") == "netclass_assignment" and u.get("from") == "/Sub/CLK"
+    ]
+    assert reported == [{"rule": "netclass_assignment", "from": "/Sub/CLK", "to": "/Sub/LOC", "deduplicated": True}], result
+
+
+def test_update_net_rules_sheet_reload_failure_restores_project_file(root, tools, monkeypatch):
+    """Round 0 FOLLOW-UP 1: sheet reload failure after .kicad_pro write must restore .kicad_pro byte-for-byte."""
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+    real_save_project = write_layer.save_project
+    real_load = write_layer.load
+    pro_written = False
+
+    def spy_save_project(data, path, *, verify=None):
+        nonlocal pro_written
+        pro_written = True
+        return real_save_project(data, path, verify=verify)
+
+    def bad_reload(path):
+        node = real_load(path)
+        if pro_written and Path(path).resolve() == root.resolve():
+            node.children.pop()
+        return node
+
+    monkeypatch.setattr(write_layer, "save_project", spy_save_project)
+    monkeypatch.setattr(write_layer, "load", bad_reload)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert pro_written is True
+    assert F.snapshot(root) == before
+
+
+def test_update_net_rules_corrupted_reload_returns_write_not_verified(root, tools, monkeypatch):
+    """Round 0 FOLLOW-UP 3: invalid JSON on post-write .kicad_pro reload returns write_not_verified and restores."""
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/SDA"}])
+    before = F.snapshot(root)
+    pro_path = root.with_suffix(".kicad_pro").resolve()
+    real_read_text = Path.read_text
+    calls = 0
+
+    def corrupt_after_write(self, *args, **kwargs):
+        nonlocal calls
+        if self.resolve() == pro_path:
+            calls += 1
+            if calls >= 3:
+                return "{not json"
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", corrupt_after_write)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert F.snapshot(root) == before
+
+
+def test_update_net_rules_with_allow_orphaned_updates_exact_and_warns_non_exact(root, tools):
+    """Round 0 FOLLOW-UP 4: exact pattern updated, non-exact kept and warned when both flags are true."""
+    _set_project(
+        root,
+        netclass_patterns=[
+            {"netclass": "Fast", "pattern": "/SDA"},
+            {"netclass": "Wild", "pattern": "/SD*"},
+        ],
+    )
+    result = tools["rename_net"](
+        str(root),
+        [{"old": "/SDA", "new": "DATA"}],
+        update_net_rules=True,
+        allow_orphaned_net_rules=True,
+    )
+    assert result["ok"] is True and result["written"] is True, result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_patterns"] == [
+        {"netclass": "Fast", "pattern": "/DATA"},
+        {"netclass": "Wild", "pattern": "/SD*"},
+    ]
+    orphaned_warnings = [w for w in result["warnings"] if w["code"] == "net_rule_orphaned"]
+    assert orphaned_warnings and orphaned_warnings[0]["rules"] == [
+        {"rule": "netclass_pattern", "pattern": "/SD*", "netclass": "Wild", "net": "/SDA"}
+    ]
+
+
