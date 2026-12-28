@@ -283,7 +283,9 @@ def _parse_pad_drill(drill_node: Any) -> tuple[float, float] | None:
 
 
 def _copper_layer_count(root: Any) -> int | None:
-    layers_node = root.find("layers")
+    from boardproof import raw_geometry
+
+    layers_node = raw_geometry.child(root, "layers")
     if layers_node is None:
         return None
     count = 0
@@ -306,7 +308,9 @@ def _safe_int_net(net_node: Any) -> int | None:
 
 
 def _drill_offset(drill_node: Any) -> tuple[float, float]:
-    offset_node = drill_node.find("offset")
+    from boardproof import raw_geometry
+
+    offset_node = raw_geometry.child(drill_node, "offset")
     vals = _node_nums(offset_node) if offset_node is not None else None
     if vals and len(vals) >= 2:
         return abs(vals[0]), abs(vals[1])
@@ -402,15 +406,15 @@ def derive_eurocircuits_class(
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc"):
             continue
-        w_node = node.find("width")
+        w_node = raw_geometry.child(node, "width")
         w_vals = _node_nums(w_node) if w_node is not None else None
         if not w_vals:
             unparsed.append(f"{node.name} missing readable (width ...)")
             continue
         width = w_vals[0]
-        layer_node = node.find("layer")
-        net_node = node.find("net")
-        start_node = node.find("start")
+        layer_node = raw_geometry.child(node, "layer")
+        net_node = raw_geometry.child(node, "net")
+        start_node = raw_geometry.child(node, "start")
         _add_pattern(
             f"{node.name}_width",
             width,
@@ -426,7 +430,10 @@ def derive_eurocircuits_class(
     for node in root.children:
         if node.is_atom or node.name != "via":
             continue
-        s_node, d_node, at_node, net_node = node.find("size"), node.find("drill"), node.find("at"), node.find("net")
+        s_node = raw_geometry.child(node, "size")
+        d_node = raw_geometry.child(node, "drill")
+        at_node = raw_geometry.child(node, "at")
+        net_node = raw_geometry.child(node, "net")
         s_vals = _node_nums(s_node) if s_node is not None else None
         d_vals = _node_nums(d_node) if d_node is not None else None
         if not s_vals or not d_vals:
@@ -455,7 +462,7 @@ def derive_eurocircuits_class(
             pad_type = str(pad.values[1]).strip('"')
             if pad_type not in ("thru_hole", "np_thru_hole"):
                 continue
-            d_node = pad.find("drill")
+            d_node = raw_geometry.child(pad, "drill")
             parsed_d = _parse_pad_drill(d_node) if d_node is not None else None
             if parsed_d is None:
                 unparsed.append(f"{ref}.{pad_num} ({pad_type}) missing readable (drill ...)")
@@ -465,7 +472,7 @@ def derive_eurocircuits_class(
             info = {"pad": f"{ref}.{pad_num}", "pad_type": pad_type}
             _add_drill(f"{pad_type}_drill", min_drill, _drill_for(min_drill, npth=(pad_type == "np_thru_hole")), info)
             if pad_type == "thru_hole":
-                s_node = pad.find("size")
+                s_node = raw_geometry.child(pad, "size")
                 s_vals = _node_nums(s_node) if s_node is not None else None
                 if not s_vals or len(s_vals) < 2:
                     unparsed.append(f"{ref}.{pad_num} (thru_hole) missing readable (size ...)")

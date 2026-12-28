@@ -4207,3 +4207,11 @@ proof = [
     "tests/test_freerouting_staged.py::test_confirm_staged_self_check_fires_write_not_verified",
 ]
 note = "Issue 525: applies the proposed staged Freerouting diff onto a new revision via checkpoint.build_revision and routing._apply_specs (write_layer), reloads the written board and compares raw_copper_delta against expected_copper before committing; refuses with write_not_verified on mismatch and leaves the source untouched."
+
+[[test_kicad_write]]
+file = "test_eurocircuits_profile.py"
+function = "test_derive_eurocircuits_class_takes_minimum_declared_clearance"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 753: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule (bga_fanout), so Eurocircuits class derivation picks the tighter custom rule over the project clearance. The write layer has no .kicad_dru kind."
