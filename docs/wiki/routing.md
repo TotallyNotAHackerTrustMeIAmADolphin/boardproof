@@ -49,10 +49,10 @@ Post-routing field scripts and the tools that replace them: [From a field script
 
 ## Staged Freerouting (field-project notes, issue 525)
 
-Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts to mutate boards; these describe what a staged routing tool must do (no tool does this yet: issue 766):
+`propose_staged_freerouting` does a staged run (issue 766): `stages` is a list of net-name lists, `confirm_route` applies the proposal. All nets stay in the DSN with their clearances; the nets a stage does not name go into class copies the router skips, with the SMD fanout stage and automatic neck-down off, and kicad-cli DRC judges every stage.
 
-- **Per stage:** lock every existing track (protects hand routing in Freerouting); export Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run DRC (`pcb_run_drc`: one run, no zone refill and no schematic parity; `verify_board` checks both).
-- **What the net filter loses:** a net dropped from `network` loses its netclass and pair clearance, and a net that already has copper (so it stays) is routed anyway (measured, issue 758). The DRC is the check.
+Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts against a board.
+
 - **Zones and pours:** do not go through Freerouting; refill after every import.
 - **Stage size and pass limit:** stages of 3 to 9 nets with everything else locked solved what one big run did not (on that board, one big run left 15 to 46 open connections with wide spread on the same placement). Raising the pass limit from 6 to 40 solved the last nets.
 - **Placement plateaus:** when routing plateaus, placement is the problem, not the router. For an LQFP on 2 layers: pre-route fanout first, place decoupling caps at the corners, keep buses in pin order, and rotate the IC so pins face their partner.

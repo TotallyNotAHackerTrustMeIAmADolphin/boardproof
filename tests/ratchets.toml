@@ -98,6 +98,14 @@ kicad_file = false
 note = "Issue 212: rewrites the Specctra DSN that KiCad's exporter just wrote into the caller-created scratch directory of a route run, with the managed pair clearances added as class_class rules (add_class_class_rules); only when a rule was added. A router input, not a KiCad file; the board and its .kicad_dru are only read."
 
 [[raw_write]]
+file = "toolsets/routing.py"
+function = "_run_stages"
+kind = "write_bytes"
+code = '''dsn.write_bytes(text.encode('utf-8'))'''
+kicad_file = false
+note = "Issue 766: rewrites the Specctra DSN that KiCad's exporter just wrote into the stage's scratch directory, with the nets the stage does not name moved into class copies (staged_routing.split_classes). A router input, not a KiCad file; the caller's board is only read."
+
+[[raw_write]]
 file = "outside_changes.py"
 function = "_write"
 kind = "write_text"
@@ -1729,6 +1737,23 @@ reaches = [
     "toolsets/routing.py | _trial_copy | shutil.copyfile",
 ]
 
+[read_only_tool_writes.propose_staged_freerouting]
+reason = "Scratch copies of the board and its project files inside a TemporaryDirectory (_trial_copy, snapshot_board): KiCad exports each stage's DSN from them and imports the SES into them, _apply_specs adds a stage's copper to the scratch board through the write layer, and kicad-cli DRC grades it; the caller's board is only read."
+reaches = [
+    "checkpoint.py | copy_project | shutil.copytree",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
+    "toolsets/routing.py | _run_stages | write_bytes",
+    "toolsets/routing.py | _trial_copy | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
+    "write_layer.py | save_bytes | open",
+]
+
 [read_only_tool_writes.propose_route_with_retry]
 reason = "Trial copies (_trial_copy, _apply_specs through the write layer, build ticket 42; the scratch copies KiCad exports the DSN from and imports the SES into, build ticket 46), DSN/SES scratch files, KRT overrides, logs and the .kicad_pro restore; graded by kicad-cli DRC on the trial copy."
 reaches = [
@@ -2670,6 +2695,13 @@ count = 1
 use = "stub"
 note = "An existing target holding the bytes b'old' so save_bytes' verify-before-replace is observed; the content is never parsed as KiCad (build ticket 71 test, owner ticket 90)."
 
+
+[[test_kicad_fault_call]]
+file = "test_staged_freerouting.py"
+function = "test_a_rules_file_kicad_does_not_load_is_refused"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(rules, lambda data: data + b'\n(rule broken (constraint nonsense (min 1mm)))\n')'''
+note = "Issue 766: appends one rule with a constraint KiCad does not know to the board's test-local .kicad_dru under tmp_path, so that KiCad drops the whole file; no tool writes such a rule."
 
 [[test_kicad_fault_call]]
 file = "test_census_whole.py"

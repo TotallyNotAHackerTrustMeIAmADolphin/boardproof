@@ -12,9 +12,9 @@ Freerouting is GPLv3 -- invoked only as a local subprocess
 (java -jar freerouting.jar), never imported as a library, same
 arm's-length pattern already used for kicad-cli and easyeda2kicad.
 Every run passes `-da` to disable its usage analytics
-(`api.freerouting.app`); Freerouting 2.5.0 still runs an unconditional
-`VersionChecker` against
-`api.github.com/repos/freerouting/freerouting/releases/latest`.
+(`api.freerouting.app`); the version check Freerouting 2.5.0 also makes against
+`api.github.com/repos/freerouting/freerouting/releases/latest` is refused by a
+closed proxy port (`offline_jvm`, issue 766).
 
 **Since build ticket 46 (2026-10-20) the DSN and the SES go through KiCad itself:**
 `pcbnew.ExportSpecctraDSN` and `pcbnew.ImportSpecctraSES`, run in KiCad's bundled
@@ -4263,6 +4263,7 @@ def build(mcp: MCPServer) -> list[str]:
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",
+        "propose_staged_freerouting",
         "confirm_route",
         "propose_route_with_retry",
         "diagnose_placement_congestion",

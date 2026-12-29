@@ -23,6 +23,7 @@ from boardproof import board_rules, kicad_cli, staged_routing, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
+from tests._kicad_faults import rewrite_bytes
 from tests.test_freerouting_sandbox import needs_freerouting
 from tests.test_pcbnew_specctra import _project_rule_changed, _rules_file_added, needs_kicad_python
 
@@ -263,8 +264,7 @@ def test_confirm_refuses_a_board_changed_since_the_staged_proposal(board):
 def test_a_rules_file_kicad_does_not_load_is_refused(board):
     # a test-local .kicad_dru under tmp_path (CLAUDE.md P2): one defect makes KiCad drop every rule
     rules = board.with_suffix(".kicad_dru")
-    rules.write_text(rules.read_text(encoding="utf-8") + '\n(rule broken (constraint nonsense (min 1mm)))\n',
-                     encoding="utf-8")
+    rewrite_bytes(rules, lambda data: data + b"\n(rule broken (constraint nonsense (min 1mm)))\n")
     result = propose(board, [["SIGD"]])
     assert (result["status"], result["code"]) == ("refused", "rules_file_not_loaded"), result
 

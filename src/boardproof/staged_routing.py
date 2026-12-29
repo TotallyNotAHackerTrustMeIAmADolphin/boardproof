@@ -28,8 +28,8 @@ class SplitRefused(ValueError):
 
 @dataclass
 class _Node:
-    start: int
-    end: int = 0
+    first: int
+    after: int = 0
     items: list[Any] = field(default_factory=list)  # _Node, or an atom as (start, end)
 
 
@@ -46,7 +46,7 @@ def _tree(text: str) -> _Node:
         elif token == ")":
             if len(stack) == 1:
                 raise SplitRefused("the DSN has a ')' too many")
-            stack.pop().end = m.end()
+            stack.pop().after = m.end()
         else:
             if token == '"' and not text[: m.start()].endswith("string_quote "):
                 raise SplitRefused("the DSN has a string that does not end")
@@ -83,7 +83,7 @@ def _class_class(text: str, node: _Node) -> tuple[str, str, str]:
             clearance = _atoms(text, rule[0])
             if len(clearance) == 2 and clearance[0] == "clearance" and len(rule[0].items) == 2:
                 return names[0], names[1], clearance[1]
-    raise SplitRefused(f"the DSN has a class_class rule in a form that is not read: {text[node.start:node.end]!r}")
+    raise SplitRefused(f"the DSN has a class_class rule in a form that is not read: {text[node.first:node.after]!r}")
 
 
 def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
@@ -108,7 +108,7 @@ def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
         elif kind == "class_class":
             pairs.append(_class_class(text, child))
         else:
-            raise SplitRefused(f"the DSN's network holds a form that is not read: {text[child.start:child.start + 80]!r}")
+            raise SplitRefused(f"the DSN's network holds a form that is not read: {text[child.first:child.first + 80]!r}")
     if missing := sorted(targets - set(nets)):
         raise SplitRefused(f"net(s) not in the DSN's network: {missing}")
     members = Counter(_name(a) for c in classes for a in _atoms(text, c)[2:])
@@ -129,10 +129,10 @@ def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
         copy = f"{SKIP_PREFIX}{index}"
         copies[name] = copy
         kept = [a for a in listed if _name(a) in targets]
-        body = text[_lists(text, node)[0].start:node.end]
-        members_of = lambda title, atoms_: " ".join([f"(class {title}", *atoms_])  # noqa: E731
-        edits.append((node.start, node.end,
-                      f"{members_of(name, kept)}\n      {body}\n    {members_of(copy, skipped)}\n      {body}"))
+        body = text[_lists(text, node)[0].first:node.after]
+        edits.append((node.first, node.after,
+                      f"{' '.join([f'(class {name}', *kept])}\n      {body}\n"
+                      f"    {' '.join([f'(class {copy}', *skipped])}\n      {body}"))
     rules = []
     for a, b, clearance in pairs:
         for x in dict.fromkeys((a, copies.get(a, a))):
@@ -140,7 +140,7 @@ def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
                 if (x, y) != (a, b):
                     rules.append(f"\n    (class_class (classes {x} {y}) (rule (clearance {clearance})))")
     if rules:
-        last = _lists(text, network)[-1].end
+        last = _lists(text, network)[-1].after
         edits.append((last, last, "".join(rules)))
     for start, end, new in sorted(edits, reverse=True):
         text = text[:start] + new + text[end:]
@@ -211,7 +211,7 @@ def pads_in_keepouts(root: Any, nets: set[str]) -> list[dict]:
     for node, footprint in zip(footprints, raw_geometry.read_footprints(root), strict=True):
         pads = [p for p in node.children if not p.is_atom and p.name == "pad"]
         for pad_node, pad in zip(pads, footprint.pads, strict=True):
-            if pad.kind != "smd" or pad_node.find("net") is None:
+            if pad.kind != "smd" or raw_geometry.child(pad_node, "net") is None:
                 continue
             net = raw_geometry.net_name(pad_node, table)
             if net not in nets:

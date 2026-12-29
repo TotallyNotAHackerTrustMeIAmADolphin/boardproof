@@ -124,7 +124,7 @@
 **This project's own tools (open silent failures)**	afb65576bcc53bdb	- `tests/test_rung1_layout.py::test_rules_loosening_is_limited_to_the_
 **This project's own tools (open silent failures)**	89d359aa97feb908	- Grep-based audits miss the `getattr(x, "attr")` form: ticket 07 repo
 **This project's own tools (open silent failures)**	4e5071c85ba6ef26	- The copilot toolset's file mode (`ipc/adapter.py` `FileBackend`) rep
-**This project's own tools (open silent failures)**	03c196b917fae314	- Freerouting 2.5.0's default settings have `allow_telemetry: true` an
+**This project's own tools (open silent failures)**	87ab67ceb301973b	- Freerouting 2.5.0's default settings have `allow_telemetry: true` an
 **This project's own tools (open silent failures)**	df08ea10915e9ce3	- **Protocol 3's rung-2 project pin could not be reproduced from any K
 **This project's own tools (open silent failures)**	35454a27841c1823	- **The rung-2 demo changed in KiCad 10.0.8 (issue 562; upstream tags 
 **This project's own tools (open silent failures)**	55aecb460deb30e9	- **The `complex_hierarchy` demo changed in KiCad 10.0.8 too (issue 58

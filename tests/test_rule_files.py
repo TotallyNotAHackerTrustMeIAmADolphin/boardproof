@@ -220,7 +220,7 @@ async def test_every_refusing_tool_says_so_in_its_description() -> None:
         texts = {t.name: " ".join((t.description or "").split()) for t in (await client.list_tools()).tools}
 
     for name in ("propose_zone_refill", "propose_zone_outline_edits", "propose_add_or_merge_zones", "propose_via_grid", "propose_via_reduction", "panelize_board", "propose_pour_step",
-                 "propose_route_with_freerouting", "propose_route_with_retry", "propose_fab_rules"):
+                 "propose_route_with_freerouting", "propose_route_with_retry", "propose_fab_rules", "propose_staged_freerouting"):
         assert "project_file_missing" in texts[name], name
     assert "project_file_missing" in texts["verify_board"] and "stored_fill_only" in texts["verify_board"]
 
