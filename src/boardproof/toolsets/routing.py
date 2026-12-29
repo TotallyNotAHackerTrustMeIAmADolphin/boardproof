@@ -12,9 +12,9 @@ Freerouting is GPLv3 -- invoked only as a local subprocess
 (java -jar freerouting.jar), never imported as a library, same
 arm's-length pattern already used for kicad-cli and easyeda2kicad.
 Every run passes `-da` to disable its usage analytics
-(`api.freerouting.app`); Freerouting 2.5.0 still runs an unconditional
-`VersionChecker` against
-`api.github.com/repos/freerouting/freerouting/releases/latest`.
+(`api.freerouting.app`); the version check Freerouting 2.5.0 also makes against
+`api.github.com/repos/freerouting/freerouting/releases/latest` is refused by a
+closed proxy port (`offline_jvm`, issue 766).
 
 **Since build ticket 46 (2026-10-20) the DSN and the SES go through KiCad itself:**
 `pcbnew.ExportSpecctraDSN` and `pcbnew.ImportSpecctraSES`, run in KiCad's bundled
@@ -327,6 +327,7 @@ import hashlib
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1102,7 +1103,8 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
     (issue 747) sets ``usageAndDiagnosticData.disableAnalytics = true``, disabling analytics
     requests to ``api.freerouting.app`` (verified by JVM TLS handshake logging; SES output is
     unchanged). Freerouting 2.5.0 still runs an unconditional ``VersionChecker`` thread against
-    ``https://api.github.com/repos/freerouting/freerouting/releases/latest``. Both flags are
+    ``https://api.github.com/repos/freerouting/freerouting/releases/latest``; ``offline_jvm`` is what stops
+    that request, and ``run_freerouting`` and the availability probe use it. Both flags are
     fixed here, not levers of ``freerouting_router_options``, and set command-line values
     only: ``freerouting.json`` is never written."""
     return [
@@ -1110,6 +1112,32 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
         "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar", str(jar),
         f"--user_data_path={sandbox}", "--gui.enabled=false", "-da", *args,
     ]
+
+
+@contextmanager
+def offline_jvm():
+    """``(java_flags, env, dropped)`` under which a Freerouting process reaches no server (issue 766).
+
+    Freerouting 2.5.0 asks ``api.github.com`` for a newer release on every start and has no switch for that. An
+    HTTP proxy on a port that is bound here and never listens refuses the request. Freerouting copies
+    ``NO_PROXY`` over ``http.nonProxyHosts`` whatever the command line says, and ``_JAVA_OPTIONS`` overrides the
+    command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` and no ``FREEROUTING__*``
+    setting. ``dropped`` names the last two kinds where the caller had set them; a run's result carries the names,
+    and so does the message of a ``FreeroutingError`` or of a ``KicadSpecctraError`` from the session import."""
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        flags = [f"-D{scheme}.proxy{key}={value}" for scheme in ("http", "https")
+                 for key, value in (("Host", "127.0.0.1"), ("Port", port))]
+        dropped = sorted(k for k, v in os.environ.items()
+                         if v and (k.upper() == "_JAVA_OPTIONS" or k.upper().startswith("FREEROUTING__")))
+        env = {k: v for k, v in os.environ.items() if not (k.upper().endswith("_PROXY") or k in dropped)}
+        yield [*flags, "-Dhttp.nonProxyHosts="], env, dropped
+
+
+def _dropped_prefix(dropped: list[str] | None) -> str:
+    """In front of a failure message, so that a caller that cuts the message keeps it."""
+    return f"(not passed to Freerouting: {', '.join(dropped)}) " if dropped else ""
 
 
 def decode_jvm_output(data: bytes | None) -> str:
@@ -1174,8 +1202,8 @@ def run_freerouting(
     java_path: str | None = None,
 ) -> dict:
     """Run Freerouting without a window (``--gui.enabled=false``) and with usage analytics
-    disabled (``-da``, see ``freerouting_command``) as a local subprocess. Freerouting 2.5.0
-    still runs an unconditional ``VersionChecker`` against ``api.github.com``.
+    disabled (``-da``, see ``freerouting_command``) as a local subprocess. The version check Freerouting 2.5.0
+    makes against ``api.github.com`` is refused by a closed proxy port (``offline_jvm``).
 
     `-mt 1` is deliberate, not a default: Freerouting 2.3.0 itself warns
     "Multi-threaded route optimization is broken and it is known to
@@ -1218,22 +1246,26 @@ def run_freerouting(
         options += ["-is", selection_strategy]
     options += router_options
     started = time.monotonic()
-    with freerouting_sandbox() as sandbox:
+    with freerouting_sandbox() as sandbox, offline_jvm() as (offline_flags, env, dropped):
         args = freerouting_command(java, jar, sandbox, *options)
+        args[1:1] = offline_flags
         try:
-            proc = subprocess.run(args, capture_output=True, check=False, timeout=timeout, cwd=sandbox)
+            proc = subprocess.run(args, capture_output=True, check=False, timeout=timeout, cwd=sandbox, env=env)
         except subprocess.TimeoutExpired as exc:
-            timeout_error = FreeroutingTimeout(f"Freerouting timed out after {timeout}s: {exc}")
+            timeout_error = FreeroutingTimeout(f"{_dropped_prefix(dropped)}Freerouting timed out after {timeout}s: {exc}")
             timeout_error.timeout = timeout
             timeout_error.elapsed_s = time.monotonic() - started
             raise timeout_error from exc
     stdout, stderr = decode_jvm_output(proc.stdout), decode_jvm_output(proc.stderr)
     if not ses_output_path.exists():
         raise FreeroutingError(
-            f"Freerouting did not produce {ses_output_path} (exit {proc.returncode}):\n"
+            f"{_dropped_prefix(dropped)}Freerouting did not produce {ses_output_path} (exit {proc.returncode}):\n"
             f"stdout: {stdout}\nstderr: {stderr}"
         )
-    return {**_parse_freerouting_log(f"{stdout}\n{stderr}"), "java": java_report(java)}
+    note = {"environment_dropped": dropped,
+            "environment_note": "these variables were not passed to Freerouting, so that the run reaches no server "
+                                "and starts from the router's defaults"} if dropped else {}
+    return {**_parse_freerouting_log(f"{stdout}\n{stderr}"), "java": java_report(java), **note}
 
 
 # ---------------------------------------------------------------------------
@@ -2546,7 +2578,11 @@ def _freerouting_attempt(
     log = run_freerouting(export["dsn_path"], ses, max_passes=max_passes, timeout=timeout,
                           optimization_strategy=optimization_strategy, selection_strategy=selection_strategy,
                           **({"java_path": java_path} if java_path else {}))
-    imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
+    try:
+        imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
+    except KicadSpecctraError as exc:
+        exc.args = (f"{_dropped_prefix(log.get('environment_dropped'))}{exc}",)
+        raise
     return {"freerouting_log": log, **imported}
 
 
@@ -3087,6 +3123,8 @@ def build(mcp: MCPServer) -> list[str]:
                     attempts.append({**head, "error": f"KiCad's SES import failed: {exc}"})
                     break
 
+                if dropped := attempt["freerouting_log"].get("environment_dropped"):
+                    head = {**head, "environment_dropped": dropped}  # also on the record of a later failure
                 trial_pcb = _trial_copy(Path(export["snapshot_pcb"]), attempt_dir / "trial")
                 try:
                     _apply_specs(trial_pcb, attempt["trace_specs"], attempt["via_specs"],
