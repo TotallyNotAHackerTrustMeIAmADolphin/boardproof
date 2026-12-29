@@ -29,7 +29,6 @@ OWN_STORE = {
     "propose_pour_step": "hashes the board before reading it (tested below)",
     "propose_route_with_freerouting": "no hash at the confirm: it only adds copper",
     "propose_route_with_retry": "no hash at the confirm: it only adds copper",
-    "propose_staged_freerouting": "routes from its own hashed copy; confirm_route compares the files with it (test_staged_freerouting)",
     "propose_autoplacement": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
     "propose_placement_optimization": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
     "propose_remove_graphic_items": "no hash: the confirm removes the listed uuids",

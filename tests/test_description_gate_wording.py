@@ -137,7 +137,6 @@ _MUST_NAME_THE_GATE = {
     "add_traces",
     "get_unrouted_nets",
     "propose_route_with_freerouting",
-    "propose_staged_freerouting",
     "propose_route_with_retry",
     "confirm_route",
     # placement repair through a router

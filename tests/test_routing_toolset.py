@@ -46,7 +46,6 @@ def test_build_registers_expected_tools():
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",
-        "propose_staged_freerouting",
         "confirm_route",
         "propose_route_with_retry",
         "diagnose_placement_congestion",

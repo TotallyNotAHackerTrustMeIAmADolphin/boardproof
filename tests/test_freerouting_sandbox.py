@@ -542,3 +542,63 @@ def test_a_real_freerouting_run_does_not_contact_analytics(tmp_path, fixture_dsn
     assert "javax.net.ssl" in out and "clienthello" in out, "expected TLS handshake debug output from -Djavax.net.debug"
     assert "api.freerouting.app" not in out
 
+
+
+# --- issue 766: the version check is refused by a closed proxy port -------------------------------
+# Measured with strace on Freerouting 2.5.0: with these flags the only connects of a run go to the closed
+# port. Freerouting copies NO_PROXY over http.nonProxyHosts, so a child that inherits it reaches github.com.
+
+
+@needs_freerouting
+def test_a_run_reaches_no_server_even_with_no_proxy_naming_github(tmp_path, fixture_dsn, monkeypatch):
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "api.github.com,.github.com")
+    run, output = subprocess.run, []
+
+    def logged(args, **kwargs):
+        args = [args[0], "-Djavax.net.debug=ssl:handshake", *args[1:]]
+        done = run(args, **kwargs)
+        output.append((done.stdout + done.stderr).decode("utf-8", "replace").lower())
+        return done
+
+    monkeypatch.setattr(routing_toolset.subprocess, "run", logged)
+    routing_toolset.run_freerouting(fixture_dsn, tmp_path / "b.ses", max_passes=2, timeout=120)
+    assert "clienthello" not in output[-1]
+
+
+def test_the_availability_probe_runs_behind_the_closed_proxy(monkeypatch, tmp_path):
+    jar = tmp_path / "f.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setattr(routing_toolset, "find_java", lambda: Path("java"))
+    monkeypatch.setattr(routing_toolset, "find_freerouting_jar", lambda: jar)
+    monkeypatch.setattr(rung_backends, "_kicad_specctra_problem",
+                        lambda: (None, {"available": True, "python": "kicad", "pcbnew_version": "10"}))
+    monkeypatch.setenv("NO_PROXY", "api.github.com")
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"], seen["env"] = list(args), kwargs["env"]
+        return subprocess.CompletedProcess(args, 0, b"Freerouting v2.5.0", b"")
+
+    monkeypatch.setattr(rung_backends.subprocess, "run", fake_run)
+    rung_backends.freerouting_availability()
+    assert "-Dhttps.proxyHost=127.0.0.1" in seen["args"][: seen["args"].index("-jar")]
+    assert "-Dhttp.nonProxyHosts=" in seen["args"] and "NO_PROXY" not in seen["env"]
+
+
+def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy_and_names_it(monkeypatch):
+    for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Xss2m"),
+                        ("FREEROUTING__ROUTER__X", "1"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
+        monkeypatch.setenv(name, value)
+    with routing_toolset.offline_jvm() as (flags, env, dropped):
+        assert "-Dhttp.nonProxyHosts=" in flags and "-Dhttps.proxyHost=127.0.0.1" in flags
+        assert not {"NO_PROXY", "https_proxy", "_JAVA_OPTIONS", "FREEROUTING__ROUTER__X"} & set(env)
+        assert env["JAVA_TOOL_OPTIONS"] == "-Xmx1g" and env["PATH"] == os.environ["PATH"]
+    assert dropped == ["FREEROUTING__ROUTER__X", "_JAVA_OPTIONS"]
+
+
+@needs_freerouting
+def test_a_run_result_names_the_variables_it_dropped(tmp_path, fixture_dsn, monkeypatch):
+    monkeypatch.setenv("_JAVA_OPTIONS", "-Xss2m")
+    log = routing_toolset.run_freerouting(fixture_dsn, tmp_path / "b.ses", max_passes=1, timeout=120)
+    assert log["environment_dropped"] == ["_JAVA_OPTIONS"] and log["environment_note"]
