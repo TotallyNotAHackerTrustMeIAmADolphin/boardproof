@@ -460,3 +460,12 @@ def test_a_proposal_that_cannot_be_bound_to_the_project_says_what_was_measured(t
     monkeypatch.setattr(pp._PENDING, "issue", refuse)
     found = propose(make_board(tmp_path, U1, R1))
     assert found["code"] == "not_proven" and found["coverage_gaps"] == [] and found["not_measured"]["count"] == 0, found
+
+
+def test_an_unexpected_failure_after_the_check_says_what_was_measured(tmp_path: Path, monkeypatch) -> None:
+    def fail(*_a, **_kw):
+        raise ValueError("planted")
+
+    monkeypatch.setattr(pp, "_mover", fail)
+    found = propose(make_board(tmp_path, U1, R1))
+    assert found["code"] == "unread_board" and found["coverage_gaps"] == [] and found["not_measured"]["count"] == 0, found
