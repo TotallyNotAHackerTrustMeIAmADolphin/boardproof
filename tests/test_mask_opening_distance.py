@@ -283,6 +283,18 @@ def test_a_refill_that_saves_nothing_is_incomplete(tmp_path: Path, monkeypatch) 
     assert out["status"] == "incomplete" and "saved nothing" in out["reason"], out
 
 
+def test_what_the_refilled_board_does_not_read_is_named(tmp_path: Path, monkeypatch) -> None:
+    pcb = make(tmp_path, [pad("M1", 45, 40), upright(46)])
+    odd = parse_string('(segment (start 1 1) (end 2 2) (width 0.25) (layer "In9.Cu") (net 3) (uuid "00000000-0000-4000-8000-0000000740bb"))')
+
+    def refilled(_src: Path, root: object) -> object:
+        return type(root)(name=root.name, children=[*root.children, odd])
+
+    monkeypatch.setattr(mask_opening_distance, "_refilled", refilled)
+    out = mask_opening_distance.report_mask_opening_distances(pcb)
+    assert out["status"] == "incomplete" and [u["uuid"][-6:] for u in out["unread"]] == ["0740bb"], out
+
+
 def test_a_board_with_variants_is_read(tmp_path: Path) -> None:
     pcb = make(tmp_path, ['(variants (variant (name "A")))', pad("M1", 45, 40), upright(46)])
     out = mask_opening_distance.report_mask_opening_distances(pcb)
