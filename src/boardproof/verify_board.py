@@ -13,6 +13,7 @@ import functools
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import tempfile
@@ -1814,6 +1815,8 @@ def _under_width_not_checked(reason: str) -> dict[str, Any]:
     return {
         "status": "not_checked",
         "reason": reason,
+        "forced_not_judged": None,
+        "forced_unproven_count": None,
         "checked": None,
         "items": None,
         "forced_count": None,
@@ -1821,13 +1824,27 @@ def _under_width_not_checked(reason: str) -> dict[str, Any]:
     }
 
 
+def _forced_not_provable(board: Path, root: Any) -> str | None:
+    """Why no neck can be proven forced (issue 755), or None. The judgement reads net class clearances only, and a
+    ``.kicad_dru`` or a clearance of a footprint or pad can let the full width fit. Neither is evaluated: any is enough."""
+    if os.path.lexists(board.with_suffix(".kicad_dru")):
+        return f"the board has a .kicad_dru ({board.stem}.kicad_dru): its rules may lower a clearance"
+    for footprint in (c for c in root.children if c.name == "footprint"):
+        for node in (footprint, *footprint.find_all("pad")):
+            if any(c.name == "clearance" for c in node.children):
+                return "a footprint or pad has its own clearance, which may be lower than the net class clearance"
+    return None
+
+
 def _under_width(pcb_path: str | Path) -> dict[str, Any]:
     """List every track, arc and via narrower than its net class (issue 743).
 
     Reuses ``rung_backends._project_rules``, ``under_width_items`` and ``classify_necks``.
-    Reporting only: listed beside the verdict and never changes ``PASS``. Any unreadable
-    project, net class, copper node or neighbouring pad returns ``status: "not_checked"``
-    with ``items: None`` (never an empty list).
+    Reporting only: listed beside the verdict and never changes ``PASS``. An unreadable project,
+    net class or copper node returns ``status: "not_checked"`` with ``items: None`` (never an
+    empty list). ``forced`` is ``None`` (not proven), with the reason in ``forced_not_judged``, for
+    every item when the neck judgement cannot run (a pad it does not read), and for a neck it
+    judged forced when ``_forced_not_provable`` (issue 755).
     """
     from collections import Counter
 
@@ -1835,23 +1852,31 @@ def _under_width(pcb_path: str | Path) -> dict[str, Any]:
 
     board = Path(pcb_path)
     try:
-        project = rung_backends._project_rules(board)
-        items, checked = rung_backends.under_width_items(board, Counter(), project)
-        classified = rung_backends.classify_necks(board, items, project)
+        root = write_layer.load(board)  # one parse for both: a large board takes half a minute
+        project = rung_backends._project_rules(board, root)
+        items, checked = rung_backends.under_width_items(board, Counter(), project, root)
     except Exception as exc:  # noqa: BLE001 - report not_checked, never fail open
         return _under_width_not_checked(f"{type(exc).__name__}: {exc}"[:500])
-    out = [
-        {**item, "forced": item.get("neck_verdict") == "necked"}
-        for item in classified
-    ]
-    forced = sum(1 for item in out if item["forced"])
+    unknown = {"neck_verdict": None, "neck_reason": None, "forced": None}
+    try:
+        classified = rung_backends.classify_necks(board, items, project)
+        not_judged = _forced_not_provable(board, root)
+    except Exception as exc:  # noqa: BLE001 - the list is proven, the mark is not
+        not_judged = f"{type(exc).__name__}: {exc}"[:500]
+        out = [{**item, **unknown} for item in items]
+    else:
+        out = [{**item, "forced": item["neck_verdict"] == "necked"} for item in classified]
+        if not_judged:  # the neck facts were computed with the class clearance, so they go too
+            out = [{**item, **unknown} if was["forced"] else was for item, was in zip(items, out, strict=True)]
     return {
         "status": "checked",
         "reason": None,
+        "forced_not_judged": not_judged,
         "checked": checked,
         "items": out,
-        "forced_count": forced,
-        "unforced_count": len(out) - forced,
+        "forced_count": sum(item["forced"] is True for item in out),
+        "unforced_count": sum(item["forced"] is False for item in out),
+        "forced_unproven_count": sum(item["forced"] is None for item in out),
     }
 
 
@@ -2196,6 +2221,8 @@ def _verify_board(
                 return progress.timed("DRC under the schematic's net names, no refill", drc)(copy, **flags)
 
             stored_copy = copies.enter_context(_graded_copy(pcb_path)) if grade_stored else None
+            # Beside the kicad-cli runs, so that the list adds no time of its own to the gate (issue 755).
+            under_width = copies.enter_context(ThreadPoolExecutor(max_workers=1)).submit(_under_width, pcb_path)
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
                 stored_future = pool.submit(stored_run, stored_copy) if stored_copy is not None else None
@@ -2386,7 +2413,7 @@ def _verify_board(
         "nets_assigned_by_kicad": nets_assigned_by_kicad,
         "warnings": labelled_warnings,
         "warnings_since_pin": since_pin,
-        "under_width": _under_width(pcb_path),
+        "under_width": under_width.result(),
         "labels_error": labels_error,
         "unstable": unstable,
         "warnings_unstable": warnings_unstable,
