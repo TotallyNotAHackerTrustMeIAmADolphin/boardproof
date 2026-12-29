@@ -176,8 +176,32 @@ def snapshot(arguments: dict[str, Any], *, is_copy: bool = False) -> dict[str, A
 def _mark_changed(provenance: dict[str, Any] | list[dict[str, Any]] | None) -> None:
     """Hash every named file again and mark one that differs from the pre-call hash."""
     for entry in [provenance] if isinstance(provenance, dict) else provenance or []:
+        if entry["sha256"] is None and "revision" in entry:
+            continue  # read from git only: the working file says nothing about it
         if short_sha256(entry["path"]) != entry["sha256"]:
             entry["changed"] = True
+
+
+def _mark_revisions(provenance: dict[str, Any] | list[dict[str, Any]] | None, arguments: dict[str, Any]) -> None:
+    """``diff_schematic`` can read a state from a git revision: name the revision, and drop the hash of a
+    working file that no state reads."""
+    before = ("before", "root_sch")
+    sides = (
+        (before, arguments.get("before_revision")),
+        (("after", "after_root_sch") if arguments.get("after") else before, arguments.get("after_revision")),
+    )
+    if not any(revision for _, revision in sides):
+        return
+    for entry in [provenance] if isinstance(provenance, dict) else provenance or []:
+        read = [
+            revision for keys, revision in sides
+            if entry["path"] in [_resolve_abs(p) for key in keys for p in _str_paths(arguments.get(key))]
+        ]
+        revisions = [r for r in read if r]
+        if revisions:
+            entry["revision"] = ",".join(dict.fromkeys(revisions))
+            if len(revisions) == len(read):
+                entry["sha256"] = None
 
 
 def _attach(result: Any, provenance: dict[str, Any] | list[dict[str, Any]] | None) -> Any:
@@ -204,7 +228,9 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
 
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            provenance = snapshot(_bind(args, kwargs), is_copy=is_copy)
+            arguments = _bind(args, kwargs)
+            provenance = snapshot(arguments, is_copy=is_copy)
+            _mark_revisions(provenance, arguments)
             result = await fn(*args, **kwargs)
             _mark_changed(provenance)
             return _attach(result, provenance)
@@ -213,7 +239,9 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            provenance = snapshot(_bind(args, kwargs), is_copy=is_copy)
+            arguments = _bind(args, kwargs)
+            provenance = snapshot(arguments, is_copy=is_copy)
+            _mark_revisions(provenance, arguments)
             result = fn(*args, **kwargs)
             _mark_changed(provenance)
             return _attach(result, provenance)

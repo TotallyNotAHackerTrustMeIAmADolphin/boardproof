@@ -408,6 +408,33 @@ def test_a_writing_tool_is_not_wrapped() -> None:
     assert read_from.wrap_tool(writes, name="writes", annotations={"readOnlyHint": False}) is writes
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ({"before_revision": "HEAD~1", "after_revision": "HEAD"}, [("a", False, "HEAD~1,HEAD")]),
+        ({"before_revision": "HEAD~1"}, [("a", True, "HEAD~1")]),
+        ({"after": "b", "before_revision": "HEAD~1"}, [("a", False, "HEAD~1"), ("b", True, None)]),
+    ],
+    ids=["two_revisions", "revision_against_working", "two_paths"],
+)
+def test_a_state_read_from_git_is_not_given_the_working_files_hash(tmp_path: Path, arguments: dict, expected: list) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name).write_bytes(name.encode())
+
+    def diff_schematic(before: str, after: str | None = None, before_revision: str | None = None,
+                       after_revision: str | None = None) -> dict:
+        return {}
+
+    wrapped = read_from.wrap_tool(diff_schematic, name="diff_schematic", annotations={"readOnlyHint": True})
+    given = dict(arguments, before=str(tmp_path / "a"))
+    if "after" in given:
+        given["after"] = str(tmp_path / given["after"])
+    out = wrapped(**given)["read_from"]
+    entries = out if isinstance(out, list) else [out]
+    assert [(Path(e["path"]).name, e["sha256"] is not None, e.get("revision")) for e in entries] == expected
+    assert not any("changed" in e for e in entries)
+
+
 # --------------------------------------------------------------------------- full registry coverage
 
 

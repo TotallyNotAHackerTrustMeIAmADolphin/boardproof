@@ -54,6 +54,7 @@ _REQUEST_TIMEOUT_S = 30.0
 _TOTAL_TIMEOUT_S = 180.0
 _MAX_REDIRECTS = 5
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")  # the last 32 bits are the IPv4 address that is reached
 
 
 class _Refused(Exception):
@@ -79,6 +80,8 @@ def _address_problem(url: str) -> str | None:
         return f"host {host!r} does not resolve to a public address"
     for address in addresses:
         mapped = getattr(address, "ipv4_mapped", None) or address
+        if mapped.version == 6 and mapped in _NAT64:
+            mapped = ipaddress.ip_address(int(mapped) & 0xFFFFFFFF)
         if not mapped.is_global or mapped.is_multicast:
             return f"host {host!r} is not a public address (local, private and reserved networks are refused)"
     return None if addresses else f"host {host!r} does not resolve to a public address"
@@ -370,6 +373,14 @@ def _fetch_by_lcsc(lcsc_id: str, output_dir: Path, *, deadline: float, claimed: 
 
 def _fetch_one(item: str, output_dir: Path, *, deadline: float, claimed: dict[str, str]) -> dict[str, Any]:
     text = item.strip()
+    try:
+        return _fetch_text(text, item, output_dir, deadline=deadline, claimed=claimed)
+    except Exception as exc:  # noqa: BLE001 -- web data decides what raises; one item must not end the batch
+        # The type only: a message can hold the signed URL.
+        return {"status": "incomplete", "reason": f"failed ({type(exc).__name__})"}
+
+
+def _fetch_text(text: str, item: str, output_dir: Path, *, deadline: float, claimed: dict[str, str]) -> dict[str, Any]:
     if _LCSC_RE.match(text):
         return _fetch_by_lcsc(text, output_dir, deadline=deadline, claimed=claimed)
     if text.lower().startswith(("http://", "https://")):

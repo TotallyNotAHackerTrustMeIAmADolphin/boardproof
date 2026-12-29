@@ -556,3 +556,29 @@ def test_refused_arguments_request_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
     assert "too many items" in fetch_datasheet(output_dir=tmp_path, items=[f"C{i}" for i in range(21)])["reason"]
     assert "output_dir" in fetch_datasheet("https://example.org/a.pdf", "")["reason"]
+
+
+@pytest.mark.parametrize("broken", ["output_dir", "payload"])
+def test_an_unforeseen_error_is_an_incomplete_item(tmp_path, monkeypatch, broken):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    if broken == "payload":
+        monkeypatch.setattr(datasheet, "_parse_jlcpcb_partdetail", lambda *a: (_ for _ in ()).throw(RecursionError()))
+    good = "https://example.org/a.pdf"
+    routes = {
+        "https://jlcpcb.com/partdetail/C1": (200, "text/html", b"x"),
+        good: (200, "application/pdf", b"%PDF-A"),
+    }
+    monkeypatch.setattr(httpx, "stream", _fake_stream(routes))
+    out = f"{tmp_path}\x00" if broken == "output_dir" else tmp_path
+    res = fetch_datasheet(output_dir=out, items=["C1", good])
+    assert [r["status"] for r in res["results"]] == ["incomplete", "incomplete" if broken == "output_dir" else "ok"]
+
+
+def test_a_nat64_address_is_judged_by_the_address_inside_it():
+    from boardproof.sourcing.datasheet import _address_problem
+
+    assert _address_problem("http://[64:ff9b::7f00:1]/a.pdf")
+    assert _address_problem("http://[64:ff9b::5db8:d822]/a.pdf") is None
