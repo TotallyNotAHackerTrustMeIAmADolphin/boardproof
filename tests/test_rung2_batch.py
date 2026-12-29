@@ -858,6 +858,10 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'score', 'tempfile.TemporaryDirectory'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'transcript', 'score.FETCH'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'transcript', 'score.KEY_BRANCH'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'transcript', 'score.transcript'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
 }
