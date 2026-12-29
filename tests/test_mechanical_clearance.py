@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from tests.test_alignment_offsets import board, seg, via
-from tests.test_pack_board_clearance import REFS, _demo, _tools
 from tests.test_pair_clearance_rules import put_rules
 from tests.test_track_merge import _board, _seg
 from tests.test_track_widening import _propose
@@ -37,13 +36,6 @@ def test_track_widening_leaves_the_net_not_checked(demo: Path, tmp_path: Path, k
 
 
 @pytest.mark.parametrize("kind", SECOND)
-def test_packing_marks_the_pair_not_checked(kicad_demo, kind: str) -> None:
-    out = _tools()["pack_footprints_densely"](str(_demo(kicad_demo, dru_text=rules((kind, 1.5)))), REFS)
-    [pair] = out["pairs"]
-    assert (out["status"], pair["checked"], pair.get("may_be_overridden_by")) == ("partial", False, ["r0"])
-
-
-@pytest.mark.parametrize("kind", SECOND)
 def test_the_rule_diff_knows_the_direction(kind: str) -> None:
     wide, narrow = rules((kind, 0.5)), rules((kind, 0.2))
     assert [c["loosened"] for c in dru_diff.diff_rules(wide, narrow)["changes"]] == [True]
@@ -60,16 +52,6 @@ def test_a_rule_with_both_names_is_not_readable(first: str, second: str) -> None
     for text in (both(first, second), both(second, first)):
         assert [p for p in dru.parse(text)[2] if "two constraints of the type" in p and "ignores the whole file" in p], text
     assert dru.parse(both("physical_clearance", "mechanical_hole_clearance"))[2] == []
-
-
-@pytest.mark.parametrize(("first", "second"), PAIRS)
-def test_packing_moves_nothing_on_a_file_kicad_ignores_for_it(kicad_demo, first: str, second: str) -> None:
-    wide = '(rule "wide" (constraint clearance (min 1.5mm)))\n'  # it does not hold: KiCad ignores the whole file
-    pcb = _demo(kicad_demo, dru_text=both(first, second) + wide)
-    before = pcb.read_bytes()
-    out = _tools()["pack_footprints_densely"](str(pcb), REFS)
-    assert (out["status"], out.get("code")) == ("incomplete", "board_rules_unreadable"), out
-    assert "two constraints of the type" in out["reason"] and pcb.read_bytes() == before
 
 
 @pytest.mark.parametrize("kind", SECOND)

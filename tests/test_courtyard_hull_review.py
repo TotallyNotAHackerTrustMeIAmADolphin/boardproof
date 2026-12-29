@@ -15,7 +15,7 @@ from boardproof import footprint_courtyard as fc
 from boardproof import part_adoption as pa
 from boardproof import placement_anchor, write_layer
 from tests import _kicad_faults as faults
-from tests.test_courtyard_hull import _crtyd, _fns, _n, _s, _text, _tools, c1206
+from tests.test_courtyard_hull import _crtyd, _n, _s, _text, _tools, c1206
 from tests.test_part_adoption import _part_assets, _propose, needs_cli
 
 
@@ -136,16 +136,6 @@ def test_b3_box_at_is_the_hull_also_when_turned(tmp_path: Path) -> None:
     assert turned[2] - turned[0] == pytest.approx(1.73, abs=1e-6)
 
 
-def test_b3_edge_placement_keeps_the_offset_from_the_pads(tmp_path: Path) -> None:
-    path = _wide_board(tmp_path)
-    result = _fns()["place_footprints_at_edge"](str(path), [{"reference": "C1", "edge": "left", "offset_mm": 2.0}])
-    assert result["status"] == "ok", result
-    root = write_layer.load(path)
-    part = placement_anchor.read_parts(root)[0]
-    outline, _ = placement_anchor.outline_rect(root)
-    assert part.box[0] - outline.box[0] == pytest.approx(2.0, abs=1e-6)  # the pad's edge, not the courtyard's
-
-
 def test_b4_an_unreadable_footprint_makes_the_list_incomplete(tmp_path: Path) -> None:
     pretty = tmp_path / "proj" / "lib" / "project_parts.pretty"
     c1206(pretty / "C_OK.kicad_mod", "C_OK", courtyard=(-2.6, -1.1, 2.6, 1.1))
@@ -198,5 +188,4 @@ def test_the_hull_tools_say_that_a_custom_pad_counts_by_its_anchor_and_its_primi
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
     texts = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    for name in ("align_footprints", "distribute_footprints", "place_footprints_at_edge", "propose_autoplacement", "pack_footprints_densely"):
-        assert "a custom pad counts by its anchor and its primitives" in " ".join(texts[name].split()), name
+    assert "a custom pad counts by its anchor and its primitives" in " ".join(texts["propose_autoplacement"].split())

@@ -212,26 +212,6 @@ def test_a_radius_over_half_the_shorter_side_is_refused(tmp_path):
 # --------------------------------------------------------------------------- the tools
 
 
-def test_edge_placement_in_a_rounded_corner_is_refused_and_writes_nothing(tmp_path, tools):
-    pcb = _rounded(tmp_path, 10.0)
-    before = pcb.read_bytes()
-    refused = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "top", "offset_mm": 0.0, "along_mm": 2.5}])
-    assert refused["status"] == "error", refused
-    assert any(p["code"] == "in_cutout" for p in refused.get("problems", refused.get("errors", []))) or refused.get("code") == "in_cutout", refused
-    assert pcb.read_bytes() == before
-    ok = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "top", "offset_mm": 0.0, "along_mm": 25.0}])
-    assert ok["status"] == "ok", ok
-
-
-def test_edge_placement_still_works_on_a_rounded_rectangle_away_from_the_corners(tmp_path, tools):
-    pcb = _rounded(tmp_path, 4.0)
-    result = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "right", "offset_mm": 1.0}, {"reference": "C1", "edge": "left", "offset_mm": 1.0}])
-    assert result["status"] == "ok", result
-
-
 def test_autoplacement_keeps_parts_out_of_the_rounded_corners(tmp_path, tools):
     refs = ["C1", "R1", "D1"]
 

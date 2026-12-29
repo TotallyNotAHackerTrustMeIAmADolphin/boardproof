@@ -71,7 +71,6 @@ BOARD_READERS = {
     "rung_backends.classify_necks": lambda b, s, t, d: rung_backends.classify_necks(b, [], {}),
     "schematic_import.propose_schematic_import": lambda b, s, t, d: schematic_import.propose_schematic_import(b, SHEET, d.with_name(d.name + "_out")),
     "placement._read_outline": lambda b, s, t, d: placement_toolset._read_outline(b),
-    "placement._read_grid_origin": lambda b, s, t, d: placement_toolset._read_grid_origin(b),
     "project_open": lambda b, s, t, d: t["project_open"](str(b.parent / "x.kicad_pro")),
 }
 SHEET_READERS = {

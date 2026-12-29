@@ -125,16 +125,6 @@ def _twins_board(tmp_path) -> tuple[str, tuple[float, float]]:
     return path, _origin(path)
 
 
-def test_edge_placement_works_beside_namesakes_and_names_the_one_in_the_way(tmp_path):
-    path, (x0, _y0) = _twins_board(tmp_path)
-    result = _tools()["place_footprints_at_edge"](path, [{"reference": "Q1", "edge": "bottom"}])
-    assert result["status"] == "ok", result
-    assert [raw_geometry.at_of(n, "")[:2] for n in _nodes(path)][:2] == [(130.0, 80.0), (150.0, 80.0)]
-    path2 = board(tmp_path / "c.kicad_pcb", _chip("R1", 150, 80), _chip("R1", x0 + 3, 100), _chip("Q1", 150, 120))
-    result = _tools()["place_footprints_at_edge"](path2, [{"reference": "Q1", "edge": "left", "along_mm": 100 - _y0}])
-    assert result["code"] == "collision" and "R1 number 2 of 2" in result["problems"][0]["reason"], result
-
-
 def test_autoplacement_of_other_parts_works_beside_namesakes(tmp_path):
     path, _ = _twins_board(tmp_path)
     tools = _tools()
@@ -177,8 +167,6 @@ def test_a_lock_on_a_later_namesake_does_not_hold_the_one_that_moves(tmp_path):
     x0, y0 = _origin(path)
     placed = _tools()["place_footprints"](path, [{"reference": "R1", "x": 132.3 - x0, "y": 80 - y0}])
     assert placed["status"] == "ok" and placed["moved_count"] == 1, placed
-    snapped = _tools()["snap_footprints_to_grid"](path, ["R1"], grid_mm=1.0)
-    assert snapped["moved_count"] == 1 and snapped["locked_skipped"] == [], snapped
     first, second = [raw_geometry.at_of(n, "")[:2] for n in _nodes(path)][:2]
     assert first != (130.0, 80.0) and second == (150.0, 80.0)
 
@@ -191,7 +179,6 @@ def test_a_locked_first_namesake_stays_and_the_reason_can_be_followed(tmp_path):
     assert error["code"] == "locked_footprint" and "first of 2 footprints" in error["reason"], error
     assert "lock_footprints refuses" in error["reason"]
     assert _tools()["lock_footprints"](path, ["R1"], locked=False)["code"] == "ambiguous_reference"
-    assert _tools()["snap_footprints_to_grid"](path, ["R1"], grid_mm=0.7)["locked_skipped"] == ["R1"]
     assert Path(path).read_bytes() == before
 
 
@@ -204,10 +191,6 @@ def test_a_pair_that_overlaps_on_both_sides_is_one_entry_and_two_kicad_findings(
 
 
 REFUSING = {
-    "align_footprints": lambda t, path: t(path, ["R1", "Q1", "Q2"], axis="y", edge="center"),
-    "distribute_footprints": lambda t, path: t(path, ["R1", "Q1", "Q2"], axis="x"),
-    "pack_footprints_densely": lambda t, path: t(path, ["R1", "Q1", "Q2"]),
-    "place_footprints_at_edge": lambda t, path: t(path, [{"reference": "R1", "edge": "left"}]),
     "lock_footprints": lambda t, path: t(path, ["R1"]),
     "propose_autoplacement": lambda t, path: t(path, ["R1", "Q1"]),
 }
@@ -215,7 +198,6 @@ REFUSING = {
 
 @pytest.mark.parametrize("tool", REFUSING)
 def test_a_shared_reference_is_refused_where_one_footprint_must_be_meant(tmp_path, tool):
-    """Align, distribute and pack measured the last namesake and moved the first one."""
     path, _ = _twins_board(tmp_path)
     before = Path(path).read_bytes()
     result = REFUSING[tool](_tools()[tool], path)

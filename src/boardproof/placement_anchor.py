@@ -995,9 +995,7 @@ def write_trial_copy(path: Path, poses: dict[str, tuple[float, float, float]], l
     return save_footprint_edits(path, edit, check, frozenset(poses) | frozenset(locks))
 
 
-def write_positions(
-    path: Path, targets: dict[str, Point], extra: Callable[[Any, list[Part]], list[str]] | None = None
-) -> dict:
+def write_positions(path: Path, targets: dict[str, Point]) -> dict:
     """Set the page ``(at x y)`` of each footprint in ``targets`` (reference -> (x, y)); its angle,
     pads and texts stay as they are. The reload must hold exactly those positions, the same angles
     and the same locked state, and every other footprint where it was."""
@@ -1023,7 +1021,7 @@ def write_positions(
                 complaints.append(f"{part.reference} is at {list(now.at)}, intended {list(want)}")
             if now.angle != part.angle or now.locked != part.locked:
                 complaints.append(f"{part.reference} changed its angle or lock")
-        return complaints + (extra(reloaded, parts) if extra is not None else [])
+        return complaints
 
     return save_footprint_edits(path, edit, check, frozenset(targets))
 

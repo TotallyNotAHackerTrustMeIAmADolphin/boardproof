@@ -91,12 +91,6 @@ def _calls(refs: list[str]) -> dict[str, tuple[str, tuple, tuple[str, ...], int]
         "move": ("place_footprints", ([{"reference": a, **at}],), ("ok",), 2),
         "flip": ("place_footprints", ([{"reference": a, **at, "side": "back"}],), ("ok",), 2),
         "add": ("place_footprints", ([{"reference": "R99", **at, "library_id": "Resistor_SMD:R_0603_1608Metric"}],), ("ok",), 2),
-        "align": ("align_footprints", ([a, b], "y", "center"), ("ok",), 2),
-        "distribute": ("distribute_footprints", ([a, b, c], "x"), ("ok",), 2),
-        "snap": ("snap_footprints_to_grid", ([a, b], 2.54, "absolute"), ("ok",), 2),
-        "pack": ("pack_footprints_densely", ([a, b],), ("ok", "partial"), 2),
-        # the write itself reads a source and the tree it edits
-        "edge": ("place_footprints_at_edge", ([{"reference": a, "edge": "left", "offset_mm": 1.0}],), ("ok",), 3),
         "propose": ("propose_autoplacement", ([a],), ("pending_confirmation",), 2),
     }
 
@@ -119,8 +113,7 @@ def test_the_tree_of_the_checks_is_only_read_and_read_once(case, pcb, tools, mon
     assert (pcb.read_text(encoding="utf-8") != text) is (result["status"] in ("ok", "partial"))
     if case.startswith("refused slot"):
         assert result["code"] == "in_cutout", result
-    if tool != "pack_footprints_densely":
-        assert result["origin_mm"] == placement._outline_frame(pcb)[0]["origin_mm"], result
+    assert result["origin_mm"] == placement._outline_frame(pcb)[0]["origin_mm"], result
 
 
 def test_a_confirmed_autoplacement_only_reads_the_tree_of_its_checks(pcb, tools, monkeypatch):
@@ -148,12 +141,10 @@ def _then_another_writer(pcb: Path, onto: str, victim: str) -> None:
     write_layer.save(root, pcb)
 
 
-@pytest.mark.parametrize("case", ["move", "align", "distribute", "snap", "pack", "edge"])
-def test_what_the_answer_says_after_the_write_is_read_from_the_disk(case, pcb, tools, monkeypatch):
+def test_what_the_answer_says_after_the_write_is_read_from_the_disk(pcb, tools, monkeypatch):
     refs = _refs(pcb)
-    tool, args, _status, _parses = _calls(refs)[case]
-    owner, name = (placement_anchor, "write_positions") if case == "edge" else (write_layer, "save_pcb")
-    real = getattr(owner, name)
+    tool, args, _status, _parses = _calls(refs)["move"]
+    real = write_layer.save_pcb
     before = placement._outline_frame(pcb)[0]["origin_mm"]
 
     def write(*a, **k):
@@ -161,12 +152,11 @@ def test_what_the_answer_says_after_the_write_is_read_from_the_disk(case, pcb, t
         _then_another_writer(pcb, refs[0], refs[3])
         return done
 
-    monkeypatch.setattr(owner, name, write)
+    monkeypatch.setattr(write_layer, "save_pcb", write)
     result = tools[tool](str(pcb), *args, detail=True)
     assert result["collision_check"] == "measured", result
     assert any({refs[0], refs[3]} == set(c["between"]) and not c["existed_before"] for c in result["collisions"]), result
-    if case != "pack":  # its answer carries no frame
-        assert result["origin_mm"] == [before[0] - 5, before[1]], result
+    assert result["origin_mm"] == [before[0] - 5, before[1]], result
 
 
 def test_the_frame_of_a_confirmed_autoplacement_is_read_after_the_write(pcb, tools, monkeypatch):
@@ -194,12 +184,9 @@ def test_a_call_that_writes_nothing_reads_no_third_tree(why, pcb, tools, monkeyp
         refs = ["ZZ1", *refs[1:]]
     text, frame = pcb.read_text(encoding="utf-8"), placement._outline_frame(pcb)[0]
     texts = _count(monkeypatch)
-    for tool, args in (("align_footprints", ("y", "center")), ("distribute_footprints", ("x",)),
-                       ("snap_footprints_to_grid", (2.54,)), ("propose_autoplacement", ())):
-        texts.clear()
-        result = tools[tool](str(pcb), refs, *args)
-        assert not result.get("moved") and texts[text] == 2, (tool, texts.values(), result)
-        assert {k: result[k] for k in frame} == frame, (tool, result)
+    result = tools["propose_autoplacement"](str(pcb), refs)
+    assert not result.get("moved") and texts[text] == 2, (texts.values(), result)
+    assert {k: result[k] for k in frame} == frame, result
     assert pcb.read_text(encoding="utf-8") == text
 
 

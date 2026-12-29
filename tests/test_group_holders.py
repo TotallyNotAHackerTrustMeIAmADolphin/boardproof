@@ -11,9 +11,31 @@ from boardproof import board_groups, group_edit, group_lock, raw_geometry, write
 from tests import _kicad_oracle
 from tests import test_board_groups
 from tests.test_board_groups import SEG1, TXT, _fp_uuids, _group
-from tests.test_group_edit_zones import _add, _zone
 
 board = test_board_groups.board  # the fixture
+
+ZONE = "eeeeeeee-0000-4000-8000-000000000001"
+OUTLINE = [(10.0, 10.0), (12.0, 10.0), (12.0, 12.5)]
+
+
+def _pts(points) -> SExp:
+    return SExp.list("pts", *[SExp.list("xy", write_layer.number(x), write_layer.number(y)) for x, y in points])
+
+
+def _zone(uid: str = ZONE, filled: bool = True) -> SExp:
+    kids = [SExp.list("net", write_layer.number(0)), SExp.list("net_name", write_layer.string("")),
+            SExp.list("layer", write_layer.string("F.Cu")), SExp.list("uuid", write_layer.string(uid)), SExp.list("polygon", _pts(OUTLINE))]
+    if filled:
+        kids.append(SExp.list("filled_polygon", SExp.list("layer", write_layer.string("F.Cu")), _pts(OUTLINE)))
+    return SExp.list("zone", *kids)
+
+
+def _add(pcb: Path, *nodes: SExp) -> None:
+    root = write_layer.load(pcb)
+    for n in nodes:
+        root.append(n)
+    write_layer.save(root, pcb)
+
 
 A, B = ("bbbbbbbb-0000-4000-8000-00000000000a", "bbbbbbbb-0000-4000-8000-00000000000b")
 

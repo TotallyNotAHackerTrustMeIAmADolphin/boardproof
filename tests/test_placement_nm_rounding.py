@@ -61,15 +61,6 @@ def test_place_footprints_adds_at_whole_nanometres(ecc83):
     assert _moved(ecc83, before)["C99"].startswith("121.385 106.57")
 
 
-def test_snap_footprints_to_grid_writes_whole_nanometres(ecc83):
-    before = _raw_ats(ecc83)
-    result = _tools()["snap_footprints_to_grid"](str(ecc83), list(before), 0.1)
-    assert result["status"] == "ok", result
-    moved = _moved(ecc83, before)
-    assert not {r: a for r, a in moved.items() if LONG_DECIMALS.search(a)}
-    assert moved["P7"] == "169.585 132.67"
-
-
 def test_confirm_autoplacement_writes_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
     tools = _tools()
@@ -108,30 +99,3 @@ def test_confirm_schematic_import_stages_at_whole_nanometres(tmp_path):
     assert ats, "no footprint read back"
     assert not {r: a for r, a in ats.items() if LONG_DECIMALS.search(a)}
     assert ats["C1"].startswith("200 10.001")
-
-
-def test_align_footprints_writes_whole_nanometres(ecc83):
-    before = _raw_ats(ecc83)
-    result = _tools()["align_footprints"](str(ecc83), ["P5", "P6", "R1", "R2"], "x", "min")
-    assert result["status"] == "ok", result
-    moved = _moved(ecc83, before)
-    assert moved["P6"] == "125.095 93.98"
-    assert moved["R2"] == "130.715 95.885 180"
-
-
-def test_distribute_footprints_writes_whole_nanometres(ecc83):
-    before = _raw_ats(ecc83)
-    result = _tools()["distribute_footprints"](str(ecc83), ["P5", "R1", "R2", "P6"], "x")
-    assert result["status"] == "ok", result
-    moved = _moved(ecc83, before)
-    assert moved["R1"] == "139.911667 107.95 -90"
-    assert not {r: a for r, a in moved.items() if LONG_DECIMALS.search(a)}
-
-
-def test_pack_footprints_densely_writes_whole_nanometres(ecc83):
-    before = _raw_ats(ecc83)
-    result = _tools()["pack_footprints_densely"](str(ecc83), ["P5", "R1", "R2", "P6", "C1"], 0.2)
-    assert result["status"] in ("ok", "partial"), result
-    moved = _moved(ecc83, before)
-    assert moved["P6"] == "156.015 93.98"  # packed at the board's clearance, not 0.2 (issue 378)
-    assert not {r: a for r, a in moved.items() if LONG_DECIMALS.search(a)}

@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +21,6 @@ from boardproof.toolsets import copilot, placement, routing
 from tests._fixture_copy import copy_fixture
 from tests import test_move_collisions_slice2 as slice2
 
-GRAPHICS_FIXTURE = Path(__file__).parent / "fixtures" / "graphics_removal_board.kicad_pcb"
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 chip_footprint, stub_placer = slice2.chip_footprint, slice2.stub_placer  # fixtures
 START = checkpoint.NO_PROPOSAL + ": "
@@ -139,7 +137,6 @@ _OWN_STORES = [
     (routing, "confirm_route", {"pcb_path": "x.kicad_pcb"}),
     (placement, "confirm_placement_optimization", {}),
     (placement, "confirm_autoplacement", {"pcb_path": "x.kicad_pcb"}),
-    (placement, "confirm_remove_graphic_items", {"pcb_path": "x.kicad_pcb"}),
     (copilot, "copilot_apply_proposal", {}),
 ]
 
@@ -185,21 +182,6 @@ def test_the_optimization_propose_registers_its_token(tmp_path: Path, chip_footp
     proposal = _call(placement, "propose_placement_optimization", pcb_path=path)
     _gone_is_closed(
         placement, placement._PENDING_PLACEMENTS, "confirm_placement_optimization", proposal["revision_token"]
-    )
-
-
-def test_the_graphics_propose_registers_its_token(tmp_path: Path) -> None:
-    path = str(tmp_path / "board.kicad_pcb")
-    shutil.copy(GRAPHICS_FIXTURE, path)
-    proposal = _call(
-        placement, "propose_remove_graphic_items", pcb_path=path, filters=[{"layer": "F.Cu", "net_name": "VCC"}]
-    )
-    _gone_is_closed(
-        placement,
-        placement._PENDING_GRAPHIC_REMOVALS,
-        "confirm_remove_graphic_items",
-        proposal["revision_token"],
-        pcb_path=path,
     )
 
 

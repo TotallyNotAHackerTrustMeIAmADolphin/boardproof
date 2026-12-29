@@ -187,7 +187,7 @@ def test_a_refusal_names_the_rules_that_cannot_be_read_and_a_missing_board_gives
 
 
 def test_every_caller_of_the_collision_check_passes_the_board():
-    needed = {"collisions": 3, "collision_report": 4, "plan_edge_placement": 5}  # positional arguments up to the board
+    needed = {"collisions": 3, "collision_report": 4}  # positional arguments up to the board
     short, seen = [], 0
     for source in Path(placement_anchor.__file__).parent.rglob("*.py"):
         for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
