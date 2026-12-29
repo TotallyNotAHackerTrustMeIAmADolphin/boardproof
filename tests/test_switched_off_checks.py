@@ -159,3 +159,10 @@ def test_a_comparison_of_two_runs_names_the_checks_that_were_off() -> None:
     run = {"violations": [], "unconnected_items": [], "schematic_parity": [], "lowered_checks": [off]}
     assert drc_compare.compare_drc_results(run, run)["lowered_checks"] == [off]
     assert drc_compare.compare_drc_results(run, {})["lowered_checks"] is None
+
+
+def test_the_erc_levels_are_the_ones_kicad_wrote() -> None:
+    """The golden board's project was saved by KiCad with its defaults (it predates same_local_global_power)."""
+    path = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pro"
+    saved = json.loads(path.read_text(encoding="utf-8"))["erc"]["rule_severities"]
+    assert saved == {k: v for k, v in muted_checks.ERC_DEFAULTS.items() if k != "same_local_global_power"}
