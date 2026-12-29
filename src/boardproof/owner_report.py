@@ -16,7 +16,7 @@ from boardproof import own_warnings, raw_geometry, write_layer
 
 KEY = "tell_the_owner"
 NOTE = ("Pass on every entry to the owner before the board is ordered. Nothing here changes the verdict, and an empty "
-        "or short list never means the board is ready to order.")
+        "or short list is no go-ahead for an order.")
 PLACES = 3
 MAX_TYPES = 8  # sentences of their own for KiCad error types; the further types share one
 MAX_NAMES = 15
@@ -113,7 +113,7 @@ def _parity(result: dict) -> list[str]:
     if renamed:  # verify_board proved these have the same pads: KiCad's net_conflict warnings on them are no other wiring
         warned = [w for w in warned if w.get("type") != "net_conflict"]
         out.append(f"Schematic and board differ in the name of {len(renamed)} net(s), which connect the same pads "
-                   f"({_listed(renamed, PLACES, 'parity.renamed_nets')}): the wiring is the same, the board is not up to date.")
+                   f"({_listed((f'{n.get('board_net')} (schematic {n.get('schematic_net')})' for n in renamed), PLACES, 'parity.renamed_nets')}): the wiring is the same, the board is not up to date.")
     findings = [*(result.get("violations") or []), *warned]
     for kind, found in _by_type(f for f in findings if f.get("type") in _PARITY):
         what, consequence = _PARITY[kind]
@@ -228,15 +228,18 @@ def gate_entries(result: dict) -> list[str]:
     return out
 
 
+def _fab_name(manufacturer: str, assumed: bool) -> str:
+    return f"{manufacturer.upper()} (assumed, another fab may differ)" if assumed else manufacturer.upper()
+
+
 def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float | None, config: str | None,
-               root: Any) -> tuple[list[str], float | None]:
+               root: Any, fab: str) -> tuple[list[str], float | None]:
     """The sentences on the board's rules against the fab's limits, and the fab's copper to edge figure."""
     from boardproof.manufacturing_profiles import compare_to_profile
 
     compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=root)
     if compared.get("status") == "incomplete":
         raise ValueError(str(compared.get("reason")))
-    fab = manufacturer.upper()
     looser, unknown, edge = [], [], None
     for row in compared["findings"]:
         rule = row["rule"]
@@ -251,57 +254,80 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
             unknown.append(rule)
     out = []
     if looser:
-        out.append(_cut(f"{len(looser)} design rule(s) of the project are looser than {fab}'s limits: "
+        out.append(_cut(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES, 'pcb_check_manufacturability')}; KiCad accepts copper that the fab cannot "
                         "make or does not guarantee.", "pcb_check_manufacturability"))
     if unknown or compared.get("board_rules_status") != "complete":
         named = _listed(unknown, MAX_NAMES, "pcb_check_manufacturability") or "custom rules of the board"
-        out.append(f"Not proven to be within {fab}'s limits, because the board states no readable rule: {named} "
+        out.append(f"Not proven to be within the limits of {fab}, because the board states no readable rule: {named} "
                    "(pcb_check_manufacturability).")
     return out, edge
 
 
-def _edge(pcb: Path, manufacturer: str, limit: float, root: Any) -> list[str]:
+def _stale_zones(stored_fill: dict | None) -> set[str]:
+    """The uuids of the zones whose stored pour a refill would change."""
+    return {str(z.get("uuid")) for z in (stored_fill or {}).get("zones", []) if z.get("comparison") == "stale"}
+
+
+def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None) -> list[str]:
     from boardproof import copper_edge  # lazy: it imports checkpoint, which imports verify_board
 
     found = copper_edge.find_copper_near_edge(pcb, limit, root=root)
     if found["status"] != "complete":
         raise ValueError(found["reason"])
+    stale = _stale_zones(stored_fill)
     out = []
-    if rows := found["findings"]:
+    for rows, head, tail in (
+        ([f for f in found["findings"] if not f["distance_mm"]],
+         "copper item(s) lie ON or PAST the board outline", "cutting the board will cut this copper, even where the "
+         "project's own rules let it pass"),
+        ([f for f in found["findings"] if f["distance_mm"]],
+         f"copper item(s) lie closer to the board edge than the {limit} mm of {fab}", "cutting the outline may expose or "
+         "damage this copper"),
+    ):
+        if not rows:
+            continue
         places = []
         for f in rows:
             what = f"pad of {f['footprint']}" if f["footprint"] else f"{f['kind']} of net {f['net'] or '(none)'}"
             places.append(f"{what} on {f['layer']} at ({f['position_mm'][0]:g}, {f['position_mm'][1]:g}), {f['distance_mm']:g} mm")
-        out.append(_cut(f"{len(rows)} copper item(s) lie closer to the board edge than {manufacturer.upper()}'s {limit} mm: "
-                        f"{_listed(dict.fromkeys(places), PLACES, 'the board file')}; cutting the outline may expose or damage "
-                        "this copper (the pads of an edge connector belong there).", "the board file"))
+        text = f"{len(rows)} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
+        if any(f["kind"] == "zone_fill" for f in rows):
+            text += ". Measured on the pour stored in the file, which is what the Gerbers get"
+            if any(f["item"] in stale for f in rows):
+                text += "; a refill would change it, so a check after a refill may show nothing"
+        if any(f["footprint"] for f in rows):
+            text += ". Pads of an edge connector belong there"
+        out.append(_cut(text + ".", "the board file"))
     if found["not_measured"]:
         out.append(f"{found['not_measured']} copper drawing(s) or text(s) were not measured against the board edge.")
     return out
 
 
-def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple]) -> list[str]:
-    """Rules looser than the fab's limits and copper near the edge; ``choice``: the board's tree to (layers, copper, config)."""
+def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *, assumed: bool = False,
+                stored_fill: dict | None = None) -> list[str]:
+    """Rules looser than the fab's limits and copper near the edge; ``choice``: the board's tree to (layers, copper, config).
+    ``assumed``: the caller named no fab."""
+    fab = _fab_name(manufacturer, assumed)
     out: list[str] = []
     try:
         root = write_layer.load(pcb)
         layers, copper, config = choice(root)
     except Exception as exc:  # noqa: BLE001 - said, never silently left out
-        return [_cut(f"Neither the rules against {manufacturer.upper()}'s limits nor the copper near the board edge could be "
+        return [_cut(f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
                      f"checked ({type(exc).__name__}: {exc}).", "the answer")]
     edge: list[float | None] = []
 
     def rules() -> list[str]:
-        sentences, limit = _fab_rules(pcb, manufacturer, layers, copper, config, root)
+        sentences, limit = _fab_rules(pcb, manufacturer, layers, copper, config, root, fab)
         edge.append(limit)
         return sentences
 
-    _guarded(out, f"the design rules against {manufacturer.upper()}'s limits", rules)
+    _guarded(out, f"the design rules against the limits of {fab}", rules)
     if edge and edge[0] is not None:
-        _guarded(out, "copper near the board edge", lambda: _edge(pcb, manufacturer, edge[0], root))
+        _guarded(out, "copper near the board edge", lambda: _edge(pcb, edge[0], root, fab, stored_fill))
     else:
-        out.append(f"Copper near the board edge was not measured: {manufacturer.upper()}'s edge figure was not read.")
+        out.append(f"Copper near the board edge was not measured: the edge figure of {fab} was not read.")
     return out
 
 
@@ -318,7 +344,7 @@ def for_gate(result: dict, pcb_path: str | Path) -> dict[str, Any]:
     """The section of ``verify_board``."""
     entries = gate_entries(result)
     if Path(pcb_path).is_file():
-        entries += fab_entries(Path(pcb_path), FAB, own_layers)
+        entries += fab_entries(Path(pcb_path), FAB, own_layers, assumed=True, stored_fill=result.get("stored_fill"))
     entries.append("verify_board did not run the schematic check (ERC) or compare any part number with the supplier's "
                    "catalogue: a wrong schematic or a wrong part number would not show (run_pre_order_check, "
                    "check_bom_against_lcsc).")
@@ -354,7 +380,7 @@ def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufact
     else:
         entries.append(_cut("The board check (verify_board) did not run: "
                             f"{'; '.join(items['board_gate']['reasons'])}.", "items.board_gate"))
-    entries += fab_entries(pcb_path, manufacturer, choice)
+    entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"))
     # what only the pre-order check knows about its gate run: a schematic it did not compare
     entries += [_cut(f"{r}.", "items.board_gate") for r in items["board_gate"]["reasons"]
                 if r.startswith("verify_board did not compare")]

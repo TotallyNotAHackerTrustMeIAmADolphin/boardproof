@@ -73,11 +73,19 @@ def test_the_list_and_the_pre_order_item_name_the_fill_that_the_boards_own_rule_
     pcb = _edge_board(tmp_path, "rule", [_zone(160.99)])
     said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
     entry = _one(said, "closer to the board edge")
-    assert "JLCPCB's 0.2 mm" in entry and "zone_fill of net +5V on F.Cu" in entry and "0.01 mm" in entry
+    assert "the 0.2 mm of JLCPCB" in entry and "stored in the file" in entry and "zone_fill of net +5V on F.Cu" in entry and "0.01 mm" in entry
     graded = {"verdict": "PASS", "violations": [], "incomplete_reasons": []}
     item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
     assert item["state"] == "findings" and item["copper_near_edge_count"] == 1, item
     assert any("closest 0.01 mm" in r for r in item["reasons"]), item["reasons"]
+
+
+def test_copper_past_the_outline_has_its_own_sentence_and_a_stale_pour_is_said(tmp_path: Path) -> None:
+    pcb = _edge_board(tmp_path, "past", [_zone(162), _zone(160.99, "B.Cu", "z2")])
+    stale = {"zones": [{"uuid": _uid("z2"), "comparison": "stale"}]}
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers, stored_fill=stale))
+    assert "cutting the board will cut this copper" in _one(said, "ON or PAST the board outline")
+    assert "a refill would change it" in _one(said, "closer to the board edge")
 
 
 # --------------------------------------------------------------------------- a board with every kind
@@ -107,7 +115,7 @@ def test_every_listed_kind_is_one_sentence_of_the_list_of_verify_board(tmp_path:
     result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
     said = result["tell_the_owner"]
     assert "clearance" in _one(said, "switched off in the project settings")
-    looser = _one(said, "looser than JLCPCB's limits")
+    looser = _one(said, "looser than the limits of JLCPCB (assumed, another fab may differ)")
     assert "clearance_mm 0.05 mm" in looser and "edge_clearance_mm 0.01 mm" in looser
     assert " mm instead of 1.0 mm" in _one(said, "narrower than their net class")
     _one(said, "did not run the schematic check (ERC)", "part number")
@@ -122,7 +130,7 @@ def test_the_pre_order_check_says_the_list_once_and_adds_what_it_alone_checks(tm
     _one(said, "narrower than their net class")
     _one(said, "Parts list", "part number means")
     _one(said, "Order files compared with the board could not be completed")
-    _one(said, "Decoupling capacitors did not run", "no IC on the board")
+    _one(said, "Decoupling capacitors", "no IC on the board")
     assert "did not run the schematic check" not in _text(said)
     assert json.dumps(result).count('"tell_the_owner"') == 1
 
@@ -136,7 +144,7 @@ def test_a_board_without_findings_has_no_finding_sentence_and_still_says_what_di
     assert result["verdict"] == "PASS", result
     for absent in ("switched off", "looser", "narrower", "closer to the board edge", "could not certify", "missing"):
         assert absent not in said, said
-    assert "did not run the schematic check (ERC)" in said and "never means the board is ready" in owner_report.NOTE
+    assert "did not run the schematic check (ERC)" in said and "no go-ahead" in owner_report.NOTE
 
 
 def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -> None:
@@ -150,7 +158,7 @@ def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -
     assert said["count"] == 2, said
     assert "Footprint R1 at (1, 2)" in _one(said, "part number", "wrong part may be bought")
     _one(said, "footprint on the board is not the one the schematic names")
-    renamed = result | {"parity": {"status": "required", "renamed_nets": ["A to B"]},
+    renamed = result | {"parity": {"status": "required", "renamed_nets": [{"board_net": "A", "schematic_net": "/A"}]},
                         "warnings": [{"type": "net_conflict", "items": [item]}]}
     assert "the wiring is the same" in _one(owner_report.section(owner_report.gate_entries(renamed)), "Schematic and board")
 
