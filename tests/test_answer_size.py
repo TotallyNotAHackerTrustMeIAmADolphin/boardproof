@@ -17,6 +17,7 @@ from mcp.client.client import Client
 from boardproof import output_detail, pre_order_check, verify_board, write_layer
 from boardproof.server import build_server
 from tests._fixture_copy import copy_fixture
+from tests._kicad_faults import rewrite_bytes
 from tests.test_gate_field import _call
 from tests.test_pre_order_shift import RUNG1
 from tests.test_verify_board_under_width import _clean_drc, _copy_base, _set_default_netclass, _touch_refill
@@ -486,3 +487,32 @@ def test_a_change_during_the_run_is_said_once_in_every_item(tmp_path: Path, monk
     for items in (out["items"], out["_short_items"]):
         for name, item in items.items():
             assert sum("changed during the run" in reason for reason in item["reasons"]) == 1, name
+
+
+@pytest.mark.parametrize("also_short", [False, True])
+def test_a_board_changed_during_the_gate_and_put_back_is_noticed(
+        also_short: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = tmp_path / "board" / "b.kicad_pcb"
+    copy_fixture(RUNG1.parent, pcb.parent)
+    shutil.copy(RUNG1, pcb)
+    original = pcb.read_bytes()
+    graded = partial(verify_board.verify_board, drc=_clean_drc, refill=_touch_refill)
+    real_bom = pre_order_check.bom_lcsc.check_bom
+
+    def gate_on_changed_bytes(*a: object, **k: object) -> dict:
+        rewrite_bytes(pcb, lambda b: b + b"\n")
+        return graded(*a, **k)
+
+    def put_back(*a: object, **k: object) -> dict:
+        rewrite_bytes(pcb, lambda _b: original)
+        return real_bom(*a, **k)
+
+    monkeypatch.setattr(verify_board, "verify_board", gate_on_changed_bytes)
+    monkeypatch.setattr(pre_order_check.bom_lcsc, "check_bom", put_back)
+    monkeypatch.setattr(pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"})
+
+    out = pre_order_check.run_pre_order_check(pcb, tmp_path / "order", parity="not_applicable", parity_reason="test",
+                                              detail=also_short, also_short=also_short)
+
+    assert "_graded" not in out
+    assert any("changed during the run" in reason for reason in out["items"]["board_gate"]["reasons"])

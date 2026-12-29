@@ -1012,51 +1012,51 @@ def run_pre_order_check(
             pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path, progress=progress, time_limit_s=time_limit_s)))
         return _with(_board_gate(graded, detail), _once("parity", lambda: _parity_part(pcb, root, parity, parity_reason)))
 
-    export: dict[str, Any] = {}
-
-    def build() -> dict[str, Any]:
-        export.update(manufacturing.export_manufacturing_package(
-            pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
-            lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections,
-            position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
-        return _order_files(export, collect(out))
-
-    order_files = _guarded(build)
-    fresh = collect(out)
-
-    # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
-    # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
-    board, changed = _shared_tree(pcb, before[0][0])
-
-    def own_board() -> Any:
-        return write_layer.load(pcb) if board is None else board
-
-    def choice() -> tuple:
-        return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
-
-    def revision(detail: bool) -> dict[str, Any]:
-        names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
-        names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
-        return _revision(pcb, own_board(), root, names, detail)
-
-    def build_items(detail: bool, gate_item: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "board_gate": gate_item,
-            "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail)),
-            "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail)),
-            "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
-            "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
-            "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
-            "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
-            "revision_marking": _guarded(lambda: revision(detail)),
-            "order_files": order_files,
-            "order_files_match": _guarded(lambda: _order_files_match(
-                order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
-        }
-
     record = _RAN.set({} if also_short else None)
     try:
-        board_gate = _guarded(lambda: grade(detail))
+        board_gate = _guarded(lambda: grade(detail))  # first: a change during it is caught by what is read after it
+        export: dict[str, Any] = {}
+
+        def build() -> dict[str, Any]:
+            export.update(manufacturing.export_manufacturing_package(
+                pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
+                lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections,
+                position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
+            return _order_files(export, collect(out))
+
+        order_files = _guarded(build)
+        fresh = collect(out)
+
+        # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
+        # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
+        board, changed = _shared_tree(pcb, before[0][0])
+
+        def own_board() -> Any:
+            return write_layer.load(pcb) if board is None else board
+
+        def choice() -> tuple:
+            return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
+
+        def revision(detail: bool) -> dict[str, Any]:
+            names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
+            names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
+            return _revision(pcb, own_board(), root, names, detail)
+
+        def build_items(detail: bool, gate_item: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "board_gate": gate_item,
+                "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail)),
+                "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail)),
+                "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
+                "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
+                "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
+                "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
+                "revision_marking": _guarded(lambda: revision(detail)),
+                "order_files": order_files,
+                "order_files_match": _guarded(lambda: _order_files_match(
+                    order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
+            }
+
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
         items = build_items(detail, board_gate)
     finally:
