@@ -1,0 +1,6 @@
+[writing_tool.confirm_passive_placement]
+self_check = "reload-verify"
+proof = [
+    "tests/test_passive_placement.py::test_self_check_catches_each_corrupted_write",
+]
+note = "Issue 551; the revision is reloaded and compared with the source (with zones: with an unchanged copy refilled the same way): only zone fill and the moved passives' (at x y) may differ, each at its planned place; then KiCad's DRC and the link comparison run on it."
