@@ -8,26 +8,17 @@ per-part feeder loading fee for Extended parts, so a fee-exempt part is
 preferred when a design has a real choice. That signal is strictly
 subordinate to electrical fit -- see `is_match_ambiguous` for the exact
 ordering.
-
-Also implements the ambiguous-match human checkpoint (archived backlog P1-09):
-propose_component_match/confirm_component_match follow the dry-run +
-revision-token pattern from docs/ARCHITECTURE.md's "Human-in-the-loop" section
--- a proposal is computed and returned with a token, and only takes
-effect once that exact token is re-submitted, so a stale or duplicate
-confirmation can't silently re-apply.
 """
 
 from __future__ import annotations
 
 import sqlite3
-import time
-import uuid
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, ConfigDict, Field
 
-from boardproof import checkpoint, spec_check, write_layer
+from boardproof import spec_check, write_layer
 from boardproof.sourcing import PROVIDER_REGISTRY, PartResult
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.sourcing import parts_index, parts_index_refresh
@@ -51,18 +42,6 @@ import boardproof.sourcing.providers  # noqa: F401
 # size explicitly rather than either truncating silently or blowing the
 # caller's context budget.
 CHARACTER_LIMIT = 25_000
-
-# Module-level state for pending match proposals, keyed by revision token.
-# Phase 1 scope: in-memory is fine, no persistence layer needed yet -- a
-# proposal that outlives the server process isn't a requirement here.
-# Bounded + TTL'd (fixed 2026-09-02 per archived backlog P1-19, independent
-# review: this was an unbounded process-global dict with no eviction --
-# a long-running server that never got every proposal confirmed would
-# leak memory indefinitely). Each entry is (candidates, expires_at).
-_PENDING_MATCHES: dict[str, tuple[list[dict], float]] = {}
-_PENDING_MATCH_TTL_SECONDS = 60 * 60  # 1 hour -- generous for a human/agent to confirm
-_PENDING_MATCH_MAX_ENTRIES = 1000
-
 
 PackageType = Literal["chip", "dip", "pin_header", "qfn", "qfp", "soic", "sot"]
 
@@ -207,20 +186,6 @@ def _footprint_kwargs(package_type: str, params: FootprintParams) -> dict | str:
         if absent:
             return f"without variant, sot needs {', '.join(absent)} (or give variant alone)"
     return given
-
-
-def _evict_stale_pending_matches() -> None:
-    now = time.time()
-    expired = [token for token, (_, expires_at) in _PENDING_MATCHES.items() if expires_at <= now]
-    for token in expired:
-        del _PENDING_MATCHES[token]
-    if len(_PENDING_MATCHES) > _PENDING_MATCH_MAX_ENTRIES:
-        # Evict oldest-expiring entries first once over the cap, rather than
-        # growing unbounded under sustained load with no TTL expiry yet.
-        oldest_first = sorted(_PENDING_MATCHES.items(), key=lambda kv: kv[1][1])
-        overflow = len(_PENDING_MATCHES) - _PENDING_MATCH_MAX_ENTRIES
-        for token, _ in oldest_first[:overflow]:
-            del _PENDING_MATCHES[token]
 
 
 def jlcpcb_cost_preference(candidates: list[PartResult]) -> dict:
@@ -464,10 +429,8 @@ def build(mcp: MCPServer) -> list[str]:
         datasheet_inspection: dict | None = None,
         annotate_jlcpcb: bool = True,
     ) -> dict:
-        """Pick one component from a set of candidates, routing through the
-        human/agent confirmation checkpoint automatically when the match is
-        ambiguous rather than requiring the caller to separately remember
-        to check is_match_ambiguous and call propose_component_match itself.
+        """Pick one component from a set of candidates, or hand the candidates
+        back for a choice when the match is ambiguous.
 
         `candidates` should be part-result-shaped dicts (as returned in
         search_parts' "items"). `datasheet_inspection` is the optional
@@ -487,10 +450,9 @@ def build(mcp: MCPServer) -> list[str]:
         Returns either {"status": "selected", "chosen": <candidate>,
         "chosen_index": i, "reason": <why this one won>} (unambiguous --
         nothing further needed) or
-        {"status": "pending_confirmation", "revision_token": ..., "candidates": [...]}
-        (ambiguous -- call confirm_component_match with the token once a
-        choice is made, per docs/ARCHITECTURE.md's dry-run + revision-token
-        pattern).
+        {"status": "pending_confirmation", "candidates": [...]}
+        (ambiguous -- nothing is selected; the user or the caller chooses
+        among the candidates as given).
         """
         if not candidates:
             return {"status": "error", "reason": "candidates must be a non-empty list"}
@@ -507,7 +469,7 @@ def build(mcp: MCPServer) -> list[str]:
             parsed, jlcpcb_report = jlc.annotate_part_results(parsed)
 
         if is_match_ambiguous(parsed, datasheet_inspection):
-            proposal = propose_component_match(candidates)
+            proposal = {"status": "pending_confirmation", "candidates": candidates}
             proposal["reason"] = (
                 "more than one distinct plausible part, and neither a verified datasheet "
                 "inspection nor a decisive JLCPCB cost difference singled one out"
@@ -676,38 +638,6 @@ def build(mcp: MCPServer) -> list[str]:
         "easyeda2kicad" with the lcsc_id to pass to fetch_part_assets.
         """
         return jlc.resolve_assets(identifiers)
-
-    def propose_component_match(candidates: list[dict]) -> dict:
-        """Propose a set of plausible part matches for human/agent
-        confirmation -- does not commit anything. Returns a revision_token
-        that must be passed to confirm_component_match to actually select
-        one, per docs/ARCHITECTURE.md's dry-run + revision-token pattern.
-        """
-        if not candidates:
-            return {"status": "error", "reason": "candidates must be a non-empty list"}
-        _evict_stale_pending_matches()
-        token = checkpoint.register_token(uuid.uuid4().hex, "match", time.time, _PENDING_MATCH_TTL_SECONDS)
-        _PENDING_MATCHES[token] = (candidates, time.time() + _PENDING_MATCH_TTL_SECONDS)
-        return {"status": "pending_confirmation", "revision_token": token, "candidates": candidates}
-
-    def confirm_component_match(revision_token: str, chosen_index: int) -> dict:
-        """Confirm a specific candidate from a prior propose_component_match
-        call. Consumes the token -- a second confirm with the same token
-        fails rather than silently re-succeeding, so a stale confirmation
-        can't re-apply a decision that's already been acted on. A proposal
-        left unconfirmed for more than an hour expires the same way.
-        """
-        _evict_stale_pending_matches()
-        entry = _PENDING_MATCHES.pop(revision_token, None)
-        if entry is None:
-            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "match")}
-        candidates, expires_at = entry
-        if not (0 <= chosen_index < len(candidates)):
-            # Put it back -- an out-of-range index is a caller mistake, not
-            # a decision to discard the pending proposal.
-            _PENDING_MATCHES[revision_token] = (candidates, expires_at)
-            return {"status": "error", "reason": f"chosen_index out of range (0..{len(candidates) - 1})"}
-        return {"status": "confirmed", "chosen": candidates[chosen_index]}
 
     def fetch_datasheet(url: str | None = None, output_dir: str = "", items: list[str] | None = None) -> dict:
         """Download one or more candidate datasheet PDFs to output_dir.
@@ -949,50 +879,18 @@ def build(mcp: MCPServer) -> list[str]:
         name="select_component",
         description=(
             "Pick one component from a set of search_parts candidates. Returns the "
-            "choice directly if unambiguous, or routes through the "
-            "propose_component_match/confirm_component_match checkpoint automatically "
-            "if there's more than one distinct plausible part and nothing resolved it. "
+            "choice directly if unambiguous; if there's more than one distinct plausible "
+            "part and nothing resolved it, status is 'pending_confirmation' and the "
+            "candidates come back for the user to choose from, with nothing selected. "
             "Resolution order is electrical fit first (a datasheet-verified leader is never "
             "displaced), then JLCPCB cost as a tiebreaker: a Basic/Preferred part is preferred "
             "over an Extended one only when the candidates were otherwise indistinguishable. "
-            "Returns chosen_index, selection_basis and reason so the choice is auditable. "
-            "Prefer this over calling propose_component_match yourself."
+            "Returns chosen_index, selection_basis and reason so the choice is auditable."
         ),
         annotations={
             "readOnlyHint": True,
             "destructiveHint": False,
-            "idempotentHint": False,  # ambiguous path mints a fresh pending proposal each call
-            "openWorldHint": False,
-        },
-    )
-    mcp.add_tool(
-        propose_component_match,
-        name="propose_component_match",
-        description=(
-            "Propose a set of plausible part candidates for human/agent confirmation when "
-            "a component match is ambiguous (see is_match_ambiguous). Returns a "
-            "revision_token -- nothing is selected until confirm_component_match is called "
-            "with that exact token."
-        ),
-        annotations={
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "idempotentHint": False,  # each call mints a fresh token/pending entry
-            "openWorldHint": False,
-        },
-    )
-    mcp.add_tool(
-        confirm_component_match,
-        name="confirm_component_match",
-        description=(
-            "Confirm one candidate from a prior propose_component_match call by index. "
-            "Consumes the revision_token -- a second confirm with the same token fails "
-            "rather than re-applying the decision."
-        ),
-        annotations={
-            "readOnlyHint": False,  # mutates the pending-proposal state
-            "destructiveHint": False,
-            "idempotentHint": False,  # explicitly NOT idempotent: same token+args fails the 2nd time by design
+            "idempotentHint": False,
             "openWorldHint": False,
         },
     )
@@ -1152,8 +1050,6 @@ def build(mcp: MCPServer) -> list[str]:
         "refresh_parts_index",
         "list_sourcing_providers",
         "select_component",
-        "propose_component_match",
-        "confirm_component_match",
         "lookup_jlcpcb_part_tiers",
         "check_bom_against_lcsc",
         "jlcpcb_library_status",
