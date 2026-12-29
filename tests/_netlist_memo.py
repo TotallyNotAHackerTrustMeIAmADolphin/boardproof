@@ -22,7 +22,8 @@ kicad_cli, schematic_import or kicad_lock or a patched subprocess.run (see _seam
 is not detected), an explicit export timeout, a config folder that cannot be located or has no
 kicad_common.json yet, a project or global sym-lib-table, or a table nested in one, with a row of a type other than
 "KiCad" and "Table" or a "Table" row whose table cannot be found (the tables that are found are in the key), a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
-or the ``no_netlist_memo`` marker. Nothing is written to disk but the requested output.
+or the ``no_netlist_memo`` marker. Nothing is written to disk but the requested output,
+apart from a temporary folder for the version run.
 """
 
 from __future__ import annotations
