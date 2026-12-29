@@ -99,14 +99,19 @@ class Gate:
         try:
             if problems := _proven("the project's settings", lambda: _settings_problems(src)):
                 raise Refused("KiCad's DRC cannot be relied on for this project: " + "; ".join(problems))
-            self.unmoved, self.moved = (
-                _proven("copying the project", lambda name=name: checkpoint.copy_project(
-                    src, Path(self._tmp.name) / name, outputs=outputs, skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES))
-                for name in ("unmoved", "moved"))
+            self.outputs = outputs
+            self.unmoved = self._copy("unmoved")
             self.before = _proven("KiCad's DRC", lambda: _measure(self.unmoved))
         except BaseException:
             self.close()
             raise
+
+    def _copy(self, name: str) -> Path:
+        """A fresh copy of the project in the scratch folder ``name``."""
+        dest = Path(self._tmp.name) / name
+        shutil.rmtree(dest, ignore_errors=True)
+        return _proven("copying the project", lambda: checkpoint.copy_project(
+            self.src, dest, outputs=self.outputs, skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES))
 
     def close(self) -> None:
         self._tmp.cleanup()
@@ -119,12 +124,9 @@ class Gate:
 
     def check(self, positions: dict[str, tuple[float, float]]) -> dict:
         """``judge`` on a scratch copy moved to ``positions``."""
-        def write() -> None:
-            shutil.copyfile(self.src, self.moved)
-            placement_anchor.write_positions(self.moved, positions)
-
-        _proven("moving a scratch copy", write)
-        return self.judge(self.moved, set(positions))
+        moved = self._copy("moved")
+        _proven("moving a scratch copy", lambda: placement_anchor.write_positions(moved, positions))
+        return self.judge(moved, set(positions))
 
     def judge(self, pcb: Path, moved: set[str]) -> dict:
         """``blocked`` {reference: finding types}, ``warnings`` {reference: rows}, ``other_warnings_rose``,
@@ -134,7 +136,7 @@ class Gate:
         owners: dict[str, str] = {}
         for node in after["root"].children:
             if not node.is_atom and node.name == "footprint" and (ref := raw_geometry.reference_of(node)) in moved:
-                owners |= dict.fromkeys((str(n.values[0]) for n in node.iter_all() if not n.is_atom and n.name in ("uuid", "tstamp") and n.values), ref)
+                owners |= dict.fromkeys(drc_compare._uuids(node)[0], ref)
         blocked: dict[str, set[str]] = {}
         rest: dict[str, list] = {"before": [], "after": []}
         for label, run in (("before", self.before), ("after", after)):

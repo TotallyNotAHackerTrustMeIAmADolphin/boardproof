@@ -150,7 +150,7 @@ def _check_content(root: Any) -> None:
 def _grouped(root: Any) -> dict[str, str]:
     """uuid (in one spelling) -> the name of a group that lists it, at any depth."""
     out: dict[str, str] = {}
-    for node in root.iter_all():
+    for node in root.children:  # a group is a top-level node; one inside a footprint groups that footprint's own items
         if node.is_atom or node.name != "group":
             continue
         name = str(node.values[0]) if node.values else ""
@@ -331,7 +331,7 @@ def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float
     parts = {p.reference: p for p in board.parts}
     grouped = _grouped(root)
     teardrops = {raw_geometry.net_name(z, raw_geometry.net_table(root)) for z in _zone_nodes(root)
-                 if (attr := z.find("attr")) is not None and attr.find("teardrop") is not None}
+                 if (attr := raw_geometry.child(z, "attr")) is not None and raw_geometry.child(attr, "teardrop") is not None}
     places = _pin_places(root)
     moves: list[dict] = []
     not_moved: list[dict] = []

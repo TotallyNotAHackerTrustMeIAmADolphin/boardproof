@@ -71,11 +71,11 @@ def make_board(tmp_path: Path, *nodes: str, name: str = "board", rules: str = ""
         root.append(parse_string(text))
     write_layer.save(root, pcb)
     if rules:
-        pcb.with_suffix(".kicad_dru").write_text("(version 1)\n" + rules)
+        write_layer.save_bytes(f"(version 1)\n{rules}".encode(), pcb.with_suffix(".kicad_dru"), verify=lambda _path: None)
     if pro:
         data = json.loads(pcb.with_suffix(".kicad_pro").read_text())
         data["board"]["design_settings"].setdefault("rule_severities", {}).update(pro)
-        pcb.with_suffix(".kicad_pro").write_text(json.dumps(data))
+        write_layer.save_project(data, pcb.with_suffix(".kicad_pro"))
     return pcb
 
 
