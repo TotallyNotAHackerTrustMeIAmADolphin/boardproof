@@ -751,3 +751,28 @@ def test_the_pour_note_needs_one_named_net(other, said):
     assert ("same net (A)" in note) is said
     empty = [{"net": "", "what": "zone z"}]
     assert _pour_note(empty, [box(0, 0, 1, 1)], 1.02, 0.5, 0.1) == ""
+
+
+# --------------------------------------------------------------------------- review round 3: each criterion decides a board
+
+
+def _spur(width, length):
+    """A spur from the track at x=115 whose round end stands ``length`` beyond the track's edge."""
+    end = round(105 + 0.15 + length - width / 2, 6)
+    return (f'(gr_line (start 115 105) (end 115 {end}) (stroke (width {width}) (type default)) (layer "F.Cu")'
+            f' (uuid "{_uid(f"nub{width}{length}")}"))')
+
+
+def test_a_small_wide_spur_counts_by_its_area(tmp_path):
+    assert _pattern(_derive(tmp_path, _spur(0.12, 0.1))) == 8
+
+
+def test_a_thin_spur_counts_by_how_far_it_reaches(tmp_path):
+    _refused(_derive(tmp_path, _spur(0.02, 0.12)), "tighter", "neck")
+
+
+def test_a_tiny_stroke_on_its_own_is_refused(tmp_path):
+    y = round(105 + 0.15 + 0.15 + 0.025, 6)
+    dot = (f'(gr_line (start 115 {y}) (end 115.0001 {y}) (stroke (width 0.05) (type default)) (layer "F.Cu")'
+           f' (uuid "{_uid("dot")}"))')
+    _refused(_derive(tmp_path, dot), "tighter", "neck")

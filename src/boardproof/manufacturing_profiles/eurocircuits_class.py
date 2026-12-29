@@ -44,8 +44,9 @@ NOT_MEASURED = [
     "copper to NPTH hole",
     "slot length and tolerances; a slot's tool size is taken as a hole's",
     "silkscreen and solder mask",
-    "inside one connected piece of copper: dead ends that reach less far than a 45 degree corner does, and "
-    "narrow pieces under 0.0001 mm2 (those reaching past a right angle are counted in filtered)",
+    "inside one connected piece of copper: very small narrow places (a short dead end, a nub, a very short neck) "
+    "that reach less far and are smaller than a 45 degree corner, or are under 0.0001 mm2 (those reaching past a "
+    "right angle are counted in filtered)",
 ]
 
 _NON_COPPER = frozenset(
