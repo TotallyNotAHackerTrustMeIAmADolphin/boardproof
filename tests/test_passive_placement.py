@@ -388,10 +388,11 @@ def test_a_revision_that_cannot_be_written_or_judged_is_not_verified(tmp_path: P
         assert done.get("code") == "write_not_verified", (name, done)
 
 
-def test_a_zone_inside_a_footprint_is_refilled_on_confirm(tmp_path: Path) -> None:
+def test_a_zone_inside_a_footprint_is_not_claimed_as_refilled(tmp_path: Path) -> None:
     zone = (f'(zone (net "GND") (layer "F.Cu") (uuid "{uid()}") (hatch edge 0.5) (connect_pads (clearance 0.3)) (min_thickness 0.2) '
             f"(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) {area(95, 95, 110, 110)})")
     pcb = make_board(tmp_path, U1, R1, fp("J1", 140, 120, pad("1", 1, 1, "GND"), extra=zone))
     found = propose(pcb)
     done = pp.confirm_passive_placement(pcb, found["revision_token"])
     assert done["status"] == "placed", done
+    assert done["zones_refilled"] == [] and "refilled" not in done["summary"], done

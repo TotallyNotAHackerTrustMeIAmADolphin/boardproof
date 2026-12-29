@@ -167,9 +167,14 @@ def _zone_nodes(root: Any) -> list[Any]:
     return [z for z in nodes if z.find("keepout") is None]
 
 
+def _board_zones(root: Any) -> list[Any]:
+    """The board's own copper zones: those KiCad refills (it stored no fill for one inside a footprint, measured with 10.0.9)."""
+    return [z for z in root.children if not z.is_atom and z.name == "zone" and z.find("keepout") is None]
+
+
 def _zones(root: Any) -> list[dict]:
     table = raw_geometry.net_table(root)
-    return [{"net": raw_geometry.net_name(z, table), "uuid": raw_geometry.direct_uuid(z)} for z in _zone_nodes(root)]
+    return [{"net": raw_geometry.net_name(z, table), "uuid": raw_geometry.direct_uuid(z)} for z in _board_zones(root)]
 
 
 # --- the parts -----------------------------------------------------------------------------------
@@ -492,7 +497,7 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
     """The revision: the copy with the footprints moved. A board with zones is refilled and saved by KiCad before the move
     (the ``baseline`` it may differ from in the moved footprints' x y alone) and again after it."""
     pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
-    zoned = bool(_zone_nodes(write_layer.load(pcb)))
+    zoned = bool(_board_zones(write_layer.load(pcb)))
     if zoned:
         kicad_cli.refill_and_save(pcb)
     baseline = write_layer.load(pcb)
@@ -505,16 +510,6 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
     return {"pcb": pcb, "baseline": baseline}
 
 
-def _without_footprint_fills(root: Any) -> Any:
-    """``root`` with the stored fill of the zones inside footprints taken out, as ``_rest`` does for the board's own zones."""
-    for fp in root.children:
-        if not fp.is_atom and fp.name == "footprint":
-            for zone in [z for z in fp.children if not z.is_atom and z.name == "zone"]:
-                for fill in [c for c in zone.children if not c.is_atom and c.name in ("filled_polygon", "fill_segments")]:
-                    zone.remove(fill)
-    return root
-
-
 def _verify(src: Path, entry: dict):
     moves = {m["reference"]: m for m in entry["findings"]["moves"]}
 
@@ -525,7 +520,7 @@ def _verify(src: Path, entry: dict):
             root = write_layer.load(pcb)
             uids = {raw_geometry.direct_uuid(n) for n in baseline.children
                     if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) in moves}
-            was, now = (tpp._rest(_without_footprint_fills(r), uids, set()) for r in (baseline, root))
+            was, now = tpp._rest(baseline, uids, set()), tpp._rest(root, uids, set())
             bad = [mm(pcb.name, "another node", "unchanged", text[:200]) for text in (now - was) + (was - now)]
             at = {raw_geometry.reference_of(n): list(raw_geometry.at_of(n, "a moved footprint")[:2])
                   for n in root.children if not n.is_atom and n.name == "footprint" and raw_geometry.direct_uuid(n) in uids}
