@@ -36,6 +36,7 @@ import os
 import re
 import zipfile
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -45,6 +46,7 @@ from boardproof import (
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
 from boardproof.manufacturing_profiles.registry import get_profile
+from boardproof import output_detail
 from boardproof.output_detail import listing
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
@@ -134,6 +136,27 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     return _item("incomplete", [f"verify_board gave no known verdict ({verdict!r})"], **shown)
 
 
+_SHORT = "_short_items"  # the items as detail=False formats them, for tool_answer; never a part of the answer
+# What the checks of this run returned, when its items are formatted twice (issue 792): each check runs once.
+_RAN: ContextVar[dict | None] = ContextVar("boardproof_pre_order_ran", default=None)
+
+
+def _once(name: str, check: Callable[[], Any]) -> Any:
+    """``check()``, run once while ``_RAN`` holds a record; a check that raised raises the same again."""
+    ran = _RAN.get()
+    if ran is None:
+        return check()
+    if name not in ran:
+        try:
+            ran[name] = (True, check())
+        except Exception as exc:  # noqa: BLE001 - raised again below, for _guarded
+            ran[name] = (False, exc)
+    ok, value = ran[name]
+    if ok:
+        return value
+    raise value
+
+
 def _check_project(root: Path, shared: tuple[Path, Any] | None = None) -> dict[str, Any]:
     """``check_project`` of the tree at ``root``, with the schematic toolset's connectivity engine. ``shared``: the board
     and its tree already read."""
@@ -148,7 +171,7 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
         if declared:
             return _item("not_applicable", [f"declared by the caller: {declared}"])
         return _item("incomplete", [f"no schematic at {root}: name it in schematic_path, or declare schematic_check in not_applicable"])
-    result = _check_project(root, shared)
+    result = _once("check_project", lambda: _check_project(root, shared))
     if "totals" not in result:
         return _item("incomplete", [f"check_project did not run: {result.get('reason') or result.get('status')}"])
     parts: list[tuple[str, str]] = []
@@ -179,10 +202,12 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
 
 def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None) -> dict[str, Any]:
     layers, copper, config = choice()
-    result = pad_vias.check_vias_in_pads(pcb, manufacturer=manufacturer, layer_count=layers, copper_weight_oz=copper,
-                                         config_id=config, detail=detail, board_root=board)
+    every = detail or _RAN.get() is not None  # formatted twice: run with every item, cut here as the check cuts them
+    result = _once("vias_in_pads", lambda: pad_vias.check_vias_in_pads(
+        pcb, manufacturer=manufacturer, layer_count=layers, copper_weight_oz=copper, config_id=config, detail=every, board_root=board))
     status, summary = result.get("status"), result.get("summary") or {}
-    shown = {"summary": summary, "findings": result.get("findings", [])}
+    findings = result.get("findings", [])
+    shown = {"summary": summary, "findings": findings if detail else findings[:output_detail.FINDINGS_LIMIT]}
     states = {"none_found": "no_findings", "findings_accepted": "warnings", "findings": "findings"}
     if status not in states:
         why = result.get("reason") or ", ".join(summary.get("coverage_gaps") or []) or f"status {status!r}"
@@ -198,7 +223,7 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
 
 
 def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, board: Any = None) -> dict[str, Any]:
-    result = bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb), board_root=board)
+    result = _once("bom", lambda: bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb), board_root=board))
     if result.get("ok") is not True:
         return _item("incomplete", [f"the BOM check did not run: {result.get('reason')}"])
     parts: list[tuple[str, str]] = []
@@ -249,7 +274,7 @@ def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detai
     height, stroke = floor.get("text_height_mm"), floor.get("text_thickness_mm")
     if height is None or stroke is None:
         return _item("incomplete", [f"{manufacturer} publishes no silkscreen text height or stroke in this profile"])
-    result = silk_minimums.below_minimums(pcb, height, stroke, root=board)
+    result = _once("silkscreen", lambda: silk_minimums.below_minimums(pcb, height, stroke, root=board))
     minimums = {"height_mm": height, "thickness_mm": stroke, "source": manufacturer}
     if result["status"] != "complete":
         return _item("incomplete", [str(result.get("reason"))], minimums=minimums)
@@ -297,7 +322,18 @@ def _pins_without_capacitor(rows: list[dict[str, Any]], named: dict[str, str]) -
 def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, not_decoupling: dict[str, str] | None = None,
                 detail: bool = False, board: Any = None) -> dict[str, Any]:
     named = not_decoupling or {}
-    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board)
+    if _RAN.get() is not None:  # formatted twice: one run gives both reports
+        def both() -> tuple[dict, dict]:
+            every: dict = {}
+            short = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board, every=every)
+            return short, every or short
+
+        short, every = _once("decoupling", both)
+        result = every if detail else short
+    else:
+        asked = {"detail": True, "limit": decoupling_check.MAX_LIMIT} if detail else {}
+        every = None
+        result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board, **asked)
     if result.get("status") not in ("ok", "nothing_checked"):
         return _item("incomplete", [str(result.get("reason"))])
     summary = result["summary"]
@@ -325,10 +361,13 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     parts = []
     undecided, flagged, checked = summary["counts_by_status"]["incomplete"], summary["flagged"], summary["checked"]
     if named or result["capacitors"].get("truncated"):
-        result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=board)
+        result = every or decoupling_check.check_decoupling_placement(
+            pcb, power_nets=power_nets, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=board)
         if result.get("status") != "ok" or len(_capacitor_rows(result)) != checked:
             return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
     rows = _capacitor_rows(result)
+    if detail and len(rows) != checked:
+        return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
     if named:
         kept = [r for r in rows if r["capacitor"] not in named]
         undecided = sum(r["status"] == "incomplete" for r in kept)
@@ -359,7 +398,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
 def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], graded: dict[str, Any], detail: bool,
                     board: Any = None) -> dict[str, Any]:
     parts: list[tuple[str, str]] = []
-    outside = copper_edge.find_copper_outside_edge(pcb, root=board)
+    outside = _once("copper_edge", lambda: copper_edge.find_copper_outside_edge(pcb, root=board))
     if outside["status"] != "complete":
         parts.append(("incomplete", str(outside.get("reason"))))
     elif outside["findings"]:
@@ -491,7 +530,7 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     parts: list[tuple[str, str]] = []
 
     texts, unresolved = [], []
-    records = [*silk_minimums.scan_silk_texts(pcb, root=board), *silk_minimums._collect_unhandled_kinds(board)]
+    records = _once("silk_texts", lambda: [*silk_minimums.scan_silk_texts(pcb, root=board), *silk_minimums._collect_unhandled_kinds(board)])
     for record in records:
         if record.get("hidden") or record["field"] in _NOT_A_REVISION:
             continue
@@ -859,7 +898,7 @@ def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any
     export = export_item.get("export") or {}
     # a file the export did not write keeps its key as the name, which is then named as missing
     renamed = {Path(export[key]).name if export.get(key) else f"{key} file": old for key, old in (names or {}).items()}
-    item = compare_order_files(collect(path), fresh, detail, renamed, export.get("subtract_soldermask"))
+    item = compare_order_files(_once("existing_order_files", lambda: collect(path)), fresh, detail, renamed, export.get("subtract_soldermask"))
     if export_item["state"] == "incomplete":
         item["state"] = worst([item["state"], "incomplete"])
         item["reasons"].append("the fresh order files are not complete (item order_files)")
@@ -952,8 +991,11 @@ def run_pre_order_check(
     time_limit_s: int | None = None,
     detail: bool = False,
     progress: Callable[[str], None] | None = None,
+    also_short: bool = False,
 ) -> dict[str, Any]:
-    """Run every item once and return them with the worst state on top (see the module docstring)."""
+    """Run every item once and return them with the worst state on top (see the module docstring). ``also_short`` (the MCP
+    tool, with ``detail=True``): the result also holds, under ``_SHORT``, the items formatted with ``detail=False``. The
+    checks run once for both (``_once``); comparing the order files and reading file names happens once for each."""
     from boardproof.toolsets import manufacturing
 
     pcb, out = Path(pcb_path), Path(output_dir)
@@ -966,58 +1008,66 @@ def run_pre_order_check(
 
     graded: dict[str, Any] = {}
 
-    def grade() -> dict[str, Any]:
-        graded.update(gate.verify_board(pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
-                                        progress=progress, time_limit_s=time_limit_s))
-        return _with(_board_gate(graded, detail), _parity_part(pcb, root, parity, parity_reason))
+    def grade(detail: bool) -> dict[str, Any]:
+        graded.update(_once("gate", lambda: gate.verify_board(
+            pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path, progress=progress, time_limit_s=time_limit_s)))
+        return _with(_board_gate(graded, detail), _once("parity", lambda: _parity_part(pcb, root, parity, parity_reason)))
 
-    board_gate = _guarded(grade)
-    export: dict[str, Any] = {}
+    record = _RAN.set({} if also_short else None)
+    try:
+        board_gate = _guarded(lambda: grade(detail))  # first: a change during it is caught by what is read after it
+        export: dict[str, Any] = {}
 
-    def build() -> dict[str, Any]:
-        export.update(manufacturing.export_manufacturing_package(
-            pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
-            lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections,
-            position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
-        return _order_files(export, collect(out))
+        def build() -> dict[str, Any]:
+            export.update(manufacturing.export_manufacturing_package(
+                pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
+                lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections,
+                position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
+            return _order_files(export, collect(out))
 
-    order_files = _guarded(build)
-    fresh = collect(out)
+        order_files = _guarded(build)
+        fresh = collect(out)
 
-    # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
-    # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
-    board, changed = _shared_tree(pcb, before[0][0])
+        # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
+        # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
+        board, changed = _shared_tree(pcb, before[0][0])
 
-    def own_board() -> Any:
-        return write_layer.load(pcb) if board is None else board
+        def own_board() -> Any:
+            return write_layer.load(pcb) if board is None else board
 
-    def choice() -> tuple:
-        return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
+        def choice() -> tuple:
+            return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
 
-    def revision() -> dict[str, Any]:
-        names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
-        names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
-        return _revision(pcb, own_board(), root, names, detail)
+        def revision(detail: bool) -> dict[str, Any]:
+            names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
+            names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
+            return _revision(pcb, own_board(), root, names, detail)
 
-    items = {
-        "board_gate": board_gate,
-        "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board))),
-        "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board)),
-        "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
-        "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
-        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
-        "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
-        "revision_marking": _guarded(revision),
-        "order_files": order_files,
-        "order_files_match": _guarded(lambda: _order_files_match(
-            order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
-    }
+        def build_items(detail: bool, gate_item: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "board_gate": gate_item,
+                "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board))),
+                "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board)),
+                "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
+                "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
+                "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
+                "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
+                "revision_marking": _guarded(lambda: revision(detail)),
+                "order_files": order_files,
+                "order_files_match": _guarded(lambda: _order_files_match(
+                    order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
+            }
+
+        short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
+        items = build_items(detail, board_gate)
+    finally:
+        _RAN.reset(record)
     after = _snapshot(pcb, root)
     unchanged = not changed and before == after and all(None not in pair for pair in before)
     if not unchanged:
         why = ("the project's files changed during the run: the items may describe different boards, run it again" if changed or before != after
                else "the project's files could not be hashed, so a change during the run would go unseen")
-        for item in items.values():
+        for item in {id(i): i for i in [*items.values(), *short.values()]}.values():  # order_files is one dict in both
             item["state"] = worst([item["state"], "incomplete"])
             item["reasons"].insert(0, why)
     states = {name: item["state"] for name, item in items.items()}
@@ -1029,6 +1079,19 @@ def run_pre_order_check(
         "items": items,
         "not_checked": list(NOT_CHECKED),
     }
+    if also_short:
+        result[_SHORT] = short
     if unchanged and graded.get("verdict"):  # popped by gate_state.attach_gate_field, which records the run
         result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": before[0][0], "project_sha": before[0][1]}
     return result
+
+
+def tool_answer(complete: dict[str, Any], *, detail: bool, project: Path) -> dict[str, Any]:
+    """The answer of the MCP tool, from the result of ``run_pre_order_check(detail=True, also_short=True)`` with every field
+    of the tool layer on it, within the size limit (``output_detail.limited``, issue 792)."""
+    if "items" not in complete:  # a refusal
+        return complete
+    short = complete.get(_SHORT)
+    complete = {k: v for k, v in complete.items() if k != _SHORT}
+    view = complete if short is None else {**complete, "items": short}
+    return output_detail.limited(complete, view, detail=detail, project=project)

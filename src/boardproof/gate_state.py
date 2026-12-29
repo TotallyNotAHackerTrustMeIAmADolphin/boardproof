@@ -434,6 +434,11 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
             out["rules_warning"] = warned[0][1] if len(boards) == 1 else "; ".join(f"{p}: {w}" for p, w in warned)
         return out
 
+    def _last(arguments: dict, result: Any) -> Any:
+        """``fn.finish_answer``, when a tool has one, sees the answer with every field on it (issue 792)."""
+        finish = getattr(fn, "finish_answer", None)
+        return result if finish is None else finish(result, arguments)
+
     def _watched(arguments: dict):
         """Issue 702: around a writing tool, the notice for a KiCad file changed outside Boardproof since its last write."""
         if read_only:
@@ -496,7 +501,7 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
                     result = _with_notice(result, changed_outside)
             finally:
                 _mark_mutation(arguments, result)
-            return _finish(arguments, result)
+            return _last(arguments, _finish(arguments, result))
 
     else:
 
@@ -520,6 +525,6 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
             finally:
                 own_marks = _mark_mutation(arguments, result)
             _record_run(arguments, result, started, own_marks)
-            return _finish(arguments, result)
+            return _last(arguments, _finish(arguments, result))
 
     return wrapper

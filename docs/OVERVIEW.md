@@ -62,7 +62,7 @@ Beside it: `tests/` (the suite), `evals/` (ladder runs and records), `scripts/` 
 `verify_board` is always loaded. It returns one of three verdicts:
 
 - `PASS`: zero unconnected items on every net, zero error-level DRC violations, every zone filled and verified, and the schematic and board agree.
-- `FAIL`: the board is demonstrably bad. The complete per-net list of unconnected items and the complete list of violations come with it.
+- `FAIL`: the board is demonstrably bad. The complete per-net list of unconnected items and the complete list of violations come with it; when the answer would be too large for a client, it says what was cut and names the file that holds everything.
 - `INCOMPLETE`: the evidence is missing (a `kicad-cli` failure, a missing or unannotated schematic, a rules deviation from the pinned baseline). It never counts as a pass.
 
 How it earns that: it runs `kicad-cli pcb drc` three times on fresh copies, each with the zones refilled, and takes the union of the errors, so a flaky run cannot hide one. It grades against the board's own rules, pinned beforehand with `pin_rule_baseline`, so a router that rewrites the rules to look clean is caught. A netlist guard compares the component count of the schematic's sheet tree with what `kicad-cli` exports, because KiCad silently drops a sub-sheet it cannot read. There are no waivers.

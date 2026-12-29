@@ -504,6 +504,7 @@ UNGUARDED_REVIEWED = {
 NON_KICAD_RAW = {
     ("part_checks.py", "_model_points"): "the calibration model (VRML) in a temporary folder of the 3D model check, never a KiCad file (issue 482)",
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
+    ("output_detail.py", "_write_complete"): "the complete tool answer (JSON) in the server's data directory, answers/, never a KiCad file (issue 792)",
     ("outside_changes.py", "_write"): "one entry (JSON) of the record of written KiCad files in the user's data directory (issue 702)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
