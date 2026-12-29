@@ -227,7 +227,7 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
     if "lines" not in result:
         return _item("incomplete", [f"the BOM check did not run: {result.get('reason')}"])
     parts: list[tuple[str, str]] = []
-    if result.get("status") != "ok" or result.get("ok") is not True:
+    if result.get("ok") is not True:
         parts.append(("incomplete", str(result.get("reason"))))
     if result["sheet_problems"]:
         parts.append(("incomplete", "the sheet tree is incomplete: " + "; ".join(result["sheet_problems"])))

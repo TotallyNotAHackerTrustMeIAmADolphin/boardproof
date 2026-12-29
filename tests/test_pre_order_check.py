@@ -976,8 +976,6 @@ def test_the_order_files_item_names_override_numbers_and_parts_in_one_file_only(
 
 def test_the_bom_item_is_incomplete_when_the_parts_index_cannot_be_read(tmp_path, monkeypatch):
     """Issue 799."""
-    from boardproof.sourcing import jlcpcb_basic as jlc
-
     pcb = _project(tmp_path)
     root = pcb.with_suffix(".kicad_sch")
     real = poc.bom_lcsc.check_bom
