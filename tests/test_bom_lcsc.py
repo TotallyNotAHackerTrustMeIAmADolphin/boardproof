@@ -857,3 +857,11 @@ def test_an_unreadable_index_is_incomplete_also_without_any_number(project, monk
     monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
     result = bom_lcsc.check_bom(str(project), references=["R32"])
     assert result["status"] == "incomplete" and "index is missing or unreadable" in result["reason"]
+
+
+def test_the_top_counts_the_lines_without_an_order_number(project, tools) -> None:
+    """Issue 799: ok must not read as "every part has an order number"."""
+    _set(tools, project, "R10", LCSC="C25804")
+    one = bom_lcsc.check_bom(str(project), references=["R10"])
+    two = bom_lcsc.check_bom(str(project), references=["R10", "R32"])
+    assert (one["lines_without_lcsc_number"], two["status"], two["lines_without_lcsc_number"]) == (0, "ok", 1)

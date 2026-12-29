@@ -844,7 +844,9 @@ def check_bom(
         if not out_lines:
             general.append("no part was checked")
         return {
-            **_top(missed, general), "written": False, "root": tree.rel(root_file),
+            **_top(missed, general),
+            # beside ok, which does not mean that every part has an order number
+            "lines_without_lcsc_number": sum(1 for ln in out_lines if ln["lcsc_status"] != "ok"), "written": False, "root": tree.rel(root_file),
             "selected_by": "references" if wanted is not None else "all",
             "placed_symbols": placed, "lines": out_lines, "line_count": len(out_lines),
             "has_errors": bool(errors), "error_count": count("error"), "error_references": errors,
