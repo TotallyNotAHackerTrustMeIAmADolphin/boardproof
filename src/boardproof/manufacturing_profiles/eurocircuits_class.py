@@ -174,8 +174,9 @@ class _Board:
         self.nets: dict[str, str] = {}
         self.items = 0
 
-    def value(self, kind: str, mm: float, what: str) -> None:
-        self.values.append({"kind": kind, "mm": mm, "what": what})
+    def value(self, kind: str, mm: float, what: str, slack: float = EPS) -> None:
+        """``slack``: how far below a limit ``mm`` may read and still meet it (the sampling of an arc)."""
+        self.values.append({"kind": kind, "mm": mm, "what": what, "slack": slack})
 
     def net_of(self, fields: dict[str, Any]) -> str:
         words = _values(fields, "net")
@@ -188,12 +189,14 @@ class _Board:
             raise _Unread(f"(net {words[0]}) is not declared")
         return name
 
-    def add(self, layer: str, core: list, r: float, net: str, what: str, item: int | None = None) -> None:
+    def add(self, layer: str, core: list, r: float, net: str, what: str, item: int | None = None,
+            slack: float = 0.0) -> None:
         if item is None:
             self.items += 1
             item = self.items
         self.copper.append(
-            {"layer": layer, "core": core, "r": r, "item": item, "net": net, "what": what, "box": _box(core, r)}
+            {"layer": layer, "core": core, "r": r, "item": item, "net": net, "what": what, "box": _box(core, r),
+             "slack": slack}
         )
 
 
@@ -249,7 +252,7 @@ def _track(board: _Board, node: Any) -> None:
         board.value("gap", math.dist(a, b) - width, what)
     board.items += 1
     for p, q in pairwise(points):
-        board.add(layer[0], [p, q], width / 2 + sagitta, net, what, board.items)
+        board.add(layer[0], [p, q], width / 2 + sagitta, net, what, board.items, ARC_SAGITTA_MM)
 
 
 def _rings_kept(fields: dict[str, Any]) -> None:
@@ -314,6 +317,8 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
         node = fields["drill"]
         extra = _fields(node, frozenset(("offset",)))
         sizes = _words(node)
+        if not sizes:
+            raise _Unread("its drill states no size")
         if len(sizes) != 1:
             raise _Unread("an oval or malformed drill is not read")
         drill = raw_geometry.num(sizes[0], "drill")
@@ -411,7 +416,8 @@ def _stackup(board: _Board, setup: Any, copper: str) -> float:
                 continue
             value = raw_geometry.num(_words(c)[0] if _words(c) else None, "stackup thickness")
             total += value
-            if kind is not None and _words(kind) == ["copper"] and value > float(copper[:-2]) / 1000 + EPS:
+            is_copper = _words(layer)[:1] in (["F.Cu"], ["B.Cu"]) or (kind is not None and _words(kind) == ["copper"])
+            if is_copper and value > float(copper[:-2]) / 1000 + EPS:
                 board.unread.append(f"stackup: {value:g} mm copper is thicker than the asked {copper}")
     return total
 
@@ -488,7 +494,7 @@ def _measure_gaps(board: _Board, hole_to_hole: float) -> None:
             gap = _gap(a, b)
             if gap > EPS:
                 if gap < reach:
-                    board.value("gap", gap, f"{a['what']} and {b['what']} on {layer}")
+                    board.value("gap", gap, f"{a['what']} and {b['what']} on {layer}", EPS + a["slack"] + b["slack"])
             elif a["net"] != b["net"]:
                 board.unread.append(f"short: {a['what']} and {b['what']} on {layer} touch and are on different nets")
     for a, b in _pairs(board.holes, hole_to_hole):
@@ -547,8 +553,7 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
     too_tight = []
     for v in board.values:
         family = "drill" if v["kind"] in ("drill", "npth") else "pattern"
-        tolerance = 2 * ARC_SAGITTA_MM if v["what"].startswith("arc") else EPS
-        cls = next((c for c, limit in _limits(v["kind"], copper) if v["mm"] >= limit - tolerance), None)
+        cls = next((c for c, limit in _limits(v["kind"], copper) if v["mm"] >= limit - v["slack"]), None)
         entry = {"kind": v["kind"], "mm": round(v["mm"], 4), "item": v["what"], "class": cls}
         (too_tight if cls is None else needs[family]).append(entry)
 

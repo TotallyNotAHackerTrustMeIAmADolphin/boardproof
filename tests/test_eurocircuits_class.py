@@ -167,6 +167,11 @@ def test_a_thicker_copper_in_the_stackup_is_refused(tmp_path):
     _refused(_derive(tmp_path, copper="35um", stack=stack), "stackup")
 
 
+def test_a_stackup_copper_layer_without_a_type_is_still_copper(tmp_path):
+    stack = ' (stackup (layer "F.Cu" (thickness 0.07)) (layer "B.Cu" (thickness 0.035)))'
+    _refused(_derive(tmp_path, copper="35um", stack=stack), "stackup")
+
+
 # --------------------------------------------------------------------------- the classes
 
 
@@ -262,3 +267,132 @@ async def test_the_tool_returns_the_class(tmp_path):
 async def test_the_tool_refuses_an_unclear_request(tmp_path, args):
     out = await _call(pcb_path=str(_board(tmp_path, TRACK)), **args)
     assert out["status"] == "incomplete" and "board_class" not in out, out
+
+
+# --------------------------------------------------------------------------- review round 1: spacing next to an arc
+
+
+@pytest.mark.parametrize("radius", [3.0, 3.1, 3.2, 3.3, 3.4])
+def test_an_exact_spacing_to_an_arc_keeps_its_class(tmp_path, radius):
+    # the arc's left-most point is 0.55 mm right of the segment's centre line: gap 0.25 with 0.3 wide copper
+    x = 110.55
+    arc = (f'(arc (start {x + radius} {120 - radius}) (mid {x} 120) (end {x + radius} {120 + radius}) (width 0.3)'
+           f' (layer "F.Cu") (net "A") (uuid "{_uid("exact")}"))')
+    assert _pattern(_derive(tmp_path, _seg((110, 118), (110, 122)), arc)) == 3
+
+
+# --------------------------------------------------------------------------- review round 1: every guard has a red test
+
+
+@pytest.mark.parametrize(("kw", "copper", "blocker"), [
+    ({}, "35um", "35um copper"),
+    ({"items": [_seg((105, 115), (130, 115), 0.125)]}, "18um", "pattern class 7"),
+    ({"items": [_via((110, 115), 0.6, 0.2)]}, "18um", "drill class D"),
+    ({"thickness": 2.4}, "18um", "thickness 2.4"),
+])
+def test_each_proto_blocker(tmp_path, kw, copper, blocker):
+    kw = dict(kw)
+    found = _derive(tmp_path, *kw.pop("items", []), copper=copper, **kw)
+    assert found["status"] == "complete", found
+    assert found["pcb_proto"]["eligible"] is False and blocker in str(found["pcb_proto"]["blockers"]), found
+
+
+@pytest.mark.parametrize("size", [(4, 30), (600, 30), (500, 450)])
+def test_a_board_outside_the_standard_pool_sizes_is_refused(tmp_path, size):
+    pcb = _board(tmp_path, _seg((101, 101), (102, 101)), size=size)
+    _refused(derive_eurocircuits_class(pcb, "18um"), "580 x 425")
+
+
+def test_the_npth_drill_limit_is_its_own(tmp_path):
+    hole = _pad("np_thru_hole", "circle", "0.55 0.55", drill="(drill 0.55)", layers='"*.Cu"', net="", number="")
+    found = _derive(tmp_path, _fp(hole))  # 0.55 is class A for a plated hole and class B for an unplated one
+    assert found["drill_class"] == "B", found
+
+
+def _edit(tmp_path, monkeypatch, change, *items):
+    """A loadable board, then the tree the reader gets changed by ``change`` (forms KiCad does not write)."""
+    pcb = _board(tmp_path, TRACK, *items)
+    root = write_layer.load(pcb)
+    change(root)
+    monkeypatch.setattr(write_layer, "load", lambda path: root)
+    return derive_eurocircuits_class(pcb, "18um")
+
+
+def _find(node, name):
+    for c in node.children:
+        if c.is_atom:
+            continue
+        if c.name == name:
+            return c
+        found = _find(c, name)
+        if found is not None:
+            return found
+    return None
+
+
+def _swap(name, text):
+    def change(root):
+        def walk(node):
+            for index, c in enumerate(node.children):
+                if c.is_atom:
+                    continue
+                if c.name == name:
+                    node.children[index] = parse_string(text)
+                    return True
+                if walk(c):
+                    return True
+            return False
+
+        assert walk(root), name
+
+    return change
+
+
+_POLY = ('(gr_poly (pts (xy 100 100) (xy 140 100) (xy 140 130) (xy 100 130)) (stroke (width 0.05) (type default))'
+         f' (fill no) (layer "Edge.Cuts") (uuid "{_uid("poly")}"))')
+
+
+@pytest.mark.parametrize(("change", "items", "needle"), [
+    (_swap("version", "(version 20221018)"), [], "older than"),
+    (_swap("layers", '(layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))'), [],
+     "not F.Cu and B.Cu"),
+    (lambda root: [_find(root, "setup").append(parse_string("(stackup)")) for _ in range(2)], [], "two stackups"),
+])
+def test_forms_of_the_tree(tmp_path, monkeypatch, change, items, needle):
+    found = _edit(tmp_path, monkeypatch, change, *items)
+    _refused(found, needle)
+
+
+def test_a_via_not_on_both_outer_layers_is_refused(tmp_path, monkeypatch):
+    def change(root):
+        via = _find(root, "via")
+        index = next(i for i, c in enumerate(via.children) if not c.is_atom and c.name == "layers")
+        via.children[index] = parse_string('(layers "F.Cu" "In1.Cu")')
+
+    _refused(_edit(tmp_path, monkeypatch, change, _via((110, 115))), "its layers are not F.Cu and B.Cu")
+
+
+@pytest.mark.parametrize(("item", "needle"), [
+    (_fp(_pad(layers='"F.Cu" "Inner1.Cu"')), "Inner1.Cu"),
+    (_fp(_pad("thru_hole", "circle", "1.6 1.6", drill="(drill 0.8)", layers='"F.Cu"')), "not on both"),
+    (_fp(_pad("smd", drill="(drill 0.5)")), "with a drill"),
+    (_fp(_pad("smd", drill="(drill (offset 0.1 0))")), "states no size"),
+    (_fp(_pad("thru_hole", layers='"*.Cu"')), "without a drill"),
+    (_POLY.replace("(xy 140 130)", "(arc (start 140 100) (mid 141 115) (end 140 130))"), "with arcs"),
+    (_POLY.replace('(layer "Edge.Cuts")', '(layers "Edge.Cuts" "F.Mask")'), "second layer"),
+    ('(arc (start 105 115) (mid 110 122) (end 109 113) (width 0.2) (layer "F.Cu") (net "A"))', "180 degrees"),
+])
+def test_forms_that_are_refused_by_name(tmp_path, monkeypatch, item, needle):
+    found = _edit(tmp_path, monkeypatch, lambda root: root.append(parse_string(item)))
+    _refused(found, needle)
+
+
+def test_the_net_form_of_kicad_9(tmp_path, monkeypatch):
+    def change(root, code):
+        for segment in [c for c in root.children if not c.is_atom and c.name == "segment"]:
+            index = next(i for i, c in enumerate(segment.children) if not c.is_atom and c.name == "net")
+            segment.children[index] = parse_string(f"(net {code})")
+        root.append(parse_string('(net 1 "A")'))
+
+    assert _edit(tmp_path, monkeypatch, lambda root: change(root, 1))["status"] == "complete"
+    _refused(_edit(tmp_path, monkeypatch, lambda root: change(root, 7)), "not declared")
