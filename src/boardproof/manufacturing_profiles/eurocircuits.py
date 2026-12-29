@@ -2,10 +2,9 @@
 
 SOURCE OF RECORD
 ----------------
-Values transcribed from section 8 of the research file
-``docs/research/EUROCIRCUITS-FERTIGUNG.md`` in the downstream project
-single-cell-battery-emulator (commit 8b20cb9), which read Eurocircuits'
-classification chart and guideline pages on 2026-12-03 (build ticket 324).
+Values transcribed from Eurocircuits' public classification chart and
+guideline pages (the URLs below; board sizes from the standard pool page),
+read on 2026-12-03 (build ticket 324).
 The pattern and drill class limits below were compared again on 2026-12-29
 (issue 763) with the chart "EC-classification-ENGLISH-5-2024-V3", dated
 07/05/2024, linked from the classification page.

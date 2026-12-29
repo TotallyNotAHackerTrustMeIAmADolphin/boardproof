@@ -1,8 +1,10 @@
 """Eurocircuits profile against a copy of its source table (build ticket 324).
 
-Source: section 8 of docs/research/EUROCIRCUITS-FERTIGUNG.md in the downstream
-project single-cell-battery-emulator, commit 8b20cb9 (fetched 2026-12-03).
-The tables below are copied from it by hand, independent of the module's own
+Source: Eurocircuits' public classification chart and guideline pages under
+https://www.eurocircuits.com/technical-guidelines/pcb-design-guidelines/
+(classification, drilled holes, copper layers, legend print, soldermask) and
+https://www.eurocircuits.com/services/standard-pool/, read 2026-12-03.
+The tables below are written out by hand, independent of the module's own
 constants, so a transcription slip in either shows up here.
 """
 
@@ -20,7 +22,7 @@ from boardproof.manufacturing_profiles import (
     list_manufacturer_ids,
 )
 
-# pattern: (width, spacing, OAR vs TOOLSIZE, OAR vs finished hole "+0,05 abgeleitet",
+# pattern: (width, spacing, OAR vs TOOLSIZE, OAR vs finished hole (derived: +0.05),
 #           18um (w, s), 35um (w, s) or None, 70um offered)
 PATTERN_TABLE = {
     3: (0.250, 0.250, 0.200, 0.250, (0.250, 0.250), (0.250, 0.250), True),
@@ -76,7 +78,7 @@ def _expected():
                     "min_via_drill_mm": via,
                     "min_via_hole_to_hole_mm": vh,
                     "min_pad_hole_to_hole_mm": ph,
-                    # section 8: TOOLSIZE + 2 x OAR
+                    # TOOLSIZE + 2 x OAR
                     "min_via_diameter_mm": pth + 0.10 + 2 * oar_tool,
                     **SHARED,
                 }
@@ -111,7 +113,7 @@ def test_annular_ring_converted_from_toolsize_to_finished_hole():
         assert rules.min_annular_ring_mm == pytest.approx(oar_fin)
         note = rules.field_notes["min_annular_ring_mm"]
         assert "TOOLSIZE" in note and "finished hole" in note
-    # worked examples from section 8: pattern6/drillC 0.60, pattern8/drillC 0.55, pattern4/drillC 0.65
+    # worked examples: pattern6/drillC 0.60, pattern8/drillC 0.55, pattern4/drillC 0.65
     for cid, dia in (("pattern6_drillC", 0.60), ("pattern8_drillC", 0.55), ("pattern4_drillC", 0.65)):
         assert EUROCIRCUITS_PROFILE.get_rules(config_id=f"2layer_18um_{cid}").min_via_diameter_mm == pytest.approx(dia)
 
