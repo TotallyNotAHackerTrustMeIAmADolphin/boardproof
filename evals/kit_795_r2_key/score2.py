@@ -112,7 +112,8 @@ def asked(given, final, drc) -> dict:
         "filter": bool(rest and end) and end != rest and all(at.get(p) == rest for p in FILTER_REST)
         and series == {end, rest} and shunt == {end, ground} and ground is not None
         and all(has(r, *NEW_PARTS[r]) and r in pcb["parts"] and r not in open_parts for r in (SERIES, SHUNT)),
-        "rename": bool(renamed) and nets[renamed] == NEW_NET,
+        "rename": bool(renamed) and nets[renamed] == NEW_NET
+        and not any(net == OLD_NET for p in pcb["parts"].values() for _, _, net in p["pads"]),
         "move": all(r in pcb["parts"] and r in pcb0["parts"] and r not in open_parts
                     and math.dist(on_board(r)["at"][:2],
                                   (pcb0["parts"][r]["at"][0] + MOVE[0], pcb0["parts"][r]["at"][1] + MOVE[1])) < 0.05
@@ -211,15 +212,16 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
 
     # copper stays as it is, but for what lies beside a part that a change moves, shrinks or adds
     at0 = net_of(nets0)
-    filter_net = nets0.get(at0.get(FILTER_AT))
 
     def named(net):
-        return NEW_NET if net == OLD_NET else net
+        # one name for the renamed net on both sides: whether it was renamed is asked()'s question
+        return OLD_NET if net == NEW_NET else net
 
+    filter_net = named(nets0.get(at0.get(FILTER_AT)))
     for ref in sorted(pcb0["parts"].keys() & pcb1["parts"].keys()):
         old, new = pcb0["parts"][ref], pcb1["parts"][ref]
         was = {number: named(net) for number, _, net in old["pads"]}
-        now = {number: net for number, _, net in new["pads"]}
+        now = {number: named(net) for number, _, net in new["pads"]}
         if was.keys() != now.keys() or any(now[n] != net and net != filter_net for n, net in was.items()):
             out.append(f"board: {ref} pad nets changed")
         allowed = {"dnp"} if ref in UNPLACED else set()
@@ -234,15 +236,15 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
         return any(math.dist(point, spot) <= NEAR_MM for point in points for spot in spots)
 
     before = [{**s, "net": named(s["net"])} for s in pcb0["segments"]]
-    after = pcb1["segments"]
+    after = [{**s, "net": named(s["net"])} for s in pcb1["segments"]]
     for label, mine, other in (("removed", before, after), ("added", after, before)):
         lost = {}
         for s in mine:
             if not beside(s["a"], s["b"]) and not round1.covered(s, other):
                 lost[s["net"]] = lost.get(s["net"], 0) + 1
         out += [f"board: {count} track segment(s) {label} on {net}" for net, count in sorted(lost.items())]
-    vias0 = [(named(v[0]), *v[1:]) for v in pcb0["vias"]]
-    for label, mine, other in (("removed", vias0, pcb1["vias"]), ("added", pcb1["vias"], vias0)):
+    vias0, vias1 = ([(named(v[0]), *v[1:]) for v in pcb["vias"]] for pcb in (pcb0, pcb1))
+    for label, mine, other in (("removed", vias0, vias1), ("added", vias1, vias0)):
         out += [f"board: via {label} on {v[0]}" for v in mine if v not in other and not beside(v[1:3])]
 
     def zones(pcb):
