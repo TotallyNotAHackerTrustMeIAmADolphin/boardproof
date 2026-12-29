@@ -68,6 +68,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
         {"pcb_path": PCB, "add": [{"name": "n", "net": "GND", "layers": ["B.Cu"], "outline": [[101, 101], [105, 101], [105, 105]], "priority": 1, "settings_from": "x", "clearance": 0.3,
                                    "min_width": 0.25, "pad_connection": "thermal", "thermal_gap": 0.3, "thermal_bridge_width": 0.5}]},
         {"pcb_path": PCB, "merge": [{"zones": ["x", "y"], "settings_from": "x"}]}],
+    "propose_guided_route": [{"pcb_path": PCB, "routes": [{"net": "GND", "start": "R1.1", "end": "R2.1", "waypoints": [[5, 5]], "layers": ["F.Cu"], "width_mm": 0.25, "start_direction": "E"}]}],
     "propose_via_grid": [{"pcb_path": PCB, "grids": [{"zone": "x", "pitch": 2, "size": 0.6, "drill": 0.3, "pad_distance": 0.3, "outside_fill": True},
                                                      {"outline": [[101, 101], [105, 101], [105, 105]], "net": "GND", "pitch": 2, "size": 0.6, "drill": 0.3, "pad_distance": 0.3}]}],
     "confirm_zone_outline_edits": [{"pcb_path": PCB, "revision_token": "x", "width_paths": {"nets": ["GND"], "pads": ["J1.2", "D1.1"]}}],
