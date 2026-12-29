@@ -131,9 +131,11 @@ def answered(body: str, is_error) -> tuple[str, str]:
     try:
         got = json.loads(body)
         got = got.get("result", got) if set(got) == {"result"} else got
-        if got.get("ok") is False or got.get("status") in ("blocked", "refused", "error", "incomplete"):
-            why = got.get("reason") or got.get("code") or got.get("status") or "not ok"
-            return "refused", str(why)
+        state = got.get("status")
+        if got.get("ok") is False or state in ("blocked", "refused", "error", "incomplete"):
+            why = got.get("reason") or got.get("code") or state or "not ok"
+            # an answer that could not be completed is not a refusal (a failed lookup answers so)
+            return "incomplete" if state == "incomplete" else "refused", str(why)
     except (ValueError, TypeError, AttributeError):
         pass
     return "ok", ""
