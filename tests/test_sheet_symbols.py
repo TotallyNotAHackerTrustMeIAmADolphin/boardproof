@@ -474,27 +474,41 @@ def _project(root: Path, **settings) -> None:
     write_layer.save_project(data, pro)
 
 
+def _changes(changes: list[dict]) -> dict[str, tuple[str, str]]:
+    return {c["net"]: (c["old_class"], c["new_class"]) for c in changes}
+
+
 def test_a_net_class_rule_that_would_be_orphaned_refuses_unless_allowed(root, tools):
+    """Issue 770: kicad-cli's class of every net, a lost and a gained one alike, and the assignment entry."""
     _project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/A/*"}, {"netclass": "Slow", "pattern": "/Z/*"}, {"netclass": "Any", "pattern": "/*"}],
              netclass_assignments={"/A/LOC": ["Fast"]})
     before = snapshot(root)
     result = _refused(tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}]), "net_rule_orphaned", before, root)
-    assert {"rule": "netclass_assignment", "netclass": "Fast", "net": "/A/LOC", "now": "/Z/LOC"} in result["orphaned_rules"]
-    assert {"rule": "netclass_pattern", "pattern": "/A/*", "netclass": "Fast", "net": "/A/IN", "now": "/Z/IN"} in result["orphaned_rules"]
+    assert _changes(result["net_class_changes"]) == {"/A/IN": ("Any,Fast,Default", "Any,Slow,Default"), "/A/LOC": ("Any,Fast,Default", "Any,Slow,Default")}
+    assert [c["old_assignment"] for c in result["net_class_changes"] if c["net"] == "/A/LOC"] == [["Fast"]]
     allowed = tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}], allow_orphaned_net_rules=True)
     assert allowed["ok"] is True, allowed
-    assert {w["code"]: {r.get("pattern", r["net"]) for r in w["rules"]} for w in allowed["warnings"]} == {
-        "net_rule_orphaned": {"/A/LOC", "/A/*"}, "net_rule_gained": {"/Z/*"}}
+    assert [(w["code"], _changes(w["changes"]).keys()) for w in allowed["warnings"]] == [("net_rule_orphaned", {"/A/IN", "/A/LOC"})]
+    assert "net_rule_orphaned" in allowed["note"]
 
 
-def test_an_unreadable_pattern_and_a_custom_rule_are_warnings(root, tools, monkeypatch):
+@pytest.mark.parametrize("pattern", ["/(?:A)/LOC", "/A|/nothing", "/A/L.C"])
+def test_a_regex_pattern_that_stops_matching_refuses_the_sheet_rename(root, tools, pattern):
+    """Red before issue 770 for the first: ok with net_rule_uncertain, and /A/LOC was Default afterwards."""
+    _project(root, netclass_patterns=[{"netclass": "HV", "pattern": pattern}])
+    before = snapshot(root)
+    result = _refused(tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}]), "net_rule_orphaned", before, root)
+    assert _changes(result["net_class_changes"])["/A/LOC"] == ("HV,Default", "Default"), result
+
+
+def test_a_custom_rule_condition_is_named_and_not_judged(root, tools, monkeypatch):
     """The text of the rules file is handed in by a patched reader: a test may not write a .kicad_dru by hand."""
-    _project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/A{1}/IN"}])
     real = sheet_rename._project_rules
-    rules = "(version 1) (rule r (condition \"A.memberOfSheet('/A/')\") (constraint clearance (min 1mm)))"
+    rules = "(version 1) (rule r (condition \"A.NetName == '/?/LOC'\") (constraint clearance (min 1mm)))"
     monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
     result = tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}], dry_run=True)
-    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["net_rule_uncertain", "rules_file_mentions_sheet"], result
+    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["rules_file_not_checked", "rules_file_mentions_sheet"], result
+    assert "A.NetName" in result["note"], result
 
 
 def test_an_unreadable_project_file_refuses_the_rename(root, tools, monkeypatch):
@@ -707,15 +721,15 @@ def test_two_sheet_symbols_with_one_uuid_are_refused(root, spell):
 # --------------------------------------------------------------------------- the other findings of review 1 on a rename
 
 
-def test_a_class_assigned_to_the_new_name_is_a_warning_and_a_swap_of_classes_is_refused(root, tools):
+def test_a_class_assigned_to_the_new_name_is_refused_and_a_swap_of_classes_is_refused(root, tools):
     _project(root, netclass_assignments={"/Z/LOC": ["Slow"]})
     result = tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}], dry_run=True)
-    assert result["ok"] is True and result["warnings"][0]["code"] == "net_rule_gained", result
-    assert result["warnings"][0]["rules"] == [{"rule": "netclass_assignment", "netclass": "Slow", "net": "/A/LOC", "now": "/Z/LOC"}]
+    assert result["ok"] is False and result["code"] == "net_rule_orphaned", result
+    assert [(c["net"], c["old_assignment"], c["new_assignment"]) for c in result["net_class_changes"]] == [("/A/LOC", None, ["Slow"])]
     _project(root, netclass_assignments={"/A/LOC": ["Fast"], "/B/LOC": ["Slow"]})
     before, swap = snapshot(root), [{"sheet": "A", "new": "B"}, {"sheet": "B", "new": "A"}]
     result = _refused(tools["rename_sheet"](str(root), swap), "net_rule_orphaned", before, root)
-    assert result["orphaned_rules"] == [{"rule": "netclass_assignment", "netclass": "Fast", "net": "/A/LOC", "now": "/B/LOC"}]
+    assert [(c["net"], c["old_assignment"], c["new_assignment"]) for c in result["net_class_changes"]] == [("/A/LOC", ["Fast"], ["Slow"])]
     _project(root, netclass_assignments={"/A/LOC": ["Fast"], "/B/LOC": ["Fast"]})
     assert tools["rename_sheet"](str(root), swap, dry_run=True)["warnings"] == []
 
