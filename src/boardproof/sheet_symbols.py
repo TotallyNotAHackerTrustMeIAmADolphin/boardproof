@@ -712,6 +712,7 @@ def _rename_sheet(parent_sch: str, renames: Any, root_sch: str | None, allow_orp
             return []
 
         outcome.compare = compare
+        outcome.classes_judged = True  # _rule_warnings, with allow_orphaned_net_rules
         return outcome
 
     result = se.run(parent_sch, root_sch, mutate, allow_connectivity_change=False, dry_run=dry_run)
