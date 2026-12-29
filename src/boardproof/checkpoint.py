@@ -175,7 +175,7 @@ def _digest(path: Path) -> str | None:
 
 
 def composite_hash(pcb_path: str | Path) -> tuple[str | None, str | None]:
-    """``(hash, note)``: the project's composite hash as the gate field computes it, or ``None``
+    """``(hash, note)``: the project's composite hash as the gate field computes it, without ``.kicad_prl``, or ``None``
     and the reason when the project cannot be fingerprinted (missing board, unreadable input,
     over the size or file-count cap). ``.kicad_prl`` (KiCad's view settings of one user) is left out:
     ``kicad-cli`` creates one while a proposal is planned, after the hash of its start was taken."""
@@ -248,14 +248,17 @@ def mark_read(path: str | Path) -> None:
 
 def mark_tree(folder: str | Path) -> None:
     """``mark_read`` for a proposal that depends on any file under ``folder`` and learns which only
-    by reading: each project file gets its project hash and every file its digest."""
+    by reading: each project file gets its project hash and every file its digest. A folder with no
+    project file is left alone (no plan comes of it), as is anything that is no regular file."""
     reads = _READS.get()
-    if reads is None:
+    if reads is None or not any(Path(folder).glob("*.kicad_pro")):
         return
     for current, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.endswith("-backups")]
         for name in files:
             path = Path(current) / name
+            if not path.is_file():  # opening a pipe would wait for its writer
+                continue
             (mark_read if name.endswith(".kicad_pro") else reads.file)(path)
 
 

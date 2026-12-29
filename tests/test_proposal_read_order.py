@@ -23,13 +23,14 @@ project = test_rename_property.project
 tools = test_rename_property.tools
 board = test_pour_step.board
 
-# Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what stands for the drift check.
+# Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what their confirm looks at.
+# Only the pour step compares a hash of what was read; the others can overwrite an edit made meanwhile.
 OWN_STORE = {
     "propose_pour_step": "hashes the board before reading it (tested below)",
     "propose_route_with_freerouting": "no hash at the confirm: it only adds copper",
     "propose_route_with_retry": "no hash at the confirm: it only adds copper",
-    "propose_autoplacement": "no hash: the confirm measures the poses again against the present board",
-    "propose_placement_optimization": "no hash: the confirm measures the poses again against the present board",
+    "propose_autoplacement": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
+    "propose_placement_optimization": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
     "propose_remove_graphic_items": "no hash: the confirm removes the listed uuids",
     "propose_component_match": "reads no project file",
 }
