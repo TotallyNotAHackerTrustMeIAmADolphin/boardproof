@@ -282,9 +282,10 @@ def test_after_a_new_symbol_link_only_the_refused_pins_old_label_stays(tmp_path,
 
 
 def test_a_part_with_a_third_pin_is_not_a_resistor(tmp_path, given):
-    pcb = _resistor_board(tmp_path)
+    pcb = _board(tmp_path, "r", [_header(), _header("R5", at=(154, 84, 0), nets=[NETS[1], FAR, "GND"])])
     sch = _resistor_sch()
-    sch["pins"]["R5"]["3"] = [("GND", "")]
+    sch["components"]["R5"]["footprint"] = "T:H3"
+    sch["pins"]["R5"]["3"] = [("GND", "Pin_3")]
     given(sch)
     assert "not a resistor symbol" in _refusals(_propose(pcb, _map(p2=THROUGH)))["2"]
 
