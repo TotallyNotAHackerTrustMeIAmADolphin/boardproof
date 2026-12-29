@@ -188,7 +188,7 @@
 **Found building rung 1 (build ticket 09, 2026-10-11)**	e8bd930d3f919186	- `set_properties` skips a conflicting item and applies the rest (issu
 **Found building rung 1 (build ticket 09, 2026-10-11)**	cefe6daf19f19f19	- Telling every pin apart in a netlist comparison (issue 514 for `set_
 **Found building rung 1 (build ticket 09, 2026-10-11)**	0fa4c24e1afefdff	- Symbol flags in_bom, dnp and on_board (issue 273, `sheet_flags.set_s
-**Found building rung 1 (build ticket 09, 2026-10-11)**	657294a733975a2a	- Renaming nets and references across a sheet tree (issue 96, `sheet_r
+**Found building rung 1 (build ticket 09, 2026-10-11)**	e007c57b0ac1aa23	- Renaming nets and references across a sheet tree (issue 96, `sheet_r
 **Found building rung 1 (build ticket 09, 2026-10-11)**	297a8ec262540876	- Replacing a placed symbol by another lib_id (issue 112, `sheet_editi
 **Found building rung 1 (build ticket 09, 2026-10-11)**	e3aff41490e22ff9	- `replace_symbols` from a symbol with stacked pins to one with fewer 
 **Found building rung 1 (build ticket 09, 2026-10-11)**	a78f1478778bf168	- A pin numbered as a stack in brackets against the netlist (issue 655

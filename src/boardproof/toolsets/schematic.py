@@ -4901,7 +4901,8 @@ def build(mcp: MCPServer) -> list[str]:
         symbol whose Value is that text, on every sheet. `/<path>/<text>`: the local labels and hierarchical labels
         with that text on that sheet, and, for a hierarchical label, the sheet pins of that name on every sheet
         symbol that uses the sheet's file. A sheet pin that is only wired to a renamed label keeps its own name
-        unless follow_sheet_pins is true, which also renames each wired sheet pin and its matching hierarchical
+        unless follow_sheet_pins is true and the renamed label is a local one (a global or hierarchical label
+        follows no wire), which also renames each wired sheet pin and its matching hierarchical
         label on the child sheet (following raw coordinates and wire segment endpoints, not mid-segment
         T-junctions; refusing reused sheets with sheet_used_more_than_once). KiCad joins a local label
         and a global label of the same text, so a rename
@@ -4915,19 +4916,19 @@ def build(mcp: MCPServer) -> list[str]:
         The name must be free: when the new name already exists (a net of the netlist, or a label or power symbol
         of that text in the scope) the call is refused with name_exists, naming the existing net and its pins. merge
         true is the explicit way to join: the two nets become one, which CHANGES CONNECTIVITY, and the result says so
-        under connectivity.merged (from, into, pins_joined); without merge connectivity never changes. A net-class
-        assignment or pattern of the project file that names the old net and would stop matching the new name is
-        refused (net_rule_orphaned, rules listed) unless update_net_rules or allow_orphaned_net_rules is true.
-        update_net_rules true updates exact-name netclass_patterns (when the new name has no wildcard or regex
-        special characters) and dict netclass_assignments entries through write_layer.save_project with JSON
-        reload-and-diff self-check; non-exact regex or wildcard patterns still refuse with net_rule_orphaned unless
-        allow_orphaned_net_rules is true.
-        allow_orphaned_net_rules true renames anyway and lists the orphaned rules as a warning. A pattern that
-        matches the new name but not the old one is a warning (net_rule_gained): the net joins that class on the
-        board. Patterns are read as KiCad reads them: a pattern matches as a wildcard (* and ?) or as an anchored
-        regex, case-sensitively; a pattern with regex syntax outside what board_rules can read as KiCad does is
-        the warning net_rule_uncertain. A custom rules file
-        that mentions the old name is listed as a warning (rules_file_mentions_net). The board keeps its old net
+        under connectivity.merged (from, into, pins_joined); without merge connectivity never changes.
+
+        Net classes: the class kicad-cli's netlist states for every net of the project (not only the renamed ones) is
+        compared before and after, by renamed name, and a netclass_assignments entry of the project file, which the
+        netlist does not show, must be the same under the new name. A lost, gained or changed class refuses the call
+        (net_rule_orphaned; net_class_changes lists net, new_name, old_class, new_class, also for a merge of two
+        classes) unless allow_orphaned_net_rules is true; then the same list is a warning. A netlist that states no
+        class refuses (net_rules_unproven). update_net_rules true proposes a rewrite of exact-name netclass_patterns
+        (when the new name has no wildcard or regex special characters) and of dict netclass_assignments entries (not
+        those that would put two different values on one name), saved with a JSON reload-and-diff self-check; the same
+        comparison judges it. The condition of a custom rule is not judged: a .kicad_dru with one gives the warning
+        rules_file_not_checked, named in note with the conditions that name a net or a net class; a mention of the old
+        name is also rules_file_mentions_net. A dry run says would_rename and would_update_net_rules. The board keeps its old net
         names until it is updated from the schematic.
 
         Proof: kicad-cli's netlist of the project is read before and after on scratch copies, and the netlist after
@@ -5338,7 +5339,7 @@ def build(mcp: MCPServer) -> list[str]:
     @_read_only
     def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict:
         """List the KiCad 10 assembly variants of a project: each variant's name and description from the
-        .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that
+        .kicad_pro (schematic.variants) and every variant name on a symbol or a sheet symbol, in_project_file, and symbols: one entry per reference that differs in that
         variant (including parts whose DNP differs because of a sheet symbol's variant), with dnp (KiCad's effective
         DNP from symbol, sheet symbols and variant, read from kicad-cli sch export bom --exclude-dnp on a scratch
         copy, or null when it cannot be told) and fields (the field values the variant overrides). Every sheet of the
