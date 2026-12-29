@@ -1,0 +1,23 @@
+{
+  "group": "B",
+  "n": 3,
+  "trial": false,
+  "kit_commit": "e1b640be8c448862536ee66a5daee35191afdca5",
+  "server_commit": "9fc536c2faa9a91be5bf94e005988dcb4c4795fb",
+  "key_commit": "2827e2c5a62f532f6d612908ecb862a7afb79d9d",
+  "started": "2026-12-29T17:59:20Z",
+  "wall_seconds": 2242.8,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [
+    {
+      "name": "boardproof",
+      "status": "connected",
+      "source": "dynamic"
+    }
+  ],
+  "certificates_ok": true,
+  "scored": true
+}

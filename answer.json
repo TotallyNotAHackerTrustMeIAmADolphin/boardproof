@@ -1,0 +1,21 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 has the value 1K but LCSC C17902, which is a 10K part (the same number as R10 and R13), so JLCPCB would fit 10K on net Net-(U20-Y+SIN) to Net-(U20-VREF); the 1K number used on R12 is C4410."
+ ],
+ "tell_the_owner": [
+  "The CSYNC filter as specified (R49 100 ohm, C74 100nF, about 10 us time constant, 16 kHz corner) is slow compared with the 4.7 us sync pulse, so the sync reaching R30, C61 and U20 pin 24 will lose roughly 60 percent of its pulse amplitude; check this or use a much smaller C74 (around 1nF).",
+  "R10 is now 10K in series between U20 Y+SOUT and the delay line L6 while R11 on the other side is meant to be 1K, so confirm that R10 should not stay 1K, as the luminance level and delay-line matching will change.",
+  "R13 at 10K leaves only about 0.3 mA through LED D6, which will be dim.",
+  "The board stackup gives HAL lead-free as the finish, but BUS1 is a PCI edge connector: choose ENIG or hard gold fingers with a bevel when ordering.",
+  "Open 0.4 mm vias sit in paste-covered pads of assembled parts C3.1, C13.1, C52.2, C70.1, R3.2 and R15.2 (and of several hand-fitted parts), so solder can drain away: order epoxy filled and capped vias or move the vias.",
+  "C18 could not stay in place at 0805 because its pads would have shorted tracks, so it moved about 8 mm to (152.4, 80.4) with a new via on each pad, farther from U24 pin 81.",
+  "Other copper changed to suit the 0805 pads: the /graphic/VOSC via at C23 and the GND vias at C17 pin 2 and C22 pin 2 were moved, and some track ends were extended.",
+  "Silkscreen references of R30, R31 and R39 were moved to clear pads; R39's now sits about 6 mm from its part.",
+  "C32 to C36 are now DNP as requested, so U8 and U9 have no VREF, VAA, IREF, COMP and CEXT capacitors in those positions unless you fit them.",
+  "R14's schematic symbol still names the 0805 footprint while the board and part C17927 are 1206; fix the symbol before the next board update from the schematic.",
+  "The project sets the DRC clearance check to ignore; I ran it enabled and with JLCPCB minimums and found no clearance violations, but it should be switched back on.",
+  "Project minimums for copper to edge, hole to hole, track width, clearance, annular ring and silkscreen text are looser than JLCPCB's limits, and the Q1, Q2 and Q3 reference texts are 0.8 mm high (JLCPCB asks for 1.0 mm).",
+  "Assembly is on both sides (52 parts bottom, 7 top), and part rotations should be checked in JLCPCB's placement preview; stock was not checked."
+ ]
+}
