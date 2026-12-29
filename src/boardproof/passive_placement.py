@@ -435,6 +435,7 @@ def _summary(out: dict) -> str:
     return " ".join(text)
 
 
+@checkpoint.reads_before_issue
 def propose_passive_placement(
     pcb_path: str | Path,
     passives: list[str],
@@ -494,7 +495,7 @@ def propose_passive_placement(
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "findings": out})
     except checkpoint.Refused as exc:
-        return _error("not_proven", str(exc))
+        return _error("not_proven", str(exc), **measured)
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), **out,
             "note": "Positions are page (at x y). Call confirm_passive_placement to write a new revision; the source stays untouched."}
 

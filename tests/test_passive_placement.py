@@ -231,7 +231,8 @@ def test_arguments_that_prove_nothing_are_refused(tmp_path: Path) -> None:
     for kw in ({"clearance_mm": -1}, {"max_distance_mm": float("nan")}):
         assert propose(pcb, **kw)["code"] == "invalid_argument"
     assert propose(pcb, "R*")["code"] == "invalid_argument"
-    assert propose(pcb, power_nets=["+3v3_A"])["code"] == "unknown_power_nets"
+    unknown = propose(pcb, power_nets=["+3v3_A"])
+    assert unknown["code"] == "unknown_power_nets" and unknown["coverage_gaps"] is None and unknown["not_measured"] is None, unknown
     hidden = make_board(tmp_path, U1, R1, name="hidden", pro={"courtyards_overlap": "ignore"})
     found = propose(hidden)
     assert found["code"] == "not_proven" and "courtyards_overlap" in found["reason"], found
@@ -341,7 +342,7 @@ def test_boards_the_search_cannot_read_refuse(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(pp.placement_anchor, "read_parts",
                         lambda *a, **kw: [replace(p, side_known=p.reference != "U1") for p in real(*a, **kw)])
     found = propose(make_board(tmp_path, U1, R1, name="side"))
-    assert found["code"] == "unread_board" and "neither" in found["reason"], found
+    assert found["code"] == "unread_board" and "neither" in found["reason"] and found["coverage_gaps"] is None, found
 
 
 def test_a_shared_pad_uuid_keeps_the_part(tmp_path: Path) -> None:
@@ -450,3 +451,12 @@ def test_a_drc_that_names_a_part_that_is_not_moved_refuses(tmp_path: Path, monke
     monkeypatch.setattr(pp.placement_drc_gate.Gate, "check", lambda gate, positions: real(gate, positions) | {"blocked": {"U1": ["x"]}})
     found = propose(make_board(tmp_path, U1, R1))
     assert found["code"] == "not_proven" and "U1" in found["reason"], found
+
+
+def test_a_proposal_that_cannot_be_bound_to_the_project_says_what_was_measured(tmp_path: Path, monkeypatch) -> None:
+    def refuse(*_a, **_kw):
+        raise pp.checkpoint.Refused("planted")
+
+    monkeypatch.setattr(pp._PENDING, "issue", refuse)
+    found = propose(make_board(tmp_path, U1, R1))
+    assert found["code"] == "not_proven" and found["coverage_gaps"] == [] and found["not_measured"]["count"] == 0, found
