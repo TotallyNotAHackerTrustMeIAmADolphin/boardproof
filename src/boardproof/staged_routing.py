@@ -1,5 +1,5 @@
-"""The parts of ``propose_staged_freerouting`` that need no router: the DSN class split, the judgement of a
-stage by ``kicad-cli`` DRC, the open counts and the pads a rule area shuts off (issue 766).
+"""The parts of ``propose_staged_freerouting`` that need no router: the DSN class split, what a stage is judged
+by from ``verify_board``'s result, the open counts and the pads a rule area shuts off (issue 766).
 
 Freerouting 2.5.0 skips whole net classes (``--router.autorouter.ignore_net_classes``), never single nets, so
 every net stays in the DSN and the nets not asked for move into copies of their class with tool-made names.
@@ -12,10 +12,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-from boardproof import courtyard_area, drc_compare, muted_checks, raw_geometry, report_nets
+from boardproof import courtyard_area, raw_geometry
 
 SKIP_PREFIX = "boardproof_skip_"
 # A violation of these types that the starting board did not have refuses the proposal, whatever its severity.
@@ -152,40 +151,11 @@ def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
 # --- the judgement of a stage, from kicad-cli's report -------------------------------------------
 
 
-def require_whole_lists(report: dict, pcb: Path, kinds: tuple[str, ...] | None = None) -> None:
-    """Raise ``checkpoint.Failed`` when a list the judgement or the open counts read is at KiCad's limit
-    (``drc_compare.refuse_cut_lists``): the error kinds, or the clearance findings and ``kinds``."""
-    if kinds is None:
-        drc_compare.refuse_cut_lists(report, pcb)
-    drc_compare.refuse_cut_lists(report, pcb, kinds=kinds or (*CLEARANCE_TYPES, "unconnected_items"))
-
-
-def drc_blind_spots(pcb: Path, report: dict, drc: Any) -> tuple[list[str], dict | None]:
-    """``(reasons, short_report)``: why ``kicad-cli`` DRC of ``pcb`` may stay silent about copper, as
-    ``verify_board`` judges it (issue 591), and the report of its extra run for shorts at any clearance (None when
-    the project needs none). ``report`` is the plain DRC report of ``pcb``. No second judgement: these are the
-    gate's own functions. The extra run refills the zones here, because a stage's board has stale fills."""
-    from boardproof import verify_board  # it imports checkpoint and much else
-
-    current = verify_board._current_rules(pcb, verify_board._ignored_keys(report))
-    raw = verify_board._dru_raw(pcb)
-    loading = None
-    if verify_board._short_run_needed(pcb, raw):
-        def refilled(path: Any, **flags: Any) -> dict:
-            return drc(path, **{**flags, "refill_zones": True})
-
-        loading = verify_board._short_run(pcb, raw, verify_board._Progress(None), refilled)
-    reasons = muted_checks.judge(current, [report], raw, verify_board._text_variables(pcb), loading)[1]
-    short_report = (loading or {}).get("report")
-    if loading is not None and short_report is None:
-        reasons = [*reasons, f"the run for shorts at any clearance gave no report ({loading.get('reason')})"]
-    return reasons, short_report
-
-
-def shorts_of(short_report: dict | None) -> dict:
-    """The shorts of the extra run, in the form ``new_problems`` compares."""
-    return {"violations": [{**v, "severity": "error"} for v in (short_report or {}).get("violations", [])
-                           if muted_checks.is_short(v)]}
+def gate_findings(graded: dict) -> dict:
+    """What ``verify_board`` found, in the form ``new_problems`` compares: its errors, and its warnings of a
+    clearance type."""
+    return {"violations": [{**v, "severity": "error"} for v in graded["violations"]]
+            + [w for w in graded["warnings"] if w.get("type") in CLEARANCE_TYPES]}
 
 
 def _violation_key(violation: dict) -> tuple:
@@ -210,27 +180,22 @@ def new_problems(before: dict, after: dict) -> list[dict]:
     return found
 
 
-def open_counts(report: dict, root: Any) -> dict:
-    """``{"open_total", "open_by_net"}``: ``kicad-cli``'s unconnected items, by the net the report names."""
-    names = report_nets.BoardNets.of_board(root)
-    by_net = Counter(names.of_entry(entry) or UNNAMED_NET for entry in report["unconnected_items"])
-    return {"open_total": len(report["unconnected_items"]), "open_by_net": dict(sorted(by_net.items()))}
+def open_counts(graded: dict) -> dict:
+    """``{"open_total", "open_by_net"}``: the gate's unconnected items, by net."""
+    by_net = Counter(entry["net"] or UNNAMED_NET for entry in graded["unconnected"])
+    return {"open_total": len(graded["unconnected"]), "open_by_net": dict(sorted(by_net.items()))}
 
 
-def open_items(report: dict, root: Any, nets: set[str]) -> list[dict]:
-    """Each unconnected item of ``kicad-cli`` on one of ``nets`` (or on no single net), with the pads and other
-    items the report names at its ends."""
-    names = report_nets.BoardNets.of_board(root)
-    found = []
-    for entry in report["unconnected_items"]:
-        net = names.of_entry(entry)
-        if net is None or net in nets:
-            found.append({"net": net or UNNAMED_NET, "items": [i.get("description") for i in entry.get("items", [])]})
-    return found
+def open_items(graded: dict, nets: set[str]) -> list[dict]:
+    """Each unconnected item of the gate on one of ``nets`` (or on no single net), with the pads and other
+    items named at its ends."""
+    return [{"net": e["net"] or UNNAMED_NET, "items": [i.get("description") for i in e["items"]]}
+            for e in graded["unconnected"] if e["net"] is None or e["net"] in nets]
 
 
-def pads_in_keepouts(root: Any, nets: set[str]) -> list[dict]:
-    """The SMD pads of ``nets`` whose whole copper lies inside a rule area that forbids tracks on their layer."""
+def pads_in_keepouts(root: Any, graded: dict) -> list[dict]:
+    """The SMD pads that are an end of an open item of the gate and whose whole copper lies inside a rule area
+    that forbids tracks on their layer."""
     import shapely
 
     copper = raw_geometry.copper_stack(root)
@@ -248,15 +213,21 @@ def pads_in_keepouts(root: Any, nets: set[str]) -> list[dict]:
             raise raw_geometry.RawGeometryError("the outline of a rule area that forbids tracks cannot be read")
         areas.append((set(raw_geometry.zone_copper_layers(geo.layers, copper)), area))
     table = raw_geometry.net_table(root)
+    ends = [item for entry in graded["unconnected"] for item in entry["items"]]
+    uuids = {str(item.get("uuid")) for item in ends}
+
+    def is_open(pad: Any) -> bool:  # by uuid; a pad without one in the file is found by its position
+        return pad.uuid in uuids if pad.uuid else any(
+            abs((item.get("pos") or {}).get("x", 1e9) - pad.at_mm[0]) < 0.001
+            and abs((item.get("pos") or {}).get("y", 1e9) - pad.at_mm[1]) < 0.001 for item in ends)
+
     found = []
     for node, footprint in zip(footprints, raw_geometry.read_footprints(root), strict=True):
         pads = [p for p in node.children if not p.is_atom and p.name == "pad"]
         for pad_node, pad in zip(pads, footprint.pads, strict=True):
-            if pad.kind != "smd" or raw_geometry.child(pad_node, "net") is None:
+            if pad.kind != "smd" or raw_geometry.child(pad_node, "net") is None or not is_open(pad):
                 continue
             net = raw_geometry.net_name(pad_node, table)
-            if net not in nets:
-                continue
             owner = f"{footprint.reference}.{pad.number}"
             outline = shapely.Polygon(raw_geometry.pad_ring(pad, owner))
             for layer in sorted(raw_geometry.node_copper_layers(pad_node, copper)):

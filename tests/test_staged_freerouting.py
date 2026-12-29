@@ -21,7 +21,7 @@ import pytest
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import parse_string
 
-from boardproof import board_rules, kicad_cli, rung_backends, staged_routing, write_layer
+from boardproof import board_rules, kicad_cli, rung_backends, staged_routing, verify_board, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
@@ -316,49 +316,63 @@ def test_a_project_drc_cannot_see_is_refused_before_any_routing(board, monkeypat
     edit(board)
     monkeypatch.setattr(routing_toolset, "run_freerouting", lambda *a, **k: pytest.fail("the router ran"))
     result = propose(board, [["SIGD"]])
-    assert (result["status"], result["code"]) == ("refused", "drc_cannot_see"), result
+    assert (result["status"], result["code"]) == ("refused", "gate_incomplete"), result
     assert all(word in result["reason"] for word in said), result["reason"]
 
 
-@needs_freerouting
-@needs_kicad_python
-def test_a_new_short_that_only_the_extra_run_shows_refuses_the_stage(board, monkeypatch):
-    """The plain report is real; the extra run's gets one short the start board did not have."""
-    blind = staged_routing.drc_blind_spots
-    calls = []
+def _graded_with(monkeypatch, call: int, change) -> None:
+    """The real gate; its ``call``-th result (1: the starting board) changed."""
+    gate, calls = verify_board.verify_board, []
 
-    def with_a_short(pcb, report, drc):
-        reasons, short = blind(pcb, report, drc)
-        assert short is not None  # the managed pair rule makes the extra run necessary
+    def changed(*args, **kwargs):
+        graded = gate(*args, **kwargs)
         calls.append(1)
-        if len(calls) > 1:
-            short = {**short, "violations": [*short["violations"], {
-                "type": "shorting_items", "items": [{"description": "new", "pos": {}}]}]}
-        return reasons, short
+        return change(graded) if len(calls) == call else graded
 
-    monkeypatch.setattr(staged_routing, "drc_blind_spots", with_a_short)
-    result = propose(board, [["SIGD"]])
-    assert (result["status"], result["code"]) == ("refused", "new_drc_violations"), result
+    monkeypatch.setattr(verify_board, "verify_board", changed)
 
 
 @needs_freerouting
 @needs_kicad_python
-@pytest.mark.parametrize("call", [1, 2], ids=["start-board", "stage"])
-def test_a_drc_list_at_kicads_limit_is_incomplete(board, monkeypatch, call):
-    run_drc, seen = kicad_cli.run_drc, []
-
-    def cut(path, **flags):
-        report = run_drc(path, **flags)
-        if flags == {"refill_zones": True}:  # the judged runs, not the extra run for shorts
-            seen.append(1)
-            if len(seen) == call:
-                report = {**report, "unconnected_items": report["unconnected_items"][:1] * 499}
-        return report
-
-    monkeypatch.setattr(kicad_cli, "run_drc", cut)
+@pytest.mark.parametrize(("call", "stage"), [(1, None), (2, 1)], ids=["start-board", "stage"])
+@pytest.mark.parametrize("change", [
+    lambda g: {**g, "incomplete_reasons": ["some reason"]},
+    lambda g: {**g, "list_complete": False},
+], ids=["a-reason", "a-cut-list"])
+def test_a_board_the_gate_cannot_judge_is_refused(board, monkeypatch, change, call, stage):
+    _graded_with(monkeypatch, call, change)
     result = propose(board, [["SIGD"]])
-    assert result["status"] == "incomplete" and "unconnected_items at 499" in result["reason"], result
+    assert (result["status"], result["code"], result["stage"]) == ("refused", "gate_incomplete", stage), result
     assert "revision_token" not in result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_stage_that_leaves_a_net_with_more_open_items_is_refused(board, monkeypatch):
+    extra = {"net": "SIGB", "items": []}
+    _graded_with(monkeypatch, 2, lambda g: {**g, "unconnected": [*g["unconnected"], extra]})
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"], result["nets"]) == ("refused", "open_nets_increased", ["SIGB"]), result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_project_value_kicad_ignores_is_refused_before_any_routing(board, monkeypatch):
+    _edit_project(board, minimum="3")  # a text where KiCad wants a number: it ignores it
+    monkeypatch.setattr(routing_toolset, "run_freerouting", lambda *a, **k: pytest.fail("the router ran"))
+    result = propose(board, [["SIGA"]])
+    assert (result["status"], result["code"]) == ("refused", "gate_incomplete"), result
+    assert "min_clearance" in result["reason"], result["reason"]
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_two_stages_that_cross_a_pour_are_judged_on_refilled_copies(tmp_path):
+    for source in (FIXTURES / "zone_obstacle").iterdir():
+        shutil.copy(source, tmp_path)
+    result = propose(tmp_path / "zone_obstacle.kicad_pcb", [["LED_ANODE"], ["VCC"]])
+    assert result["status"] == "pending_confirmation", result
+    assert result["open_after"]["open_by_net"] == {"GND": 1}
 
 
 def test_pads_in_keepouts_reads_a_rule_area_inside_a_footprint_and_ignores_a_partial_one(tmp_path):
@@ -387,7 +401,11 @@ def test_pads_in_keepouts_reads_a_rule_area_inside_a_footprint_and_ignores_a_par
     board._sexp.append(parse_string(area(3, read["R1"], 1.5, tracks="allowed")))
     write_layer.save_pcb(board, pcb)
 
-    (pad,) = staged_routing.pads_in_keepouts(write_layer.load(pcb), {"SIG"})
+    footprints = staged_routing.raw_geometry.read_footprints(write_layer.load(pcb))
+    graded = {"unconnected": [{"net": "SIG", "items": [{"uuid": f.pads[0].uuid, "pos": {}} for f in footprints]}]}
+    (pad,) = staged_routing.pads_in_keepouts(write_layer.load(pcb), graded)
+    # a pad of the net that no open item names is not listed
+    assert staged_routing.pads_in_keepouts(write_layer.load(pcb), {"unconnected": []}) == []
     assert (pad["pad"], pad["layer"]) == ("R2.1", "F.Cu")
 
 
@@ -401,40 +419,6 @@ def test_an_smd_pad_inside_a_pour_outline_is_reached(tmp_path):
     assert result["status"] == "pending_confirmation", result
     assert "LED_ANODE" not in result["open_after"]["open_by_net"]
     assert result["open_pads_in_keepouts"] == []
-
-
-@needs_freerouting
-@needs_kicad_python
-def test_a_stage_drc_cannot_judge_is_refused(board, monkeypatch):
-    blind, calls = staged_routing.drc_blind_spots, []
-
-    def blind_after_the_start(pcb, report, drc):
-        reasons, short = blind(pcb, report, drc)
-        calls.append(1)
-        return (["the run for shorts gave no report"], None) if len(calls) > 1 else (reasons, short)
-
-    monkeypatch.setattr(staged_routing, "drc_blind_spots", blind_after_the_start)
-    result = propose(board, [["SIGD"]])
-    assert (result["status"], result["code"], result["stage"]) == ("refused", "drc_cannot_see", 1), result
-
-
-@needs_freerouting
-@needs_kicad_python
-@pytest.mark.parametrize("call", [1, 2], ids=["start-board", "stage"])
-def test_a_cut_list_of_the_run_for_shorts_is_incomplete(board, monkeypatch, call):
-    blind, calls = staged_routing.drc_blind_spots, []
-
-    def cut(pcb, report, drc):
-        reasons, short = blind(pcb, report, drc)
-        calls.append(1)
-        if len(calls) == call:
-            entry = {"type": "shorting_items", "severity": "error", "items": []}
-            short = {**short, "violations": [entry] * 199}
-        return reasons, short
-
-    monkeypatch.setattr(staged_routing, "drc_blind_spots", cut)
-    result = propose(board, [["SIGD"]])
-    assert result["status"] == "incomplete" and "shorting_items at 199" in result["reason"], result
 
 
 @needs_freerouting
