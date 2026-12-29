@@ -9,12 +9,14 @@ callers can tell at a glance which file and revision produced a report (#260).
 * Scratch copy: ``{"path": "<abs>", "sha256": "<12 hex>" | None, "copy": True}``
 * Multiple:     ``[{"path": ..., "sha256": ...}, ...]``
 
-``sha256`` is taken BEFORE the tool runs so a mid-call edit or a sibling write
-cannot disguise what was read. ``read_from`` therefore reflects the pre-call
-snapshot of the supplied input path arguments and whether the tool is
-configured to use a scratch copy when it executes (including when the call
-returns early on argument validation or a missing file). When a file is
-missing, unreadable, or a directory, ``sha256`` is ``None`` (never fabricated).
+``sha256`` is the content before the tool runs. The file is hashed again
+afterwards; when it differs, the entry also says ``changed: True``, because the
+tool may have read either content (or written the file itself). An edit that is
+undone during the call is not seen. Only the files
+named in the path arguments are hashed, not what the tool reads beside them
+(sub-sheets, ``.kicad_pro``, ``.kicad_dru``, libraries). ``copy`` follows the
+configured list, also when the call returns before it copies anything. When a
+file is missing, unreadable, or a directory, ``sha256`` is ``None``.
 
 ``install(mcp)`` wraps ``mcp.add_tool`` once in ``server.build_server`` so
 every read-only tool with a file-path argument in ``PATH_ARGS``, plus the
@@ -51,6 +53,7 @@ PATH_ARGS: tuple[str, ...] = (
     "dru_path",
     "other_dru_path",
     "baseline_path",
+    "baseline",
     "footprint_path",
     "netlist_path",
     "spice_netlist",
@@ -85,6 +88,11 @@ SCRATCH_COPY_TOOLS: frozenset[str] = frozenset({
     "export_manufacturing_package",
     "run_pre_order_check",
     "run_spice_simulation",
+    "check_vias_in_pads",
+    "check_testpoint_distances",
+    "render_board_routing",
+    "list_assembly_variants",
+    "pin_rule_baseline",
 })
 
 
@@ -97,7 +105,7 @@ def _is_read_only(annotations: Any) -> bool:
 def _resolve_abs(raw_path: str) -> str:
     try:
         return str(Path(raw_path).resolve())
-    except OSError:
+    except (OSError, RuntimeError, ValueError):  # a symlink loop, a NUL in the name: the tool reports it
         return os.path.abspath(raw_path)
 
 
@@ -112,7 +120,7 @@ def short_sha256(path: str | Path) -> str | None:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
         return digest.hexdigest()[:SHA_LEN]
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -165,6 +173,13 @@ def snapshot(arguments: dict[str, Any], *, is_copy: bool = False) -> dict[str, A
     return entries[0] if len(entries) == 1 else entries
 
 
+def _mark_changed(provenance: dict[str, Any] | list[dict[str, Any]] | None) -> None:
+    """Hash every named file again and mark one that differs from the pre-call hash."""
+    for entry in [provenance] if isinstance(provenance, dict) else provenance or []:
+        if short_sha256(entry["path"]) != entry["sha256"]:
+            entry["changed"] = True
+
+
 def _attach(result: Any, provenance: dict[str, Any] | list[dict[str, Any]] | None) -> Any:
     if provenance is None or not isinstance(result, dict) or KEY in result:
         return result
@@ -191,6 +206,7 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             provenance = snapshot(_bind(args, kwargs), is_copy=is_copy)
             result = await fn(*args, **kwargs)
+            _mark_changed(provenance)
             return _attach(result, provenance)
 
     else:
@@ -199,6 +215,7 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             provenance = snapshot(_bind(args, kwargs), is_copy=is_copy)
             result = fn(*args, **kwargs)
+            _mark_changed(provenance)
             return _attach(result, provenance)
 
     wrapper._read_from_wrapped = True  # type: ignore[attr-defined]

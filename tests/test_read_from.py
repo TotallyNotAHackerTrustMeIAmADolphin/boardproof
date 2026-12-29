@@ -88,6 +88,7 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_silkscreen_minimums",
     # Verification confirm_* writer
     "confirm_stitching_vias",
+    "confirm_guided_route",
     # Library confirm_* writers
     "confirm_adopt_parts",
     "confirm_board_courtyard_rewrite",
@@ -297,7 +298,7 @@ def test_wrap_tool_captures_sha_before_call_and_preserves_signature(tmp_path: Pa
 
     out = wrapped(str(sample_file))
     assert out["ok"] is True
-    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before")}
+    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before"), "changed": True}
 
 
 def test_wrap_tool_async_and_non_dict_and_existing_key(tmp_path: Path) -> None:
@@ -310,7 +311,7 @@ def test_wrap_tool_async_and_non_dict_and_existing_key(tmp_path: Path) -> None:
 
     wrapped_async = read_from.wrap_tool(async_tool, name="async_tool", annotations={"readOnlyHint": True})
     out = asyncio.run(wrapped_async(str(sample_file)))
-    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before-async")}
+    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before-async"), "changed": True}
 
     # Empty/None path arg yields no read_from key at all.
     def maybe_path(pcb_path: str | None = None) -> dict:
@@ -364,6 +365,40 @@ def test_snapshot_covers_additional_input_path_args(tmp_path: Path) -> None:
             {"path": str(f1.resolve()), "sha256": _sha12(b"one")},
             {"path": str(f2.resolve()), "sha256": _sha12(b"two")},
         ]
+
+
+def test_a_file_changed_during_the_call_is_marked(tmp_path: Path) -> None:
+    target = tmp_path / "sample.bin"
+    target.write_bytes(b"before")
+
+    def reads_after_an_edit(pcb_path: str) -> dict:
+        target.write_bytes(b"after")
+        return {"seen": target.read_bytes().decode()}
+
+    wrapped = read_from.wrap_tool(reads_after_an_edit, name="t", annotations={"readOnlyHint": True})
+    assert wrapped(str(target))["read_from"] == {"path": str(target.resolve()), "sha256": _sha12(b"before"), "changed": True}
+
+
+def test_a_path_the_system_refuses_still_reaches_the_tool(tmp_path: Path) -> None:
+    def refuses(pcb_path: str) -> dict:
+        return {"status": "incomplete"}
+
+    wrapped = read_from.wrap_tool(refuses, name="t", annotations={"readOnlyHint": True})
+    out = wrapped("bad\x00name")
+    assert out["status"] == "incomplete"
+    assert out["read_from"]["sha256"] is None
+
+
+def test_the_rule_baseline_file_is_named() -> None:
+    assert [e["path"] for e in read_from.snapshot({"pcb_path": "/x/a.bin", "baseline": "/x/b.bin"})] == ["/x/a.bin", "/x/b.bin"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["check_vias_in_pads", "check_testpoint_distances", "render_board_routing", "list_assembly_variants", "pin_rule_baseline"],
+)
+def test_tools_that_work_on_a_copy_say_so(name: str) -> None:
+    assert name in read_from.SCRATCH_COPY_TOOLS
 
 
 # --------------------------------------------------------------------------- full registry coverage

@@ -140,7 +140,12 @@ def _fake_stream(routes: dict[str, tuple[int, str, bytes] | list[bytes] | Except
             self._chunks = body if isinstance(body, list) else [body]
 
         def iter_bytes(self):
-            yield from self._chunks
+            for chunk in self._chunks:
+                if chunk == "cut":
+                    import httpx
+
+                    raise httpx.ReadError("connection cut")
+                yield chunk
 
     @contextmanager
     def _stream(method, url, **kwargs):
@@ -348,3 +353,137 @@ def test_fetch_datasheet_live_lcsc_c20069112(tmp_path):
     assert res["bytes"] > 100_000
     assert Path(res["path"]).read_bytes().startswith(b"%PDF-")
     assert "url" not in res
+
+
+# --------------------------------------------------------------------------- audit (issue 763)
+
+
+@pytest.fixture(autouse=True)
+def _offline_dns(request, monkeypatch):
+    """Names resolve to one public address without the network; address literals and ``localhost`` stay what they are."""
+    if request.node.get_closest_marker("network") or "real_pdf" in request.node.name:
+        return
+    import socket
+
+    real = socket.getaddrinfo
+
+    def fake(host, port, *args, **kwargs):
+        if host == "localhost" or host.replace(".", "").isdigit() or ":" in host:
+            return real(host, port, *args, **kwargs)
+        address = "10.0.0.7" if host.endswith(".internal") else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+def test_batch_items_with_the_same_file_name_keep_both_documents(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/ds.pdf", "https://b.example.org/ds.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert [Path(r["path"]).read_bytes() for r in res["results"]] == [b"%PDF-A", b"%PDF-B"]
+
+
+@pytest.mark.parametrize("body", [b"<html>blocked</html>", [b"%PDF-part", "cut"]], ids=["not_a_pdf", "cut_off"])
+def test_a_failed_download_writes_nothing_and_keeps_the_existing_file(tmp_path, monkeypatch, body):
+    import httpx
+
+    url = "https://example.org/ds.pdf"
+    (tmp_path / "ds.pdf").write_bytes(b"%PDF-earlier")
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", body)}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"ds.pdf": b"%PDF-earlier"}
+
+
+@pytest.mark.parametrize("bad", ["https://example.org/" + "n" * 300 + ".pdf", "http://[bad"], ids=["long_name", "bad_url"])
+def test_one_item_that_raises_does_not_lose_the_batch(tmp_path, monkeypatch, bad):
+    import httpx
+
+    good = "https://example.org/a.pdf"
+    real = _fake_stream({good: (200, "application/pdf", b"%PDF-A"), bad: (200, "application/pdf", b"%PDF-B")})
+
+    def stream(method, url, **kwargs):
+        if url.startswith("http://["):
+            raise httpx.InvalidURL("Invalid IPv6 URL")
+        return real(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(output_dir=tmp_path, items=[bad, good])
+    assert [r["status"] for r in res["results"]] == ["incomplete", "ok"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127.0.0.1/a.pdf", "http://localhost/a.pdf", "http://[::1]/a.pdf", "http://169.254.169.254/a.pdf", "https://nas.internal/a.pdf"],
+)
+def test_addresses_in_the_local_network_are_refused_before_a_request(tmp_path, monkeypatch, url):
+    import httpx
+
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "public address" in res["reason"]
+
+
+def test_a_redirect_into_the_local_network_is_refused(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/a.pdf"
+    real = _fake_stream({url: (302, "text/html", b"")})
+
+    @__import__("contextlib").contextmanager
+    def stream(method, u, **kwargs):
+        assert kwargs["follow_redirects"] is False
+        with real(method, u, **kwargs) as response:
+            response.headers["location"] = "http://192.168.1.1/a.pdf"
+            yield response
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "public address" in res["reason"]
+
+
+def test_a_download_past_the_time_limit_is_incomplete(tmp_path, monkeypatch):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    url = "https://example.org/slow.pdf"
+    monkeypatch.setattr(datasheet, "_TOTAL_TIMEOUT_S", -1.0)
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-slow")}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "time limit" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def _page(payload: str) -> str:
+    import json
+
+    return f"<script>self.__next_f.push([1,{json.dumps(payload)}])</script>"
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        # the part has no datasheet of its own, a related part has one
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":null}{"componentCode":"C2","dataManualFileAccessIdUrl":"$21"}',
+        # the related part comes after a price tier that names the requested number
+        '{"componentCode":"C1","startNumber":1}{"componentCode":"C2","dataManualFileAccessIdUrl":"$21"}',
+        # two records of the requested part that point to different documents
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$21"}{"componentCode":"C1","dataManualFileAccessIdUrl":"$22"}',
+    ],
+    ids=["no_own_datasheet", "tier_then_related", "two_documents"],
+)
+def test_parse_takes_the_document_only_from_the_record_of_the_requested_part(objects):
+    from boardproof.sourcing.datasheet import _parse_jlcpcb_partdetail
+
+    one = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    two = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/two.pdf"
+    payload = f"21:T{len(one):x},{one}\n22:T{len(two):x},{two}\n{objects}"
+    assert _parse_jlcpcb_partdetail(_page(payload), "C1")["status"] == "incomplete"

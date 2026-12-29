@@ -12,13 +12,19 @@ the same shape toolsets/verification.py already uses -- the ambiguous
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
 import re
+import socket
+import tempfile
 import time
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import pdfplumber
@@ -46,6 +52,74 @@ _MAX_PAGE_BYTES = 2 * 1024 * 1024  # 2MB cap for JLCPCB partdetail HTML
 _MAX_ITEMS = 20  # max entries per batch call
 _REQUEST_TIMEOUT_S = 30.0
 _TOTAL_TIMEOUT_S = 180.0
+_MAX_REDIRECTS = 5
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+
+
+class _Refused(Exception):
+    """A request that is not made; the text is the reason reported to the caller (it never holds the URL)."""
+
+
+def _address_problem(url: str) -> str | None:
+    """Why ``url`` must not be requested, or None. Only a host whose every address is a public one is allowed.
+
+    The name is resolved here and again by the request itself, so a name server that changes its answer
+    between the two (DNS rebinding) is not caught."""
+    try:
+        parsed = urlparse(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return "the URL cannot be parsed"
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        return "not an http(s) URL with a host"
+    try:
+        found = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in found]
+    except (OSError, ValueError):
+        return f"host {host!r} does not resolve to a public address"
+    for address in addresses:
+        mapped = getattr(address, "ipv4_mapped", None) or address
+        if not mapped.is_global or mapped.is_multicast:
+            return f"host {host!r} is not a public address (local, private and reserved networks are refused)"
+    return None if addresses else f"host {host!r} does not resolve to a public address"
+
+
+@contextmanager
+def _open_public(url: str, *, deadline: float) -> Iterator[Any]:
+    """GET ``url`` as a stream. Redirects are followed by hand so that every target is checked like the first."""
+    for _ in range(_MAX_REDIRECTS + 1):
+        if time.monotonic() >= deadline:
+            raise _Refused(f"time limit ({_TOTAL_TIMEOUT_S:g} s) reached")
+        problem = _address_problem(url)
+        if problem:
+            raise _Refused(problem)
+        timeout_s = max(1.0, min(_REQUEST_TIMEOUT_S, deadline - time.monotonic()))
+        with httpx.stream("GET", url, timeout=timeout_s, follow_redirects=False, headers=_DATASHEET_HEADERS) as response:
+            location = response.headers.get("location") if response.status_code in _REDIRECT_CODES else None
+            if not location:
+                yield response
+                return
+        url = urljoin(url, location)
+    raise _Refused(f"more than {_MAX_REDIRECTS} redirects")
+
+
+def _component_records(joined: str) -> list[dict[str, Any]]:
+    """Every JSON object of the Flight payload that has both ``componentCode`` and ``dataManualFileAccessIdUrl``."""
+    decoder = json.JSONDecoder()
+    records: list[dict[str, Any]] = []
+    for match in re.finditer(r'"dataManualFileAccessIdUrl"\s*:', joined):
+        start = joined.rfind("{", 0, match.start())
+        while start >= 0:
+            try:
+                value, end = decoder.raw_decode(joined, start)
+            except ValueError:
+                value, end = None, 0
+            if end > match.start() and isinstance(value, dict):
+                if "dataManualFileAccessIdUrl" in value and isinstance(value.get("componentCode"), str):
+                    records.append(value)
+                break  # the innermost object around the key decides; an outer one is not the record
+            start = joined.rfind("{", 0, start)
+    return records
 
 
 def _decode_flight_payload(html: str) -> str:
@@ -57,17 +131,6 @@ def _decode_flight_payload(html: str) -> str:
         except ValueError:
             continue
     return "".join(parts)
-
-
-def _json_string_field(text: str, key: str) -> str | None:
-    match = re.search(rf'"{re.escape(key)}"\s*:\s*"((?:\\.|[^"\\])*)"', text)
-    if not match:
-        return None
-    try:
-        value = json.loads(f'"{match.group(1)}"')
-    except ValueError:
-        return None
-    return value if isinstance(value, str) and value else None
 
 
 def _parse_t_records(joined: str) -> dict[str, str]:
@@ -104,41 +167,55 @@ def _parse_jlcpcb_partdetail(html: str, lcsc_id: str) -> dict[str, Any]:
             "source": "jlcpcb_partdetail",
             "lcsc_id": lcsc_id,
         }
-    found_code = _json_string_field(joined, "componentCode")
-    part_number = _json_string_field(joined, "componentModelEn")
-    manufacturer = _json_string_field(joined, "componentBrandEn")
-    meta = {
-        "source": "jlcpcb_partdetail",
-        "lcsc_id": lcsc_id,
-        "source_lcsc_id": found_code,
-        "part_number": part_number,
-        "manufacturer": manufacturer,
-    }
-    if not found_code:
+    records = _component_records(joined)
+    own = [r for r in records if r["componentCode"].upper() == lcsc_id.upper()]
+    meta: dict[str, Any] = {"source": "jlcpcb_partdetail", "lcsc_id": lcsc_id}
+    if not own:
+        others = sorted({r["componentCode"] for r in records})
         return {
             "status": "incomplete",
-            "reason": f"JLCPCB partdetail page did not report componentCode for {lcsc_id}",
+            "reason": f"JLCPCB partdetail page has no datasheet record for {lcsc_id}"
+            + (
+                f" (records name {', '.join(others[:5])})"
+                if others
+                else " (the site sometimes serves a page without part data; else a changed layout or no datasheet)"
+            ),
             **meta,
         }
-    if found_code.upper() != lcsc_id.upper():
-        return {
-            "status": "incomplete",
-            "reason": f"JLCPCB partdetail page reported {found_code} instead of requested {lcsc_id}",
-            **meta,
-        }
-    ref = _json_string_field(joined, "dataManualFileAccessIdUrl")
-    if not ref or not ref.startswith("$"):
-        return {
-            "status": "incomplete",
-            "reason": f"no dataManualFileAccessIdUrl Flight reference found on JLCPCB partdetail page for {lcsc_id}",
-            **meta,
-        }
+    record = own[0]
+
+    def _text(key: str) -> str | None:
+        value = record.get(key)
+        return value if isinstance(value, str) and value else None
+
+    meta.update(
+        source_lcsc_id=record["componentCode"],
+        part_number=_text("componentModelEn"),
+        manufacturer=_text("componentBrandEn"),
+    )
     t_records = _parse_t_records(joined)
-    signed_url = t_records.get(ref[1:])
-    if not signed_url:
+    links: list[str | None] = []
+    for r in own:
+        ref = r["dataManualFileAccessIdUrl"]
+        if not isinstance(ref, str) or not ref.startswith("$"):
+            return {
+                "status": "incomplete",
+                "reason": f"no dataManualFileAccessIdUrl Flight reference found on JLCPCB partdetail page for {lcsc_id}",
+                **meta,
+            }
+        links.append(t_records.get(ref[1:]))
+    signed_url = links[0]
+    if not signed_url or not all(links):
         return {
             "status": "incomplete",
-            "reason": f"referenced Flight T-record {ref} missing or truncated on JLCPCB partdetail page for {lcsc_id}",
+            "reason": f"referenced Flight T-record missing or truncated on JLCPCB partdetail page for {lcsc_id}",
+            **meta,
+        }
+    # The page repeats the part's record with a new signature each time; the document is the URL without its query.
+    if len({link.split("?", 1)[0] for link in links if link}) != 1:
+        return {
+            "status": "incomplete",
+            "reason": f"the JLCPCB partdetail page names more than one datasheet document for {lcsc_id}",
             **meta,
         }
     parsed_url = urlparse(signed_url)
@@ -158,120 +235,100 @@ def _parse_jlcpcb_partdetail(html: str, lcsc_id: str) -> dict[str, Any]:
     return {"status": "ok", "signed_url": signed_url, **meta}
 
 
+def _free_name(name: str, item: str, claimed: dict[str, str]) -> str:
+    """``name``, or ``name`` with a number when another item of this call already wrote that file (case ignored)."""
+    stem, suffix, count = Path(name).stem, Path(name).suffix, 1
+    while claimed.get(name.casefold(), item) != item:
+        count += 1
+        name = f"{stem}-{count}{suffix}"
+    return name
+
+
 def _fetch_pdf_url(
     url: str,
     output_dir: Path,
     *,
+    deadline: float,
+    claimed: dict[str, str],
+    item: str,
     filename: str | None = None,
     source: str = "url",
     metadata: dict[str, Any] | None = None,
     redact_url: bool = False,
-    timeout_s: float = _REQUEST_TIMEOUT_S,
 ) -> dict[str, Any]:
+    """Download ``url`` into a temporary file and move it into place only when it is a whole PDF, so that a
+    failed download never creates, truncates or deletes a file of the caller."""
     extra = {k: v for k, v in (metadata or {}).items() if k not in {"status", "reason", "path", "bytes", "content_type", "url"}}
     extra.setdefault("source", source)
-    if not url.lower().startswith(("http://", "https://")):
-        return {**extra, "status": "incomplete", "reason": f"unsupported URL scheme: {url!r}"}
+    url_info = {} if redact_url else {"url": url}
+
+    def _incomplete(reason: str) -> dict[str, Any]:
+        return {**extra, **url_info, "status": "incomplete", "reason": reason}
 
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return {**extra, "status": "incomplete", "reason": f"could not create output_dir: {exc}"}
 
-    url_info = {} if redact_url else {"url": url}
+    part: Path | None = None
     try:
-        with httpx.stream(
-            "GET",
-            url,
-            timeout=timeout_s,
-            follow_redirects=True,
-            headers=_DATASHEET_HEADERS,
-        ) as response:
+        with _open_public(url, deadline=deadline) as response:
             if response.status_code != 200:
-                return {
-                    **extra,
-                    **url_info,
-                    "status": "incomplete",
-                    "reason": f"HTTP {response.status_code} fetching datasheet",
-                }
+                return _incomplete(f"HTTP {response.status_code} fetching datasheet")
 
             content_type = response.headers.get("content-type", "")
-            # Path(...).name strips any directory components _filename_from_url
-            # might still contain -- defense in depth even though
-            # _filename_from_url already sanitizes, so dest can never land
-            # outside output_dir regardless of how the filename was derived.
+            # Path(...).name strips any directory components the name might still contain, so dest can never
+            # land outside output_dir regardless of how the filename was derived.
             chosen_name = Path(filename if filename is not None else _filename_from_url(url)).name
+            chosen_name = _free_name(chosen_name, item, claimed)
             dest = output_dir / chosen_name
 
             header = bytearray()
-            magic_checked = False
             bytes_written = 0
-            with dest.open("wb") as fh:
+            handle, part_name = tempfile.mkstemp(dir=output_dir, prefix=".datasheet-", suffix=".part")
+            part = Path(part_name)
+            with os.fdopen(handle, "wb") as fh:
                 for chunk in response.iter_bytes():
-                    if not chunk:
-                        continue
+                    if time.monotonic() >= deadline:
+                        return _incomplete(f"time limit ({_TOTAL_TIMEOUT_S:g} s) reached during the download")
                     bytes_written += len(chunk)
                     if bytes_written > _MAX_DATASHEET_BYTES:
-                        fh.close()
-                        dest.unlink(missing_ok=True)
-                        return {
-                            **extra,
-                            **url_info,
-                            "status": "incomplete",
-                            "reason": f"response exceeded {_MAX_DATASHEET_BYTES} byte cap, aborted",
-                        }
-                    if not magic_checked:
+                        return _incomplete(f"response exceeded {_MAX_DATASHEET_BYTES} byte cap, aborted")
+                    if len(header) < 5:
                         header.extend(chunk[: 5 - len(header)])
-                        if len(header) >= 5:
-                            if not header.startswith(b"%PDF-"):
-                                fh.close()
-                                dest.unlink(missing_ok=True)
-                                return {
-                                    **extra,
-                                    **url_info,
-                                    "status": "incomplete",
-                                    "reason": (
-                                        f"response was not a PDF (content-type={content_type!r}); "
-                                        "likely a bot-block/redirect page rather than the real document"
-                                    ),
-                                }
-                            magic_checked = True
+                        if len(header) == 5 and header != b"%PDF-":
+                            break
                     fh.write(chunk)
 
-            if not magic_checked:
-                dest.unlink(missing_ok=True)
-                return {
-                    **extra,
-                    **url_info,
-                    "status": "incomplete",
-                    "reason": f"response was not a PDF (empty or shorter than 5 bytes, content-type={content_type!r})",
-                }
-
+            if header != b"%PDF-":
+                return _incomplete(
+                    f"response was not a PDF (content-type={content_type!r}); "
+                    "likely a bot-block/redirect page rather than the real document"
+                )
+            os.replace(part, dest)
+            claimed[chosen_name.casefold()] = item
             return {
                 **extra,
                 "status": "ok",
                 "path": str(dest),
-                "bytes": dest.stat().st_size,
+                "bytes": bytes_written,
                 "content_type": content_type,
             }
-    except httpx.RequestError as exc:
-        reason = f"request failed ({type(exc).__name__})" if redact_url else f"request failed: {exc}"
-        return {**extra, **url_info, "status": "incomplete", "reason": reason}
+    except _Refused as exc:
+        return _incomplete(str(exc))
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
+        return _incomplete(f"request failed ({type(exc).__name__})" if redact_url else f"request failed: {exc}")
+    finally:
+        if part is not None:
+            part.unlink(missing_ok=True)
 
 
-def _fetch_by_lcsc(lcsc_id: str, output_dir: Path, *, deadline: float | None = None) -> dict[str, Any]:
+def _fetch_by_lcsc(lcsc_id: str, output_dir: Path, *, deadline: float, claimed: dict[str, str]) -> dict[str, Any]:
     norm = lcsc_id.upper()
     page_url = _JLCPCB_PARTDETAIL_URL.format(lcsc_id=norm)
     base = {"source": "jlcpcb_partdetail", "lcsc_id": norm}
-    timeout_s = _REQUEST_TIMEOUT_S if deadline is None else max(1.0, min(_REQUEST_TIMEOUT_S, deadline - time.monotonic()))
     try:
-        with httpx.stream(
-            "GET",
-            page_url,
-            timeout=timeout_s,
-            follow_redirects=True,
-            headers=_DATASHEET_HEADERS,
-        ) as response:
+        with _open_public(page_url, deadline=deadline) as response:
             if response.status_code != 200:
                 return {
                     "status": "incomplete",
@@ -281,14 +338,16 @@ def _fetch_by_lcsc(lcsc_id: str, output_dir: Path, *, deadline: float | None = N
             buf = bytearray()
             for chunk in response.iter_bytes():
                 buf.extend(chunk)
-                if len(buf) > _MAX_PAGE_BYTES:
+                if len(buf) > _MAX_PAGE_BYTES or time.monotonic() >= deadline:
                     return {
                         "status": "incomplete",
-                        "reason": f"JLCPCB partdetail page for {norm} exceeded {_MAX_PAGE_BYTES} byte cap",
+                        "reason": f"JLCPCB partdetail page for {norm} exceeded the {_MAX_PAGE_BYTES} byte cap or the time limit",
                         **base,
                     }
             html = bytes(buf).decode("utf-8", errors="replace")
-    except httpx.RequestError as exc:
+    except _Refused as exc:
+        return {"status": "incomplete", "reason": str(exc), **base}
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return {"status": "incomplete", "reason": f"request failed fetching JLCPCB partdetail for {norm}: {exc}", **base}
 
     parsed = _parse_jlcpcb_partdetail(html, norm)
@@ -296,28 +355,26 @@ def _fetch_by_lcsc(lcsc_id: str, output_dir: Path, *, deadline: float | None = N
         return parsed
     parsed.pop("status", None)
     signed_url = parsed.pop("signed_url")
-    if deadline is not None and time.monotonic() >= deadline:
-        return {**parsed, "status": "incomplete", "reason": f"batch time limit ({_TOTAL_TIMEOUT_S:g} s) reached"}
-    pdf_timeout_s = _REQUEST_TIMEOUT_S if deadline is None else max(1.0, min(_REQUEST_TIMEOUT_S, deadline - time.monotonic()))
     # Signed OSS URLs expire; download immediately and never return or store the signed URL.
     return _fetch_pdf_url(
         signed_url,
         output_dir,
+        deadline=deadline,
+        claimed=claimed,
+        item=norm,
         filename=f"{norm}.pdf",
         source="jlcpcb_partdetail",
         metadata=parsed,
         redact_url=True,
-        timeout_s=pdf_timeout_s,
     )
 
 
-def _fetch_one(item: str, output_dir: Path, *, deadline: float | None = None) -> dict[str, Any]:
+def _fetch_one(item: str, output_dir: Path, *, deadline: float, claimed: dict[str, str]) -> dict[str, Any]:
     text = item.strip()
     if _LCSC_RE.match(text):
-        return _fetch_by_lcsc(text, output_dir, deadline=deadline)
+        return _fetch_by_lcsc(text, output_dir, deadline=deadline, claimed=claimed)
     if text.lower().startswith(("http://", "https://")):
-        timeout_s = _REQUEST_TIMEOUT_S if deadline is None else max(1.0, min(_REQUEST_TIMEOUT_S, deadline - time.monotonic()))
-        return _fetch_pdf_url(text, output_dir, timeout_s=timeout_s)
+        return _fetch_pdf_url(text, output_dir, deadline=deadline, claimed=claimed, item=text)
     return {"status": "incomplete", "reason": f"expected an LCSC number (C<digits>) or http(s) URL: {item!r}"}
 
 
@@ -332,7 +389,11 @@ def fetch_datasheet(
     number such as ``"C20069112"``) or a list of ``items`` mixing URLs and LCSC
     numbers (up to ``_MAX_ITEMS``). Evidence-gated: a bad URL, missing link,
     part mismatch, timeout, or non-PDF response is reported explicitly as
-    ``status: "incomplete"``, never written to disk as a fake PDF.
+    ``status: "incomplete"``, never written to disk as a fake PDF, and leaves
+    an existing file as it was. A downloaded PDF replaces a file of the same
+    name from an earlier call; within one call a second item with that name
+    gets a number. A host that is not a public address is refused, also as the
+    target of a redirect. The part of a direct URL is not checked.
     """
     if items is not None and url:
         return {"status": "incomplete", "reason": "pass either url or items, not both"}
@@ -342,7 +403,7 @@ def fetch_datasheet(
     if items is None:
         if not url or not isinstance(url, str):
             return {"status": "incomplete", "reason": "missing url or items"}
-        return _fetch_one(url, out_dir)
+        return _fetch_one(url, out_dir, deadline=time.monotonic() + _TOTAL_TIMEOUT_S, claimed={})
     if not isinstance(items, list) or not items or not all(isinstance(x, str) and x.strip() for x in items):
         return {"status": "incomplete", "reason": f"items must be a non-empty list of 1 to {_MAX_ITEMS} URLs or LCSC numbers"}
     if len(items) > _MAX_ITEMS:
@@ -350,11 +411,12 @@ def fetch_datasheet(
 
     deadline = time.monotonic() + _TOTAL_TIMEOUT_S
     results: list[dict[str, Any]] = []
+    claimed: dict[str, str] = {}  # file names this call has written, so that no item overwrites another's
     for raw in items:
         if time.monotonic() >= deadline:
             results.append({"item": raw, "status": "incomplete", "reason": f"batch time limit ({_TOTAL_TIMEOUT_S:g} s) reached"})
             continue
-        res = _fetch_one(raw, out_dir, deadline=deadline)
+        res = _fetch_one(raw, out_dir, deadline=deadline, claimed=claimed)
         results.append({"item": raw, **res})
     ok_count = sum(1 for r in results if r["status"] == "ok")
     inc_count = len(results) - ok_count

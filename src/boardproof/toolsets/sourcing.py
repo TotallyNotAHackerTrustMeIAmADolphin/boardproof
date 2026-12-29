@@ -714,9 +714,11 @@ def build(mcp: MCPServer) -> list[str]:
         Pass either a single url (an http(s) URL or an LCSC number such as
         "C20069112") or items (a list of up to 20 URLs and/or LCSC numbers).
         For an LCSC number, the tool resolves the expiring signed PDF URL
-        from the JLCPCB partdetail page, verifies the returned componentCode
-        and URL match the requested part, downloads it at once, and never
-        returns or stores the signed URL. Evidence-gated: a bad URL, missing
+        from the record of that componentCode on the JLCPCB partdetail page,
+        checks that a C number in the URL is the same one, downloads it at
+        once, and never returns or stores the signed URL. The part of a direct
+        URL is not checked. A host that is not a public address is refused,
+        also after a redirect. Evidence-gated: a bad URL, missing
         link, part mismatch, timeout, or non-PDF response is reported
         explicitly (status: incomplete), never written to disk as a fake PDF
         and never raised unhandled.
@@ -1075,7 +1077,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         fetch_datasheet,
         name="fetch_datasheet",
-        description="Download one or more candidate datasheet PDFs to output_dir. Accepts a single url (http(s) URL or LCSC number such as C20069112) or items (list of up to 20 URLs/LCSC numbers). For LCSC numbers, resolves the expiring signed PDF URL from JLCPCB partdetail, verifies the part matches, downloads immediately, and never returns or stores the signed URL. Evidence-gated: bad URL, missing link, part mismatch, timeout, or non-PDF response is reported as incomplete, never written as a fake PDF.",
+        description="Download one or more candidate datasheet PDFs to output_dir. Accepts a single url (http(s) URL or LCSC number such as C20069112) or items (list of up to 20 URLs/LCSC numbers). For LCSC numbers, resolves the expiring signed PDF URL from JLCPCB partdetail, takes the link from the record of that part only, downloads immediately, and never returns or stores the signed URL. A direct URL is not checked against any part. Hosts that are not public addresses are refused, also after a redirect. Evidence-gated: bad URL, missing link, part mismatch, timeout, or non-PDF response is reported as incomplete, never written as a fake PDF.",
         annotations={
             "readOnlyHint": False,  # writes a file to output_dir
             "destructiveHint": False,
