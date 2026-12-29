@@ -447,3 +447,62 @@ def test_incomplete_always_names_something() -> None:
 def test_a_net_that_only_a_pad_is_on_is_known() -> None:
     root = _root('(footprint "T:F" (at 0 0) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "PAD_ONLY")))')
     assert board_diff.compare_board_roots(root, root, nets=["PAD_ONLY"])["status"] == "none_found"
+
+
+def _old_via(stamp: str, at: tuple[float, float]) -> str:
+    return _via(stamp, "A", at).replace("(uuid ", "(tstamp ")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "rows", "unmatched"),
+    [
+        ([("a", (1, 1)), ("b", (1, 1))], [("c", (1, 1)), ("d", (1, 1))], [], 0),
+        ([("a", (1, 1))], [("c", (1, 1)), ("d", (1, 1))], ["added"], 0),
+        ([("a", (1.0004, 1))], [("c", (1.0006, 1))], [], 0),
+    ],
+)
+def test_items_at_one_place_with_new_uuids_are_not_called_removed_and_added(before, after, rows, unmatched) -> None:
+    boards = [_root(" ".join(_via(uuid, "A", at) for uuid, at in side)) for side in (before, after)]
+    result = board_diff.compare_board_roots(*boards)
+    assert [r["change"] for r in result["changes"]] == rows, result
+    assert len(result["unmatched"]) == unmatched
+    assert result["status"] != "none_found"
+
+
+def test_items_at_one_place_that_differ_are_unmatched() -> None:
+    before = _root(_via("a", "A", (1, 1)) + _via("b", "B", (1, 1)))
+    after = _root(_via("c", "C", (1, 1)) + _via("d", "D", (1, 1)))
+    result = board_diff.compare_board_roots(before, after)
+    assert result["changes"] == [], result
+    assert [u["reason"] for u in result["unmatched"]] == ["ambiguous_position"] * 4
+    assert result["summary"]["coverage_complete"] is False
+
+
+def test_the_tstamp_of_an_older_board_is_its_id() -> None:
+    result = board_diff.compare_board_roots(_root(_old_via("s", (1, 1))), _root(_old_via("s", (2, 1))))
+    assert [(r["change"], r["matched_by"]) for r in result["changes"]] == [("moved", "uuid")], result
+
+
+def test_a_uuid_shared_with_an_unread_item_is_not_matched() -> None:
+    before = _root(_via("a", "A", (1, 1)))
+    after = _root(_via("a", "A", (3, 3)) + _via("a", "A", (4, 4)).replace("(size 0.6)", ""))
+    result = board_diff.compare_board_roots(before, after)
+    assert result["changes"] == [], result
+    assert result["summary"]["unmatched_shared_uuid"] == 2
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "token"),
+    [("(drill 0.3)", "(drill 0.3) (drill 0.2)", "drill"), ("(size 0.6)", "(size 0.6 0.9)", "size")],
+)
+def test_a_second_or_longer_form_of_a_named_token_is_compared(old: str, new: str, token: str) -> None:
+    via = _via("a", "A", (1, 1))
+    result = board_diff.compare_board_roots(_root(via), _root(via.replace(old, new)))
+    assert [(r["change"], r["changed_tokens"]) for r in result["changes"]] == [("other_changed", [token])], result
+
+
+def test_a_move_within_tolerance_is_named_also_outside_the_nets_filter() -> None:
+    before = _root(_via("u1", "A", (1, 1)) + _via("u2", "B", (3, 3)))
+    after = _root(_via("u1", "A", (1.0005, 1)) + _via("u2", "B", (4, 3)))
+    result = board_diff.compare_board_roots(before, after, nets=["B"])
+    assert "within tolerance" in [e["what"] for e in result["not_compared"]], result

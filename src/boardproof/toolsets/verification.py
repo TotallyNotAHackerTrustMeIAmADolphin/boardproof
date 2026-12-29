@@ -2447,14 +2447,16 @@ def build(mcp: MCPServer) -> list[str]:
         Rows: removed, added, moved, net_changed, layer_changed, width_changed, size_changed, drill_changed,
         outline_changed, keepout_changed, other_changed (any other token of the item; changed_tokens names it) and
         modified (several of these), grouped in by_net, with counts and tab-separated lines (first 50 unless
-        detail=true). Items match by unique uuid, then by rounded (position, layer) when unique on both sides. Items
-        that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
+        detail=true). Items match by unique uuid (tstamp on older boards), then by place (same layers, within
+        pos_tol_mm and at least 0.001 mm): equal items first, then only neighbours; the rest of one place is
+        unmatched (ambiguous_position). Items that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
         called removed or added, when the other side has an unreadable item of its kind or a shared-uuid item at
         its position and layer. Only the two .kicad_pcb files are read, not .kicad_pro or .kicad_dru. nets limits the rows to those net
         names; a name that neither board has is an error.
 
-        not_compared names what differs without a row: other node kinds (footprint, gr_line, setup, ...), stored zone
-        fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter.
+        not_compared names kinds of difference without a row: other node kinds (footprint, gr_line, setup, ...),
+        stored zone fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter. It is not
+        proven complete; only none_found says that nothing differs.
 
         Status: findings (rows or unmatched items), incomplete (no rows, but something was unreadable or differs),
         none_found (the two boards are the same node for node; top-level order, track direction and via layer order

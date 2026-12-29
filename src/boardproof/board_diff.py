@@ -7,16 +7,17 @@ zone fill, is compared as written and named in the row.
 
 "none_found" does not rest on those rows. It needs the two parsed boards to be equal node for node
 (``_canon``), where only the order of the top-level nodes, the direction of a track or arc and the order
-of a via's layers do not count. Whatever differs and has no row is named in ``not_compared``.
+of a via's layers do not count. ``not_compared`` names kinds of difference that no row covers; it is a
+help to the reader and not proven complete. Only "none_found" says that nothing differs.
 
 Matching order per item kind:
 1. Items sharing a UUID with another item of the same kind in the same file
    are never matched by guess; they are listed in `unmatched` with
    `reason: "shared_uuid"` and mark coverage incomplete.
 2. Unique non-empty UUID match across both files.
-3. Fallback match by exact rounded `(position, layer)` signature for items
-   left unmatched after step 2 (e.g. when a router assigns new UUIDs), only
-   when the signature is unique on both sides.
+3. Match by place for the items left (e.g. when a router assigns new UUIDs): same layers, every point
+   within `pos_tol_mm` (at least 0.001 mm). Items equal in all but their id pair first, then two that are
+   each other's only neighbour. What still has a neighbour is listed in `unmatched` as `ambiguous_position`.
 
 An item left over is not called removed or added when the other side has an unreadable item of its kind,
 or an unmatched shared-uuid item at its position and layer. Only the two board files are read. Not a DRC
@@ -97,7 +98,7 @@ def _residual(node: Any, *, keepout: bool = True) -> Counter:
     """The tokens of an item that no named field covers. A field's node is left out once, and only in its plain
     form, so a second one or one with more in it is still compared. The net is compared by its name."""
     plain = {
-        "uuid": 1, "width": 1, "size": 1, "drill": 1, "layer": 1,
+        "uuid": 1, "tstamp": 1, "width": 1, "size": 1, "drill": 1, "layer": 1,
         "start": 2, "mid": 2, "end": 2, "at": 2,
     }  # fmt: skip
     taken: set[str] = set()
@@ -198,9 +199,15 @@ def _parse_zone_outline(node: Any) -> tuple[tuple[tuple[tuple[float, float], ...
     return tuple(polys), tuple(shape)
 
 
+def _item_id(node: Any) -> str:
+    """The item's ``(uuid ...)``, or the ``(tstamp ...)`` KiCad 6 and 7 wrote for it."""
+    old = raw_geometry.child(node, "tstamp")
+    return raw_geometry.direct_uuid(node) or (str(old.values[0]) if old is not None and old.values else "")
+
+
 def _parse_item(node: Any, table: dict[int, str]) -> _Item:
     tag = node.name
-    uuid = raw_geometry.direct_uuid(node)
+    uuid = _item_id(node)
     net = raw_geometry.net_name(node, table)
     if tag == "segment":
         start = _parse_xy(node, "start")
@@ -244,7 +251,7 @@ def _read_root_items(root: Any, side: str) -> tuple[list[_Item], list[dict[str, 
             items.append(_parse_item(node, table))
         except Exception as exc:  # noqa: BLE001 - report every unreadable item as incomplete
             try:
-                uid = raw_geometry.direct_uuid(node)
+                uid = _item_id(node)
             except Exception:  # noqa: BLE001
                 uid = ""
             kind = "track" if node.name == "segment" else str(node.name)
@@ -265,6 +272,80 @@ def _pos_key(item: _Item, decimals: int = 3) -> tuple[Any, ...]:
         return (item.kind, item.layers, polys)
     pts = tuple((_round_mm(p[0], decimals), _round_mm(p[1], decimals)) for p in item.coords)
     return (item.kind, item.layers, pts)
+
+
+def _near(a: _Item, b: _Item, tol: float) -> bool:
+    """Same layers and every point within ``tol``; a track or arc also with its ends the other way round."""
+    if a.layers != b.layers or len(a.coords) != len(b.coords):
+        return False
+    pa, pb = (
+        (i.coords if i.kind != "zone" else tuple(p for poly in i.coords for p in poly)) for i in (a, b)
+    )
+    if len(pa) != len(pb):
+        return False
+    ways = (pb,) if a.kind in ("zone", "via") else (pb, pb[::-1])
+    return any(all(_pt_dist(p, q) <= tol for p, q in zip(pa, way, strict=True)) for way in ways)
+
+
+def _content(item: _Item) -> str:
+    """The item as written, without its id."""
+    return repr([part for part in _canon_top(item.node)[1:] if part[0] not in ("uuid", "tstamp")])
+
+
+def _match_by_place(
+    before: list[_Item], after: list[_Item], tol: float
+) -> tuple[list[tuple[_Item, _Item]], set[int]]:
+    """Pairs of the items left after the id match, and the ``id()`` of those whose counterpart is not known.
+
+    An item's neighbours are the other side's items at its place. Items equal in all but their id pair first;
+    then two that are each other's only neighbour. What still has a neighbour is neither removed nor added."""
+    cell = max(tol, 0.001)
+    grid: dict[tuple[Any, ...], list[_Item]] = defaultdict(list)
+
+    def key(item: _Item, point: tuple[float, float], dx: int = 0, dy: int = 0) -> tuple[Any, ...]:
+        return (item.layers, math.floor(point[0] / cell) + dx, math.floor(point[1] / cell) + dy)
+
+    def points(item: _Item) -> tuple[tuple[float, float], ...]:
+        return item.coords if item.kind != "zone" else tuple(p for poly in item.coords for p in poly)
+
+    for item in after:
+        for point in {points(item)[0], points(item)[-1]}:
+            grid[key(item, point)].append(item)
+    near: dict[int, list[_Item]] = {}
+    for item in before:
+        found = {
+            id(o): o
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for o in grid.get(key(item, points(item)[0], dx, dy), ())
+            if _near(item, o, cell)
+        }
+        near[id(item)] = list(found.values())
+
+    pairs: list[tuple[_Item, _Item]] = []
+    used: set[int] = set()
+
+    def pair(a: _Item, b: _Item) -> None:
+        pairs.append((a, b))
+        used.update((id(a), id(b)))
+
+    for item in before:
+        content = _content(item)
+        same = next((o for o in near[id(item)] if id(o) not in used and _content(o) == content), None)
+        if same is not None:
+            pair(item, same)
+    wanted: Counter[int] = Counter(id(o) for item in before if id(item) not in used for o in near[id(item)] if id(o) not in used)
+    for item in before:
+        free = [o for o in near[id(item)] if id(o) not in used]
+        if id(item) not in used and len(free) == 1 and wanted[id(free[0])] == 1:
+            pair(item, free[0])
+    doubt: set[int] = set()
+    for item in before:
+        free = [o for o in near[id(item)] if id(o) not in used]
+        if id(item) not in used and free:
+            doubt.add(id(item))
+            doubt.update(id(o) for o in free)
+    return pairs, doubt
 
 
 def _format_coords(item: _Item) -> Any:
@@ -477,6 +558,9 @@ def _diff_items(
 
         b_uuid_counts = Counter(it.uuid for it in b_list if it.uuid)
         a_uuid_counts = Counter(it.uuid for it in a_list if it.uuid)
+        for u in unreadable:
+            if u["kind"] == kind and u["uuid"]:
+                (b_uuid_counts if u["side"] == "before" else a_uuid_counts)[u["uuid"]] += 1
         dup_uuids = {u for u, c in b_uuid_counts.items() if c > 1} | {u for u, c in a_uuid_counts.items() if c > 1}
 
         b_rem: list[_Item] = []
@@ -510,23 +594,11 @@ def _diff_items(
         b_left = [it for it in b_rem if id(it) not in matched_b]
         a_left = [it for it in a_rem if id(it) not in matched_a]
 
-        # Step 3: fallback exact rounded (position, layer) match when unique on both sides
-        b_by_key: dict[tuple[Any, ...], list[_Item]] = defaultdict(list)
-        a_by_key: dict[tuple[Any, ...], list[_Item]] = defaultdict(list)
-        for it in b_left:
-            b_by_key[_pos_key(it)].append(it)
-        for it in a_left:
-            a_by_key[_pos_key(it)].append(it)
-
-        matched_b2: set[int] = set()
-        matched_a2: set[int] = set()
-        for key, bl in b_by_key.items():
-            al = a_by_key.get(key)
-            if len(bl) == 1 and al is not None and len(al) == 1:
-                bit, ait = bl[0], al[0]
-                matched_b2.add(id(bit))
-                matched_a2.add(id(ait))
-                pairs.append((bit, ait, "position_layer"))
+        # Step 3: match by place
+        placed, ambiguous = _match_by_place(b_left, a_left, pos_tol_mm)
+        pairs.extend((bit, ait, "position_layer") for bit, ait in placed)
+        matched_b2 = {id(bit) for bit, _ in placed}
+        matched_a2 = {id(ait) for _, ait in placed}
 
         for bit, ait, matched_by in pairs:
             fields = _diff_fields(bit, ait, pos_tol_mm)
@@ -537,13 +609,13 @@ def _diff_items(
                 notes["zone stored fill"] += 1
             if bit.uuid != ait.uuid:
                 notes["uuid"] += 1
+            if not fields and (bit.coords, bit.width_mm, bit.size_mm, bit.drill_mm) != (ait.coords, ait.width_mm, ait.size_mm, ait.drill_mm):
+                notes["within tolerance"] += 1
             if not _keep(bit, ait):
                 if fields:
                     notes["outside the nets filter"] += 1
                 continue
             if not fields:
-                if (bit.coords, bit.width_mm, bit.size_mm, bit.drill_mm) != (ait.coords, ait.width_mm, ait.size_mm, ait.drill_mm):
-                    notes["within tolerance"] += 1
                 continue
             change = _CHANGE_BY_FIELD[fields[0]] if len(fields) == 1 else "modified"
             changes.append({
@@ -569,7 +641,7 @@ def _diff_items(
             for it in left:
                 if id(it) in matched:
                     continue
-                reason = "counterpart_unreadable" if unread else "counterpart_shared_uuid" if _pos_key(it) in shared else ""
+                reason = "counterpart_unreadable" if unread else "counterpart_shared_uuid" if _pos_key(it) in shared else "ambiguous_position" if id(it) in ambiguous else ""
                 if reason:
                     unmatched.append({"side": side, "kind": kind, **_item_summary(it), "reason": reason})
                     doubtful += 1
