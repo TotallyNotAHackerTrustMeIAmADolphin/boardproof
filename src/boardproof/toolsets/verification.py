@@ -1889,33 +1889,6 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
 
-    def report_mask_opening_distances(
-        pcb_path: str,
-        min_mm: float | None = None,
-        side: str | None = None,
-        detail: bool = False,
-    ) -> dict:
-        """Read-only batch report: distance of foreign tracks, vias and zone pours to every solder mask opening.
-
-        For every solder mask opening on a side (pads, untented vias, mask graphics), finds the nearest track
-        (segment or arc), via or stored zone pour of another net on that side, reporting both
-        distance_to_opening_mm and distance_to_copper_mm (when the opening has copper on that side), sorted
-        smallest first. Copper strictly inside an opening of another net gets its own row with bare=true
-        (sorted first). Passing min_mm marks rows below it with below_min=true (and all bare rows).
-
-        KiCad's solder_mask_bridge DRC reports no distances and misses untented vias and mask graphics
-        (measured with kicad-cli 10.0.9). Mask margins use the innermost-wins order (pad, footprint, board
-        setup) from connector_pin_labels.effective_mask_margin. Unreadable openings, copper items, or a
-        sibling .kicad_dru naming solder_mask_expansion set coverage_complete=false and status="incomplete"
-        (never none found).
-
-        Size: counts come first; rows holds the first 50 unless detail=true. Not a verdict on the board
-        and not verify_board.
-        """
-        from boardproof import mask_opening_distance
-
-        return mask_opening_distance.report_mask_opening_distances(pcb_path, min_mm=min_mm, side=side, detail=detail)
-
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2470,19 +2443,26 @@ def build(mcp: MCPServer) -> list[str]:
         nets: list[str] | None = None,
         detail: bool = False,
     ) -> dict:
-        """Read-only: compare tracks, arcs, vias, and zone outlines between two revisions of a board.
+        """Read-only: compare two revisions of a board, with rows for tracks, arcs, vias and zones.
 
-        Reads raw S-expressions from both files; stored zone fill (filled_polygon / fill_segments) is ignored because fill
-        changes on every refill. Items sharing a UUID within a file are never matched by guess: they are listed in
-        unmatched with reason shared_uuid and mark coverage incomplete. Remaining items match by unique UUID first, then
-        by exact rounded (position, layer) when unique on both sides (for router-rewritten UUIDs). Reports removed, added,
-        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, keepout_changed,
-        and modified rows, grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless
-        detail=true). Optional nets filters change rows to those net names; unreadable items and shared-UUID items are always
-        reported and mark coverage_complete false. Status: findings (any change or unmatched shared-UUID row; read
-        summary.coverage_complete), none_found (zero findings and coverage_complete true), incomplete (unreadable items with
-        no findings; never none_found), or error (missing file or bad input).
-        Not a DRC run and not verify_board.
+        Rows: removed, added, moved, net_changed, layer_changed, width_changed, size_changed, drill_changed,
+        outline_changed, keepout_changed, other_changed (any other token of the item; changed_tokens names it) and
+        modified (several of these), grouped in by_net, with counts and tab-separated lines (first 50 unless
+        detail=true). Items match by unique uuid (tstamp on older boards), then by place (same layers, within
+        pos_tol_mm and at least 0.001 mm): equal items first, then only neighbours; an item that still has
+        a free neighbour is unmatched (ambiguous_position). Items that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
+        called removed or added, when the other side has an unreadable item of its kind or a shared-uuid item on
+        its layers within that distance. Only the two .kicad_pcb files are read, not .kicad_pro or .kicad_dru. nets limits the rows to those net
+        names; a name that neither board has is an error.
+
+        not_compared names kinds of difference without a row: other node kinds (footprint, gr_line, setup, ...),
+        stored zone fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter. The list may leave a kind
+        out; only none_found says that nothing differs.
+
+        Status: findings (rows or unmatched items), incomplete (no rows, but something was unreadable or differs),
+        none_found (the two boards are the same node for node; top-level order, track direction and via layer order
+        aside), error (missing file, a file that is no board, bad input). summary.coverage_complete is true only when
+        nothing was unreadable, unmatched or left to not_compared. Not a DRC run and not verify_board.
         """
         from boardproof import board_diff
 
@@ -2560,7 +2540,6 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         check_testpoint_distances,
-        report_mask_opening_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
