@@ -145,7 +145,12 @@ def _labels(tools: Any, pcb: Path) -> str:
 def _drc(tools: Any, pcb: Path) -> str:
     result = tools("pcb_run_drc")(str(pcb), manufacturer="jlcpcb")
     design_rules, fab = result["design_rules"], result["manufacturability"]
-    assert result["status"] == "complete" and design_rules["status"] == fab["status"] == "incomplete"  # KiCad did run
+    # issue 782: design settings that cannot be read hide which checks are off, so the run is then incomplete
+    unread = not isinstance(json.loads(pcb.with_suffix(".kicad_pro").read_text(encoding="utf-8"))["board"]["design_settings"], dict)
+    assert result["status"] == ("incomplete" if unread else "complete")
+    assert result.get("incomplete_reasons") == (
+        ["the project's rule settings could not be judged (ValueError: design_settings is not an object)"] if unread else None)
+    assert design_rules["status"] == fab["status"] == "incomplete"
     assert design_rules["effective_rules"] is None and "findings" not in fab
     [warning] = design_rules["warnings"]
     assert warning == fab["reason"]

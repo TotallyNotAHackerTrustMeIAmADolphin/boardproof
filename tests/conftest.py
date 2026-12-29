@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests import _kicad_demos, _krt, _ngspice, _temp_guard
+from tests import _kicad_demos, _krt, _temp_guard
 from tests._test_times import pytest_fixture_setup as pytest_fixture_setup  # issue 720
 from tests._test_times import pytest_runtest_call as pytest_runtest_call  # issue 720
 from tests._test_times import pytest_runtest_logfinish as pytest_runtest_logfinish  # issue 65
@@ -49,6 +49,8 @@ from tests import _kept_import
 os.environ["BOARDPROOF_USAGE_LOG"] = "off"
 # Issue 702: nor the user's record of written KiCad files; tests/test_outside_changes.py points it at tmp_path.
 os.environ["BOARDPROOF_WRITE_RECORD"] = "off"
+# Issue 792: nor the user's folder of complete tool answers.
+os.environ["BOARDPROOF_ANSWER_DIR"] = tempfile.mkdtemp(prefix="bp-answers-")
 os.environ.pop("BOARDPROOF_TOOLSETS", None)  # issue 724: a developer's own startup toolsets would change the server under test
 
 
@@ -87,15 +89,6 @@ def krt_checkout() -> Path:
     directory), for tests that only read it. Missing: skip with the reason, or fail when
     ``KICAD_ROUTING_TOOLS_REQUIRED`` is set."""
     return _krt.checkout_or_missing()
-
-
-@pytest.fixture(scope="session")
-def ngspice_exe() -> Path:
-    """The pinned ngspice (``NGSPICE_PATH``, else PATH). Missing: skip with the reason (ngspice is
-    optional in the batch gate while the simulation map is parked, issue 40; known-skips.toml allows
-    those skips), or fail only when ``NGSPICE_REQUIRED`` is set (build ticket 02, spice-simulation;
-    rule in ``tests/_ngspice.py``)."""
-    return _ngspice.exe_or_missing()
 
 
 _RUNG_TEST_PREFIXES = ("test_rung_runner", "test_autonomy_run", "test_rung_backends")

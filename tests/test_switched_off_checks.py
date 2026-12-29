@@ -220,7 +220,7 @@ def test_holes_that_were_not_judged_are_incomplete(monkeypatch, answer: dict) ->
     {"status": "incomplete", "reason": "a sheet", "totals": {}, "sheets": [], "erc_unmapped": [], "no_findings": False},
 ])
 def test_a_project_check_that_did_not_finish_is_incomplete(sch: Path, monkeypatch, answer: dict) -> None:
-    monkeypatch.setattr(poc, "_check_project", lambda _root: answer)
+    monkeypatch.setattr(poc, "_check_project", lambda *_a: answer)
     assert poc._schematic_check(sch, None, False)["state"] == "incomplete"
 
 

@@ -96,9 +96,17 @@ def test_empty_product_list_returns_empty_not_error(monkeypatch):
     assert provider.search("no such part anywhere") == []
 
 
+@pytest.mark.parametrize("payload", [{"code": 200, "result": None}, {"code": 200, "result": {}},
+                                     {"code": 200, "result": {"productList": None}}], ids=["null", "no_list", "null_list"])
+def test_a_success_code_without_a_product_list_is_an_error_not_no_match(monkeypatch, payload):
+    monkeypatch.setattr("boardproof.sourcing.providers.lcsc.httpx.get", _mock_get(payload))
+    with pytest.raises(LCSCSearchError):
+        LCSCProvider(min_request_interval_s=0).search("C25804")
+
+
 def test_rate_limit_sleeps_between_calls(monkeypatch):
     sleep_calls: list[float] = []
-    monkeypatch.setattr("boardproof.sourcing.providers.lcsc.httpx.get", _mock_get({"code": 200, "result": {}, "ok": True}))
+    monkeypatch.setattr("boardproof.sourcing.providers.lcsc.httpx.get", _mock_get({"code": 200, "result": {"productList": []}, "ok": True}))
     monkeypatch.setattr("boardproof.sourcing.providers.lcsc.time.sleep", lambda s: sleep_calls.append(s))
     provider = LCSCProvider(min_request_interval_s=5.0)
     provider.search("a")
@@ -126,3 +134,9 @@ def test_live_lcsc_search_manual():
     provider = LCSCProvider()
     results = provider.search("ATtiny1616")
     assert results
+
+
+def test_a_stock_of_zero_is_a_figure(monkeypatch):
+    payload = {"code": 200, "result": {"productList": [{"productCode": "C1", "productModel": "X", "stockNumber": 0}]}}
+    monkeypatch.setattr("boardproof.sourcing.providers.lcsc.httpx.get", _mock_get(payload))
+    assert LCSCProvider(min_request_interval_s=0).search("C1")[0].stock_qty == 0

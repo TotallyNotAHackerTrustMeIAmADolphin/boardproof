@@ -178,7 +178,9 @@
 "_model_file" = { computed = 1 }
 
 # Issue 693: every item of the board that has a (net ...) of its own is asked, at any depth; the net and the ids are read as children.
+# Issue 791: every item inside one footprint, at any depth, is that footprint's; its uuid, layer and at are read as children.
 ["known_warnings.py"]
+"_footprints" = { iter_all = 1 }
 "_names" = { iter_all = 1 }
 
 ["manufacturing_profiles/compare.py"]

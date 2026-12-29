@@ -9,7 +9,7 @@ A band of board complexity (net count, pad count, presence of power zones and wi
 _Avoid_: difficulty level, board size
 
 **Acceptance gate**:
-The single machine-checked verdict (PASS, FAIL or INCOMPLETE, plus the complete unconnected-item and violation list) that a board must pass before it may be called routed or done: zero unconnected items, zero error-level DRC violations, all zones filled and verified, figures taken from `kicad-cli` output.
+The single machine-checked verdict (PASS, FAIL or INCOMPLETE, plus the complete unconnected-item and violation list; a tool answer over the size limit names a file that holds them) that a board must pass before it may be called routed or done: zero unconnected items, zero error-level DRC violations, all zones filled and verified, figures taken from `kicad-cli` output.
 _Avoid_: "routed" or "done" claimed from a sample, a category count, or a convenience property
 
 **Acceptance ladder**:

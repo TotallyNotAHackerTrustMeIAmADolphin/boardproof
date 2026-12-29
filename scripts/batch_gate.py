@@ -6,7 +6,7 @@ P11). Run it from any directory; it always tests the checkout or worktree it liv
     python <worktree>/scripts/batch_gate.py
 
 It runs ``<interpreter> -m pytest -m "not network" -rfEs -p no:cacheprovider`` from the worktree
-root with ``PYTHONPATH=<worktree>/src``, ``KICAD_DEMOS_REQUIRED=1``, ``KICAD_ROUTING_TOOLS_REQUIRED=1`` (not ``NGSPICE_REQUIRED``: ngspice is optional, see below),
+root with ``PYTHONPATH=<worktree>/src``, ``KICAD_DEMOS_REQUIRED=1``, ``KICAD_ROUTING_TOOLS_REQUIRED=1``,
 under a timeout (``SUITE_TIMEOUT_S``, about 3x the slowest measured suite ``SUITE_MEASURED_S``, with only other gates known to be running;
 ``--timeout`` overrides it; the timeout is measured on the wall clock), and then
 ``scripts/lint_gate.py``. The interpreter is ``--python``, else ``$BOARDPROOF_PYTHON``, else the
@@ -471,7 +471,7 @@ IMPORT_PROBE = ("import importlib.metadata as m\n"
 
 
 def gate_env(root: Path) -> dict:
-    """The environment of the gate's steps, before the router's and ngspice's paths."""
+    """The environment of the gate's steps, before the router's path."""
     env = dict(os.environ)
     env.pop("BOARDPROOF_TEST_TIMES", None)  # the gate sets it for the suite step only (issue 65)
     env.pop("BOARDPROOF_TEST_TIMES_ROLE", None)  # an outer run's role (tests/_test_times.py) is never inherited
@@ -584,16 +584,6 @@ def run_gate(
         )
     elif not Path(krt).is_dir():
         res.reasons.append(f"KICAD_ROUTING_TOOLS_PATH is not a directory: {krt}; {KRT_SETUP_HINT}")
-    # ngspice is optional while the simulation map is parked (owner decision of 2026-10-30, issue 40):
-    # absent, the live ngspice tests skip, and scripts/known-skips.toml allows exactly those skips,
-    # counted and printed. Any other skip is still RED. NGSPICE_REQUIRED is no longer set here.
-    ngspice = env.get("NGSPICE_PATH")
-    if ngspice and Path(ngspice).is_file():
-        say(f"env: NGSPICE_PATH={ngspice} (the live ngspice tests run)")
-    else:
-        say(f"env: NGSPICE_PATH={ngspice if ngspice else '(unset)'}"
-            " (ngspice is optional, issue 40: the live ngspice tests skip, as the known skips count)")
-
     # The standing publishability check, on the tracked files (publish-prep ticket 03a).
     res.reasons += (publish_check or check_publishable_tracked)(root, python, say)
 

@@ -34,7 +34,6 @@ ALL_TOOLSETS = (
     "manufacturing",
     "routing",
     "copilot",
-    "simulation",
 )
 
 # Every registered tool that is NOT wrapped by read_from, with a short reason.
@@ -53,7 +52,6 @@ NON_REPORTING_READ_ONLY: dict[str, str] = {
     "list_part_filters": "lists parts index filter values",
     "list_sourcing_providers": "lists registered sourcing providers",
     "lookup_jlcpcb_part_tiers": "looks up JLCPCB part tiers by LCSC number",
-    "propose_component_match": "matches parts in memory; no file path arg",
     "resolve_jlcpcb_assets": "resolves JLCPCB assets by LCSC number",
     "search_parts": "queries sourcing providers; no file path arg",
     "select_component": "scores sourcing candidates in memory; no file path arg",
@@ -67,7 +65,6 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     # Project creation
     "project_create",
     # Sourcing / library generators & writers (non-board/schematic reporters)
-    "confirm_component_match",
     "fetch_datasheet",
     "fetch_part_assets",
     "generate_footprint",

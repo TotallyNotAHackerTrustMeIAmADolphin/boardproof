@@ -4,7 +4,7 @@
 
 * the write layer refuses first, before it writes anything, and once more right before the move;
 * every writer that bypasses the layer (the schematic writer, ``generate_footprint``, the
-  KiKit panelizer, the asset fetcher, ``fix_annotation``) calls the same check;
+  asset fetcher, ``fix_annotation``) calls the same check;
 * the checkpoint revision builder refuses on a locked source project, and its copies leave
   lock files behind;
 * every tool the server lists is classified as a writer or not, a writer carries the one pinned
@@ -146,7 +146,7 @@ def test_reads_stay_allowed_with_every_lock_present(project):
     assert write_layer.load(project["sch"]).name == "kicad_sch"
     assert json.loads(project["pro"].read_text())
     tools = _tools(routing_toolset)
-    assert "status" in tools["get_unrouted_nets"](str(project["pcb"]))
+    assert tools["query_board_window"](str(project["pcb"]), [{"layers": ["F.Cu"], "x_min": 0, "y_min": 0, "x_max": 300, "y_max": 300}])["status"] == "listed"
 
 
 def test_a_stale_lock_is_explained_and_still_refuses(project, monkeypatch):
@@ -348,7 +348,7 @@ WRITING_TOOLS = frozenset({
     "confirm_input_preparation", "confirm_pour_step", "confirm_schematic_import", "confirm_board_rules",
     "confirm_board_outline", "confirm_silkscreen_minimums", "confirm_adopt_parts", "confirm_autoplacement",
     "confirm_placement_optimization", "confirm_remove_graphic_items", "confirm_route",
-    "project_create", "generate_footprint", "register_library_asset", "fetch_part_assets", "panelize_board",
+    "project_create", "generate_footprint", "register_library_asset", "fetch_part_assets",
     "place_footprints", "move_reference_designators_to_layer", "align_footprints", "distribute_footprints",
     "snap_footprints_to_grid", "pack_footprints_densely", "add_traces",
 })
@@ -368,8 +368,7 @@ NOT_WRITING_TOOLS = {
     "pcb_validate_proposed_placements": "read-only", "get_manufacturer_design_rules": "read-only",
     "list_manufacturer_profiles": "read-only", "pcb_get_design_rules": "read-only",
     "pcb_check_manufacturability": "read-only", "search_parts": "network read", "list_sourcing_providers": "read-only",
-    "select_component": "no file", "propose_component_match": "no file",
-    "confirm_component_match": "returns the chosen candidate, writes no file",
+    "select_component": "no file",
     "lookup_jlcpcb_part_tiers": "read-only", "jlcpcb_library_status": "read-only", "resolve_jlcpcb_assets": "read-only",
     "fetch_datasheet": "writes a PDF", "inspect_datasheet": "reads a PDF, writes PNG crops",
     "list_package_types": "read-only", "render_board_diagnostic": "writes an image from a kicad-cli export",
@@ -377,7 +376,7 @@ NOT_WRITING_TOOLS = {
     "validate_klc": "read-only", "check_footprint_silk": "read-only", "list_adopted_courtyard_errors": "read-only", "propose_adopt_parts": "dry run on scratch copies",
     "propose_autoplacement": "dry run", "propose_placement_optimization": "trial copies in scratch",
     "propose_remove_graphic_items": "dry run", "export_manufacturing_package": "writes fab outputs, no design file",
-    "diagnose_placement_congestion": "read-only", "get_unrouted_nets": "read-only",
+    "diagnose_placement_congestion": "read-only",
     "propose_route_with_freerouting": "trial copies in scratch", "propose_route_with_retry": "trial copies in scratch",
     "copilot_status": "IPC read", "copilot_connect": "IPC", "copilot_disconnect": "IPC",
     "copilot_get_board_state": "IPC read", "copilot_get_schematic_state": "IPC read", "copilot_get_selection": "IPC read",
@@ -385,7 +384,6 @@ NOT_WRITING_TOOLS = {
     "copilot_apply_proposal": "applied by the running KiCad itself, which owns the lock",
     "copilot_add_tracks": "applied by the running KiCad itself, which owns the lock",
     "copilot_move_symbols": "applied by the running eeschema itself, which owns the lock",
-    "export_spice_netlist": "writes a netlist", "run_spice_simulation": "writes simulation output",
 }
 NOT_WRITING_TOOLS = _tool_registry.merged(NOT_WRITING_TOOLS, _tool_registry.not_writing_tools(TOOL_CASES), "NOT_WRITING_TOOLS")
 
@@ -489,7 +487,6 @@ OUTSIDE_WRITERS = {
     ("toolsets/schematic.py", "build.fix_annotation"): "check_writable",
     ("sourcing/footprint_gen.py", "generate_footprint"): "check_writable",
     ("toolsets/project.py", "_project_create"): "check_writable",
-    ("toolsets/manufacturing.py", "panelize_board"): "check_writable",
     ("sourcing/asset_fetch.py", "fetch_part_assets"): "check_writable",
     ("checkpoint.py", "build_revision"): "check_project_writable",
     ("pour_step.py", "_carry_over"): "check_project_writable",
@@ -504,6 +501,7 @@ UNGUARDED_REVIEWED = {
 NON_KICAD_RAW = {
     ("part_checks.py", "_model_points"): "the calibration model (VRML) in a temporary folder of the 3D model check, never a KiCad file (issue 482)",
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
+    ("output_detail.py", "_write_complete"): "the complete tool answer (JSON) in the server's data directory, answers/, never a KiCad file (issue 792)",
     ("outside_changes.py", "_write"): "one entry (JSON) of the record of written KiCad files in the user's data directory (issue 702)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
@@ -521,7 +519,6 @@ NON_KICAD_RAW = {
     ("png_render.py", "render_pdf_pages"): "moves finished diagnostic PNGs from scratch into the caller's output dir (issue 104)",
     ("toolsets/manufacturing.py", "_bom_from_root"): "BOM CSV output",
     ("toolsets/manufacturing.py", "_cpl_from_board"): "CPL CSV output (issue 517)",
-    ("toolsets/simulation.py", "run_spice_simulation"): "SPICE run output file",
     ("render_region.py", "render_region"): "the region PNG in the caller's output directory (issue 98)",
     ("board_region.py", "render_board_region"): "the board region PNGs in the caller's output directory (issue 381)",
     ("copper_width.py", "_limited"): "the JSON request and the output of the child process in the call's own TemporaryDirectory (issue 730)",
@@ -599,7 +596,6 @@ RECORDED_BY = {
     ("toolsets/schematic.py", "build.fix_annotation"): "running",
     ("sourcing/footprint_gen.py", "generate_footprint"): "running",
     ("toolsets/project.py", "_project_create"): "save_pcb",
-    ("toolsets/manufacturing.py", "panelize_board"): "running",
     ("sourcing/asset_fetch.py", "fetch_part_assets"): "running",
     ("checkpoint.py", "build_revision"): "commit_directory",
     ("pour_step.py", "_carry_over"): "commit_directory",

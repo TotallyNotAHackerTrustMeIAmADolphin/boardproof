@@ -4,7 +4,7 @@ This page is for a reader who has never seen the repository. It says what the pr
 
 ## Purpose and honest status
 
-boardproof is a Python MCP server (code in `src/boardproof/`) that lets an AI agent do KiCad 10 design work: part sourcing, schematic construction, placement, routing, verification, SPICE simulation and manufacturing export. It works on the project files and on `kicad-cli`; no KiCad GUI has to run.
+boardproof is a Python MCP server (code in `src/boardproof/`) that lets an AI agent do KiCad 10 design work: part sourcing, schematic construction, placement, routing, verification and manufacturing export. It works on the project files and on `kicad-cli`; no KiCad GUI has to run.
 
 The project exists because an earlier run on a real board claimed "routed" and was wrong. Since then the rule is that an agent's word, a router's score and a library's convenience property are never evidence. Evidence is the output of `kicad-cli`, read in full.
 
@@ -15,7 +15,7 @@ As of 2026-12-16 no board has passed the acceptance gate as a plain PASS. The fi
 | Path | What it is |
 |---|---|
 | `server.py` | Builds the MCP server, registers the always-loaded tools (gate and checkpointed pairs) and the lazy toolsets |
-| `toolsets/` | The lazy toolsets: `project`, `verification`, `sourcing`, `diagnostics`, `library`, `schematic`, `placement`, `manufacturing`, `routing`, `copilot`, `simulation`; `registry.py` loads and unloads them |
+| `toolsets/` | The lazy toolsets: `project`, `verification`, `sourcing`, `diagnostics`, `library`, `schematic`, `placement`, `manufacturing`, `routing`, `copilot`; `registry.py` loads and unloads them |
 | `verify_board.py`, `gate_state.py` | The acceptance gate and the session store behind the `gate` field every board-state tool returns |
 | `write_layer.py`, `_self_check.py` | The only way a KiCad file is written; reload-and-compare for writing tools |
 | `checkpoint.py`, `kicad_lock.py` | Propose and confirm with a revision token and a drift guard; refusal to write a file KiCad has open |
@@ -34,10 +34,9 @@ The server starts with a small set of tools; the rest sit in toolsets that load 
 - `library`: symbols and footprints in a project's own library.
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity.
 - `placement`: footprint placement.
-- `manufacturing`: manufacturing files, panels and fab rules.
+- `manufacturing`: manufacturing files and fab rules.
 - `routing`: tracks, vias, zones and autorouting.
 - `copilot`: a running KiCad over its live IPC API.
-- `simulation`: SPICE netlist export and simulation.
 
 These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
@@ -62,7 +61,7 @@ Beside it: `tests/` (the suite), `evals/` (ladder runs and records), `scripts/` 
 `verify_board` is always loaded. It returns one of three verdicts:
 
 - `PASS`: zero unconnected items on every net, zero error-level DRC violations, every zone filled and verified, and the schematic and board agree.
-- `FAIL`: the board is demonstrably bad. The complete per-net list of unconnected items and the complete list of violations come with it.
+- `FAIL`: the board is demonstrably bad. The complete per-net list of unconnected items and the complete list of violations come with it; when the answer would be too large for a client, it says what was cut and names the file that holds everything.
 - `INCOMPLETE`: the evidence is missing (a `kicad-cli` failure, a missing or unannotated schematic, a rules deviation from the pinned baseline). It never counts as a pass.
 
 How it earns that: it runs `kicad-cli pcb drc` three times on fresh copies, each with the zones refilled, and takes the union of the errors, so a flaky run cannot hide one. It grades against the board's own rules, pinned beforehand with `pin_rule_baseline`, so a router that rewrites the rules to look clean is caught. A netlist guard compares the component count of the schematic's sheet tree with what `kicad-cli` exports, because KiCad silently drops a sub-sheet it cannot read. There are no waivers.
@@ -71,7 +70,7 @@ The full contract is in [docs/TESTING.md](TESTING.md) and docs/ARCHITECTURE.md d
 
 ## External tools at arm's length
 
-KiCadRoutingTools, Freerouting, ngspice, KiKit and easyeda2kicad all run as subprocesses with an explicit argument list, never a shell string. Each is found through an environment variable, then `PATH`, then the usual install locations. A missing tool produces `status: incomplete` with install instructions. The copyleft tools (Freerouting, GPLv3, and easyeda2kicad, AGPL-3.0) are never imported. Their output is treated as a proposal: it is graded by `kicad-cli`, and a router's own score is never trusted. [THIRD_PARTY.md](../THIRD_PARTY.md) lists every tool and licence.
+KiCadRoutingTools, Freerouting and easyeda2kicad all run as subprocesses with an explicit argument list, never a shell string. Each is found through an environment variable, then `PATH`, then the usual install locations. A missing tool produces `status: incomplete` with install instructions. The copyleft tools (Freerouting, GPLv3, and easyeda2kicad, AGPL-3.0) are never imported. Their output is treated as a proposal: it is graded by `kicad-cli`, and a router's own score is never trusted. [THIRD_PARTY.md](../THIRD_PARTY.md) lists every tool and licence.
 
 ## The ladder and what has been measured
 
@@ -85,7 +84,7 @@ Each measurement follows a frozen protocol: a fixed plan of at most five attempt
 
 ## Tests and the batch gate
 
-The suite has several thousand tests (`python -m pytest --collect-only -q` prints the current count). Their oracle is a file KiCad itself wrote, with reference values from `kicad-cli` made in the same run; a library is never its own oracle. Tools that mutate files are tested by reloading the file, and the rule is that every self-check has a test that feeds it a corrupted write and shows it fires. That is not yet true for all of them: `FROZEN_WITHOUT_PROVEN_SELF_CHECK` in `tests/test_ratchets.py` lists the 14 writing tools (counted 2026-10-29) with no proven self-check, among them one reload-and-compare tool (`panelize_board`) whose check no test has yet shown to fire; the list may only shrink. A set of **ratchets** (`tests/test_ratchets.py`) holds counts of known bad patterns in the source that may only go down.
+The suite has several thousand tests (`python -m pytest --collect-only -q` prints the current count). Their oracle is a file KiCad itself wrote, with reference values from `kicad-cli` made in the same run; a library is never its own oracle. Tools that mutate files are tested by reloading the file, and the rule is that every self-check has a test that feeds it a corrupted write and shows it fires. That is not yet true for all of them: `FROZEN_WITHOUT_PROVEN_SELF_CHECK` in `tests/test_ratchets.py` lists the writing tools with no proven self-check; the list may only shrink. A set of **ratchets** (`tests/test_ratchets.py`) holds counts of known bad patterns in the source that may only go down.
 
 There is no hosted CI. The test gate is local: `python scripts/batch_gate.py` runs the whole suite and the linter on a clean committed tree and ends with one line, `BATCH GATE <sha>: GREEN` or `RED`. It takes about 107 minutes. A **known red** is a test listed in `scripts/known-red.txt`; any other failure blocks a merge.
 

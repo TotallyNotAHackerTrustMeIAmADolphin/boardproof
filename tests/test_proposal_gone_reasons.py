@@ -18,7 +18,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import checkpoint, pour_step
-from boardproof.toolsets import copilot, placement, routing, sourcing
+from boardproof.toolsets import copilot, placement, routing
 from tests._fixture_copy import copy_fixture
 from tests import test_move_collisions_slice2 as slice2
 
@@ -140,7 +140,6 @@ _OWN_STORES = [
     (placement, "confirm_placement_optimization", {}),
     (placement, "confirm_autoplacement", {"pcb_path": "x.kicad_pcb"}),
     (placement, "confirm_remove_graphic_items", {"pcb_path": "x.kicad_pcb"}),
-    (sourcing, "confirm_component_match", {"chosen_index": 0}),
     (copilot, "copilot_apply_proposal", {}),
 ]
 
@@ -156,14 +155,6 @@ def test_each_own_store_says_why(module, name: str, arguments: dict) -> None:
 def test_the_pour_step_confirm_says_why() -> None:
     never = pour_step.confirm_pour_step("x.kicad_pcb", "f" * 16, parity="skip", parity_reason="not reached")
     assert never["status"] == "error" and never["reason"].startswith(START) and NEVER in never["reason"]
-
-
-def test_the_propose_side_of_an_own_store_registers_its_token() -> None:
-    token = _call(sourcing, "propose_component_match", candidates=[{"mpn": "x"}])["revision_token"]
-    assert token.endswith(f"-c{checkpoint.CODE}")
-    confirm = {"revision_token": token, "chosen_index": 0}
-    assert _call(sourcing, "confirm_component_match", **confirm)["status"] != "error"
-    assert CLOSED in _call(sourcing, "confirm_component_match", **confirm)["reason"]
 
 
 # --- the propose side of each own store: a token of the real propose, once gone, is not "never" -----

@@ -1,5 +1,5 @@
 """Rung-1 schematic + BOM build (ticket 09), driven only through this
-project's own toolsets (project, library, schematic, sourcing, simulation)
+project's own toolsets (project, library, schematic, sourcing)
 plus kicad-cli for ERC.  Re-runnable: rebuilds evals/rung1/project/.
 
 Run:  .venv/Scripts/python.exe evals/rung1/build_rung1.py
@@ -26,11 +26,6 @@ PROJ = HERE / "project"
 NAME = "rung1_usbc_attiny1616"
 SCH = PROJ / f"{NAME}.kicad_sch"
 ASSET = HERE / "assets" / "Rung1_USBC"
-NGSPICE_FALLBACK = (
-    Path.home()
-    / "AppData/Local/Autodesk/webdeploy/production/c657666a51cec7a9bbd042e10872bcd9532508a8"
-    / "Applications/Electron/LibEagle/ngspice/bin/ngspice_con.exe"
-)
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
@@ -172,7 +167,7 @@ def _without_local_paths(value):
 
 def main() -> int:
     from boardproof import kicad_cli
-    from boardproof.toolsets import library, project, schematic, simulation, sourcing
+    from boardproof.toolsets import library, project, schematic, sourcing
 
     src = find_kicad_cli().parent.parent / "share" / "kicad" / "symbols"
     stage = Path(tempfile.gettempdir()) / "rung1_symbols"
@@ -181,8 +176,6 @@ def main() -> int:
         shutil.copy(src / f"{n}.kicad_sym", stage)
     shutil.copy(ASSET / "Rung1_USBC.kicad_sym", stage)
     os.environ["KICAD_SYMBOL_DIR"] = str(stage)
-    if not os.environ.get("NGSPICE_PATH") and NGSPICE_FALLBACK.is_file():
-        os.environ["NGSPICE_PATH"] = str(NGSPICE_FALLBACK)
 
     steps: dict = {}
     PROJ.mkdir(parents=True, exist_ok=True)
@@ -280,16 +273,6 @@ def main() -> int:
            "parts": [{**{k: q[k] for k in keep}, **({"extended_exception": q["extended_exception"]} if "extended_exception" in q else {}),
                       "local_index": cx.get(q["lcsc"])} for q in PARTS]}
     (HERE / "selection_log.json").write_text(json.dumps(log, indent=1, ensure_ascii=False), encoding="utf-8")
-
-    # SPICE, reported, never gating
-    sim = tools_from(simulation)
-    (HERE / "spice").mkdir(exist_ok=True)
-    exp = sim["export_spice_netlist"](p, str(HERE / "spice" / "rung1_export.cir"))
-    op = sim["run_spice_simulation"](str(HERE / "spice" / "led_branch.cir"), {"type": "op", "probe": ["led_a"]})
-    (HERE / "spice_report.json").write_text(json.dumps(
-        {"gating": False, "status": op.get("status"), "ngspice": os.environ.get("NGSPICE_PATH"),
-         "netlist_export": exp, "led_branch_op": op}, indent=1, default=str), encoding="utf-8")
-    steps["spice"] = op.get("status")
 
     for junk in list(PROJ.glob("*_backup_*.kicad_sch")) + list(PROJ.glob("*-netlist.kicad_net")):
         junk.unlink()  # tool-generated side files, not deliverables

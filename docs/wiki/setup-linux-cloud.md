@@ -24,7 +24,7 @@ The clone is for a session that starts in another repository. By hand, in a cont
 script also installs plugins for the user), run `bash scripts/cloud_setup.sh`.
 
 The script installs KiCad from the KiCad 10.0 PPA, the KiCad
-libraries and demo projects, OpenJDK 25 and ngspice, creates `.venv` with the `dev`, `krt` and `copilot` extras, installs the
+libraries and demo projects, OpenJDK 25, creates `.venv` with the `dev`, `krt` and `copilot` extras, installs the
 KRT router, downloads Freerouting and installs the `pre-push` and `commit-msg` hooks. It also clones the KiCad 10.0.7 source to `../kicad-src`, outside
 the repo, sets the git identity of the checkout, writes an `.mcp.json` into the folder that holds the checkouts, writes a starter file of identity-check patterns when there is none, and installs the plugins that `.claude/settings.json` enables.
 The variables it expects (`FREEROUTING_JAR_PATH`, `JAVA_PATH`, `KICAD_PYTHON_PATH`, `BOARDPROOF_REPO`,
@@ -32,7 +32,7 @@ The variables it expects (`FREEROUTING_JAR_PATH`, `JAVA_PATH`, `KICAD_PYTHON_PAT
 
 **What ends the setup and what only warns.** Each step that needs the network is tried up to 4 times (the
 plugins twice), with a time limit per try. The setup ends with a line that names the step when one of these is
-missing: the packages (KiCad 10, Java, ngspice), `pcbnew`, KiCad's library tables, `.venv` with boardproof, a git hook. A Freerouting download with a
+missing: the packages (KiCad 10, Java), `pcbnew`, KiCad's library tables, `.venv` with boardproof, a git hook. A Freerouting download with a
 wrong SHA-256 ends it too and is never tried again. The submodules, the KRT router, the Freerouting download, the
 KiCad source, the git identity, the `.mcp.json`, the plugins and the test collection only warn. The last lines of the output list each of
 these items as installed or not installed, with the command or step that gets a missing one later.
@@ -92,5 +92,5 @@ the setup had written under the home folder and the submodule entries in `.git/c
   `fp-lib-table`, so ERC reports every library missing. The script copies them from
   `/usr/share/kicad/template/` into `~/.config/kicad/10.0/`.
 
-Not covered by the script: LTspice (Windows and macOS only; ngspice is installed instead) and
+Not covered by the script: LTspice (Windows and macOS only) and
 the KiCad nightly.

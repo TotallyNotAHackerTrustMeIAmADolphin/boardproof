@@ -300,30 +300,6 @@ def test_fetched_assets_and_a_generated_footprint_are_recorded(tmp_path: Path, m
     assert made["status"] == "ok" and _state(tmp_path / "c.kicad_mod") == SAME
 
 
-def test_a_kikit_panel_is_recorded(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from boardproof.toolsets import manufacturing
-
-    source, panel = project / "simple_led.kicad_pcb", project / "out" / "panel.kicad_pcb"
-
-    def kikit(command: list[str], **_: object) -> SimpleNamespace:  # KiKit writes the panel and its project file itself
-        if command[-1] == "--version":
-            return SimpleNamespace(returncode=0, stdout="1", stderr="")
-        for suffix in (".kicad_pcb", ".kicad_pro"):
-            shutil.copy(source.with_suffix(suffix), Path(command[-1]).with_suffix(suffix))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(manufacturing, "find_kikit", lambda: Path("kikit"))
-    monkeypatch.setattr(manufacturing.subprocess, "run", kikit)
-    monkeypatch.chdir(tmp_path)
-    with _in_call():
-        manufacturing.panelize_board(source, panel, run_drc=False)
-    assert not list(tmp_path.glob("--version*"))
-    assert _state(panel) == _state(panel.with_suffix(".kicad_pro")) == SAME
-    assert _state(source) == NO_RECORD
-
-
 @pytest.mark.asyncio
 async def test_a_sheet_the_annotation_repair_wrote_is_recorded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from kicad_tools.cli import sch_fix_annotation

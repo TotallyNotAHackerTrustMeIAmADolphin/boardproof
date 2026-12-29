@@ -77,6 +77,8 @@ RESULT_WORDS = frozenset(
      "placed", "missing", "stored", "no_zones", "trimmed", "reduced", "kept", "skipped",
      # issue 633: refresh_parts_index' dry run could not check everything; a fixed literal
      "check_incomplete",
+     # issue 800: select_component selected nothing, the caller picks; a fixed literal
+     "ambiguous",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",

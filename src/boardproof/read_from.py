@@ -72,7 +72,6 @@ PATH_ARGS: tuple[str, ...] = (
 EXTRA_REPORTING_TOOLS: frozenset[str] = frozenset({
     "pin_rule_baseline",
     "export_manufacturing_package",
-    "panelize_board",
     "run_pre_order_check",
 })
 

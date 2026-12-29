@@ -559,13 +559,63 @@ def _unresolved_line(line: dict[str, Any]) -> dict[str, Any]:
            "so no LCSC number or footprint is used for this line until every unit carries the same values")
     out: dict[str, Any] = {k: line[k] for k in ("reference", "uuid", "sheet", "lib_id", "value", "units")}
     out.update({
-        "lcsc": "", "lcsc_status": "unresolved", "stage": TIER_LABELS[None], "tier": None, "stage_source": None,
+        "lcsc": "", "lcsc_status": "unresolved", "unread_lcsc_values": [], "stage": TIER_LABELS[None], "tier": None, "stage_source": None,
         "stock": {"status": "unknown", "qty": None, "source": None, "reason": "units disagree: no LCSC number is used"},
         "placed_footprint": "", "placed_footprint_source": "unresolved", "units_disagree": line["units_disagree"],
         "footprint_fit": {**footprint_fit(None, ""), "part_package_source": None},
         "findings": [{"severity": "error", "code": "units_disagree", "message": msg}], "severity": "error",
     })
     return out
+
+
+def _line_gaps(line: dict[str, Any], include_stock: bool, index_reason: str | None) -> list[str]:
+    """Why a line that exists does not count as checked."""
+    status, why = line["lcsc_status"], []
+    if status == "unresolved":
+        why.append("the units disagree: no LCSC number or footprint is used")
+    elif status == "conflict" or (status != "ok" and line["unread_lcsc_values"]):
+        why.append("an LCSC field holds a value that is not one C<digits> number: nothing was looked up")
+    elif status == "ok" and index_reason:
+        why.append(f"stage and package: {index_reason}")
+    if include_stock and line["stock"]["status"] != "known":
+        why.append(f"stock: {line['stock']['reason']}")
+    return why
+
+
+def _not_checked(asked: set[str] | None, lines: list[dict[str, Any]], skipped: dict[str, list[dict[str, Any]]], include_stock: bool,
+                 index_reason: str | None) -> list[dict[str, str]]:
+    """Issue 799: every part that was asked for and not checked, with the reason. It starts from what was asked (``asked``: the
+    references, None for the whole project), not from the lines, so a part without a line is seen. Only a whole-project call
+    leaves power, off-board and DNP symbols out on purpose."""
+    checked = {line["reference"] for line in lines}
+    gaps: dict[str, list[str]] = {}
+
+    def add(reference: str, *reasons: str) -> None:
+        if reasons:
+            gaps.setdefault(reference, []).extend(r for r in reasons if r not in gaps.get(reference, []))
+
+    for why, rows in skipped.items():
+        for row in rows:
+            if why == "no_lib_id":
+                add(row["reference"], "the symbol has no library id")
+            elif asked is not None and row["reference"] not in checked:
+                add(row["reference"], f"named, but left out as a {why} symbol")
+    for reference in sorted((asked or set()) - checked - {r["reference"] for rows in skipped.values() for r in rows}):
+        add(reference, "no symbol with this reference in the project")
+    for line in lines:
+        add(line["reference"], *_line_gaps(line, include_stock, index_reason))
+    return [{"reference": ref, "reason": "; ".join(why)} for ref, why in sorted(gaps.items())]
+
+
+def _top(missed: list[dict[str, str]], general: list[str]) -> dict[str, Any]:
+    """The top of the answer. ``general``: why it is incomplete beside single parts."""
+    if not missed and not general:
+        return {"status": "ok", "ok": True}
+    counts: dict[str, int] = {}
+    for row in missed:
+        counts[row["reason"]] = counts.get(row["reason"], 0) + 1
+    parts = [f"{len(missed)} part(s) not checked: " + "; ".join(f"{why} ({n})" for why, n in counts.items())] if missed else []
+    return {"status": "incomplete", "ok": False, "parts_not_checked": missed, "reason": "; ".join(parts + general)}
 
 
 def check_bom(
@@ -682,6 +732,8 @@ def check_bom(
             out["lcsc"] = number
             out["lcsc_status"] = state
             out["lcsc_fields"] = fields_read if state == "ok" else None
+            out["unread_lcsc_values"] = [] if state == "ok" else list(dict.fromkeys(
+                v for p in unit_props for v in _ignored_lcsc_values(p) if v.partition("=")[2] != field_check.PLACEHOLDER))
             ignored = list(dict.fromkeys(v for p in unit_props for v in _ignored_lcsc_values(p))) if state == "ok" else []  # every unit's fields, once each
             if ignored:
                 findings.append({"severity": "warning", "code": "lcsc_ignored_value",
@@ -784,8 +836,17 @@ def check_bom(
         def count(sev: str) -> int:
             return sum(1 for ln in out_lines for f in ln["findings"] if f["severity"] == sev)
         info = jlc.index_info(loaded) if loaded is not None else None
+        index_reason = None if loaded is not None else jlc._index_or_reason(None)[1]
+        missed = _not_checked(want if wanted is not None else None, out_lines, skipped, include_stock, index_reason)
+        general = [f"the sheet tree was not read in full: {why}" for why in tree.problems]
+        if index_reason and not any(index_reason in row["reason"] for row in missed):
+            general.append(index_reason)
+        if not out_lines:
+            general.append("no part was checked")
         return {
-            "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file),
+            **_top(missed, general),
+            # beside ok, which does not mean that every part has an order number
+            "lines_without_lcsc_number": sum(1 for ln in out_lines if ln["lcsc_status"] != "ok"), "written": False, "root": tree.rel(root_file),
             "selected_by": "references" if wanted is not None else "all",
             "placed_symbols": placed, "lines": out_lines, "line_count": len(out_lines),
             "has_errors": bool(errors), "error_count": count("error"), "error_references": errors,
