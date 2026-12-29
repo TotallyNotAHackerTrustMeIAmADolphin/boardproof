@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 from boardproof import verify_board, write_layer
@@ -99,8 +100,6 @@ def test_clean_board_has_checked_empty_under_width(tmp_path: Path) -> None:
     assert uw["status"] == "checked"
     assert uw["reason"] is None
     assert uw["items"] == []
-    assert uw["forced_count"] == 0
-    assert uw["unforced_count"] == 0
     assert uw["checked"] == 6
 
 
@@ -113,37 +112,27 @@ def test_unforced_undercut_is_listed_beside_pass(tmp_path: Path) -> None:
     assert result["verdict"] == "PASS"
     uw = result["under_width"]
     assert uw["status"] == "checked"
-    assert uw["unforced_count"] == 6
-    assert uw["forced_count"] == 0
     assert len(uw["items"]) == 6
     item = next(i for i in uw["items"] if i["net"] == "VCC")
     assert item["layer"] == "F.Cu"
     assert item["start"] and item["end"]
     assert item["delivered_mm"] == 0.25
     assert item["required_mm"] == 0.4
-    assert item["forced"] is False
-    assert item["neck_verdict"] == "fail"
-    assert item["neck_reason"] == "not_forced_by_pad_geometry"
 
 
-def test_forced_neck_is_listed_and_marked_forced(tmp_path: Path) -> None:
+def test_a_neck_at_a_pad_is_listed_without_any_judgement(tmp_path: Path) -> None:
+    """Issue 755: nothing proves that no full-width route fits, so the list marks nothing as forced."""
     pcb = _add_forced_neck_fixture(tmp_path)
 
     result = _grade(pcb)
 
     assert result["verdict"] == "PASS"
     uw = result["under_width"]
-    assert uw["status"] == "checked"
+    assert set(uw) == {"status", "reason", "checked", "items"}
     neck = next(i for i in uw["items"] if i["net"] == "VCC" and i["delivered_mm"] == 0.2)
-    assert neck["layer"] == "F.Cu"
-    assert neck["start"] == [100.0, 100.0]
-    assert neck["end"] == [100.0, 99.1]
-    assert neck["required_mm"] == 0.4
-    assert neck["forced"] is True
-    assert neck["neck_verdict"] == "necked"
-    assert neck["neck_reason"] == "forced_neck"
-    assert neck["neck_pad"]
-    assert uw["forced_count"] >= 1
+    assert set(neck) == {"net", "netclass", "kind", "layer", "dimension", "delivered_mm", "required_mm",
+                         "required_from", "start", "end"}
+    assert (neck["start"], neck["end"], neck["required_mm"]) == ([100.0, 100.0], [100.0, 99.1], 0.4)
 
 
 def test_under_width_via_is_listed_with_position(tmp_path: Path) -> None:
@@ -173,10 +162,8 @@ def test_under_width_via_is_listed_with_position(tmp_path: Path) -> None:
     assert dims["diameter"]["at"] == [145.0, 88.77]
     assert dims["diameter"]["delivered_mm"] == 0.45
     assert dims["diameter"]["required_mm"] == 0.6
-    assert dims["diameter"]["forced"] is False
     assert dims["drill"]["delivered_mm"] == 0.2
     assert dims["drill"]["required_mm"] == 0.3
-    assert dims["drill"]["forced"] is False
 
 
 def test_missing_project_is_not_checked_never_none_found(tmp_path: Path) -> None:
@@ -245,10 +232,77 @@ def test_tool_description_and_docs_mention_under_width() -> None:
     tools = {t.name: t for t in mcp._tool_manager.list_tools()}
     desc = tools["verify_board"].description
     assert "under_width" in desc
-    assert "forced" in desc
+    assert "could have been avoided" in " ".join(desc.split())
     assert "not_checked" in desc
     assert "PASS" in desc
 
     testing_doc = (Path(__file__).parent.parent / "docs/TESTING.md").read_text(encoding="utf-8")
     assert "under_width" in testing_doc
-    assert "forced" in testing_doc
+    assert "could have been avoided" in testing_doc
+
+
+def test_padstack_via_is_judged_by_its_narrowest_layer(tmp_path: Path) -> None:
+    from kicad_tools.sexp import parse_string
+
+    pcb, pro = _copy_base(tmp_path)
+    _set_default_netclass(pro, via_diameter=0.6, via_drill=0.3)
+    root = write_layer.load(pcb)
+    root.children.append(parse_string(
+        '(via (at 145 88.77) (size 0.8) (drill 0.3) (layers "F.Cu" "B.Cu")'
+        ' (padstack (mode front_inner_back) (layer "Inner" (size 0.5)) (layer "B.Cu" (size 0.4)))'
+        ' (net "GND") (uuid "00000000-0000-0000-0000-000000007551"))'
+    ))
+    write_layer.save(root, pcb)
+
+    uw = verify_board._under_width(pcb)
+
+    assert [(i["dimension"], i["delivered_mm"], i["required_mm"]) for i in uw["items"]] == [("diameter", 0.4, 0.6)]
+
+
+def test_requirements_are_resolved_once_per_net(tmp_path: Path, monkeypatch) -> None:
+    """Issue 755: one deepcopy of the design settings per copper item added 90 s on a large board."""
+    from boardproof import rung_backends
+
+    pcb, _pro = _copy_base(tmp_path)
+    root = write_layer.load(pcb)
+    root.children.extend([next(c for c in root.children if c.name == "segment")] * 3)
+    write_layer.save(root, pcb)
+    asked: list[tuple] = []
+    real = rung_backends._requirement
+
+    def spy(data, net, class_key, rule_key):
+        asked.append((net, class_key, rule_key))
+        return real(data, net, class_key, rule_key)
+
+    monkeypatch.setattr(rung_backends, "_requirement", spy)
+    project = rung_backends._project_rules(pcb)
+    items, checked = rung_backends.under_width_items(pcb, Counter(), project)
+    assert items == [] and checked == 9
+    assert len(asked) == len(set(asked))
+
+
+def test_the_list_is_made_while_kicad_runs(tmp_path: Path, monkeypatch) -> None:
+    """Issue 755: the list is made beside the kicad-cli runs."""
+    import threading
+
+    pcb, _pro = _copy_base(tmp_path)
+    baseline = snapshot_rules(pcb, drc=_clean_drc)
+    started = threading.Event()
+    real = verify_board._under_width
+
+    def spy(path):
+        started.set()
+        return real(path)
+
+    seen: list[bool] = []
+
+    def drc(copy: Path, **flags) -> dict:
+        seen.append(started.wait(20))
+        return _clean_drc(copy, **flags)
+
+    monkeypatch.setattr(verify_board, "_under_width", spy)
+    result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="no schematic",
+                                       baseline=baseline, drc=drc, refill=_touch_refill)
+
+    assert seen and all(seen)
+    assert result["under_width"]["status"] == "checked"

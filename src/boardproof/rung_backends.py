@@ -29,6 +29,7 @@ nothing else: an unknown key or a value outside the table is a failed attempt.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
@@ -651,10 +652,10 @@ def _copper_texts(board: Path) -> Counter:
     return Counter(c.to_string() for c in root.children if c.name in _COPPER_ITEMS)
 
 
-def _project_rules(board: Path) -> dict:
+def _project_rules(board: Path, root: Any = None) -> dict:
     """The board's own ``.kicad_pro`` (net classes, their patterns and the board-wide
     minimums), read through ``rule_files.load_applied``. Without it, or with a value KiCad is not shown to apply, there is nothing to judge
-    against, so the check refuses instead of guessing."""
+    against, so the check refuses instead of guessing. ``root``: the board's parse, when the caller has it."""
     from boardproof import pour_step
 
     project = board.with_suffix(".kicad_pro")
@@ -664,7 +665,7 @@ def _project_rules(board: Path) -> dict:
     data, why = rule_files.load_applied(project)
     if data is None:
         raise UnderWidthCheckError(why)
-    _resolvable(data, pour_step.board_net_names(board))
+    _resolvable(data, pour_step.board_net_names(board) if root is None else pour_step._net_names(root))
     return data
 
 
@@ -726,7 +727,14 @@ def _requirement(data: dict, net: str, class_key: str, rule_key: str | None) -> 
     return max(candidates, key=lambda c: (c[0], c[1].startswith("netclass")))
 
 
-def under_width_items(board: str | Path, before: Counter, project: dict) -> tuple[list[dict], int]:
+def _via_diameter(node: Any) -> float:
+    """The narrowest diameter of a via: its ``(size)``, or a smaller one of a ``(padstack (layer ...))`` (issue 755)."""
+    stack = node.find("padstack")
+    layers = [c for c in stack.children if c.name == "layer"] if stack is not None else []
+    return min(_raw_mm(n, "size") for n in [node, *layers])
+
+
+def under_width_items(board: str | Path, before: Counter, project: dict, root: Any = None) -> tuple[list[dict], int]:
     """``(items, checked)``: every segment, arc and via on ``board`` that is not in ``before``
     (the attempt's input copper, raw text) and is narrower than its net class asks, read
     from the RAW S-expression: a track's ``(width ...)``, a via's ``(size ...)`` and
@@ -736,17 +744,21 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
     it (``board_rules._net_value``: composite classes per key, wildcard or regex patterns;
     a pattern outside the syntax allowlist raises ``UnderWidthCheckError``;
     ``track_width``; ``via_diameter``/``via_drill``, or the ``microvia_*`` pair for a micro
-    via), raised to the board-wide minimum where that is larger (``min_track_width``,
+    via; a via with a ``(padstack ...)`` is judged by its narrowest layer), raised to the board-wide minimum where that is larger (``min_track_width``,
     ``min_via_diameter``, ``min_through_hole_diameter``, ``min_microvia_*``; an absent key
     is KiCad's measured default where one was measured). Custom ``.kicad_dru`` constraints are DRC constraints the gate grades."""
     from boardproof import board_rules, pour_step
 
     _resolvable(project)
-    root = write_layer.load(board)
+    if root is None:
+        root = write_layer.load(board)
     table = pour_step._net_table(root)
     remaining = Counter(before)
     items: list[dict] = []
     checked = 0
+    # Once per net: each call copies the design settings, about 90 s over a large board's items (issue 755).
+    netclass_of = functools.cache(lambda net: board_rules._effective_netclass(project, net))  # KiCad's name: "A,B"
+    required_for = functools.cache(lambda net, key, rule: _requirement(project, net, key, rule))
     for node in root.children:
         if node.name not in _COPPER_ITEMS:
             continue
@@ -761,7 +773,7 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
             raise UnderWidthCheckError(f"{node.name} on a net the board does not define ({exc}): {text[:200]}") from exc
         if net is None:
             raise UnderWidthCheckError(f"{node.name} on a net the board does not define: {text[:200]}")
-        netclass = board_rules._effective_netclass(project, net)  # KiCad's name: "A,B"
+        netclass = netclass_of(net)
         if node.name == "via":
             micro = any(str(v) == "micro" for v in node.values if not hasattr(v, "children"))
             prefix, floors = ("microvia", ("min_microvia_diameter", "min_microvia_drill")) if micro else (
@@ -778,8 +790,8 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
             kind = "track" if node.name == "segment" else "arc"
             where = {"start": _raw_xy(node, "start"), "end": _raw_xy(node, "end")}
         for dimension, token, class_key, rule_key in checks:
-            delivered = _raw_mm(node, token)
-            required, source = _requirement(project, net, class_key, rule_key)
+            delivered = _via_diameter(node) if dimension == "diameter" else _raw_mm(node, token)
+            required, source = required_for(net, class_key, rule_key)
             if delivered < required - _UNDER_WIDTH_TOLERANCE_MM:
                 items.append({"net": net, "netclass": netclass, "kind": kind, "layer": layer,
                               "dimension": dimension, "delivered_mm": delivered, "required_mm": required,
