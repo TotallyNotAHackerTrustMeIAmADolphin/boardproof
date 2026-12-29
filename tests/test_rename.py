@@ -963,7 +963,8 @@ def test_update_net_rules_dry_run_writes_nothing(root, tools):
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True, dry_run=True)
     assert result["ok"] is True and result["written"] is False and result["dry_run"] is True, result
     assert "demo.kicad_pro" in result["files_changed"]
-    assert result["updated_net_rules"] == [{"rule": "netclass_pattern", "netclass": "Fast", "from": "/SDA", "to": "/DATA"}]
+    assert "updated_net_rules" not in result  # nothing was updated: a dry run says what it would do (issue 764)
+    assert result["would_update_net_rules"] == [{"rule": "netclass_pattern", "netclass": "Fast", "from": "/SDA", "to": "/DATA"}]
     assert F.snapshot(root) == before
 
 
@@ -1123,3 +1124,11 @@ def test_update_net_rules_with_allow_orphaned_updates_exact_and_warns_non_exact(
     ]
 
 
+
+
+def test_follow_sheet_pins_refuses_a_wired_sheet_symbol_without_a_file(root, tools, monkeypatch):
+    """Mutant: skip such a sheet symbol instead -> its pin keeps the old name and nothing says why."""
+    monkeypatch.setattr(sheet_rename, "_sheet_file", lambda *_a: None)
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], follow_sheet_pins=True)
+    _refuses(result, "sheet_path_unresolved", before, root)

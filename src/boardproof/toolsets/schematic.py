@@ -4901,7 +4901,8 @@ def build(mcp: MCPServer) -> list[str]:
         symbol whose Value is that text, on every sheet. `/<path>/<text>`: the local labels and hierarchical labels
         with that text on that sheet, and, for a hierarchical label, the sheet pins of that name on every sheet
         symbol that uses the sheet's file. A sheet pin that is only wired to a renamed label keeps its own name
-        unless follow_sheet_pins is true, which also renames each wired sheet pin and its matching hierarchical
+        unless follow_sheet_pins is true and the renamed label is a local one (a global or hierarchical label
+        follows no wire), which also renames each wired sheet pin and its matching hierarchical
         label on the child sheet (following raw coordinates and wire segment endpoints, not mid-segment
         T-junctions; refusing reused sheets with sheet_used_more_than_once). KiCad joins a local label
         and a global label of the same text, so a rename

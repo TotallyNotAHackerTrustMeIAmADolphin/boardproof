@@ -698,3 +698,21 @@ def test_a_stale_reference_property_is_not_reported_as_a_part(root):
     _edit_symbol(root.parent / "sub.kicad_sch", "R3", stale)
     got = av.list_assembly_variants(str(root))
     assert got["ok"] is True and got["dnp_unknown"] == [] and got["status"] != "incomplete", got
+
+
+def test_list_is_incomplete_when_the_units_of_a_part_override_a_field_differently(root):
+    t = rename_fixture.tools()
+    assert t["add_symbols"](str(root), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 60.96, "ref": "U9", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 91.44, "ref": "U9", "value": "LM324", "unit": 2},
+    ])["status"] == "ok"
+    tree = W.load(root)
+    units = [s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == "U9"]
+    for sym, value in zip(units, ("A", "B"), strict=True):
+        (path,) = _paths_of(sym)
+        path.children.append(SExp.list("variant", SExp.list("name", W.string("FabA")),
+                                       SExp.list("field", SExp.list("name", W.string("Value")), SExp.list("value", W.string(value)))))
+    W.save(tree, root)
+
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete" and any("differing field" in r for r in got["incomplete_reasons"]), got

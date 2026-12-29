@@ -749,7 +749,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
                 raise SheetAuthoringError(
                     "write_not_verified",
                     f"the write failed ({failure}) and these files could NOT be restored and now hold the new names: {', '.join(not_restored)}; "
-                    "the other written files were restored to their original bytes",
+                    "the other written files were restored (sheets byte for byte, the project file to its values)",
                     restore_failed=not_restored) from failure
             raise
         result["written"] = True
@@ -839,6 +839,8 @@ def rename_net(
     result = _guarded(sch_path, root_sch, dry_run, plan)
     if result.get("ok") and dry_run:
         result["would_rename"] = result.pop("renamed")
+        if "updated_net_rules" in result:
+            result["would_update_net_rules"] = result.pop("updated_net_rules")
     return result
 
 
