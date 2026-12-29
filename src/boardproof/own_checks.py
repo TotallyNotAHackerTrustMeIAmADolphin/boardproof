@@ -453,14 +453,14 @@ class Run:
 
 # --- what did not run --------------------------------------------------------
 
-# Read-only tools for a board that are no kind here (what the gate itself runs through kicad-cli is the verdict).
+# Read-only tools for a board that are no kind here. The DRC tool is not among them: the gate itself runs DRC.
 NOT_PART: tuple[str, ...] = (
     "check_bom_against_lcsc", "check_changed_copper", "check_fab_rules", "check_symbol_flag_parity", "check_symbol_pins_vs_pads",
     "compare_board_revisions", "compare_copper_width", "compare_drc_results", "compare_footprints_to_library",
     "copilot_get_board_state", "diagnose_placement_congestion", "find_alignment_offsets", "find_copper_shorts",
     "find_floating_connections", "find_redundant_copper", "find_track_detours", "find_track_end_misses", "find_track_jogs",
     "find_track_width_changes", "find_zone_fill_pieces", "get_manufacturer_design_rules", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
-    "list_footprint_groups", "pcb_check_collisions", "pcb_check_manufacturability", "pcb_check_placement", "pcb_run_drc",
+    "list_footprint_groups", "pcb_check_collisions", "pcb_check_manufacturability", "pcb_check_placement",
     "pcb_get_design_rules", "pcb_validate_proposed_placements", "query_board_window", "report_clearance_coverage",
     "report_copper_resistance", "report_copper_width", "report_critical_nets", "report_mask_opening_distances",
     "report_measured_clearances", "report_mirror_pairs", "report_sense_pairs", "report_track_bundles", "report_zone_corners",

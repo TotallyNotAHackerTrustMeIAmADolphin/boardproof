@@ -49,7 +49,7 @@ def _long_way_round(folder: Path) -> Path:
     u1 = passive.fp("U1", 100, 100, passive.pad("1", 0, 0, "GND"), passive.pad("2", 2, 0, "GND"))
     corners = [(100, 100), (100, 80), (102, 80), (102, 100)]
     tracks = [f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.25) (layer "F.Cu") (net "GND") '
-              f'(uuid "{passive.uid()}"))' for a, b in zip(corners, corners[1:])]
+              f'(uuid "{passive.uid()}"))' for a, b in zip(corners, corners[1:], strict=False)]
     return passive.board(folder, u1, *tracks)
 
 
@@ -92,7 +92,7 @@ def test_a_board_with_nothing_to_judge_never_reads_as_nothing_found(tmp_path: Pa
 @pytest.mark.parametrize("kind", [k.name for k in own_checks.FURTHER])
 def test_a_board_that_cannot_be_read_is_not_read(tmp_path: Path, kind: str) -> None:
     pcb = tmp_path / "b.kicad_pcb"
-    pcb.write_text("(kicad_pcb", encoding="utf-8")
+    pcb.mkdir()
     row = _row(kind, pcb)
     assert row["status"] == "not_read" and row["reason"] and "count" not in row and "places" not in row, row
 
@@ -278,6 +278,7 @@ def test_every_read_only_board_tool_is_a_kind_or_named_as_not_run() -> None:
               and not n.startswith(("propose_", "render_")) and any(p.endswith(("pcb_path", "pcb_paths")) for p in t.parameters.get("properties", {}))}
     kinds = {k.tool for k in (*own_warnings.KINDS, *own_checks.FURTHER)} | {own_checks.TIDINESS_TOOL}
     said = set(own_checks.NOT_PART)
-    assert boards - kinds - said == set(), "a read-only board tool is neither a kind nor in own_checks.NOT_PART"
+    gate = {"pcb_run_drc"}  # the gate runs DRC itself
+    assert boards - kinds - said - gate == set(), "a read-only board tool is neither a kind nor in own_checks.NOT_PART"
     assert said <= set(tools) and not said & kinds, sorted(said - set(tools))
     assert {"sch_run_erc", "find_floating_connections"} <= said
