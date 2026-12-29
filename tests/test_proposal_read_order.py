@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import boardproof
-from boardproof import checkpoint, pour_step, property_rename, write_layer
+from boardproof import checkpoint, pour_step, project_rename, property_rename, verify_board, write_layer
 from tests import test_checkpoint, test_pour_step, test_rename_property
 from tests._fixture_copy import copy_fixture
 from tests.test_ratchets import _registered_tools
@@ -24,7 +24,7 @@ tools = test_rename_property.tools
 board = test_pour_step.board
 
 # Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what their confirm looks at.
-# Only the pour step compares a hash of what was read; the others can overwrite an edit made meanwhile.
+# Only the pour step compares a hash of what was read. What the others leave open: issue 776.
 OWN_STORE = {
     "propose_pour_step": "hashes the board before reading it (tested below)",
     "propose_route_with_freerouting": "no hash at the confirm: it only adds copper",
@@ -123,9 +123,46 @@ def test_a_board_edited_while_a_pour_is_planned_is_drift(board: Path, tmp_path: 
 
 def test_a_view_settings_file_kicad_cli_creates_during_the_planning_is_no_drift(tmp_path: Path) -> None:
     pcb = _any_board(tmp_path / "proj")
+    pcb.with_suffix(".kicad_prl").unlink()
     pending = checkpoint.Pending(clock=lambda: 0.0)
     with checkpoint.reading():
         checkpoint.mark_read(pcb)
-        pcb.with_suffix(".kicad_prl").touch()
+        pcb.with_suffix(".kicad_prl").touch()  # as kicad-cli does; the fixture's own one was removed before the read
         token = pending.issue(pcb, {})
     assert pending.claim(token, pcb, drift_reason="drift") == ({}, None)
+
+
+def _digested(monkeypatch) -> list[str]:
+    names: list[str] = []
+    real = checkpoint._digest
+    monkeypatch.setattr(checkpoint, "_digest", lambda path: names.append(path.name) or real(path))
+    return names
+
+
+def test_mark_tree_opens_no_file_of_a_folder_without_a_project(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "notes.txt").touch()
+    names = _digested(monkeypatch)
+    with checkpoint.reading():
+        checkpoint.mark_tree(tmp_path)
+    assert names == []
+
+
+def test_mark_tree_leaves_out_what_is_no_regular_file(tmp_path: Path, monkeypatch) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    (pcb.parent / "pipe").touch()  # stands for a pipe: opening a real one would wait for its writer
+    (pcb.parent / "plain").touch()
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: self.name != "pipe" and real(self))
+    names = _digested(monkeypatch)
+    with checkpoint.reading():
+        checkpoint.mark_tree(pcb.parent)
+    assert "plain" in names and "pipe" not in names
+
+
+def test_a_rename_of_a_project_over_the_size_limit_is_refused_before_it_is_hashed(tmp_path: Path, monkeypatch) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    monkeypatch.setattr(verify_board, "_MAX_COPY_BYTES", 10)
+    names = _digested(monkeypatch)
+    result = project_rename.propose_rename_project(str(pcb.parent), "other")
+    assert result["ok"] is False and result["code"] == "copy_failed", result
+    assert names == []

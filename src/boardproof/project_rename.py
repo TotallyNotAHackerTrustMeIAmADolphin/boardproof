@@ -626,9 +626,15 @@ def propose_rename_project(path: str, new_name: Any) -> dict[str, Any]:
 
 
 def _propose(path: str, new_name: Any) -> dict[str, Any]:
+    from boardproof import verify_board
+
     if isinstance(path, str) and path:  # anything else is refused by name by the plan
         given = Path(path)
-        checkpoint.mark_tree(given if given.is_dir() else given.parent)
+        folder = given if given.is_dir() else given.parent
+        if any(folder.glob("*.kicad_pro")):
+            if verify_board._directory_size(folder) > verify_board._MAX_COPY_BYTES:  # before every file of it is hashed
+                raise _refuse("copy_failed", "the project folder is too large to copy for the check; nothing was written")
+            checkpoint.mark_tree(folder)
     plan = _make_plan(path, new_name)
     project = plan.folder / (plan.old + ".kicad_pro")
     payload: dict[str, Any] = {"new": plan.new}
