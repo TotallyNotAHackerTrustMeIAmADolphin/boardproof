@@ -192,12 +192,15 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     section = _finish(pcb, result)
     assert _hashes(pcb.parent) == before
     rows = {r["kind"]: r for r in section["kinds"]}
-    assert set(rows) == {"collinear_joint", "duplicate_track", "tidiness", *own_checks.IGNORED_CHECKS,
-                         *(k.name for k in own_checks.FURTHER)}
+    named = [*section.get("without_finding", []), *section.get("nothing_to_check", {}), *section.get("in_kicad_lists", [])]
+    assert sorted([*rows, *named]) == sorted(["collinear_joint", "duplicate_track", "tidiness", *own_checks.IGNORED_CHECKS,
+                                              *(k.name for k in own_checks.FURTHER)]), section
+    assert not set(rows) & set(named) and section["kinds"][0]["count"]  # a finding first
     assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
     assert set(section["not_run"]) <= {"failed", "cut_off_by_time", "not_started_here", "not_part_of_this_tool"}
-    short = own_warnings.shorten(section)
-    assert short["kinds"][0]["count"] and "tuning_profile_track_geometries" in short["nothing_to_check"], short
+    assert "tuning_profile_track_geometries" in section["nothing_to_check"], section
+    # with nothing over five places the short answer is the whole section: no file with a "complete" answer is needed
+    assert own_warnings.shorten(section) == section
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
     assert any("via_in_pad: pad U1.9" in e and "solder" in e for e in said), said
 

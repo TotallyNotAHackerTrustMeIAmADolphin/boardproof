@@ -88,19 +88,12 @@ def read(pcb_path: str | Path) -> dict[str, Any]:
 
 def shorten(section: dict) -> dict:
     """The section of the short answer: the first places of each kind, with the number left out."""
-    kinds: list[dict] = []
-    full = "not_run" in section  # the tool's section: kinds with a finding first, those without one by name only
-    quiet: dict[str, list[str]] = {}
-    for row in sorted(section["kinds"], key=lambda r: not r.get("count")) if full else section["kinds"]:
-        name = {"nothing_to_check": "nothing_to_check", "in_kicad_lists": "in_kicad_lists",
-                **({"read": "without_finding"} if row.get("count") == 0 else {})}.get(row["status"])
-        if full and name:
-            quiet.setdefault(name, []).append(row["kind"])
-            continue
+    kinds = []
+    for row in section["kinds"]:
         row = dict(row)
         for name in ("places", "unproven"):
             if len(row.get(name, [])) > FIRST_PLACES:
                 row[f"{name}_left_out"] = len(row[name]) - FIRST_PLACES
                 row[name] = row[name][:FIRST_PLACES]
         kinds.append(row)
-    return {**section, "kinds": kinds, **quiet}
+    return {**section, "kinds": kinds}

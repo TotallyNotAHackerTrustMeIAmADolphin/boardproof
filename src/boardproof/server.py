@@ -182,9 +182,9 @@ def build_server() -> MCPServer:
         (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,
         tuning_profile_track_geometries: run with severity warning on a scratch copy, they enter no KiCad list and no pin) and
         tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
-        words: nothing_to_check (no such item on the board), in_kicad_lists (the project has that KiCad check on). The short
-        answer names rows without a finding in without_finding, nothing_to_check and in_kicad_lists; detail=true lists every
-        row. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 10 s, at
+        words: nothing_to_check (no such item on the board), in_kicad_lists (the project has that KiCad check on). Of these
+        further kinds, kinds holds a row only for one with a finding or not fully read; the others are named in
+        without_finding, nothing_to_check (with why) and in_kicad_lists. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 10 s, at
         most 60 s) after the verdict; no call waits for tidiness alone, which is ended as soon as the rest is there. Of
         tidiness only mini_diagonals, part_rows, part_pairs, width_changes, via_lines and detours run here. not_run names what
         did not run: cut_off_by_time, failed, switched_off, not_started_here (the other tidiness checks: call
@@ -254,7 +254,7 @@ def build_server() -> MCPServer:
                 pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
                 time_limit_s=time_limit_s, **by_path,
             )
-            result[own_warnings.KEY] = further.finish(result[own_warnings.KEY])  # beside the finished verdict
+            result[own_warnings.KEY] = further.finish(result.get(own_warnings.KEY) or {"kinds": []})  # beside the finished verdict
             result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside

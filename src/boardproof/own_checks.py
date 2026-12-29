@@ -497,7 +497,7 @@ NOT_PART: tuple[str, ...] = (
 
 
 def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> dict[str, Any]:
-    rows = [*section["kinds"], *rows]
+    first, further, rows = section["kinds"], rows, [*section["kinds"], *rows]
     not_run: dict[str, Any] = {}
     cut = [r["kind"] for r in rows if str(r.get("reason", "")).startswith("cut off by time")]
     if cut:
@@ -513,8 +513,16 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> di
     states = {"read" if r["status"] in ("read", "nothing_to_check", "in_kicad_lists") else r["status"] for r in rows}
     status = states.pop() if len(states) == 1 else "partly_read"
     count = sum(r.get("count", 0) for r in rows)
-    return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": rows, "not_run": not_run,
-            "note": section.get("note", own_warnings.NOTE)}
+    # a further kind that found nothing is named, not listed as a row; rows with a finding come first
+    empty = [r for r in further if r["status"] == "read" and r.get("count") == 0]
+    none_there = {r["kind"]: r["reason"] for r in further if r["status"] == "nothing_to_check"}
+    on = [r["kind"] for r in further if r["status"] == "in_kicad_lists"]
+    named = {r["kind"] for r in empty} | set(none_there) | set(on)
+    kinds = sorted((r for r in [*first, *further] if r["kind"] not in named), key=lambda r: not r.get("count"))
+    return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": kinds,
+            **({"without_finding": [r["kind"] for r in empty]} if empty else {}),
+            **({"nothing_to_check": none_there} if none_there else {}), **({"in_kicad_lists": on} if on else {}),
+            "not_run": not_run, "note": section.get("note", own_warnings.NOTE)}
 
 
 if __name__ == "__main__":
