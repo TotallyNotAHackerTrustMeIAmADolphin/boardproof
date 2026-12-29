@@ -188,6 +188,18 @@ def open_counts(report: dict, root: Any) -> dict:
     return {"open_total": len(report["unconnected_items"]), "open_by_net": dict(sorted(by_net.items()))}
 
 
+def open_items(report: dict, root: Any, nets: set[str]) -> list[dict]:
+    """Each unconnected item of ``kicad-cli`` on one of ``nets`` (or on no single net), with the pads and other
+    items the report names at its ends."""
+    names = report_nets.BoardNets.of_board(root)
+    found = []
+    for entry in report["unconnected_items"]:
+        net = names.of_entry(entry)
+        if net is None or net in nets:
+            found.append({"net": net or UNNAMED_NET, "items": [i.get("description") for i in entry.get("items", [])]})
+    return found
+
+
 def pads_in_keepouts(root: Any, nets: set[str]) -> list[dict]:
     """The SMD pads of ``nets`` whose whole copper lies inside a rule area that forbids tracks on their layer."""
     import shapely

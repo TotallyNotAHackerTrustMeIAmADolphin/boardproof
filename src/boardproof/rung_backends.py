@@ -167,7 +167,7 @@ def _freerouting_probe() -> tuple[str | None, str | None]:
     except routing_toolset.FreeroutingError as exc:
         return str(exc), None
     try:
-        with routing_toolset.freerouting_sandbox() as sandbox, routing_toolset.offline_jvm() as (offline, env):
+        with routing_toolset.freerouting_sandbox() as sandbox, routing_toolset.offline_jvm() as (offline, env, _dropped):
             args = routing_toolset.freerouting_command(java, jar, sandbox, "-help")
             args[1:1] = offline
             proc = subprocess.run(

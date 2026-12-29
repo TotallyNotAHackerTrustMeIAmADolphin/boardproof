@@ -1116,22 +1116,22 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
 
 @contextmanager
 def offline_jvm():
-    """``(java_flags, env)`` under which a Freerouting process reaches no server (issue 766).
+    """``(java_flags, env, dropped)`` under which a Freerouting process reaches no server (issue 766).
 
     Freerouting 2.5.0 asks ``api.github.com`` for a newer release on every start and has no switch for that. An
     HTTP proxy on a port that is bound here and never listens refuses the request. Freerouting copies
     ``NO_PROXY`` over ``http.nonProxyHosts`` whatever the command line says, and ``_JAVA_OPTIONS`` overrides the
-    command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` that names a proxy and no
-    ``FREEROUTING__NETWORK__*`` setting."""
+    command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` and no ``FREEROUTING__*``
+    setting. ``dropped`` names the last two kinds where the caller had set them, so no run loses them silently."""
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]
         flags = [f"-D{scheme}.proxy{key}={value}" for scheme in ("http", "https")
                  for key, value in (("Host", "127.0.0.1"), ("Port", port))]
-        env = {k: v for k, v in os.environ.items()
-               if not (k.upper().endswith("_PROXY") or k.upper().startswith("FREEROUTING__NETWORK")
-                       or (k.upper() == "_JAVA_OPTIONS" and "proxy" in v.lower()))}
-        yield [*flags, "-Dhttp.nonProxyHosts="], env
+        dropped = sorted(k for k, v in os.environ.items()
+                         if v and (k.upper() == "_JAVA_OPTIONS" or k.upper().startswith("FREEROUTING__")))
+        env = {k: v for k, v in os.environ.items() if not (k.upper().endswith("_PROXY") or k in dropped)}
+        yield [*flags, "-Dhttp.nonProxyHosts="], env, dropped
 
 
 def decode_jvm_output(data: bytes | None) -> str:
@@ -1256,7 +1256,7 @@ def run_freerouting(
         options += ["-is", selection_strategy]
     options += router_options
     started = time.monotonic()
-    with freerouting_sandbox() as sandbox, offline_jvm() as (offline_flags, env):
+    with freerouting_sandbox() as sandbox, offline_jvm() as (offline_flags, env, dropped):
         args = freerouting_command(java, jar, sandbox, *options)
         args[1:1] = offline_flags
         try:
@@ -1272,7 +1272,10 @@ def run_freerouting(
             f"Freerouting did not produce {ses_output_path} (exit {proc.returncode}):\n"
             f"stdout: {stdout}\nstderr: {stderr}"
         )
-    return {**_parse_freerouting_log(f"{stdout}\n{stderr}"), "java": java_report(java)}
+    note = {"environment_dropped": dropped,
+            "environment_note": "these variables were not passed to Freerouting, so that the run reaches no server "
+                                "and starts from the router's defaults"} if dropped else {}
+    return {**_parse_freerouting_log(f"{stdout}\n{stderr}"), "java": java_report(java), **note}
 
 
 # ---------------------------------------------------------------------------
@@ -2710,7 +2713,13 @@ def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: 
     if _board_digest(path) != snapshot["source_sha256"]:
         raise BoardChangedDuringRouting(f"{path} changed while it was being routed: route it again")
 
-    open_nets = {n for stage in stages for n in stage} & set(report["open_by_net"])
+    named = {n for stage in stages for n in stage}
+    still_open = staged_routing.open_items(after, write_layer.load(scratch), named)
+    result.update(open_connections_of_named_nets=still_open[:50], open_connections_of_named_nets_count=len(still_open))
+    if any(s["fanout_stage"] != "on" for s in result["stages"]):
+        result["fanout_note"] = ("the SMD fanout stage was off (it routes nets no stage names), so SMD pads a whole-board "
+                                 "run would reach can stay open: open_connections_of_named_nets names them")
+    open_nets = named & set(report["open_by_net"])
     try:
         result["open_pads_in_keepouts"] = staged_routing.pads_in_keepouts(write_layer.load(scratch), open_nets)
     except Exception as exc:  # noqa: BLE001 - the answer says it was not checked, never that there is none
@@ -3324,7 +3333,8 @@ def build(mcp: MCPServer) -> list[str]:
         cannot be split, or a net that is not in the DSN, is `status: incomplete` naming it.
 
         `open_before`, each stage's `open_total` / `open_by_net` and `open_after` are kicad-cli DRC's
-        unconnected items. `open_pads_in_keepouts` names SMD pads of still open nets that lie wholly
+        unconnected items; `open_connections_of_named_nets` names the pads at their ends (up to 50), and
+        `fanout_note` says when the SMD fanout stage was off. `open_pads_in_keepouts` names SMD pads of still open nets that lie wholly
         inside a rule area forbidding tracks. `pair_rules` names pairs and custom rules the router did
         not get; each stage's `ses_import` counts what KiCad did not import. Router flags and
         requirements (jar, Java 25, KiCad Python) are those of propose_route_with_freerouting;

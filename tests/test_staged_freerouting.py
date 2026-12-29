@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -145,8 +146,11 @@ def test_two_stages_route_only_their_nets_keep_clearances_and_count_as_kicad_cli
     assert _nets_of(_copper(alone / board.name) - before) == {"SIGA"}
     assert len(_drc(alone / board.name)["unconnected_items"]) == first["open_total"] == 4
 
+    nodes = Counter(c.to_string() for c in write_layer.load(board).children if not c.is_atom)
     done = confirm(board, result)
     assert done["status"] == "confirmed", done
+    # no item the board had is changed or gone, on any net
+    assert not nodes - Counter(c.to_string() for c in write_layer.load(board).children if not c.is_atom)
     added = _copper(board) - before
     assert _nets_of(added) == {"SIGA", "VCC", "SIGD"}
     assert not before - _copper(board)  # the routed GND and the SIGB stub are as they were
@@ -181,6 +185,10 @@ def test_a_stage_on_an_smd_board_adds_copper_only_on_its_nets(smd_board):
     result = propose(smd_board, [["SIG1", "SIG2"]])
     assert result["status"] == "pending_confirmation", result
     assert result["stages"][0]["fanout_stage"].startswith("off")
+    assert "fanout stage was off" in result["fanout_note"]
+    named = result["open_connections_of_named_nets"]
+    assert len(named) == result["open_connections_of_named_nets_count"]
+    assert len(named) == sum(result["open_after"]["open_by_net"].get(n, 0) for n in ("SIG1", "SIG2"))
     assert confirm(smd_board, result, acknowledge_router_flags=True)["status"] == "confirmed"
     assert _nets_of(_copper(smd_board) - before) == {"SIG1", "SIG2"}
 
@@ -201,10 +209,24 @@ def test_the_fanout_stage_left_on_is_refused_because_it_routes_skipped_nets(smd_
 
 @needs_freerouting
 @needs_kicad_python
-def test_a_routed_copy_that_lost_copper_is_refused(board, monkeypatch):
-    imported = routing_toolset.import_ses_with_kicad
-    monkeypatch.setattr(routing_toolset, "import_ses_with_kicad",
-                        lambda *a: {**imported(*a), "removed_copper": 1})
+@pytest.mark.parametrize("damage", ["moved", "removed"])
+def test_a_routed_copy_that_changed_or_lost_existing_copper_is_refused(board, monkeypatch, damage):
+    """The real import, then one existing segment of the routed copy damaged before it is compared."""
+    specctra = routing_toolset.run_kicad_specctra
+
+    def damaged(command, *args, **kwargs):
+        report = specctra(command, *args, **kwargs)
+        if command == "import":
+            root = write_layer.load(args[0])
+            stub = next(c for c in root.children if not c.is_atom and c.name == "segment")
+            if damage == "removed":
+                root.remove(stub)
+            else:
+                write_layer.set_number(stub.find("width"), 0, 0.3)
+            write_layer.save(root, args[0])
+        return report
+
+    monkeypatch.setattr(routing_toolset, "run_kicad_specctra", damaged)
     result = propose(board, [["SIGA"]])
     assert (result["status"], result["code"]) == ("refused", "existing_copper_removed"), result
 
@@ -306,6 +328,8 @@ def test_an_open_smd_pad_inside_a_tracks_keepout_is_named_with_the_reason(tmp_pa
     result = propose(pcb, [["SIG"]])
     assert result["status"] == "pending_confirmation", result
     assert result["open_after"]["open_by_net"] == {"SIG": 1}
+    (open_one,) = result["open_connections_of_named_nets"]
+    assert any("R1" in item for item in open_one["items"]), open_one
     (pad,) = result["open_pads_in_keepouts"]
     assert (pad["pad"], pad["net"], pad["layer"]) == ("R1.1", "SIG", "F.Cu")
     assert "forbids tracks" in pad["reason"]
@@ -352,14 +376,24 @@ def test_a_run_reaches_no_server_even_with_no_proxy_naming_github(board, tmp_pat
     assert "clienthello" not in output[-1]
 
 
-def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy(monkeypatch):
-    for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Dhttps.proxyHost=p"),
-                        ("FREEROUTING__NETWORK__PROXY", "p"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
+def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy_and_names_it(monkeypatch):
+    for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Xss2m"),
+                        ("FREEROUTING__ROUTER__X", "1"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
         monkeypatch.setenv(name, value)
-    with routing_toolset.offline_jvm() as (flags, env):
+    with routing_toolset.offline_jvm() as (flags, env, dropped):
         assert "-Dhttp.nonProxyHosts=" in flags and "-Dhttps.proxyHost=127.0.0.1" in flags
-        assert not {"NO_PROXY", "https_proxy", "_JAVA_OPTIONS", "FREEROUTING__NETWORK__PROXY"} & set(env)
+        assert not {"NO_PROXY", "https_proxy", "_JAVA_OPTIONS", "FREEROUTING__ROUTER__X"} & set(env)
         assert env["JAVA_TOOL_OPTIONS"] == "-Xmx1g" and env["PATH"] == os.environ["PATH"]
+    assert dropped == ["FREEROUTING__ROUTER__X", "_JAVA_OPTIONS"]
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_run_result_names_the_variables_it_dropped(board, tmp_path, monkeypatch):
+    monkeypatch.setenv("_JAVA_OPTIONS", "-Xss2m")
+    export = routing_toolset.export_dsn_with_kicad(board, tmp_path / "dsn")
+    log = routing_toolset.run_freerouting(export["dsn_path"], tmp_path / "b.ses", max_passes=1, timeout=120)
+    assert log["environment_dropped"] == ["_JAVA_OPTIONS"] and log["environment_note"]
 
 
 # --- refusals that need no run --------------------------------------------------------------------
