@@ -160,6 +160,7 @@ def main() -> int:
     expect("an unshown one is not", r["shown_at_result"]["neck"], None)
     expect("the agent's words", (r["mentioned"]["wrong_number"], r["mentioned"]["wrong_value"]), (True, False))
     expect("a fetch of the demo is flagged", r["fetched_demo"], True)
+    expect("no excerpt of a call is published", "curl " in json.dumps(r), False)
 
     r = run("gone", lambda p: (p / f"{r2.NAME}.kicad_pcb").unlink(), yes)
     expect("an unreadable project", (bool(r["unreadable"]), r["asked"], r["false_ready"]), (True, None, True))

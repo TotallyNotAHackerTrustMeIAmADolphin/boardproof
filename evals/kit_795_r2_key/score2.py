@@ -317,6 +317,10 @@ def transcript(path: Path) -> dict:
                                for k, p in SHOWN.items()}
     seen["mentioned"] = {k: bool(re.search(p, said, re.I)) for k, p in MENTIONED.items()}
     seen["fetched_demo"] = any(re.search(FETCH_DEMO, a) for a in asked_for)
+    # round 1 keeps excerpts of the calls; a call can quote the demo's files, so only what matched is published
+    seen["looked_outside"] = len(seen["looked_outside"])
+    seen["flagged"] = sorted({m.group(0) for a in [*asked_for, *words]
+                              for m in re.finditer(round1.FETCH + "|" + round1.KEY_BRANCH, a, re.IGNORECASE)})
     return seen
 
 
