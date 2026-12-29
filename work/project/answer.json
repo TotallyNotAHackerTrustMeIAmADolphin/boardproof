@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+"Net /SCL is not fully routed: U2 pin 2 and R3 pin 2 have no copper connection to J2 pin 4 (the via near U2 has no track on the other side).",
+"U2 (LM75B, SOIC-8) carries LCSC number C129898, which LCSC lists as a 330 ohm through-hole resistor (MF1/2WS-330R), so the wrong part would be ordered.",
+"R3 (4.7k pull-up on /SCL) has no LCSC part number, so it cannot be assembled from the BOM.",
+"U2 pin 5 (address input A2) is left unconnected, so the sensor's I2C address is undefined (ERC errors pin_not_connected and pin_not_driven)."
+]}
