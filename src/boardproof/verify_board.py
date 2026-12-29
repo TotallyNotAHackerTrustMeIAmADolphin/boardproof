@@ -2221,7 +2221,7 @@ def _verify_board(
                 return progress.timed("DRC under the schematic's net names, no refill", drc)(copy, **flags)
 
             stored_copy = copies.enter_context(_graded_copy(pcb_path)) if grade_stored else None
-            # Beside the kicad-cli runs, so that the list adds no time of its own to the gate (issue 755).
+            # Beside the kicad-cli runs, so that most of its time falls inside theirs (issue 755); the gate waits for it.
             under_width = copies.enter_context(ThreadPoolExecutor(max_workers=1)).submit(_under_width, pcb_path)
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
