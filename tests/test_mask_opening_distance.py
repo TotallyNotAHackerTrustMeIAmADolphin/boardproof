@@ -275,6 +275,20 @@ def test_an_opening_or_a_copper_item_that_cannot_be_read_is_incomplete(tmp_path:
         assert out["status"] == "incomplete" and kinds <= named, (name, out["unread"])
 
 
+def test_a_refill_that_saves_nothing_is_incomplete(tmp_path: Path, monkeypatch) -> None:
+    from boardproof import verify_board
+
+    monkeypatch.setattr(verify_board, "kicad_refill_in_place", lambda *_a, **_k: {})
+    out = mask_opening_distance.report_mask_opening_distances(make(tmp_path, [zone(20, 20, 24, 24)]))
+    assert out["status"] == "incomplete" and "saved nothing" in out["reason"], out
+
+
+def test_a_board_with_variants_is_read(tmp_path: Path) -> None:
+    pcb = make(tmp_path, ['(variants (variant (name "A")))', pad("M1", 45, 40), upright(46)])
+    out = mask_opening_distance.report_mask_opening_distances(pcb)
+    assert out["status"] == "measured" and out["unread"] == [], out
+
+
 def test_a_tenting_form_and_a_footprint_via_that_are_not_read() -> None:
     for token in ("(tenting bogus)", "(tenting (front maybe))", "(tenting (top yes))", "(tenting none) (tenting none)"):
         with pytest.raises(ValueError):

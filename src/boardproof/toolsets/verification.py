@@ -1904,7 +1904,8 @@ def build(mcp: MCPServer) -> list[str]:
         Status: findings (a bare or below_min row), none_found (min_mm given, no row below it), measured (no min_mm, no
         bare row), incomplete (something was not read, or what was read and KiCad's own plot of the openings differ;
         unread names it, never read this as none found), error (bad input). Zone copper is the stored fill and what a
-        refill of a scratch copy adds to it (a row says so), so a stale fill hides nothing.
+        refill of a scratch copy adds to it (a row says so), so a stale fill of a board zone hides
+        nothing; a zone inside a footprint counts with its stored fill alone.
         rows holds the first 50 unless detail=true. Pads and copper graphics or texts are not compared (not_checked).
         Needs kicad-cli. Not a DRC run and not verify_board.
         """

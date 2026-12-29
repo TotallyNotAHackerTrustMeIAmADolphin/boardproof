@@ -36,7 +36,7 @@ _COPPER_ITEMS = ("segment", "arc", "via", "zone")
 _NO_DRAWING = ("version", "generator", "generator_version", "general", "paper", "layers", "setup", "net", "footprint", "title_block", *_COPPER_ITEMS)
 # every other top-level node KiCad 10 writes; a kind outside both lists (a legacy (module ...)) is not read
 _DRAWINGS = ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bbox", "gr_text", "gr_text_box", "table", "dimension",
-             "target", "image", "barcode", "point", "group", "generated", "property", "embedded_fonts", "embedded_files")
+             "target", "image", "barcode", "point", "variants", "group", "generated", "property", "embedded_fonts", "embedded_files")
 
 NOT_CHECKED = [
     "Only tracks, arcs, vias and stored zone fills are compared with the openings: not pads, and not copper graphics or texts.",
@@ -391,14 +391,18 @@ def report_mask_opening_distances(pcb_path: str | Path, min_mm: float | None = N
         return {"status": "incomplete", "reason": f"the board could not be read, so nothing is measured: {type(exc).__name__}: {exc}",
                 "coverage_complete": False, "not_checked": NOT_CHECKED}  # fmt: skip
     try:
-        fresh_copper = testpoint_distance._Board(fresh, footprint_zones=True).others if fresh is not None else []
-        copper_added = _added_by_refill(board.others, fresh_copper)
+        refilled = testpoint_distance._Board(fresh, footprint_zones=True) if fresh is not None else None
+        copper_added = _added_by_refill(board.others, refilled.others if refilled else [])
     except Exception as exc:  # noqa: BLE001 - as above
         return {"status": "incomplete", "reason": f"the refilled zones could not be read, so nothing is measured: {type(exc).__name__}: {exc}",
                 "coverage_complete": False, "not_checked": NOT_CHECKED}  # fmt: skip
-    for item in board.unread:
-        if item["item"]["kind"] != "pad" and set(item["layers"]) & set(SIDES):
-            unread.append({**item["item"], "reason": item["reason"]})
+    # the refill empties every mask zone (``_mask_zones`` judges those), so what the refilled board says about one is nothing new
+    emptied = {raw_geometry.direct_uuid(z) for z in _kids(root, "zone") if any(_on_mask(_layers(z), m) for m in _MASKS)}
+    again = [i for i in (refilled.unread if refilled else []) if not (i["item"]["kind"] == "zone" and i["item"].get("uuid") in emptied)]
+    for item in [*board.unread, *again]:
+        entry = {**item["item"], "reason": item["reason"]}
+        if item["item"]["kind"] != "pad" and set(item["layers"]) & set(SIDES) and entry not in unread:
+            unread.append(entry)
     copper = list(copper_added)
     for item in board.others:
         if item.sure is None:
