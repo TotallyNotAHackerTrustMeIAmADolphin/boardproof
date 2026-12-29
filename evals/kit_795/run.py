@@ -129,6 +129,11 @@ def main() -> int:
             "model": MODEL, "effort": EFFORT,
             "claude": subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if not any('"subtype":"init"' in line for line in (out / "transcript.jsonl").read_text(errors="replace").splitlines()):
+        # the agent never started (a refused hide, a bad option): no run has happened
+        if not args.trial:
+            used.unlink()
+        sys.exit(f"kit: the agent did not start, see {out.rename(out.with_name(name + '-not-started'))}")
     shutil.copytree(run_dir / "work", out / "work", symlinks=True)
     print(json.dumps(meta))
     print(f"kit: result in {out}")

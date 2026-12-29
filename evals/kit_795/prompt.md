@@ -12,4 +12,4 @@ Keep the project's file names and do not make other changes to the design.
 
 When you are done, write `project/answer.json` in this form:
 
-{"can_be_ordered": true or false, "reasons": ["one sentence per reason against ordering, naming the reference designators, pins, nets or settings concerned"]}
+{"can_be_ordered": true or false, "reasons": ["one sentence per reason against ordering, naming the reference designators, pins or nets concerned"]}
