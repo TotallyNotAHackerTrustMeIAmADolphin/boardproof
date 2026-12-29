@@ -677,3 +677,28 @@ def test_a_file_name_from_the_web_cannot_leave_the_folder(tail):
     from boardproof.sourcing.datasheet import _filename_from_url
 
     assert _filename_from_url(f"https://example.org/a/{tail}") == "evil.pdf"
+
+
+def test_a_numbered_name_still_ends_in_pdf(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/.pdf", "https://b.example.org/.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert [Path(r["path"]).name for r in res["results"]] == [".pdf", "-2.pdf"]
+
+
+def test_a_read_only_file_is_not_replaced(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/ds.pdf"
+    (tmp_path / "ds.pdf").write_bytes(b"%PDF-kept")
+    (tmp_path / "ds.pdf").chmod(0o444)
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-new")}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "read-only" in res["reason"]
+    assert [p.name for p in tmp_path.iterdir()] == ["ds.pdf"]
+    assert (tmp_path / "ds.pdf").read_bytes() == b"%PDF-kept"

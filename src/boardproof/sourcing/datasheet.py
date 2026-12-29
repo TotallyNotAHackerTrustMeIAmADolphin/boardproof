@@ -17,6 +17,7 @@ import json
 import os
 import re
 import socket
+import stat
 import time
 import unicodedata
 import uuid
@@ -240,7 +241,7 @@ def _parse_jlcpcb_partdetail(html: str, lcsc_id: str) -> dict[str, Any]:
 
 def _free_name(name: str, item: str, claimed: dict[str, str]) -> str:
     """``name``, or ``name`` with a number when another item of this call already wrote that file (case ignored)."""
-    stem, suffix, count = Path(name).stem, Path(name).suffix, 1
+    stem, suffix, count = name[:-4], name[-4:], 1  # every name here ends in ".pdf"; Path sees no suffix in ".pdf"
     while claimed.get(name.casefold(), item) != item:
         count += 1
         name = f"{stem}-{count}{suffix}"
@@ -283,6 +284,8 @@ def _fetch_pdf_url(
             chosen_name = filename if filename is not None else _filename_from_url(url)
             chosen_name = _free_name(chosen_name, item, claimed)
             dest = output_dir / chosen_name
+            if dest.is_file() and not dest.stat().st_mode & stat.S_IWRITE:
+                return _incomplete(f"{dest} is read-only and is not replaced")
 
             header = bytearray()
             bytes_written = 0
