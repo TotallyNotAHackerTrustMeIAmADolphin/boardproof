@@ -4215,3 +4215,18 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 753: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule (bga_fanout), so Eurocircuits class derivation picks the tighter custom rule over the project clearance. The write layer has no .kicad_dru kind."
+
+[[commit]]
+file = "placement_drc_gate.py"
+function = "Gate.check"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(self.src, self.pcb)'''
+note = "Issue 761: copies the board INTO the gate's own TemporaryDirectory, where the proposed places are written and kicad-cli judges them; the copy is thrown away and the caller's board is only read."
+
+[[test_kicad_write]]
+file = "test_passive_placement.py"
+function = "_rules"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 761: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one rule, to check that the DRC gate refuses what the rule forbids or hides. The write layer has no .kicad_dru kind."

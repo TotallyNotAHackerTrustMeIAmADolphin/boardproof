@@ -19,9 +19,9 @@ import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Any
 
 from boardproof import (
+    board_groups,
     checkpoint,
     drc_compare,
     drc_limits,
@@ -68,12 +68,8 @@ def _settings_problems(src: Path) -> list[str]:
     return problems
 
 
-def _uuids_of(node: Any) -> set[str]:
-    return {str(n.values[0]) for n in node.iter_all() if not n.is_atom and n.name in ("uuid", "tstamp") and n.values}
-
-
 def _named(finding: dict) -> set[str]:
-    return {str(i.get("uuid")) for i in finding.get("items", [])}
+    return {drc_compare._as_one(str(i.get("uuid"))) for i in finding.get("items", [])}
 
 
 def _measure(pcb: Path) -> dict:
@@ -139,10 +135,12 @@ class Gate:
         shutil.copyfile(self.src, self.pcb)
         placement_anchor.write_positions(self.pcb, positions)
         after = self._run(self.pcb)
-        owners: dict[str, str] = {}
-        for node in write_layer.load(self.pcb).children:
-            if not node.is_atom and node.name == "footprint" and (ref := raw_geometry.reference_of(node)) in positions:
-                owners |= dict.fromkeys(_uuids_of(node), ref)
+        owners = {
+            uid: ref
+            for uid, found in board_groups.holders(write_layer.load(self.pcb)).items()
+            for top, _node in found
+            if top.name == "footprint" and (ref := raw_geometry.reference_of(top)) in positions
+        }
         blocked: dict[str, set[str]] = {}
         rest: dict[str, list] = {"before": [], "after": []}
         for label, run in (("before", self.before), ("after", after)):
