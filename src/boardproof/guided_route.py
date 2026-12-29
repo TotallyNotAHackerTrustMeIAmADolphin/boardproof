@@ -89,6 +89,9 @@ _HOLE_MARGIN_MM = 0.001  # covers the chord error of a buffered circle
 _UNCHANGED_BY_COPPER = ("lib_footprint_issues", "lib_footprint_mismatch")
 # Checks of a footprint alone, which new copper cannot change. Every other check KiCad lists as ignored is judged as a warning.
 _FOOTPRINT_CHECKS = frozenset({"missing_courtyard", "footprint_filters_mismatch", "footprint_type_mismatch", *_UNCHANGED_BY_COPPER})
+# Findings of silk and text that no track or via takes part in, so a list of them at KiCad's limit hides nothing new.
+# silk_over_copper is judged: a via with a mask opening can cause one.
+_TEXT_ONLY = ("silk_edge_clearance", "text_height", "text_thickness", "mirrored_text_on_front_layer", "nonmirrored_text_on_back_layer")
 _ROUTE_KEYS = frozenset({"net", "start", "end", "waypoints", "layers", "width_mm", "start_direction"})
 
 
@@ -878,6 +881,16 @@ def _verify_written(
     return mismatches
 
 
+def _exempt(pcb: Path) -> tuple[str, ...]:
+    """The finding kinds of ``pcb`` that new copper cannot change. ``silk_overlap`` is one only while KiCad tests silk against
+    silk alone: a silk clearance above 0, of the project or of a custom rule, makes it test tracks and vias too."""
+    kinds = (*_UNCHANGED_BY_COPPER, *_TEXT_ONLY)
+    clearances = changed_copper.PairClearances(pcb, incomplete := [])
+    silk = board_rules._constraint_before(clearances.data, "min_silk_clearance")[0]
+    ruled = any(c.kind == "silk_clearance" for r in clearances.rules for c in r.constraints)
+    return kinds if incomplete or ruled or silk not in (None, 0) else (*kinds, "silk_overlap")
+
+
 def _ignored(report: dict) -> list[str]:
     """The checks ``report`` did not run and that copper can violate."""
     listed = report.get("ignored_checks") or []
@@ -895,6 +908,7 @@ def _measure(pcb: Path, drc: Any) -> dict[str, dict[str, Any]]:
         copy = checkpoint.copy_project(pcb, Path(tmp) / "judged", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
         root = write_layer.load(copy)
         zones = any(not n.is_atom and n.name == "zone" for n in root.children)
+        exempt = _exempt(copy)
         for state, refill in (("stored", False), ("refilled", True)):
             if refill and not zones:
                 continue
@@ -911,7 +925,7 @@ def _measure(pcb: Path, drc: Any) -> dict[str, dict[str, Any]]:
                         "incomplete", f"KiCad still ignores the check(s) {', '.join(left)}, so the copper cannot be proven"
                     )
             measured[state] = {
-                "run": drc_compare.judged_run(report, copy, root, warnings=True, exempt=_UNCHANGED_BY_COPPER),
+                "run": drc_compare.judged_run(report, copy, root, warnings=True, exempt=exempt),
                 "unconnected": net_groups.open_links(report, copy, root, refill),
             }
     return measured
@@ -987,7 +1001,7 @@ def _proof_problems(
         "clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
         "drc_before": _shown(before),
         "drc_after": _shown(after),
-        "note": "kicad-cli DRC counts (findings of every severity except the footprint-library ones) on the stored and, where the board has a zone, the refilled zone fill before and after guided routing; not a verdict on the board and not verify_board.",
+        "note": "kicad-cli DRC counts (findings of every severity except the footprint-library ones and the silk and text ones that copper cannot change) on the stored and, where the board has a zone, the refilled zone fill before and after guided routing; not a verdict on the board and not verify_board.",
     }
     return problems, shown
 

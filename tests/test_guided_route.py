@@ -1288,3 +1288,31 @@ def test_a_net_that_only_a_track_carries_is_known(tmp_path: Path) -> None:
     pcb = _kicad10(make_board(tmp_path, extra_nodes=('(net 3 "THIRD")', track)))
     with pytest.raises(checkpoint.Failed, match="belongs to net 'SIG', not 'THIRD'"):
         _plan(pcb, net="THIRD")
+
+
+# --- warning lists at KiCad's limit ----------------------------------------------------------
+
+
+def _many(kind: str) -> Any:
+    def drc(_path: Path, **_kwargs: Any) -> dict:
+        entry = {"type": kind, "severity": "warning", "description": kind, "items": []}
+        return {"violations": [entry] * 600, "unconnected_items": [], "ignored_checks": []}
+
+    return drc
+
+
+@pytest.mark.parametrize("kind", ["silk_overlap", "silk_edge_clearance", "text_height", "nonmirrored_text_on_back_layer"])
+def test_a_full_list_that_copper_cannot_change_does_not_refuse_the_board(tmp_path: Path, kind: str) -> None:
+    assert gr._measure(make_board(tmp_path), _many(kind))["stored"]["run"]["violations"] == []
+
+
+@pytest.mark.parametrize(("kind", "silk_mm", "dru"), [
+    ("silk_over_copper", 0.0, None),
+    ("silk_overlap", 0.2, None),  # KiCad then tests silk against tracks and vias too (measured, kicad-cli 10.0.9)
+    ("silk_overlap", 0.0, "(version 1)\n(rule s (constraint silk_clearance (min 1mm)))\n"),
+])
+def test_a_full_list_that_copper_can_change_refuses(tmp_path: Path, kind: str, silk_mm: float, dru: str | None) -> None:
+    pro = _default_pro()
+    pro["board"]["design_settings"]["rules"]["min_silk_clearance"] = silk_mm
+    with pytest.raises(checkpoint.Failed, match=kind):
+        gr._measure(make_board(tmp_path, pro=pro, dru_text=dru), _many(kind))
