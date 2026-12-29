@@ -151,7 +151,7 @@ def _compare(complete: Any, answer: Any, path: str, present: set[str], seen: dic
                     total[0] += len(value) if isinstance(value, dict) else 1
     elif isinstance(complete, (list, tuple)) and isinstance(answer, (list, tuple)):
         note(len(complete), len(answer))
-        for there, shown in zip(complete, answer):
+        for there, shown in zip(complete, answer, strict=False):
             _compare(there, shown, f"{path}[]", present, seen)
     elif isinstance(complete, str) and isinstance(answer, str):
         note(len(complete), len(answer))

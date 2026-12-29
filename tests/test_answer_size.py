@@ -244,7 +244,7 @@ def _held(complete: object, answer: object, truncated: dict, path: str = "") -> 
                 assert name in truncated or not value or all(json.dumps(v) in json.dumps(answer) for v in value), name
     elif isinstance(complete, list):
         assert isinstance(answer, list) and len(answer) == len(complete), path
-        for there, shown in zip(complete, answer):
+        for there, shown in zip(complete, answer, strict=True):
             _held(there, shown, truncated, f"{path}[]")
     else:
         assert complete == answer or path.endswith(("_truncated", "_cut")), path
