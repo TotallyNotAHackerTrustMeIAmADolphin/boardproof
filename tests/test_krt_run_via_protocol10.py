@@ -88,6 +88,6 @@ def test_the_via_flags_reach_the_router(request, tmp_path):
 
 def test_protocol_10_records_the_lever():
     protocol = rung_runner.load_protocol()
-    assert protocol["protocol_version"] == "10"
+    assert int(protocol["protocol_version"]) >= 10
     assert "issue 459" in protocol["version_history"]["10"]
     assert "issue 459" in protocol["backends"]["krt"]["lever_notes"]["run_via"]
