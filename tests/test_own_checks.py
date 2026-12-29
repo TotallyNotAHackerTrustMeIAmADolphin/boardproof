@@ -16,12 +16,12 @@ from pathlib import Path
 import pytest
 
 from boardproof import own_checks, own_warnings, owner_report, verify_board, write_layer
-from tests._fixture_copy import copy_fixture
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
 from tests import test_passive_distance as passive
 from tests import test_testpoint_distance as testpoint
 from tests import test_zone_islands as islands
+from tests.test_verify_board_netlist_guard import _hierarchical_pass_board
 
 real_kicad = pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -92,16 +92,15 @@ _JUDGES_PARTS = ("via_in_pad", "ground_copper_path", "cut_off_zone_area", "testp
                  "passive_distance")
 
 
-def test_only_the_raw_board_says_that_there_is_nothing_to_check(tmp_path: Path) -> None:
+def test_a_check_that_judged_nothing_is_partly_read_and_never_an_absence(tmp_path: Path) -> None:
     empty = passive.board(tmp_path)
-    for kind in _JUDGES_PARTS:
-        row = _row(kind, empty)
-        assert row["status"] == "nothing_to_check" and "count" not in row, row
-    # an SMD pad without mask or paste, and a capacitor whose ground path is skipped: the board holds what the kind judges
-    bare = vias.board(tmp_path / "bare", vias.part("C1", vias.ep(layers='"F.Cu"')))
-    for kind in ("via_in_pad", "testpoint_distance"):
-        row = _row(kind, bare)
-        assert row["status"] == "partly_read" and row["reason"].startswith("nothing was judged"), row
+    # an edge connector pad is no "smd" pad, and the via check still judges such pads
+    edge = vias.board(tmp_path / "edge", vias.part("J1", vias.ep(layers='"F.Cu"').replace(" smd ", " connect ")))
+    for pcb in (empty, edge):
+        for kind in _JUDGES_PARTS:
+            row = _row(kind, pcb)
+            assert row["status"] == "partly_read" and row["reason"].startswith(("nothing was judged", "not all")), row
+            assert "count" not in row, row
     cap = passive.board(tmp_path / "cap", passive.two("C1", 100, 100, "+3V3", "GND"))
     row = _row("ground_copper_path", cap)
     assert row["status"] == "partly_read" and "skipped" in row["reason"] and "nothing_recognised" not in row, row
@@ -158,7 +157,7 @@ def test_missing_courtyard_and_footprint_type_and_via_off_centre(tmp_path: Path)
     assert "Footprint U1" in rows["footprint_type_mismatch"]["places"][0]["where"], rows
     assert "115" in rows["track_not_centered_on_via"]["places"][0]["where"], rows
     assert rows["footprint_filters_mismatch"]["status"] == "not_read", rows  # no schematic
-    assert rows["tuning_profile_track_geometries"]["status"] == "nothing_to_check", rows
+    assert rows["tuning_profile_track_geometries"]["nothing_recognised"] is True, rows
 
 
 @real_kicad
@@ -171,11 +170,20 @@ def test_a_check_the_project_has_on_is_left_to_kicads_lists(tmp_path: Path) -> N
 
 @real_kicad
 def test_footprint_filters_are_read_against_the_schematic(tmp_path: Path) -> None:
-    folder = copy_fixture(FIXTURES / "golden_attiny1616_board", tmp_path / "golden")
-    pcb = folder / "golden_attiny1616_board.kicad_pcb"
-    _passes(pcb, lambda board, **kw: _clean(board) | {"schematic_parity": []}, parity="required")
+    pcb = _hierarchical_pass_board(tmp_path)  # a real PASS with its schematic
+    sheet = pcb.parent / "led.kicad_sch"
+    root = write_layer.load(sheet)
+    nodes = [root]
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(c for c in node.children if not c.is_atom)
+        if node.name == "property" and node.get_string(0) == "ki_fp_filters" and node.get_string(1) == "R_*":
+            write_layer.set_string(node, 1, "Nothing_*")
+    write_layer.save(root, sheet)
+    result = verify_board.verify_board(pcb, parity="required", baseline=verify_board.snapshot_rules(pcb))
+    assert result["verdict"] == "PASS", (result["violations"], result["incomplete_reasons"])
     row = _ignored(pcb)["footprint_filters_mismatch"]
-    assert row["count"] == 2 and row["places"][0]["where"].startswith("Footprint J1 at ("), row
+    assert row["count"] == 1 and row["places"][0]["where"].startswith("Footprint R1 at ("), row
 
 
 @real_kicad
@@ -220,13 +228,12 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     section = _finish(pcb, result)
     assert _hashes(pcb.parent) == before
     rows = {r["kind"]: r for r in section["kinds"]}
-    named = [*section.get("without_finding", []), *section.get("nothing_to_check", {}), *section.get("in_kicad_lists", [])]
+    named = [*section.get("without_finding", []), *section.get("in_kicad_lists", [])]
     assert sorted([*rows, *named]) == sorted(["collinear_joint", "duplicate_track", "tidiness", *own_checks.IGNORED_CHECKS,
                                               *(k.name for k in own_checks.FURTHER)]), section
     assert not set(rows) & set(named) and section["kinds"][0]["count"]  # a finding first
     assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
     assert set(section["not_run"]) <= {"failed", "cut_off_by_time", "not_started_here", "not_part_of_this_tool"}
-    assert "tuning_profile_track_geometries" in section["nothing_to_check"], section
     # with nothing over five places the short answer is the whole section: no file with a "complete" answer is needed
     assert own_warnings.shorten(section) == section
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
@@ -540,3 +547,32 @@ def test_the_sentence_on_vias_counts_only_the_holes_that_take_solder(monkeypatch
 def test_a_finder_that_tidiness_ran_is_not_named_as_not_run() -> None:
     ran = own_checks.combined({"kinds": []}, [], tidiness=True, tidied=frozenset({"detours"}))["not_run"]["not_part_of_this_tool"]
     assert "find_track_detours" not in ran and {"find_alignment_offsets", "find_track_width_changes"} <= set(ran)
+
+
+def test_a_list_that_a_check_cut_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import pad_vias
+
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {
+        "status": "findings", "summary": {"coverage_complete": True, "coverage_gaps": []}, "findings": [], "findings_truncated": True})
+    row = _row("via_in_pad", Path("b.kicad_pcb"))
+    assert row["status"] == "partly_read" and "only a part" in row["reason"] and "count" not in row, row
+
+
+def test_a_tidiness_check_that_failed_leaves_its_finder_named_as_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    failed = {"tidy": "detours", "gap": "RuntimeError: x"}
+    _child(monkeypatch, _says(failed, {"before_tidiness": "done"}, then="pass"))
+    pcb = passive.board(tmp_path)
+    section = _finish(pcb, {own_warnings.KEY: own_warnings.read(pcb)})
+    assert "find_track_detours" in section["not_run"]["not_part_of_this_tool"], section
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink")
+def test_the_worker_gets_the_folder_the_caller_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = passive.board(tmp_path)
+    link = tmp_path / "link"
+    link.mkdir()
+    (link / pcb.name).symlink_to(pcb)  # the gate copies the folder of the path it was given, and so must the worker
+    seen = tmp_path / "argv"
+    _child(monkeypatch, f"import sys; open({str(seen)!r},'w').write(sys.argv[1])")
+    _finish(link / pcb.name, {"kinds": []} | {own_warnings.KEY: {"kinds": []}})
+    assert seen.read_text() == str(link / pcb.name)

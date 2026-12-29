@@ -31,7 +31,7 @@ _REASON = 300  # characters of one reason
 
 
 class NothingJudged(Exception):
-    """The check judged no item. Whether the board holds none is not its word: ``_absent`` decides that from the raw board.
+    """The check judged no item. That is never said as an absence or as "nothing found": the row is ``partly_read``.
     ``unread``: something was skipped or could not be read, so it is more than "no such part was recognised"."""
 
     def __init__(self, gap: str | None, *, unread: bool = False) -> None:
@@ -204,35 +204,6 @@ FURTHER: tuple[Kind, ...] = (
     Kind("passive_distance", "check_passive_distance", _passives, None),
 )
 
-# The one proof that a board holds nothing a kind could judge: no such node in the raw board at all, a coarser test than
-# the check's own selection. (nodes, the pad type a node must have, what is said)
-_FOOTPRINT = (("footprint", "module"), None, "no footprint on the board")
-_ABSENCE: dict[str, tuple[tuple[str, ...], str | None, str]] = {
-    "via_in_pad": (("pad",), "smd", "no surface-mount pad on the board"),
-    "cut_off_zone_area": (("zone",), None, "no zone on the board"),
-    **dict.fromkeys(("testpoint_distance", "ground_copper_path", "decoupling_distance", "passive_distance"), _FOOTPRINT),
-}
-
-
-def _absent(kind: str, pcb: Path) -> str | None:
-    """What the board does not hold, or None when it may hold something for ``kind`` (also when it cannot be read)."""
-    if kind not in _ABSENCE:
-        return None
-    names, pad_type, said = _ABSENCE[kind]
-    try:
-        nodes = [write_layer.load(pcb)]
-        if nodes[0].name != "kicad_pcb":
-            return None
-        while nodes:
-            node = nodes.pop()
-            if node.name in names and (pad_type is None or node.get_string(1) == pad_type):
-                return None
-            nodes.extend(c for c in node.children if not c.is_atom)
-    except Exception:  # noqa: BLE001 - not proven
-        return None
-    return said
-
-
 # --- KiCad's checks that are off by default ----------------------------------
 
 KICAD_OFF = "verify_board(detail=true)"  # no other tool runs a check the project has off
@@ -275,7 +246,7 @@ def _ignored_rows(pcb: Path, emit: Callable[[dict], None]) -> None:
             left.remove(_FILTERS)
         classes = (data.get("net_settings") or {}).get("classes") or []
         if _TUNING in left and not any(c.get("tuning_profile") for c in classes):
-            row(_TUNING, status="nothing_to_check", reason="no net class names a tuning profile")
+            emit(_nothing_judged(_TUNING, KICAD_OFF, "no net class names a tuning profile"))
             left.remove(_TUNING)
         if not left:
             return
@@ -349,15 +320,16 @@ def _emit_found(emit: Callable[[dict], None], kind: str, tool: str, places: list
           **({"unproven": unproven} if unproven else {}), "reason": str(reason)[:_REASON], "tool": tool})
 
 
+def _nothing_judged(kind: str, tool: str, why: str, *, unread: bool = False) -> dict:
+    return {"kind": kind, "status": "partly_read", "reason": f"nothing was judged: {why}"[:_REASON], "tool": tool,
+            **({} if unread else {"nothing_recognised": True})}
+
+
 def _kind_row(kind: Kind, pcb: Path, emit: Callable[[dict], None]) -> None:
     try:
         places, unproven, gap = kind.reader(pcb)
     except NothingJudged as exc:
-        if said := _absent(kind.name, pcb):
-            emit({"kind": kind.name, "status": "nothing_to_check", "reason": said, "tool": kind.tool})
-        else:
-            emit({"kind": kind.name, "status": "partly_read", "reason": f"nothing was judged: {exc}"[:_REASON],
-                  **({} if exc.unread else {"nothing_recognised": True}), "tool": kind.tool})
+        emit(_nothing_judged(kind.name, kind.tool, str(exc), unread=exc.unread))
     except Exception as exc:  # noqa: BLE001 - said as not read, never as none
         emit({"kind": kind.name, "status": "not_read", "reason": f"{type(exc).__name__}: {exc}"[:_REASON], "tool": kind.tool})
     else:
@@ -445,6 +417,7 @@ class Run:
         self.child: subprocess.Popen | None = None
         self.failed: str | None = None
         self.cancelled = threading.Event()
+        self.ended = False
         self.started = time.monotonic()
         self.tmp = tempfile.TemporaryDirectory(prefix="own_checks_", ignore_cleanup_errors=True)
         folder = Path(self.tmp.name)
@@ -476,8 +449,9 @@ class Run:
         self._end()
 
     def _end(self) -> None:
-        if self.child is None:
+        if self.child is None or self.ended:
             return
+        self.ended = True
         from boardproof.routers.kicad_placer_tools import _kill_tree
 
         # also when it has ended by itself: what it started is in its group and can still run
@@ -568,18 +542,17 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool, tidie
     else:
         not_run["switched_off"] = [TIDINESS]
     not_run["not_part_of_this_tool"] = sorted([*NOT_PART, *(tool for check, tool in TIDY_TOOLS.items() if check not in tidied)])
-    states = {"read" if r["status"] in ("read", "nothing_to_check", "in_kicad_lists") else r["status"] for r in rows}
+    states = {"read" if r["status"] in ("read", "in_kicad_lists") else r["status"] for r in rows}
     status = states.pop() if len(states) == 1 else "partly_read"
     count = sum(r.get("count", 0) for r in rows)
     # a further kind that found nothing is named, not listed as a row; rows with a finding come first
     empty = [r for r in further if r["status"] == "read" and r.get("count") == 0]
-    none_there = {r["kind"]: r["reason"] for r in further if r["status"] == "nothing_to_check"}
     on = [r["kind"] for r in further if r["status"] == "in_kicad_lists"]
-    named = {r["kind"] for r in empty} | set(none_there) | set(on)
+    named = {r["kind"] for r in empty} | set(on)
     kinds = sorted((r for r in [*first, *further] if r["kind"] not in named), key=lambda r: not r.get("count"))
     return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": kinds,
             **({"without_finding": [r["kind"] for r in empty]} if empty else {}),
-            **({"nothing_to_check": none_there} if none_there else {}), **({"in_kicad_lists": on} if on else {}),
+            **({"in_kicad_lists": on} if on else {}),
             "not_run": not_run, "note": section.get("note", own_warnings.NOTE)}
 
 

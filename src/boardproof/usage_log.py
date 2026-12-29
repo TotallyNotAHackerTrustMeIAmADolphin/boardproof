@@ -51,7 +51,7 @@ RESULT_WORDS = frozenset(
      # issue 518: run_pre_order_check's top-level status is one of its item states; fixed literals
      "no_findings", "warnings",
      # issue 781: the status of a row in verify_board's own warnings; fixed literals
-     "nothing_to_check", "in_kicad_lists",
+     "in_kicad_lists",
      # issue 545: score_part_rotations' top-level status; a fixed literal
      "scored",
      # issue 533: confirm_courtyard_rewrite wrote a revision whose copies are not proven fixed; a fixed literal
