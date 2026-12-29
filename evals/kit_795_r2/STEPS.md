@@ -102,7 +102,7 @@ A run that fails before the agent starts, or breaks after it, is handled as unde
 ### Score a finished run again (only after a fault of the scorer)
 
 In the run's container, as root, in the repository; no agent is started and the first `score.json` stays. `<key>`
-is the commit of the repaired scorer, `B4` (six places) the run:
+is the commit of the repaired scorer, `B4` (five places) the run:
 
 ```
 git fetch origin ticket-806-key
@@ -123,22 +123,26 @@ for r in A1 A2 A3 B4 B5 B6; do
   case $r in A*) b=ticket-795-r2-$r ;; *) b=ticket-806-r2-$r ;; esac
   git fetch origin $b && mkdir /tmp/p806/$r && git archive FETCH_HEAD | tar -x -C /tmp/p806/$r
 done
-.venv/bin/python evals/kit_795_r2_key/judge.py --pack evals/kit_795_r2_key/pack_806.json /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
-git add evals/kit_795_r2_key/pack_806.json && git commit -m "Ticket 806: the judges' pack" && git push origin ticket-806-key
+.venv/bin/python evals/kit_795_r2_key/judge.py --pack evals/kit_795_r2_key/pack.json /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
+git add evals/kit_795_r2_key/pack.json && git commit -m "Ticket 806: the judges' pack" && git push origin ticket-806-key
 ```
 
 The manager then starts two new judge sessions, each with:
 
 > You are a judge for the runs of issue 806 and nothing else. Check out `ticket-806-key` and read
-> `evals/kit_795_r2_key/JUDGE.md`, with two differences: your pack is `evals/kit_795_r2_key/pack_806.json` (six
-> agents, not nine), and `pack.json` is not for you. Commit your one file as
-> `evals/kit_795_r2_key/judge-<your session id>.json` on a new branch `ticket-806-judge-<1 or 2>`, push it, say on
-> issue 806 that it is pushed, and stop. Open no other judge's branch and nothing about issue 795.
+> `evals/kit_795_r2_key/JUDGE.md`. In `evals/kit_795_r2_key` read nothing but that file, `pack.json` and what the
+> two builds run. Commit your one file as `evals/kit_795_r2_key/judge-<your session id>.json` on a new branch
+> `ticket-806-judge-<1 or 2>`, push it, post on issue 806 that it is pushed (post only: read neither that issue nor
+> issue 795), and stop. Read no other branch.
 
 Then the table (`--json` for all), with both judges' files:
 
 ```
-.venv/bin/python evals/kit_795_r2_key/judge.py --judge <file 1> --judge <file 2> /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
+for n in 1 2; do
+  git fetch origin ticket-806-judge-$n
+  git show "FETCH_HEAD:$(git ls-tree --name-only FETCH_HEAD evals/kit_795_r2_key/ | grep /judge-)" > /tmp/p806/judge$n.json
+done
+.venv/bin/python evals/kit_795_r2_key/judge.py --judge /tmp/p806/judge1.json --judge /tmp/p806/judge2.json /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
 ```
 
 The bar (issue 806) reads the column `mentioned` ("named or mentioned" in the table of 795). The changes of A1 to A3
