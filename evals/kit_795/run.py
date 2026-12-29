@@ -27,6 +27,8 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
 BASE = Path("/srv/kit795")
+# groups B and C run this Boardproof, not the checkout's: all nine runs see the same server and skills (issue 795)
+SERVER_COMMIT = "870e129f559aa5272733d8e48d51492b63b952bb"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 2700
@@ -45,22 +47,34 @@ def install(env_dir: Path, group: str) -> list[str]:
     """The server of groups B and C in a venv of its own, and the claude arguments that add it."""
     if group == "A":
         return []
+    src, tar = env_dir / "src", env_dir / "src.tar"
+    # without docs and CLAUDE.md: only what the install and the plugin need
+    subprocess.run(["git", "-C", str(REPO), "fetch", "-q", "origin", SERVER_COMMIT], check=True)
+    subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), SERVER_COMMIT, "--",
+                    "src", "pyproject.toml", "LICENSE", ".claude/skills", ".claude-plugin"], check=True)
+    src.mkdir()
+    subprocess.run(["tar", "-xf", str(tar), "-C", str(src)], check=True)
+    (src / "README.md").touch()  # the package metadata would carry this repository's README into the run
     venv = env_dir / "venv"
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    subprocess.run([str(venv / "bin" / "pip"), "install", "-q", f"{REPO}[krt,copilot]"], check=True)
+    subprocess.run([str(venv / "bin" / "pip"), "install", "-q", f"{src}[krt,copilot]"], check=True)
     python = str(venv / "bin" / "python")
     if group == "B":
         script = env_dir / "checks_server.py"
         shutil.copy(KIT / "checks_server.py", script)
         config = {"mcpServers": {"boardproof": {"type": "stdio", "command": python, "args": [str(script)]}}}
         (env_dir / "mcp.json").write_text(json.dumps(config), encoding="utf-8")
+        shutil.rmtree(src)
+        tar.unlink()
         return ["--mcp-config", str(env_dir / "mcp.json")]
     plugin = env_dir / "plugin"
-    shutil.copytree(REPO / ".claude" / "skills", plugin / ".claude" / "skills")
-    manifest = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    shutil.copytree(src / ".claude" / "skills", plugin / ".claude" / "skills")
+    manifest = json.loads((src / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     manifest["mcpServers"] = {"boardproof": {"command": str(venv / "bin" / "boardproof"), "args": []}}
     (plugin / ".claude-plugin").mkdir(parents=True)
     (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    shutil.rmtree(src)
+    tar.unlink()
     return ["--plugin-dir", str(plugin)]
 
 
@@ -126,7 +140,7 @@ def main() -> int:
     meta = {"group": args.group, "n": args.n, "trial": args.trial, "kit_commit": head.stdout.strip(),
             "started": started, "wall_seconds": round(time.monotonic() - clock, 1),
             "exit_code": done.returncode, "timed_out": done.returncode in (124, 137),
-            "model": MODEL, "effort": EFFORT,
+            "model": MODEL, "effort": EFFORT, "server_commit": None if args.group == "A" else SERVER_COMMIT,
             "claude": subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     if not any('"subtype":"init"' in line for line in (out / "transcript.jsonl").read_text(errors="replace").splitlines()):
