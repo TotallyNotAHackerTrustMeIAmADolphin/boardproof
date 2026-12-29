@@ -13,9 +13,11 @@ import pytest
 
 from boardproof import connector_pin_labels as cpl
 from boardproof import write_layer
-from tests.test_connector_pin_labels import NETS, SHEET, _board, _header, _out, _sch, _texts, given  # noqa: F401 - fixture
+from tests import test_connector_pin_labels as base
+from tests.test_connector_pin_labels import NETS, SHEET, _board, _header, _out, _sch, _texts
 
 FAR = "/usb/TX"
+given = base.given  # the fixture
 
 
 def _map(*pins: str, **change: dict) -> list[dict]:
