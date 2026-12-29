@@ -778,3 +778,73 @@ def test_a_group_counts_the_words_and_says_how_many_it_left_out() -> None:
     short = shape_for_display({"verdict": "PASS", "incomplete_reasons": [], "warnings": new, "runs": 3}, detail=False)
     [group] = short["warnings_new_grouped"]
     assert len(group["new_because"]) == gate.MAX_WORDS_PER_GROUP and group["new_because_left_out"] == 16 and short["warnings_cut"] is True
+
+
+@pytest.mark.parametrize("changed", [
+    {"type": "assertion_failure"}, {"type": "lib_footprint_mismatch"}, {"type": "silk_edge_clearance"},
+], ids=["assertion", "library", "edge"])
+def test_only_a_silkscreen_pair_is_known_after_a_move(changed: dict) -> None:
+    """Review 1: a warning of another kind may have a party it does not name (a rule area), so a move can make it new."""
+    for count in (1, 2):
+        new, said = _moved_case([_silk(*OWN[:count], **changed)], [_silk(*MOVED[:count], **changed)], x=12.0)
+        assert new == {0: "same objects, moved"} and said["matched_by_moved_item"] == 0
+
+
+def test_a_silkscreen_warning_with_one_item_is_not_known_after_a_move() -> None:
+    new, _said = _moved_case([_silk(OWN[0])], [_silk(MOVED[0])], x=12.0)
+    assert new == {0: "same objects, moved"}
+
+
+def test_two_footprints_shifted_alike_are_not_one_footprint() -> None:
+    new, said = _moved_case([_silk(OWN[0], (C, 21.0, 10.0))], [_silk(MOVED[0], (C, 23.0, 10.0))], x=12.0, other_x=22.0)
+    assert new == {0: "same objects, moved"} and said["matched_by_moved_item"] == 0
+
+
+def test_a_distance_that_changed_with_nothing_moved_does_not_say_moved() -> None:
+    new, _said = _moved_case([_silk(*OWN, description=CLOSE.format("0.12"))], [_silk(*OWN, description=CLOSE.format("0.10"))])
+    assert new == {0: None}
+
+
+def test_footprints_that_share_a_uuid_are_no_owner() -> None:
+    root = _two_footprints()
+    root.append(parse_string(f'(footprint "Z" (layer "F.Cu") (uuid "{FP}") (at 0 0))'))
+    names = known_warnings._names(root)
+    assert known_warnings._as_one(FP) not in names.places and known_warnings._as_one(A) not in names.owner
+    assert known_warnings._as_one(FP_2) in names.places
+
+
+@pytest.mark.parametrize(("then_at", "now_at", "then", "now", "known"), [
+    (0.0, 37.0, "Rectangle", "Polygon", True),
+    (37.0, 0.0, "Polygon", "Rectangle", True),
+    (0.0, 90.0, "Rectangle", "Polygon", False),
+], ids=["off the grid", "back", "on the grid"])
+def test_kicad_names_a_rectangle_off_the_grid_a_polygon(then_at: float, now_at: float, then: str, now: str, known: bool) -> None:
+    def at(angle: float, shape: str) -> dict:
+        points = [raw_geometry.place((10.0, 10.0), angle, local) for local in ((1, 0), (0, 2))]
+        return _silk(*((u, x, y, f"{words} of X on F.Silkscreen") for u, (x, y), words in zip((A, B), points, (shape, "Segment"), strict=True)))
+
+    state = _state(_two_footprints(angle=then_at), [at(then_at, then)])
+    new, _said = known_warnings.compare({known_warnings.KEY: state}, [at(now_at, now)], [], lambda: _two_footprints(angle=now_at),
+                                        changed=[], unproven=False, run=RUN)
+    assert (new == {}) is known
+
+
+def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp_path: Path) -> None:
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    copy_fixture(PASS_BASE, tmp_path / "b")
+    board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
+    root = write_layer.load(board)
+    _footprint(root, "J1").append(parse_string(
+        f'(fp_rect (start -0.5 -1.5) (end 0.5 1.5) (stroke (width 0.12) (type solid)) (fill no) (layer "F.SilkS") (uuid "{OWN_LINE}"))'))
+    write_layer.save(root, board)
+    path = pin_baseline_file(board)["baseline_path"]
+    root = write_layer.load(board)
+    _set_at(_footprint(root, "J1"), 141, 87.5, 37)
+    write_layer.save(root, board)
+    result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=path)
+    own = [w for w in result["warnings"] if any(i["uuid"] == OWN_LINE for i in w["items"])]
+    assert own and any("Polygon of J1" in i["description"] for w in own for i in w["items"]), result["warnings"]
+    assert not any("new_since_pin" in w for w in own), own

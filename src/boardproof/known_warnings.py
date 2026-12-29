@@ -9,7 +9,7 @@ it look new. ``_renamed`` matches such a warning by its objects, only where the 
 proven to be the same one, and the answer says how many were matched that way.
 
 A second one is added (issue 791): a warning is known by its place, so a moved footprint made its own warnings look new. ``_moved`` matches
-one by its objects when they all belong to one footprint and each stands where that footprint's move, turn or change of side puts it.
+a silkscreen warning (``_PAIR_KINDS``) by its objects when they all belong to one footprint and each stands where that footprint's move, turn or change of side puts it.
 Same objects that moved in any other way stay new, and the entry says so.
 """
 
@@ -32,6 +32,9 @@ OTHER_WAY = "compare_drc_results (verification toolset) compares two pcb_run_drc
 _SHARED = "two items of the board share a uuid this warning names, so it cannot be told whether it was there at the pin"
 _SIDED = re.compile(r"\b[FB]\.(?=(?:Cu|Silkscreen|Mask|Paste|Fab|Courtyard|Adhesive)\b)")  # a layer of one side, in KiCad's words
 _SAME_PLACE_MM = 1e-5  # ten times the rounding of the report's positions
+# The kinds a move can make known, and only with both parties listed: another warning may come from something it does not name (a
+# rule area of an assertion_failure), so the same item elsewhere can be a new fault.
+_PAIR_KINDS = frozenset({"silk_overlap", "silk_over_copper"})
 _UNREADABLE = "its type, words or items could not be read, so it cannot be told whether it was there at the pin"
 
 
@@ -171,8 +174,13 @@ def _same_objects(entry: dict) -> tuple | None:
     if not all(isinstance(item.get("uuid"), str) for item in entry["items"]):
         return None
     measured = drc_compare._measured(entry["description"])
-    items = sorted((item["uuid"], _SIDED.sub("?.", item["description"])) for item in entry["items"])
+    items = sorted((item["uuid"], _as_polygon(_SIDED.sub("?.", item["description"]))) for item in entry["items"])
     return (entry["type"], measured[0] if measured else entry["description"], tuple(items))
+
+
+def _as_polygon(words: str) -> str:
+    """KiCad calls a footprint's rectangle a polygon while it stands off the 90 degree grid (measured, kicad-cli 10.0.9)."""
+    return re.sub(r"^Rectangle ", "Polygon ", words)
 
 
 def _other_side(words: str) -> str:
@@ -203,7 +211,10 @@ def _carried(then: dict[str, dict], now: dict[str, dict], places_then: dict, pla
         px, py = _at(item)
         lx, ly = raw_geometry.place((0.0, 0.0), -angle, (px - x, py - y))  # in the footprint's own frame
         stands = raw_geometry.place((to_x, to_y), to_angle, (lx, -ly if flipped else ly))  # KiCad's flip mirrors its y
-        if now[uid]["description"] != words or not _near(stands, _at(now[uid])):
+        found = now[uid]["description"]
+        if angle % 90 or to_angle % 90:
+            words, found = _as_polygon(words), _as_polygon(found)
+        if found != words or not _near(stands, _at(now[uid])):
             return False
     return True
 
@@ -232,7 +243,8 @@ def _moved(state: dict, told: list[dict], left: list[dict], new: Collection[int]
         items_then, items_now = ({i["uuid"]: i for i in e["items"]} for e in (then, now[n]))
         if len(items_then) != len(then["items"]):
             continue
-        if then["description"] == now[n]["description"] and _carried(items_then, items_now, state["footprints"], names.places):
+        pair = then["type"] in _PAIR_KINDS and len(items_then) >= 2
+        if pair and then["description"] == now[n]["description"] and _carried(items_then, items_now, state["footprints"], names.places):
             known.add(n)
         elif any(not _near(_at(item), _at(items_now[uid])) for uid, item in items_then.items()):
             words[n] = _moved_words(then, now[n])
@@ -345,7 +357,7 @@ _PIN_AGAIN = (" The pin holds no footprint places (an earlier version made it), 
 
 
 def _said_moved(count: int) -> str:
-    return (f" {count} of the known ones moved with their footprint: the same items of one footprint, each where its move, turn or change of side puts it."
+    return (f" {count} of the known ones are silkscreen warnings that moved with their footprint: the same items of one footprint, each where its move, turn or change of side puts it."
             if count else "")
 
 

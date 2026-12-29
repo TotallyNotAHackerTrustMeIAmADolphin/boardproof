@@ -1895,7 +1895,6 @@ def _grouped(warnings: list[dict]) -> tuple[list[dict], int, bool]:
             group["new_because"] = [{"words": w, "count": n} for w, n in list(words.items())[:MAX_WORDS_PER_GROUP]]
             if len(words) > MAX_WORDS_PER_GROUP:
                 group["new_because_left_out"] = len(words) - MAX_WORDS_PER_GROUP
-                cut = True
     return shown, left_out, cut
 
 
