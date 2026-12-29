@@ -1,7 +1,7 @@
 # Routing
 
 Toolset: `routing`. Skill: [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md). Routing backends and their
-facts are in [docs/ARCHITECTURE.md](../ARCHITECTURE.md); the measured ladder results are in
+facts are in [docs/known-facts/routing.md](../known-facts/routing.md); the measured ladder results are in
 [docs/TESTING.md](../TESTING.md). A routing run is not done until [Done means PASS](done-means-pass.md).
 
 ## Inspecting a routing (in order)
@@ -14,13 +14,13 @@ already serves as the single-call summary over the main tidiness finders):
    - `report_board_tidiness`: counts and first examples across bundles, stubs, free ends, jogs, detours, width changes, via lines, mini-diagonals, and part rows/pairs.
    - `report_mirror_pairs`: symmetry check of paired parts across an axis.
 2. **Router leftovers and geometry:**
-   - `find_track_end_misses`: `near_miss` ends just off a same-net target and `short_off_angle` micro-pieces.
-   - `find_track_jogs`: `jog`, `hook`, `off_angle`, and `zero_length` segments with whether the straight replacement is free, blocked, or unknown.
+   - `find_track_end_misses`: "near_miss" ends just off a same-net target and "short_off_angle" micro-pieces.
+   - `find_track_jogs`: `jog`, `hook`, "off_angle", and "zero_length" segments with whether the straight replacement is free, blocked, or unknown.
    - `find_track_width_changes`: straight two-segment joints where track width changes (`all_joints=true` adds bends, branches, vias, pads, and arcs).
-   - `find_redundant_copper`: DRC-clean candidates such as `dead_end_in_pad`, `fully_covered`, `parallel_overlap`, `t_end`, and `short_at_node`.
+   - `find_redundant_copper`: DRC-clean candidates such as "dead_end_in_pad", "fully_covered", "parallel_overlap", "t_end", and "short_at_node".
    - `find_alignment_offsets`: vias and test-point pads just off a neighbour line or segment axis.
 3. **Bundles and detours:**
-   - `report_track_bundles`: parallel different-net track groups with pitch median/min/max, outliers, `uneven_pitch`, and `target_pitch_mm`.
+   - `report_track_bundles`: parallel different-net track groups with pitch median/min/max, outliers, "uneven_pitch", and "target_pitch_mm".
    - `find_track_detours`: pad-to-pad track paths longer than the straight distance beyond the ratio and excess thresholds.
 4. **Ground and zones:**
    - `find_zone_fill_pieces`: stored fill pieces per zone net and layer with vias, pads, and island flags.
@@ -32,6 +32,7 @@ already serves as the single-call summary over the main tidiness finders):
    - `find_copper_shorts`: tracks, arcs, or vias touching or closer than required clearance to another net (tracks/pads/vias; not zones).
    - `report_critical_nets`: length, via count, same-layer neighbour nets, and opposite-layer copper under named nets.
    - `report_sense_pairs`: side-by-side/broadside pairing, length difference, and foreign tracks between named pairs.
+   - `report_mask_opening_distances`: distance of other nets' tracks, vias and pours to every solder mask opening.
    - `report_clearance_coverage`: custom rules loading check and net pairs no rule covers.
    - `report_measured_clearances`: smallest copper distance KiCad DRC measures per net-class pair.
    - `report_copper_width`: narrowest copper width between pads over tracks, vias, pads, and stored zone fill.
@@ -51,7 +52,7 @@ Post-routing field scripts and the tools that replace them: [From a field script
 
 Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts to mutate boards; these describe what a staged routing tool must do:
 
-- **Per stage:** lock every existing track (protects hand routing in Freerouting); export Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run full DRC (`pcb_run_drc`).
+- **Per stage:** lock every existing track (protects hand routing in Freerouting); export Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run DRC (`pcb_run_drc`: one run, no zone refill and no schematic parity; `verify_board` checks both).
 - **Zones and pours:** do not go through Freerouting; refill after every import.
 - **Stage size and pass limit:** stages of 3 to 9 nets with everything else locked solved what one big run did not (on that board, one big run left 15 to 46 open connections with wide spread on the same placement). Raising the pass limit from 6 to 40 solved the last nets.
 - **Placement plateaus:** when routing plateaus, placement is the problem, not the router. For an LQFP on 2 layers: pre-route fanout first, place decoupling caps at the corners, keep buses in pin order, and rotate the IC so pins face their partner.

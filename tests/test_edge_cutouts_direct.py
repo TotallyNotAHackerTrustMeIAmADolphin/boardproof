@@ -16,6 +16,7 @@ import pytest
 from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
+from tests._docs_text import architecture_and_known_facts
 from boardproof import edge_loops, kicad_cli, placement_anchor, raw_geometry, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_placement_rounded_outline import BOX, _golden, _line, _replace_outline
@@ -262,7 +263,7 @@ def test_cutout_boxes_still_returns_the_slot_of_a_well_formed_board(tmp_path):
 
 
 def test_architecture_states_what_well_formed_slots_are_and_that_they_are_not_refused():
-    arch = (Path(__file__).parents[1] / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
+    arch = architecture_and_known_facts()
     assert arch.count("well-formed slots") == 2
     assert "circles, rectangular polygons, stadiums and well-formed slots (separate inner loops) are not refused" in arch
     assert "a circle, a stadium or a rectangular `gr_poly` with well-formed slots (`placement_anchor.cutout_boxes`)" in arch
@@ -286,7 +287,7 @@ def test_a_gr_curve_outer_loop_is_refused_by_name(tmp_path, tools, nodes):
 
 
 def test_architecture_records_the_measured_chaining_tolerance():
-    arch = (Path(__file__).parents[1] / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
+    arch = architecture_and_known_facts()
     assert "reports no `invalid_outline` for gaps of 1e-4, 2e-4, 5e-4, 9e-4, 1e-3, 2e-3, 5e-3, 9.9e-3 and 1e-2 mm and reports it from 1.01e-2 mm up" in arch
     assert "KiCad's default chaining tolerance is 0.01 mm. `edge_loops.SNAP` stays 1e-4 mm" in arch
     assert "KiCad judges the Euclidean length of the gap" in arch and "the tool's `close()` is a box of SNAP per axis" in arch

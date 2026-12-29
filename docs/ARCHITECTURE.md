@@ -221,7 +221,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 
 ## Known facts and gotchas
 
-Reference, not start-up reading: split into topic files under `docs/known-facts/` (issue 504). Search `docs/known-facts/` for the files, tools and subsystems your change touches.
+Reference, not start-up reading: split into topic files under `docs/known-facts/` (issue 504). Search `docs/known-facts/` for the files, tools and subsystems your change touches, and record a new fact there, not here. A citation of "docs/ARCHITECTURE.md, known facts", or of an entry by its title, means those files; "above", "below" and "next entry" in an entry follow the order of the one section they were split from, so the entry meant can stand in another file.
 
 | File | Topics |
 |---|---|

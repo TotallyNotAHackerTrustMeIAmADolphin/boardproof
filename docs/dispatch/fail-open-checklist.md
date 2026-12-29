@@ -13,7 +13,7 @@ the builder guessed.
    addressed unit, a key such as mirror or position is not collapsed across units because they
    share a reference, and a field KiCad reads from one unit only (Value, LCSC) is checked in the
    netlist, not in the file. Across sheets KiCad's pick of a multi-unit part's properties is
-   undetermined (only on one sheet it is the lowest placed unit, docs/ARCHITECTURE.md, build
+   undetermined (only on one sheet it is the lowest placed unit, docs/known-facts/schematic.md, build
    ticket 50 entry), so a test must not pin "lowest" across sheets.
 2. **Same reference on another sheet, and a sheet in a subfolder.** Put the same reference (or
    another unit of the part) on a second sheet of the tree, and open a child sheet that lives in a

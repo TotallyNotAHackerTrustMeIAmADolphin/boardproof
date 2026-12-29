@@ -37,6 +37,7 @@ _NON_ROUTING_VERIFICATION_TOOLS = frozenset({
 
 _EXTRA_ROUTING_FINDERS = frozenset({
     "check_changed_copper",
+    "check_ground_copper_paths",
     "report_zone_corners",
 })
 

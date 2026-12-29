@@ -42,7 +42,7 @@ def test_every_other_working_rule_is_still_there():
     for rel, opening in (
         (dispatching, "- Work a map's frontier in parallel: dispatch each unblocked, unclaimed ticket as its own session."),
         ("CLAUDE.md", "- **Every build ticket gets an adversarial review**"),
-        (workflow, "- **Findings** are recorded at once: in the known facts of `docs/ARCHITECTURE.md`"),
+        (workflow, "- **Findings** are recorded at once: in the known facts (`docs/known-facts/`)"),
         ("CLAUDE.md", "Committing, pushing your own ticket or research branch, and landing with `LAND` need no question."),
         ("CLAUDE.md", "- **A rule that was broken once becomes a test or a hook.**"),
         ("CLAUDE.md", "- **Batch tools, not one-item-per-call.**"),
@@ -55,7 +55,7 @@ def test_every_other_working_rule_is_still_there():
         ("CLAUDE.md", "`main` changes only in a landing: only the ticket session that got `LAND` from the manager"),
         ("CLAUDE.md", "Answer the owner in English in chat (owner, 2026-12-25)"),
         # Review 1 of issue 698, F1 and F2: the size limit invites trimming, so these lines are held too.
-        ("CLAUDE.md", "**Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to \"Known facts and gotchas\""),
+        ("CLAUDE.md", "**Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to \"Known facts and gotchas\" (search `docs/known-facts/`"),
         ("CLAUDE.md", "`docs/ROADMAP.md`, and of `docs/TESTING.md` the acceptance gate section and the sections your change touches."),
         ("CLAUDE.md", "**In a ticket session** also `docs/WORKFLOW.md`, `docs/dispatch/builder.md` and `docs/dispatch/review-rules.md`."),
         ("CLAUDE.md", "Human-only: logins and credentials; a pull request on another project or a comment on another person's thread "

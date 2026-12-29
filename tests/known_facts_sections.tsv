@@ -1,0 +1,422 @@
+-	- **Linux cloud container (Ubuntu 24.04, measured 2026-12-16).** The K
+-	- **A stock KiCad 10 Micro-B footprint has a pad its stock symbol has 
+-	- **git ignores `safe.directory` only in the repository's own config (
+-	- **Live schematic symbol moves over IPC (KiCad 11 nightly 10.99.0-729
+-	- **The footprint swap's `align=courtyard` anchor is the box of the F.
+-	- **Until issue 417, `check_footprint_silk` mirrored pads at angles th
+-	- **A custom rule that asks more than the count uses makes the under-w
+-	- **The rule baseline lives in a file beside the board (issue 363).** 
+-	- **Which `.kicad_dru` forms KiCad loads, and what `dru.parse` calls r
+-	- **The rules file is pinned by its bytes, and equal bytes are not alw
+-	- **A muted check is not a clean board (issue 591, `muted_checks.py`; 
+-	- **The rule baseline pins three more settings of the `.kicad_pro`, ea
+-	- **Rule loosening since the pin (issue 481, `rule_loosening.py`).** `
+-	- **A connected server picks up changed source by itself (issue 564, `
+-	- **A tool called with a missing, unknown or wrong argument gets a hin
+-	- **An object a tool takes is checked by one module, `spec_check.py` (
+-	- **The server's worker runs in Python's UTF-8 mode (issue 627).** `ki
+-	- **A bare `Error executing tool <name>` is a crash whose cause the an
+-	- **Three errors reached the client with no usable reason (issue 647; 
+-	- **Repeated kicad-cli runs in the test suite: upgrades repeat, netlis
+-	- **KiCad 10 field rules, measured with `kicad-cli sch export netlist 
+-	- **PDFium (pypdfium2, behind pdfplumber's `to_image`) is not thread-s
+-	- **The adoption render check judges where the model sits in Z by its 
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Layer-table entries (issue 55).** In a parsed `(layers (0 "F.Cu" s
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Rechecked on 0.24.0 (build ticket 71).** Every fact below that nam
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **0.23.0's origin rule (build ticket 42).** The origin `PCB.load` ap
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Coordinate frames.** `Pad.position`, `Footprint.position` and `Zon
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **`find` of `kicad_tools` searches all descendants, and KiCad writes
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Lost writes.** `Pad.__setattr__` mirrors only `rotation` to the S-
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Hierarchical schematics.** Resaving a subsheet through the high-le
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **`PCB.from_schematic()`** without a resolvable `kicad-cli` falls ba
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Parsing gaps.** Slotted pads `(drill oval W H)` parse as drill 0, 
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **Smaller defects.** The ratsnest (`get_unrouted_nets`) reports nets
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	- **DSN/SES, six bugs (no longer on our path).** KiCad 8+ `(property "
+**KiCadRoutingTools**	- **Minimum version 0.23.7 (issue 263, from the decision of issue 5).*
+**KiCadRoutingTools**	- MIT. The CLI has no `pcbnew` dependency and ships a prebuilt Rust bi
+**KiCadRoutingTools**	- **Rule relaxation.** `--escalation fab` reaches full connectivity by
+**KiCadRoutingTools**	- **Clearance floor.** `board` policy does not bound clearance when `r
+**KiCadRoutingTools**	- **The route proposal, the pour step and the via reduction hand KRT t
+**KiCadRoutingTools**	- **Missing project file.** Without a sibling `.kicad_pro`, KRT uses t
+**KiCadRoutingTools**	- **A board is read with the rules of the `.kicad_pro` of its own name
+**KiCadRoutingTools**	- **KiCad says nothing about a value of the wrong JSON type in the `.k
+**KiCadRoutingTools**	- **A class clearance that is absent, doubled or out of range (issue 6
+**KiCadRoutingTools**	- **Which tools ask whether KiCad applies the `.kicad_pro` as written 
+**KiCadRoutingTools**	- **One reader for the values of a `.kicad_dru` (issue 660).** `dru.pa
+**KiCadRoutingTools**	- **What else KiCad does not apply as the `.kicad_pro` states it (issu
+**KiCadRoutingTools**	- **Net-ID collision.** `extract_nets()` synthesises IDs on KiCad 10 b
+**KiCadRoutingTools**	- **Zone blindness.** Filled copper zones are not obstacles for foreig
+**KiCadRoutingTools**	- **High-fanout nets.** Power and GND nets in point-to-point routing t
+**KiCadRoutingTools**	- **KRT checkout pinned to v0.23.8, commit `c64c0db2` (2026-11-04, iss
+**KiCadRoutingTools**	- **Under-width delivery (measured 2026-10-28, v0.23.1, build ticket 3
+**KiCadRoutingTools**	- **Forced necks and "PASS (necked)" (protocol 6, build ticket 109, me
+**KiCadRoutingTools**	- **Text layers (measured 2026-10-11, v0.23.0, pivot-ladder ticket 07)
+**KiCadRoutingTools**	- **"Boxed-in" may be a search miss.** A "boxed in / 8 of 8 neighbours
+**KiCadRoutingTools**	- **Stopping and leftovers.** A graceful stop via `KICAD_STOP_FILE` wo
+**KiCadRoutingTools**	- **Benchmarks.** PCBWorld Clean Pass is 0.74 on D3-A (2-13 nets) but 
+**Freerouting**	- Its self-reported score anti-correlates with real DRC (golden board:
+**KiCad / `kicad-cli` 10.0.5**	- **DRC behaviour.** The clearance-violation count differs between run
+**KiCad / `kicad-cli` 10.0.5**	- **Measured downstream on KiCad 10.0.7** (issue 335; a project copy, 
+**KiCad / `kicad-cli` 10.0.5**	- **What the DRC report hides** (research, 2026-10-11; pivot-ladder ti
+**KiCad / `kicad-cli` 10.0.5**	- **Rule storage.** Editing only a netclass leaves `rules.min_clearanc
+**KiCad / `kicad-cli` 10.0.5**	- **SVG export** needs `--mode-multi` and a non-empty `--layers`.
+**KiCad / `kicad-cli` 10.0.5**	- **IPC API.** In KiCad 10 it serves the PCB editor; on the KiCad 11 n
+**KiCad / `kicad-cli` 10.0.5**	- **Fine-pitch rules.** A 0.4 mm-pitch VQFN cannot take a 0.2 mm track
+**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	- `wrdata` with several vectors writes one column group per vector, ea
+**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	- For `op`, the first column of a group is not a sweep variable (a div
+**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	- An unknown vector (`v(nosuch)`) prints `Error: no such vector nosuch
+**Sourcing and fab data**	- LCSC sits behind Akamai Bot Manager and answers with an HTTP 200 car
+**Sourcing and fab data**	- JLCPCB has three tiers: Basic, Preferred (no fee for Economic PCBA) 
+**This project's own tools (open silent failures)**	- ~~`place_footprints` resets rotation to 0 when a spec omits it (P3-0
+**This project's own tools (open silent failures)**	- `_outline_frame` in `toolsets/placement.py` leaves Edge.Cuts `gr_arc
+**This project's own tools (open silent failures)**	- KiCad's own demos are usable test oracles: `kicad-cli`'s footprint p
+**This project's own tools (open silent failures)**	- The filled-zone guard in `toolsets/routing.py` (around line 960) sti
+**This project's own tools (open silent failures)**	- `tests/test_rung2_batch.py` and `tests/test_verify_board.py` hard-co
+**This project's own tools (open silent failures)**	- ~~`run_freerouting()` passes `-l en`, and Freerouting 2.5.0 treats t
+**This project's own tools (open silent failures)**	- ~~`freerouting_availability()` can pass blind: under `PYTHONUTF8=1` 
+**This project's own tools (open silent failures)**	- ~~`.venv/Scripts/pytest` fails at collection on a fresh machine (`te
+**This project's own tools (open silent failures)**	- KRT narrows the golden board's 0.25 mm tracks to 0.2 mm and its 0.6 
+**This project's own tools (open silent failures)**	- ~~`rung_result` orders refusals by `date` with a strict `<`.~~ Since
+**This project's own tools (open silent failures)**	- Residual of build ticket 58's orphan rule, by design: an orphan whos
+**This project's own tools (open silent failures)**	- **Freerouting's DSN and SES go through KiCad itself since build tick
+**This project's own tools (open silent failures)**	- **What the removed `kicad_tools` DSN path got wrong** (history; the 
+**This project's own tools (open silent failures)**	- **Freerouting 2.5.0 does honour a tracks-only rule area (`wire_keepo
+**This project's own tools (open silent failures)**	- KiCad 10.0.7's own Specctra exporter (`pcbnew.ExportSpecctraDSN` in 
+**This project's own tools (open silent failures)**	- Freerouting 2.5.0 CLI (ticket 04): the log shows `-us` and `-is` are
+**This project's own tools (open silent failures)**	- KRT 0.23.1 "delivers under-width features" (rung 2: 0.326 mm tracks 
+**This project's own tools (open silent failures)**	- **The gate grades the fill stored in the file as well (issue 4, comp
+**This project's own tools (open silent failures)**	- **The manufacturing export refuses an unconfirmed stored fill (issue
+**This project's own tools (open silent failures)**	- **A router parser can read zero pads of a footprint and say nothing 
+**This project's own tools (open silent failures)**	- **KiCad reads tokens, not layout** (`paradigm-review-2` ticket 03): 
+**This project's own tools (open silent failures)**	- **A library symbol needs its drawing blocks named `<name>_<unit>_<st
+**This project's own tools (open silent failures)**	- **A `hier` label on the root sheet is accepted by `add_labels` but e
+**This project's own tools (open silent failures)**	- `kicad-cli pcb|sch|fp|sym upgrade --force` on a temp copy is a usabl
+**This project's own tools (open silent failures)**	- **`kicad_tools` 0.20.0's schematic builder (`schematic.models.schema
+**This project's own tools (open silent failures)**	- `update_footprint_position(..., rotation=)` in `kicad_tools` 0.20.0 
+**This project's own tools (open silent failures)**	- `kicad_tools` 0.23.0 cannot save boards on Windows: `PCB.save` fails
+**This project's own tools (open silent failures)**	- `kicad_tools` escapes `\n`, `\t`, quotes and backslashes in strings,
+**This project's own tools (open silent failures)**	- **Line breaks, measured on 0.23.0 and KiCad 10.0.7 (build ticket 25,
+**This project's own tools (open silent failures)**	- **KiCad 10.0.7 writes a sheet-pin name unescaped** (build ticket 25)
+**This project's own tools (open silent failures)**	- A sub-sheet KiCad cannot parse is dropped only from the point of the
+**This project's own tools (open silent failures)**	- ~~`kicad_tools` 0.20.0's parser drops a backslash inside a quoted st
+**This project's own tools (open silent failures)**	- **A kicad-cli crash can hide a parse error (issues 80 and 185, KiCad
+**This project's own tools (open silent failures)**	- **The write layer, measured (build ticket 42, KiCad 10.0.7).** Ticke
+**This project's own tools (open silent failures)**	- **KiCad writes CRLF on Windows** (KiCad 10.0.7, build ticket 42 fix 
+**This project's own tools (open silent failures)**	- **What the write layer refuses up front** (fix rounds 1 and 2): a lo
+**This project's own tools (open silent failures)**	- **`kicad_tools` 0.23.0's `PCB.load` adds a top-level net table to a 
+**This project's own tools (open silent failures)**	- **Net forms in a `.kicad_pcb`, measured on raw tokens (issue 224, Ki
+**This project's own tools (open silent failures)**	- **Zone, pour and probe net readers (issue 239).** `verify_board` (st
+**This project's own tools (open silent failures)**	- **A DRC report prints a net name differently from the board file (is
+**This project's own tools (open silent failures)**	- **What `kicad-cli pcb drc` leaves out without saying so (issue 596, 
+**This project's own tools (open silent failures)**	- **Placement refusal hints** (fix round 2): an outline item the raw r
+**This project's own tools (open silent failures)**	- The parse check found a test fixture KiCad cannot load: `test_silk_m
+**This project's own tools (open silent failures)**	- **Tests write KiCad files through the write layer; faults through on
+**This project's own tools (open silent failures)**	- **The write layer drops a number atom's `_original_str` once it no l
+**This project's own tools (open silent failures)**	- **The write layer has no `.kicad_dru` or library-table parse kind** 
+**This project's own tools (open silent failures)**	- **Windows refuses a directory rename for a moment after a tool write
+**This project's own tools (open silent failures)**	- **`kicad_tools` 0.25.0 and 0.25.1 against this project (issue 6; ful
+**This project's own tools (open silent failures)**	- **New in `kicad_tools` 0.24.0** (build ticket 71):
+**This project's own tools (open silent failures)**	- 0.23.0 reads KiCad 8+ `(property "Reference")` in the DSN exporter i
+**This project's own tools (open silent failures)**	- **CI has not been a gate since 2026-09-13.** Every GitHub Actions ru
+**This project's own tools (open silent failures)**	- `board_outline._inside` falsely refuses holes on a rounded outline: 
+**This project's own tools (open silent failures)**	- A refusal test that only checks for "refused" can pass because a dif
+**This project's own tools (open silent failures)**	- The pour step's uuid-key check in `_carry_over` was the only guard a
+**This project's own tools (open silent failures)**	- `tests/test_rung1_layout.py::test_rules_loosening_is_limited_to_the_
+**This project's own tools (open silent failures)**	- Grep-based audits miss the `getattr(x, "attr")` form: ticket 07 repo
+**This project's own tools (open silent failures)**	- The copilot toolset's file mode (`ipc/adapter.py` `FileBackend`) rep
+**This project's own tools (open silent failures)**	- Freerouting 2.5.0's default settings have `allow_telemetry: true` an
+**This project's own tools (open silent failures)**	- **Protocol 3's rung-2 project pin could not be reproduced from any K
+**This project's own tools (open silent failures)**	- **The rung-2 demo changed in KiCad 10.0.8 (issue 562; upstream tags 
+**This project's own tools (open silent failures)**	- **The `complex_hierarchy` demo changed in KiCad 10.0.8 too (issue 58
+**This project's own tools (open silent failures)**	- **The `video` demo changed in KiCad 10.0.8 too (issue 611; the upstr
+**This project's own tools (open silent failures)**	- On Python 3.12 (and earlier) on Windows, `time.monotonic` is `GetTic
+**This project's own tools (open silent failures)**	- Every duration charged to the time cap must be measured on a monoton
+**This project's own tools (open silent failures)**	- Six timers are charged to the time cap, and each has a stepped-clock
+**This project's own tools (open silent failures)**	- `register_library_asset` replaces an unparseable `fp-lib-table`/`sym
+**This project's own tools (open silent failures)**	- Of 28 tools that write a KiCad file, 13 have no self-check at all an
+**This project's own tools (open silent failures)**	- `align_footprints` returns `ok` with unchanged positions (P3-11; `di
+**This project's own tools (open silent failures)**	- `schematic.py` corrupts hierarchical projects (P2-07).
+**This project's own tools (open silent failures)**	- Each of these looks like success, and only reloading the saved file 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- kicad_tools writes with the platform default encoding on Windows: `a
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `schematic.check_connectivity` is not a pass gate (historical: measu
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `schematic.check_connectivity` re-read from the raw sheet (issue 109
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Hidden `power_in` pins of ordinary symbols in `check_connectivity` (
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `check_connectivity`: do-not-place parts, marked pins and the wire_d
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `add_symbols` left the library symbol's fields behind (issue 162, fi
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- KiCad 10 stores a hidden field as `(hide yes)` directly under `prope
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Power symbols placed by `add_symbols` and `add_labels` had a visible
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `add_symbols` ignored a `mirror` key and any other unknown spec key 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- An easyeda2kicad-converted symbol types every pin "unspecified" (run
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `search_parts` on the LCSC provider returns 500 (bot protection). JL
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- The HT7533-1 datasheet could not be fetched (bot walls); its ratings
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- The USB-C footprint is legacy `(module ...)` format, untested throug
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Sheet authoring (issue 75, `sheet_authoring.py`; measured with kicad
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- The path in a sheet symbol (issue 599; measured with the netlist of 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- What kicad-cli leaves out of a netlist without saying so (issue 616;
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `add_symbols` on an attached sheet refused with `write_not_verified`
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `add_labels` kind `power` wrote instance data that differed from `ad
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Sheet editing (issue 84, `sheet_editing.py`; measured with kicad-cli
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Arranging Reference and Value (issue 221, `sheet_property_arrange.py
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Align and distribute (issue 90, `sheet_align.py`, on `sheet_editing.
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Overlaps and the grid (issue 95; `sheet_overlaps.py` and `sheet_grid
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- House style of a schematic (issue 505; `sheet_style.py`, tool `check
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps` kind `outside_page` (issue 220; `sheet_overlaps.py`,
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps` kinds `label_over_own_symbol` and `text_hidden_behin
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps` places a placed symbol's property boxes as drawn (is
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps`, issue 225 (`sheet_overlaps.py`, kicad-cli 10.0.7; f
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps`, issue 262 (`sheet_overlaps.py`): new kind `pin_on_w
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps`, issue 265 (`sheet_overlaps.py`): new kind `short_st
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Labels on pins (issue 523, `label_stubs.py`; measured with kicad-cli
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_overlaps`, issue 225 fix round (measured 2026-11-24 on the 15 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Rotating and mirroring placed symbols (issue 93, `sheet_orient.py`; 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Wiring by pin (issue 86, `pin_wiring.py`; measured with kicad-cli 10
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- No-connect markers by pin (issue 113, `no_connects.py` and `sheet_ed
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Nets to other pins of a part (issue 546, `net_moves.py`; measured wi
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `find_floating_connections` (issue 460 item 10, `floating_connection
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `check_net_voltage_limits` (issue 625, `net_voltage_limits.py`, kica
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Changing label and free text (issue 114, `sheet_editing.set_text`): 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Creating free text (issue 145, `add_text.add_text`, own module so it
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Instance data of new symbols is never reported clean when unproven (
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Moving a block (issue 509, `sheet_block_move.py`; measured with kica
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Replicating a group (issue 94, `sheet_replicate.replicate_group`, ow
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Sheet pins of existing sheet symbols (issue 89, `sheet_pins.py`; mea
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- How a sheet pin is drawn (issue 456; `kicad-cli sch export svg` 10.0
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `compare_sheet_pins` and `sync_sheet_pins` (issue 110, `sheet_pins.p
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Moving and renaming sheet symbols (build ticket 524, `sheet_symbols.
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Symbol properties (issue 120, `sheet_editing.set_properties`; read f
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `part_spans_sheets` skips references starting with `#` (issue 514, m
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `set_properties` skips a conflicting item and applies the rest (issu
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Telling every pin apart in a netlist comparison (issue 514 for `set_
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Symbol flags in_bom, dnp and on_board (issue 273, `sheet_flags.set_s
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Renaming nets and references across a sheet tree (issue 96, `sheet_r
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Replacing a placed symbol by another lib_id (issue 112, `sheet_editi
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `replace_symbols` from a symbol with stacked pins to one with fewer 
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- A pin numbered as a stack in brackets against the netlist (issue 655
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Title block text and line breaks (issue 97, `title_block.set_title_b
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Paper size of a sheet (issue 197, `sheet_paper.set_paper`, `sheet_ex
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- Moving and deleting free texts and text boxes (issue 198, `text_edit
+**Found building rung 1 (build ticket 09, 2026-10-11)**	- `check_connectivity` leaves `-netlist.kicad_net` beside the schemati
+**Found building rung 1 layout and the pour (2026-10-11)**	- `PCB.from_schematic` resolves footprints only in KiCad installed lib
+**Found building rung 1 layout and the pour (2026-10-11)**	- `kicad-cli` lists no unconnected item for a lone pad plus a zone tha
+**Found building rung 1 layout and the pour (2026-10-11)**	- `PCB.save` re-serialises the whole file (whitespace) and adds a net 
+**Found building rung 1 layout and the pour (2026-10-11)**	- The gate annotation check must read placed instances from the parsed
+**Found building rung 1 layout and the pour (2026-10-11)**	- `kicad-cli pcb drc --schematic-parity` runs even with unannotated sy
+**Found building rung 1 layout and the pour (2026-10-11)**	- Rung 2 (`pic_programmer`, tracks stripped, text prepared): 6 `silk_o
+**First rung-2 measurement (2026-10-11, KRT 0.22.0, unofficial: dirty tree)**	- `pic_programmer` stripped and prepared, five attempts: 0 of 5 gate P
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- Rung 1 through the tools: input floor FAIL (26 unconnected, 0 errors
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- `place_footprints` and the other placement tools take BOARD-LOCAL mi
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Edge anchoring, locked footprints and the inside-the-outline guara
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **A courtyard must enclose every pad (issue 228).** Footprints adopt
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **A pad's copper is not its `(at)` and `(size)` (issue 543).** Measu
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **How far a pad reaches is asked in one place (issue 603, `raw_geome
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **A reader takes the copper that is surely there or all copper that 
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **The placement hull counts every padstack layer (issue 601, `placem
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Which copper layers a pad is on is asked in one place (issue 617, 
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **A zone's `(layers ...)` is read as an unplated pad's (issue 644, `
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **KiCad takes a copper row of the layer table by its place, not by i
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **What the missing line width did to the neck judgement (issue 603).
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Library silkscreen is measured, not trusted (issue 275).** A peer 
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Symbol flags against footprint attributes (issue 290).** KiCad's p
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **A 3D model path that does not resolve is silent, and a missing `.w
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Placed footprints against their library files (issue 274).** KiCad
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- **Applying library differences to placed footprints (issue 292).** `
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- `Zone.is_filled` is True for any zone written with `(fill yes ...)`;
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	- The mounting-hole library footprint (M2) has a courtyard larger than
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **A raw line break drops a whole sub-sheet, silently.** KiCad writes
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Hierarchical instances** (ties to P2-07). A sheet used N times nee
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **KiCad 10 nests its global library tables.** The global `sym-lib-ta
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Every DRC and ERC runs with reduced library tables (issue 651, `re
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Freerouting.**
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Stray schematic copies read as live sheets.** Their board sync bui
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **kicad_tools' schematic hierarchy readers** (0.20.0; the same code 
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **`kicad-cli sch export netlist` leaves out symbols marked `(on_boar
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **kicad-cli 10.0.7 netlist and instance entries (build ticket 68).**
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **A stale-only instance entry can pass the netlist guard (build tick
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Schematic parity in kicad-cli 10.0.9 (issue 592, `schematic_parity
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **kicad-cli 10.0.7 netlist and DNP (build ticket 50).** `kicad-cli s
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Raw-token geometry (build ticket 43, KiCad 10.0.7).** `src/boardpr
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Windows file handles (build ticket 79).** A file that one Python p
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Schematic geometry.**
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Clobber, then re-hash.** Their `save_project` overwrote edits made
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Sourcing.**
+**From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	- **Best-of-N ranked by the router's own output.** Their `autoroute` b
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- Upstream response (checked 2026-10-20): all eight issues are closed 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- KiCad 10.0.7 lock files (build ticket 41, observed on this machine a
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Every writer calls one lock check** (GitHub issue 68, `write_layer
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- git 2.55.0.windows.5: `git push --mirror` does not pass its ref dele
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- The git guards (build ticket 45) defend against accidental or carele
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- The demo install guard hashes the **whole** demos tree at `kicad_dem
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- Rung pins and the protocol sha hash file **content**: CRLF pairs are
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- The net table `PCB.load` adds to a KiCad 10 board (above: 112 entrie
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- The ratchet scanners of `tests/test_ratchets.py` cover `src/boardpro
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~`kicad_tools`' `PCB.save` writes the board with CRLF line endings 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- `kicad-tools`: `PCB.save` fails on Windows, fsync on a read-only han
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- `kicad-tools`: `Pad.size`/`drill` assignments lost on save: [#7479](
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- `kicad-tools`: Windows `kicad-cli` and footprint-library discovery s
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- `kicad-tools` DSN export: mirrored pins of +-90 degree and back-side
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~The bundled JLCPCB profile.~~ Fixed in 0.23.0 (0.18 mm annular rin
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- Not filed yet: ~~`kct` crashes on a Windows console when its output 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~The KRT net-ID patch.~~ Fixed upstream (KRT PR #1028, v0.23.0).
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~The KRT netclass-floor patch.~~ Fixed upstream in three steps: #53
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~KRT zone-as-obstacle support.~~ Duplicate of KRT #1260, fixed in v
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ~~KRT `--no-fix-drc-settings` documentation.~~ Duplicate of KRT #128
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- Filing an issue on another project's tracker is authorised without a
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **kicad-cli drops a unit's pins silently (build ticket 83).** kicad-
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **kicad-cli reads instance paths as id vectors (build ticket 73).** 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **kicad_tools' S-expression reader is not KiCad's lib-table reader (
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **On Windows a wait timeout does not count standby (build ticket 88)
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Net classes are resolved from a measured allowlist (build ticket 3
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **A wording regex is pinned by a mutation table, not by hand-picked 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The text block of a dict tool result changes form with the MCP SDK
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The MCP SDK drops unknown tool arguments silently; the server refu
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **kicad_tools rebuilds a schematic older than its format and strips 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **One checkpoint helper for five confirms (build ticket 22).** `chec
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **`confirm_schematic_import` removes orphaned nets instead of refusi
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The sheet name and file of a footprint (issue 700).** Read in the 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The symbol link (`path`) of a footprint that stays (issue 711).** 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The jlcparts cache format (issue 199, primary-source check of the 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The second jlcparts layout, `source-db-v2` (issue 633; code read i
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The explicit parts index refresh (issue 200, `sourcing/parts_index
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **`inspect_datasheet` returns text tables only; a package's pin numb
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **The CDFER JLCPCB library stays pinned at `e37fb96` (tag 2026.08.08
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Two tool calls writing one file at once lost an update, and the sc
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **ERC grouping (issue 127, kicad-cli 10.0.7).** `sch_run_erc` adds `
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- ERC grouping limits (issue 127): a pin item in another language that
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **dry_run on the four adding tools (issue 124).** `add_symbols`, `ad
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- diff_schematic (issues 98 and 125): a state at a git revision is reb
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- render_region (issue 98) coordinate mapping, measured with kicad-cli
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **`render_board_routing` (diagnostics toolset, read-only, issue 635;
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- Embedded library symbols go stale, and `refresh_lib_symbols` brings 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- KiCad's ERC does not report every library change that a sheet draws 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- A library symbol that `extends` another is embedded by every tool th
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Snap grid anchor of `snap_footprints_to_grid` (issue 135; measured
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **`check_bom_against_lcsc` (issue 123) reads stage and package from 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **`check_bom_against_lcsc` compares part number fields and Datasheet
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **A sheet we write has KiCad's own layout since issue 194; measured,
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **A board we write gets KiCad 10's layout for the node kinds measure
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **One serialiser serves every schematic write path since issue 216; 
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Measured clearance per net-class pair (issue 360, research 358; ki
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Fab rules in the `.kicad_dru` (issue 73, `fab_rules.py`; kicad-cli
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Pair clearance rules between net classes, and what KiCad does with
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **Keepout zones and slots (issue 132; measured with kicad-cli 10.0.7
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	- **What Freerouting honours of the board's rules, and what the placem
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`check_decoupling_placement` (verification toolset, read-only, `sr
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Connector pin labels (issue 521, `src/boardproof/connector_pin_lab
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`score_part_rotations` (placement toolset, read-only, issue 545; `
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`check_vias_in_pads` (verification toolset, read-only, issue 467; 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_thermal_via_pads` / `confirm_thermal_via_pads` (library t
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **What can name an entry of a project library (issue 696, `src/board
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_library_pad_sizes` / `confirm_library_pad_sizes` (library
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`check_passive_distance` (verification toolset, read-only, issue 5
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Classification is explicit, never guessed.** The board file has no
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Measured on the rung-1 board and its pre-114 state** (written thro
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Independent cross-check with KiCadRoutingTools' placer (issue 27 p
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_decoupling_placement` / `confirm_decoupling_placement` (p
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Where the time of a decoupling proposal goes (measured 2026-12-25,
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **KRT ships class vias below size on multipoint nets (issue 405, `do
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Freerouting 0 of 5 on rung 1 under protocol 8 (issue 406, `docs/re
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **+3V3 open at U1 pad 4 under protocol 10 (issue 461, `docs/research
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Via reduction is feasible with KRT alone (issue 410, `docs/researc
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Silk gaps (issue 413, `docs/research-413-silk-gaps.md`).** Issue 2
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Silk text placement (issue 520, supersedes "no tool moves a board 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Board title block (issue 722, `src/boardproof/board_title_block.py
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Free board texts (issue 694, `src/boardproof/board_texts.py`; kica
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Board texts whose size does not follow from their characters (issu
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Netlist memo (issue 451 item 3, `docs/research-451-netlist-memo.md
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Baseline over KiCad 10.0.7's installed demo boards** (19 boards, b
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`check_ground_copper_paths` (verification toolset, read-only, `src
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_pad_stitching_vias` / `confirm_pad_stitching_vias` (routi
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_cut_off_zone_areas` (verification toolset, read-only, issue 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The finder tools answer with a summary (issue 538; `src/boardproof
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_track_jogs` (verification toolset, read-only, issue 297; `sr
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_jog_straightening` / `confirm_jog_straightening` (routing
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_track_width_changes` (verification toolset, read-only, issue
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Joints of the tracks of a net (issue 690, `src/boardproof/track_jo
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_track_detours` (verification toolset, read-only, issue 308; 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_redundant_copper` (verification toolset, read-only, issue 30
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_track_end_misses` (verification toolset, read-only, issue 30
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_board_tidiness` (verification toolset, read-only, issues 5
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_mirror_pairs` (verification toolset, read-only, issue 629;
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_zone_fill_pieces` (verification toolset, read-only, issue 31
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_copper_width` (verification toolset, read-only, issue 537;
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`cuts` of `report_copper_width` (issue 703; `src/boardproof/copper
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`compare_copper_width` (verification toolset, read-only, issue 636
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_copper_resistance` (verification toolset, read-only, issue
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Large nets, time limit and pictures of `report_copper_resistance` 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The map of the whole board in `report_copper_resistance` (issue 73
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **A thread that waits on standard input can stop the import of numpy
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_sense_pairs` (verification toolset, read-only, issue 309; 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`compare_drc_results` (verification toolset, read-only, issue 311;
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **A write judged by a DRC before and after it (issues 604 and 574; `
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **What decides the size of a via, and what a via does to a dropped f
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **KiCad drops a zone clearance that is too large without a word (iss
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **A zone without fill can be a complete refill (issue 634; kicad-cli
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **A track in a pour of another net: the stored fill is no obstacle, 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **A via takes the net of a pour only when nothing but fill touches i
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Open links before and after a write (issue 610; `src/boardproof/ne
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_track_cleanup` / `confirm_track_cleanup` (routing toolset
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_critical_nets` (verification toolset, read-only, issue 299
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Test points and the other placement tools (issue 573, `tests/test_
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_testpoint_placement` / `confirm_testpoint_placement` (pla
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`check_testpoint_distances` (verification toolset, read-only, issu
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The test point rule in the `.kicad_dru` (issue 667, `src/boardproo
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Two names, one constraint (issue 671; kicad-cli 10.0.9, `tests/tes
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`find_alignment_offsets` (verification toolset, read-only, issue 3
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`report_track_bundles` (verification toolset, read-only, issue 313
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Not done:** which capacitor serves which pin (the nearest wins; no
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Root sheet instance path (issue 211, from the findings of issue 20
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **`propose_placement_optimization` runs KiCadRoutingTools `place_sim
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `add_labels` and `move_labels` take `justify` (issue 267; `toolsets/
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `move_symbols` `wire_mode` and `add_wires` `auto_junction` (issue 26
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `verify_board` answer shape (issue 276; `verify_board.shape_for_disp
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Warnings that are new since the pin (issue 642, `src/boardproof/kn
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `verify_board` `warnings_unstable` (issue 278): true when the warnin
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `pcb_check_manufacturability` board value (issue 284; `manufacturing
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `pcb_check_manufacturability` placed PTH pads (issue 285; `compare.p
+### Decoupling placement check (issue 26, formerly build ticket 115)	- KiCad silk and annular rules (issues 326 and 319; checked against Ki
+### Decoupling placement check (issue 26, formerly build ticket 115)	- `.kicad_dru` rules with min 0 (issue 334; measured with kicad-cli 10
+### Decoupling placement check (issue 26, formerly build ticket 115)	- Zero rules and rule sources in `pcb_check_manufacturability` (issue 
+### Decoupling placement check (issue 26, formerly build ticket 115)	- Silk-to-pad sources (issue 336's decision): the board setup `min_sil
+### Decoupling placement check (issue 26, formerly build ticket 115)	- A footprint's own uuid is not always its first `(uuid ...)` (issue 3
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The schematic import and the position-file flag (issue 493; kicad-
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The position-file flag of a placed symbol (issue 672; kicad-cli 10
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Library symbols in an older sheet (issue 673, `symbol_version.fit`
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The file version of new sheets (issues 673 and 679; kicad-cli 10.0
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **The same library text reads otherwise in a newer sheet (issue 679,
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Reading a variant back (issues 679, 697 and 732; kicad-cli 10.0.9,
+### Decoupling placement check (issue 26, formerly build ticket 115)	- **Copper of another net under a swapped footprint's new pad (issue 4
+### Fab export (issue 517)	- `kicad_tools`' assembly export applies its own per-fab rotation tabl
+### Fab export (issue 517)	- **Where the fab places a part, and the caller's `position_offsets`**
+### Fab export (issue 517)	- `kicad_tools`' per-fab BOM formatters other than JLCPCB read `item.m
+### Pre-order check (issue 518)	- `run_pre_order_check` calls the existing checks and keeps no second 
+### Pre-order check (issue 518)	- Its gate run is recorded like a `verify_board` call: the tool hands 
+### Pre-order check (issue 518)	- **What changes between two exports of one board** (measured, `kicad-
+### Pre-order check (issue 518)	- **What changes when only the drill/place origin differs** (issue 628
+### Pre-order check (issue 518)	- `order_file_shift.py` therefore reads a file in full or not at all (
+### Pre-order check (issue 518)	- **The origin in the Gerber header** (issue 705; `pcbnew/pcbplot.cpp`
+### Pre-order check (issue 518)	- **Other names and subtracted soldermask** (issue 705): `order_file_n
+### Pre-order check (issue 518)	- **Which part a capacitor serves is not in the board file** (issue 62
+### Pre-order check (issue 518)	- The exports of `kicad-cli` 10.0.9 left every file of that project by
+### Pre-order check (issue 518)	- Every `kicad-cli` 10.0.9 command tried that loads a schematic or boa
+### Renaming a project (issue 557)	- What carries a project's name (KiCad-written demos and the rung-1 pr
+### Renaming a project (issue 557)	- **kicad-cli does not show a missed instance block.** With the files 
+### Renaming a project (issue 557)	- A symbol library that has the project's name (`complex_hierarchy.kic
+### Renaming a project (issue 557)	- One sheet can hold instance blocks of several project names (left by
+### Derived symbols (issue 515)	- `derive_symbols` (`symbol_derive.py`, library toolset) copies a libr
+### Derived symbols (issue 515)	- `kicad-cli sym export svg` does not flatten a symbol that `extends` 
+### Derived symbols (issue 515)	- `kicad-cli sym export svg` without `--symbol` draws a whole library 
+### Derived symbols (issue 515)	- `LIB_SYMBOL::Flatten` takes the flags `exclude_from_sim`, `in_bom`, 
+### Zone outline edits (issue 560)	- `confirm_zone_outline_edits` (`src/boardproof/zone_outline_edit.py`)
+### Zone outline edits (issue 560)	- **KiCad keeps an arc in a zone outline, but its fill comes a little 
+### Zone outline edits (issue 560)	- **A DRC finding about a zone moves with the zone's outline**, so err
+### Zone outline edits (issue 560)	- **A pad without a `(uuid)` in the file gets a made-up uuid in every 
+### Zone outline edits (issue 560)	- **A stored fill in a file older than version 20250210 needs `(filled
+### Zone outline edits (issue 560)	- **KiCad 10 drops the uuid of every teardrop zone when it saves, and 
+### Zone outline edits (issue 560)	- **Board items may share a uuid, and KiCad keeps it so when it saves 
+### Zone outline edits (issue 560)	- **Tools that read such a board, and what they refuse (issue 575; kic
+### Zone outline edits (issue 560)	- **Footprints that share a reference or a uuid outside the placement 
+### Zone outline edits (issue 560)	- **An item that several groups list belongs to the last of them in th
+### Zone outline edits (issue 560)	- **The project file's list of sheet names, and the value of a power s
+### Zone outline edits (issue 560)	- **One LCSC number on one package under two footprint names (issue 70
+### Zone outline edits (issue 560)	- **One LCSC number on different values (issue 717).** Before, two par
+### Zone outline edits (issue 560)	- **A plain class name in `report_measured_clearances` (issue 706; kic

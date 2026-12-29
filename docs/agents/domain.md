@@ -7,8 +7,8 @@ How the engineering skills consume this repository's domain documentation. Singl
 - **`docs/CONTEXT.md`**: the glossary (the project's `GLOSSARY.md`; this repository keeps it
   under that name).
 - **`docs/ARCHITECTURE.md`**: the design, its numbered decisions (the decisions stand in for ADRs;
-  there is no `docs/adr/`) and "Known facts and gotchas". Read up to that section; search the
-  known facts by topic instead of reading them whole.
+  there is no `docs/adr/`) and "Known facts and gotchas". Read up to that section; it indexes
+  `docs/known-facts/`; search those files by topic instead of reading them whole.
 - **`docs/ROADMAP.md`** (the acceptance ladder and non-goals) and **`docs/TESTING.md`** (the
   acceptance gate and the test suite; read the acceptance gate section and the sections
   your change touches).
