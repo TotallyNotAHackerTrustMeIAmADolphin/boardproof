@@ -50,7 +50,7 @@ Post-routing field scripts and the tools that replace them: [From a field script
 
 ## Staged Freerouting (field-project notes, issue 525)
 
-`propose_staged_freerouting` does a staged run (issue 766): `stages` is a list of net-name lists, `confirm_route` applies the proposal. All nets stay in the DSN with their clearances; the nets a stage does not name go into class copies the router skips, with the SMD fanout stage and automatic neck-down off, and kicad-cli DRC judges every stage.
+`propose_staged_freerouting` does a staged run (issue 766): `stages` is a list of net-name lists, `confirm_route` applies the proposal. All nets stay in the DSN with their clearances; the nets a stage does not name go into class copies the router skips, with the SMD fanout stage and automatic neck-down off, and kicad-cli DRC judges every stage. It refuses a project that DRC cannot see (a copper check below error, a rules file KiCad does not load) and stops at KiCad's list limits (499 open items).
 
 Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts against a board.
 

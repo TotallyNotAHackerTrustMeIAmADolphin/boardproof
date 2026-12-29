@@ -157,7 +157,7 @@ The finders were matched to the downstream stage scripts by their descriptions o
 
 ## Staged headless Freerouting
 
-Use `propose_staged_freerouting` (routing toolset) with `stages`, a list of net-name lists, then `confirm_route`. Each stage adds copper only on its own nets; existing copper stays; kicad-cli DRC judges every stage and a new violation refuses the proposal; `open_before`, each stage's `open_by_net` and `open_after` are kicad-cli's unconnected items. The tool description has the refusals. Zone refills and stitching vias are separate steps, and only a `verify_board` PASS counts.
+Use `propose_staged_freerouting` (routing toolset) with `stages`, a list of net-name lists, then `confirm_route`. Each stage adds copper only on its own nets; existing copper stays; kicad-cli DRC judges every stage and a new violation refuses the proposal; a project that mutes or lowers a copper check is refused before any routing, and a DRC list at KiCad's limit (499 open items) is `incomplete`; `open_before`, each stage's `open_by_net` and `open_after` are kicad-cli's unconnected items. The tool description has the refusals. Zone refills and stitching vias are separate steps, and only a `verify_board` PASS counts.
 
 The notes below are experience from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation.
 

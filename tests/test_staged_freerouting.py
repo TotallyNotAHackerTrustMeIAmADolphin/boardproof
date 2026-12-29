@@ -9,6 +9,7 @@ The board has six two-pad nets: GND is routed (a dogleg close to SIGA, class ``W
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -20,11 +21,12 @@ import pytest
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import parse_string
 
-from boardproof import board_rules, kicad_cli, staged_routing, write_layer
+from boardproof import board_rules, kicad_cli, rung_backends, staged_routing, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
 from tests._kicad_faults import rewrite_bytes
+from tests.test_verify_board_muted_checks import _edit_project
 from tests.test_freerouting_sandbox import needs_freerouting
 from tests.test_pcbnew_specctra import _project_rule_changed, _rules_file_added, needs_kicad_python
 
@@ -281,25 +283,122 @@ def test_confirm_refuses_a_board_changed_since_the_staged_proposal(board):
     assert board.read_bytes() == bytes_before
 
 
-@needs_freerouting
-@needs_kicad_python
-def test_a_rules_file_kicad_does_not_load_is_refused(board):
-    # a test-local .kicad_dru under tmp_path (CLAUDE.md P2): one defect makes KiCad drop every rule
-    rules = board.with_suffix(".kicad_dru")
-    rewrite_bytes(rules, lambda data: data + b"\n(rule broken (constraint nonsense (min 1mm)))\n")
-    result = propose(board, [["SIGD"]])
-    assert (result["status"], result["code"]) == ("refused", "rules_file_not_loaded"), result
+def _severity(name: str, value: str):
+    def edit(pcb: Path) -> None:
+        project = json.loads(pcb.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        severities = project["board"]["design_settings"].get("rule_severities", {})
+        _edit_project(pcb, {**severities, name: value})
+
+    return edit
+
+
+def _rule(text: str):
+    # a test-local .kicad_dru under tmp_path (CLAUDE.md P2): no tool writes such a rule
+    def edit(pcb: Path) -> None:
+        rewrite_bytes(pcb.with_suffix(".kicad_dru"), lambda data: data + text.encode("utf-8"))
+
+    return edit
+
+
+MUTED_RULE = ('\n(rule "hand" (severity ignore) (constraint clearance (min 2mm)) '
+              '(condition "A.NetClass == \'Wide\'"))\n')
 
 
 @needs_freerouting
 @needs_kicad_python
-def test_a_switched_off_clearance_check_is_refused_before_any_routing(board, monkeypatch):
-    run_drc = kicad_cli.run_drc
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: {
-        **run_drc(*a, **k), "ignored_checks": [{"key": "clearance"}]})
+@pytest.mark.parametrize(("edit", "said"), [
+    (_severity("unconnected_items", "ignore"), ("unconnected_items", "project")),
+    (_severity("clearance", "warning"), ("clearance", "project")),
+    (_rule(MUTED_RULE), ("hand",)),
+    (_rule('\n(rule broken (constraint nonsense (min 1mm)))\n'), (".kicad_dru",)),
+], ids=["open-items-muted", "clearance-lowered", "rule-muted", "rules-file-not-loaded"])
+def test_a_project_drc_cannot_see_is_refused_before_any_routing(board, monkeypatch, edit, said):
+    edit(board)
     monkeypatch.setattr(routing_toolset, "run_freerouting", lambda *a, **k: pytest.fail("the router ran"))
     result = propose(board, [["SIGD"]])
-    assert (result["status"], result["code"]) == ("refused", "clearance_not_checked"), result
+    assert (result["status"], result["code"]) == ("refused", "drc_cannot_see"), result
+    assert all(word in result["reason"] for word in said), result["reason"]
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_new_short_that_only_the_extra_run_shows_refuses_the_stage(board, monkeypatch):
+    """The plain report is real; the extra run's gets one short the start board did not have."""
+    blind = staged_routing.drc_blind_spots
+    calls = []
+
+    def with_a_short(pcb, report, drc):
+        reasons, short = blind(pcb, report, drc)
+        assert short is not None  # the managed pair rule makes the extra run necessary
+        calls.append(1)
+        if len(calls) > 1:
+            short = {**short, "violations": [*short["violations"], {
+                "type": "shorting_items", "items": [{"description": "new", "pos": {}}]}]}
+        return reasons, short
+
+    monkeypatch.setattr(staged_routing, "drc_blind_spots", with_a_short)
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"]) == ("refused", "new_drc_violations"), result
+
+
+@needs_freerouting
+@needs_kicad_python
+@pytest.mark.parametrize("call", [1, 2], ids=["start-board", "stage"])
+def test_a_drc_list_at_kicads_limit_is_incomplete(board, monkeypatch, call):
+    run_drc, seen = kicad_cli.run_drc, []
+
+    def cut(path, **flags):
+        report = run_drc(path, **flags)
+        if flags == {"refill_zones": True}:  # the judged runs, not the extra run for shorts
+            seen.append(1)
+            if len(seen) == call:
+                report = {**report, "unconnected_items": report["unconnected_items"][:1] * 499}
+        return report
+
+    monkeypatch.setattr(kicad_cli, "run_drc", cut)
+    result = propose(board, [["SIGD"]])
+    assert result["status"] == "incomplete" and "unconnected_items at 499" in result["reason"], result
+    assert "revision_token" not in result
+
+
+def test_pads_in_keepouts_reads_a_rule_area_inside_a_footprint_and_ignores_a_partial_one(tmp_path):
+    pcb = tmp_path / "k.kicad_pcb"
+    board = PCB.create(width=40.0, height=20.0)
+    for ref, x in (("R1", 5.0), ("R2", 25.0)):
+        board.add_footprint("Resistor_SMD:R_0805_2012Metric", ref, x, 10.0)
+        assert board.assign_net_to_footprint_pad(ref, "1", "SIG")
+    write_layer.save_pcb(board, pcb)
+    read = {f.reference: f.pads[0].at_mm for f in staged_routing.raw_geometry.read_footprints(write_layer.load(pcb))}
+
+    def area(number: int, at, half: float) -> str:
+        x, y = at
+        points = " ".join(f"(xy {px} {py})" for px, py in
+                          ((x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)))
+        return (f'(zone (net 0) (net_name "") (layer "F.Cu") (uuid "77777777-0000-4000-8000-00000000000{number}") '
+                "(hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks not_allowed) "
+                "(vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) "
+                f"(fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts {points})))")
+
+    board = write_layer.load_pcb(pcb)
+    footprints = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
+    footprints[1].append(parse_string(area(2, read["R2"], 1.5)))  # inside R2's footprint: covers its pad 1
+    board._sexp.append(parse_string(area(1, read["R1"], 0.2)))  # over R1's pad 1 only in part
+    write_layer.save_pcb(board, pcb)
+
+    (pad,) = staged_routing.pads_in_keepouts(write_layer.load(pcb), {"SIG"})
+    assert (pad["pad"], pad["layer"]) == ("R2.1", "F.Cu")
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_an_smd_pad_inside_a_pour_outline_is_reached(tmp_path):
+    """The case of the issue 758 audit (R1.2 inside the GND pour): no keepout is laid over pours, so it routes."""
+    for source in (FIXTURES / "zone_obstacle").iterdir():
+        shutil.copy(source, tmp_path)
+    result = propose(tmp_path / "zone_obstacle.kicad_pcb", [["LED_ANODE"]])
+    assert result["status"] == "pending_confirmation", result
+    assert "LED_ANODE" not in result["open_after"]["open_by_net"]
+    assert result["open_pads_in_keepouts"] == []
 
 
 @needs_freerouting
@@ -376,6 +475,26 @@ def test_a_run_reaches_no_server_even_with_no_proxy_naming_github(board, tmp_pat
     assert "clienthello" not in output[-1]
 
 
+def test_the_availability_probe_runs_behind_the_closed_proxy(monkeypatch, tmp_path):
+    jar = tmp_path / "f.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setattr(routing_toolset, "find_java", lambda: Path("java"))
+    monkeypatch.setattr(routing_toolset, "find_freerouting_jar", lambda: jar)
+    monkeypatch.setattr(rung_backends, "_kicad_specctra_problem",
+                        lambda: (None, {"available": True, "python": "kicad", "pcbnew_version": "10"}))
+    monkeypatch.setenv("NO_PROXY", "api.github.com")
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"], seen["env"] = list(args), kwargs["env"]
+        return subprocess.CompletedProcess(args, 0, b"Freerouting v2.5.0", b"")
+
+    monkeypatch.setattr(rung_backends.subprocess, "run", fake_run)
+    rung_backends.freerouting_availability()
+    assert "-Dhttps.proxyHost=127.0.0.1" in seen["args"][: seen["args"].index("-jar")]
+    assert "-Dhttp.nonProxyHosts=" in seen["args"] and "NO_PROXY" not in seen["env"]
+
+
 def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy_and_names_it(monkeypatch):
     for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Xss2m"),
                         ("FREEROUTING__ROUTER__X", "1"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
@@ -438,11 +557,6 @@ def test_split_refuses_what_it_does_not_read(dsn, targets, said):
 def test_only_the_splits_own_class_copies_can_be_ignored():
     with pytest.raises(routing_toolset.FreeroutingError):
         routing_toolset.freerouting_router_options(ignore_net_classes=["Power"])
-
-
-def test_a_report_without_ignored_checks_proves_no_clearance():
-    assert staged_routing.unchecked_clearances({}) == list(staged_routing.CLEARANCE_TYPES)
-    assert staged_routing.unchecked_clearances({"ignored_checks": []}) == []
 
 
 def test_new_problems_are_errors_and_any_new_clearance_finding():

@@ -12,13 +12,15 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from boardproof import courtyard_area, raw_geometry, report_nets
+from boardproof import courtyard_area, drc_compare, muted_checks, raw_geometry, report_nets
 
 SKIP_PREFIX = "boardproof_skip_"
 # A violation of these types that the starting board did not have refuses the proposal, whatever its severity.
-CLEARANCE_TYPES = ("clearance", "shorting_items", "tracks_crossing", "hole_clearance", "copper_edge_clearance")
+CLEARANCE_TYPES = ("clearance", "shorting_items", "tracks_crossing", "hole_clearance", "copper_edge_clearance",
+                   "zones_intersect")
 UNNAMED_NET = "(no single net)"
 
 
@@ -150,13 +152,40 @@ def split_classes(text: str, targets: set[str]) -> tuple[str, list[str]]:
 # --- the judgement of a stage, from kicad-cli's report -------------------------------------------
 
 
-def unchecked_clearances(report: dict) -> list[str]:
-    """The clearance checks this DRC run did not do (the project ignores them); unknown is all of them."""
-    ignored = report.get("ignored_checks")
-    if not isinstance(ignored, list):
-        return list(CLEARANCE_TYPES)
-    keys = {str(entry.get("key")) for entry in ignored if isinstance(entry, dict)}
-    return [name for name in CLEARANCE_TYPES if name in keys]
+def require_whole_lists(report: dict, pcb: Path, kinds: tuple[str, ...] | None = None) -> None:
+    """Raise ``checkpoint.Failed`` when a list the judgement or the open counts read is at KiCad's limit
+    (``drc_compare.refuse_cut_lists``): the error kinds, or the clearance findings and ``kinds``."""
+    if kinds is None:
+        drc_compare.refuse_cut_lists(report, pcb)
+    drc_compare.refuse_cut_lists(report, pcb, kinds=kinds or (*CLEARANCE_TYPES, "unconnected_items"))
+
+
+def drc_blind_spots(pcb: Path, report: dict, drc: Any) -> tuple[list[str], dict | None]:
+    """``(reasons, short_report)``: why ``kicad-cli`` DRC of ``pcb`` may stay silent about copper, as
+    ``verify_board`` judges it (issue 591), and the report of its extra run for shorts at any clearance (None when
+    the project needs none). ``report`` is the plain DRC report of ``pcb``. No second judgement: these are the
+    gate's own functions. The extra run refills the zones here, because a stage's board has stale fills."""
+    from boardproof import verify_board  # it imports checkpoint and much else
+
+    current = verify_board._current_rules(pcb, verify_board._ignored_keys(report))
+    raw = verify_board._dru_raw(pcb)
+    loading = None
+    if verify_board._short_run_needed(pcb, raw):
+        def refilled(path: Any, **flags: Any) -> dict:
+            return drc(path, **{**flags, "refill_zones": True})
+
+        loading = verify_board._short_run(pcb, raw, verify_board._Progress(None), refilled)
+    reasons = muted_checks.judge(current, [report], raw, verify_board._text_variables(pcb), loading)[1]
+    short_report = (loading or {}).get("report")
+    if loading is not None and short_report is None:
+        reasons = [*reasons, f"the run for shorts at any clearance gave no report ({loading.get('reason')})"]
+    return reasons, short_report
+
+
+def shorts_of(short_report: dict | None) -> dict:
+    """The shorts of the extra run, in the form ``new_problems`` compares."""
+    return {"violations": [{**v, "severity": "error"} for v in (short_report or {}).get("violations", [])
+                           if muted_checks.is_short(v)]}
 
 
 def _violation_key(violation: dict) -> tuple:

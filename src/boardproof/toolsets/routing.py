@@ -2654,16 +2654,21 @@ def _refused(code: str, reason: str, **extra: Any) -> dict:
 def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: int, timeout: int,
                 java_path: str | None) -> dict:
     """The stages one after another on a scratch copy of ``path``, each judged by ``kicad-cli`` DRC against the
-    starting board before the next; the proposal, or a refusal that names the stage. ``path`` is only read."""
-    from boardproof import dru
-
+    starting board before the next; the proposal, or a refusal that names the stage. Before any routing, DRC is
+    shown able to see (``staged_routing.drc_blind_spots``). ``path`` is only read."""
     snapshot = snapshot_board(path, work / "snapshot")
     scratch = _trial_copy(Path(snapshot["snapshot_pcb"]), work / "scratch")
     kicad_cli.ensure_kicad_cli_on_path()
     baseline = kicad_cli.run_drc(scratch, refill_zones=True)
-    if unchecked := staged_routing.unchecked_clearances(baseline):
-        return _refused("clearance_not_checked", f"DRC does not check {unchecked} on this project (or does not say), "
-                        "so kept clearances cannot be shown", stage=None)
+    blind, short_report = staged_routing.drc_blind_spots(scratch, baseline, kicad_cli.run_drc)
+    if blind:
+        return _refused("drc_cannot_see", "kicad-cli DRC is not shown to see every open item and short of this "
+                        f"board, so no stage can be judged: {'; '.join(blind)}", stage=None)
+    staged_routing.require_whole_lists(baseline, scratch)
+    base_shorts = staged_routing.shorts_of(short_report)
+    if short_report is not None:
+        staged_routing.require_whole_lists(short_report, scratch, ("clearance", "shorting_items", "tracks_crossing",
+                                                                   "zones_intersect"))
     report = staged_routing.open_counts(baseline, write_layer.load(scratch))
     result: dict = {"open_before": report, "stages": []}
     trace_specs: list[dict] = []
@@ -2687,7 +2692,15 @@ def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: 
                             f"does not name: {other}", stage=number)
         _apply_specs(scratch, attempt["trace_specs"], attempt["via_specs"], expected_copper=attempt["expected_copper"])
         after = kicad_cli.run_drc(scratch, refill_zones=True)
-        if problems := staged_routing.new_problems(baseline, after):
+        blind, short_report = staged_routing.drc_blind_spots(scratch, after, kicad_cli.run_drc)
+        if blind:
+            return _refused("drc_cannot_see", f"stage {number}: {'; '.join(blind)}", stage=number)
+        staged_routing.require_whole_lists(after, scratch)
+        if short_report is not None:
+            staged_routing.require_whole_lists(short_report, scratch, ("clearance", "shorting_items",
+                                                                       "tracks_crossing", "zones_intersect"))
+        shorts = staged_routing.new_problems(base_shorts, staged_routing.shorts_of(short_report))
+        if problems := [*staged_routing.new_problems(baseline, after), *shorts]:
             return _refused("new_drc_violations", f"stage {number}: kicad-cli DRC finds {len(problems)} violation(s) "
                             "that the board did not have (errors, and clearance findings of any severity)",
                             stage=number, violations=problems[:20], violation_count=len(problems))
@@ -2704,12 +2717,6 @@ def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: 
             result.update(dsn_exporter=export["exporter"], pair_rules=export.get("pair_rules"),
                           pair_rules_note=pair_rules_note(export.get("pair_rules")))
 
-    rules = Path(snapshot["snapshot_pcb"]).with_suffix(dru.DRU_SUFFIX)
-    if rules.is_file():  # one defect makes KiCad drop every rule, and DRC then proves nothing about them
-        probe = dru.load_probe(scratch, rules.read_bytes().decode("utf-8"), kicad_cli.run_drc)
-        if probe["loaded"] is not True:
-            return _refused("rules_file_not_loaded", f"kicad-cli is not shown to load {path.stem}{dru.DRU_SUFFIX} "
-                            f"({probe['reason']}), so its rules were not checked against the new copper", stage=None)
     if _board_digest(path) != snapshot["source_sha256"]:
         raise BoardChangedDuringRouting(f"{path} changed while it was being routed: route it again")
 
@@ -3328,9 +3335,12 @@ def build(mcp: MCPServer) -> list[str]:
         (its necks fall below a board's minimum width), so a pad the class width cannot enter stays open. Each stage is judged by kicad-cli DRC
         with refilled zones: `status: refused` with no proposal if it adds copper on a net the stage does
         not name, removes copper, or adds a violation the board did not have (any error, or a clearance,
-        short, crossing, hole or edge clearance finding of any severity), if the project switches such a
-        clearance check off, or if kicad-cli is not shown to load the `.kicad_dru`. A DSN form that
-        cannot be split, or a net that is not in the DSN, is `status: incomplete` naming it.
+        short, crossing, hole or edge clearance finding of any severity). Before any routing it is refused
+        (`code: drc_cannot_see`, naming the check or rule and where it is set) when a copper check is
+        below error in the project or the `.kicad_dru` (unconnected_items included), when kicad-cli is
+        not shown to load the rules file, or when a short could go unreported (verify_board's own judgement).
+        A DRC list at KiCad's limit (499 open items, for one), a DSN form that cannot be split, or a net
+        that is not in the DSN, is `status: incomplete` naming it.
 
         `open_before`, each stage's `open_total` / `open_by_net` and `open_after` are kicad-cli DRC's
         unconnected items; `open_connections_of_named_nets` names the pads at their ends (up to 50), and
@@ -3358,6 +3368,8 @@ def build(mcp: MCPServer) -> list[str]:
                                    java_path=java_path)
             except BoardChangedDuringRouting as exc:
                 return _board_changed(exc)
+            except checkpoint.Failed as exc:  # a cut DRC list
+                return _incomplete(exc.reason)
             except staged_routing.SplitRefused as exc:
                 return _incomplete(f"the stage's DSN could not be prepared: {exc}")
             except KicadSpecctraError as exc:
@@ -3366,7 +3378,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(f"Freerouting failed: {exc}")
             except write_layer.WriteLayerError as exc:
                 return _incomplete(f"a stage's copper could not be written to the scratch copy: {exc}")
-            except (kicad_cli.KicadCliError, raw_geometry.RawGeometryError, UnicodeDecodeError, OSError) as exc:
+            except (kicad_cli.KicadCliError, raw_geometry.RawGeometryError, ValueError, OSError) as exc:
                 return _incomplete(f"a stage could not be judged: {exc}")
 
     def confirm_route(pcb_path: str, revision_token: str, acknowledge_router_flags: bool = False) -> dict:
@@ -3542,7 +3554,8 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Route chosen nets with Freerouting in stages (stages = list of net-name lists) and propose the "
             "result -- does not modify the board; apply with confirm_route. Each stage adds copper only on the "
-            "nets it names; kicad-cli DRC judges each stage and refuses new violations; open counts per stage "
+            "nets it names; kicad-cli DRC judges each stage and refuses new violations; a project that mutes or "
+            "lowers a copper check is refused; open counts per stage "
             "are kicad-cli's unconnected items. Only a verify_board PASS may be reported as routed or done. "
             + rule_files.SENTENCE
         ),
