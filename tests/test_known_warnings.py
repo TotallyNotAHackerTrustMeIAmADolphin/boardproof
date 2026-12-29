@@ -829,7 +829,8 @@ def test_kicad_names_a_rectangle_off_the_grid_a_polygon(then_at: float, now_at: 
     assert (new == {}) is known
 
 
-def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp_path: Path) -> None:
+@pytest.mark.parametrize("how", ["rotate", "flip"])
+def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp_path: Path, how: str) -> None:
     try:
         kicad_cli.find_kicad_cli()
     except Exception:  # noqa: BLE001
@@ -838,13 +839,40 @@ def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp
     board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
     root = write_layer.load(board)
     _footprint(root, "J1").append(parse_string(
-        f'(fp_rect (start -0.5 -1.5) (end 0.5 1.5) (stroke (width 0.12) (type solid)) (fill no) (layer "F.SilkS") (uuid "{OWN_LINE}"))'))
+        f'(fp_rect (start 0.9 0.6) (end -1.2 -0.4) (stroke (width 0.12) (type solid)) (fill no) (layer "F.SilkS") (uuid "{OWN_LINE}"))'))
     write_layer.save(root, board)
     path = pin_baseline_file(board)["baseline_path"]
     root = write_layer.load(board)
-    _set_at(_footprint(root, "J1"), 141, 87.5, 37)
+    if how == "flip":
+        footprint_flip.flip(_footprint(root, "J1"), footprint_flip.Layers.of(root), angle=37)
+    else:
+        _set_at(_footprint(root, "J1"), 141, 87.5, 37)
     write_layer.save(root, board)
     result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=path)
     own = [w for w in result["warnings"] if any(i["uuid"] == OWN_LINE for i in w["items"])]
     assert own and any("Polygon of J1" in i["description"] for w in own for i in w["items"]), result["warnings"]
     assert not any("new_since_pin" in w for w in own), own
+
+
+@pytest.mark.parametrize(("corner", "now_rect", "known"), [
+    ((1, 2), (0, 0, 1, 2), True),
+    ((1.5, 2), (0, 0, 1, 2), False),  # not at a corner of the rectangle
+    ((1, 2), (0, 0, 1, 3), False),  # the rectangle was changed
+    ((1, 2), None, False),  # no rectangle any more
+], ids=["another corner", "no corner", "changed", "gone"])
+def test_a_rectangle_is_the_same_one_at_any_of_its_corners(corner: tuple, now_rect: tuple | None, known: bool) -> None:
+    places = {"f": (10.0, 10.0, 0.0, "front")}, {"f": (12.0, 10.0, 0.0, "front")}
+
+    def item(x: float, y: float, rect: tuple | None) -> dict:
+        return {"u": {"owner": "f", "description": "Rectangle of X", "pos": {"x": x, "y": y}, **({"rect": rect} if rect else {})}}
+
+    assert known_warnings._carried(item(10, 10, (0, 0, 1, 2)), item(12 + corner[0], 10 + corner[1], now_rect), *places) is known
+
+
+def test_a_pinned_position_off_the_rectangle_is_not_carried() -> None:
+    places = {"f": (10.0, 10.0, 0.0, "front")}, {"f": (12.0, 10.0, 0.0, "front")}
+
+    def item(x: float) -> dict:
+        return {"u": {"owner": "f", "description": "Rectangle of X", "pos": {"x": x, "y": 10.0}, "rect": (0, 0, 1, 2)}}
+
+    assert known_warnings._carried(item(10.5), item(12.0), *places) is False

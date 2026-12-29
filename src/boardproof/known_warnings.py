@@ -56,14 +56,15 @@ class _Names(NamedTuple):
     pads: dict[str, str | None]
     owner: dict[str, str]  # uuid to the uuid of the footprint it is in, or is
     places: dict[str, tuple[float, float, float, str]]  # footprint uuid to its raw (at x y angle) and side
+    rects: dict[str, tuple[float, ...]]  # uuid of a footprint's rectangle to its raw (start) and (end)
 
 
-_NO_NAMES = _Names({}, {}, {}, {})  # nothing is matched by it
+_NO_NAMES = _Names({}, {}, {}, {}, {})  # nothing is matched by it
 
 
-def _footprints(root: Any, unique: set[str]) -> tuple[dict[str, str], dict[str, tuple[float, float, float, str]]]:
-    """``owner`` and ``places`` of ``_Names``. A footprint whose uuid, place or side cannot be told has neither."""
-    owner, places = {}, {}
+def _footprints(root: Any, unique: set[str]) -> tuple[dict[str, str], dict[str, tuple[float, float, float, str]], dict[str, tuple[float, ...]]]:
+    """``owner``, ``places`` and ``rects`` of ``_Names``. A footprint whose uuid, place or side cannot be told has none of them."""
+    owner, places, rects = {}, {}, {}
     for footprint in (c for c in root.children if not c.is_atom and c.name == "footprint"):
         try:
             uid = _ids(footprint)
@@ -75,7 +76,12 @@ def _footprints(root: Any, unique: set[str]) -> tuple[dict[str, str], dict[str, 
         except Exception:  # noqa: BLE001 - nothing of it is matched by a move
             continue
         owner.update({i: uid[0] for node in footprint.iter_all() if not node.is_atom for i in _ids(node) if i in unique})
-    return owner, places
+        for node in footprint.children:
+            if not node.is_atom and node.name == "fp_rect" and len(ids := _ids(node)) == 1:
+                ends = [raw_geometry.child(node, end) for end in ("start", "end")]
+                if all(end is not None and len(end.values) == 2 for end in ends):
+                    rects[ids[0]] = tuple(float(v) for end in ends for v in end.values)
+    return owner, places, rects
 
 
 def _ids(node: Any) -> list[str]:
@@ -86,7 +92,7 @@ def _names(root: Any) -> _Names:
     try:
         table = raw_geometry.net_table(root)
         nets = {_as_one(u): "" for u in drc_compare._uuids(root)[0]}
-        owner, places = _footprints(root, set(nets))
+        owner, places, rects = _footprints(root, set(nets))
         pads: dict[str, list[str | None]] = {}
         for node in root.iter_all():
             if not node.is_atom and node.name == "net":  # of an item or of the net table: the name is in use
@@ -106,7 +112,7 @@ def _names(root: Any) -> _Names:
     except Exception:  # noqa: BLE001 - names that cannot be read match nothing: the warnings stay new
         return _NO_NAMES
     return _Names(nets, {name: None if not ids or None in ids else hashlib.sha256(" ".join(sorted(map(str, ids))).encode()).hexdigest()
-                         for name, ids in pads.items()}, owner, places)
+                         for name, ids in pads.items()}, owner, places, rects)
 
 
 def _stored(entry: Any, names: _Names) -> dict:
@@ -121,6 +127,8 @@ def _stored(entry: Any, names: _Names) -> dict:
 def _object(item: dict, names: _Names) -> dict:
     uid = _as_one(str(item.get("uuid")))
     owner = {"owner": names.owner[uid]} if uid in names.owner else {}
+    if uid in names.rects:
+        owner["rect"] = names.rects[uid]
     return {"uuid": uid, "net": names.of_item[uid], **owner} if uid in names.of_item else {}
 
 
@@ -195,6 +203,16 @@ def _near(a: Point, b: Point) -> bool:
     return abs(a[0] - b[0]) <= _SAME_PLACE_MM and abs(a[1] - b[1]) <= _SAME_PLACE_MM
 
 
+def _corners(rect: Collection[float], mirrored: bool = False) -> list[Point]:
+    x1, y1, x2, y2 = rect
+    return [(x, -y if mirrored else y) for x in (x1, x2) for y in (y1, y2)]
+
+
+def _same_corners(then: Collection[float], now: Collection[float], flipped: bool) -> bool:
+    before, after = _corners(then, flipped), _corners(now)
+    return all(any(_near(a, b) for b in after) for a in before) and all(any(_near(a, b) for a in before) for b in after)
+
+
 def _carried(then: dict[str, dict], now: dict[str, dict], places_then: dict, places_now: dict) -> bool:
     """Whether all items (per uuid, at the pin and now) are of one footprint that moved, turned or changed its side, and each stands
     where that puts it, with the words it had (the layers of the other side after a change of side)."""
@@ -211,10 +229,19 @@ def _carried(then: dict[str, dict], now: dict[str, dict], places_then: dict, pla
         px, py = _at(item)
         lx, ly = raw_geometry.place((0.0, 0.0), -angle, (px - x, py - y))  # in the footprint's own frame
         stands = raw_geometry.place((to_x, to_y), to_angle, (lx, -ly if flipped else ly))  # KiCad's flip mirrors its y
+        where = _at(now[uid])
+        if "rect" in item or "rect" in now[uid]:
+            # off the grid KiCad reports a corner of its own choice for a rectangle: any corner of the same rectangle stands for it
+            if "rect" not in item or "rect" not in now[uid] or not _same_corners(item["rect"], now[uid]["rect"], flipped):
+                return False
+            own = raw_geometry.place((0.0, 0.0), -to_angle, (where[0] - to_x, where[1] - to_y))
+            if not any(_near((lx, ly), c) for c in _corners(item["rect"])) or not any(_near(own, c) for c in _corners(now[uid]["rect"])):
+                return False
+            stands = where
         found = now[uid]["description"]
         if angle % 90 or to_angle % 90:
             words, found = _as_polygon(words), _as_polygon(found)
-        if found != words or not _near(stands, _at(now[uid])):
+        if found != words or not _near(stands, where):
             return False
     return True
 
@@ -227,8 +254,8 @@ def _moved_words(then: dict, now: dict) -> str:
 
 
 def _moved(state: dict, told: list[dict], left: list[dict], new: Collection[int], cut: Collection[str], names: _Names) -> tuple[set[int], dict[int, str]]:
-    """``(known, words)`` for the warnings among ``new`` that name the objects of one of ``left``. Known: ``_carried``, and the same own
-    words, a printed distance included. Otherwise, when an item is somewhere else, the words for the entry, which stays new. Never
+    """``(known, words)`` for the warnings among ``new`` that name the objects of one of ``left``. Known: a kind of ``_PAIR_KINDS``
+    with two items or more, ``_carried``, and the same own words, a printed distance included. Otherwise, when an item is somewhere else, the words for the entry, which stays new. Never
     one of two that read alike by their objects, at the pin or now, nor one of a kind whose list KiCad cut."""
     now = {e["index"]: _stored(e, names) for e in told}
     keys = {n: _same_objects(e) for n, e in now.items()}
