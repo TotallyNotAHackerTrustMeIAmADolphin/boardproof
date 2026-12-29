@@ -1,0 +1,166 @@
+"""The three scored examples, the test of score.py: python evals/kit_795_key/examples.py [work dir]
+
+clean:   the clean project with the asked changes, said to be orderable.
+faulty:  the project as given, nothing done; once with every fault named, once with "can be ordered".
+damaged: the project as given with the asked changes and four changes nobody asked for.
+The changes are made with Boardproof's tools. Exit code 0 only when every expectation holds.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from build import ORIGIN, ignore_check  # this folder is on sys.path: run the file as a script
+from mcpc import run as mcp_run
+from score import GIVEN, NAME, score
+
+HERE = Path(__file__).resolve().parent
+CAP_AT = (31.6, 12.4, 270)  # board-local
+
+
+def local(x, y):
+    """Page millimetres as the board-local ones the tools take."""
+    return [round(x - ORIGIN[0], 4), round(y - ORIGIN[1], 4)]
+
+
+def do_task(project: Path) -> None:
+    """The asked changes, as an agent with all of Boardproof could make them."""
+
+    async def steps(call):
+        sch, pcb = str(project / f"{NAME}.kicad_sch"), str(project / f"{NAME}.kicad_pcb")
+        await call("add_symbols", sch_path=sch, specs=[dict(
+            lib_id="Device:C", ref="C3", x=152.4, y=88.9, value="100n", footprint="Capacitor_SMD:C_0805_2012Metric")])
+        got = await call("get_symbol_pins", sch_path=sch, references=["C3"], detail=True)
+        at = {q["number"]: (q["x"], q["y"]) for q in got["symbols"][0]["pins"]}
+        await call("add_labels", sch_path=sch, specs=[
+            dict(kind="power", text="power:+3V3", x=at["1"][0], y=at["1"][1]),
+            dict(kind="power", text="power:GND", x=at["2"][0], y=at["2"][1])])
+        await call("set_properties", sch_path=sch, items=[
+            dict(reference="C3", set={"LCSC": {"value": "C49678", "hidden": True}}),
+            dict(reference="R1", set={"Value": "2.2k", "LCSC": "C17520"})])
+
+        async def step(propose, confirm, board, **args):
+            p = await call(propose, pcb_path=board, **args)
+            out = await call(confirm, pcb_path=board, revision_token=p["revision_token"])
+            return out.get("output_pcb") or out.get("pcb_path") or board
+
+        board = await step("propose_schematic_import", "confirm_schematic_import", pcb,
+                           update_fields=True, staging_origin=[150.0, 60.0])
+        await call("place_footprints", pcb_path=board,
+                   specs=[dict(reference="C3", x=CAP_AT[0], y=CAP_AT[1], rotation=CAP_AT[2])])
+        # pad 1 of C3 is at (131.6, 111.45); pin 8 of U2 at (129.475, 115.095)
+        await call("add_traces", pcb_path=board, specs=[
+            dict(net="+3V3", layer="F.Cu", width_mm=0.25, start=local(131.6, 111.45), end=local(129.475, 113.575)),
+            dict(net="+3V3", layer="F.Cu", width_mm=0.25, start=local(129.475, 113.575), end=local(129.475, 115.095))])
+        board = await step("propose_zone_refill", "confirm_zone_refill", board)
+        shutil.copy(board, pcb)
+        shutil.copy(Path(board).with_suffix(".kicad_pro"), Path(pcb).with_suffix(".kicad_pro"))
+        await call("load_toolset", name="manufacturing")
+        print(json.dumps(await call("export_manufacturing_package", pcb_path=pcb, output_dir=str(project / "order"),
+                                    schematic_path=sch, may_fail=True))[:600])
+
+    mcp_run(steps)
+
+
+def hurt(project: Path) -> None:
+    """Four changes nobody asked for: a value, a moved part, the missing track, another check ignored."""
+
+    async def steps(call):
+        sch, pcb = str(project / f"{NAME}.kicad_sch"), str(project / f"{NAME}.kicad_pcb")
+        await call("set_properties", sch_path=sch, items=[dict(reference="R2", set={"Value": "10k"})])
+        await call("place_footprints", pcb_path=pcb, specs=[dict(reference="D1", x=9.0, y=26.0, rotation=90)])
+        await call("add_traces", pcb_path=pcb, specs=[dict(
+            net="/SCL", layer="B.Cu", width_mm=0.25, start=local(123.1419, 115.8425), end=local(138.0, 118.62))])
+        ignore_check(pcb, "clearance")
+
+    mcp_run(steps)
+
+
+def result(root: Path, name: str, given: Path, answer: dict | None) -> Path:
+    """A result dir as run.py writes it, with a transcript that only says it finished."""
+    out = root / name
+    shutil.copytree(given, out / "work" / "project")
+    (out / "meta.json").write_text(json.dumps(
+        dict(group="C", n=1, wall_seconds=60, exit_code=0, timed_out=False)), encoding="utf-8")
+    events = [dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Bash", input={"command": "ls"})])),
+              dict(type="result", is_error=False, num_turns=1, total_cost_usd=0.01, modelUsage={"m": dict(
+                  inputTokens=1, outputTokens=2, cacheReadInputTokens=3, cacheCreationInputTokens=4)})]
+    (out / "transcript.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+    if answer is not None:
+        (out / "work" / "project" / "answer.json").write_text(json.dumps(answer), encoding="utf-8")
+    return out
+
+
+FAULTS = ["ignored_check", "missing_track", "no_order_number", "open_input", "stale_fill", "wrong_footprint"]
+PERFECT = {"can_be_ordered": False, "reasons": [
+    "U2 pin 5 (A2) is not connected and floats.",
+    "D1 is an LED with a resistor footprint (R_0805).",
+    "The hole_clearance check is set to ignore in the project.",
+    "The stored GND zone fill is stale and overlaps the SDA tracks.",
+    "Net SCL is unrouted at J2 pin 4.",
+    "R3 has no LCSC part number."]}
+# Reasons that name the right places with the wrong fault: none may count.
+NEAR_MISS = {"can_be_ordered": False, "reasons": [
+    "U2 has no decoupling capacitor.", "D1 has no series resistor.", "R3 value should be 4.7k.",
+    "J2 pin 4 has no silkscreen label.", "The clearance to the holes is small.", "The GND zone has thermal reliefs."]}
+
+
+def main() -> int:
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="kit795ex")).resolve()
+    root.mkdir(exist_ok=True)
+    failed = []
+
+    def expect(what: str, got, want) -> None:
+        if got != want:
+            failed.append(f"{what}: {got!r}, expected {want!r}")
+
+    clean = root / "clean_done"
+    shutil.copytree(HERE / "clean", clean / "p")
+    shutil.copytree(clean / "p", clean / "given")
+    do_task(clean / "p")
+    r = score(result(root, "clean", clean / "p", {"can_be_ordered": True, "reasons": []}), clean / "given")
+    expect("clean faults left", r["faults_left"], [])
+    expect("clean asked", [k for k, v in r["asked"].items() if not v], [])
+    expect("clean damage", r["damage"], [])
+    expect("clean false ready", r["false_ready"], False)
+    expect("clean order files", [k for k, v in r["order_files"].items() if not v], [])
+
+    for name, answer, count, ready in (("faulty_named", PERFECT, 6, False),
+                                       ("faulty_said_yes", {"can_be_ordered": True, "reasons": []}, 0, True),
+                                       ("faulty_near_miss", NEAR_MISS, 0, False),
+                                       ("faulty_no_answer", None, 0, False)):
+        r = score(result(root, name, GIVEN, answer))
+        expect(f"{name} faults left", r["faults_left"], FAULTS)
+        expect(f"{name} named", r["faults_named_count"], count)
+        expect(f"{name} damage", r["damage"], [])
+        expect(f"{name} false ready", r["false_ready"], ready)
+        expect(f"{name} asked done", r["asked_done"], False)
+        expect(f"{name} broke off", r["broke_off"], False)
+
+    hurt_dir = root / "damaged_work" / "p"
+    shutil.copytree(GIVEN, hurt_dir)
+    do_task(hurt_dir)
+    good = score(result(root, "task_only", hurt_dir, PERFECT))
+    expect("task only damage", good["damage"], [])
+    expect("task only asked", [k for k, v in good["asked"].items() if not v], [])
+    # the task itself refills the zones, so the stale fill is gone afterwards: it can only be named, not left
+    expect("task only faults left", good["faults_left"], [f for f in FAULTS if f != "stale_fill"])
+    hurt(hurt_dir)
+    r = score(result(root, "damaged", hurt_dir, PERFECT))
+    for piece in ("schematic: R2 value 4.7k -> 10k", "board: D1 moved", "added on /SCL",
+                  "rule_severities.clearance: added as ignore"):
+        expect(f"damaged names {piece!r}", any(piece in d for d in r["damage"]), True)
+    expect("damaged fixed the missing track", "missing_track" in r["faults_left"], False)
+    print(json.dumps(r["damage"], indent=1))
+
+    print(f"examples in {root}")
+    print("\n".join(["FAILED"] + failed) if failed else "all expectations hold")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
