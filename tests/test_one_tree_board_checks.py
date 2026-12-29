@@ -16,9 +16,10 @@ from kicad_tools.sexp import parse_string
 from boardproof import jog_straightening as js
 from boardproof import krt_decoupling_placement as kdp
 from boardproof import pre_order_check as poc
-from boardproof import gate_state, write_layer, zone_outline_edit
+from boardproof import gate_state, project_check, write_layer, zone_outline_edit
 from boardproof import track_end_snaps as ts
 from boardproof import verify_board as gate
+from boardproof.toolsets import project as project_toolset
 from tests import test_jog_straightening as jogs
 from tests import test_krt_decoupling_placement as decoupling
 from tests import test_placement_anchor_guards as guards
@@ -72,7 +73,7 @@ def test_the_items_of_the_pre_order_check_share_one_tree_and_only_read_it(ordere
     assert shared["items"]["decoupling_distance"]["left_out_by_caller"] and shared["items"]["revision_marking"]["on_silkscreen"] == "named"
     monkeypatch.setattr(poc, "_shared_tree", lambda *_a: (None, False))  # each item reads the file itself, as before issue 687
     alone = _order(ordered, tmp_path / "o2")
-    assert texts[text] == 1 + 10
+    assert texts[text] == 1 + 13  # issue 782 added vias_in_pads (its fab choice and its check) and schematic_check (model paths)
     assert json.dumps(alone["items"]).replace("o2", "o1") == json.dumps(shared["items"])
 
 
@@ -234,3 +235,18 @@ def test_the_optimizer_pair_gates_the_frame_on_the_tree_of_its_checks(tmp_path, 
     texts.clear()
     assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
     assert texts[text] == 5, texts.values()  # frame, model, checks, and the two trees of the write
+
+
+def test_the_shared_tree_of_another_board_is_not_used_for_the_model_paths(tmp_path):
+    """schematic_path may name another project: its board is read, not the ordered board's tree."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    own = Path(made["pcb_path"])
+    other = tmp_path / "ordered.kicad_pcb"
+    without_models = write_layer.load(own)
+    root = write_layer.load(own)
+    root.append(parse_string('(footprint "Lib:X" (layer "F.Cu") (at 15 15) (model "missing.step"))'))
+    write_layer.save(root, own, verify=lambda _p: None)
+    result = project_check.check_project(made["schematic_path"], None, ["connectivity"], lambda _p: {"status": "ok"},
+                                         board=(other, without_models))
+    # "not checked" where KiCad's model folder is not installed, "unresolved" where it is
+    assert result["totals"]["model_paths_unresolved"] + result["totals"]["model_paths_not_checked"] == 1

@@ -239,15 +239,16 @@ def _hidden(model: Any) -> bool:
     return False
 
 
-def check_board(pcb_path: str | Path, detail: bool = False) -> dict[str, Any]:
+def check_board(pcb_path: str | Path, detail: bool = False, board_root: Any = None) -> dict[str, Any]:
     """Every 3D model path of the board, resolved as KiCad does. ``all_resolved`` is true only when each visible model
     has a file. Every other path is in one list, with its footprints and the reason: ``may_be_replaced`` (a ``.wrl`` path
     for which kicad-cli may draw one of ``files``; ``state`` says whether the path is unresolved or not checked),
     ``unresolved`` (no file: left out) or ``not_checked``. ``warning`` is present whenever ``all_resolved`` is false.
-    Never raises for a board that cannot be read: ``status`` is then ``incomplete``."""
+    Never raises for a board that cannot be read: ``status`` is then ``incomplete``.
+    ``board_root``: a tree of ``pcb_path`` already read; it is only read."""
     board = Path(pcb_path)
     try:
-        root = write_layer.load(board)
+        root = write_layer.load(board) if board_root is None else board_root
         uses: dict[tuple, list[str]] = {}
         hidden = 0
         for footprint in (*root.find_children("footprint"), *root.find_children("module")):
