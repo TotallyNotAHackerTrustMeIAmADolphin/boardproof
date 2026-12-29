@@ -88,7 +88,6 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_silkscreen_minimums",
     # Verification confirm_* writer
     "confirm_stitching_vias",
-    "confirm_guided_route",
     # Library confirm_* writers
     "confirm_adopt_parts",
     "confirm_board_courtyard_rewrite",
