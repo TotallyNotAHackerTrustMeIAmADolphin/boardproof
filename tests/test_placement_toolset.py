@@ -345,3 +345,11 @@ def test_real_placer_propose_then_confirm_writes_exactly_the_proposed_poses(tmp_
         assert (x - ox, y - oy) == pytest.approx((pose["x"], pose["y"]), abs=1e-3), ref
         turn = (a - pose["rotation"]) % 360.0
         assert min(turn, 360.0 - turn) < 1e-3, ref
+
+
+def test_confirm_decoupling_placement_claims_no_drc():
+    """Its confirm runs no DRC, so its description must not say one judges the revision (issue 761 review)."""
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "confirm_decoupling_placement")
+    assert "DRC" not in tool.description
