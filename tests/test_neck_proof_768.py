@@ -1,4 +1,4 @@
-"""Issue 768: a neck counts as forced only when no track or via of class width can touch the pad.
+"""Issue 768: a neck counts as forced only when no class-width track and no class-size through via can touch the pad.
 
 The fixture board of the counterexamples is the two-pad one of ``test_verify_board_under_width`` (class 0.4 mm,
 clearance 0.2 mm, 0.2 mm pads at 0.4 mm pitch): the pad formula calls its 0.2 mm track forced, yet 0.4 mm
@@ -326,3 +326,17 @@ def test_a_pad_with_a_token_nobody_knows_is_no_wall():
     pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") {} (net "G"))'
     assert neck_proof.inner_solid(parse_string(pad.format(""))).boxes
     assert neck_proof.inner_solid(parse_string(pad.format("(some_new_token yes)"))) == neck_proof._Solid()
+
+
+@pytest.mark.parametrize("kind", ["micro", "blind", "buried"])
+def test_a_board_with_a_via_that_does_not_go_through_is_not_proven(board, kind):
+    """The claim covers through vias only; a board that shows it uses another kind gets no proof."""
+    root = write_layer.load(board)
+    root.children.append(parse_string(
+        f'(via {kind} (at 140 100) (size 0.3) (drill 0.1) (layers "F.Cu" "B.Cu") (net 8) '
+        '(uuid "00000000-0000-4000-8000-000000000768"))'))
+    project = rung_backends._project_rules(board)
+    pads = rung_backends._neck_pads(root, ["F.Cu", "B.Cu"])
+    contact = next(p for p in pads if p.ref == "U1" and p.number == "4")
+    why = rung_backends._not_proven(board, root, project, contact, pads, ["F.Cu", "B.Cu"])
+    assert why == "the board has a micro, blind or buried via"

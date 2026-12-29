@@ -804,7 +804,7 @@ def under_width_items(board: str | Path, before: Counter, project: dict, root: A
 # The owner's decision of ticket 108 (evidence: research ticket 107): a track narrower than its net
 # class is a FORCED NECK, not an under-width fail, only if (1) the pad geometry forces it (the class
 # width plus the class clearance cannot fit between the neighbouring pads: w > s + 2 (g - c), and,
-# issue 768, ``neck_proof``: no track or via of class width can touch the pad at all),
+# issue 768, ``neck_proof``: no track of class width and no through via of class size can touch the pad),
 # (2) its width is at or above the board minimum, (3) it lies within the protocol's length bound from
 # the pad edge, and (4) it is counted and labelled "PASS (necked)" (the runner does that). Everything
 # below reads the raw S-expressions of the graded board; no kicad_tools convenience property.
@@ -1180,13 +1180,17 @@ def _entry_limit(contact: _NeckPad, direction: tuple[float, float], pads: list[_
 
 def _not_proven(board: Path, root: Any, project: dict, contact: _NeckPad, pads: list[_NeckPad],
                 copper: list[str]) -> str | None:
-    """Why it is not proven that no track or via of class width can touch ``contact`` and keep the clearance
-    (issue 768, ``neck_proof``), or ``None`` when it is. Every copper layer of the pad is searched."""
+    """Why it is not proven that no track of class width and no through via of class size can touch ``contact`` and
+    keep the clearance (issue 768, ``neck_proof``), or ``None`` when it is. Every copper layer of the pad is
+    searched. A board that carries a micro, blind or buried via is not proven."""
+    if any(c.name == "via" and any(str(v) in ("micro", "blind", "buried") for v in c.values if not hasattr(v, "children"))
+           for c in root.children):
+        return "the board has a micro, blind or buried via"
     net = contact.net
     sizes = [_requirement(project, net, "track_width", "min_track_width")[0]]
     vias = [("via_diameter", "min_via_diameter")]
     if len(copper) > 2:
-        # a micro via joins an outer layer to an inner one, so a two-layer board has none
+        # not on a two-layer board: KiCad accepts one there, which the claim excludes (neck_proof)
         vias.append(("microvia_diameter", "min_microvia_diameter"))
     for key, floor in vias:
         try:

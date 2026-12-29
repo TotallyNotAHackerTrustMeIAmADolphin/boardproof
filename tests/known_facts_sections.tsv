@@ -49,7 +49,7 @@
 **KiCadRoutingTools**	9f66cc1496224e0a	- **High-fanout nets.** Power and GND nets in point-to-point routing t
 **KiCadRoutingTools**	9ebfc9ead3a16aab	- **KRT checkout pinned to v0.23.8, commit `c64c0db2` (2026-11-04, iss
 **KiCadRoutingTools**	3b2167f502b99ff0	- **Under-width delivery (measured 2026-10-28, v0.23.1, build ticket 3
-**KiCadRoutingTools**	cb5ea7d568b08159	- **Forced necks and "PASS (necked)" (protocol 6, build ticket 109, me
+**KiCadRoutingTools**	b704904a04df402f	- **Forced necks and "PASS (necked)" (protocol 6, build ticket 109, me
 **KiCadRoutingTools**	697025febff983ab	- **Text layers (measured 2026-10-11, v0.23.0, pivot-ladder ticket 07)
 **KiCadRoutingTools**	e220d4f4f078e409	- **"Boxed-in" may be a search miss.** A "boxed in / 8 of 8 neighbours
 **KiCadRoutingTools**	fb059092928d2dbb	- **Stopping and leftovers.** A graceful stop via `KICAD_STOP_FILE` wo

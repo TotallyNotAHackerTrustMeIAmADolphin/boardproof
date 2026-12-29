@@ -1,11 +1,14 @@
 """Is a neck at a pad proven forced? (issue 768)
 
-The claim, and the only one: at this pad no track or via of class width can touch the pad and keep the clearance
-to the copper of every other pad. It is not claimed that the neck has to be this long, that it could not be wider,
-or that a zone could not connect the pad.
+The claim, and the only one: at this pad no track of the net's class width and no through via of its class via size
+can touch the pad and keep the clearance to the copper of every other pad. It is not claimed that the neck has to be
+this long, that it could not be wider, or that a zone could not connect the pad. Nor that no micro via could: on a
+two-layer board they are not searched, and KiCad's DRC accepts one (a 0.3/0.1 mm Power-class micro via at rung 1's
+U1 pad 4). A board with a micro, blind or buried via anywhere is not proven; with more than two copper layers micro
+vias are searched.
 
 The proof is a search by subdivision for one centre of a disc (diameter: the class track width, or a smaller class
-via) that touches the pad and keeps the clearance. It errs in one direction only, towards finding room: the pad to
+via size) that touches the pad and keeps the clearance. It errs in one direction only, towards finding room: the pad to
 reach is taken as a box at least as large as its copper, every other pad as a shape inside its copper, routed
 copper and zones are left out, and a search that does not end is not a proof.
 
