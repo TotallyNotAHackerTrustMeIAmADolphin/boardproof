@@ -3,6 +3,8 @@
 Three groups, three runs each: A1 to A3, B1 to B3, C1 to C3. One new cloud session per run, used once. No run
 is repeated for a better result.
 
+All nine runs test Boardproof at `9fc536c2faa9a91be5bf94e005988dcb4c4795fb` (`SERVER_COMMIT` in `run.py`); `meta.json` names it.
+
 `run.py` builds the project in the run's container from KiCad's installed `video` demo, starts the agent
 under test as a nested `claude -p` (Sonnet 5.6, effort medium) with the checkout, `/root`, `/tmp` and the
 installation's demo folder empty, scores what it left, and keeps what may be published: `score.json`,
