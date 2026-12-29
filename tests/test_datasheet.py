@@ -137,7 +137,7 @@ def _fake_stream(routes: dict[str, tuple[int, str, bytes] | list[bytes] | Except
         def __init__(self, status_code: int, content_type: str, body: bytes | list[bytes]) -> None:
             self.status_code = status_code
             self.headers = {"content-type": content_type}
-            self._chunks = body if isinstance(body, list) else [body]
+            self._chunks = [body] if isinstance(body, bytes) else body
 
         def iter_bytes(self):
             for chunk in self._chunks:
@@ -385,6 +385,8 @@ def test_batch_items_with_the_same_file_name_keep_both_documents(tmp_path, monke
     )
     res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
     assert [Path(r["path"]).read_bytes() for r in res["results"]] == [b"%PDF-A", b"%PDF-B"]
+    (tmp_path / "plain").write_bytes(b"")  # a download gets the mode of any new file, not the 0600 of a temporary one
+    assert {Path(r["path"]).stat().st_mode for r in res["results"]} == {(tmp_path / "plain").stat().st_mode}
 
 
 @pytest.mark.parametrize("body", [b"<html>blocked</html>", [b"%PDF-part", "cut"]], ids=["not_a_pdf", "cut_off"])
@@ -487,3 +489,70 @@ def test_parse_takes_the_document_only_from_the_record_of_the_requested_part(obj
     two = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/two.pdf"
     payload = f"21:T{len(one):x},{one}\n22:T{len(two):x},{two}\n{objects}"
     assert _parse_jlcpcb_partdetail(_page(payload), "C1")["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    ("cap", "value", "item", "match"),
+    [
+        ("_MAX_DATASHEET_BYTES", 6, "https://example.org/big.pdf", "byte cap"),
+        ("_MAX_PAGE_BYTES", 6, "C1", "byte cap"),
+    ],
+)
+def test_size_caps(tmp_path, monkeypatch, cap, value, item, match):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    monkeypatch.setattr(datasheet, cap, value)
+    url = item if "://" in item else f"https://jlcpcb.com/partdetail/{item}"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-too-long")}))
+    res = fetch_datasheet(item, tmp_path)
+    assert res["status"] == "incomplete"
+    assert match in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def test_the_time_limit_is_checked_between_chunks(tmp_path, monkeypatch):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    clock = [0.0]
+    monkeypatch.setattr(datasheet.time, "monotonic", lambda: clock[0])
+
+    def chunks():
+        yield b"%PDF-first"
+        clock[0] = 1000.0
+        yield b"late"
+
+    url = "https://example.org/slow.pdf"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", chunks())}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "during the download" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$21"}{"componentCode":"C1","dataManualFileAccessIdUrl":"$99"}',
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$22"}',
+    ],
+    ids=["one_record_without_text", "not_https"],
+)
+def test_parse_refuses_a_missing_text_record_and_a_plain_http_link(records):
+    from boardproof.sourcing.datasheet import _parse_jlcpcb_partdetail
+
+    one = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    plain = "http://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    payload = f"21:T{len(one):x},{one}\n22:T{len(plain):x},{plain}\n{records}"
+    assert _parse_jlcpcb_partdetail(_page(payload), "C1")["status"] == "incomplete"
+
+
+def test_refused_arguments_request_nothing(tmp_path, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    assert "too many items" in fetch_datasheet(output_dir=tmp_path, items=[f"C{i}" for i in range(21)])["reason"]
+    assert "output_dir" in fetch_datasheet("https://example.org/a.pdf", "")["reason"]

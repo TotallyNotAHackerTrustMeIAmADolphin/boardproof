@@ -43,7 +43,7 @@ from .board_rules import (
     resolve_effective_rules,
 )
 from .compare import VERDICTS, compare_to_profile, resolve_check_rules
-from .eurocircuits import EUROCIRCUITS_PROFILE, derive_eurocircuits_class
+from .eurocircuits import EUROCIRCUITS_PROFILE
 from .jlcpcb import JLCPCB_PROFILE
 from .models import (
     CANONICAL_FROM_FAB_FIELD,
@@ -73,7 +73,6 @@ __all__ = [
     "UnknownManufacturerError",
     "UnsupportedConfigurationError",
     "compare_to_profile",
-    "derive_eurocircuits_class",
     "find_rule_files",
     "get_design_rules",
     "get_profile",

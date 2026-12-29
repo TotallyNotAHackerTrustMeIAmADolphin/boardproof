@@ -401,6 +401,13 @@ def test_tools_that_work_on_a_copy_say_so(name: str) -> None:
     assert name in read_from.SCRATCH_COPY_TOOLS
 
 
+def test_a_writing_tool_is_not_wrapped() -> None:
+    def writes(pcb_path: str) -> dict:
+        return {}
+
+    assert read_from.wrap_tool(writes, name="writes", annotations={"readOnlyHint": False}) is writes
+
+
 # --------------------------------------------------------------------------- full registry coverage
 
 

@@ -317,9 +317,9 @@ note = "The os.open (O_APPEND) for the os.write above. Ticket 07's grep keyed on
 file = "sourcing/datasheet.py"
 function = "_fetch_pdf_url"
 kind = "open"
-code = '''dest.open('wb')'''
+code = '''part.open('xb')'''
 kicad_file = false
-note = "Datasheet PDF download (extracted from fetch_datasheet in issue 587)."
+note = "Datasheet PDF download into a new temporary .part file in the caller's output_dir (issue 763), so that a failed download leaves an existing file as it was; not a KiCad file."
 
 [[raw_write]]
 file = "sourcing/jlcpcb_basic.py"
@@ -738,6 +738,13 @@ function = "_coverage"
 kind = "shutil.copyfile"
 code = '''shutil.copyfile(pcb.with_suffix('.kicad_pro'), file.with_suffix('.kicad_pro'))'''
 note = "Issue 694: copies the project file of one scratch copy beside another scratch board in the same TemporaryDirectory, so that KiCad's plot of it has the project's text variables."
+
+[[commit]]
+file = "sourcing/datasheet.py"
+function = "_fetch_pdf_url"
+kind = "os.replace"
+code = '''os.replace(part, dest)'''
+note = "Issue 763: moves the downloaded temporary .part file to its name in the caller's output_dir once it is a whole PDF. The name always ends in .pdf (_filename_from_url, or <LCSC>.pdf, with a number added on a clash), so it is never a KiCad file."
 
 [[commit]]
 file = "reduced_tables.py"
@@ -1485,7 +1492,7 @@ reaches = []
 
 [not_a_file_writer.fetch_datasheet]
 reason = "Downloads a datasheet PDF, not a KiCad file."
-reaches = ["sourcing/datasheet.py | _fetch_pdf_url | open"]
+reaches = ["sourcing/datasheet.py | _fetch_pdf_url | open", "sourcing/datasheet.py | _fetch_pdf_url | os.replace"]
 
 [not_a_file_writer.inspect_datasheet]
 reason = "Renders PNG crops of datasheet pages into the caller-given image_dir (issue 39), not a KiCad file."
@@ -4207,11 +4214,3 @@ proof = [
     "tests/test_freerouting_staged.py::test_confirm_staged_self_check_fires_write_not_verified",
 ]
 note = "Issue 525: applies the proposed staged Freerouting diff onto a new revision via checkpoint.build_revision and routing._apply_specs (write_layer), reloads the written board and compares raw_copper_delta against expected_copper before committing; refuses with write_not_verified on mismatch and leaves the source untouched."
-
-[[test_kicad_write]]
-file = "test_eurocircuits_profile.py"
-function = "test_derive_eurocircuits_class_takes_minimum_declared_clearance"
-kind = "write_text"
-count = 1
-use = "fixture"
-note = "Issue 753: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule (bga_fanout), so Eurocircuits class derivation picks the tighter custom rule over the project clearance. The write layer has no .kicad_dru kind."

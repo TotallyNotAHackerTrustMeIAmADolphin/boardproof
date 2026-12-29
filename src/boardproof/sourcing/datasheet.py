@@ -17,9 +17,9 @@ import json
 import os
 import re
 import socket
-import tempfile
 import time
 import unicodedata
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -285,9 +285,8 @@ def _fetch_pdf_url(
 
             header = bytearray()
             bytes_written = 0
-            handle, part_name = tempfile.mkstemp(dir=output_dir, prefix=".datasheet-", suffix=".part")
-            part = Path(part_name)
-            with os.fdopen(handle, "wb") as fh:
+            part = output_dir / f".datasheet-{uuid.uuid4().hex}.part"
+            with part.open("xb") as fh:
                 for chunk in response.iter_bytes():
                     if time.monotonic() >= deadline:
                         return _incomplete(f"time limit ({_TOTAL_TIMEOUT_S:g} s) reached during the download")
