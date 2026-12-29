@@ -1001,8 +1001,9 @@ def _validate_and_plan(
 
     keepouts = _read_keepouts(root, board_layers)
     pads = _read_pads(root, board_layers)
-    net_table = raw_geometry.net_table(root)
-    known_nets = set(net_table.values())
+    # KiCad 10 writes no top-level net table: the names then stand on the items only.
+    known_nets = {p["net"] for p in pads.values()} | set(raw_geometry.net_table(root).values())
+    known_nets.discard("")
 
     edge_clearance = board_rules._constraint_before(clearances.data, "min_copper_edge_clearance")[0]
     min_track_width = board_rules._constraint_before(clearances.data, "min_track_width")[0]

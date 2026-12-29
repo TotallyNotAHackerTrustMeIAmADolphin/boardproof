@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import guided_route as gr, write_layer
 from boardproof.changed_copper import check_changed_copper
+from boardproof.kicad_cli import find_kicad_cli
 from tests.test_orphan_footprints import _cli
 
 pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
@@ -840,3 +842,25 @@ def test_multi_net_sequential_collision_avoidance(tmp_path: Path) -> None:
     for sl in sig_lines:
         for ol in other_lines:
             assert not sl.intersects(ol), f"net SIG crossed OTHER: {sl} vs {ol}"
+
+
+def _kicad10(pcb: Path) -> Path:
+    """``pcb`` as KiCad 10 saves it: no top-level net table, nets by name."""
+    done = subprocess.run([find_kicad_cli(), "pcb", "upgrade", "--force", str(pcb)], capture_output=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    root = write_layer.load(pcb)
+    assert not [c for c in root.children if not c.is_atom and c.name == "net"]
+    return pcb
+
+
+def test_kicad10_board_is_routed(tmp_path: Path) -> None:
+    pcb = _kicad10(make_board(tmp_path))
+    prop = gr.propose_guided_route(
+        pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}], grid_mm=0.5, output_dir=tmp_path / "out"
+    )
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    root = write_layer.load(Path(done["output_pcb"]))
+    nets = {str(n.find("net").values[0]) for n in root.children if not n.is_atom and n.name == "segment"}
+    assert nets == {"SIG"}
