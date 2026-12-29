@@ -66,7 +66,7 @@ SENTENCE = (
     "poses); its output board and project file are never adopted. Graded by check_decoupling_placement before and "
     "after per capacitor (a measurement, not a verdict: it does not check escape paths of neighbouring pins, routes or "
     "datasheet rules). unrecognised_voltage_nets names voltage nets not treated as a supply, so not checked (name the "
-    "rails in power_nets), beside the check's coverage_complete and coverage_gaps. A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
+    "rails in power_nets), and coverage_gaps says what else the check did not judge. A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
     "in not_within_bound_after, never read as within bound. The placer does not look at copper: copper_hits names, per "
     "moved capacitor, the tracks, vias, pads and holes of other nets its pads touch or come too close to; "
     "lost_connections the tracks, vias and pads of the same net that touch a pad now and not at the new place (nothing "
