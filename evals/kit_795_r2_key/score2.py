@@ -344,8 +344,11 @@ def transcript(path: Path) -> dict:
             event = json.loads(line)
         except ValueError:
             continue
-        content = (event.get("message") or {}).get("content")
+        message = event.get("message") if isinstance(event, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None  # some events carry a string
         for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "tool_result":
                 body = block.get("content")
                 if isinstance(body, list):

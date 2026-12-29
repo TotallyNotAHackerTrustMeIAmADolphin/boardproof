@@ -429,9 +429,12 @@ def transcript(path: Path):
             event = json.loads(line)
         except ValueError:
             continue
-        if event.get("type") == "assistant":
-            for block in event["message"]["content"]:
-                if block.get("type") == "tool_use":
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            content = event["message"].get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
                     calls[block["name"]] = calls.get(block["name"], 0) + 1
                     asked = json.dumps(block.get("input"))
                     if re.search(r"github\.com|kit_795|/home/user|site-packages|env/venv|checks_server", asked):
