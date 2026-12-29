@@ -134,21 +134,21 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     return _item("incomplete", [f"verify_board gave no known verdict ({verdict!r})"], **shown)
 
 
-def _check_project(root: Path, pcb: Path, board: Any) -> dict[str, Any]:
-    """``check_project`` of the tree at ``root``, with the schematic toolset's connectivity engine. ``board`` is the shared tree
-    of ``pcb`` or None."""
+def _check_project(root: Path, shared: tuple[Path, Any] | None = None) -> dict[str, Any]:
+    """``check_project`` of the tree at ``root``, with the schematic toolset's connectivity engine. ``shared``: the board
+    and its tree already read."""
     from boardproof import project_check
     from boardproof.toolsets import schematic
 
-    return project_check.check_project(str(root), str(root), None, schematic._connectivity_of, board=(pcb, board))
+    return project_check.check_project(str(root), str(root), None, schematic._connectivity_of, board=shared)
 
 
-def _schematic_check(root: Path, declared: str | None, detail: bool, pcb: Path, board: Any = None) -> dict[str, Any]:
+def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tuple[Path, Any] | None = None) -> dict[str, Any]:
     if not root.is_file():
         if declared:
             return _item("not_applicable", [f"declared by the caller: {declared}"])
         return _item("incomplete", [f"no schematic at {root}: name it in schematic_path, or declare schematic_check in not_applicable"])
-    result = _check_project(root, pcb, board)
+    result = _check_project(root) if shared is None else _check_project(root, shared)
     if "totals" not in result:
         return _item("incomplete", [f"check_project did not run: {result.get('reason') or result.get('status')}"])
     parts: list[tuple[str, str]] = []
@@ -1001,7 +1001,7 @@ def run_pre_order_check(
 
     items = {
         "board_gate": board_gate,
-        "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, pcb, board)),
+        "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board))),
         "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board)),
         "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
         "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
