@@ -316,6 +316,13 @@ def test_courtyard_and_hole_keep_off_the_edge_and_rule_areas(tmp_path: Path) -> 
     assert not (91.5 < x < 108.5 and 91.5 < y - 3 < 99.0), move
 
 
+def test_a_courtyard_drawn_away_from_the_pads_stays_on_the_board(tmp_path: Path) -> None:
+    near = fp("U1", 93, 100, pad("1", 0, 0, "FB"), pad("4", 0, 12, "GND"))
+    away = two("R1", 130, 100, "FB", "GND", extra=yard(-6, -0.5, -5, 0.5))
+    [move] = propose(make_board(tmp_path, near, away))["moves"]
+    assert move["to"][0] - 6 >= 90, move
+
+
 def test_an_end_within_the_bound_stays_within(tmp_path: Path) -> None:
     pcb = make_board(tmp_path, U1, two("R1", 99, 106, "FB", "SDA"))
     [move] = propose(pcb, max_distance_mm=3.5)["moves"]
@@ -383,7 +390,7 @@ def test_a_revision_that_cannot_be_written_or_judged_is_not_verified(tmp_path: P
 
 def test_a_zone_inside_a_footprint_is_refilled_on_confirm(tmp_path: Path) -> None:
     zone = (f'(zone (net "GND") (layer "F.Cu") (uuid "{uid()}") (hatch edge 0.5) (connect_pads (clearance 0.3)) (min_thickness 0.2) '
-            f"(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) {area(140, 120, 150, 130)})")
+            f"(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) {area(95, 95, 110, 110)})")
     pcb = make_board(tmp_path, U1, R1, fp("J1", 140, 120, pad("1", 1, 1, "GND"), extra=zone))
     found = propose(pcb)
     done = pp.confirm_passive_placement(pcb, found["revision_token"])
