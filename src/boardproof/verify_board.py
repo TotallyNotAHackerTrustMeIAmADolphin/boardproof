@@ -1870,6 +1870,7 @@ def _incomplete_result(
 
 
 EXAMPLES_PER_GROUP = 3
+MAX_WORDS_PER_GROUP = 5  # distinct new_because words counted per group
 MAX_GROUPS = 20
 MAX_NEW_LISTED = 20  # new warnings listed one by one in the short answer; more are grouped as the others are
 
@@ -1883,9 +1884,19 @@ def _grouped(warnings: list[dict]) -> tuple[list[dict], int, bool]:
         group["count"] += 1
         if len(group["examples"]) < EXAMPLES_PER_GROUP:
             group["examples"].append(warning)
+        if why := warning.get("new_because"):  # an example need not be one that has these words (issue 791)
+            words = group.setdefault("new_because", {})
+            words[why] = words.get(why, 0) + 1
     ordered = sorted(groups.values(), key=lambda g: -g["count"])  # stable: ties keep first-seen order
     shown, left_out = ordered[:MAX_GROUPS], max(0, len(ordered) - MAX_GROUPS)
-    return shown, left_out, left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
+    cut = left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
+    for group in shown:
+        if words := group.get("new_because"):
+            group["new_because"] = [{"words": w, "count": n} for w, n in list(words.items())[:MAX_WORDS_PER_GROUP]]
+            if len(words) > MAX_WORDS_PER_GROUP:
+                group["new_because_left_out"] = len(words) - MAX_WORDS_PER_GROUP
+                cut = True
+    return shown, left_out, cut
 
 
 def _group_under_width(section: dict[str, Any]) -> dict[str, Any]:

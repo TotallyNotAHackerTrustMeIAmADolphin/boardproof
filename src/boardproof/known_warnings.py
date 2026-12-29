@@ -315,7 +315,7 @@ def compare(baseline: dict, warnings: list[dict], cut: Collection[str], load: Ca
     new.update(said)  # after the count of those that cannot be told: these can
     return new, {"status": "partly_compared" if reasons else "compared", "new": len(new), "known": len(warnings) - len(new),
                  "matched_by_renamed_net": len(renamed), "matched_by_moved_item": len(carried), "reasons": reasons,
-                 "statement": _statement(len(new), len(warnings), reasons) + _said_renamed(len(renamed)) + _said_moved(len(carried))
+                 "statement": _statement(len(new), len(warnings), reasons) + _said_renamed(len(renamed)) + _said_moved(len(carried)) + _said_still_new(len(said))
                               + (_PIN_AGAIN if new and "footprints" not in state else "")}
 
 
@@ -347,6 +347,10 @@ _PIN_AGAIN = (" The pin holds no footprint places (an earlier version made it), 
 def _said_moved(count: int) -> str:
     return (f" {count} of the known ones moved with their footprint: the same items of one footprint, each where its move, turn or change of side puts it."
             if count else "")
+
+
+def _said_still_new(count: int) -> str:
+    return f" {count} of the new ones name the same objects as a pinned warning, moved (new_because)." if count else ""
 
 
 def _statement(new: int, total: int, reasons: list[str]) -> str:

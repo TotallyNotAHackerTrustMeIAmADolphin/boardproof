@@ -688,6 +688,7 @@ def test_two_footprints_that_moved_against_each_other_stay_new_with_the_words(af
     new, said = _moved_case([_silk(OWN[0], (C, 21.0, 10.0), description=CLOSE.format("0.12"))],
                             [_silk(MOVED[0], (C, 21.0, 10.0), description=CLOSE.format(after))], x=12.0)
     assert new == {0: words} and (said["status"], said["new"], said["matched_by_moved_item"]) == ("compared", 1, 0), said
+    assert "1 of the new ones name the same objects" in said["statement"]
 
 
 def test_two_footprints_without_a_distance_say_only_that_they_moved() -> None:
@@ -752,3 +753,28 @@ def test_the_match_by_a_move_leaves_the_verdict_and_every_warning(tmp_path: Path
     for key in ("verdict", "incomplete_reasons", "violations", "unconnected"):
         assert with_match.get(key) == without.get(key), key
     assert len(with_match["warnings"]) == len(without["warnings"]) == 1
+
+
+@pytest.mark.parametrize("pairs", [1, 30, 3000])
+def test_the_short_answer_keeps_the_count_and_the_words_also_with_many_warnings(tmp_path: Path, pairs: int) -> None:
+    """Issue 791 under the size limit of issue 792: ``pairs`` warnings between the two footprints that moved against each other."""
+    words = "same objects, moved"
+    new = [{**_silk((A, 1.0, 1.0), (C, 2.0, float(n))), "new_since_pin": True, "new_because": words} for n in range(pairs)]
+    moved = {"status": "compared", "new": pairs, "known": 1, "matched_by_moved_item": 1, "reasons": [],
+             "statement": f"{pairs} of them.{known_warnings._said_still_new(pairs)}"}
+    result = {"verdict": "PASS", "incomplete_reasons": [], "notes": [], "runs": 3, "warnings_since_pin": moved, "warnings": [*new, _warning(1)]}
+    answer = gate.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert answer["warnings_since_pin"]["matched_by_moved_item"] == 1
+    assert f"{pairs} of the new ones name the same objects as a pinned warning, moved" in answer["warnings_since_pin"]["statement"]
+    if pairs == 1:
+        assert answer["warnings_new"][0]["new_because"] == words
+    else:
+        [group] = answer["warnings_new_grouped"]
+        assert group["new_because"] == [{"words": words, "count": pairs}]
+
+
+def test_a_group_counts_the_words_and_says_how_many_it_left_out() -> None:
+    new = [{**_warning(n), "new_since_pin": True, "new_because": f"words {n}"} for n in range(21)]
+    short = shape_for_display({"verdict": "PASS", "incomplete_reasons": [], "warnings": new, "runs": 3}, detail=False)
+    [group] = short["warnings_new_grouped"]
+    assert len(group["new_because"]) == gate.MAX_WORDS_PER_GROUP and group["new_because_left_out"] == 16 and short["warnings_cut"] is True
