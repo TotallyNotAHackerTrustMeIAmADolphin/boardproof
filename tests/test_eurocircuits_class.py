@@ -608,3 +608,10 @@ def test_a_sliver_between_a_pour_and_its_own_net_says_so(tmp_path):
     root.append(parse_string(strip))
     write_layer.save(root, pcb)
     _refused(derive_eurocircuits_class(pcb, "18um"), "tighter", "same net (A)", "refill")
+
+
+def test_the_board_is_only_read(tmp_path):
+    pcb = _filled(tmp_path, _pour(), _copper_text(0.3))
+    before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+    derive_eurocircuits_class(pcb, "18um")
+    assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == before
