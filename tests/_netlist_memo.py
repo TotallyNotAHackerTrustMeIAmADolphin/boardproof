@@ -32,6 +32,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from boardproof import kicad_cli, kicad_lock, reduced_tables
@@ -70,7 +71,10 @@ def _escape(path: Path) -> str:
 
 def _version(cli: str) -> str:
     if cli not in _versions:
-        proc = _REAL_SUBPROCESS_RUN([cli, "--version"], capture_output=True, text=True, timeout=120, check=False)
+        # a config folder of its own: this run sets up an empty one, and _config_files must see it as it was
+        with tempfile.TemporaryDirectory() as home:
+            proc = _REAL_SUBPROCESS_RUN([cli, "--version"], capture_output=True, text=True, timeout=120, check=False,
+                                        env={**os.environ, "KICAD_CONFIG_HOME": home})
         _versions[cli] = f"{proc.returncode}:{proc.stdout.strip()}"
     return _versions[cli]
 

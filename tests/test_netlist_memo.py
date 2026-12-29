@@ -242,12 +242,16 @@ def test_a_hit_with_a_nested_global_table(tmp_path, fresh_memo, monkeypatch):
     """KiCad 10's global table can be one row of type Table: still memoised, and the nested bytes are in the key."""
     nested = tmp_path / "stock" / "sym-lib-table"
     _table(nested, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/first.kicad_sym"))
-    _own_config(tmp_path, monkeypatch, LIB_ROW.format("KiCad", "Table", nested.as_posix()))
+    outer = tmp_path / "outer" / "sym-lib-table"
+    _table(outer, LIB_ROW.format("inner", "Table", nested.as_posix()))  # two levels: the walk goes on
+    _own_config(tmp_path, monkeypatch, LIB_ROW.format("KiCad", "Table", outer.as_posix()))
     assert "first.kicad_sym" in _equals_a_real_export(_copy(tmp_path / "a"), tmp_path / "a.net")
     _equals_a_real_export(_copy(tmp_path / "b"), tmp_path / "b.net")
     assert fresh_memo["hits"] == 1
     _table(nested, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/other.kicad_sym"))
     assert "other.kicad_sym" in _equals_a_real_export(_copy(tmp_path / "c"), tmp_path / "c.net")
+    _table(nested, LIB_ROW.format("Device", "Database", "${KIPRJMOD}/parts.kicad_dbl"))
+    assert memo.key_for(_copy(tmp_path / "e"), tmp_path / "e.net", "kicad_cli") is None  # a type not proven
     nested.unlink()
     assert memo.key_for(_copy(tmp_path / "d"), tmp_path / "d.net", "kicad_cli") is None  # a row that leads nowhere
 
@@ -263,5 +267,6 @@ def test_a_nested_project_table_is_followed(tmp_path, fresh_memo):
 
 
 def test_a_config_folder_that_is_not_set_up_is_not_memoised(tmp_path, fresh_memo, monkeypatch):
+    monkeypatch.setattr(memo, "_versions", {})  # the version is asked for in this test, whatever ran before
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "cfg"))
     assert memo.key_for(_copy(tmp_path / "a"), tmp_path / "a.net", "kicad_cli") is None
