@@ -1888,12 +1888,12 @@ def build(mcp: MCPServer) -> list[str]:
         return _named_revision(reference_text_placement.confirm_reference_text_placement(pcb_path, revision_token), pcb_path)
 
     def propose_connector_pin_labels(
-        pcb_path: str, refs: list[str], schematic_path: str | None = None, output_dir: str | None = None,
+        pcb_path: str, refs: list[str] | None = None, schematic_path: str | None = None, output_dir: str | None = None,
         clearance_mm: float = connector_pin_labels.DEFAULT_CLEARANCE_MM, text_height_mm: float | None = None,
-        text_thickness_mm: float | None = None,
+        text_thickness_mm: float | None = None, pin_map: list[dict] | None = None,
     ) -> dict:
         return connector_pin_labels.propose_connector_pin_labels(
-            pcb_path, refs, schematic_path, output_dir, clearance_mm, text_height_mm, text_thickness_mm)
+            pcb_path, refs, schematic_path, output_dir, clearance_mm, text_height_mm, text_thickness_mm, pin_map)
 
     def confirm_connector_pin_labels(pcb_path: str, revision_token: str) -> dict:
         return _named_revision(connector_pin_labels.confirm_connector_pin_labels(pcb_path, revision_token), pcb_path)
@@ -2940,8 +2940,16 @@ def build(mcp: MCPServer) -> list[str]:
         propose_connector_pin_labels,
         name="propose_connector_pin_labels",
         description=(
-            "Dry run: silkscreen labels for the pins of named connectors, taken from the schematic. refs: references or "
-            "patterns such as \"J*\". Each pad gets the pin name kicad-cli's netlist gives its pad number, or, when that name "
+            "Dry run: silkscreen labels for the pins of named connectors. Give either refs or pin_map. pin_map: your own "
+            "labels, a list of {reference, pin, label, net} with exact references; net is the full net name the pin must have "
+            "on the board and in the netlist (\"\" for an open pin), label printable ASCII. through (optional) names one "
+            "resistor between the pin and net: its symbol is R, R_US, R_Small or R_Small_US with a plain resistance value, "
+            "fitted, without variants, and the pin's net holds nothing but the two pins; anything else is not traced. Every "
+            "mapped pin that fails and every pin of a mapped connector that the map does not name is in refused by pin and "
+            "gets nothing; its earlier label stays, unchecked. Labels from pin_map are not known again by their text: a later "
+            "run with refs sets schematic names, and after a new symbol link a run for other connectors removes them "
+            "(listed). With refs the text comes from the schematic: references or "
+            "patterns such as \"J*\". Each pad then gets the pin name kicad-cli's netlist gives its pad number, or, when that name "
             "is generic (Pin_1, P1, 1), the net name without its sheet path; source says which. A connector whose reference, "
             "symbol link, footprint, pad nets or stored pin names are missing or differ from the schematic is listed in refused with the "
             "reasons and gets nothing: update the board from the schematic first. A label goes next to its pad on the "
