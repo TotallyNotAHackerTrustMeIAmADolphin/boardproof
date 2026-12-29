@@ -1,0 +1,4 @@
+These files match the design as it stands, but the design is NOT ready to order.
+See ../answer.json. In short: /SCL is not routed to J2 pin 4; U2's LCSC number
+C129898 is a 330 ohm resistor (also listed that way in the BOM); R3 has no LCSC
+number; U2 pin 5 (A2) is floating.

@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+"Net /SCL is not fully routed: J2 pin 4 has no copper connection to the rest of the net (U2 pin 2, R3 pin 2), and the via left on that net is dangling.",
+"U2 (LM75B) carries LCSC C129898, which LCSC lists as a 330 ohm through-hole resistor (MF1/2WS-330R), so JLCPCB would not fit the temperature sensor.",
+"R3 (4.7k, /SCL pull-up) has no LCSC part number, so JLCPCB cannot source or fit it.",
+"U2 pin 5 (address input A2) is unconnected, leaving the sensor's I2C address undefined (ERC errors pin_not_connected and pin_not_driven)."
+]}
