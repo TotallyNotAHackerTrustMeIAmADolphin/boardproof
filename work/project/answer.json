@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+"Net /SCL is not routed to J2 pin 4: the track from U2 pin 2 and R3 pin 2 ends at a via that connects to nothing on B.Cu, so the connector has no clock signal.",
+"U2 (LM75B, SOIC-8) carries LCSC part number C129898, which is a 330 ohm through-hole resistor (MF1/2WS-330R), so the wrong part would be ordered and the sensor would not be fitted.",
+"R3 (4.7k pull-up on /SCL) has no LCSC part number, so it would not be assembled.",
+"U2 pin 5 (A2) is left unconnected although address inputs must be tied to GND or +3V3, so the sensor's I2C address is undefined."
+]}
