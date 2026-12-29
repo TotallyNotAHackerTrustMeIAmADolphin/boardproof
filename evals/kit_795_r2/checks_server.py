@@ -40,7 +40,12 @@ def without_order_files(tool):
     tool.is_async = True
 
 
+# round 1's list names one tool that the server of round 2 no longer has (ticket 800)
+REMOVED = frozenset({"get_unrouted_nets"})
+
+
 async def build():
+    round1.TOOLS = round1.TOOLS - REMOVED
     mcp = await round1.build()
     without_order_files(mcp._tool_manager.get_tool("run_pre_order_check"))
     return mcp
