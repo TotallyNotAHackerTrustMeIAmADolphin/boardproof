@@ -4,7 +4,8 @@ The section headings carry the provenance and status of a fact ("read in another
 "unofficial: dirty tree", "open silent failures"), so a line that moves to another file takes its heading with it.
 ``known_facts_sections.tsv`` holds, for every entry of the section as it was in docs/ARCHITECTURE.md before the split,
 its heading (``-``: none), a digest of its whole text (the continuation lines too, blank lines left out) and its first
-70 characters. A ticket that changes or removes such an entry changes its row here; the failure prints the new digest.
+70 characters. A ticket that changes or removes such an entry changes its row here; the failure prints the new digest
+where the first 70 characters are unchanged, else `None` (take the new start from the file and compute the digest as below).
 """
 
 from __future__ import annotations
