@@ -2456,8 +2456,8 @@ def build(mcp: MCPServer) -> list[str]:
         names; a name that neither board has is an error.
 
         not_compared names kinds of difference without a row: other node kinds (footprint, gr_line, setup, ...),
-        stored zone fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter. It is not
-        proven complete; only none_found says that nothing differs.
+        stored zone fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter. The list may leave a kind
+        out; only none_found says that nothing differs.
 
         Status: findings (rows or unmatched items), incomplete (no rows, but something was unreadable or differs),
         none_found (the two boards are the same node for node; top-level order, track direction and via layer order
