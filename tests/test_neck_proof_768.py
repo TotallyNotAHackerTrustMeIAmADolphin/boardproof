@@ -340,3 +340,22 @@ def test_a_board_with_a_via_that_does_not_go_through_is_not_proven(board, kind):
     contact = next(p for p in pads if p.ref == "U1" and p.number == "4")
     why = rung_backends._not_proven(board, root, project, contact, pads, ["F.Cu", "B.Cu"])
     assert why == "the board has a micro, blind or buried via"
+
+
+def test_the_own_nets_pair_gap_is_held_against_the_largest_clearance(board):
+    """A pair partner in a wider class is lowered to the gap, though the gap is above the own net's clearance."""
+    _edit_project(board, lambda c: (c["Default"].update(clearance=0.3, diff_pair_gap=0.35),
+                                    c["Power"].update(diff_pair_gap=0.25)))
+    assert all(w and "gap of the net '+3V3'" in w for w in _why(board))
+
+
+def test_another_nets_pair_gap_is_refused_too(board):
+    _edit_project(board, lambda c: c["Default"].update(diff_pair_gap=0.05))
+    assert all(w and "gap to net" in w for w in _why(board))
+
+
+def test_a_free_pin_on_a_named_net_stays_a_wall():
+    """``PAD::IsFreePad`` also needs an ``unconnected-(`` net: a track over such a pad is reported."""
+    pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "{}") (pintype "free"))'
+    assert neck_proof.inner_solid(parse_string(pad.format("GND"))).boxes
+    assert neck_proof.inner_solid(parse_string(pad.format("unconnected-(U1-Pad1)"))) == neck_proof._Solid()

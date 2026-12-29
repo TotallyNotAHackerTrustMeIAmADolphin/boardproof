@@ -77,7 +77,7 @@ def clearance_unknown(board: Path, root: Any, project: dict, own: str, clearance
     if text is None:
         return None
     rules, _version, problems = dru.parse(text)
-    if problems or "${" in text:
+    if problems:  # a text variable is one: ``dru.parse`` does not expand it
         return "the .kicad_dru is not read in full"
     if any(c.kind == "clearance" for r in rules for c in r.constraints):
         return "the .kicad_dru has a clearance rule"
