@@ -357,6 +357,8 @@ def pour_zones(board: str | Path) -> list[dict]:
                     "filled_in_file": filled,
                     "embedded_in": footprint,
                 })
+                if layers is not None and len(layers.values) > 1:  # "layer" is only the first of them
+                    out[-1]["layers"] = [str(v) for v in layers.values]
             else:
                 walk(child, footprint)
 
@@ -376,7 +378,7 @@ def _pour_problem(board: Path) -> str | None:
     filled = [z for z in pour_zones(board) if z["filled_in_file"]]
     if not filled:
         return None
-    zones = ", ".join(f"{z['net']}/{z['layer']}" for z in filled)
+    zones = ", ".join(f"{z['net']}/{'+'.join(z.get('layers') or [z['layer']])}" for z in filled)
     return (f"board has {len(filled)} filled pour(s) with stored fill ({zones}); KiCadRoutingTools does "
             "not treat stored fill as an obstacle, and it is not measured for Freerouting (P4-06)")
 

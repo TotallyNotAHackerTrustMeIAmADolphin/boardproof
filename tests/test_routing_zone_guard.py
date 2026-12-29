@@ -376,7 +376,7 @@ def test_no_text_about_stored_fill_claims_more_about_freerouting_than_was_measur
         "rung refusal": rung_backends._pour_problem(ZONE_PCB),
     }
     claims = ("neither router treats", "neither treats", "neither backend's router", "neither routing backend",
-              "doesn't even exist", "has the same exposure", "both backends route", "reading both backends")
+              "doesn't even exist", "has the same exposure", "invisible to both", "through this backend", "both backends route", "reading both backends")
     found = [(where, claim) for where, text in texts.items() for claim in claims
              if claim in " ".join(text.split()).lower()]
     assert found == []
@@ -393,3 +393,17 @@ def test_the_acknowledged_warning_names_every_layer_of_a_filled_zone(tmp_path, m
     result = _tools()["propose_route_with_retry"](
         str(pcb), backend="kicad_routing_tools", acknowledge_unmodeled_zone_risk=True)
     assert "GND/F.Cu+B.Cu" in result["zone_obstacle_warning"]
+
+
+def test_the_rung_refusal_names_every_layer_of_a_filled_pour(tmp_path):
+    from kicad_tools.sexp import parse_string
+
+    from boardproof import rung_backends
+
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    root = write_layer.load(pcb)
+    zone = next(c for c in root.children if not c.is_atom and c.name == "zone")
+    at = next(i for i, c in enumerate(zone.children) if not c.is_atom and c.name == "layer")
+    zone.children[at] = parse_string('(layers "F.Cu" "B.Cu")')
+    write_layer.save(root, pcb)
+    assert "GND/F.Cu+B.Cu" in rung_backends._pour_problem(pcb)

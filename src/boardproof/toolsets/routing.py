@@ -228,7 +228,7 @@ docstring):
 
 ----------------------------------------------------------------------
 P4-06 (2026-09-12): pre-existing filled copper zones are invisible to
-both backends -- confirmed the hard way, on a real board
+KiCadRoutingTools -- confirmed the hard way, on a real board
 ----------------------------------------------------------------------
 
 Routing a real board (7 real filled zones from P3-07's pour work,
@@ -2948,7 +2948,7 @@ def build(mcp: MCPServer) -> list[str]:
         KiCad's exporter sends a zone's outline as a plane, not its fill, and
         whether Freerouting then keeps clear is not measured. This is exactly
         what produced 12 real shorts routing a real board (a real board)
-        through this backend. Default False: if the board carries any
+        through KiCadRoutingTools. Default False: if the board carries any
         pre-existing filled copper zone, this call refuses up front (status
         `incomplete`, naming every such zone) rather than risk silently
         proposing a shorted board again. Pass True only after verifying out
