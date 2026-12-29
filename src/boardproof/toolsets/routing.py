@@ -3542,7 +3542,7 @@ def build(mcp: MCPServer) -> list[str]:
             "member, or in two windows. left_dangling lists the remaining track ends and vias at a removed segment's end "
             "that afterwards share no end point with another track of the net and sit on no via of the net (an end on the "
             "middle of another segment is listed too; pads and zones are not read), so use "
-            "propose_dangling_copper_removal for KiCad's own verdict. " + _track_edit.FRAME_SENTENCE
+            "propose_dangling_copper_removal for KiCad's own verdict. " + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3560,7 +3560,7 @@ def build(mcp: MCPServer) -> list[str]:
             "nothing returns nothing_to_do. expected counts every item moved: with follow, the via or vias at `from` and the "
             "segment ends there on the other layers too. Clearance and connectivity are not checked, here or by "
             "confirm_track_edit: run check_changed_copper and pcb_run_drc on the new revision; only a verify_board PASS there "
-            "may be reported as routed or done. " + _track_edit.FRAME_SENTENCE
+            "may be reported as routed or done. " + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3582,7 +3582,7 @@ def build(mcp: MCPServer) -> list[str]:
             "shows no unconnected pair that opened (" + _net_groups.OPENED_CLAUSE + "). A contact at a moved end other than a segment end, via or arc (an end "
             "on a pad, a T-junction on a member's middle) is protected only by that DRC proof. moved lists every end "
             "with from and to. "
-            + _track_edit.FRAME_SENTENCE
+            + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3605,7 +3605,7 @@ def build(mcp: MCPServer) -> list[str]:
             "added or moved via, give the result to check_changed_copper as confirm_result (a call that only removed vias leaves nothing to check there), "
             "and run pcb_run_drc for the rest; only a verify_board PASS "
             "says that a board is routed or done. "
-            + _track_edit.FRAME_SENTENCE
+            + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3679,7 +3679,7 @@ def build(mcp: MCPServer) -> list[str]:
             "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
             "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no unconnected "
             "pair that opened (" + _net_groups.OPENED_CLAUSE + ") and no error-level finding that the board before does not have (compared one by one). "
-            + _track_edit.FRAME_SENTENCE
+            + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3733,7 +3733,7 @@ def build(mcp: MCPServer) -> list[str]:
             "another net's stored fill to draw back is left alone, and a zone with no stored fill gives incomplete. "
             "Status incomplete means a check could not run, a track could not be read, the project ignores a DRC check this change could affect, or KiCad "
             "cut a list of findings at its limit. "
-            + _track_edit.FRAME_SENTENCE
+            + _track_edit.JOINTS_CLAUSE + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

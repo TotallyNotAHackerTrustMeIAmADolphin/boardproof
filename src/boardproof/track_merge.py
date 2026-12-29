@@ -162,6 +162,7 @@ def _plan(root: Any) -> dict:
         any_layer_ends[(layer, key)] = any_layer_ends.get((layer, key), 0) + len(items)
 
     link: dict[int, list[tuple[int, Point]]] = {}  # segment -> [(other segment, joint point)]
+    found_joints: list[dict] = []  # every merged joint, and every one a pad leaves unproven
     for (net, layer, key), items in sorted(ends.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
         if len(items) != 2:
             continue  # this net has one end here (a free end, or another net's end meets it) or a branch
@@ -179,6 +180,9 @@ def _plan(root: Any) -> dict:
         if covered is None:
             not_checked.append({"net": net, "layer": layer, "at": list(joint),
                                 "reason": "a pad whose copper there cannot be proven may cover the joint"})
+        if covered is not True:
+            found_joints.append({"net": net, "layer": layer, "at": list(joint), "uuids": sorted((s["uuid"], t["uuid"])),
+                           "proven": covered is False})
         if covered is not False:
             continue
         link.setdefault(s["i"], []).append((t["i"], joint))
@@ -212,7 +216,35 @@ def _plan(root: Any) -> dict:
                        "start": list(a), "end": list(b), "pieces": len(chain)})
     merges.sort(key=lambda m: (m["net"], m["layer"], m["kept"]))
     duplicates.sort(key=lambda d: (d["net"], d["layer"], d["uuid"]))
-    return {"duplicates": duplicates, "merges": merges, "not_checked": not_checked, "segments": len(segs)}
+    return {"duplicates": duplicates, "merges": merges, "not_checked": not_checked, "segments": len(segs),
+            "joints": found_joints}
+
+
+JOINTS_SENTENCE = (
+    "A collinear joint is what propose_track_cleanup would merge: two track ends of one net, layer and width on one "
+    "straight line with no via, arc end or third track end there (a locked or grouped track, or pad copper at the "
+    "point, makes it none). status incomplete: the board could not be read, or a pad whose copper cannot be judged may "
+    "cover a joint (listed in unproven); no list or count then means none were proven, not that there are none."
+)
+
+
+def joints(root: Any) -> dict[tuple, dict]:
+    """The joints of ``_plan``, keyed by net, layer, position (integer nm) and the two uuids. Raises on anything unread."""
+    return {(j["net"], j["layer"], _key(j["at"]), tuple(j["uuids"])): j for j in _plan(root)["joints"]}
+
+
+def joint_field(found: dict[tuple, dict] | None, note: str, reason: str = "") -> dict:
+    """The ``collinear_joints`` field. ``found`` None: nothing could be read (``reason``)."""
+    if found is None:
+        return {"status": "incomplete", "reason": reason}
+    rows = [found[k] for k in sorted(found)]
+    places = [{k: j[k] for k in ("net", "layer", "at", "uuids")} for j in rows if j["proven"]]
+    unproven = [{k: j[k] for k in ("net", "layer", "at", "uuids")} for j in rows if not j["proven"]]
+    if not unproven:
+        return {"status": "complete", "count": len(places), "places": places, "note": note}
+    shown = {"count": len(places), "places": places} if places else {}
+    return {"status": "incomplete", **shown, "unproven": unproven,
+            "reason": "a pad whose copper cannot be judged may cover the joint(s) in unproven", "note": note}
 
 
 def _signature(plan: dict) -> list:

@@ -206,8 +206,9 @@ def _propose(src: Path, edits: Any, output_dir: str | Path | None, drc: Any) -> 
         shown["cut_off"] = _cut_off(src, plan, drc)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
         return {"status": "incomplete", "revision_token": None, "reason": f"what the edit cuts off could not be checked: {exc}", **shown}
+    shown["collinear_joints"] = te.joints_left(src, plan)
     try:
-        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
+        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "joints": shown["collinear_joints"]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     opens = sorted({c["net"] for c in shown["cut_off"]})

@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, track_merge, write_layer
 from boardproof.track_jogs import ZERO_LENGTH_MM, _error, _fmt, _pt, _valid_number
 
 DEFAULT_MAX_MISS_MM = 0.01
@@ -36,6 +36,9 @@ MIN_MISS_MM = 5e-7  # KiCad stores whole nanometres: anything closer is the same
 # KiCad master 261e1b1): a track end within half its width of the target is connected copper. Below this a miss is
 # rounding: counted in summary.rounding_misses, not listed (coordinator decision, issue 366).
 ROUNDING_MM = 0.001
+
+_JOINTS_NOTE = ("All such joints of the board, whatever nets says. They are no misses: status and findings do not count them. "
+                "propose_track_cleanup merges them.")
 
 NOT_CHECKED = [
     "Arcs are not analysed: their ends are neither checked nor targets, and a board with an arc is incomplete.",
@@ -178,6 +181,10 @@ def find_track_end_misses(
         status = "findings"
     else:
         status = "incomplete" if reasons else "none_found"
+    try:
+        joints = track_merge.joint_field(track_merge.joints(root), _JOINTS_NOTE)
+    except Exception as exc:  # noqa: BLE001 - what cannot be read is incomplete, never "no joint"
+        joints = track_merge.joint_field(None, "", f"the joints could not be read: {exc}")
     result = {
         "status": status,
         **output_detail.capped("findings", findings, detail, "kind"),
@@ -193,6 +200,7 @@ def find_track_end_misses(
             "coverage_complete": not reasons and bool(net_layers),
             **{k: sum(1 for f in findings if f["kind"] == k) for k in ("near_miss", "short_off_angle")},
         },
+        "collinear_joints": joints,
         "not_checked": NOT_CHECKED,
         "note": "Read-only; coordinates are the stored page frame in mm. Not a verdict on the board and not verify_board.",
     }

@@ -187,8 +187,9 @@ def _propose(src: Path, bundles: Any, output_dir: str | Path | None, drc: Any) -
         return {"status": "refused", "revision_token": None, **shown,
                 "reason": "the kicad-cli DRC would list an unconnected pair that is new, or not proven old (a moved end left a pad or a T-junction?): "
                           + "; ".join(f"net {o['net']}: {o['text']}" for o in proof["opened"]) + "; nothing was written"}
+    shown["collinear_joints"] = te.joints_left(src, plan)
     try:
-        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
+        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "joints": shown["collinear_joints"]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),
