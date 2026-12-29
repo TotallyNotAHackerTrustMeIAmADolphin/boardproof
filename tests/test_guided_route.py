@@ -12,7 +12,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from shapely.geometry import LineString, Polygon
 
-from boardproof import guided_route as gr, write_layer
+from boardproof import changed_copper, checkpoint, drc_compare, guided_route as gr, net_groups, raw_geometry, write_layer
 from boardproof.changed_copper import check_changed_copper
 from boardproof.kicad_cli import find_kicad_cli
 from tests.test_orphan_footprints import _cli
@@ -59,12 +59,18 @@ def _default_pro(
     }
 
 
+_OUTLINE = (
+    '(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts")'
+    ' (uuid "eeeeeeee-0000-4000-8000-000000000001"))'
+)
+
+
 def make_board(
     tmp_path: Path,
     *,
     extra_nodes: tuple[str, ...] = (),
     pads: tuple[tuple[str, str, float, float, str, int, str], ...] | None = None,
-    outline: str = "(gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer \"Edge.Cuts\") (uuid \"eeeeeeee-0000-4000-8000-000000000001\"))",
+    outline: str = _OUTLINE,
     pro: dict[str, Any] | None = None,
     write_pro: bool = True,
     dru_text: str | None = None,
@@ -884,7 +890,7 @@ def _area(n: int, rects: list[tuple[float, float, float, float]], *, tracks: str
     )
 
 
-def _via_window_board(tmp_path: Path, half: float) -> Path:
+def _via_window_board(tmp_path: Path, half: float, *, dru_text: str | None = None) -> Path:
     """A route that needs one via, and vias allowed only in a square of side 2 * ``half`` round a through-hole pad of its own net."""
     nodes = (
         _area(1, [(9, 0.5, 11, 19.5)], tracks="not_allowed", layers='"F.Cu"'),
@@ -896,7 +902,7 @@ def _via_window_board(tmp_path: Path, half: float) -> Path:
         ("R2", "1", 16.0, 10.0, "thru_hole", 1, "SIG"),
         ("R5", "1", 6.0, 10.0, "thru_hole", 1, "SIG"),
     )
-    return _kicad10(make_board(tmp_path, pads=pads, extra_nodes=nodes))
+    return _kicad10(make_board(tmp_path, pads=pads, extra_nodes=nodes, dru_text=dru_text))
 
 
 _VIA_ROUTE = [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}]
@@ -974,3 +980,171 @@ def test_two_routes_sharing_copper_write_it_once(tmp_path: Path) -> None:
     again = gr.propose_guided_route(Path(done["output_pcb"]), [route], grid_mm=0.5, output_dir=tmp_path / "out2")
     assert again["status"] == "refused", again
     assert "already" in again["reason"]
+
+
+# --- every guard of the planner, the self-check and the proof goes red on its own ------------
+
+_F_ROUTE = {"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}
+
+
+def _plan(pcb: Path, **route: Any) -> dict[str, Any]:
+    return gr._validate_and_plan(pcb, [{**_F_ROUTE, **route}], 0.5, None, None, 0.5, 5.0, 100_000)
+
+
+_BAD_ROUTES = (
+    ({"net": "NOPE"}, {}, "does not exist"),
+    ({"start": "R3.1"}, {}, "belongs to net"),
+    ({"end": "R1.1"}, {}, "identical"),
+    ({"layers": ["In9.Cu"]}, {}, "unknown copper layer"),
+    ({"layers": ["F.Cu", "B.Cu"]}, {"via_drill": 0.15}, "below board min_via_drill"),
+)
+
+
+@pytest.mark.parametrize(("route", "pro", "words"), _BAD_ROUTES)
+def test_each_route_refusal(tmp_path: Path, route: dict, pro: dict, words: str) -> None:
+    pcb = make_board(tmp_path, pro=_default_pro(**pro))
+    with pytest.raises(checkpoint.Failed, match=words):
+        _plan(pcb, **route)
+
+
+_BAD_BOARDS = (
+    # a zone with no stored fill: its copper is unknown
+    ('(zone (net 2) (net_name "OTHER") (layer "F.Cu") (uuid "99999999-0000-4000-8000-000000000050")'
+     " (connect_pads (clearance 0.2)) (min_thickness 0.25) (polygon (pts (xy 1 1) (xy 3 1) (xy 3 3))))", "no stored fill"),
+    # rule areas that cannot be read
+    (_area(7, [(1, 1, 3, 3)], tracks="not_allowed", layers='"F.SilkS"'), "no copper layers"),
+    (_area(8, [(1, 1, 1, 1)], tracks="not_allowed", layers='"F.Cu"'), "encloses no area"),
+)
+
+
+@pytest.mark.parametrize(("node", "words"), _BAD_BOARDS)
+def test_each_board_refusal(tmp_path: Path, node: str, words: str) -> None:
+    pcb = make_board(tmp_path, extra_nodes=(node,))
+    with pytest.raises(checkpoint.Failed, match=words):
+        _plan(pcb)
+
+
+def test_unapplied_project_is_refused_by_name(tmp_path: Path) -> None:
+    with pytest.raises(checkpoint.Failed, match="issue 480"):
+        _plan(make_board(tmp_path, write_pro=False))
+
+
+def test_pad_reader_refuses_unmeasured_copper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = write_layer.load(make_board(tmp_path))
+
+    def boom(*_args: Any) -> Any:
+        raise raw_geometry.UnmeasuredCopper("synthetic")
+
+    monkeypatch.setattr(changed_copper, "_pad_shape", boom)
+    with pytest.raises(checkpoint.Failed, match="cannot be measured"):
+        gr._read_pads(root, ["F.Cu", "B.Cu"])
+
+
+_SEG = {"start": [4.0, 10.0], "end": [16.0, 10.0], "width_mm": 0.25, "layer": "F.Cu", "net": "SIG"}
+_OLD_SEG = {"start": [2.0, 2.0], "end": [3.0, 2.0], "width_mm": 0.25, "layer": "F.Cu", "net": "OTHER"}
+_VIA = {"x": 8.0, "y": 8.0, "size_mm": 0.6, "drill_mm": 0.3, "layers": ["F.Cu", "B.Cu"], "net": "SIG"}
+_OLD_VIA = {**_VIA, "x": 12.0, "net": "OTHER"}
+
+
+def test_self_check_names_each_difference(tmp_path: Path) -> None:
+    src = make_board(tmp_path)
+    full = gr._write_plan(src, [_OLD_SEG], [_OLD_VIA], tmp_path / "full")["pcb"]
+    out = gr._write_plan(src, [_SEG], [_VIA], tmp_path / "w")["pcb"]
+
+    def items(segments: list, vias: list, source: Path) -> set[str]:
+        return {m["item"] for m in gr._verify_written(out, segments, vias, src_pcb=source)}
+
+    assert items([_SEG], [_VIA], src) == set()
+    assert items([_SEG], [_VIA], full) == {"existing_segment", "existing_via"}
+    assert items([], [_VIA], src) == {"segment_count"}
+    assert items([_SEG], [], src) == {"via_count"}
+    assert items([{**_SEG, "net": "OTHER"}], [_VIA], src) == {"segment"}
+    assert items([_SEG], [{**_VIA, "x": 9.0}], src) == {"via"}
+    other = make_board(tmp_path / "other", outline=_OUTLINE.replace("20 20", "21 20"))
+    assert items([_SEG], [_VIA], other) == {"non_copper"}
+
+
+def test_written_copper_without_uuid_is_not_verified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof.toolsets import routing
+
+    real = routing._apply_specs_to_board
+
+    def strip(board: Any, traces: list, vias: list) -> dict:
+        applied = real(board, traces, vias)
+        for node in board._sexp.children:
+            if not node.is_atom and node.name == "segment":
+                node.children = [c for c in node.children if c.name != "uuid"]
+        return applied
+
+    monkeypatch.setattr(routing, "_apply_specs_to_board", strip)
+    with pytest.raises(checkpoint.NotVerified, match="no uuid"):
+        gr._write_plan(make_board(tmp_path), [_SEG], [], tmp_path / "w")
+
+
+_CLEAN_COPPER = {"status": "complete", "summary": {"violations": 0, "rule_dependent": 0}}
+_PROOF_FAULTS = (
+    ({"status": "incomplete", "summary": {"violations": 0, "rule_dependent": 0}}, [], True, ["u"], "check_changed_copper"),
+    ({"status": "complete", "summary": {"violations": 1, "rule_dependent": 0}}, [], True, ["u"], "check_changed_copper"),
+    ({"status": "complete", "summary": {"violations": 0, "rule_dependent": 1}}, [], True, ["u"], "check_changed_copper"),
+    (_CLEAN_COPPER, [{"net": "SIG", "before": 0, "after": 1, "text": "open"}], True, ["u"], "unconnected on SIG"),
+    (_CLEAN_COPPER, [], False, ["u"], "connectivity:SIG"),
+    (_CLEAN_COPPER, [], True, [], "added_uuids"),
+)
+
+
+@pytest.mark.parametrize(("copper", "opened", "joined", "uuids", "item"), _PROOF_FAULTS)
+def test_each_proof_fault_is_a_problem(
+    monkeypatch: pytest.MonkeyPatch, copper: dict, opened: list, joined: bool, uuids: list, item: str
+) -> None:
+    measured = {"run": {"violations": []}, "unconnected": {}}
+    monkeypatch.setattr(changed_copper, "check_changed_copper", lambda *_a, **_k: copper)
+    monkeypatch.setattr(gr, "_measure", lambda *_a: measured)
+    monkeypatch.setattr(net_groups, "opened", lambda *_a: opened)
+    monkeypatch.setattr(drc_compare, "new_findings", lambda *_a: [])
+    monkeypatch.setattr(gr, "_pads_connected_on_board", lambda *_a: joined)
+    info = [{"net": "SIG", "start": "R1.1", "end": "R2.1", "segments": 1, "vias": 0}]
+    problems, _shown = gr._proof_problems(Path("b.kicad_pcb"), uuids, measured, None, info)
+    assert [p["item"] for p in problems] == [item]
+
+
+def test_confirm_refuses_on_a_proof_problem_and_spends_its_token_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    real = gr._proof_problems
+    monkeypatch.setattr(gr, "_proof_problems", lambda *_a: ([checkpoint.mismatch("b", "x", 1, 2)], {}))
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["code"] == "write_not_verified", done
+    assert not (tmp_path / "out" / "board.kicad_pcb").exists()
+    monkeypatch.setattr(gr, "_proof_problems", real)
+    assert gr.confirm_guided_route(pcb, prop["revision_token"])["status"] == "applied"
+    assert prop["revision_token"] not in gr._PENDING._entries
+
+
+def test_output_dir_inside_the_project_is_refused(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=pcb.parent / "rev")
+    assert prop["status"] == "error", prop
+    assert "inside the source project" in prop["reason"]
+
+
+def test_a_custom_hole_to_hole_rule_holds_for_the_planner(tmp_path: Path) -> None:
+    rule = '(version 1)\n(rule wide (constraint hole_to_hole (min 3mm)))\n'
+    prop = gr.propose_guided_route(_via_window_board(tmp_path, 1.6, dru_text=rule), _VIA_ROUTE, grid_mm=0.2, output_dir=tmp_path / "out")
+    assert prop["status"] == "no_path", prop
+
+
+def test_a_via_of_an_earlier_route_keeps_its_drill_spacing(tmp_path: Path) -> None:
+    root = write_layer.load(make_board(tmp_path))
+    incomplete: list[str] = []
+    clearances = changed_copper.PairClearances(tmp_path / "src" / "board.kicad_pcb", incomplete)
+
+    def ok(extra: list[dict]) -> bool:
+        obstacles = gr._LayerObstacles(
+            "SIG", ["F.Cu", "B.Cu"], 0.25, 0.6, 0.3, gr._read_board_edge(root), {}, [], clearances, [], extra,
+            via_drill_mm=0.3, hole_to_hole_mm=0.25,
+        )
+        return obstacles.via_ok((8.4, 8.0), "F.Cu", "B.Cu")
+
+    assert ok([])
+    assert not ok([_VIA])  # 0.4 mm from the centre of a via of the same net: the drills are 0.1 mm apart
