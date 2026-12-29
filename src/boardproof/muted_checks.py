@@ -21,6 +21,7 @@ finding an error.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -265,6 +266,164 @@ def note(lowered: list[dict]) -> list[str]:
     named = ", ".join(f"{entry['check']} {entry['severity']}" + ("" if entry["set_by"] == "project" else f" ({entry['set_by']})")
                       for entry in lowered)
     return [f"checks below KiCad's default severity, whose findings are missing or only warnings: {named}"]
+
+
+# --- what a finding list was not asked for (issue 782): ERC, and a single DRC run --------------------
+
+# Every ERC check of KiCad 10 that a project can set, with its default (ERC_SETTINGS; tests/test_switched_off_checks.py asks
+# kicad-cli which keys there are and which are off).
+ERC_DEFAULTS: dict[str, str] = {
+    **dict.fromkeys((
+        "bus_definition_conflict", "bus_entry_needed", "bus_to_bus_conflict", "bus_to_net_conflict", "different_unit_footprint",
+        "different_unit_net", "duplicate_reference", "duplicate_sheet_names", "extra_units", "hier_label_mismatch",
+        "label_dangling", "missing_power_pin", "pin_not_connected", "pin_not_driven", "power_pin_not_driven", "unannotated",
+        "undefined_netclass", "unit_value_mismatch", "unresolved_variable", "wire_dangling",
+    ), "error"),
+    **dict.fromkeys((
+        "endpoint_off_grid", "field_name_whitespace", "footprint_link_issues", "ground_pin_not_ground",
+        "isolated_pin_label", "label_multiple_wires", "lib_symbol_issues", "lib_symbol_mismatch", "missing_bidi_pin",
+        "missing_input_pin", "missing_unit", "multiple_net_names", "net_not_bus_member", "no_connect_connected",
+        "no_connect_dangling", "pin_to_pin", "same_local_global_label", "same_local_global_power", "similar_label_and_power",
+        "similar_labels", "similar_power", "stacked_pin_name", "unconnected_wire_endpoint",
+    ), "warning"),
+    **dict.fromkeys(("footprint_filter", "four_way_junction", "simulation_model_issue", "single_global_label"), "ignore"),
+}
+_PIN_TYPES = ("input", "output", "bidirectional", "tri_state", "passive", "free", "unspecified", "power_in", "power_out",
+              "open_collector", "open_emitter", "no_connect")
+# KiCad's default pin conflict map, a row per pin type: 0 nothing, 1 warning, 2 error.
+ERC_PIN_MAP = tuple(tuple(int(c) for c in row) for row in (
+    "000000100002", "020100102222", "000000101012", "010000112112", "000000100002", "000000000002",
+    "111110111112", "000100100002", "021200102222", "020100102002", "021100102002", "222222222222"))
+
+
+def _project_json(project: Path) -> dict:
+    """The ``.kicad_pro``, {} when there is none (KiCad's defaults apply). Raises when it cannot be read."""
+    if not project.exists():
+        return {}
+    data = json.loads(project.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("it does not hold an object")
+    return data
+
+
+def _section(data: dict, *keys: str) -> dict:
+    for key in keys:
+        data = data.get(key, {})
+        if not isinstance(data, dict):
+            raise ValueError(f"{key} is not an object")
+    return data
+
+
+def _weaker_pin_map(erc: dict) -> list[dict]:
+    """The cells of the project's pin conflict map that report less than KiCad's default. No report lists them."""
+    matrix = erc.get("pin_map")
+    if matrix is None:
+        return []
+    size = len(_PIN_TYPES)
+    if not (isinstance(matrix, list) and len(matrix) == size and all(isinstance(r, list) and len(r) == size for r in matrix)):
+        raise ValueError("erc.pin_map is not KiCad's 12 by 12 table")
+    weaker = []
+    for i, row in enumerate(matrix):
+        for j, value in enumerate(row):
+            if value == ERC_PIN_MAP[i][j] and type(value) is int:
+                continue
+            if type(value) is not int or value not in (0, 1, 2):
+                raise ValueError(f"erc.pin_map holds {value!r}, whose effect is not known")
+            if value < ERC_PIN_MAP[i][j]:
+                weaker.append({"pins": [_PIN_TYPES[i], _PIN_TYPES[j]], "severity": ("ignore", "warning")[value],
+                               "kicad_default": ("ignore", "warning", "error")[ERC_PIN_MAP[i][j]]})
+    return weaker
+
+
+def switched_off(defaults: dict[str, str], severities: dict[str, Any], report: dict) -> tuple[list[dict], list[dict], list[str]]:
+    """``(lowered_checks, off_by_default, reasons)`` of one report: every check below KiCad's default and every check that
+    is off by default, by name, with KiCad's description where the report gives one. A report without its list gives a reason."""
+    listed = report.get("ignored_checks")
+    reasons: list[str] = []
+    if not (isinstance(listed, list) and all(isinstance(e, dict) and isinstance(e.get("key"), str) for e in listed)):
+        reasons.append("the report has no readable ignored_checks: which checks were switched off is not known")
+        listed = []
+    described = {e["key"]: str(e.get("description", "")) for e in listed}
+    lowered, off = [], []
+    for check in sorted({*defaults, *described}):
+        default = defaults.get(check)
+        severity = severities.get(check)
+        severity = "ignore" if check in described or severity == "ignore" else "warning" if severity == "warning" else default
+        entry = {"check": check, **({"description": described[check]} if check in described else {})}
+        if default is None or _RANK[severity] < _RANK[default]:
+            lowered.append({**entry, "severity": severity, "kicad_default": default, "set_by": "project"})
+        elif default == "ignore" and severity == "ignore":
+            off.append(entry)
+    return lowered, off, reasons
+
+
+def erc_settings(sch_path: str | Path, report: dict) -> dict[str, Any]:
+    """What KiCad's ERC of ``sch_path`` did not report because of a setting: ``lowered_checks``, ``off_by_default`` and, when
+    it cannot be told, ``incomplete_reasons``."""
+    erc: dict = {}
+    problem: list[str] = []
+    severities: dict = {}
+    weaker: list[dict] = []
+    project = Path(sch_path).with_suffix(".kicad_pro")
+    try:
+        erc = _section(_project_json(project), "erc")
+        severities = _section(erc, "rule_severities")
+        weaker = _weaker_pin_map(erc)
+    except (OSError, ValueError) as exc:
+        problem = [f"the settings in {project.name} could not be judged: {exc}"]
+    lowered, off, reasons = switched_off(ERC_DEFAULTS, severities, report)
+    lowered += [{"check": "pin_to_pin", **cell, "set_by": "the project's pin conflict map"} for cell in weaker]
+    reasons += problem
+    return {"lowered_checks": lowered, "off_by_default": off, **({"incomplete_reasons": reasons} if reasons else {})}
+
+
+def drc_settings(pcb_path: str | Path, report: dict, board_text: str) -> dict[str, Any]:
+    """``erc_settings`` for one DRC run of ``pcb_path``: the project's severities and the .kicad_dru's too. A clearance
+    that hides a short (no run with ``SHORT_RULE`` here) is named under ``shorts_not_ruled_out``."""
+    board = Path(pcb_path)
+    severities: dict = {}
+    net_settings: dict = {}
+    problem: list[str] = []
+    by_rule: list[dict] = []
+    hidden: list[str] = []
+    try:
+        data = _project_json(board.with_suffix(".kicad_pro"))
+        severities = _section(data, "board", "design_settings", "rule_severities")
+        net_settings = _section(data, "net_settings")
+        minimum = _section(data, "board", "design_settings", "rules").get("min_clearance", 0)
+        if minimum != 0 and not _plain(minimum):
+            hidden.append(f"the board's minimum clearance is {minimum!r}")
+        rules = board.with_suffix(".kicad_dru")
+        found, why, zero = rules_file(rules.read_text(encoding="utf-8") if rules.exists() else None, _section(data, "text_variables"))
+        if found is None:
+            problem += why
+        by_rule = found or []
+        hidden += zero_note(net_settings, zero)
+        if any(odd_local_clearance(token) for token in _LOCAL_CLEARANCE.findall(board_text)):
+            hidden.append("a pad, footprint or zone has a local clearance near zero or out of range: KiCad may report no short there")
+    except Exception as exc:  # noqa: BLE001 - settings that cannot be judged are never clean
+        problem.append(f"the project's rule settings could not be judged ({type(exc).__name__}: {exc})")
+    lowered, off, reasons = switched_off(KICAD_DEFAULTS, severities, report)
+    reasons += problem
+    return {"lowered_checks": [*lowered, *by_rule], "off_by_default": off,
+            **({"shorts_not_ruled_out": hidden} if hidden else {}), **({"incomplete_reasons": reasons} if reasons else {})}
+
+
+def excluded_findings(path: str | Path, kind: str, report: dict, severity_all: bool) -> dict[str, Any]:
+    """The number of findings the user has excluded. With all severities KiCad lists each one, marked ``excluded``; without,
+    it leaves them out, and ``excluded_not_listed`` is the number of exclusions the project holds (None when not readable)."""
+    if severity_all:
+        entries = [*(report.get("violations") or []), *(report.get("unconnected_items") or []), *(report.get("schematic_parity") or [])]
+        entries += [v for sheet in report.get("sheets") or [] for v in sheet.get("violations") or []]
+        return {"excluded_count": sum(v.get("excluded") is True for v in entries)}
+    try:
+        data = _project_json(Path(path).with_suffix(".kicad_pro"))
+        holder = _section(data, "board", "design_settings") if kind == "pcb" else _section(data, "erc")
+        held = holder.get("drc_exclusions" if kind == "pcb" else "erc_exclusions", [])
+        count = len(held) if isinstance(held, list) else None
+    except (OSError, ValueError):
+        count = None
+    return {"excluded_not_listed": count}
 
 
 def judge(

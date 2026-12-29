@@ -5732,6 +5732,11 @@ def build(mcp: MCPServer) -> list[str]:
         Pin-on-pin count (issue 265): pin_on_pin {severity warning, count} per sheet and in totals, listed by find_overlaps with
         kinds ["pin_on_pin"]; a count above 0 makes no_findings false.
 
+        ERC settings (when checks has erc): lowered_checks names every ERC check the project puts below KiCad's default, the
+        weakened cells of the pin conflict map included, and makes no_findings false; off_by_default names the checks KiCad
+        leaves off itself and leaves no_findings as it is. A report or project file that cannot be read makes status incomplete.
+        totals.excluded_count counts the findings the user excluded; they are listed, marked excluded.
+
         3D model paths (issue 648, whatever checks asks for, when a .kicad_pcb lies beside the root sheet under its name; without one there
         is no model_paths): model_paths lists the (model ..) paths of the board that KiCad does not find, each path in one list with its
         reason and footprints: may_be_replaced (a .wrl path for which kicad-cli may draw a STEP file of the same name: files, which says when

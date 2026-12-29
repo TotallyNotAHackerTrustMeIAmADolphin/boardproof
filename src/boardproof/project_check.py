@@ -323,6 +323,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
 
     erc_unreported: list[str] = []
     erc_sheet_check: dict[str, Any] | None = None
+    settings: dict[str, Any] = {}
     if "erc" in wanted:
         from boardproof import kicad_cli
 
@@ -332,6 +333,10 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
             not_run["erc"] = f"kicad-cli ERC did not complete: {exc}"
             report = None
         if report is not None:
+            from boardproof import muted_checks
+
+            settings = muted_checks.erc_settings(root_file, report)
+            totals.update(muted_checks.excluded_findings(root_file, "sch", report, True))
             per_sheet: dict[str, list[dict[str, Any]]] = {rel: [] for rel in rels}
             reported_paths: set[str] = set()
             # issue 460: kicad-cli files findings whose check names no sheet under the root; the sheet file that
@@ -377,7 +382,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
             every = [v for vs in per_sheet.values() for v in vs] + [v for u in erc_unmapped for v in u["violations"]]
             totals.update({"erc_violations": len(every), "erc_by_severity": _severities(every)})
 
-    complete = not not_run and not tree.problems and not library_problems and not erc_unmapped and not erc_unreported
+    complete = not not_run and not tree.problems and not library_problems and not erc_unmapped and not erc_unreported and "incomplete_reasons" not in settings
     # issue 648: the 3D model paths of the project's board, read from the real folder (a scratch copy lacks the models)
     board = root_file.with_suffix(".kicad_pcb")
     models: dict[str, Any] | None = None
@@ -412,6 +417,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         reasons.append(f"{len(erc_unmapped)} ERC sheet(s) could not be matched to a sheet file (listed under erc_unmapped)")
     if erc_unreported:
         reasons.append(f"{len(erc_unreported)} sheet use(s) are not in the ERC report (marked reported: false)")
+    reasons += settings.pop("incomplete_reasons", [])
     # an incomplete answer (a sheet or check missing) lists every finding: nothing is then summarised away
     cut = not detail and complete
     if cut:
@@ -420,7 +426,9 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         "status": "ok" if complete else "incomplete", "ok": complete, "written": False, "root": root_rel,
         "checks_requested": wanted, "library_problems": library_problems, "checks_not_run": not_run, "covered": complete,
         **({"reason": "; ".join(reasons)} if reasons else {}),
-        "totals": totals, "no_findings": complete and len(wanted) == len(CHECKS) and not has_findings and not unattributed_count,
+        "totals": totals, "no_findings": (complete and len(wanted) == len(CHECKS) and not has_findings and not unattributed_count
+                                       and not settings.get("lowered_checks")),
+        **settings,
         "sheets": list(sheets.values()), **({"model_paths": models} if models is not None else {}),
         **({"library_model_paths": libraries} if libraries is not None else {}),
         **({"erc_sheet_check": erc_sheet_check} if erc_sheet_check is not None else {}),

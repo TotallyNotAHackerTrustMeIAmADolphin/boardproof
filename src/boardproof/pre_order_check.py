@@ -3,6 +3,8 @@
 It calls the existing checks and has no second version of any of them:
 
 * ``board_gate``: ``verify_board`` with the caller's parity and baseline. Only its PASS counts.
+* ``schematic_check``: ``check_project`` (connectivity and KiCad's ERC of the whole sheet tree; issue 782).
+* ``vias_in_pads``: ``pad_vias.check_vias_in_pads`` with the manufacturer profile.
 * ``bom_fields``: ``bom_lcsc.check_bom`` plus the export's list of parts without any part number.
 * ``silkscreen_minimums``: ``silk_minimums.below_minimums`` with the manufacturer profile's figures.
 * ``decoupling_distance``: ``decoupling_check.check_decoupling_placement``.
@@ -38,7 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
@@ -46,9 +48,9 @@ from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof.output_detail import listing
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
-ITEMS = ("board_gate", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
+ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
          "revision_marking", "order_files", "order_files_match")
-MAY_NOT_APPLY = ("decoupling_distance", "order_files_match")
+MAY_NOT_APPLY = ("schematic_check", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
 NOTE = ("status is the state of the worst item, not a verdict on the board: only a verify_board PASS (item board_gate) "
@@ -58,6 +60,9 @@ NOT_CHECKED = (
     "the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline",
     "copper to a V-cut edge: the fab's figure for a milled edge is used",
     "stock and prices of the parts, and part rotations against the fab's placement preview",
+    "what is ordered beside the files: stackup, impedance, surface finish, panel, fiducials and assembly options",
+    "whether the circuit does what it is meant to do (no simulation, no spec_check), and how the parts fit mechanically",
+    "the findings and settings that ERC and DRC do not report: an item's lowered_checks and excluded_count say which there are",
     "file names in subfolders of the project, except the order files compared, and a version letter in a file name that stands alone "
     "or behind a ver glued into other letters without a change of case",
 )
@@ -127,6 +132,69 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     if verdict == "INCOMPLETE":
         return _item("incomplete", ["verify_board verdict INCOMPLETE", *result.get("incomplete_reasons", [])], **shown)
     return _item("incomplete", [f"verify_board gave no known verdict ({verdict!r})"], **shown)
+
+
+def _check_project(root: Path) -> dict[str, Any]:
+    """The schematic toolset's own ``check_project`` of the tree at ``root``."""
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic
+
+    mcp = MCPServer("pre-order")
+    schematic.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "check_project")
+    return tool.fn(str(root), root_sch=str(root))
+
+
+def _schematic_check(root: Path, declared: str | None, detail: bool) -> dict[str, Any]:
+    if not root.is_file():
+        if declared:
+            return _item("not_applicable", [f"declared by the caller: {declared}"])
+        return _item("incomplete", [f"no schematic at {root}: name it in schematic_path, or declare schematic_check in not_applicable"])
+    result = _check_project(root)
+    if "totals" not in result:
+        return _item("incomplete", [f"check_project did not run: {result.get('reason') or result.get('status')}"])
+    parts: list[tuple[str, str]] = []
+    if declared:
+        parts.append(("warnings", f"declared not applicable ({declared}), but there is a schematic, so it was checked"))
+    if result.get("status") != "ok":
+        parts.append(("incomplete", f"check_project is incomplete: {result.get('reason')}"))
+    violations = [v for s in result["sheets"] for v in (s.get("erc") or {}).get("violations", [])]
+    violations += [v for u in result["erc_unmapped"] for v in u["violations"]]
+    errors = [v for v in violations if v.get("severity") == "error" and v.get("excluded") is not True]
+    if errors:
+        parts.append(("findings", f"{len(errors)} ERC error(s): {', '.join(sorted({str(v.get('type')) for v in errors}))}"))
+    if excluded := result["totals"].get("excluded_count"):
+        parts.append(("warnings", f"{excluded} ERC finding(s) are excluded in the project"))
+    lowered = result.get("lowered_checks") or []
+    if gone := sorted({e["check"] for e in lowered if e["kicad_default"] not in ("warning", "ignore")}):
+        parts.append(("incomplete", f"ERC check(s) that KiCad reports as errors are switched off or lowered: {', '.join(gone)}"))
+    if weak := sorted({e["check"] for e in lowered if e["kicad_default"] in ("warning", "ignore")}):
+        parts.append(("warnings", f"ERC check(s) below KiCad's default: {', '.join(weak)}"))
+    if not result.get("no_findings") and not parts:
+        parts.append(("warnings", "check_project has findings below ERC error level (totals)"))
+    return _judged(parts, totals=result["totals"], lowered_checks=lowered, off_by_default=result.get("off_by_default", []),
+                   **listing("erc_errors", errors, detail))
+
+
+def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool) -> dict[str, Any]:
+    layers, copper, config = choice()
+    result = pad_vias.check_vias_in_pads(pcb, manufacturer=manufacturer, layer_count=layers, copper_weight_oz=copper,
+                                         config_id=config, detail=detail)
+    status, summary = result.get("status"), result.get("summary") or {}
+    shown = {"summary": summary, "findings": result.get("findings", [])}
+    states = {"none_found": "no_findings", "findings_accepted": "warnings", "findings": "findings"}
+    if status not in states:
+        why = result.get("reason") or ", ".join(summary.get("coverage_gaps") or []) or f"status {status!r}"
+        return _item("incomplete", [f"holes in solder pads could not be judged: {why}"], **shown)
+    parts = []
+    if status == "findings":
+        parts.append(("findings", f"{summary.get('findings')} finding(s) on holes in solder pads (check_vias_in_pads)"))
+    elif status == "findings_accepted":
+        parts.append(("warnings", f"{summary.get('accepted')} finding(s) on holes in solder pads that were accepted before"))
+    if summary.get("coverage_complete") is not True:
+        parts.append(("incomplete", f"not every hole was judged: {', '.join(summary.get('coverage_gaps') or [])}"))
+    return _judged(parts, **shown)
 
 
 def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, board: Any = None) -> dict[str, Any]:
@@ -933,6 +1001,8 @@ def run_pre_order_check(
 
     items = {
         "board_gate": board_gate,
+        "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail)),
+        "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail)),
         "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
         "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
         "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
