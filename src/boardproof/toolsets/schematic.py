@@ -1671,35 +1671,6 @@ def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
     return None, report
 
 
-def _annotation_nets(path: Path) -> tuple | None:
-    """The project's netlist before fix_annotation's library step, None when no net of it can have a class (issue 777)."""
-    from boardproof import sheet_editing, sheet_rename
-
-    tree, _standalone = sheet_editing._tree_for(path, None)
-    if not sheet_rename.may_have_classes(tree):
-        return None
-    nets, components = sheet_rename._nets_and_components(tree, None)
-    return nets, sheet_editing._shared_references(sheet_editing._records(tree))
-
-
-def _annotation_class_changes(path: Path, before: tuple | None) -> dict:
-    """The keys of fix_annotation's answer for what its library step did to the net classes. Named, not refused, as for
-    its per-use step (issue 770): the repair needs new references."""
-    from boardproof import sheet_authoring, sheet_editing, sheet_rename
-
-    if before is None:
-        return {}
-    nets, shared = before
-    try:
-        tree, _standalone = sheet_editing._tree_for(path, None)
-        report = sheet_rename.class_report(*sheet_rename.follow_classes(tree, nets, sheet_rename._nets_and_components(tree, None)[0]))
-    except sheet_authoring.SheetAuthoringError as exc:
-        return sheet_rename.not_compared(str(exc))
-    if shared:  # the netlist lists such a reference once, so pins of it cannot be followed
-        report.update(sheet_rename.not_compared(f"the references {', '.join(shared[:10])} were shared before the run"))
-    return report
-
-
 def _added_class_changes(path: Path, written: Path) -> dict:
     """What the staged ``written`` does to the net classes of the project against ``path`` (issue 777). Named, not
     refused: the call asks for what is added, and a join or a new name of an automatic net is part of it."""
@@ -2255,6 +2226,10 @@ def build(mcp: MCPServer) -> list[str]:
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
 
+        A net that joins another or gets another name by this call, and so changes its net class, is listed in
+        net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
+        classes could not be compared.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2447,6 +2422,10 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
 
+        A net that joins another or gets another name by this call, and so changes its net class, is listed in
+        net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
+        classes could not be compared.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2609,6 +2588,10 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
 
+        A net that joins another or gets another name by this call, and so changes its net class, is listed in
+        net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
+        classes could not be compared.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2707,6 +2690,10 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
+
+        A net that joins another or gets another name by this call, and so changes its net class, is listed in
+        net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
+        classes could not be compared.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2864,6 +2851,9 @@ def build(mcp: MCPServer) -> list[str]:
         `mapping` is {reference: footprint_id}. Batch-oriented -- assigns
         every footprint a design needs in one call, not one call per part.
         Before writing, it copies every sheet to the returned `backup_dir`, outside the project.
+
+        A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
+        net class, the call is refused (net_rule_orphaned, net_class_changes) and nothing is written.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3040,7 +3030,6 @@ def build(mcp: MCPServer) -> list[str]:
             if planned is not None:
                 return {**planned, **tree.report()}
             backup_dir = _backup_outside_project(tree)
-            nets_before = _annotation_nets(path)
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
@@ -3052,7 +3041,6 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(
                     f"run_fix_annotation exited with code {exit_code}", backup_dir=str(backup_dir), **tree.report()
                 )
-            classes = _annotation_class_changes(path, nets_before)
             records = sheet_tree.placed_instances(sheet_tree.walk(path))
             per_use = {"ok": True, "per_use": {"count": 0, "units": []}}
             if _per_use_plan(records, {r["ref"] for r in records}):  # no reused-sheet duplicate: no extra kicad-cli run
@@ -3075,7 +3063,6 @@ def build(mcp: MCPServer) -> list[str]:
             "changed": before_refs != after_refs,
             "per_use": per_use["per_use"],
             **{k: per_use[k] for k in ("warnings", "note") if k in per_use},
-            **classes,
             "backup_dir": str(backup_dir),
             **tree.report(),
         }
@@ -3151,6 +3138,10 @@ def build(mcp: MCPServer) -> list[str]:
         sheet_file_missing, sheet_already_referenced, parent_not_in_tree, invalid_spec.
         The sheet symbol holds only what KiCad of the parent's file version reads; needs_kicad in the
         result names the one exception (a parent of KiCad 6, which KiCad 6 cannot open afterwards).
+
+        A net that joins another or gets another name by this call, and so changes its net class, is listed in
+        net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
+        classes could not be compared.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -5333,6 +5324,9 @@ def build(mcp: MCPServer) -> list[str]:
         it would write; close the file in KiCad, then retry. Each changed sheet is staged in memory first; when anything else in it
         changed or old_name is still in it, the call is refused (write_not_verified) and no sheet is saved. Then
         each sheet is saved with a reload compare; when a later sheet fails, the sheets already saved are restored. Returns written_sheets and the renamed list.
+
+        A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
+        net class, the call is refused (net_rule_orphaned, net_class_changes) and nothing is written.
         """
         from boardproof import property_rename
 
