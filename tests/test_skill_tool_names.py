@@ -106,8 +106,8 @@ async def test_a_misspelled_tool_of_a_prefix_outside_the_old_list_goes_red() -> 
     registered, params = await _registry()
     assert {"sch_run_erc", "delete_wires", "move_symbols"} <= registered
     assert len({name.split("_", 1)[0] for name in registered}) > 18
-    text = "Run `sch_run_ercc`, `delete_wiress()` and `snap_to_gridd(...)`; `sch_run_erc()` is fine."
-    assert _unknown(text, registered, params) == {"sch_run_ercc", "delete_wiress", "snap_to_gridd"}
+    text = "Run `sch_run_ercc`, `delete_wiress()` and `rotate_itemss(...)`; `sch_run_erc()` is fine."
+    assert _unknown(text, registered, params) == {"sch_run_ercc", "delete_wiress", "rotate_itemss"}
 
 
 def test_step_8_names_every_case_in_which_target_pitch_is_null() -> None:

@@ -35,6 +35,7 @@ The board is in a separate hardware repository (not part of this one).
 | ID @3380b34 | Defect | Why it matters for the ladder |
 |---|---|---|
 | ~~P3-08~~ | ~~`place_footprints` resets rotation when a spec omits it~~ Fixed in `576d35f` | Silent corruption during placement |
+| ~~P3-11~~ | ~~The footprint aligning tool reported `ok` without moving anything~~ Gone with the tool (issue 802) | Silent no-op |
 | P3-13 | Audit `src/` for `Pad.size`/`drill` writes that `kicad_tools` silently drops | Silent lost write |
 | P4-11 | `kicad_tools` origin/coordinate-frame bugs: one root cause or several? | Every geometry claim depends on it |
 | P2-07 | Schematic tools corrupt hierarchical projects | Rung 2 or 3 if the board is hierarchical |
