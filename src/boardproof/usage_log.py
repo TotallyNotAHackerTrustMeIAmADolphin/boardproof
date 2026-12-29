@@ -97,6 +97,8 @@ RESULT_WORDS = frozenset(
      "compared", "not_read",
      # issue 743: verify_board._under_width status; a fixed literal
      "checked",
+     # issue 780: a kind of verify_board's boardproof_warnings; fixed literals
+     "read", "partly_read",
      # issue 292: confirm_library_footprint_update
      "updated",
      # issue 299: report_critical_nets, the named nets were read (neighbours are from tracks only)

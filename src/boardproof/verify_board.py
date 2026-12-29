@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, raw_geometry, rule_files, rule_loosening,
+    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, own_warnings, raw_geometry, rule_files, rule_loosening,
     schematic_parity, write_layer,
 )
 from boardproof.drc_limits import truncated_codes as _truncated_codes
@@ -1892,7 +1892,9 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
     """The answer a client reads (issue 276): verdict, reasons and notes first; then what is said about new warnings and the
     new ones apart (issue 642); the others grouped by type and description unless ``detail``. Only the display of warnings is
     cut: the verdict was decided on the complete lists, and errors and unconnected are never shortened here."""
-    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin") if k in result}
+    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin", own_warnings.KEY) if k in result}
+    if not detail and own_warnings.KEY in head:
+        head[own_warnings.KEY] = own_warnings.shorten(head[own_warnings.KEY])
     rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
     warnings = result.get("warnings", [])
     if detail:
@@ -1956,6 +1958,19 @@ def verify_board(
     outside is clamped with a note. ``progress["time_limit_s"]`` echoes the limit used. A run that
     hits it is INCOMPLETE as before: the limit never changes what the verdict checks.
     """
+    # Read beside the kicad-cli runs and attached after the verdict is decided: never an input of it (issue 780).
+    with ThreadPoolExecutor(max_workers=1) as side:
+        own = side.submit(own_warnings.read, pcb_path)
+        result = _graded(pcb_path, parity, parity_reason, baseline, drc, refill, progress, time_limit_s, baseline_path)
+    return result | {own_warnings.KEY: own.result()}
+
+
+def _graded(
+    pcb_path: str | Path, parity: str, parity_reason: str | None, baseline: dict | None, drc: _Drc | None,
+    refill: _Refill | None, progress: Callable[[str], None] | None, time_limit_s: float | None,
+    baseline_path: str | Path | None,
+) -> dict[str, Any]:
+    """``verify_board`` without the section of Boardproof's own warnings."""
     limit, note = time_limit(time_limit_s)
     record = _Progress(progress)
     record.record["time_limit_s"] = limit

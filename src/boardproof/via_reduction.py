@@ -261,6 +261,7 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
     return {"results": results, "kept": kept, "baseline_verdict": baseline.get("verdict")}
 
 
+@checkpoint.reads_before_issue
 def propose_via_reduction(
     pcb_path: str | Path,
     nets: list[str],

@@ -146,6 +146,7 @@ def _prove(src: Path, plan: dict, drc: Any) -> dict:
     return {"copper": copper, "unconnected_before": net_groups.counts(before), "unconnected_after": net_groups.counts(after), "opened": net_groups.opened(before, after)}
 
 
+@checkpoint.reads_before_issue
 def propose_bundle_pitch(pcb_path: str | Path, bundles: list[dict], output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: each ``{layer, nets, member, pitch_mm}`` puts that bundle's members on one even pitch. Writes nothing."""
     src = Path(pcb_path)
@@ -187,8 +188,9 @@ def _propose(src: Path, bundles: Any, output_dir: str | Path | None, drc: Any) -
         return {"status": "refused", "revision_token": None, **shown,
                 "reason": "the kicad-cli DRC would list an unconnected pair that is new, or not proven old (a moved end left a pad or a T-junction?): "
                           + "; ".join(f"net {o['net']}: {o['text']}" for o in proof["opened"]) + "; nothing was written"}
+    shown["collinear_joints"] = te.joints_left(src, plan)
     try:
-        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
+        token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "joints": shown["collinear_joints"]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),

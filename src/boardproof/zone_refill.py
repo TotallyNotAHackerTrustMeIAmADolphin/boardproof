@@ -100,6 +100,7 @@ def _stripped(pcb: Path) -> str:
     return write_layer.serialise(without_fill(write_layer.load(pcb)), compact=True)
 
 
+@checkpoint.reads_before_issue
 def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: lists the copper zones whose fill the confirm would recompute and store. Writes nothing."""
     src = Path(pcb_path)

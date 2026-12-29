@@ -75,11 +75,13 @@ def _verify_written(temp: Path, expected_root: Any, target_name: str) -> None:
         )
 
 
+@checkpoint.reads_before_issue
 def propose_apply_revision(pcb_path: str | Path, revision_pcb_path: str | Path) -> dict[str, Any]:
     """Dry run of replacing ``pcb_path`` with ``revision_pcb_path``. Writes nothing."""
     src = Path(pcb_path)
     rev = Path(revision_pcb_path)
     no_token = {"revision_token": None}
+    checkpoint.mark_file(rev.resolve())
 
     if src.suffix.lower() != _PCB_SUFFIX:
         return {"status": "error", **no_token, "reason": f"pcb_path must be a {_PCB_SUFFIX} file, got {src.name}"}

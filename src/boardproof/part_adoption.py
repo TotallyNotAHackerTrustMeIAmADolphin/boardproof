@@ -548,6 +548,8 @@ def _plan_part(
             if not ok:
                 problems.append(f"{key} {value!r} is not an existing {kind}")
                 return None
+            if kind == "file":
+                checkpoint.mark_file(path)  # before it is read
             return path
         return None
 
@@ -561,6 +563,7 @@ def _plan_part(
             found = sorted(fp_dir.glob("*.kicad_mod"))
             if len(found) == 1:
                 fp_path = found[0]
+                checkpoint.mark_file(fp_path)
             else:
                 problems.append(f"footprint_dir holds {len(found)} .kicad_mod files: pass footprint_path")
         elif spec.get("footprint_dir") is None:
@@ -599,6 +602,8 @@ def _plan_part(
                 "a 3D model is required: model_path (a local file or ${KICAD*_3DMODEL_DIR}/...) or model_3d_dir "
                 "(a part without one is not adopted)"
             )
+    if model_path is not None:
+        checkpoint.mark_file(model_path)  # before it is read
     if model_path is not None and model_path.suffix.lower() not in MODEL_SUFFIXES:
         problems.append(f"model {model_path.name} is not one of {', '.join(MODEL_SUFFIXES)}")
         model_path = None
@@ -772,6 +777,7 @@ def _pin_pad_warned(check: dict) -> bool:
     )
 
 
+@checkpoint.reads_before_issue
 def propose_adopt_parts(
     pcb_path: str | Path,
     parts: list[dict],

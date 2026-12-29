@@ -99,6 +99,7 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components)}
 
 
+@checkpoint.reads_before_issue
 def propose_orphan_footprint_removal(
     pcb_path: str | Path,
     schematic_path: str | Path | None = None,
@@ -111,6 +112,7 @@ def propose_orphan_footprint_removal(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(sch)
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     resolved = src.resolve()

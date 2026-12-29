@@ -438,6 +438,7 @@ def _plan(pcb: Path, specs: list[dict], library_name: str, library_dir: str) -> 
     return {"pads": planned, "refused": refused}
 
 
+@checkpoint.reads_before_issue
 def propose_thermal_via_pads(
     pcb_path: str | Path,
     pads: list[dict],

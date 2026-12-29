@@ -1891,6 +1891,28 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
 
+    def report_mask_opening_distances(pcb_path: str, min_mm: float | None = None, detail: bool = False) -> dict:
+        """Read-only: how close tracks, vias and zone fills of other nets come to each solder mask opening, on both sides.
+
+        Openings: pads, untented vias, tracks with a mask layer, and mask drawings (graphics, texts, tables, mask zones;
+        a drawing is on no net). One row per opening for the nearest track, arc, via or zone fill of another net, and one
+        for each that lies inside the opening (bare=true: it is exposed), bare rows first, then smallest distance.
+        distance_to_opening_mm and distance_to_copper_mm (to the opening's own copper, null where it has none); with
+        min_mm each row has below_min. One call covers the board. KiCad's solder_mask_bridge DRC gives no distance and
+        does not report a drawing's opening near copper of one net.
+
+        Status: findings (a bare or below_min row), none_found (min_mm given, no row below it), measured (no min_mm, no
+        bare row), incomplete (something was not read, or what was read and KiCad's own plot of the openings differ;
+        unread names it, never read this as none found), error (bad input). Zone copper is the stored fill and what a
+        refill of a scratch copy adds to it (a row says so), so a stale fill of a board zone hides
+        nothing; a zone inside a footprint counts with its stored fill alone.
+        rows holds the first 50 unless detail=true. Pads and copper graphics or texts are not compared (not_checked).
+        Needs kicad-cli. Not a DRC run and not verify_board.
+        """
+        from boardproof import mask_opening_distance
+
+        return mask_opening_distance.report_mask_opening_distances(pcb_path, min_mm=min_mm, detail=detail)
+
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2203,6 +2225,12 @@ def build(mcp: MCPServer) -> list[str]:
         coordinator proposal pending owner confirmation and are stated in parameters. A miss under rounding_mm (0.001 mm)
         is counted in summary.rounding_misses and not listed: KiCad connects copper that touches, and such ends overlap.
         nets omitted: every net.
+        collinear_joints: status, count and places (net, layer, at, the two uuids) of every joint that splits a straight track
+        on the whole board, whatever nets says. They are no misses: status and findings stay as without them. A collinear joint
+        is two track ends of one net, layer and width on one straight line with no via, arc end or third track end there (pad
+        copper at the point makes it none). propose_track_cleanup merges them, except a place with not_merged (why: a locked
+        track or a group member). collinear_joints.status incomplete: unreadable, or a pad that cannot be judged may cover a
+        joint (unproven): a missing list is not "none".
         Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (largest miss or angle off the grid), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. Nothing is written; a snap is not offered.
 
         Honest limits: arcs are not analysed (an arc makes the result incomplete); an end near a segment's interior is not a
@@ -2543,6 +2571,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         check_testpoint_distances,
+        report_mask_opening_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,

@@ -620,15 +620,28 @@ def _answer(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return {"status": "incomplete", "ok": False, "written": False, "code": exc.code, "reason": str(exc), **exc.details}
 
 
+@checkpoint.reads_before_issue
 def propose_rename_project(path: str, new_name: Any) -> dict[str, Any]:
     return _answer(lambda: _propose(path, new_name))
 
 
 def _propose(path: str, new_name: Any) -> dict[str, Any]:
+    from boardproof import verify_board
+
+    if isinstance(path, str) and path:  # anything else is refused by name by the plan
+        given = Path(path)
+        folder = given if given.is_dir() else given.parent
+        try:
+            if any(folder.glob("*.kicad_pro")):
+                if verify_board._directory_size(folder) > verify_board._MAX_COPY_BYTES:  # before every file of it is hashed
+                    raise _refuse("copy_failed", "the project folder is too large to copy for the check; nothing was written")
+                checkpoint.mark_tree(folder)
+        except OSError as exc:
+            raise _refuse("copy_failed", f"the project could not be copied for the check ({exc}); nothing was written") from exc
     plan = _make_plan(path, new_name)
     project = plan.folder / (plan.old + ".kicad_pro")
     payload: dict[str, Any] = {"new": plan.new}
-    try:  # hashed before the copies are made, so a change while they are checked is drift
+    try:  # bound to the hashes taken before the plan read anything, so a change since then is drift
         token = _PENDING.issue(project, payload, extra_files=plan.touched)
     except checkpoint.Refused as exc:
         raise _refuse("no_project_hash", str(exc)) from exc

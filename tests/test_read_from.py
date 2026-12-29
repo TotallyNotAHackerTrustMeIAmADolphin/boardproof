@@ -174,6 +174,7 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     # Routing writers & confirm_*
     "add_traces",
     "confirm_dangling_copper_removal",
+    "confirm_guided_route",
     "confirm_jog_straightening",
     "confirm_pad_stitching_vias",
     "confirm_route",
