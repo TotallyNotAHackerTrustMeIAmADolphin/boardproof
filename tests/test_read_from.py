@@ -2,11 +2,11 @@
 
 Covers:
 * Unit behavior of ``boardproof.read_from`` (path resolution, short sha256,
-  scratch-copy flag, missing/directory handling, pre-call capture, sync/async).
+  missing/directory handling, pre-call capture, sync/async).
 * Every single registered MCP tool (core + all lazy toolsets): every tool must
   either be wrapped by ``read_from`` or explicitly classified as non-reporting,
   so no new reporting tool can slip through without it.
-* End-to-end MCP call verification for single-file, scratch-copy, and
+* End-to-end MCP call verification for single-file and
   multi-file reporting tools.
 """
 
@@ -240,10 +240,6 @@ def test_file_entry_resolves_path_and_hashes_content(tmp_path: Path, monkeypatch
 
     entry = read_from.file_entry("sample.bin")
     assert entry == {"path": str(target.resolve()), "sha256": _sha12(payload)}
-    assert "copy" not in entry
-
-    copy_entry = read_from.file_entry("sample.bin", is_copy=True)
-    assert copy_entry == {"path": str(target.resolve()), "sha256": _sha12(payload), "copy": True}
 
 
 def test_file_entry_returns_none_hash_for_missing_or_directory(tmp_path: Path) -> None:
@@ -393,14 +389,6 @@ def test_the_rule_baseline_file_is_named() -> None:
     assert [e["path"] for e in read_from.snapshot({"pcb_path": "/x/a.bin", "baseline": "/x/b.bin"})] == ["/x/a.bin", "/x/b.bin"]
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["check_vias_in_pads", "check_testpoint_distances", "render_board_routing", "list_assembly_variants", "pin_rule_baseline"],
-)
-def test_tools_that_work_on_a_copy_say_so(name: str) -> None:
-    assert name in read_from.SCRATCH_COPY_TOOLS
-
-
 def test_a_writing_tool_is_not_wrapped() -> None:
     def writes(pcb_path: str) -> dict:
         return {}
@@ -474,18 +462,9 @@ def test_every_registered_tool_is_wrapped_or_explicitly_classified() -> None:
     assert wrapped | unwrapped == registered
 
 
-def test_all_scratch_copy_and_extra_reporting_tools_are_marked() -> None:
+def test_all_extra_reporting_tools_are_wrapped() -> None:
     mcp, tools = _load_full_server()
     registered = {t.name for t in tools}
-
-    for name in ("diff_schematic", "check_project", "run_pre_order_check"):
-        assert name in read_from.SCRATCH_COPY_TOOLS, f"{name} must be in SCRATCH_COPY_TOOLS"
-
-    for name in sorted(read_from.SCRATCH_COPY_TOOLS):
-        assert name in registered, f"unknown SCRATCH_COPY_TOOLS entry: {name}"
-        entry = mcp._tool_manager.get_tool(name)  # type: ignore[attr-defined]
-        assert getattr(entry.fn, "_read_from_wrapped", False), f"{name} not wrapped"
-        assert getattr(entry.fn, "_read_from_is_copy", False), f"{name} missing copy marker"
 
     for name in sorted(read_from.EXTRA_REPORTING_TOOLS):
         assert name in registered, f"unknown EXTRA_REPORTING_TOOLS entry: {name}"
@@ -531,24 +510,24 @@ def test_mcp_calls_attach_read_from_for_gate_drc_erc_render_and_compare(tmp_path
 
     v, drc, erc, ren, cmp, diff_sch, chk, spice, pre = (_parse_call_result(r) for r in asyncio.run(_run()))
 
-    assert v["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True}
+    assert v["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert drc["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert erc["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None}
-    assert ren["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True}
+    assert ren["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert cmp["read_from"] == [
         {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a")},
         {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b")},
     ]
     assert diff_sch["read_from"] == [
-        {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a"), "copy": True},
-        {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b"), "copy": True},
+        {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a")},
+        {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b")},
     ]
-    assert chk["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None, "copy": True}
+    assert chk["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None}
     assert spice["read_from"] == [
-        {"path": str(missing_sch.resolve()), "sha256": None, "copy": True},
-        {"path": str(spice_file.resolve()), "sha256": _sha12(b"* spice\n"), "copy": True},
+        {"path": str(missing_sch.resolve()), "sha256": None},
+        {"path": str(spice_file.resolve()), "sha256": _sha12(b"* spice\n")},
     ]
     assert pre["read_from"] == [
-        {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True},
-        {"path": str(missing_sch.resolve()), "sha256": None, "copy": True},
+        {"path": str(missing_pcb.resolve()), "sha256": None},
+        {"path": str(missing_sch.resolve()), "sha256": None},
     ]

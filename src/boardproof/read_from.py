@@ -6,17 +6,19 @@ a short SHA-256 content identifier in one concise ``read_from`` field so LLM
 callers can tell at a glance which file and revision produced a report (#260).
 
 * Single file:  ``{"path": "<abs>", "sha256": "<12 hex>" | None}``
-* Scratch copy: ``{"path": "<abs>", "sha256": "<12 hex>" | None, "copy": True}``
 * Multiple:     ``[{"path": ..., "sha256": ...}, ...]``
 
 ``sha256`` is the content before the tool runs. The file is hashed again
 afterwards; when it differs, the entry also says ``changed: True``, because the
 tool may have read either content (or written the file itself). An edit that is
-undone during the call is not seen. Only the files
-named in the path arguments are hashed, not what the tool reads beside them
-(sub-sheets, ``.kicad_pro``, ``.kicad_dru``, libraries). ``copy`` follows the
-configured list, also when the call returns before it copies anything. When a
-file is missing, unreadable, or a directory, ``sha256`` is ``None``.
+undone during the call is not seen.
+
+``path`` and ``sha256`` always describe the original file. Whether a tool works
+on a scratch copy of it is not said (issue 763: a list of such tools was wrong
+three times). Only the files named in the path arguments are hashed, not what
+the tool reads beside them (sub-sheets, ``.kicad_pro``, ``.kicad_dru``,
+libraries). When a file is missing, unreadable, or a directory, ``sha256`` is
+``None``.
 
 ``install(mcp)`` wraps ``mcp.add_tool`` once in ``server.build_server`` so
 every read-only tool with a file-path argument in ``PATH_ARGS``, plus the
@@ -70,32 +72,6 @@ EXTRA_REPORTING_TOOLS: frozenset[str] = frozenset({
     "run_pre_order_check",
 })
 
-# Tools that execute kicad-cli / ngspice / rendering on a scratch copy rather
-# than directly on the original file. Their ``read_from`` names the original
-# file and sets ``"copy": True``.
-SCRATCH_COPY_TOOLS: frozenset[str] = frozenset({
-    "verify_board",
-    "report_clearance_coverage",
-    "report_measured_clearances",
-    "report_copper_width",
-    "compare_copper_width",
-    "report_copper_resistance",
-    "compare_spice_netlist",
-    "diff_schematic",
-    "check_project",
-    "render_region",
-    "render_board_region",
-    "export_manufacturing_package",
-    "run_pre_order_check",
-    "run_spice_simulation",
-    "check_vias_in_pads",
-    "check_testpoint_distances",
-    "render_board_routing",
-    "list_assembly_variants",
-    "pin_rule_baseline",
-})
-
-
 def _is_read_only(annotations: Any) -> bool:
     if isinstance(annotations, dict):
         return bool(annotations.get("readOnlyHint"))
@@ -124,12 +100,10 @@ def short_sha256(path: str | Path) -> str | None:
         return None
 
 
-def file_entry(raw_path: str, *, is_copy: bool = False) -> dict[str, Any]:
+def file_entry(raw_path: str) -> dict[str, Any]:
     """One compact ``read_from`` record for ``raw_path``."""
     resolved = _resolve_abs(raw_path)
     entry: dict[str, Any] = {"path": resolved, "sha256": short_sha256(resolved)}
-    if is_copy:
-        entry["copy"] = True
     return entry
 
 
@@ -164,12 +138,12 @@ def should_wrap(name: str, annotations: Any, signature: inspect.Signature) -> bo
     return any(arg in signature.parameters for arg in PATH_ARGS)
 
 
-def snapshot(arguments: dict[str, Any], *, is_copy: bool = False) -> dict[str, Any] | list[dict[str, Any]] | None:
+def snapshot(arguments: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]] | None:
     """Compute the ``read_from`` value for ``arguments`` before the tool runs."""
     paths = _extract_paths(arguments)
     if not paths:
         return None
-    entries = [file_entry(p, is_copy=is_copy) for p in paths]
+    entries = [file_entry(p) for p in paths]
     return entries[0] if len(entries) == 1 else entries
 
 
@@ -216,8 +190,6 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
     if not should_wrap(name, annotations, signature):
         return fn
 
-    is_copy = name in SCRATCH_COPY_TOOLS
-
     def _bind(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
         try:
             return dict(signature.bind_partial(*args, **kwargs).arguments)
@@ -229,7 +201,7 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             arguments = _bind(args, kwargs)
-            provenance = snapshot(arguments, is_copy=is_copy)
+            provenance = snapshot(arguments)
             _mark_revisions(provenance, arguments)
             result = await fn(*args, **kwargs)
             _mark_changed(provenance)
@@ -240,14 +212,13 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             arguments = _bind(args, kwargs)
-            provenance = snapshot(arguments, is_copy=is_copy)
+            provenance = snapshot(arguments)
             _mark_revisions(provenance, arguments)
             result = fn(*args, **kwargs)
             _mark_changed(provenance)
             return _attach(result, provenance)
 
     wrapper._read_from_wrapped = True  # type: ignore[attr-defined]
-    wrapper._read_from_is_copy = is_copy  # type: ignore[attr-defined]
     return wrapper
 
 
