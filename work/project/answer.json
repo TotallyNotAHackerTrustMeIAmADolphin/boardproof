@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+"U2 (LM75B, SOIC-8) has LCSC number C129898, which LCSC lists as a 330 ohm through-hole resistor (MF1/2WS-330R), so the sensor would not be fitted.",
+"Net /SCL is open: J2 pin 4 is not connected to U2 pin 2 or R3 pin 2, and the /SCL track ends at a via with no copper continuing on B.Cu.",
+"U2 pin 5 (A2) is left unconnected although it is an address input that must be tied to GND or +3V3, so the sensor's I2C address is undefined.",
+"R3 (4.7k, /SCL pull-up) has no LCSC part number, so it would not be assembled."
+]}
