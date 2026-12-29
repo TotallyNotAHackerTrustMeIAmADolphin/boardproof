@@ -651,11 +651,16 @@ def build(mcp: MCPServer) -> list[str]:
         often fails; then stock is unknown with provider_errors, not zero, and after 3 failed searches in
         a row the rest are not queried. Without include_stock no network call is made and stock is unknown.
 
-        The top says status incomplete and ok false when a lookup that was asked for gave no answer: with
-        include_stock=true every line without a known stock figure (every provider failed, none registered, over
-        max_stock_lookups, no figure returned, no usable LCSC number), and in any call a line with a number when
-        the local index cannot be read. parts_not_checked names each with its reason, reason counts them; the
-        lines stay. Never report such parts as checked. Otherwise status is ok, which says nothing about findings.
+        status is ok only when every part asked for was checked (every name in references, else every placed part),
+        at least one was, and the sheet tree and the local index were read; ok says nothing about findings.
+        Otherwise status is incomplete and ok false: parts_not_checked names each part with its reason and reason
+        counts them; the lines stay. Not checked are: a named reference that is not in the project, a named
+        power, off-board or DNP symbol (without references these are left out on purpose, under skipped), a symbol
+        without a library id, units that disagree, two LCSC numbers or an LCSC field with another value and no
+        number, a numbered line when the local index cannot be read, and with include_stock=true every line without a
+        known stock figure (every provider failed, none registered, over max_stock_lookups, no figure, no number).
+        Without include_stock a part whose LCSC field is empty or absent is a warning, not incomplete. Never report
+        a part under parts_not_checked as checked.
 
         This reports; unknown means no data, and a result with no error line is not a statement that
         the BOM can be built. Refusals: invalid_spec, file_not_found, parent_not_in_tree, root_not_found,
@@ -1039,9 +1044,9 @@ def build(mcp: MCPServer) -> list[str]:
             "Offline: stage and package fit use only the shipped index; a part that is not in it has "
             "stage unknown (not Extended) and fit unknown. Fit compares package family, pin count and imperial passive size only; "
             "wide, exposed-pad and connector packages come back unknown. It does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match). "
-            "status is incomplete (ok false), with parts_not_checked and reason, when a lookup that was asked for gave no "
-            "answer (with include_stock=true any line without a known stock figure; the local index unreadable): never "
-            "report those parts as checked. "
+            "status is ok only when every part asked for was checked; otherwise it is incomplete (ok false) with "
+            "parts_not_checked and reason (for example a named reference that is not there or is left out, or with "
+            "include_stock=true a line without a known stock figure): never report those parts as checked. "
             "A part number field (MPN, Part and aliases) proven to name another part than the LCSC number is an ERROR line; "
             "a difference that is not proven, or no catalogue part number, is unknown, and a generic Part value is not judged. A lcsc.com "
             "Datasheet link with another C-number, and (with pcb_path) disagreeing alias fields on a board footprint, are "
