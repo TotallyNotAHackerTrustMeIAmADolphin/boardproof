@@ -10,7 +10,18 @@ this page repeats the ones named below word for word and adds the checklist. The
 for you); head sha to review `<SHA>`; acceptance text: `python scripts/issues.py show <TICKET>`;
 test runs (CLAUDE.md P6): `python <review worktree>/scripts/run_tests.py <paths>`;
 merge instruction: `<MERGE INSTRUCTION>` (default: you merge nothing and change nothing in the
-builder's worktree or the main checkout).
+builder's worktree or the main checkout); scratch directory `<SCRATCH>` (required: never dispatched unfilled).
+
+## Scratch directory
+
+For whoever dispatches, before the first dispatch:
+
+- If `PLAYBOOK_SCRATCH` already names an existing directory outside every checkout, that is `<SCRATCH>` and nothing is set.
+- Otherwise make one and use the printed path (the default in a cloud session):
+  `mktemp -d /tmp/boardproof-rev-<TICKET>.XXXXXX`
+- Then set the variable: `{"env": {"PLAYBOOK_SCRATCH": "<SCRATCH>"}}` in the uncommitted `.claude/settings.local.json` of the checkout, keeping what the file already holds. A running session takes it over. The plugin's `playbook:reviewer` definition stops without it, and its `WorktreeCreate` hook refuses anything but an absolute path. If the write is refused, do not work around it: dispatch with the filled field.
+
+For the reviewer: `<SCRATCH>` is the `<scratch>` of the agent definition. Use it literally, also when `PLAYBOOK_SCRATCH` is empty. If it is unfilled, not absolute, not an existing directory or inside a checkout, stop and report that.
 
 ## Setup
 

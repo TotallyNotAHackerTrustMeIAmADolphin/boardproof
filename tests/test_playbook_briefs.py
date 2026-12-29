@@ -171,3 +171,26 @@ def test_brief_points_to_its_rule_file_first_and_does_not_forbid_the_push(name: 
     assert "no push" not in _flat(text)
     if name == "builder.md":
         assert "push only `ticket-<TICKET>` (CLAUDE.md P12)" in _flat(text)
+
+
+# Issue 783: three reviewers stopped because no dispatch named a scratch directory.
+SCRATCH = [
+    "scratch directory `<SCRATCH>` (required: never dispatched unfilled)",
+    "If `PLAYBOOK_SCRATCH` already names an existing directory outside every checkout, that is `<SCRATCH>` and nothing is set.",
+    "`mktemp -d /tmp/boardproof-rev-<TICKET>.XXXXXX`",
+    '`{"env": {"PLAYBOOK_SCRATCH": "<SCRATCH>"}}`',
+    "the uncommitted `.claude/settings.local.json` of the checkout",
+    "`<SCRATCH>` is the `<scratch>` of the agent definition.",
+    "If it is unfilled, not absolute, not an existing directory or inside a checkout, stop and report that.",
+]
+
+
+@pytest.mark.parametrize("sentence", SCRATCH)
+def test_reviewer_brief_requires_a_scratch_directory(sentence: str) -> None:
+    assert sentence in _read(BRIEFS / "reviewer.md"), sentence
+
+
+def test_the_dispatch_rule_names_the_reviewers_scratch_directory() -> None:
+    sentence = "Before it dispatches the reviewer it fills the brief's required scratch directory (`docs/dispatch/briefs/reviewer.md`, \"Scratch directory\")."  # noqa: E501
+    assert sentence in _read(AGENTS / "dispatching.md")
+    assert "## Scratch directory" in (BRIEFS / "reviewer.md").read_text(encoding="utf-8")
