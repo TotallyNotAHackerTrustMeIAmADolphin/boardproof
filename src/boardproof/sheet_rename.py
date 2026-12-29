@@ -466,13 +466,13 @@ def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before:
 
 
 def told_pins(told: se.Told, before: dict, after: dict) -> tuple[dict, dict]:
-    """``before`` and ``after`` of ``told`` under the project's net names, which the classes are stated under."""
+    """``before`` and ``after`` of ``told`` under the project's net names, which the classes are stated under. Nets that share
+    a name once the references are told apart are one entry: KiCad's rules give a class by the name."""
     out: list[dict] = []
     for nets in (before, after):
-        shown = {told.show(name): nodes for name, nodes in nets.items()}
-        if len(shown) != len(nets):
-            raise SheetAuthoringError("net_rules_unproven", "two nets have one name once the references are told apart, so the net "
-                                      "classes cannot be compared; nothing was written")
+        shown: dict[str, frozenset] = {}
+        for name, nodes in nets.items():
+            shown[told.show(name)] = shown.get(told.show(name), frozenset()) | nodes
         out.append(shown)
     return out[0], out[1]
 

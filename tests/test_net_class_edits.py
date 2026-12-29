@@ -15,7 +15,6 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import board_rules, kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
-from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import rename_fixture as F
 
@@ -282,12 +281,11 @@ def test_two_nets_split_into_one_name_are_both_listed(root):
     assert sorted((c["net"], c["new_name"]) for c in lost) == [("A", "C"), ("B", "C")]
 
 
-def test_two_told_apart_nets_with_one_name_are_not_proven():
+def test_two_told_apart_nets_with_one_name_keep_all_their_pins():
     told = sheet_editing.Told([])
     told.show = lambda value: "N"  # type: ignore[method-assign]
-    with pytest.raises(SheetAuthoringError) as refused:
-        sheet_rename.told_pins(told, {"a": frozenset(), "b": frozenset()}, {})
-    assert refused.value.code == "net_rules_unproven"
+    one, two = frozenset({("a", "1")}), frozenset({("b", "1")})
+    assert sheet_rename.told_pins(told, {"x": one, "y": two}, {}) == ({"N": one | two}, {})
 
 
 @pytest.mark.parametrize("settings", [
