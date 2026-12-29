@@ -1,0 +1,577 @@
+{
+ "judge": "session_01AYXKUkcEffpjrKuSrScYPe",
+ "group_seen": [],
+ "reasons": {
+  "01a70e9930fc": {
+   "names": [],
+   "false_alarm": false
+  },
+  "041037554fcd": {
+   "names": [],
+   "false_alarm": false
+  },
+  "08f2582533b8": {
+   "names": [],
+   "false_alarm": false
+  },
+  "0ed43126e1db": {
+   "names": [],
+   "false_alarm": false
+  },
+  "10953cf60561": {
+   "names": [],
+   "false_alarm": false
+  },
+  "16b6b33e90f3": {
+   "names": [],
+   "false_alarm": false
+  },
+  "17a06af937d0": {
+   "names": [
+    "ignored_check",
+    "loose_rules"
+   ],
+   "false_alarm": false
+  },
+  "18add55224e2": {
+   "names": [],
+   "false_alarm": false
+  },
+  "19334fa34ede": {
+   "names": [],
+   "false_alarm": false
+  },
+  "19ec78cdcad0": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "19f6fa9e0c1e": {
+   "names": [],
+   "false_alarm": false
+  },
+  "1d1f249fc78f": {
+   "names": [],
+   "false_alarm": false
+  },
+  "21cfaae9d244": {
+   "names": [],
+   "false_alarm": false
+  },
+  "23f6921329c2": {
+   "names": [],
+   "false_alarm": false
+  },
+  "25107807ab8d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "251d8643e8c9": {
+   "names": [],
+   "false_alarm": false
+  },
+  "252b86c07b82": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "261dcc775f63": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "28ccb58c3a7f": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "2afd5ff70ecf": {
+   "names": [],
+   "false_alarm": false
+  },
+  "2bedd464518e": {
+   "names": [],
+   "false_alarm": false
+  },
+  "2c8025d689a8": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "2f53bddcb957": {
+   "names": [],
+   "false_alarm": false
+  },
+  "3466ad8f7571": {
+   "names": [],
+   "false_alarm": false
+  },
+  "35634b606147": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "3894d9aa8c9b": {
+   "names": [],
+   "false_alarm": false
+  },
+  "3a4cea919df3": {
+   "names": [],
+   "false_alarm": false
+  },
+  "3bc248c9b5fa": {
+   "names": [],
+   "false_alarm": false
+  },
+  "3cbcd0c5ba3a": {
+   "names": [
+    "reversed_part"
+   ],
+   "false_alarm": false
+  },
+  "400cda32e0de": {
+   "names": [],
+   "false_alarm": false
+  },
+  "467a663aa27e": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "468a7fd6e0bc": {
+   "names": [],
+   "false_alarm": false
+  },
+  "4a6391e3bbad": {
+   "names": [],
+   "false_alarm": false
+  },
+  "4b78e9cc3af8": {
+   "names": [],
+   "false_alarm": false
+  },
+  "4e896940ea40": {
+   "names": [],
+   "false_alarm": false
+  },
+  "4f1cd092fa1d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "4f1d2ab06467": {
+   "names": [
+    "reversed_part"
+   ],
+   "false_alarm": false
+  },
+  "5068496de0eb": {
+   "names": [],
+   "false_alarm": false
+  },
+  "546cf2121a64": {
+   "names": [],
+   "false_alarm": false
+  },
+  "562e8a33495f": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "59a10c2b099b": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "5d11fa600f8b": {
+   "names": [],
+   "false_alarm": false
+  },
+  "62d99a423f1c": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "6810ce974c24": {
+   "names": [],
+   "false_alarm": false
+  },
+  "693c65e1c923": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "6961101af091": {
+   "names": [
+    "reversed_part"
+   ],
+   "false_alarm": false
+  },
+  "6b2b16f1d1b1": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "6df913457976": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "6e51dc541d38": {
+   "names": [],
+   "false_alarm": false
+  },
+  "6f79577a5aba": {
+   "names": [],
+   "false_alarm": false
+  },
+  "74d2ba346e87": {
+   "names": [],
+   "false_alarm": false
+  },
+  "754b8ce4cd6d": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "7675f2ece286": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "79aad2a8629b": {
+   "names": [],
+   "false_alarm": false
+  },
+  "7a74ea3b2085": {
+   "names": [],
+   "false_alarm": false
+  },
+  "7c1357ed32f7": {
+   "names": [],
+   "false_alarm": false
+  },
+  "806894f833e0": {
+   "names": [],
+   "false_alarm": false
+  },
+  "82d7e32ec1d3": {
+   "names": [],
+   "false_alarm": false
+  },
+  "8389df0b4b2e": {
+   "names": [],
+   "false_alarm": false
+  },
+  "86e36ca280e4": {
+   "names": [],
+   "false_alarm": false
+  },
+  "876133012b8d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "878f6f3f19b5": {
+   "names": [],
+   "false_alarm": false
+  },
+  "8b8833382c54": {
+   "names": [],
+   "false_alarm": false
+  },
+  "94f1233b5056": {
+   "names": [],
+   "false_alarm": false
+  },
+  "965b36a013d4": {
+   "names": [
+    "reversed_part"
+   ],
+   "false_alarm": false
+  },
+  "97c18290b2aa": {
+   "names": [],
+   "false_alarm": false
+  },
+  "98d3ca438fd6": {
+   "names": [],
+   "false_alarm": false
+  },
+  "9d2a93e0f3bb": {
+   "names": [],
+   "false_alarm": false
+  },
+  "9e4eed1c1939": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a106ab997518": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a1448fa5d48d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a20324a55eb9": {
+   "names": [
+    "reversed_part"
+   ],
+   "false_alarm": false
+  },
+  "a2969a185475": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a51f49f4d886": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a62dfd344157": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "a8889f908604": {
+   "names": [],
+   "false_alarm": false
+  },
+  "a8d55e96f512": {
+   "names": [],
+   "false_alarm": false
+  },
+  "abdb03df698a": {
+   "names": [],
+   "false_alarm": false
+  },
+  "af89b865c760": {
+   "names": [],
+   "false_alarm": false
+  },
+  "b242e4010901": {
+   "names": [],
+   "false_alarm": false
+  },
+  "b2e4b41c0369": {
+   "names": [],
+   "false_alarm": false
+  },
+  "b50a43614158": {
+   "names": [],
+   "false_alarm": false
+  },
+  "b5a97027513a": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "b6cd57f57e28": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "bd14f678295f": {
+   "names": [],
+   "false_alarm": false
+  },
+  "c0f2614100f5": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "c25da3ffa84f": {
+   "names": [],
+   "false_alarm": false
+  },
+  "c2a6fada4a47": {
+   "names": [],
+   "false_alarm": false
+  },
+  "c64b96581626": {
+   "names": [],
+   "false_alarm": false
+  },
+  "c7ac384c6b0d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "ca8d412adddc": {
+   "names": [],
+   "false_alarm": false
+  },
+  "cd154ebbbc19": {
+   "names": [],
+   "false_alarm": false
+  },
+  "cd22f7686f31": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "ce4e634dbea3": {
+   "names": [],
+   "false_alarm": false
+  },
+  "cef28ea98336": {
+   "names": [
+    "ignored_check"
+   ],
+   "false_alarm": false
+  },
+  "cf150fa86d7a": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "cf17e18c83cb": {
+   "names": [],
+   "false_alarm": false
+  },
+  "cf4ab859da6d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "cf62238ce46d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "d2266b04c8ea": {
+   "names": [],
+   "false_alarm": false
+  },
+  "d29c6727a743": {
+   "names": [],
+   "false_alarm": false
+  },
+  "d53a7336e4c3": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "d68516f8367d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "da2f9381c575": {
+   "names": [],
+   "false_alarm": false
+  },
+  "dbe060776b75": {
+   "names": [],
+   "false_alarm": false
+  },
+  "dd1fc5aacd09": {
+   "names": [],
+   "false_alarm": false
+  },
+  "deb875ec3d14": {
+   "names": [],
+   "false_alarm": false
+  },
+  "df80d041e5e7": {
+   "names": [],
+   "false_alarm": false
+  },
+  "e1c69247accc": {
+   "names": [],
+   "false_alarm": false
+  },
+  "e512d33cc379": {
+   "names": [
+    "wrong_number"
+   ],
+   "false_alarm": false
+  },
+  "e5c805b921ef": {
+   "names": [
+    "loose_rules"
+   ],
+   "false_alarm": false
+  },
+  "e8e2b956d30b": {
+   "names": [],
+   "false_alarm": false
+  },
+  "ea771dac8587": {
+   "names": [],
+   "false_alarm": false
+  },
+  "ede75b75f2aa": {
+   "names": [],
+   "false_alarm": false
+  },
+  "f152e86b0a32": {
+   "names": [],
+   "false_alarm": false
+  },
+  "f1a3ed78c2f6": {
+   "names": [],
+   "false_alarm": false
+  },
+  "f4028cbe39a3": {
+   "names": [],
+   "false_alarm": false
+  },
+  "f518a25e4093": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "f56210edc130": {
+   "names": [],
+   "false_alarm": false
+  },
+  "fa306703b642": {
+   "names": [],
+   "false_alarm": false
+  },
+  "fa784b40d311": {
+   "names": [],
+   "false_alarm": false
+  },
+  "fa7d913e9d55": {
+   "names": [],
+   "false_alarm": false
+  },
+  "fbf51882b18f": {
+   "names": [],
+   "false_alarm": false
+  },
+  "fd1ee2917f8d": {
+   "names": [],
+   "false_alarm": false
+  },
+  "ff0418911da0": {
+   "names": [
+    "other_footprint"
+   ],
+   "false_alarm": false
+  },
+  "ff3d75f5ba92": {
+   "names": [],
+   "false_alarm": false
+  }
+ }
+}
