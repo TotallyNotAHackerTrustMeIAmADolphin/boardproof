@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from kicad_tools.sexp import parse_string
@@ -141,17 +142,6 @@ def test_the_back_side_and_tracks_with_an_opening(cases) -> None:
         assert (row["opening"]["kind"], row["distance_to_opening_mm"], row["distance_to_copper_mm"]) == (kind, near(0.03), near(0.08))
 
 
-def test_a_stale_fill_on_inner_layers_alone_is_no_gap(monkeypatch, tmp_path: Path) -> None:
-    from boardproof import verify_board
-
-    zones = [{"uuid": "a", "comparison": "stale", "intended_layers": ["In1.Cu"]}]
-    monkeypatch.setattr(verify_board, "stored_fill_report", lambda _p: {"zones": zones})
-    monkeypatch.setattr(verify_board, "stored_fill_comparison", lambda *_a: {"status": "stale"})
-    assert mask_opening_distance._stale_fills(tmp_path) == []
-    zones.append({"uuid": "b", "comparison": "not_compared", "intended_layers": ["In1.Cu", "B.Cu"]})
-    assert [z["uuid"] for z in mask_opening_distance._stale_fills(tmp_path)] == ["b"]
-
-
 def test_item_5_a_grown_rectangle_has_round_corners(cases) -> None:
     row = only(cases[1], 40, 0.5)
     # the line x + y = 81.6 from the corner's centre (40.5, 40.5): 0.424 - 0.2 - 0.025; sharp corners would give 0.116
@@ -223,12 +213,83 @@ def test_what_is_not_read_or_not_proven_is_incomplete(tmp_path: Path, monkeypatc
     assert out["status"] == "incomplete" and "solder_mask_expansion" in out["unread"][0]["reason"]
 
 
-def test_a_stored_fill_that_a_refill_changes_and_a_copper_drawing_with_a_net(tmp_path: Path) -> None:
-    filled = zone(20, 20, 24, 24)[:-1] + ' (filled_polygon (layer "F.Cu") (pts (xy 20 20) (xy 22 20) (xy 22 22))))'
+def test_a_copper_drawing_with_a_net(tmp_path: Path) -> None:
     netted = f'(gr_rect (start 30 20) (end 31 21) {FLAT} (net 3) (layer "F.Cu") {_uuid()})'
-    out = mask_opening_distance.report_mask_opening_distances(make(tmp_path, [filled, netted]), min_mm=0.1)
+    out = mask_opening_distance.report_mask_opening_distances(make(tmp_path, [netted]), min_mm=0.1)
     reasons = " | ".join(u["reason"] for u in out["unread"])
-    assert out["status"] == "incomplete" and "against a refill" in reasons and "copper drawing with a net" in reasons, out
+    assert out["status"] == "incomplete" and "copper drawing with a net" in reasons, out
+
+
+def test_copper_that_only_a_refill_has_is_measured(tmp_path: Path) -> None:
+    """The fill keeps the clearance round a via that is gone: less than 1 mm2, so verify_board's comparison passes it."""
+    probe = f'(gr_rect (start 147.9 92.9) (end 148.1 93.1) {FLAT} (layer "F.Mask") {_uuid()})'
+    pcb = make(tmp_path, [zone(137, 89, 160, 97), tented(148, 93, 1, ""), probe])
+    kicad_cli.refill_and_save(pcb, 60)
+    root = write_layer.load(pcb)
+    root.children = [c for c in root.children if not (not c.is_atom and c.name == "via")]
+    write_layer.save(root, pcb)
+    out = mask_opening_distance.report_mask_opening_distances(pcb, min_mm=0.1)
+    assert out["status"] == "findings" and out["unread"] == [], out
+    [row] = [r for r in out["rows"] if r["bare"] and abs(r["opening"]["at"][0] - 148) < 0.2]
+    assert row["copper"]["net"] == "GND" and "refill" in row["copper"]["note"]
+
+
+def test_a_mask_zone_whose_fill_is_short_of_its_outline_is_incomplete(tmp_path: Path) -> None:
+    """The mask zone's stored fill ends at x 51, its outline at 54, next to the track: kicad-cli cannot refill it."""
+    outline = "(pts (xy 49 39) (xy 54 39) (xy 54 41) (xy 49 41))"
+    mask_zone = (f'(zone (net 0) (net_name "") (layer "F.Mask") {_uuid()} (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.1) '
+                 f'(filled_areas_thickness no) (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.2)) (polygon {outline}) '
+                 '(filled_polygon (layer "F.Mask") (pts (xy 49 39) (xy 51 39) (xy 51 41) (xy 49 41))))')
+    out = mask_opening_distance.report_mask_opening_distances(make(tmp_path, [mask_zone, upright(54.05)]), min_mm=0.1)
+    assert out["status"] == "incomplete" and ["refills no mask zone" in u["reason"] for u in out["unread"]] == [True], out
+
+
+def test_a_legacy_module_and_a_footprint_zone_without_a_fill_are_incomplete(tmp_path: Path) -> None:
+    pcb = make(tmp_path, [pad("M1", 45, 40), upright(46), pad("Z1", 60, 40)[:-1] + " " + zone(60.7, 39, 62, 41) + ")"])
+    root = write_layer.load(pcb)
+    next(c for c in root.children if c.name == "footprint" and "M1" in str(c.to_string())).name = "module"
+    write_layer.save(root, pcb)
+    out = mask_opening_distance.report_mask_opening_distances(pcb, min_mm=0.01)
+    reasons = " | ".join(u["reason"] for u in out["unread"])
+    assert out["status"] == "incomplete" and "(module ...) node is not read" in reasons and "without a stored fill" in reasons, out
+
+
+def test_an_opening_or_a_copper_item_that_cannot_be_read_is_incomplete(tmp_path: Path, monkeypatch) -> None:
+    arc = f'(arc (start 150 38) (mid 152 40) (end 150 42) (width 0.25) (layers "F.Cu" "F.Mask") (net 1) {_uuid()})'
+    pcb = make(tmp_path, [pad("M1", 45, 40), tented(20, 40, 1, OPEN), arc])
+
+    def broken(*_args: object) -> None:
+        raise ValueError("broken reader")
+
+    # (what is broken, the kinds that must be named): an opening of a pad, a via, an arc; then the copper reader
+    for module, name, kinds in (
+        (mask_opening_distance.raw_geometry, "side_copper", {"pad"}),
+        (mask_opening_distance, "_tented", {"via"}),
+        (mask_opening_distance, "effective_mask_margin", {"pad", "via", "arc"}),
+        (mask_opening_distance.testpoint_distance._Board, "_track_or_via", {"via", "arc"}),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, broken)
+            out = mask_opening_distance.report_mask_opening_distances(pcb, detail=True)
+        named = {u["kind"] for u in out["unread"] if "broken reader" in u["reason"]}
+        assert out["status"] == "incomplete" and kinds <= named, (name, out["unread"])
+
+
+def test_a_tenting_form_and_a_footprint_via_that_are_not_read() -> None:
+    for token in ("(tenting bogus)", "(tenting (front maybe))", "(tenting (top yes))", "(tenting none) (tenting none)"):
+        with pytest.raises(ValueError):
+            mask_opening_distance._tented(parse_string(f"(via {token})"), None, "front")
+    root = parse_string('(kicad_pcb (footprint "T:V" (property "Reference" "V1") (via (at 0 0) (size 0.6))))')
+    board_ = SimpleNamespace(footprints=[c for c in root.children if c.name == "footprint"])
+    _openings, unread = mask_opening_distance._read_openings(root, board_)
+    assert ["inside a footprint" in u["reason"] for u in unread] == [True]
+
+
+def test_copper_that_only_touches_an_opening_is_not_bare(tmp_path: Path) -> None:
+    rect = f'(gr_rect (start 49 39) (end 50 41) {FLAT} (layer "F.Mask") {_uuid()})'
+    out = mask_opening_distance.report_mask_opening_distances(make(tmp_path, [rect, upright(50)]))
+    [row] = [r for r in out["rows"] if abs(r["opening"]["at"][0] - 49.5) < 1]
+    assert (row["bare"], row["distance_to_opening_mm"]) == (False, 0.0)
 
 
 @pytest.mark.parametrize("kw", [{"min_mm": 0}, {"min_mm": float("nan")}, {"min_mm": True}, {"detail": "yes"}])

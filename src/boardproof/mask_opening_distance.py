@@ -6,8 +6,10 @@ Sources, so that nothing is guessed (hard rule 2):
   * openings of mask drawings (graphics, texts, tables, mask zones): KiCad's plot of the board without its pads, tracks,
     vias and copper zones, taken as it is. A drawing is on no net;
   * both plots together are compared with the plot of the whole board;
-  * copper: tracks, arcs, vias and stored zone fills (``testpoint_distance``'s reader), the fills proven fresh against a
-    refill (``verify_board``'s comparison).
+  * copper: tracks, arcs, vias and stored zone fills (``testpoint_distance``'s reader);
+  * a stored fill can be stale, so the zones of a scratch copy are refilled and what the refill adds is measured too: copper
+    that the stored fill or the refill has is never left out. kicad-cli refills no mask zone, so one whose stored fill does not
+    cover its outline is not read.
 
 Anything that is not read, or a difference between what is read and what is plotted, makes the result ``incomplete``.
 """
@@ -32,6 +34,9 @@ _FOOTPRINT_KEEPS = ("layer", "uuid", "at", "attr", "solder_mask_margin", "pad") 
 _BOARD_KEEPS = ("version", "generator", "generator_version", "general", "paper", "layers", "setup", "net", "segment", "arc", "via", "footprint")
 _COPPER_ITEMS = ("segment", "arc", "via", "zone")
 _NO_DRAWING = ("version", "generator", "generator_version", "general", "paper", "layers", "setup", "net", "footprint", "title_block", *_COPPER_ITEMS)
+# every other top-level node KiCad 10 writes; a kind outside both lists (a legacy (module ...)) is not read
+_DRAWINGS = ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bbox", "gr_text", "gr_text_box", "table", "dimension",
+             "target", "image", "barcode", "point", "group", "generated", "property", "embedded_fonts", "embedded_files")
 
 NOT_CHECKED = [
     "Only tracks, arcs, vias and stored zone fills are compared with the openings: not pads, and not copper graphics or texts.",
@@ -185,6 +190,11 @@ def _read_openings(root: Any, board: Any) -> tuple[dict[str, list[_Opening]], li
         except (ValueError, TypeError, IndexError, AttributeError) as exc:
             miss(label, exc)
     return out, unread
+
+
+def _unknown_nodes(root: Any) -> list[dict]:
+    return [{"kind": c.name, "uuid": raw_geometry.direct_uuid(c), "reason": f"a ({c.name} ...) node is not read"}
+            for c in root.children if not c.is_atom and c.name not in (*_NO_DRAWING, *_DRAWINGS)]
 
 
 def _unread_drawings(root: Any) -> tuple[list[dict], int]:
@@ -371,18 +381,25 @@ def report_mask_opening_distances(pcb_path: str | Path, min_mm: float | None = N
         board = testpoint_distance._Board(root, footprint_zones=True)
         openings, unread = _read_openings(root, board)
         drawing_unread, plain_drawings = _unread_drawings(root)
-        unread += drawing_unread
+        unread += drawing_unread + _unknown_nodes(root)
         rules = src.with_suffix(".kicad_dru")
         if rules.is_file() and "solder_mask_expansion" in rules.read_text(encoding="utf-8", errors="replace"):
             unread.append({"kind": "rules", "reason": f"{rules.name} names solder_mask_expansion, so the size of the mask openings is not known"})
-        unread += _stale_fills(src)
+        unread += _mask_zones(root)
+        fresh = _refilled(src, root)
     except Exception as exc:  # noqa: BLE001 - a board that is not read is never a clean answer
         return {"status": "incomplete", "reason": f"the board could not be read, so nothing is measured: {type(exc).__name__}: {exc}",
+                "coverage_complete": False, "not_checked": NOT_CHECKED}  # fmt: skip
+    try:
+        fresh_copper = testpoint_distance._Board(fresh, footprint_zones=True).others if fresh is not None else []
+        copper_added = _added_by_refill(board.others, fresh_copper)
+    except Exception as exc:  # noqa: BLE001 - as above
+        return {"status": "incomplete", "reason": f"the refilled zones could not be read, so nothing is measured: {type(exc).__name__}: {exc}",
                 "coverage_complete": False, "not_checked": NOT_CHECKED}  # fmt: skip
     for item in board.unread:
         if item["item"]["kind"] != "pad" and set(item["layers"]) & set(SIDES):
             unread.append({**item["item"], "reason": item["reason"]})
-    copper = []
+    copper = list(copper_added)
     for item in board.others:
         if item.sure is None:
             unread.append({**item.label, "reason": f"a zone without a stored fill on {item.layer}: refill the zones"})
@@ -420,23 +437,64 @@ def report_mask_opening_distances(pcb_path: str | Path, min_mm: float | None = N
     }  # fmt: skip
 
 
-def _stale_fills(src: Path) -> list[dict]:
-    """The zones whose stored fill is not proven to be what a refill of a scratch copy gives."""
+def _mask_zones(root: Any) -> list[dict]:
+    """The board's mask zones whose stored fill does not cover the outline: what a refill would open there is not known."""
+    import shapely
+
+    def ring(node: Any) -> Any:
+        points = [c for found in _kids(node, "pts") for c in found.children if not c.is_atom]
+        if len(points) < 3 or any(p.name != "xy" for p in points):
+            raise raw_geometry.RawGeometryError("a polygon that is not three or more (xy x y) points")
+        return shapely.buffer(shapely.Polygon([(raw_geometry.num(p.values[0], "x"), raw_geometry.num(p.values[1], "y")) for p in points]), 0)
+
+    out = []
+    for zone in _kids(root, "zone"):
+        if _kids(zone, "keepout"):
+            continue
+        for mask in _MASKS:
+            if not _on_mask(_layers(zone), mask):
+                continue
+            label = {"kind": "zone", "uuid": raw_geometry.direct_uuid(zone), "layer": mask}
+            try:
+                outline = shapely.union_all([ring(p) for p in _kids(zone, "polygon")])
+                fill = [ring(f) for f in _kids(zone, "filled_polygon") if str(_kids(f, "layer")[0].values[0]) == mask]
+                missing = shapely.difference(outline, shapely.union_all(fill) if fill else shapely.Polygon())
+                if outline.is_empty or not missing.buffer(-TOLERANCE_MM / 2).is_empty:
+                    out.append(label | {"reason": "a mask zone whose stored fill does not cover its outline: kicad-cli refills no mask zone"})
+            except (ValueError, TypeError, IndexError) as exc:
+                out.append(label | {"reason": str(exc)})
+    return out
+
+
+def _refilled(src: Path, root: Any) -> Any | None:
+    """The board with its zones refilled in a scratch copy of the project; None when it has no zone."""
     from boardproof import verify_board as gate
 
-    report = gate.stored_fill_report(src)
-    summary = gate.stored_fill_comparison(src, report, lambda scratch: gate.kicad_refill_in_place(scratch, compare_only=True))
-    if summary["status"] in ("matches", "no_copper_zones"):
-        return []
-    unproven = [z for z in report.get("zones", []) if z.get("comparison") != "matches"]
+    if not any(_kids(owner, "zone") for owner in [root, *_kids(root, "footprint")]):
+        return None
+    with gate._graded_copy(src) as scratch:
+        before = (scratch.read_bytes(), scratch.stat().st_mtime_ns)
+        gate.kicad_refill_in_place(scratch, compare_only=True)
+        if (scratch.read_bytes(), scratch.stat().st_mtime_ns) == before:
+            raise kicad_cli.KicadCliError("the refill of the scratch copy saved nothing")
+        return write_layer.load(scratch)
 
-    def inner_only(zone: dict) -> bool:
-        layers = {name for key in ("intended_layers", "filled_layers", "missing_layers") for name in zone.get(key, [])}
-        return bool(layers) and all(name.startswith("In") and name.endswith(".Cu") for name in layers)
 
-    zones = [{"kind": "zone", "uuid": z.get("uuid"), "net": z.get("net"),
-              "reason": "; ".join([f"its stored fill is {z.get('comparison')} against a refill", *z.get("differences", [])])}
-             for z in unproven if not inner_only(z)]  # fmt: skip
-    if zones or unproven:
-        return zones
-    return [{"kind": "zone", "reason": f"the stored zone fill is {summary['status']}: {summary.get('reason', '')}"}]
+def _added_by_refill(stored: list[Any], fresh: list[Any]) -> list[Any]:
+    """The zone copper of ``fresh`` that the stored fill lacks, one item per layer and net."""
+    import shapely
+
+    def areas(items: list[Any]) -> dict[tuple[str, str], Any]:
+        found: dict[tuple[str, str], list[Any]] = {}
+        for item in items:
+            if item.kind == "zone" and item.sure is not None:
+                found.setdefault((item.layer, item.net), []).append(item.hold[0])
+        return {key: shapely.union_all(shapes) for key, shapes in found.items()}
+
+    have, out = areas(stored), []
+    for (layer, net), area in sorted(areas(fresh).items()):
+        extra = shapely.difference(area, have.get((layer, net), shapely.Polygon()))
+        label = {"kind": "zone", "note": "only in a refill of the zones: the stored fill is not current here"}
+        out += [testpoint_distance._Copper("zone", label, net, layer, (part, 0.0), (part, 0.0))
+                for part in shapely.get_parts(extra) if part.geom_type == "Polygon" and not part.is_empty]
+    return out

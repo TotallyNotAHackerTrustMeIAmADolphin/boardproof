@@ -1902,8 +1902,9 @@ def build(mcp: MCPServer) -> list[str]:
         does not report a drawing's opening near copper of one net.
 
         Status: findings (a bare or below_min row), none_found (min_mm given, no row below it), measured (no min_mm, no
-        bare row), incomplete (something was not read, a stored zone fill differs from a refill, or what was read and
-        KiCad's own plot of the openings differ; unread names it, never read this as none found), error (bad input).
+        bare row), incomplete (something was not read, or what was read and KiCad's own plot of the openings differ;
+        unread names it, never read this as none found), error (bad input). Zone copper is the stored fill and what a
+        refill of a scratch copy adds to it (a row says so), so a stale fill hides nothing.
         rows holds the first 50 unless detail=true. Pads and copper graphics or texts are not compared (not_checked).
         Needs kicad-cli. Not a DRC run and not verify_board.
         """
