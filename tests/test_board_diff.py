@@ -442,3 +442,8 @@ def test_incomplete_always_names_something() -> None:
     result = board_diff.compare_board_roots(before, after)
     assert result["status"] == "incomplete", result
     assert [e["what"] for e in result["not_compared"]] == ["the order or form of tokens"]
+
+
+def test_a_net_that_only_a_pad_is_on_is_known() -> None:
+    root = _root('(footprint "T:F" (at 0 0) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "PAD_ONLY")))')
+    assert board_diff.compare_board_roots(root, root, nets=["PAD_ONLY"])["status"] == "none_found"

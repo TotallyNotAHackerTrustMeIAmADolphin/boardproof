@@ -18,8 +18,9 @@ Matching order per item kind:
    left unmatched after step 2 (e.g. when a router assigns new UUIDs), only
    when the signature is unique on both sides.
 
-An item left over is not called removed or added when its counterpart may be one that was not read or
-not matched on the other side. Not a DRC run and not `verify_board`.
+An item left over is not called removed or added when the other side has an unreadable item of its kind,
+or an unmatched shared-uuid item at its position and layer. Only the two board files are read. Not a DRC
+run and not `verify_board`.
 """
 
 from __future__ import annotations
@@ -383,9 +384,13 @@ def _net_names(root: Any) -> set[str]:
     """Every net a node of the board names, and "" for no net."""
     table = raw_geometry.net_table(root)
     names = {"", *table.values()}
-    for node in root.find_all("net"):
+    nodes = [n for top in root.children if not top.is_atom for n in (top, *(top.children if top.name == "footprint" else ()))]
+    for node in nodes:
+        net = None if node.is_atom else raw_geometry.child(node, "net")
+        if net is None:
+            continue
         try:
-            names.add(raw_geometry.net_node_name(node, table))
+            names.add(raw_geometry.net_node_name(net, table))
         except raw_geometry.RawGeometryError:
             continue
     return names
