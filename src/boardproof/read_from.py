@@ -139,7 +139,7 @@ def should_wrap(name: str, annotations: Any, signature: inspect.Signature) -> bo
         return True
     if not _is_read_only(annotations):
         return False
-    # A parameter of such a name that takes no string names no file (compare_drc_results(baseline: dict)).
+    # A parameter of such a name that takes no string names no file (the baseline: dict of the DRC comparison).
     return any(
         arg in signature.parameters and "str" in str(signature.parameters[arg].annotation) for arg in PATH_ARGS
     )

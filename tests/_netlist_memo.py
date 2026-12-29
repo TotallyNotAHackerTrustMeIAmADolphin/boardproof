@@ -11,22 +11,32 @@ netlist date reads are the sheets' own title_block dates, which come from the ha
 Every KICAD* environment variable is part of the key (library tables, config home).
 
 Key: kicad-cli path and version, the argv with the output dropped and the root made relative,
-and the bytes of every file under the root's directory. Fail-safe: anything unusual falls through
+the bytes of every file under the root's directory, and the bytes of every file of KiCad's versioned config
+folder (without the value system.working_dir of kicad_common.json, where kicad-cli writes its current
+directory on a run). Outside the root's directory the netlist follows the global library table (its (libraries) section), so
+the config folder is in the key (issue 774). The two probes of issue 756 are tests in tests/test_netlist_memo.py:
+a changed global table gave a stale netlist; a library that the project table names outside the folder does not
+reach the netlist, which names the table's URI and does not read the library (kicad-cli 10.0.9). Fail-safe: anything unusual falls through
 to the real call (a sheet reference that leaves the root's directory, a rebound global of
 kicad_cli, schematic_import or kicad_lock or a patched subprocess.run (see _seams_untouched for what
-is not detected), an explicit export timeout, a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
+is not detected), an explicit export timeout, a config folder that cannot be located or has no
+kicad_common.json yet, a project or global sym-lib-table with a row whose type is not "KiCad" (a "Table" row names
+another table, anywhere), a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
 or the ``no_netlist_memo`` marker. Nothing is written to disk but the requested output.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
 from pathlib import Path
 
 from boardproof import kicad_cli, kicad_lock
+from boardproof.ipc import discovery
+from boardproof.toolsets import library
 from boardproof import schematic_import as si
 
 ENV_OFF = "BOARDPROOF_NO_NETLIST_MEMO"
@@ -76,6 +86,34 @@ def _seams_untouched() -> bool:
     return all(current[mod].get(name, _SNAPSHOT) is value for (mod, name), value in _SNAPSHOT.items())
 
 
+def _config_files(version: str, project_dir: Path) -> list[tuple[str, Path]] | None:
+    """(name, path) of every file of KiCad's versioned config folder, or None when what kicad-cli would read
+    outside the project folder cannot be told."""
+    number = re.search(r":(\d+\.\d+)\.", version)
+    home = os.environ.get("KICAD_CONFIG_HOME")
+    root = Path(home) if home else discovery._config_root()
+    if not number or root is None or not root.is_absolute():
+        return None
+    config = root / number.group(1)
+    if not (config / "kicad_common.json").is_file():
+        return None  # kicad-cli would set the folder up
+    for each in (config / "sym-lib-table", project_dir / "sym-lib-table"):
+        if each.is_file() and any(row.field("type") != "KiCad" for row in library._read_table(each, "sym").read.rows):
+            return None
+    files = sorted(p for p in config.rglob("*") if p.is_file())
+    if len(files) > _MAX_FILES:
+        return None
+    return [(p.relative_to(config).as_posix(), p) for p in files]
+
+
+def _settings(name: str, path: Path) -> bytes:
+    if name != "kicad_common.json":
+        return path.read_bytes()
+    settings = json.loads(path.read_bytes())
+    settings.get("system", {}).pop("working_dir", None)
+    return json.dumps(settings, sort_keys=True).encode()
+
+
 def key_for(sch_path: Path, out_path: Path, flavour: str) -> str | None:
     """The memo key, or None when the input cannot be proven to lie under the root's directory."""
     try:
@@ -100,8 +138,14 @@ def _key(sch_path: Path, out_path: Path, flavour: str) -> str | None:
     find = kicad_cli.ensure_kicad_cli_on_path if flavour == "schematic_import" else kicad_cli.find_kicad_cli
     cli = os.path.normcase(os.path.realpath(find()))  # glob and PATH spell one binary differently
     kicad_env = sorted((k, v) for k, v in os.environ.items() if k.upper().startswith("KICAD"))
-    for part in (flavour, cli, _version(cli), sch.name, repr(kicad_env)):
+    version = _version(cli)
+    config = _config_files(version, root_dir)
+    if config is None:
+        return None
+    for part in (flavour, cli, version, sch.name, repr(kicad_env)):
         h.update(part.encode() + b"\0")
+    for name, p in config:
+        h.update(b"config/" + name.encode() + b"\0" + hashlib.sha256(_settings(name, p)).digest())
     for p in files:
         data = p.read_bytes()
         if p.suffix == ".kicad_sch":
