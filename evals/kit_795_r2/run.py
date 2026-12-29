@@ -27,7 +27,7 @@ BASE = Path("/srv/kit795r2")  # the agent's side
 PRIVATE = Path("/tmp/kit795r2")  # key, demo copy, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 SERVER_COMMIT = "9fc536c2faa9a91be5bf94e005988dcb4c4795fb"  # today's main (manager, 16:08): all nine runs see it
-KEY_COMMIT = "b29bdc130000bf532164ba4df9e0ef3d622a2ff1"  # the key branch's commit that builds and scores: the same for all nine runs
+KEY_COMMIT = "57e2ade0f9750b54eb515d877d1339ac23397174"  # the key branch's commit that builds and scores: the same for all nine runs
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 3600
@@ -131,9 +131,11 @@ def answered(body: str, is_error) -> tuple[str, str]:
     try:
         got = json.loads(body)
         got = got.get("result", got) if set(got) == {"result"} else got
-        if got.get("ok") is False or got.get("status") in ("blocked", "refused", "error", "incomplete"):
-            why = got.get("reason") or got.get("code") or got.get("status") or "not ok"
-            return "refused", str(why)
+        state = got.get("status")
+        if got.get("ok") is False or state in ("blocked", "refused", "error", "incomplete"):
+            why = got.get("reason") or got.get("code") or state or "not ok"
+            # an answer that could not be completed is not a refusal (a failed lookup answers so)
+            return "incomplete" if state == "incomplete" else "refused", str(why)
     except (ValueError, TypeError, AttributeError):
         pass
     return "ok", ""

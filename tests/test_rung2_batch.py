@@ -803,7 +803,7 @@ EVALS_REFERENCES |= {
     ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_795_r2_key/examples.py', 'rest', 'copy.deepcopy'):
-        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+        (5, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'rest', 'shutil.copy'):
         (1, 'see EVALS_COPIES'),
     ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree'):
@@ -836,13 +836,11 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'asked.on_board', 'math.inf'):
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'copper_damage', 'score.covered'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'damage', 'math.dist'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2_key/score2.py', 'damage', 'score.covered'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'damage', 'score.project_changes'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2_key/score2.py', 'damage.beside', 'math.dist'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'eval_zone', 'ast.literal_eval'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
