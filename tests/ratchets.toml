@@ -4205,6 +4205,20 @@ code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
 note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."
 
 
+[[test_kicad_fault_call]]
+file = "test_answer_size.py"
+function = "test_a_board_changed_during_the_gate_and_put_back_is_noticed.gate_on_changed_bytes"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(pcb, lambda b: b + b'\n')'''
+note = "Issue 792: changes the scratch copy of the board while the stubbed gate runs, to prove the pre-order check notices a change during the run."
+
+[[test_kicad_fault_call]]
+file = "test_answer_size.py"
+function = "test_a_board_changed_during_the_gate_and_put_back_is_noticed.put_back"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(pcb, lambda _b: original)'''
+note = "Issue 792: puts the bytes back before the run ends, so only the shared read in between can see the change."
+
 [[commit]]
 file = "output_detail.py"
 function = "_write_complete"
