@@ -389,6 +389,23 @@ def test_the_rule_baseline_file_is_named() -> None:
     assert [e["path"] for e in read_from.snapshot({"pcb_path": "/x/a.bin", "baseline": "/x/b.bin"})] == ["/x/a.bin", "/x/b.bin"]
 
 
+def test_a_git_state_is_named_by_the_commit_the_tool_read(tmp_path: Path) -> None:
+    for name in ("a", "root", "ignored"):
+        (tmp_path / name).write_bytes(name.encode())
+
+    def diff_schematic(before: str, after: str | None = None, before_revision: str | None = None,
+                       after_revision: str | None = None, root_sch: str | None = None,
+                       after_root_sch: str | None = None) -> dict:
+        return {"states": [{"label": "before", "commit": "1" * 12}, {"label": "after", "commit": "2" * 12}]}
+
+    wrapped = read_from.wrap_tool(diff_schematic, name="diff_schematic", annotations={"readOnlyHint": True})
+    out = wrapped(str(tmp_path / "a"), before_revision="HEAD~1", after_revision="HEAD",
+                  root_sch=str(tmp_path / "root"), after_root_sch=str(tmp_path / "ignored"))["read_from"]
+    assert [(Path(e["path"]).name, e["sha256"], e["commit"]) for e in out] == [
+        ("root", None, "111111111111,222222222222"), ("a", None, "111111111111,222222222222")
+    ]
+
+
 def test_a_parameter_that_takes_no_string_names_no_file() -> None:
     def compare(baseline: dict, current: dict) -> dict:
         return {}

@@ -22,7 +22,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -280,9 +280,7 @@ def _fetch_pdf_url(
                 return _incomplete(f"HTTP {response.status_code} fetching datasheet")
 
             content_type = response.headers.get("content-type", "")
-            # Path(...).name strips any directory components the name might still contain, so dest can never
-            # land outside output_dir regardless of how the filename was derived.
-            chosen_name = Path(filename if filename is not None else _filename_from_url(url)).name
+            chosen_name = filename if filename is not None else _filename_from_url(url)
             chosen_name = _free_name(chosen_name, item, claimed)
             dest = output_dir / chosen_name
 
@@ -521,13 +519,10 @@ def inspect_datasheet(
 
 
 def _filename_from_url(url: str) -> str:
-    # url is untrusted (third-party provider data) -- normalize backslashes
-    # to forward slashes first so a Windows-style traversal sequence
-    # ("..\\..\\evil.pdf") doesn't survive the split, then take only the
-    # last path segment.
+    # url is untrusted (third-party provider data): only the last path segment is taken.
     name = url.rsplit("/", 1)[-1].split("?", 1)[0]
-    name = name.replace("\\", "/").rsplit("/", 1)[-1]
-    name = Path(name).name  # belt-and-suspenders: strip anything Path still considers a directory component
+    # The Windows reading takes "\\" and "/" as separators and drops a drive letter, on every platform.
+    name = PureWindowsPath(name).name
     if not name or name in {".", ".."}:
         name = "datasheet"
     if not name.lower().endswith(".pdf"):

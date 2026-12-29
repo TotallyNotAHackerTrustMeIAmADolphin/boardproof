@@ -582,3 +582,98 @@ def test_a_nat64_address_is_judged_by_the_address_inside_it():
 
     assert _address_problem("http://[64:ff9b::7f00:1]/a.pdf")
     assert _address_problem("http://[64:ff9b::5db8:d822]/a.pdf") is None
+
+
+def _redirecting(routes, location):
+    """``_fake_stream`` whose answers carry a ``location`` header."""
+    from contextlib import contextmanager
+
+    real = _fake_stream(routes)
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        with real(method, url, **kwargs) as response:
+            response.headers["location"] = location
+            yield response
+
+    return stream
+
+
+def test_an_error_text_that_holds_the_signed_link_is_not_passed_on(tmp_path, monkeypatch):
+    from boardproof.sourcing import datasheet
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("https://host/a.pdf?x-oss-signature=secret")
+
+    monkeypatch.setattr(datasheet, "_fetch_by_lcsc", boom)
+    res = fetch_datasheet("C1", tmp_path)
+    assert res["status"] == "incomplete"
+    assert "secret" not in str(res)
+
+
+@pytest.mark.parametrize("item", ["https://example.org/gone.pdf", "C1"], ids=["pdf", "partdetail"])
+def test_an_answer_that_is_not_200_is_incomplete(tmp_path, monkeypatch, item):
+    import httpx
+
+    url = item if "://" in item else f"https://jlcpcb.com/partdetail/{item}"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (404, "application/pdf", b"%PDF-not-found")}))
+    res = fetch_datasheet(item, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "HTTP 404" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def test_a_redirect_loop_ends(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/loop.pdf"
+    calls = []
+    real = _redirecting({url: (302, "text/html", b"")}, url)
+
+    def stream(method, u, **kwargs):
+        calls.append(u)
+        assert len(calls) < 20, "the redirects do not end"
+        return real(method, u, **kwargs)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(url, tmp_path)
+    assert "redirects" in res["reason"]
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("url", ["http://224.0.0.1/a.pdf", "ftp://example.org/a.pdf"], ids=["multicast", "scheme"])
+def test_multicast_and_other_schemes_are_refused(url):
+    from boardproof.sourcing.datasheet import _address_problem
+
+    assert _address_problem(url)
+
+
+def test_names_that_differ_in_case_only_are_one_file_name(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/ds.pdf", "https://b.example.org/DS.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert len({Path(r["path"]).name.casefold() for r in res["results"]}) == 2
+
+
+@pytest.mark.parametrize("items", [None, ["https://example.org/a.pdf"]], ids=["single", "batch"])
+def test_nothing_is_requested_after_the_time_limit(tmp_path, monkeypatch, items):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    monkeypatch.setattr(datasheet, "_TOTAL_TIMEOUT_S", -1.0)
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    res = fetch_datasheet(None if items else "https://example.org/a.pdf", tmp_path, items=items)
+    result = res["results"][0] if items else res
+    assert ("batch time limit" if items else "time limit") in result["reason"]
+
+
+@pytest.mark.parametrize("tail", [r"..\..\evil.pdf", "C:evil.pdf"], ids=["backslashes", "drive"])
+def test_a_file_name_from_the_web_cannot_leave_the_folder(tail):
+    from boardproof.sourcing.datasheet import _filename_from_url
+
+    assert _filename_from_url(f"https://example.org/a/{tail}") == "evil.pdf"

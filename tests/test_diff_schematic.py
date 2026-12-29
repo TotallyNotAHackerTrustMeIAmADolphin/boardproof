@@ -436,6 +436,8 @@ def test_two_revisions_give_the_symbol_and_net_differences(history) -> None:
     out = schematic_diff.diff_schematic(str(root), before_revision=revs["one"], after_revision=revs["two"])
     assert out["status"] == "ok" and out["ok"] is True and out["compared"] is True and out["written"] is False, out
     assert [s["loaded"] for s in out["states"]] == [True, True]
+    commits = [s["commit"] for s in out["states"]]  # what read_from names a git state by (issue 763)
+    assert all(len(c) == 12 and int(c, 16) >= 0 for c in commits) and commits[0] != commits[1]
     (entry,) = out["sheets"]
     assert entry["sheet"] == "demo.kicad_sch" and entry["status"] == "present"
     assert [s["reference"] for s in entry["added"]] == ["R4"] and entry["removed"] == []

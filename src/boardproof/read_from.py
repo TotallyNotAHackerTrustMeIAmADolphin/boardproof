@@ -13,6 +13,10 @@ afterwards; when it differs, the entry also says ``changed: True``, because the
 tool may have read either content (or written the file itself). An edit that is
 undone during the call is not seen.
 
+A state ``diff_schematic`` reads from git is named by ``revision`` and, when the
+tool resolved it, ``commit``; ``sha256`` is ``None`` for a file that is read
+from git only.
+
 ``path`` and ``sha256`` always describe the original file. Whether a tool works
 on a scratch copy of it is not said (issue 763: a list of such tools was wrong
 three times). Only the files named in the path arguments are hashed, not what
@@ -159,26 +163,40 @@ def _mark_changed(provenance: dict[str, Any] | list[dict[str, Any]] | None) -> N
             entry["changed"] = True
 
 
-def _mark_revisions(provenance: dict[str, Any] | list[dict[str, Any]] | None, arguments: dict[str, Any]) -> None:
-    """``diff_schematic`` can read a state from a git revision: name the revision, and drop the hash of a
-    working file that no state reads."""
+def _mark_revisions(
+    provenance: dict[str, Any] | list[dict[str, Any]] | None, arguments: dict[str, Any], result: Any
+) -> None:
+    """``diff_schematic`` can read a state from a git revision: name the revision and the commit the tool says it
+    read, and drop the hash of a working file that no state reads."""
     before = ("before", "root_sch")
     sides = (
-        (before, arguments.get("before_revision")),
-        (("after", "after_root_sch") if arguments.get("after") else before, arguments.get("after_revision")),
+        ("before", before, arguments.get("before_revision")),
+        ("after", ("after", "after_root_sch") if arguments.get("after") else before, arguments.get("after_revision")),
     )
-    if not any(revision for _, revision in sides):
+    if not any(revision for _, _, revision in sides):
         return
+    states = result.get("states") if isinstance(result, dict) else None
+    commits = {state.get("label"): state.get("commit") for state in states or []}
     for entry in [provenance] if isinstance(provenance, dict) else provenance or []:
         read = [
-            revision for keys, revision in sides
+            (label, revision) for label, keys, revision in sides
             if entry["path"] in [_resolve_abs(p) for key in keys for p in _str_paths(arguments.get(key))]
         ]
-        revisions = [r for r in read if r]
-        if revisions:
-            entry["revision"] = ",".join(dict.fromkeys(revisions))
-            if len(revisions) == len(read):
-                entry["sha256"] = None
+        from_git = [(label, revision) for label, revision in read if revision]
+        if not from_git:
+            continue
+        entry["revision"] = ",".join(dict.fromkeys(revision for _, revision in from_git))
+        if all(commits.get(label) for label, _ in from_git):
+            entry["commit"] = ",".join(dict.fromkeys(commits[label] for label, _ in from_git))
+        if len(from_git) == len(read):
+            entry["sha256"] = None
+
+
+def _finish(result: Any, provenance: Any, arguments: dict[str, Any]) -> Any:
+    """Everything that is known only after the call."""
+    _mark_revisions(provenance, arguments, result)
+    _mark_changed(provenance)
+    return _attach(result, provenance)
 
 
 def _attach(result: Any, provenance: dict[str, Any] | list[dict[str, Any]] | None) -> Any:
@@ -195,9 +213,12 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
 
     def _bind(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
         try:
-            return dict(signature.bind_partial(*args, **kwargs).arguments)
+            bound = dict(signature.bind_partial(*args, **kwargs).arguments)
         except TypeError:
-            return dict(kwargs)
+            bound = dict(kwargs)
+        if name == "diff_schematic" and not bound.get("after"):
+            bound.pop("after_root_sch", None)  # the tool reads it only beside ``after``
+        return bound
 
     if inspect.iscoroutinefunction(fn):
 
@@ -205,10 +226,8 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             arguments = _bind(args, kwargs)
             provenance = snapshot(arguments)
-            _mark_revisions(provenance, arguments)
             result = await fn(*args, **kwargs)
-            _mark_changed(provenance)
-            return _attach(result, provenance)
+            return _finish(result, provenance, arguments)
 
     else:
 
@@ -216,10 +235,8 @@ def wrap_tool(fn: Any, *, name: str, annotations: Any) -> Any:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             arguments = _bind(args, kwargs)
             provenance = snapshot(arguments)
-            _mark_revisions(provenance, arguments)
             result = fn(*args, **kwargs)
-            _mark_changed(provenance)
-            return _attach(result, provenance)
+            return _finish(result, provenance, arguments)
 
     wrapper._read_from_wrapped = True  # type: ignore[attr-defined]
     return wrapper
