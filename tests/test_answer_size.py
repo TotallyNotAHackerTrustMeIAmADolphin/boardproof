@@ -330,6 +330,7 @@ def test_the_default_items_are_the_librarys_and_each_check_runs_once(tmp_path: P
     pcb = tmp_path / "board" / "b.kicad_pcb"
     copy_fixture(RUNG1.parent, pcb.parent)
     shutil.copy(RUNG1, pcb)
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch", pcb.with_suffix(".kicad_sch"))  # so check_project is asked
     calls: Counter = Counter()
 
     def counted(name: str, real: object) -> object:
@@ -366,6 +367,7 @@ def test_the_default_items_are_the_librarys_and_each_check_runs_once(tmp_path: P
             ours, theirs = ({**d, "verify_board": {**d["verify_board"], "progress": None}} for d in (ours, theirs))
         assert same(ours, "out_b") == same(theirs, "out_a"), name
     assert dict(calls) == once and calls["check_decoupling_placement"] == 1 and calls["verify_board"] == 1
+    assert calls["_check_project"] == 1 and set(calls.values()) == {1}, calls
     rows = both["items"]["decoupling_distance"]["capacitors"]["items"]
     assert rows and all("pairs" in row for row in rows)
     assert len(both["items"]["vias_in_pads"]["findings"]) == len(findings)
