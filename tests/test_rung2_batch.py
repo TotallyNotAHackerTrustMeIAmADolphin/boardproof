@@ -522,6 +522,98 @@ EVALS_LAUNCHES |= {
         (1, 'reads a version or the commit'),
 }
 
+# Ticket 795, kit_795_r2/ (the comparison's kit; not on main): reviewed entries, one for each site.
+EVALS_RAW_WRITES |= {
+    ('kit_795_r2/run.py', 'digest', 'write_text', 'out'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'install', 'write_text', "env_dir / 'mcp.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'install', 'write_text', "plugin / '.claude-plugin' / 'plugin.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'open', "private / 'stderr.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'open', "private / 'transcript.jsonl'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', "private / 'prompt.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', 'used'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_795_r2/checks_server.py', '<module>', 'asyncio.run'):
+        (2, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2/checks_server.py', '<module>', 'round1_checks_server.listed'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'build', 'round1_checks_server.build'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'without_order_files', 'functools.wraps'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'asyncio.iscoroutine'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'shutil.rmtree'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'agent_env', 'os.environ'):
+        (4, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'command', 'shlex.join'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'command', 'shlex.quote'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'install', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'argparse.ArgumentParser'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'os.geteuid'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'shutil.rmtree'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'shutil.which'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'subprocess.run'):
+        (3, 'see EVALS_LAUNCHES'),
+    ('kit_795_r2/run.py', 'main', 'tempfile.mkdtemp'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'run', 'subprocess.run'):
+        (1, 'see EVALS_LAUNCHES'),
+}
+EVALS_COPIES |= {
+    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy', 'copy'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy', "env_dir / 'round1_checks_server.py'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy', 'script'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copytree', "plugin / '.claude' / 'skills'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'Path.rename', "out.rename(out.with_name(name + '-not-started'))"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy', "out / 'answer.json'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy', "run_dir / 'home/.config/kicad/10.0' / table"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copytree', "run_dir / 'work' / 'project'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+}
+EVALS_LAUNCHES |= {
+    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
+        (1, 'the agent under test, in its own copy of the project'),
+    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: names nested too deep>'):
+        (2, 'the agent under test, in its own copy of the project'),
+    ('kit_795_r2/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
+        (1, 'the agent under test, in its own copy of the project'),
+}
+
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
