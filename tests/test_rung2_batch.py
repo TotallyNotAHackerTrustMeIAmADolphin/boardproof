@@ -271,8 +271,9 @@ def test_the_staging_does_not_use_kicad_tools_board_model(kicad_demo, tmp_path, 
 #   "--save-board" string), keyed by the program's argv with every name in it replaced by its
 #   one value, plus ``cwd=`` with its value expanded the same way. Other keywords:
 #   capture_output, text, timeout and check are reviewed (they change capture and waiting, not
-#   what runs); ``stdin=``/``stdout=`` join the key when the value is ``subprocess.PIPE`` (the
-#   script talks to the program). Any other (executable, shell, env, stdin from a file...),
+#   what runs); ``stdin=``/``stdout=`` join the key when the value is ``subprocess.PIPE``, written
+#   so, in a file that binds ``subprocess`` by ``import subprocess`` alone and assigns no
+#   ``.PIPE`` (the script talks to the program). Any other (executable, shell, env, stdin from a file...),
 #   ``**keywords`` or a positional argument after the argv leaves the launch without a key. A name bound more than once (a parameter rebound, ``+=``, a loop other than over
 #   a literal of constants), declared global or nonlocal, or, for the argv list and any list
 #   spread into it, used anywhere but the launch, a reader (str, len, enumerate...), an operand
@@ -754,18 +755,24 @@ def _evals_scanners():
                 return f"<no key: {exc}>"
 
         def _is_pipe(self, value) -> bool:
-            """``subprocess.PIPE`` through a name that only imports bind where it is used: a
-            parameter or assignment shadowing the import is another value."""
-            dotted = ratchets._dotted(value)
-            if not dotted or self.resolve(dotted) != "subprocess.PIPE":
+            """``subprocess.PIPE``, written so, in a file where ``import subprocess`` is the only
+            thing that binds the name and no ``.PIPE`` is assigned. Anything else is not proven."""
+            if ast.unparse(value) != "subprocess.PIPE" or self.resolve("subprocess.PIPE") != "subprocess.PIPE":
                 return False
-            for scope in reversed(self.nodes):
-                if isinstance(scope, ast.ClassDef):
-                    continue
-                kinds = {kind for kind, _ in _scope_bindings(scope, dotted.split(".")[0])}
-                if kinds:
-                    return kinds == {"import"}
-            return False
+            for node in ast.walk(self.nodes[0]):
+                if isinstance(node, ast.Attribute) and node.attr == "PIPE" and not isinstance(node.ctx, ast.Load):
+                    return False
+                if isinstance(node, ast.alias):
+                    bound = node.asname or node.name.split(".")[0]
+                    if bound == "subprocess" and (node.name != "subprocess" or node.asname):
+                        return False
+                elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                    if node.id == "subprocess":
+                        return False
+                elif "subprocess" in (getattr(node, "name", None), getattr(node, "arg", None),
+                                      getattr(node, "rest", None)):
+                    return False
+            return True
 
         def _expand(self, expr, call, depth):
             if depth > 4:
@@ -1218,22 +1225,45 @@ def test_a_launch_key_holds_its_cwd_and_refuses_other_keywords():
         "def opts(o):\n    subprocess.run(['a'], **o)\n"
         "def positional():\n    subprocess.run(['a'], -1, 'b.exe')\n"
         "def pipes():\n    subprocess.Popen(['a'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n"
-        "def aliased():\n    from subprocess import PIPE as p\n    subprocess.Popen(['a'], stdout=p)\n"
         "def to_file(f):\n    subprocess.Popen(['a'], stdout=f)\n"
         "def from_file(f):\n    subprocess.Popen(['a'], stdin=f)\n"
         "def lookalike(o):\n    subprocess.Popen(['a'], stdout=o.PIPE)\n"
         "def errors():\n    subprocess.Popen(['a'], stderr=subprocess.PIPE)\n"
-        "from subprocess import PIPE as q\n"
-        "def shadowed(q):\n    subprocess.Popen(['a'], stdout=q)\n"
-        "def rebound(f):\n    subprocess = f\n    subprocess.Popen(['a'], stdout=subprocess.PIPE)\n"
     )})
     keys = {k[1]: k[3] for k, _ in found["launch"]}
     assert keys["reviewed"] == keys["as_keyword"] == "['a']"
     assert keys["in_dir"] == "['a'] with cwd=str(d)"
     assert keys["pipes"] == "['a'] with stdin=subprocess.PIPE with stdout=subprocess.PIPE"
-    assert keys["aliased"] == "['a'] with stdout=subprocess.PIPE"
-    for function in ("shell", "opts", "positional", "to_file", "from_file", "lookalike", "errors", "shadowed", "rebound"):
+    for function in ("shell", "opts", "positional", "to_file", "from_file", "lookalike", "errors"):
         assert keys[function].startswith("<no key"), (function, keys[function])
+
+
+_LAUNCH = "subprocess.Popen(['a'], stdout=subprocess.PIPE)"
+_UNPROVEN_PIPES = {  # name: the body of a file after "import subprocess"
+    "an alias of PIPE": "from subprocess import PIPE as q\ndef f():\n    subprocess.Popen(['a'], stdout=q)\n",
+    "an alias rebound in its scope": (
+        "def f(x):\n    from subprocess import PIPE as s\n    s = x\n    subprocess.Popen(['a'], stdout=s)\n"),
+    "an alias of the module": "import subprocess as sp\ndef f():\n    sp.Popen(['a'], stdout=sp.PIPE)\n",
+    "a parameter": f"def f(subprocess):\n    {_LAUNCH}\n",
+    "an assignment": f"def f(x):\n    subprocess = x\n    {_LAUNCH}\n",
+    "a match capture": f"def f(x):\n    match x:\n        case subprocess:\n            {_LAUNCH}\n",
+    "a star capture": f"def f(x):\n    match x:\n        case [*subprocess]:\n            {_LAUNCH}\n",
+    "a mapping rest": f"def f(x):\n    match x:\n        case {{**subprocess}}:\n            {_LAUNCH}\n",
+    "a class body": f"class C:\n    subprocess = 1\n    {_LAUNCH}\n",
+    "a def": f"def subprocess():\n    pass\n{_LAUNCH}\n",
+    "an except name": f"try:\n    pass\nexcept OSError as subprocess:\n    {_LAUNCH}\n",
+    "another import of the name": f"def g():\n    from os import path as subprocess\ndef f():\n    {_LAUNCH}\n",
+    "PIPE assigned": f"def f(x):\n    subprocess.PIPE = x\n    {_LAUNCH}\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_UNPROVEN_PIPES))
+def test_a_pipe_that_is_not_proven_leaves_a_launch_without_a_key(name):
+    """Issue 771: only ``subprocess.PIPE`` written so, in a file that binds ``subprocess`` by
+    ``import subprocess`` alone and assigns no ``.PIPE``."""
+    found = _evals_sites({"rung2/x.py": "import subprocess\n" + _UNPROVEN_PIPES[name]})
+    keys = [k[3] for k, _ in found["launch"]]
+    assert keys and all(key.startswith("<no key") for key in keys), keys
 
 
 def test_an_import_that_outlives_its_scope_is_refused():
