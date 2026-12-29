@@ -166,3 +166,69 @@ def test_the_erc_levels_are_the_ones_kicad_wrote() -> None:
     path = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pro"
     saved = json.loads(path.read_text(encoding="utf-8"))["erc"]["rule_severities"]
     assert saved == {k: v for k, v in muted_checks.ERC_DEFAULTS.items() if k != "same_local_global_power"}
+
+
+# --- review 1 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["rule", "class"])
+def test_a_single_run_never_says_it_looked_for_shorts_again(tmp_path: Path, how: str) -> None:
+    pcb = board(tmp_path, part("U1", ep()))
+    if how == "rule":
+        dru.save_probed(pcb, "(version 1)\n", ('(rule "z" (constraint clearance (min 0mm)))',))
+    else:
+        write_layer.save_project({"net_settings": {"classes": [{"name": "Z", "clearance": 0.0}]}}, pcb.with_suffix(".kicad_pro"))
+    [said] = muted_checks.drc_settings(pcb, {"ignored_checks": []}, "")["shorts_not_ruled_out"]
+    assert "extra run" not in said and "verify_board" in said
+
+
+def test_a_local_clearance_near_zero_is_named(tmp_path: Path) -> None:
+    found = muted_checks.drc_settings(tmp_path / "b.kicad_pcb", {"ignored_checks": []}, "(pad (clearance 0.0001))")
+    assert "local clearance" in found["shorts_not_ruled_out"][0]
+
+
+def test_excluded_findings_are_counted_in_every_list() -> None:
+    one, other = {"excluded": True}, {}
+    report = {"violations": [one, other], "unconnected_items": [one], "schematic_parity": [one], "sheets": [{"violations": [one, other]}]}
+    assert muted_checks.excluded_findings("x", "pcb", report, True) == {"excluded_count": 4}
+
+
+def test_pcb_run_drc_without_the_list_is_incomplete(tmp_path: Path, monkeypatch) -> None:
+    pcb = board(tmp_path, part("U1", ep()))
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: {"violations": [], "unconnected_items": []})
+    assert _verification_tools()["pcb_run_drc"](str(pcb))["status"] == "incomplete"
+
+
+def test_pin_to_pin_switched_off_leaves_the_schematic_item_incomplete(sch: Path) -> None:
+    _erc(sch, pin_to_pin="ignore")
+    item = poc._schematic_check(sch, None, False)
+    assert any("switched off" in r and "pin_to_pin" in r for r in item["reasons"]), item
+    assert poc.STATES.index(item["state"]) >= poc.STATES.index("incomplete")
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": "incomplete", "reason": "no plot"},
+    {"status": "none_found", "summary": {"coverage_complete": False, "coverage_gaps": ["unmeasured"]}},
+])
+def test_holes_that_were_not_judged_are_incomplete(monkeypatch, answer: dict) -> None:
+    monkeypatch.setattr(poc.pad_vias, "check_vias_in_pads", lambda *_a, **_k: answer)
+    assert poc._vias_in_pads(Path("b"), "jlcpcb", lambda: (2, 1.0, None), False)["state"] == "incomplete"
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": "refused", "reason": "no root"},
+    {"status": "incomplete", "reason": "a sheet", "totals": {}, "sheets": [], "erc_unmapped": [], "no_findings": False},
+])
+def test_a_project_check_that_did_not_finish_is_incomplete(sch: Path, monkeypatch, answer: dict) -> None:
+    monkeypatch.setattr(poc, "_check_project", lambda _root: answer)
+    assert poc._schematic_check(sch, None, False)["state"] == "incomplete"
+
+
+def test_a_comparison_of_runs_that_do_not_state_their_checks_is_not_none_found() -> None:
+    run = {"status": "complete", "severity_all": True, "all_track_errors": True, "violations": [], "unconnected_items": [],
+           "design_rules": {"status": "complete", "project_file": "b.kicad_pro", "rules_digest": "d"}}
+    compare = _verification_tools()["compare_drc_results"]
+    assert compare({**run, "lowered_checks": []}, {**run, "lowered_checks": []})["status"] == "none_found"
+    answer = compare(run, run)
+    assert answer["status"] == "incomplete" and answer["summary"]["coverage_complete"] is False
+    assert any("lowered_checks" in r for r in answer["incomplete_reasons"])

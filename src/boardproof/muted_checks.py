@@ -251,10 +251,15 @@ def rules_file(raw: str | None, variables: dict[str, Any], loaded: bool | None =
     return lowered, reasons, zero
 
 
-def zero_note(net_settings: dict, zero_rules: list[str]) -> list[str]:
+def _zero_setters(net_settings: dict, zero_rules: list[str]) -> list[str]:
+    """The rules and net classes that set a clearance too small for KiCad to report a short."""
     classes = [f"net class {c.get('name')}" for c in net_settings.get("classes") or []
                if type(c.get("clearance")) in (int, float) and c["clearance"] < _SMALLEST_MM]
-    named = [*zero_rules, *classes]
+    return [*zero_rules, *classes]
+
+
+def zero_note(net_settings: dict, zero_rules: list[str]) -> list[str]:
+    named = _zero_setters(net_settings, zero_rules)
     return [f"a clearance below {_SMALLEST_MM} mm is set by {', '.join(named)}: KiCad may report no short there on its own, so shorts were looked "
             f"for in an extra run with a clearance of {_SMALLEST_MM} mm"] if named else []
 
@@ -398,7 +403,9 @@ def drc_settings(pcb_path: str | Path, report: dict, board_text: str) -> dict[st
         if found is None:
             problem += why
         by_rule = found or []
-        hidden += zero_note(net_settings, zero)
+        if named := _zero_setters(net_settings, zero):
+            hidden.append(f"a clearance below {_SMALLEST_MM} mm is set by {', '.join(named)}: KiCad may report no short there, "
+                          "and only verify_board looks past it")
         if any(odd_local_clearance(token) for token in _LOCAL_CLEARANCE.findall(board_text)):
             hidden.append("a pad, footprint or zone has a local clearance near zero or out of range: KiCad may report no short there")
     except Exception as exc:  # noqa: BLE001 - settings that cannot be judged are never clean

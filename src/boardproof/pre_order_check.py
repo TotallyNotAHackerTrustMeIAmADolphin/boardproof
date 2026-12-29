@@ -163,12 +163,15 @@ def _schematic_check(root: Path, declared: str | None, detail: bool) -> dict[str
     if excluded := result["totals"].get("excluded_count"):
         parts.append(("warnings", f"{excluded} ERC finding(s) are excluded in the project"))
     lowered = result.get("lowered_checks") or []
-    if gone := sorted({e["check"] for e in lowered if e["kicad_default"] not in ("warning", "ignore")}):
-        parts.append(("incomplete", f"ERC check(s) that KiCad reports as errors are switched off or lowered: {', '.join(gone)}"))
-    if weak := sorted({e["check"] for e in lowered if e["kicad_default"] in ("warning", "ignore")}):
+    # ignoring pin_to_pin also drops the errors of the pin conflict map (KiCad's ERC skips the whole test)
+    errors_gone = [e["kicad_default"] not in ("warning", "ignore")
+                   or (e["check"] == "pin_to_pin" and e["severity"] == "ignore" and e["set_by"] == "project") for e in lowered]
+    if gone := sorted({e["check"] for e, lost in zip(lowered, errors_gone, strict=True) if lost}):
+        parts.append(("incomplete", f"ERC check(s) that report errors are switched off or lowered: {', '.join(gone)}"))
+    if weak := sorted({e["check"] for e, lost in zip(lowered, errors_gone, strict=True) if not lost}):
         parts.append(("warnings", f"ERC check(s) below KiCad's default: {', '.join(weak)}"))
     if not result.get("no_findings") and not parts:
-        parts.append(("warnings", "check_project has findings below ERC error level (totals)"))
+        parts.append(("warnings", "check_project has other findings, none of them an ERC error: see its totals (ERC warnings, connectivity, sheets, model paths)"))
     return _judged(parts, totals=result["totals"], lowered_checks=lowered, off_by_default=result.get("off_by_default", []),
                    **listing("erc_errors", errors, detail))
 
