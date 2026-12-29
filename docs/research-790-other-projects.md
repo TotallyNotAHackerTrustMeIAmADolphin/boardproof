@@ -26,8 +26,8 @@ schematics, boards and order files. No, as one more general KiCad MCP server tha
 - **KiCad 11 is close** (release candidate 1 on 2026-12-16). Its API now reaches the schematic editor
   and runs without a window. Boardproof supports KiCad 10 only, and an earlier measurement found our
   board reader giving wrong positions on the newer file format (`docs/research-kicad11-nightly.md`).
-- **The verifier lead has narrowed.** `kicad-mcp-pro` took up Boardproof's fixtures and merged repeated
-  DRC runs and refusal of incomplete reports the same day
+- **The verifier lead has narrowed.** `kicad-mcp-pro` opened an issue to reproduce Boardproof's fixtures
+  and on the same day merged refusal of incomplete reports and optional repeated DRC runs
   ([2070](https://github.com/oaslananka/kicad-mcp-pro/pull/2070),
   [2074](https://github.com/oaslananka/kicad-mcp-pro/pull/2074)).
 
@@ -165,9 +165,9 @@ Boardproof's licence. Running another server beside Boardproof needs neither.
 |---|---|---|
 | schematic editing | mixelpixx server, `kicad-mcp-pro`, Konnect-EDA, KiCad 11 API, or a plain agent | MIT, AGPL, closed |
 | placement | mixelpixx server, kicad-tools | MIT |
-| routing (autorouter calls) | most servers call Freerouting; Quilter and DeepPCB as services | various |
+| routing (autorouter calls) | several servers call Freerouting; Quilter and DeepPCB as services | various |
 | route finishing finders | not found | n/a |
-| verification (DRC, ERC runs) | `kicad-cli` itself and nearly all servers | n/a |
+| verification (DRC, ERC runs) | `kicad-cli` itself and the servers read | n/a |
 | verification (measured reports, the gate) | partly (question 3) | AGPL, MIT |
 | design review, simulation | kicad-happy | MIT |
 | manufacturing | mixelpixx server, `kicad-mcp-pro`, copper-kicad-mcp, KiCad jobsets | MIT, AGPL |
@@ -206,7 +206,7 @@ checked.
 
 | Announcement | Views | Posts | Likes |
 |---|---|---|---|
-| [first KiCad MCP server](https://forum.kicad.info/t/kicad-mcp-server/60704), 2025-04 | 23758 | 29 | 25 |
+| [an early KiCad MCP server](https://forum.kicad.info/t/kicad-mcp-server/60704), 2025-04 | 23758 | 29 | 25 |
 | [Claude plugin](https://forum.kicad.info/t/pcb-design-assistant-for-kicad-with-claude/71888), 2026-10 | 4255 | 36 | 30 |
 | [kicad-mcp-pro](https://forum.kicad.info/t/i-built-an-open-source-mcp-server-for-ai-assisted-kicad-workflows/68678), 2026-04 | 3679 | 31 | 17 |
 | [Agentic MCP](https://forum.kicad.info/t/kicad-agentic-mcp-an-ai-assistant-that-edits-your-board-through-kicads-own-api-and-lets-kicad-decide-whether-the-result-is-good/71403), 2026-08 | 1952 | 30 | 31 |
