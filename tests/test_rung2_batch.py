@@ -745,14 +745,27 @@ def _evals_scanners():
                         raise _Unresolvable("**keywords the scan cannot read")
                     if keyword.arg in LAUNCH_KEYED_KEYWORDS:
                         key += f" with {keyword.arg}={ast.unparse(self._expand(keyword.value, call, 0))}"
-                    elif keyword.arg in LAUNCH_PIPE_KEYWORDS \
-                            and self.resolve(ratchets._dotted(keyword.value) or "") == "subprocess.PIPE":
+                    elif keyword.arg in LAUNCH_PIPE_KEYWORDS and self._is_pipe(keyword.value):
                         key += f" with {keyword.arg}=subprocess.PIPE"
                     elif keyword.arg not in LAUNCH_KEYWORDS and not (keyword.arg == "args" and not call.args):
                         raise _Unresolvable(f"keyword {keyword.arg}= is not a reviewed launch keyword")
                 return key
             except _Unresolvable as exc:
                 return f"<no key: {exc}>"
+
+        def _is_pipe(self, value) -> bool:
+            """``subprocess.PIPE`` through a name that only imports bind where it is used: a
+            parameter or assignment shadowing the import is another value."""
+            dotted = ratchets._dotted(value)
+            if not dotted or self.resolve(dotted) != "subprocess.PIPE":
+                return False
+            for scope in reversed(self.nodes):
+                if isinstance(scope, ast.ClassDef):
+                    continue
+                kinds = {kind for kind, _ in _scope_bindings(scope, dotted.split(".")[0])}
+                if kinds:
+                    return kinds == {"import"}
+            return False
 
         def _expand(self, expr, call, depth):
             if depth > 4:
@@ -1210,13 +1223,16 @@ def test_a_launch_key_holds_its_cwd_and_refuses_other_keywords():
         "def from_file(f):\n    subprocess.Popen(['a'], stdin=f)\n"
         "def lookalike(o):\n    subprocess.Popen(['a'], stdout=o.PIPE)\n"
         "def errors():\n    subprocess.Popen(['a'], stderr=subprocess.PIPE)\n"
+        "from subprocess import PIPE as q\n"
+        "def shadowed(q):\n    subprocess.Popen(['a'], stdout=q)\n"
+        "def rebound(f):\n    subprocess = f\n    subprocess.Popen(['a'], stdout=subprocess.PIPE)\n"
     )})
     keys = {k[1]: k[3] for k, _ in found["launch"]}
     assert keys["reviewed"] == keys["as_keyword"] == "['a']"
     assert keys["in_dir"] == "['a'] with cwd=str(d)"
     assert keys["pipes"] == "['a'] with stdin=subprocess.PIPE with stdout=subprocess.PIPE"
     assert keys["aliased"] == "['a'] with stdout=subprocess.PIPE"
-    for function in ("shell", "opts", "positional", "to_file", "from_file", "lookalike", "errors"):
+    for function in ("shell", "opts", "positional", "to_file", "from_file", "lookalike", "errors", "shadowed", "rebound"):
         assert keys[function].startswith("<no key"), (function, keys[function])
 
 
