@@ -41,8 +41,8 @@
 **KiCadRoutingTools**	d7f6ed02a23fcf83	- **A board is read with the rules of the `.kicad_pro` of its own name
 **KiCadRoutingTools**	108838bc578d192d	- **KiCad says nothing about a value of the wrong JSON type in the `.k
 **KiCadRoutingTools**	867b12123784e70e	- **A class clearance that is absent, doubled or out of range (issue 6
-**KiCadRoutingTools**	208f558efb292d28	- **Which tools ask whether KiCad applies the `.kicad_pro` as written 
-**KiCadRoutingTools**	e4176145e52ce34d	- **One reader for the values of a `.kicad_dru` (issue 660).** `dru.pa
+**KiCadRoutingTools**	fd610cb65565aef6	- **Which tools ask whether KiCad applies the `.kicad_pro` as written 
+**KiCadRoutingTools**	65a84f981c9d0dc3	- **One reader for the values of a `.kicad_dru` (issue 660).** `dru.pa
 **KiCadRoutingTools**	f4d39ec5ba9e8fbc	- **What else KiCad does not apply as the `.kicad_pro` states it (issu
 **KiCadRoutingTools**	fbbd99e6ff32befd	- **Net-ID collision.** `extract_nets()` synthesises IDs on KiCad 10 b
 **KiCadRoutingTools**	5c4dc7a426bd0bcf	- **Zone blindness.** Filled copper zones are not obstacles for foreig
@@ -131,7 +131,6 @@
 **This project's own tools (open silent failures)**	f264f92a97c7275b	- Six timers are charged to the time cap, and each has a stepped-clock
 **This project's own tools (open silent failures)**	80c9e9adbb291cfe	- `register_library_asset` replaces an unparseable `fp-lib-table`/`sym
 **This project's own tools (open silent failures)**	ce8d754c8b9d6ed7	- Of 28 tools that write a KiCad file, 13 have no self-check at all an
-**This project's own tools (open silent failures)**	3b29ec48559d65bf	- `align_footprints` returns `ok` with unchanged positions (P3-11; `di
 **This project's own tools (open silent failures)**	c0c5ee4e70cb0e47	- `schematic.py` corrupts hierarchical projects (P2-07).
 **This project's own tools (open silent failures)**	333dc8431713ce3c	- Each of these looks like success, and only reloading the saved file 
 **Found building rung 1 (build ticket 09, 2026-10-11)**	8ee1a963e2aca707	- kicad_tools writes with the platform default encoding on Windows: `a
@@ -154,8 +153,8 @@
 **Found building rung 1 (build ticket 09, 2026-10-11)**	e9656640e373b096	- `add_labels` kind `power` wrote instance data that differed from `ad
 **Found building rung 1 (build ticket 09, 2026-10-11)**	66a5c10cba1c2b32	- Sheet editing (issue 84, `sheet_editing.py`; measured with kicad-cli
 **Found building rung 1 (build ticket 09, 2026-10-11)**	805f6d4f5c4f1b84	- Arranging Reference and Value (issue 221, `sheet_property_arrange.py
-**Found building rung 1 (build ticket 09, 2026-10-11)**	70e7c6f2fa29b61d	- Align and distribute (issue 90, `sheet_align.py`, on `sheet_editing.
-**Found building rung 1 (build ticket 09, 2026-10-11)**	2da728b857a8c2c2	- Overlaps and the grid (issue 95; `sheet_overlaps.py` and `sheet_grid
+**Found building rung 1 (build ticket 09, 2026-10-11)**	c27fd8c9a3b98d07	- Symbol boxes (issue 90, `sheet_align.symbol_box`): a symbol's box is
+**Found building rung 1 (build ticket 09, 2026-10-11)**	8b53c137c8efe81f	- Overlaps (issue 95; `sheet_overlaps.py`): `find_overlaps` is read-on
 **Found building rung 1 (build ticket 09, 2026-10-11)**	b4768ae2a3f73134	- House style of a schematic (issue 505; `sheet_style.py`, tool `check
 **Found building rung 1 (build ticket 09, 2026-10-11)**	cc4f94507f7ec8a3	- `find_overlaps` kind `outside_page` (issue 220; `sheet_overlaps.py`,
 **Found building rung 1 (build ticket 09, 2026-10-11)**	cff9c4458cf4431a	- `find_overlaps` kinds `label_over_own_symbol` and `text_hidden_behin
@@ -183,7 +182,7 @@
 **Found building rung 1 (build ticket 09, 2026-10-11)**	7f1aacc292cd45ba	- Symbol properties (issue 120, `sheet_editing.set_properties`; read f
 **Found building rung 1 (build ticket 09, 2026-10-11)**	3efed111c7453754	- `part_spans_sheets` skips references starting with `#` (issue 514, m
 **Found building rung 1 (build ticket 09, 2026-10-11)**	e8bd930d3f919186	- `set_properties` skips a conflicting item and applies the rest (issu
-**Found building rung 1 (build ticket 09, 2026-10-11)**	cefe6daf19f19f19	- Telling every pin apart in a netlist comparison (issue 514 for `set_
+**Found building rung 1 (build ticket 09, 2026-10-11)**	f82769a343a844a8	- Telling every pin apart in a netlist comparison (issue 514 for `set_
 **Found building rung 1 (build ticket 09, 2026-10-11)**	0fa4c24e1afefdff	- Symbol flags in_bom, dnp and on_board (issue 273, `sheet_flags.set_s
 **Found building rung 1 (build ticket 09, 2026-10-11)**	1cf2d3250196d5d8	- Renaming nets and references across a sheet tree (issue 96, `sheet_r
 **Found building rung 1 (build ticket 09, 2026-10-11)**	297a8ec262540876	- Replacing a placed symbol by another lib_id (issue 112, `sheet_editi
@@ -202,15 +201,15 @@
 **First rung-2 measurement (2026-10-11, KRT 0.22.0, unofficial: dirty tree)**	07ad3ed01383366d	- `pic_programmer` stripped and prepared, five attempts: 0 of 5 gate P
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	8da8a0aec86556cf	- Rung 1 through the tools: input floor FAIL (26 unconnected, 0 errors
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	467716a4fe18f137	- `place_footprints` and the other placement tools take BOARD-LOCAL mi
-**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	3079c930f46532a8	- **Edge anchoring, locked footprints and the inside-the-outline guara
-**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	10c8f59f9409b4ac	- **A courtyard must enclose every pad (issue 228).** Footprints adopt
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	eac9cdc05ddbd31b	- **Locked footprints and the inside-the-outline guarantee (issue 133)
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	b41d7e469a3ec6b7	- **A courtyard must enclose every pad (issue 228).** Footprints adopt
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	5bc0478274aca57d	- **A pad's copper is not its `(at)` and `(size)` (issue 543).** Measu
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	da45b59d556e96d3	- **How far a pad reaches is asked in one place (issue 603, `raw_geome
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	06165e705fbdb6a1	- **A reader takes the copper that is surely there or all copper that 
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	68ff0aa8bfba49a4	- **The placement hull counts every padstack layer (issue 601, `placem
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	f6a77f1274dddcb8	- **Which copper layers a pad is on is asked in one place (issue 617, 
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	a96f705ab44fd9ed	- **A zone's `(layers ...)` is read as an unplated pad's (issue 644, `
-**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	9fe770903f1e54ae	- **KiCad takes a copper row of the layer table by its place, not by i
+**First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	3fb24f8a9c765eed	- **KiCad takes a copper row of the layer table by its place, not by i
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	49791f5d834465b5	- **What the missing line width did to the neck judgement (issue 603).
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	e030b24b28737d53	- **Library silkscreen is measured, not trusted (issue 275).** A peer 
 **First rung-1 measurement and tool facts (2026-10-11, KRT 0.22.0, unofficial)**	92b95abf7365bb3a	- **Symbol flags against footprint attributes (issue 290).** KiCad's p
@@ -286,7 +285,6 @@
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	704a6a71440edab9	- Embedded library symbols go stale, and `refresh_lib_symbols` brings 
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	ecd365c2dc9ccc64	- KiCad's ERC does not report every library change that a sheet draws 
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	480336d7b49c4df8	- A library symbol that `extends` another is embedded by every tool th
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	30c323182b6937f7	- **Snap grid anchor of `snap_footprints_to_grid` (issue 135; measured
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	7933b53e2aab12c7	- **`check_bom_against_lcsc` (issue 123) reads stage and package from 
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	b018438e0cc8dc4c	- **`check_bom_against_lcsc` compares part number fields and Datasheet
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	8dbb46b78d0293b5	- **A sheet we write has KiCad's own layout since issue 194; measured,
@@ -295,8 +293,8 @@
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	16f917c0b9fed2a3	- **Measured clearance per net-class pair (issue 360, research 358; ki
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	ce0dbb58af9a6b11	- **Fab rules in the `.kicad_dru` (issue 73, `fab_rules.py`; kicad-cli
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	566d0861318b110f	- **Pair clearance rules between net classes, and what KiCad does with
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	73f2473f757aa2fa	- **Keepout zones and slots (issue 132; measured with kicad-cli 10.0.7
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	fe8d4c0da736bb65	- **What Freerouting honours of the board's rules, and what the placem
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	fd38803f81659d55	- **Keepout zones and slots (issue 132; measured with kicad-cli 10.0.7
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	25e90dc8e2995aaa	- **What Freerouting honours of the board's rules, and what the placem
 ### Decoupling placement check (issue 26, formerly build ticket 115)	0fcf5d0bef937e17	- **`check_decoupling_placement` (verification toolset, read-only, `sr
 ### Decoupling placement check (issue 26, formerly build ticket 115)	15b2929c673cac80	- **Connector pin labels (issue 521, `src/boardproof/connector_pin_lab
 ### Decoupling placement check (issue 26, formerly build ticket 115)	e5cecfdc9ecad985	- **`score_part_rotations` (placement toolset, read-only, issue 545; `
@@ -353,10 +351,10 @@
 ### Decoupling placement check (issue 26, formerly build ticket 115)	c972fcd90aaab330	- **Open links before and after a write (issue 610; `src/boardproof/ne
 ### Decoupling placement check (issue 26, formerly build ticket 115)	1d708d8b991a7c26	- **`propose_track_cleanup` / `confirm_track_cleanup` (routing toolset
 ### Decoupling placement check (issue 26, formerly build ticket 115)	950e757910889b63	- **`report_critical_nets` (verification toolset, read-only, issue 299
-### Decoupling placement check (issue 26, formerly build ticket 115)	c57b973488a3725f	- **Test points and the other placement tools (issue 573, `tests/test_
+### Decoupling placement check (issue 26, formerly build ticket 115)	fc12c00204d9cf23	- **Test points and the other placement tools (issue 573, `tests/test_
 ### Decoupling placement check (issue 26, formerly build ticket 115)	f4b4ac2a648c47e6	- **`propose_testpoint_placement` / `confirm_testpoint_placement` (pla
 ### Decoupling placement check (issue 26, formerly build ticket 115)	82a09617047bea1a	- **`check_testpoint_distances` (verification toolset, read-only, issu
-### Decoupling placement check (issue 26, formerly build ticket 115)	713772c3224d63d4	- **The test point rule in the `.kicad_dru` (issue 667, `src/boardproo
+### Decoupling placement check (issue 26, formerly build ticket 115)	a7f3715955c32e4a	- **The test point rule in the `.kicad_dru` (issue 667, `src/boardproo
 ### Decoupling placement check (issue 26, formerly build ticket 115)	720ebc2d0ef91267	- **Two names, one constraint (issue 671; kicad-cli 10.0.9, `tests/tes
 ### Decoupling placement check (issue 26, formerly build ticket 115)	0a791762fba4bfad	- **`find_alignment_offsets` (verification toolset, read-only, issue 3
 ### Decoupling placement check (issue 26, formerly build ticket 115)	99960480540c6d2a	- **`report_track_bundles` (verification toolset, read-only, issue 313

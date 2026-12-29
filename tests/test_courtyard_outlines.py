@@ -198,7 +198,7 @@ def test_every_caller_of_the_collision_check_passes_the_board():
                 seen += 1
                 if len(node.args) < needed[name]:
                     short.append(f"{source.name}:{node.lineno}")
-    assert seen >= 10 and not short, short
+    assert seen >= 8 and not short, short
 
 
 @pytest.mark.parametrize("sag", [None, 5e-4])

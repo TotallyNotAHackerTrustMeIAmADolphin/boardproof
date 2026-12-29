@@ -1,4 +1,4 @@
-"""place_footprints and place_footprints_at_edge refuse what a spec asks and the tool would not do (issue 559, problem 1)."""
+"""place_footprints refuses what a spec asks and the tool would not do (issue 559, problem 1)."""
 
 from __future__ import annotations
 

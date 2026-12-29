@@ -76,11 +76,9 @@ propose_board_title_block	proposed: the DRC before and after shows nothing new	a
 propose_bundle_pitch	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_connector_pin_labels	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_create_group	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_dangling_copper_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_decoupling_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_fab_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_group_lock	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_guided_route	proposed	a DRC report without ignored_checks counts as none ignored (follow-up 784); else an ignored check is set to warning on a scratch copy, a rule with severity ignore refuses, silk and footprint checks that copper cannot change are exempt	code
 propose_input_preparation	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_jog_straightening	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
@@ -90,7 +88,6 @@ propose_library_footprint_update	proposed or nothing to do	not examined: a propo
 propose_library_model_paths	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_library_pad_sizes	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_library_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_move_group	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_move_region	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_orphan_footprint_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_pad_stitching_vias	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
@@ -98,7 +95,6 @@ propose_passive_placement	proposed or nothing_to_do	an ignored check outside pla
 propose_placement_optimization	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_pour_step	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_reference_text_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_remove_graphic_items	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_rename_project	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_rename_property	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_route_with_freerouting	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read

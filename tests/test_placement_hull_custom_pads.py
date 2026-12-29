@@ -73,7 +73,7 @@ def test_an_unmeasurable_footprint_does_not_refuse_unrelated_references(tmp_path
     assert [p.reference for p in parts] == ["C1", "C2"]
     assert _fns()["propose_autoplacement"](path, ["C1", "C2"]).get("code") != "footprint_unmeasurable"
     refused = _fns()["propose_autoplacement"](path, ["C2", "C3"])
-    assert refused["code"] == "footprint_unmeasurable"
+    assert refused["code"] == "unreadable_geometry" and "C3" in str(refused), refused
 
 
 def _rot(origin: tuple[float, float], angle_deg: float, local: tuple[float, float]) -> tuple[float, float]:
