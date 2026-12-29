@@ -98,8 +98,12 @@ class LCSCProvider:
                 "This endpoint is currently unreliable behind Akamai bot protection for non-browser "
                 "clients -- see the module docstring."
             )
-        result = payload.get("result") or {}
-        rows = result.get("productList") or result.get("dataList") or result.get("list") or []
+        result = payload.get("result")
+        keys = ("productList", "dataList", "list")
+        lists = [result[k] for k in keys if isinstance(result.get(k), list)] if isinstance(result, dict) else []
+        if not lists:  # issue 799: an answer that cannot be read is no "nothing matched"
+            raise LCSCSearchError(f"LCSC search returned success without a product list (none of {', '.join(keys)})")
+        rows = next((found for found in lists if found), [])
         return [self._parse_row(row) for row in rows]
 
     @staticmethod
@@ -116,7 +120,7 @@ class LCSCProvider:
             provider="lcsc",
             source="scrape",
             distributor="LCSC",
-            stock_qty=row.get("stockNumber") or row.get("stockCount"),
+            stock_qty=row.get("stockNumber") if row.get("stockNumber") is not None else row.get("stockCount"),
             price_breaks=price_breaks,
             datasheet_url=row.get("pdfUrl") or row.get("productPdfUrl"),
             lcsc_id=row.get("productCode"),

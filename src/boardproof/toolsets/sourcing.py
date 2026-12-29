@@ -440,6 +440,9 @@ def build(mcp: MCPServer) -> list[str]:
             # Surfaced, not folded into `status`: an unindexed part is a gap
             # in JLCPCB tier coverage, not a failure of the search itself.
             response["jlcpcb_lookup"] = jlcpcb_report
+            if jlcpcb_report["status"] == "unavailable":  # issue 799: that lookup did not run
+                response["status"] = "incomplete"
+                response["reason"] = f"the JLCPCB tier of {len(page)} part(s) was not looked up: {jlcpcb_report['reason']}"
 
         serialized_len = len(str(response))
         if serialized_len > CHARACTER_LIMIT:
@@ -648,6 +651,19 @@ def build(mcp: MCPServer) -> list[str]:
         often fails; then stock is unknown with provider_errors, not zero, and after 3 failed searches in
         a row the rest are not queried. Without include_stock no network call is made and stock is unknown.
 
+        status is ok only when every part asked for was checked (every name in references, else every placed part),
+        at least one was, and the sheet tree and the local index were read; ok says nothing about findings.
+        Otherwise status is incomplete and ok false: parts_not_checked names each part with its reason and reason
+        counts them; the lines stay. Not checked are: a named reference that is not in the project, a named
+        power, off-board or DNP symbol (without references these are left out on purpose, under skipped), a symbol
+        without a library id, units that disagree, two LCSC numbers or an LCSC field with another value and no
+        number, a numbered line when the local index cannot be read, and with include_stock=true every line without a
+        known stock figure (every provider failed, none registered, over max_stock_lookups, no figure, no number).
+        Without include_stock a part whose LCSC field is empty or absent is a warning, not incomplete, so ok does not
+        mean that every part has an order number: lines_without_lcsc_number at the top counts the lines without one;
+        report it. Never report
+        a part under parts_not_checked as checked.
+
         This reports; unknown means no data, and a result with no error line is not a statement that
         the BOM can be built. Refusals: invalid_spec, file_not_found, parent_not_in_tree, root_not_found,
         sheet_tree_incomplete, pcb_unreadable.
@@ -843,6 +859,7 @@ def build(mcp: MCPServer) -> list[str]:
             "(every provider failed or none is registered: zero items says nothing "
             "about whether the part exists). On partial or provider_error the result "
             "names a fallback (lookup_jlcpcb_part_tiers, the local JLCPCB tier index). "
+            "status is incomplete when the local tier index could not be read, so the tier of no item was looked up. "
             "Items are stamped with the JLCPCB tier from that index; jlcpcb_lookup.index "
             "names the index used (commit, date or a note that none is recorded, part count), "
             "the same block lookup_jlcpcb_part_tiers returns."
@@ -1029,6 +1046,10 @@ def build(mcp: MCPServer) -> list[str]:
             "Offline: stage and package fit use only the shipped index; a part that is not in it has "
             "stage unknown (not Extended) and fit unknown. Fit compares package family, pin count and imperial passive size only; "
             "wide, exposed-pad and connector packages come back unknown. It does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match). "
+            "status is ok only when every part asked for was checked; otherwise it is incomplete (ok false) with "
+            "parts_not_checked and reason (for example a named reference that is not there or is left out, or with "
+            "include_stock=true a line without a known stock figure): never report those parts as checked. ok does not mean "
+            "that every part has an order number: report lines_without_lcsc_number. "
             "A part number field (MPN, Part and aliases) proven to name another part than the LCSC number is an ERROR line; "
             "a difference that is not proven, or no catalogue part number, is unknown, and a generic Part value is not judged. A lcsc.com "
             "Datasheet link with another C-number, and (with pcb_path) disagreeing alias fields on a board footprint, are "

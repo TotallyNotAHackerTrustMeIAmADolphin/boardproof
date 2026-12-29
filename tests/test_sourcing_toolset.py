@@ -7,10 +7,13 @@ any real network call or credentials.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof.sourcing import PROVIDER_REGISTRY, PartResult
+from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.sourcing.registry import _dedupe
 from boardproof.toolsets import sourcing as sourcing_toolset
 
@@ -663,3 +666,13 @@ def test_search_parts_shows_the_same_index_block_as_lookup_jlcpcb_part_tiers():
     assert block == tiers["index"]
     assert block["commit"] and block["total_parts"] == len(jlc.load_index())
     assert " ".join(tool.description.split()).count("jlcpcb_lookup.index") == 1
+
+
+def test_search_parts_is_incomplete_when_the_tier_lookup_did_not_run(monkeypatch):
+    """Issue 799: without the local index no tier was looked up, so the answer is not ok."""
+    monkeypatch.setattr(jlc, "_INDEX_CACHE", None)
+    monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
+    PROVIDER_REGISTRY.register(_FakeProvider([_part("R1"), _part("R2")]))
+    result = _build_and_get_fns(MCPServer("test"), sourcing_toolset)["search_parts"]("resistor")
+    assert result["status"] == "incomplete" and result["count"] == 2
+    assert result["reason"].startswith("the JLCPCB tier of 2 part(s) was not looked up")

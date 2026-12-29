@@ -224,9 +224,11 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
 
 def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, board: Any = None) -> dict[str, Any]:
     result = _once("bom", lambda: bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb), board_root=board))
-    if result.get("ok") is not True:
+    if "lines" not in result:
         return _item("incomplete", [f"the BOM check did not run: {result.get('reason')}"])
     parts: list[tuple[str, str]] = []
+    if result.get("ok") is not True:
+        parts.append(("incomplete", str(result.get("reason"))))
     if result["sheet_problems"]:
         parts.append(("incomplete", "the sheet tree is incomplete: " + "; ".join(result["sheet_problems"])))
     if not result["line_count"]:
@@ -857,11 +859,25 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
                    ignored="dates, and the name and GUID of the Gerber project id")
 
 
+# Issue 799: these are named, not only counted.
+_NAMED_KEYS = (("lcsc_from_overrides", "part number(s) from lcsc_overrides, not from the schematic"),
+               ("bom_not_in_cpl", "in the BOM but not in the placement file"), ("cpl_not_in_bom", "in the placement file but not in the BOM"))
+
+
+def _named_parts(export: dict[str, Any]) -> list[tuple[str, str]]:
+    out = []
+    for key, what in _NAMED_KEYS:
+        if rows := export.get(key):
+            names = ", ".join((row["reference"] if isinstance(row, dict) else row) or "(none)" for row in rows)
+            out.append(("warnings", f"{len(rows)} {what} ({key}): {names}"))
+    return out
+
+
 def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any]:
     status = export.get("status")
     if status != "ok":
-        return _item("incomplete", [f"the export answered {status}: {export.get('reason') or '; '.join(export.get('errors') or []) or 'no reason given'}"],
-                     export=export)
+        failed = f"the export answered {status}: {export.get('reason') or '; '.join(export.get('errors') or []) or 'no reason given'}"
+        return _judged([("incomplete", failed), *_named_parts(export)], export=export)
     parts: list[tuple[str, str]] = [("incomplete", p) for p in fresh["problems"]]
     kinds = {kind for copies in fresh["files"].values() for _, kind, _ in copies}
     for kind, what in (("gerber", "Gerber"), ("drill", "drill")):
@@ -870,8 +886,8 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
     for key, what in (("gerbers", "Gerber zip"), ("bom", "BOM"), ("placement", "placement file")):
         if not export.get(key) or not Path(export[key]).is_file():
             parts.append(("incomplete", f"the export wrote no {what}"))
-    for key, what in (("bom_not_in_cpl", "in the BOM but not in the placement file"), ("cpl_not_in_bom", "in the placement file but not in the BOM"),
-                      ("part_number_conflicts", "part number conflict(s)"), ("lcsc_overrides_unmatched", "lcsc_overrides without a part"),
+    parts += _named_parts(export)
+    for key, what in (("part_number_conflicts", "part number conflict(s)"), ("lcsc_overrides_unmatched", "lcsc_overrides without a part"),
                       ("spreadsheet_formula_values", "value(s) a spreadsheet reads as a formula")):
         if export.get(key):
             parts.append(("warnings", f"{len(export[key])} {what} ({key})"))
