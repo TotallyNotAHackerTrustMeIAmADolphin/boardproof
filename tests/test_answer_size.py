@@ -469,3 +469,20 @@ def test_every_section_the_size_guard_cut_says_so_itself_and_no_other(answers: P
     assert section[cut_key]["cut"] == {"items": {"shown": len(section["items"]), "total": 400}}
     assert "all_listed" not in section and "returned" not in section and section["total"] == 400
     assert out["whole"] == view["whole"]  # a section without a cut has no entry and keeps its claims
+
+
+def test_a_change_during_the_run_is_said_once_in_every_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = tmp_path / "board" / "b.kicad_pcb"
+    copy_fixture(RUNG1.parent, pcb.parent)
+    shutil.copy(RUNG1, pcb)
+    stamps = iter(range(100))
+    monkeypatch.setattr(pre_order_check, "_snapshot", lambda *_a: [(str(next(stamps)), "p")])
+    monkeypatch.setattr(verify_board, "verify_board", partial(verify_board.verify_board, drc=_clean_drc, refill=_touch_refill))
+    monkeypatch.setattr(pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"})
+
+    out = pre_order_check.run_pre_order_check(pcb, tmp_path / "order", parity="not_applicable", parity_reason="test",
+                                              detail=True, also_short=True)
+
+    for items in (out["items"], out["_short_items"]):
+        for name, item in items.items():
+            assert sum("changed during the run" in reason for reason in item["reasons"]) == 1, name

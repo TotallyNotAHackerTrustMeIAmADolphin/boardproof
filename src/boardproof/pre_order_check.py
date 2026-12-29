@@ -993,8 +993,8 @@ def run_pre_order_check(
     also_short: bool = False,
 ) -> dict[str, Any]:
     """Run every item once and return them with the worst state on top (see the module docstring). ``also_short`` (the MCP
-    tool, with ``detail=True``): the result also holds, under ``_SHORT``, the items formatted with ``detail=False`` from the
-    same run of each check."""
+    tool, with ``detail=True``): the result also holds, under ``_SHORT``, the items formatted with ``detail=False``. The
+    checks run once for both (``_once``); comparing the order files and reading file names happens once for each."""
     from boardproof.toolsets import manufacturing
 
     pcb, out = Path(pcb_path), Path(output_dir)
@@ -1012,8 +1012,6 @@ def run_pre_order_check(
             pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path, progress=progress, time_limit_s=time_limit_s)))
         return _with(_board_gate(graded, detail), _once("parity", lambda: _parity_part(pcb, root, parity, parity_reason)))
 
-    record = _RAN.set({} if also_short else None)
-    board_gate = _guarded(lambda: grade(detail))
     export: dict[str, Any] = {}
 
     def build() -> dict[str, Any]:
@@ -1056,7 +1054,9 @@ def run_pre_order_check(
                 order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
         }
 
+    record = _RAN.set({} if also_short else None)
     try:
+        board_gate = _guarded(lambda: grade(detail))
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
         items = build_items(detail, board_gate)
     finally:
@@ -1066,7 +1066,7 @@ def run_pre_order_check(
     if not unchanged:
         why = ("the project's files changed during the run: the items may describe different boards, run it again" if changed or before != after
                else "the project's files could not be hashed, so a change during the run would go unseen")
-        for item in [*items.values(), *short.values()]:
+        for item in {id(i): i for i in [*items.values(), *short.values()]}.values():  # order_files is one dict in both
             item["state"] = worst([item["state"], "incomplete"])
             item["reasons"].insert(0, why)
     states = {name: item["state"] for name, item in items.items()}
