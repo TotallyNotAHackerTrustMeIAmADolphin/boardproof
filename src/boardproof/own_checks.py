@@ -245,9 +245,13 @@ def _ignored_rows(pcb: Path, emit: Callable[[dict], None]) -> None:
             row(_FILTERS, status="not_read", reason="no schematic beside the board")
             left.remove(_FILTERS)
         classes = (data.get("net_settings") or {}).get("classes") or []
-        if _TUNING in left and not any(c.get("tuning_profile") for c in classes):
-            emit(_nothing_judged(_TUNING, KICAD_OFF, "no net class names a tuning profile"))
+        named = {c.get("tuning_profile") for c in classes} - {None, ""}
+        defined = {p.get("profile_name") for p in (data.get("tuning_profiles") or {}).get("tuning_profiles_impedance_geometric") or []}
+        if _TUNING in left and not named & defined:
+            why = "a net class names a tuning profile that the project does not define" if named else "no net class names a tuning profile"
+            emit(_nothing_judged(_TUNING, KICAD_OFF, why, unread=bool(named)))
             left.remove(_TUNING)
+        undefined = sorted(named - defined) if _TUNING in left else []
         if not left:
             return
         # kicad-cli reports no parity finding, with exit code 0, for a schematic it cannot read: proven as the gate proves it
@@ -295,6 +299,7 @@ def _ignored_rows(pcb: Path, emit: Callable[[dict], None]) -> None:
             continue
         places = [{"where": _finding_place(v)} for v in findings[check] if v.get("severity") != "exclusion"]
         gap = _gap("KiCad stopped at its limit, so there are more" if check in cut else None,
+                   f"not defined in the project: the tuning profile(s) {', '.join(undefined)}" if check == _TUNING and undefined else None,
                    f"the schematic comparison is not proven: {'; '.join(doubts)}" if check == _FILTERS and doubts else None)
         _emit_found(emit, check, KICAD_OFF, places, [], gap)
 
@@ -355,7 +360,10 @@ def _tidy_part(check: str, pcb: Path) -> dict:
         _refused(r)
         if check in r["checks"]:
             done = r["checks"][check]
-            gap = None if done["status"] != "incomplete" and check not in [m["check"] for m in r["not_measured"]] else "in part"
+            # a count only from a check that says it found something or nothing; every other word judged nothing
+            if done["status"] not in ("findings", "none_found"):
+                return {"tidy": check, "gap": f"nothing was judged ({done['status']})"}
+            gap = "in part" if check in [m["check"] for m in r["not_measured"]] else None
             return {"tidy": check, "count": done["count"], "gap": gap}
         return {"tidy": check, "gap": "not measured"}
     except Exception as exc:  # noqa: BLE001 - said, never as none

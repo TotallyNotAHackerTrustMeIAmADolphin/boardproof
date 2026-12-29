@@ -466,7 +466,8 @@ def test_an_excluded_finding_is_left_out_and_a_capped_kind_says_more(tmp_path: P
 
 def test_only_what_the_raised_tuning_check_adds_is_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = vias.board(tmp_path)
-    _severities(pcb, lambda d: d["net_settings"]["classes"][0].update(tuning_profile="P"))
+    _severities(pcb, lambda d: (d["net_settings"]["classes"][0].update(tuning_profile="P"), d.update(
+        tuning_profiles={"tuning_profiles_impedance_geometric": [{"profile_name": "P"}]})))
     monkeypatch.setattr(own_checks.rule_files, "problem", lambda *_a, **_k: None)
     old, new = _finding("track_width", "board minimum"), _finding("track_width", "profile")
     _fake_drc(monkeypatch, {"violations": [old]}, {"violations": [old, new, _finding("clearance", "other")]})
@@ -576,3 +577,45 @@ def test_the_worker_gets_the_folder_the_caller_named(tmp_path: Path, monkeypatch
     _child(monkeypatch, f"import sys; open({str(seen)!r},'w').write(sys.argv[1])")
     _finish(link / pcb.name, {"kinds": []} | {own_warnings.KEY: {"kinds": []}})
     assert seen.read_text() == str(link / pcb.name)
+
+
+@pytest.mark.parametrize("status", ["nothing_checked", "not_measured", "incomplete"])
+def test_a_tidiness_check_that_judged_nothing_gives_no_count(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
+    from boardproof import board_tidiness
+
+    monkeypatch.setattr(board_tidiness, "report_board_tidiness", lambda *_a, **_k: {
+        "status": status, "checks": {"detours": {"status": status, "count": 0}}, "not_measured": []})
+    part = own_checks._tidy_part("detours", Path("b"))
+    row = own_checks._tidiness_row([part], None)
+    assert "count" not in part and row["status"] == "partly_read" and row["counts"] == {}, row
+
+
+def test_an_empty_board_has_no_tidiness_count(tmp_path: Path) -> None:
+    pcb = passive.board(tmp_path)
+    parts = [own_checks._tidy_part(c, pcb) for c in own_checks.TIDY_HERE]
+    assert not [p for p in parts if "count" in p], parts
+
+
+@pytest.mark.parametrize(("profiles", "status"), [([], "partly_read"), ([{"profile_name": "P"}], "partly_read")])
+def test_a_tuning_profile_that_is_not_defined_is_never_without_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                       profiles: list, status: str) -> None:
+    pcb = vias.board(tmp_path)
+    _severities(pcb, lambda d: (d["net_settings"]["classes"].extend(
+        [{**d["net_settings"]["classes"][0], "name": n, "tuning_profile": n} for n in ("P", "Q")]),
+        d.update(tuning_profiles={"tuning_profiles_impedance_geometric": profiles})))
+    monkeypatch.setattr(own_checks.rule_files, "problem", lambda *_a, **_k: None)
+    _fake_drc(monkeypatch, {})
+    row = _ignored(pcb)["tuning_profile_track_geometries"]
+    assert row["status"] == status and "not define" in row["reason"] and "count" not in row, row
+    assert "nothing_recognised" not in row
+
+
+def test_the_workers_group_is_ended_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof.routers import kicad_placer_tools
+
+    real, killed = kicad_placer_tools._kill_tree, []
+    monkeypatch.setattr(kicad_placer_tools, "_kill_tree", lambda child: (killed.append(child.pid), real(child)))
+    _child(monkeypatch, "import time; time.sleep(600)")
+    with own_checks.Run(passive.board(tmp_path)) as run:
+        run.cancel()
+    assert len(killed) == 1, killed
