@@ -86,6 +86,7 @@ def test_copper_past_the_outline_has_its_own_sentence_and_a_stale_pour_is_said(t
     said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers, stored_fill=stale))
     assert "cutting the board will cut this copper" in _one(said, "ON or PAST the board outline")
     assert "a refill would change it" in _one(said, "closer to the board edge")
+    assert "a refill would change it" not in _text(owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers)))
 
 
 # --------------------------------------------------------------------------- a board with every kind
@@ -115,7 +116,7 @@ def test_every_listed_kind_is_one_sentence_of_the_list_of_verify_board(tmp_path:
     result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
     said = result["tell_the_owner"]
     assert "clearance" in _one(said, "switched off in the project settings")
-    looser = _one(said, "looser than the limits of JLCPCB (assumed, another fab may differ)")
+    looser = _one(said, "looser than the limits of JLCPCB (assumed, with 1 oz copper; another fab may differ)")
     assert "clearance_mm 0.05 mm" in looser and "edge_clearance_mm 0.01 mm" in looser
     assert " mm instead of 1.0 mm" in _one(said, "narrower than their net class")
     _one(said, "did not run the schematic check (ERC)", "part number")
@@ -214,3 +215,49 @@ def test_a_part_that_fails_is_said_and_the_verdict_stays(tmp_path: Path, monkeyp
 def test_a_board_that_could_not_be_graded_says_that_nothing_is_known(tmp_path: Path) -> None:
     result = verify_board.verify_board(tmp_path / "gone.kicad_pcb", parity="not_applicable", parity_reason="x")
     _one(result["tell_the_owner"], "could not grade the board")
+
+
+def _graded(**changed) -> dict:
+    return {"runs": 1, "parity": {"status": "required"}, "lowered_checks": [], "rule_loosening": {"status": "none_found"},
+            "under_width": {"status": "checked", "items": []}, own_warnings.KEY: {"kinds": []}} | changed
+
+
+def _said(**changed) -> dict:
+    return owner_report.section(owner_report.gate_entries(_graded(**changed)))
+
+
+def test_a_stale_pour_a_net_difference_a_loosened_rule_and_what_was_not_read_are_said() -> None:
+    _one(_said(stored_fill={"findings": ["stored fill: zone A is stale"]}), "out of date", "zone A")
+    _one(_said(net_differences=[{"kind": "segment", "uuid": "u1"}]), "does not give that copper", "segment u1")
+    loosened = {"status": "loosened", "summary": {"loosened": 1, "unproven": 0},
+                "changes": [{"area": "netclass", "subject": "Default", "before": 0.2, "after": 0.1}]}
+    _one(_said(rule_loosening=loosened), "1 rule setting(s) were loosened", "netclass Default 0.2 -> 0.1")
+    _one(_said(lowered_checks=None), "switched off could not be read")
+    _one(_said(parity={"status": "not_applicable", "reason": "why"}), "were not compared", "why")
+
+
+def test_a_severity_of_a_custom_rule_is_not_said_to_switch_the_check_off() -> None:
+    said = _said(lowered_checks=[{"check": "clearance", "severity": "ignore", "set_by": 'rule "hv only"'}])
+    assert 'rule "hv only" sets clearance to ignore' in _one(said, "conditions match")
+    assert "switched off" not in _text(said)
+
+
+def test_a_capped_kind_is_a_lower_bound_and_an_unrun_comparison_is_named_first() -> None:
+    finding = {"type": "clearance", "description": "d", "items": []}
+    assert "at least 1 error(s)" in _one(_said(violations=[finding], list_complete=False), "clearance")
+    reasons = ["a " * 30, "b " * 30, "c " * 30, "the schematic could not be read"]
+    assert "the schematic could not be read" in _one(_said(incomplete_reasons=reasons), "could not certify")
+
+
+def test_the_pre_order_list_says_that_the_schematic_was_not_compared(tmp_path: Path) -> None:
+    item = {"state": "incomplete", "reasons": ["verify_board did not compare the board with x.kicad_sch: other name"]}
+    said = owner_report.for_pre_order(_graded(), {"board_gate": item}, tmp_path / "gone.kicad_pcb", "jlcpcb",
+                                      owner_report.own_layers)
+    _one(said, "did not compare the board with x.kicad_sch")
+
+
+def test_the_size_guard_that_cuts_other_lists_to_a_few_leaves_the_whole_list(tmp_path: Path) -> None:
+    said = owner_report.section([f"sentence {n}." for n in range(14)])
+    complete = {"verdict": "FAIL", "tell_the_owner": said, **{k: ["x" * 2000] * 50 for k in "abc"}}
+    answer = output_detail.limited(complete, project=tmp_path)
+    assert len(answer["a"]) < 14 and answer["tell_the_owner"] == said

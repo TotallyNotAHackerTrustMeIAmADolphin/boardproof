@@ -43,8 +43,13 @@ def _cut(text: str, where: str) -> str:
     return f"{text[:MAX_SENTENCE - len(where) - 40].rstrip()} [cut here; the full text is in {where}]."
 
 
-def _listed(items: Iterable[str], limit: int, where: str) -> str:
-    items = [str(i) if len(str(i)) <= MAX_ITEM else str(i)[:MAX_ITEM] + "..." for i in items]
+def _short(text: str, limit: int) -> str:
+    """``text`` cut at a word, and said to be cut."""
+    return text if len(text) <= limit else f"{text[:limit].rsplit(' ', 1)[0]} [cut]"
+
+
+def _listed(items: Iterable[str], limit: int, where: str, size: int | None = None) -> str:
+    items = [_short(str(i), size or MAX_ITEM) for i in items]
     more = f" and {len(items) - limit} more (in {where})" if len(items) > limit else ""
     return ", ".join(items[:limit]) + more
 
@@ -84,7 +89,8 @@ def _by_type(findings: Iterable[dict]) -> list[tuple[str, list[dict]]]:
 def _violations(result: dict) -> list[str]:
     groups = _by_type(v for v in result.get("violations") or []
                       if v.get("type") not in _PARITY and not _COSMETIC.match(str(v.get("type"))))
-    out = [f"KiCad reports {len(found)} error(s) of kind {kind}, for example {str(found[0].get('description', '?'))[:MAX_ITEM]}: "
+    count = "at least " if result.get("list_complete") is False else ""  # KiCad stops a kind at its cap
+    out = [f"KiCad reports {count}{len(found)} error(s) of kind {kind}, for example {str(found[0].get('description', '?'))[:MAX_ITEM]}: "
            f"{_listed(map(_finding_place, found), PLACES, 'violations')}; the board breaks its own design rules there."
            for kind, found in groups[:MAX_TYPES]]
     if rest := groups[MAX_TYPES:]:
@@ -143,6 +149,8 @@ def _lowered(result: dict) -> list[str]:
     if lowered is None:
         return ["Which KiCad checks the project switched off could not be read, so faults may be hidden."]
     real = [e for e in lowered if not _COSMETIC.match(str(e.get("check")))]
+    by_rule = [e for e in real if e.get("set_by") != "project"]
+    real = [e for e in real if e.get("set_by") == "project"]
     out = []
     for names, sentence in (
         ([e["check"] for e in real if e.get("severity") == "ignore"],
@@ -152,6 +160,10 @@ def _lowered(result: dict) -> list[str]:
     ):
         if names:
             out.append(f"{len(names)} KiCad board check(s) {sentence}: {_listed(names, MAX_NAMES, 'lowered_checks')}.")
+    if by_rule:
+        rules = (f"{e.get('set_by')} sets {e.get('check')} to {e.get('severity')}" for e in by_rule)
+        out.append(f"{len(by_rule)} severity setting(s) of custom rules lower a check for whatever their conditions match, which "
+                   f"was not looked at: {_listed(rules, PLACES, 'lowered_checks')}; faults there may go unreported or count less.")
     return out
 
 
@@ -192,8 +204,9 @@ def _not_certified(result: dict) -> list[str]:
     reasons = [r for r in result.get("incomplete_reasons") or [] if not str(r).startswith("the copper check ")]
     if not reasons:
         return []
+    reasons = sorted(reasons, key=lambda r: not re.search("schematic|parity", str(r)))  # an unrun comparison is never "more"
     return [_cut(f"verify_board could not certify the board for {len(reasons)} reason(s): "
-                 f"{_listed(reasons, PLACES, 'incomplete_reasons')}.", "incomplete_reasons")]
+                 f"{_listed(reasons, PLACES, 'incomplete_reasons', 2 * MAX_ITEM)}.", "incomplete_reasons")]
 
 
 def _own(result: dict) -> list[str]:
@@ -231,7 +244,7 @@ def gate_entries(result: dict) -> list[str]:
 
 
 def _fab_name(manufacturer: str, assumed: bool) -> str:
-    return f"{manufacturer.upper()} (assumed, another fab may differ)" if assumed else manufacturer.upper()
+    return f"{manufacturer.upper()} (assumed, with 1 oz copper; another fab may differ)" if assumed else manufacturer.upper()
 
 
 def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float | None, config: str | None,
@@ -259,10 +272,13 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
         out.append(_cut(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES, 'pcb_check_manufacturability')}; KiCad accepts copper that the fab cannot "
                         "make or does not guarantee.", "pcb_check_manufacturability"))
-    if unknown or compared.get("board_rules_status") != "complete":
-        named = _listed(unknown, MAX_NAMES, "pcb_check_manufacturability") or "custom rules of the board"
-        out.append(f"Not proven to be within the limits of {fab}, because the board states no readable rule: {named} "
-                   "(pcb_check_manufacturability).")
+    if unknown:
+        out.append(f"Not proven to be within the limits of {fab}, because the board states no readable rule: "
+                   f"{_listed(unknown, MAX_NAMES, 'pcb_check_manufacturability')} (pcb_check_manufacturability).")
+    if compared.get("board_rules_status") != "complete":
+        why = "; ".join(map(str, compared.get("board_rules_warnings") or [])) or "no reason given"
+        out.append(_cut(f"Not all of the board's own rules are known ({why}), so the comparison with {fab} may miss a looser "
+                        "one (pcb_check_manufacturability).", "pcb_check_manufacturability"))
     return out, edge
 
 
