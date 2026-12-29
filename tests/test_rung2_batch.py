@@ -1256,6 +1256,7 @@ _UNPROVEN_PIPES = {  # name: the body of a file after "import subprocess"
     "an except name": f"try:\n    pass\nexcept OSError as subprocess:\n    {_LAUNCH}\n",
     "another import of the name": f"def g():\n    from os import path as subprocess\ndef f():\n    {_LAUNCH}\n",
     "a from-import of the name": f"def g():\n    from os import subprocess\ndef f():\n    {_LAUNCH}\n",
+    "another module under the name": f"def g():\n    import os as subprocess\ndef f():\n    {_LAUNCH}\n",
     "PIPE assigned": f"def f(x):\n    subprocess.PIPE = x\n    {_LAUNCH}\n",
 }
 
