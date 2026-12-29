@@ -130,6 +130,8 @@ async def test_a_real_run_through_the_server_bundles_every_item_and_only_reads_t
     assert items["board_gate"]["verdict"] == "PASS", items["board_gate"]
     assert result["states"] == {
         "board_gate": "warnings",  # KiCad's own library and parity warnings
+        "schematic_check": "warnings",  # KiCad's own ERC warnings
+        "vias_in_pads": "no_findings",
         "bom_fields": "warnings",  # no LCSC number on any part
         "silkscreen_minimums": "no_findings", "decoupling_distance": "warnings", "copper_to_edge": "no_findings",
         "revision_marking": "no_findings",
@@ -193,7 +195,8 @@ def test_an_item_that_raises_is_incomplete_and_so_is_the_answer(tmp_path, monkey
         raise RuntimeError("no answer")
 
     owner, name = {
-        "board_gate": (gate, "verify_board"), "bom_fields": (poc.bom_lcsc, "check_bom"),
+        "board_gate": (gate, "verify_board"), "schematic_check": (poc, "_check_project"),
+        "vias_in_pads": (poc.pad_vias, "check_vias_in_pads"), "bom_fields": (poc.bom_lcsc, "check_bom"),
         "silkscreen_minimums": (silk_minimums, "below_minimums"), "decoupling_distance": (decoupling_check, "check_decoupling_placement"),
         "copper_to_edge": (copper_edge, "find_copper_outside_edge"), "revision_marking": (poc.title_block, "read_fields"),
         "order_files": (mf, "export_manufacturing_package"), "order_files_match": (poc, "compare_order_files"),
@@ -782,7 +785,7 @@ def test_a_partial_export_alone_keeps_the_answer_from_passing(tmp_path, monkeypa
     answer = {"status": "partial", "gerbers": None, "errors": ["Gerber generation failed: 'charmap' codec can't decode byte 0x9d"]}
     monkeypatch.setattr(mf, "export_manufacturing_package", lambda *_a, **_k: dict(answer))
     clear = {"state": "no_findings", "reasons": []}
-    for check in ("_bom_fields", "_silkscreen", "_decoupling", "_copper_to_edge", "_revision", "_order_files_match"):
+    for check in ("_schematic_check", "_vias_in_pads", "_bom_fields", "_silkscreen", "_decoupling", "_copper_to_edge", "_revision", "_order_files_match"):
         monkeypatch.setattr(poc, check, lambda *_a, **_k: {**clear, "reasons": []})
     result = _run(pcb, tmp_path / "order")
     assert result["status"] == "incomplete"
