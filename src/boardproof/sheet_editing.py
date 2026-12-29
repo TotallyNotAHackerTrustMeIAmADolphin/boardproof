@@ -1361,7 +1361,13 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
         if outcome.keep_classes:
             changes = [*changes, *class_changes(captured["net_classes"], capture["net_classes"])]
         lost, report = [], {}
-        if standalone or not outcome.classes_judged:  # rename_sheet's own judgement needs a known root too
+        if outcome.classes_judged:  # rename_sheet judged this root itself (it refuses an untold one); other projects are not judged
+            from boardproof import sheet_rename
+
+            scope, why = sheet_rename.class_scope(tree, changed={path.resolve(): new})
+            if scope == "partial":
+                result.update(sheet_rename.not_compared(why))
+        else:
             lost, report = _judge_classes(tree, standalone, {path.resolve(): new}, outcome, told,
                                           (before, captured.get("net_classes", {})), (after, capture.get("net_classes", {})))
             result.update(report)
@@ -1415,11 +1421,11 @@ def _judge_classes(tree: sheet_tree.SheetTree, standalone: str, changed: dict[Pa
     if told is None:  # the pins cannot be told apart
         if scope == "nothing" and all(c == "Default" for side in sides for c in side.classes.values()):
             return [], {}
-        return [], sheet_rename.not_compared("the pins of the netlists cannot be told apart")
+        return [], sheet_rename.not_compared("; ".join(filter(None, ["the pins of the netlists cannot be told apart", why])))
     removed = told.gone(outcome.deleted) if told.renamed else outcome.removed_refs
     pins = sheet_rename.told_pins(told, outcome.judge_before if outcome.judge_before is not None else told.nets[0], told.nets[1])
     lost, condition = sheet_rename.follow_classes(tree, *sides, removed=removed, pins=pins)
-    return lost, sheet_rename.class_report(lost, condition)
+    return lost, {**sheet_rename.class_report(lost, condition), **(sheet_rename.not_compared(why) if scope == "partial" else {})}
 
 
 # --------------------------------------------------------------------------- deletes

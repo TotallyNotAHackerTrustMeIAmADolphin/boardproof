@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_rename, sheet_tree, write_layer
 from boardproof.toolsets import schematic as schematic_toolset, sourcing
 from tests import rename_fixture as F
 
@@ -347,10 +347,11 @@ def _judged(root, outcome, told, before: dict, after: dict) -> list[dict]:
 
 
 def test_the_pipeline_follows_the_renumbered_pins_of_a_replaced_symbol(root):
-    before = {"N": frozenset({("R1", "1")}), "M": frozenset({("R1", "2")})}
-    after = {"N": frozenset({("R1", "A")}), "M": frozenset({("R1", "B")})}
-    outcome = sheet_editing.Outcome(judge_before={"N": after["N"], "M": after["M"]})
-    assert _judged(root, outcome, sheet_editing.Told([before, after]), before, after) == []
+    before = {"N": frozenset({("R1", "1")})}
+    after = {"N": frozenset({("R1", "B")}), "M": frozenset({("R1", "A")})}
+    outcome = sheet_editing.Outcome(judge_before={"N": frozenset({("R1", "A")})})
+    lost = _judged(root, outcome, sheet_editing.Told([before, after]), before, after)
+    assert [(c["net"], c["new_name"]) for c in lost] == [("N", "M")]
 
 
 def test_the_pipeline_drops_deleted_parts_of_netlists_told_apart(root):
@@ -450,6 +451,71 @@ def test_two_told_apart_nets_with_one_name_keep_all_their_pins():
     told.show = lambda value: "N"  # type: ignore[method-assign]
     one, two = frozenset({("a", "1")}), frozenset({("b", "1")})
     assert sheet_rename.told_pins(told, {"x": one, "y": two}, {}) == ({"N": one | two}, {})
+
+
+# --------------------------------------------------------------------------- a view that is not complete (round 2)
+
+
+def test_a_sheet_with_its_own_project_file_that_another_project_uses_is_named(root, tools):
+    _rules(root, "/Sub/LOC")
+    write_layer.save_project({}, root.parent / "sub.kicad_pro")
+    result = _loc_to_gl(_sub(root), tools)
+    assert result["status"] == "ok" and result["net_classes_checked"] is False and "demo.kicad_sch" in result["net_class_note"], result
+
+
+def test_a_change_found_is_still_named_when_the_view_is_not_complete(root, tools):
+    _rules(root, "/SDA")
+    write_layer.save(write_layer.load(root), root.parent / "other.kicad_sch")
+    write_layer.save_project({}, root.parent / "other.kicad_pro")
+    result = tools["set_text"](str(root), [{"uuid": u, "text": "DAT"} for u in _uuids(root, "label", "SDA")],
+                               allow_connectivity_change=True)
+    assert _changes(result) == {("/SDA", "/DAT", FAST, "Default")}, result
+    assert "net_classes_checked" not in result, "the edited root sheet is used by no other project"
+    sub = _sub(root)
+    result = tools["set_text"](str(sub), [{"uuid": _uuids(sub, "label", "LOC")[0], "text": "LOC2"}], root_sch=str(root),
+                               allow_connectivity_change=True)
+    assert result["net_classes_checked"] is False and "other.kicad_sch" in result["net_class_note"], result
+
+
+def test_a_project_there_that_cannot_be_read_makes_the_view_incomplete(root, monkeypatch):
+    write_layer.save(write_layer.load(root), root.parent / "broken.kicad_sch")
+    write_layer.save_project({}, root.parent / "broken.kicad_pro")
+    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=_boom))
+    assert "broken.kicad_pro" in sheet_rename._view_gap(root, [_sub(root)])
+
+
+def test_without_a_second_project_file_no_tree_is_walked(root, monkeypatch):
+    monkeypatch.setattr(sheet_authoring, "discover_projects", _boom)
+    assert sheet_rename._view_gap(root, [_sub(root), root]) == ""
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_source_that_only_the_edit_brings_is_looked_at(root, changed):
+    """In a sheet of the tree as it will be, and in a sheet that is new to the tree."""
+    node = write_layer.load(_sub(root))
+    node.children.append(write_layer.parse_string('(netclass_flag "")'))
+    target = _sub(root) if changed else root.parent / "new.kicad_sch"
+    assert sheet_rename.class_scope(sheet_tree.walk(root), changed={target.resolve(): node})[0] == "compare"
+
+
+def test_rename_net_says_when_another_project_is_not_judged(root, tools):
+    write_layer.save(write_layer.load(root), root.parent / "other.kicad_sch")
+    write_layer.save_project({}, root.parent / "other.kicad_pro")
+    result = tools["rename_net"](str(root), [{"old": "/Sub/LOC", "new": "L2"}], root_sch=str(root), dry_run=True)
+    assert result["ok"] is True and result["net_classes_checked"] is False, result
+
+
+def test_rename_sheet_says_when_another_project_is_not_judged(root, tools, monkeypatch):
+    monkeypatch.setattr(sheet_rename, "_view_gap", lambda *a: "stand-in")
+    result = tools["rename_sheet"](str(root), [{"sheet": "Sub", "new": "S2"}], dry_run=True)
+    assert result["ok"] is True and result["net_classes_checked"] is False, result
+
+
+def test_fix_annotation_puts_the_scope_of_its_per_use_step_into_the_answer(root, tools, monkeypatch):
+    monkeypatch.setattr(schematic_toolset, "_per_use_plan", lambda *a: {"x": 1})
+    monkeypatch.setattr(schematic_toolset, "_annotate_uses", lambda *a, **kw: {"ok": True, "per_use": {"count": 1, "units": []}})
+    monkeypatch.setattr(schematic_toolset, "_per_use_class_scope", lambda path: {"net_classes_checked": False})
+    assert tools["fix_annotation"](str(root))["net_classes_checked"] is False
 
 
 # --------------------------------------------------------------------------- every writing tool

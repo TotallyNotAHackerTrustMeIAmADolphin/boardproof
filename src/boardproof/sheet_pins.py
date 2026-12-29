@@ -637,6 +637,8 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
         else:
             lost, condition = sheet_rename.follow_classes(tree, *sides, pins=sheet_rename.told_pins(told, *told.nets))
             classes = sheet_rename.class_report(lost, condition)
+            if scope == "partial":
+                classes.update(sheet_rename.not_compared(why))
         return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None, "lost": lost, "classes": classes}
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)

@@ -1652,6 +1652,13 @@ def _place_symbol_texts(content: str, old_uuids: set[str]) -> str:
     return content
 
 
+_NO_NET_NAME = frozenset({"create_sheets", "set_title_block", "set_paper", "confirm_rename_project", "confirm_assembly_variants"})
+_CLASS_VIEW = """        Net classes are judged in the root sheet this call works with. net_classes_checked false in the answer says they
+        were not, or not completely, with the reason in net_class_note: for example the project root is not told, or
+        another project in the sheet's folder or in a folder above uses the sheet (check again with that project's root
+        sheet) or cannot be read. A project elsewhere that uses the sheet is not found."""
+
+
 def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
     """(refusal, keys of the answer) for a write of symbol fields, which can rename or re-class a net through a text
     variable. A class change is refused before anything is written: nobody asked for a net to change (issue 777). Where the
@@ -1689,10 +1696,10 @@ def _per_use_class_scope(path: Path) -> dict:
         tree, standalone = sheet_editing._tree_for(path, None)
     except sheet_authoring.SheetAuthoringError as exc:
         return sheet_rename.not_compared(str(exc))
-    if not standalone and tree.root.resolve() == path.resolve():
-        return {}
-    scope, why = sheet_rename.class_scope(tree, standalone or f"{path.name} is not the root sheet {tree.root.name}")
-    return sheet_rename.not_compared(why) if scope == "unprovable" else {}
+    if not standalone and tree.root.resolve() != path.resolve():
+        standalone = f"{path.name} is not the root sheet {tree.root.name}"
+    scope, why = sheet_rename.class_scope(tree, standalone, edited=tree.files)
+    return sheet_rename.not_compared(why) if scope in ("unprovable", "partial") else {}
 
 
 def _write_schematic_utf8(
@@ -2866,9 +2873,9 @@ def build(mcp: MCPServer) -> list[str]:
         every footprint a design needs in one call, not one call per part.
         Before writing, it copies every sheet to the returned `backup_dir`, outside the project.
 
-        A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
-        net class, or a directive label's Netclass field holds such a variable, the call is refused (net_rule_orphaned,
-        net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
+        A net whose name holds a text variable of a field can be renamed by this call. When a net would then change its
+        net class (through its name, or through a variable in a directive label's Netclass field), the call is refused
+        (net_rule_orphaned, net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
         nothing was refused for them.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
@@ -5344,9 +5351,9 @@ def build(mcp: MCPServer) -> list[str]:
         changed or old_name is still in it, the call is refused (write_not_verified) and no sheet is saved. Then
         each sheet is saved with a reload compare; when a later sheet fails, the sheets already saved are restored. Returns written_sheets and the renamed list.
 
-        A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
-        net class, or a directive label's Netclass field holds such a variable, the call is refused (net_rule_orphaned,
-        net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
+        A net whose name holds a text variable of a field can be renamed by this call. When a net would then change its
+        net class (through its name, or through a variable in a directive label's Netclass field), the call is refused
+        (net_rule_orphaned, net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
         nothing was refused for them.
         """
         from boardproof import property_rename
@@ -5980,6 +5987,9 @@ def build(mcp: MCPServer) -> list[str]:
     # `def` and is not added to any list. `@_read_only` marks the read-only ones; the others are writing
     # tools and need a write-guard case (tests/tool_cases/) and a ratchet entry (tests/ratchets.d/).
     tools = _tool_functions(locals())
+    for tool_fn in tools:
+        if not getattr(tool_fn, "_kicad_read_only", False) and tool_fn.__name__ not in _NO_NET_NAME:
+            tool_fn.__doc__ = f"{(tool_fn.__doc__ or '').rstrip()}\n\n{_CLASS_VIEW}"
     mutating_tools = [tool_fn for tool_fn in tools if not getattr(tool_fn, "_kicad_read_only", False)]
     read_only_tools = [tool_fn for tool_fn in tools if getattr(tool_fn, "_kicad_read_only", False)]
     for tool_fn in mutating_tools:

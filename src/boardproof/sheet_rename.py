@@ -368,9 +368,41 @@ PROJECT_CLASS_SOURCES = ("netclass_patterns", "netclass_assignments", "classes.n
 SHEET_CLASS_SOURCES = ("netclass_flag", '"Netclass"')  # a directive label; a Netclass field of any object
 
 
-def class_scope(tree: sheet_tree.SheetTree, standalone: str = "", changed: dict[Path, Any] | None = None) -> tuple[str, str]:
+def _view_gap(root: Path, sheets) -> str:
+    """"" when no project but that of ``root`` is seen to use one of ``sheets``, else why the view of them is not complete:
+    another project holds one, or a project file or sheet tree there cannot be read whole. Looked for where
+    ``sheet_authoring.discover_projects`` looks, the sheet's folder and the folders above it; a project elsewhere is not
+    found. Without a second project file there no tree is walked."""
+    own = root.resolve().with_suffix(".kicad_pro")
+    others: set[str] = set()
+    unread: set[str] = set()
+    for sheet in sheets:
+        here = Path(sheet).resolve()
+        folders = [here.parent, *list(here.parent.parents)[:sheet_authoring.MAX_PARENTS_SEARCHED]]
+        projects = [p for folder in folders for p in folder.glob("*.kicad_pro")]
+        if all(p.resolve() == own for p in projects):
+            continue
+        for project in projects:
+            try:
+                json.loads(project.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                unread.add(f"{project}: {type(exc).__name__}")
+        found = sheet_authoring.discover_projects(here)
+        others |= {str(r) for r, _tree in found["contains"] if r.resolve() != root.resolve()}
+        unread |= set(found["unreadable"])
+    said = []
+    if others:
+        said.append(f"other projects use the sheet and their net classes are not judged: {', '.join(sorted(others))}; check again with "
+                    "such a project's root sheet (root_sch where the tool has it)")
+    if unread:
+        said.append(f"projects that cannot be read whole may use the sheet: {'; '.join(sorted(unread))}")
+    return "; ".join(said)
+
+
+def class_scope(tree: sheet_tree.SheetTree, standalone: str = "", changed: dict[Path, Any] | None = None, edited=None) -> tuple[str, str]:
     """What there is to judge about the net classes, decided for every tool that can change a net (issue 777):
-    ("nothing", "") only as a proof, ("compare", "") or ("unprovable", why). The proof: the project root is known and
+    ("nothing", "") only as a proof, ("compare", ""), ("partial", why): compare, and say that other projects are not judged
+    (``_view_gap`` of ``edited``, default the sheets of ``changed``, else the root), or ("unprovable", why). The proof: the project root is known and
     reaches the sheet (``standalone`` is ""), and neither the project file, a sheet of ``tree`` before or after the edit
     (``changed``: resolved path -> new root node) nor a condition of the custom rules is a source of a class."""
     if standalone:
@@ -396,8 +428,11 @@ def class_scope(tree: sheet_tree.SheetTree, standalone: str = "", changed: dict[
         on_disk = {file.resolve() for file in tree.files} if changed else set()
         found = found or any(source in write_layer.serialise(node) for file, node in (changed or {}).items()
                              if file not in on_disk for source in SHEET_CLASS_SOURCES)
+        gap = _view_gap(tree.root, edited if edited is not None else (changed or [tree.root]))
     except (OSError, ValueError) as exc:
         return "unprovable", f"a source of net classes cannot be read ({type(exc).__name__}: {exc})"
+    if gap:
+        return "partial", gap
     return ("compare" if found else "nothing"), ""
 
 
@@ -499,14 +534,14 @@ def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], s
     """(changes, keys of the answer) for a tool that exports no netlist of the project itself: nothing is exported where
     ``class_scope`` proves there is nothing to judge, or that nothing can be proven."""
     scope, why = class_scope(tree, standalone, changed)
-    if scope != "compare":
+    if scope in ("nothing", "unprovable"):
         return [], (not_compared(why) if scope == "unprovable" else {})
     sides = []
     for replace in (None, changed):
         nets, components = _nets_and_components(tree, replace)
         sides.append((nets, components, nets.classes))
     lost, condition = compare_copies(tree, changed, *sides)
-    return lost, class_report(lost, condition)
+    return lost, {**class_report(lost, condition), **(not_compared(why) if scope == "partial" else {})}
 
 
 OVERRIDE_HINT = "Change the rules first, or repeat with allow_orphaned_net_rules true to rename anyway; "
@@ -992,6 +1027,9 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             write_layer.check_not_read_only(*write_targets)
         report["verify"](session, changed_files, before_nets, before_components)
         result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, "dry_run": dry_run, **report["result"]}
+        scope, why = class_scope(tree, edited=changed_files)
+        if scope == "partial":
+            result.update(not_compared(why))
         result["files_changed"] = [tree.rel(f) for f in write_targets]
         if dry_run or not write_targets:
             if not write_targets:

@@ -700,18 +700,20 @@ def _attach_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], 
     from boardproof import sheet_editing, sheet_rename
 
     # the sheets as they will be, and the staged tree: it holds what the attached sheets bring with them
-    scopes = [sheet_rename.class_scope(tree, changed=changed), sheet_rename.class_scope(sheet_tree.walk(staged_root))]
+    scopes = [sheet_rename.class_scope(tree, changed=changed),
+              sheet_rename.class_scope(sheet_tree.walk(staged_root), edited=())]  # a scratch copy: the view is judged above
     if why := next((why for scope, why in scopes if scope == "unprovable"), ""):
         return sheet_rename.not_compared(why)
     if all(scope == "nothing" for scope, _why in scopes):
         return {}
+    gap = sheet_rename.not_compared(scopes[0][1]) if scopes[0][0] == "partial" else {}
     sides = []
     for root in (before_root, staged_root):
         capture: dict = {}
         nets = sheet_editing.nets_from(root, capture)
         sides.append((nets, capture["components"], capture["net_classes"]))
     try:
-        return sheet_rename.class_report(*sheet_rename.compare_copies(tree, changed, *sides))
+        return {**sheet_rename.class_report(*sheet_rename.compare_copies(tree, changed, *sides)), **gap}
     except SheetAuthoringError as exc:
         if exc.code != "net_rules_unproven":
             raise
