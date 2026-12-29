@@ -217,7 +217,7 @@ def main() -> int:
     if (final / "answer.json").is_file():
         shutil.copy(final / "answer.json", out / "answer.json")
     if not args.trial:
-        scored = subprocess.run([str(builder), str(key / "score.py"), str(given), str(final),
+        scored = subprocess.run([str(builder), str(key / "score2.py"), str(given), str(final),
                                  str(private / "transcript.jsonl"), str(out / "score.json")], capture_output=True)
         meta["scored"] = scored.returncode == 0 and (out / "score.json").is_file()
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
