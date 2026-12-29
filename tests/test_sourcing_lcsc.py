@@ -134,3 +134,9 @@ def test_live_lcsc_search_manual():
     provider = LCSCProvider()
     results = provider.search("ATtiny1616")
     assert results
+
+
+def test_a_stock_of_zero_is_a_figure(monkeypatch):
+    payload = {"code": 200, "result": {"productList": [{"productCode": "C1", "productModel": "X", "stockNumber": 0}]}}
+    monkeypatch.setattr("boardproof.sourcing.providers.lcsc.httpx.get", _mock_get(payload))
+    assert LCSCProvider(min_request_interval_s=0).search("C1")[0].stock_qty == 0

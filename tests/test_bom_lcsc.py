@@ -796,3 +796,14 @@ def test_a_part_without_a_number_is_not_checked_only_when_stock_is_asked(project
     asked = bom_lcsc.check_bom(str(project), references=["R32"], include_stock=True, registry=reg)
     assert asked["status"] == "incomplete" and "no usable LCSC number" in asked["reason"]
     assert bom_lcsc.check_bom(str(project), references=["R32"])["status"] == "ok"
+
+
+@pytest.mark.parametrize("cap", [0, 50], ids=["over_the_cap", "stopped_after_failures"])
+def test_a_search_that_was_never_made_is_not_checked(project, tools, cap) -> None:
+    refs = ["R10", "R20", "R32", "R33", "R34"]
+    for ref, n in zip(refs, ("C25804", "C14663", "C4177", "C4172", "C4184"), strict=True):
+        _set(tools, project, ref, LCSC=n)
+    reg = _Registry(lambda q: ([], _DOWN))
+    result = bom_lcsc.check_bom(str(project), references=refs, include_stock=True, max_stock_lookups=cap, registry=reg)
+    assert result["status"] == "incomplete" and len(reg.calls) == (0 if cap == 0 else 3)
+    assert sorted(p["reference"] for p in result["parts_not_checked"]) == refs

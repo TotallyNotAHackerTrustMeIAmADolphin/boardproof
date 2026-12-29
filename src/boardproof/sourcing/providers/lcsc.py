@@ -120,7 +120,7 @@ class LCSCProvider:
             provider="lcsc",
             source="scrape",
             distributor="LCSC",
-            stock_qty=row.get("stockNumber") or row.get("stockCount"),
+            stock_qty=row.get("stockNumber") if row.get("stockNumber") is not None else row.get("stockCount"),
             price_breaks=price_breaks,
             datasheet_url=row.get("pdfUrl") or row.get("productPdfUrl"),
             lcsc_id=row.get("productCode"),
