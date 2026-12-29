@@ -500,3 +500,106 @@ def test_mcp_tool_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert res["pcb_path"] == str(tmp_path / "out" / "b.kicad_pcb")
     assert res["source_pcb"] == str(tmp_path / "a.kicad_pcb")
 
+
+
+# --- audit 761 -----------------------------------------------------------------------------------
+
+
+def _segment(a: tuple[float, float], b: tuple[float, float], net: str) -> str:
+    return (
+        f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.2) (layer "F.Cu") '
+        f'(net "{net}") (uuid "{uid()}"))'
+    )
+
+
+def test_summary_counts_lost_items_and_names_an_unrouted_boards_zones(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), _segment((130, 100), (135, 100), "FB"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert "1 lost connection(s)" in prop["summary"], prop["summary"]
+
+
+def test_summary_says_incomplete_and_counts_zones_without_tracks() -> None:
+    findings = {
+        "moved": {"R1": {}}, "board_routed": False, "copper_hits": {}, "lost_connections": [],
+        "zone_refill": [{"id": "z"}], "copper_check": {"status": "incomplete", "reasons": ["x"]},
+    }
+    text = pp._summary(findings)
+    assert "1 zone(s) needing refill" in text and "incomplete" in text, text
+
+
+def test_duplicate_pad_numbers_use_the_nearest_pin_as_the_check_does(tmp_path: Path) -> None:
+    u = fp("U1", 100, 100, pad("1", 0, 0, "FB"), pad("1", 40, 0, "FB"), pad("2", 0, 4, "GND"))
+    pcb = make_board(tmp_path, u, two("R1", 141, 100, "FB", "GND"))
+    row = pd.check_passive_distance(pcb, max_distance_mm=0.5)["passives"][0]
+    prop = pp.propose_passive_placement(pcb, max_distance_mm=0.5, grid_step_mm=0.1, output_dir=tmp_path / "out")
+    if prop["status"] == "proposed":
+        assert prop["moved"]["R1"]["distance_before_mm"] == row["distance_mm"], prop
+        assert prop["moved"]["R1"]["distance_after_mm"] < row["distance_mm"]
+    else:
+        assert prop["no_free_spot"][0]["distance_mm"] == row["distance_mm"], prop
+
+
+def test_duplicate_pad_numbers_on_the_passive_use_the_nearest_pad(tmp_path: Path) -> None:
+    r = fp("R1", 130, 100, pad("1", 20, 0, "FB"), pad("1", 0, 0, "FB"), pad("2", 1, 0, "GND"))
+    pcb = make_board(tmp_path, U1, r)
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out", search_radius_mm=8.0)
+    assert prop["moved"]["R1"]["distance_before_mm"] == 30.0, prop
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_member_of_a_locked_group_is_refused(tmp_path: Path, nested: bool) -> None:
+    r1 = two("R1", 130, 100, "FB", "GND")
+    member = r1.split('(uuid "')[1].split('"')[0]
+    inner = uid()
+    groups = (
+        [f'(group "in" (uuid "{inner}") (members "{member}"))', f'(group "out" (uuid "{uid()}") (locked yes) (members "{inner}"))']
+        if nested
+        else [f'(group "g" (uuid "{uid()}") (locked yes) (members "{member}"))']
+    )
+    pcb = make_board(tmp_path, U1, r1, *groups)
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop.get("code") == "locked_footprint", prop
+
+
+def test_target_with_its_own_zone_is_refused(tmp_path: Path) -> None:
+    zone = (
+        f'(zone (net "") (layers "F.Cu") (uuid "{uid()}") (hatch edge 0.5) (keepout (tracks not_allowed) (vias not_allowed) '
+        "(pads allowed) (copperpour not_allowed) (footprints allowed)) (polygon (pts (xy 129 99) (xy 132 99) (xy 132 101) (xy 129 101))))"
+    )
+    pcb = make_board(tmp_path, U1, fp("R1", 130, 100, pad("1", 0, 0, "FB"), pad("2", 1, 0, "GND"), zone))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop.get("code") == "parse_gap" and "zone" in prop["reason"], prop
+
+
+@pytest.mark.parametrize("near", [True, False])
+def test_unmeasured_passives_are_named_on_every_answer(tmp_path: Path, near: bool) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 102 if near else 130, 100, "FB", "GND"), two("R2", 140, 120, "X", "GND"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop["status"] == ("nothing_to_do" if near else "proposed"), prop
+    assert prop["not_measured"]["by_reason"] == {"no_part_pin_on_signal_net": ["R2"]}
+    assert "not_measured" in prop["coverage_gaps"]
+
+
+@pytest.mark.parametrize("what", ["angle", "child"])
+def test_self_check_covers_a_moved_footprint_beyond_its_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    real_write = pp._write
+
+    def corrupt(src: Path, entry: dict, tmp: Path) -> Path:
+        written = real_write(src, entry, tmp)
+        root = write_layer.load(written)
+        node = next(c for c in root.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == "R1")
+        if what == "angle":
+            write_layer.set_number(node.find_child("at"), 2, 90.0)
+        else:
+            node.append(parse_string('(attr smd)'))
+        write_layer.save(root, written)
+        return written
+
+    monkeypatch.setattr(pp, "_write", corrupt)
+    conf = pp.confirm_passive_placement(pcb, prop["revision_token"])
+    assert conf["code"] == "write_not_verified", conf
+    assert not (tmp_path / "out").exists()

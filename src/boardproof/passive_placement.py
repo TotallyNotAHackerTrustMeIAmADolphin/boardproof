@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import (
+    board_groups,
     checkpoint,
     decoupling_copper,
     edge_loops,
@@ -55,7 +56,8 @@ SENTENCE = (
     "include_ends_disagree=true. Writes nothing on propose; returns a revision_token for confirm_passive_placement. "
     "Checks board outline (with cutout slots), same-side part boxes plus clearance_mm, and reports copper impact via "
     "copper_hits, lost_connections and zone_refill (nothing is rerouted). Refuses on any parse gap, unknown pattern, "
-    "shared reference, unmeasurable target, or locked target."
+    "shared reference, unmeasurable target, a target locked itself or by its group, or a target carrying its own zone. "
+    "coverage_gaps and not_measured name what the check could not judge."
 )
 
 NOT_CHECKED = [
@@ -159,46 +161,40 @@ def _find_free_spot(
     return None
 
 
-def _resolve_target_pad(
+def _centres(
     fp_geos: dict[str, raw_geometry.FootprintGeometry],
     fp_nets: dict[str, dict[int, str]],
     ref: str,
     pad_number: str,
-    net: str | None = None,
-) -> raw_geometry.PadGeometry | None:
+    net: str,
+) -> list[tuple[float, float]]:
+    """The centres of every pad of ``ref`` with this number on this net: several pads can share both."""
     fp = fp_geos.get(ref)
     if fp is None:
-        return None
+        return []
     want = "" if pad_number == "(unnumbered)" else pad_number
     nets = fp_nets.get(ref, {})
-    matches = [
-        (idx, pad)
+    return [
+        _pad_centre(pad)
         for idx, pad in enumerate(fp.pads)
-        if pad.kind != "np_thru_hole" and pad.number == want
+        if pad.kind != "np_thru_hole" and pad.number == want and nets.get(idx) == net
     ]
-    if not matches:
-        return None
-    if net is not None:
-        net_matches = [pad for idx, pad in matches if nets.get(idx) == net]
-        if net_matches:
-            return net_matches[0]
-    return matches[0][1]
 
 
-def _resolve_pin_centre(
-    fp_geos: dict[str, raw_geometry.FootprintGeometry],
-    fp_nets: dict[str, dict[int, str]],
-    pin_label: str,
-    net: str | None = None,
-) -> tuple[float, float] | None:
-    split = _split_pin(pin_label)
-    if split is None:
-        return None
-    part_ref, pin_num = split
-    pad = _resolve_target_pad(fp_geos, fp_nets, part_ref, pin_num, net=net)
-    if pad is None:
-        return None
-    return _pad_centre(pad)
+def _locked_group_keys(root: Any) -> set[str]:
+    """The member keys of every locked group, through nested groups (KiCad treats a member as locked)."""
+    groups = [c for c in root.children if not c.is_atom and c.name == "group"]
+    by_key = {key: g for g in groups for key in board_groups.node_keys(g)}
+    todo = [g for g in groups if placement_anchor.is_locked(g)]
+    keys: set[str] = set()
+    while todo:
+        for member in board_groups._members(todo.pop()):
+            key = board_groups.member_key(member)
+            if key not in keys:
+                keys.add(key)
+                if key in by_key:
+                    todo.append(by_key[key])
+    return keys
 
 
 def _normalise_copper(copper: dict[str, Any]) -> dict[str, Any]:
@@ -221,18 +217,17 @@ def _normalise_copper(copper: dict[str, Any]) -> dict[str, Any]:
 
 def _summary(findings: dict) -> str:
     moved = findings["moved"]
-    if not findings["board_routed"]:
-        return f"Board has no tracks or vias; proposed {len(moved)} passive move(s)."
     hits = findings["copper_hits"]
     lost = findings["lost_connections"]
     zones = findings["zone_refill"]
     if hits is None or lost is None or zones is None:
         return f"Proposed {len(moved)} passive move(s); copper impact could not be fully read (see copper_check)."
     hit_count = sum(len(v) for v in hits.values())
-    lost_count = sum(len(v) for v in lost)
+    lost_count = sum(len(row["items"]) for row in lost)
+    incomplete = "" if findings["copper_check"]["status"] == "complete" else " The copper check is incomplete (see copper_check)."
     return (
         f"Proposed {len(moved)} passive move(s); {hit_count} copper hit(s), {lost_count} lost connection(s), "
-        f"{len(zones)} zone(s) needing refill."
+        f"{len(zones)} zone(s) needing refill.{incomplete}"
     )
 
 
@@ -341,6 +336,12 @@ def propose_passive_placement(
             f"duplicate passive reference(s) on board: {sorted(dup_passives)}",
         )
 
+    coverage = {
+        "coverage_gaps": report["summary"]["coverage_gaps"],
+        "not_measured": report["not_measured"],
+        "partly_measured": report["partly_measured"],
+        "unreferenced_footprints": report["unreferenced_footprints"],
+    }
     rows_by_ref = {r["reference"]: r for r in report["passives"]}
     targets: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
@@ -401,6 +402,7 @@ def propose_passive_placement(
             "reason": "no passives selected to move",
             "skipped": skipped,
             "ends_disagree_skipped": sorted(ends_disagree_skipped),
+            **coverage,
         }
 
     target_refs = [t["reference"] for t in targets]
@@ -408,8 +410,11 @@ def propose_passive_placement(
         return _error("ambiguous_reference", f"target reference(s) shared by multiple footprints: {dup_targets}")
     if bad := sorted(r for r in target_refs if r in unmeasured or r not in parts_by_ref):
         return _error("parse_gap", f"target passive(s) have no measurable courtyard or pad: {bad}")
-    if locked := sorted(r for r in target_refs if parts_by_ref[r].locked):
-        return _error("locked_footprint", f"target passive(s) are locked: {locked}")
+    grouped = _locked_group_keys(root)
+    if locked := sorted(r for r in target_refs if parts_by_ref[r].locked or board_groups.node_keys(parts_by_ref[r].node) & grouped):
+        return _error("locked_footprint", f"target passive(s) are locked, themselves or by their group: {locked}")
+    if zoned := sorted(r for r in target_refs if any(not c.is_atom and c.name == "zone" for c in parts_by_ref[r].node.children)):
+        return _error("parse_gap", f"target passive(s) carry their own zone or rule area, which this tool does not move along: {zoned}")
 
     import shapely
 
@@ -438,15 +443,16 @@ def propose_passive_placement(
     resolved_targets: list[dict[str, Any]] = []
     for t in sorted(targets, key=lambda item: (-item["distance_mm"], item["reference"])):
         ref = t["reference"]
-        pad_geo = _resolve_target_pad(fp_geos, fp_nets, ref, t["pad"], net=t["net"])
-        if pad_geo is None:
+        own = _centres(fp_geos, fp_nets, ref, t["pad"], t["net"])
+        if not own:
             return _error("parse_gap", f"could not read pad {t['pad']!r} of {ref}")
-        pin_xy = _resolve_pin_centre(fp_geos, fp_nets, t["pin"], net=t["net"])
-        if pin_xy is None:
+        split = _split_pin(t["pin"])
+        pins = _centres(fp_geos, fp_nets, split[0], split[1], t["net"]) if split else []
+        if not pins:
             return _error("parse_gap", f"could not read pin {t['pin']!r} served by {ref}")
         part = parts_by_ref[ref]
-        pad_xy = _pad_centre(pad_geo)
-        raw_dist = math.hypot(pad_xy[0] - pin_xy[0], pad_xy[1] - pin_xy[1])
+        # the nearest pair, as check_passive_distance measures it
+        raw_dist, pad_xy, pin_xy = min((math.dist(a, b), a, b) for a in own for b in pins)
         resolved_targets.append({
             **t,
             "part": part,
@@ -514,6 +520,7 @@ def propose_passive_placement(
             "no_free_spot": no_free_spot,
             "skipped": skipped,
             "ends_disagree_skipped": sorted(ends_disagree_skipped),
+            **coverage,
         }
 
     poses = {r: (xy[0], xy[1], parts_by_ref[r].angle) for r, xy in positions.items()}
@@ -528,7 +535,7 @@ def propose_passive_placement(
         "no_free_spot": no_free_spot,
         "skipped": skipped,
         "ends_disagree_skipped": sorted(ends_disagree_skipped),
-        "not_measured": report["not_measured"],
+        **coverage,
         "threshold_mm": max_distance_mm,
         "grid_step_mm": grid_step_mm,
         "search_radius_mm": radius,
