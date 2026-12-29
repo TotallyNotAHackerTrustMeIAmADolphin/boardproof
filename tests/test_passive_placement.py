@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -289,3 +290,101 @@ def test_self_check_catches_each_corrupted_write(tmp_path: Path, monkeypatch) ->
         monkeypatch.setattr(pp.placement_drc_gate.Gate, "judge", lambda *_a, planted=planted: clean | planted)
         assert confirm()["code"] == "write_not_verified", planted
     assert not (tmp_path / "out").exists()
+
+
+def yard(x0: float, y0: float, x1: float, y1: float) -> str:
+    return (f'(fp_rect (start {x0} {y0}) (end {x1} {y1}) (stroke (width 0.05) (type solid)) (fill no) '
+            f'(layer "F.CrtYd") (uuid "{uid()}"))')
+
+
+def test_two_named_parts_do_not_take_the_same_spot_and_clearance_keeps_them_apart(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, R1, two("R2", 130, 115, "FB", "GND"))
+    first, second = propose(pcb, "R1", "R2", clearance_mm=2)["moves"]
+    pads = [(m["to"][0] + dx, m["to"][1]) for m in (first, second) for dx in (0, 1)]
+    assert min(math.hypot(max(abs(a[0] - b[0]) - 0.6, 0), max(abs(a[1] - b[1]) - 0.6, 0)) for a in pads[:2] for b in pads[2:]) >= 2
+
+
+def test_courtyard_and_hole_keep_off_the_edge_and_rule_areas(tmp_path: Path) -> None:
+    near = fp("U1", 93, 100, pad("1", 0, 0, "FB"), pad("4", 0, 12, "GND"))
+    wide = two("R1", 130, 100, "FB", "GND", extra=yard(-3, -1, 4, 1))
+    [move] = propose(make_board(tmp_path, near, wide, name="wide"))["moves"]
+    assert move["to"][0] - 3 >= 90.25, move  # the default clearance_mm from the edge at 90
+    hole = f'(pad "" np_thru_hole circle (at 0 -3) (size 1 1) (drill 1) (layers "*.Cu") (uuid "{uid()}"))'
+    holed = fp("R1", 130, 100, pad("1", 0, 0, "FB"), pad("2", 1, 0, "GND"), hole, extra=yard(-0.5, -0.5, 1.5, 0.5))
+    [move] = propose(make_board(tmp_path, U1, holed, keepout(92, 92, 108, 98.5), name="holed"))["moves"]
+    x, y = move["to"]
+    assert not (91.5 < x < 108.5 and 91.5 < y - 3 < 99.0), move
+
+
+def test_an_end_within_the_bound_stays_within(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 99, 106, "FB", "SDA"))
+    [move] = propose(pcb, max_distance_mm=3.5)["moves"]
+    x, y = move["to"]
+    assert math.hypot(x + 1 - 100, y - 104) <= 3.5 and math.hypot(x - 100, y - 100) <= 3.5, move
+
+
+def test_boards_the_search_cannot_read_refuse(tmp_path: Path, monkeypatch) -> None:
+    broken = propose(make_board(tmp_path, U1, R1, name="rules", rules="(rule x (constraint clearance (min 1mm))"))
+    assert broken["code"] == "unread_rules", broken
+    cut = fp("H1", 120, 120, extra=f'(fp_circle (center 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "{uid()}"))')
+    holed = propose(make_board(tmp_path, U1, R1, cut, name="cut"))
+    assert holed["status"] == "error" and "Edge.Cuts" in holed["reason"], holed
+    real = pp.placement_anchor.read_parts
+    monkeypatch.setattr(pp.placement_anchor, "read_parts",
+                        lambda *a, **kw: [replace(p, side_known=p.reference != "U1") for p in real(*a, **kw)])
+    found = propose(make_board(tmp_path, U1, R1, name="side"))
+    assert found["code"] == "unread_board" and "neither" in found["reason"], found
+
+
+def test_a_shared_pad_uuid_keeps_the_part(tmp_path: Path) -> None:
+    shared = '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "FB") (uuid "66666666-0000-4000-8000-000000000001"))'
+    pcb = make_board(tmp_path, U1, fp("R1", 130, 100, shared, pad("2", 1, 0, "GND")), fp("TP1", 140, 130, shared))
+    assert "a pad of it shares its uuid" in why(propose(pcb), "R1")
+
+
+@pytest.mark.parametrize("case, words", [
+    ("cut", "cut off at its limit"), ("ignored", "ignored clearance"), ("class", "clearance below"), ("local", "local clearance"),
+])
+def test_a_drc_that_cannot_be_relied_on_refuses(tmp_path: Path, monkeypatch, case: str, words: str) -> None:
+    gate = pp.placement_drc_gate
+    tp = f'(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "GND") (clearance 0.00001) (uuid "{uid()}"))'
+    pcb = make_board(tmp_path, U1, R1, *([fp("TP1", 140, 130, tp)] if case == "local" else []))
+    if case == "cut":
+        monkeypatch.setattr(gate.drc_limits, "list_limit", lambda kind: 0 if kind == "unconnected_items" else 500)
+    if case == "ignored":
+        real = gate.kicad_cli.run_drc
+        monkeypatch.setattr(gate.kicad_cli, "run_drc", lambda *a, **kw: real(*a, **kw) | {"ignored_checks": [{"key": "clearance"}]})
+    if case == "class":
+        data = json.loads(pcb.with_suffix(".kicad_pro").read_text())
+        data["net_settings"]["classes"][0]["clearance"] = 0
+        write_layer.save_project(data, pcb.with_suffix(".kicad_pro"))
+    found = propose(pcb)
+    assert found["code"] == "not_proven" and words in found["reason"], found
+
+
+def test_a_revision_that_cannot_be_written_or_judged_is_not_verified(tmp_path: Path, monkeypatch) -> None:
+    pcb = make_board(tmp_path, U1, R1)
+    found = propose(pcb)
+
+    def fails(error: Exception):
+        def run(*_a, **_kw):
+            raise error
+
+        return run
+
+    for target, name, error in ((pp.placement_anchor, "write_positions", pp.placement_anchor.NotVerified("planted", [])),
+                                (pp.tpp, "_rest", ValueError("planted")),
+                                (pp.placement_drc_gate.Gate, "judge", pp.placement_drc_gate.Refused("planted"))):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, fails(error))
+            done = pp.confirm_passive_placement(pcb, found["revision_token"])
+        assert done.get("code") == "write_not_verified", (name, done)
+
+
+def test_a_zone_inside_a_footprint_is_refilled_on_confirm(tmp_path: Path) -> None:
+    zone = (f'(zone (net "GND") (layer "F.Cu") (uuid "{uid()}") (hatch edge 0.5) (connect_pads (clearance 0.3)) (min_thickness 0.2) '
+            f"(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) {area(140, 120, 150, 130)})")
+    pcb = make_board(tmp_path, U1, R1, fp("J1", 140, 120, pad("1", 1, 1, "GND"), extra=zone))
+    found = propose(pcb)
+    done = pp.confirm_passive_placement(pcb, found["revision_token"])
+    assert done["status"] == "placed", done

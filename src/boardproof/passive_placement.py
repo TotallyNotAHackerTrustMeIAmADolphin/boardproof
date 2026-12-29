@@ -251,8 +251,8 @@ def _reach(end: tuple[list, list], offsets: Any) -> Any:
     return np.min([np.hypot(*(offsets + np.array(pad) - np.array(pin)).T) for pad in pads for pin in pins], axis=0)
 
 
-def _search(board: tpp._Board, mover: _Mover, others: list, target: tuple, bound: float, clearance: float) -> tuple[Any, float, str]:
-    """``(offset, distance, "")`` of the free spot nearest the pin, or ``(None, step, why)``."""
+def _search(board: tpp._Board, mover: _Mover, others: list, target: tuple, bound: float) -> tuple[Any, float, float, str]:
+    """``(offset, distance, step, "")`` of the free spot nearest the pin, or ``(None, 0, step, why)``."""
     import numpy as np
     import shapely
 
@@ -270,7 +270,7 @@ def _search(board: tpp._Board, mover: _Mover, others: list, target: tuple, bound
             keep &= np.round(_reach(end, offsets), 4) <= bound
         offsets, distance = offsets[keep], distance[keep]
     if not len(offsets):
-        return None, step, f"no spot of the {step:g} mm grid brings it within {bound:g} mm of the pin and keeps its other ends within"
+        return None, 0.0, step, f"no spot of the {step:g} mm grid brings it within {bound:g} mm of the pin and keeps its other ends within"
     blocked = np.zeros(len(offsets), dtype=bool)
     for item in mover.items:
         blocked |= board.copper_blocked(item, offsets, mover.keys)[0]
@@ -282,12 +282,12 @@ def _search(board: tpp._Board, mover: _Mover, others: list, target: tuple, bound
     blocked |= board.courtyard_blocked(mover, offsets)[0]
     for yard in board.courtyards[id(mover.part)].values():
         yards = tpp._shifted(yard, offsets)
-        blocked |= ~shapely.covers(board.area, yards) | (shapely.distance(yards, board.border) < clearance + edge_loops.SAMPLING_TOL_MM - _EPS)
+        blocked |= ~shapely.covers(board.area, yards) | (shapely.distance(yards, board.border) < board.edge - _EPS)
     free = np.flatnonzero(~blocked)
     if not len(free):
-        return None, step, f"every spot of the {step:g} mm grid within {bound:g} mm of the pin is blocked"
+        return None, 0.0, step, f"every spot of the {step:g} mm grid within {bound:g} mm of the pin is blocked"
     i = min(free, key=lambda k: (distance[k], offsets[k][0], offsets[k][1]))
-    return offsets[i], float(distance[i]), ""
+    return offsets[i], float(distance[i]), step, ""
 
 
 def _occupy(board: tpp._Board, mover: _Mover, offset: Any) -> None:
@@ -362,7 +362,7 @@ def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float
             if abs(float(_reach(target, here)[0]) - was) > 1e-3:
                 stays("its distance to the pin does not read as check_passive_distance measured it")
                 continue
-            offset, value, why = _search(board, mover, others, target, bound, clearance)
+            offset, value, step, why = _search(board, mover, others, target, bound)
             if offset is None:
                 stays(why)
                 continue
@@ -372,7 +372,7 @@ def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float
             chosen = row if row["over_threshold"] else row["farther"]
             moves.append({"reference": ref, "from": list(old), "to": [round(float(old[0] + offset[0]), 6), round(float(old[1] + offset[1]), 6)],
                           "angle": mover.part.angle, "pad": chosen["pad"], "net": chosen["net"], "pin": chosen["pin"],
-                          "distance_before_mm": was, "distance_after_mm": value,
+                          "distance_before_mm": was, "distance_after_mm": value, "search_step_mm": step,
                           "nets": sorted({i.net for i in mover.items if i.net})})
     return {
         "moves": moves, "not_moved": not_moved,
@@ -505,6 +505,16 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
     return {"pcb": pcb, "baseline": baseline}
 
 
+def _without_footprint_fills(root: Any) -> Any:
+    """``root`` with the stored fill of the zones inside footprints taken out, as ``_rest`` does for the board's own zones."""
+    for fp in root.children:
+        if not fp.is_atom and fp.name == "footprint":
+            for zone in [z for z in fp.children if not z.is_atom and z.name == "zone"]:
+                for fill in [c for c in zone.children if not c.is_atom and c.name in ("filled_polygon", "fill_segments")]:
+                    zone.remove(fill)
+    return root
+
+
 def _verify(src: Path, entry: dict):
     moves = {m["reference"]: m for m in entry["findings"]["moves"]}
 
@@ -515,7 +525,7 @@ def _verify(src: Path, entry: dict):
             root = write_layer.load(pcb)
             uids = {raw_geometry.direct_uuid(n) for n in baseline.children
                     if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) in moves}
-            was, now = tpp._rest(baseline, uids, set()), tpp._rest(root, uids, set())
+            was, now = (tpp._rest(_without_footprint_fills(r), uids, set()) for r in (baseline, root))
             bad = [mm(pcb.name, "another node", "unchanged", text[:200]) for text in (now - was) + (was - now)]
             at = {raw_geometry.reference_of(n): list(raw_geometry.at_of(n, "a moved footprint")[:2])
                   for n in root.children if not n.is_atom and n.name == "footprint" and raw_geometry.direct_uuid(n) in uids}
