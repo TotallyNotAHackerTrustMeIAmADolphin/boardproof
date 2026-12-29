@@ -98,7 +98,7 @@ Only `verify_board` can say `PASS`, and it needs all of this: nothing unconnecte
 
 A `verify_board` PASS means the board is connected and DRC-clean. It does not mean the layout is good. That stays your call.
 
-**How far does it go without you?** boardproof is made for an agent and a person together. We also measure what autorouters do alone on our reference boards, and publish every attempt. No plain PASS yet. In the current round the better router finished a small USB-C board in 3 of 5 runs, each marked `PASS (necked)`: a track had to get narrower at a tight pad. [All the numbers](docs/TESTING.md#acceptance-ladder). On the same board, an agent (Sonnet 5.6, effort medium) with only the boardproof tools and no human help finished 4 of 5 counted runs as `PASS (necked)` and 1 not passed, with two void runs replaced (one board and one model, so no rung or Autonomous tier is claimed; [agent runs](docs/TESTING.md#agent-runs-on-rung-1-ticket-741)).
+**How far does it go without you?** boardproof is made for an agent and a person together. We also measure what autorouters do alone on our reference boards, and publish every attempt. No plain PASS yet. In the current round the better router finished a small USB-C board in 3 of 5 runs, each marked `PASS (necked)`: a track had to get narrower at a tight pad. [All the numbers](docs/TESTING.md#acceptance-ladder). On the same board, an agent (Sonnet 5.6, effort medium) told to use the boardproof tools, with no human help, brought 4 of 5 counted runs to `PASS (necked)`; 1 did not pass (the agent also had a shell, and this project's rules and skills in its context), with two void runs replaced (one board and one model, so no rung or Autonomous tier is claimed; [agent runs](docs/TESTING.md#agent-runs-on-rung-1-ticket-741)).
 
 ## An example
 
@@ -133,7 +133,7 @@ Or inside a Claude Code session:
 /plugin install boardproof --marketplace TotallyNotAHackerTrustMeIAmADolphin/boardproof
 ```
 
-*(Manifests and skill paths are checked by the test suite; `claude plugin validate` and a clean install on Linux and Windows have not been run yet.)*
+*(On Linux with Claude Code 2.1.358, `claude plugin validate` passes with warnings and an install from a local clone lists the skills and the server. Starting the server from the published archive, and Windows, have not been run yet.)*
 
 **Or server only (no skills), in one line.** For Claude Code:
 

@@ -41,7 +41,7 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
   of the delta round. The manager checks that comment before it sends `LAND`, and only
   the sha named in a CLEAN verdict is landed (one exception: the merge commit of a small conflict
   resolution, "Landing", step 1).
-- **Findings** are recorded at once: in the known facts of `docs/ARCHITECTURE.md`, in the Answer, and as one line in
+- **Findings** are recorded at once: in the known facts (`docs/known-facts/`), in the Answer, and as one line in
   the map's decisions so far.
 - **Follow-ups** that are pure fixes are fixed in the same ticket before the merge; a new issue is opened only for new knowledge (a bug in code the ticket did not touch, a measured fact, a design or scope question, a feature request).
 
