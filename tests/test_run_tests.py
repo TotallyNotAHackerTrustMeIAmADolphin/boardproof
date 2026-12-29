@@ -574,10 +574,22 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     assert done.returncode == 0 and f" {len(run_tests.GUARDS)} passed" in done.stdout, done
 
 
-def test_guards_cannot_be_combined_with_changed():
+def test_guards_cannot_be_combined_with_changed(capsys):
     with pytest.raises(SystemExit) as exc:
         run_tests.main(["--guards", "--changed"])
-    assert exc.value.code == 2
+    # by the message: --changed refuses any path beside it too, so the exit code alone would not see this check go
+    assert exc.value.code == 2 and "--guards cannot be combined with --changed" in capsys.readouterr().err
+
+
+def test_every_quick_guard_check_exists():
+    """A renamed file or function would be left out of a FALLBACK run without a word (ticket 756)."""
+    gone = []
+    for entry in run_tests.GUARDS:
+        file, _, func = entry.partition("::")
+        path = ROOT / file
+        if not path.is_file() or func and not re.search(rf"(?m)^def {func}\(", path.read_text(encoding="utf-8")):
+            gone.append(entry)
+    assert not gone
 
 
 def test_fallback_keeps_node_id_guard_entries(tmp_path, monkeypatch):
