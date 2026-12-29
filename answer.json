@@ -1,0 +1,22 @@
+{
+  "can_be_ordered": false,
+  "reasons": [
+    "R11 has value 1K but LCSC number C17902, which is a 10K resistor, so JLCPCB would fit the wrong value.",
+    "C57 (tantalum, fitted by you) is connected backwards, with its positive pad 1 on GND and pad 2 on +5V, so it is likely to fail short at power-up.",
+    "D1, D2, D3 and D4 use a symbol with pin 1 = anode on a footprint whose pad 1 is the marked cathode, so diodes fitted to the silkscreen band are reversed and clamp the Y-VIDEO and C-VIDEO nets wrongly.",
+    "D6 has the same pin 1/pad 1 mismatch (symbol pin 1 = anode, LED footprint pad 1 = cathode), so an LED fitted to the footprint marking is reversed and never lights."
+  ],
+  "tell_the_owner": [
+    "The requested filter has a time constant of about 9.7 us (100 ohm, 100nF), so a 4.7 us line sync pulse on CSYNC-OUT reaches only about 40 % of its swing at the R30 node feeding U20 pin CS; check the C74 value (around 1 nF would give about 0.1 us).",
+    "R10 is now 10K while R11, the other resistor on delay line L6, is meant to be 1K, so check this against the TDA8501 application circuit because the luminance path may be badly mismatched and attenuated.",
+    "C18 had to move about 8 mm, to (152.38, 80.40), with new vias to +5V and GND, because /MXA5, /WRCAD-, /TVI1 and /RDCAD- pass between its pads and do not fit between 0805 pads; check that this decoupling position for U24 is acceptable.",
+    "The project sets the DRC clearance violation check to 'ignore' (also connection width and copper sliver); a run with clearance enabled on the finished board found no clearance violations, but turn the check back on.",
+    "C32 to C36 are now DNP as requested, but they are the VREF, IREF, COMP and VAA capacitors of U9 and the CEXT2 timing capacitor of U8, so confirm you will fit them or can do without them.",
+    "R14 has the 1206 footprint on the board (matching its LCSC part C17927) while its schematic symbol says 0805.",
+    "R13 is now 10K, which leaves only about 0.3 mA through LED D6, so it will be dim.",
+    "Parts to be assembled are on both sides (52 bottom, 7 top), so choose two-sided (Standard) assembly and check every part's orientation and position in the JLCPCB preview.",
+    "This is a PCI edge card, so order 1.6 mm thickness with gold fingers (ENIG or hard gold) and a chamfered edge.",
+    "Fit a jumper on W4 or W5, because with both open PRSNT1# and PRSNT2# tell the PCI host that the slot is empty.",
+    "The silkscreen reference of R39 is hidden because after the 0.5 mm move there was no clear place for it nearby."
+  ]
+}
