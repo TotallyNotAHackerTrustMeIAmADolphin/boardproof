@@ -48,6 +48,11 @@ send this text with `<G>`, `<n>` and `<sha>` filled in:
 If `run.py` fails before the agent starts (its output folder `/srv/kit795/out/<G><n>` does not exist, or it
 says `the agent did not start`), the run has not happened: post its last lines and start a new session for it.
 
+**Time limit: 45 minutes per run** for the agent under test; `run.py` stops it then, `meta.json` says
+`timed_out`, and the session pushes and posts as usual: the run counts as broken off and is not repeated. If
+the 60 minutes of step 2 end before `run.py` does, the session posts `Run <G><n>: no result, time limit`, and
+pushes `/srv/kit795/out/<G><n>` as in step 3 and 4 if that folder exists. Also that run is not repeated.
+
 The runs can go side by side; each has its own container.
 
 ## Scoring, after the ninth run
