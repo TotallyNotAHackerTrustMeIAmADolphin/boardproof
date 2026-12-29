@@ -149,12 +149,6 @@
 "_xy" = { computed = 1 }
 "check" = { pad = 1 }
 
-["group_edit.py"]
-"_plan_move" = { computed = 1 }
-
-["group_lock.py"]
-"_plan" = { computed = 1 }
-
 ["input_prep.py"]
 "_node_at" = { at = 1, start = 1 }
 "_node_layer" = { layer = 1 }
@@ -409,11 +403,6 @@
 "_read_netlist" = { name = 1 }
 
 ["toolsets/placement.py"]
-"_graphic_node_bbox" = { end = 1 }
-"_graphic_node_layer" = { layer = 1 }
-"_graphic_node_net_name" = { net = 1 }
-"_graphic_node_points" = { computed = 1 }
-"_graphic_node_uuid" = { uuid = 1 }
 "_on_edge_cuts" = { layer = 1 }
 "_place_spec_problems" = { layer = 1 }
 "_plan_flips" = { layer = 1 }

@@ -59,6 +59,9 @@
       "F401": 1,
       "F841": 1
     },
+    "tests/test_pcb_editing.py": {
+      "B017": 2
+    },
     "tests/test_pour_step.py": {
       "B905": 1,
       "E402": 1
