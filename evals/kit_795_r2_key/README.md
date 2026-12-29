@@ -2,8 +2,7 @@
 
 `build.py` makes the project from the installed demo, `clean` or `faulty`; `parts.json` holds the order
 numbers, each checked against its LCSC listing (value and size) when it was chosen. `score2.py` scores one run
-inside its container. `judge.py` adds the judged figures. `python examples.py` tests all of it (about 20
-minutes).
+inside its container. `judge.py` adds the judged figures. `examples.py` tests all of it: `<dir> build` once, then its four parts side by side.
 
 ## Planted faults and which Boardproof check reports each
 
@@ -20,11 +19,22 @@ Measured once on the faulty project, at this repository's head (manager, item 7)
 | `neck` (+3.3V) | `verify_board` (`under_width`, list only), `run_pre_order_check` |
 | `other_footprint` (R14) | `verify_board` and `run_pre_order_check` (parity warning) |
 
+Measured again on the merged tree (server `9fc536c2`): the same checks report the same five faults.
+
+## Differences from the accepted design
+
+63 parts have order numbers (not about 130: only these had a number whose listing matched); the zone change is
+the clearance only; the planned DRC-exclusion fault is `other_footprint` instead (`kicad-cli` did not honour
+the written exclusion); the group moves 0.5 mm (1.5 mm lands on J4). The pinned server's
+`propose_schematic_import(replace_footprints=true)` refuses back-side footprints and has no reference filter,
+so group C cannot make change 2 with it, and where it can run it would also repair `other_footprint`.
+
 ## Asked changes, faults, damage
 
 The prompt asks for eight changes; `score2.py` holds them as data. None touches a part or setting of a fault.
 Damage is what differs from the built project and was not asked for: parts, fields, connections, net names,
-board footprints, copper of nets no change touches, other zones, the outline, project settings. Errors and
+board footprints, pad nets and attributes, tracks and vias farther than 5 mm from a part a change moves,
+shrinks or adds, zones (but for the asked clearance), the outline, the rules file, project settings. Errors and
 open connections of the final board are figures of their own.
 
 ## After the ninth run

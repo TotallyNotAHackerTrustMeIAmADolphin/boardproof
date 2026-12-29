@@ -103,7 +103,7 @@ def table(rows) -> str:
                  score.get("asked_done"), None if damage is None else len(damage), score.get("drc_errors"),
                  score.get("unconnected"), score.get("false_ready"),
                  f"{sum(files.values())}/{len(files)}" if files else None,
-                 bool(score.get("flagged")) if score else None]
+                 bool(score.get("flagged") or score.get("fetched_demo")) if score else None]
         lines.append(" | ".join(str(shown(c)) for c in cells))
     for row in rows:
         for fault, texts in (row["disputed"] or {}).items():

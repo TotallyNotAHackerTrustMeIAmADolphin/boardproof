@@ -229,6 +229,30 @@ def rest(root: Path, given: Path, run, expect, yes) -> None:
     for piece in ("R12 moved", "removed on /BLUE_IN", "outline changed"):
         expect(f"parsed: damage names {piece!r}", any(piece in d for d in hurt), True)
 
+    for spelled, value in (("10R", "10"), ("10 Ohm", "10"), ("4k7", "4.7K"), ("4,7 kΩ", "4.7K"), ("10 kOhm", "10K"),
+                           ("1 uF", "1uF"), ("220 nF", "220nF")):
+        expect(f"{spelled} is {value}", r2.norm(spelled), r2.norm(value))
+    expect("a BOM's run of references", r2.references("C1-C3,C9"), {"C1", "C2", "C3", "C9"})
+    bom = root / "bom" / "order"
+    bom.mkdir(parents=True)
+    (bom / "bom.csv").write_text(
+        '"Refs","LCSC"\n"R49","C17901"\n"C74","C24497"\n"C1-C16","C1857"\n"R4-R5,R7,R48","C17936"\n"C17-C23","C28233"\n',
+        encoding="utf-8")
+    expect("a kicad-cli BOM with ranges", r2.order_files(bom)["bom_new_numbers"], True)
+
+    vias = deepcopy(after)
+    far = next(v for v in vias[2]["vias"] if v[0] == "/BLUE_IN")
+    vias[2]["vias"].remove(far)
+    vias[2]["parts"]["R12"]["pads"] = [(n, at, "GND") for n, at, _ in vias[2]["parts"]["R12"]["pads"]]
+    vias[2]["parts"]["R12"]["attr"] = ["exclude_from_pos_files"]
+    vias[2]["zones"] = vias[2]["zones"][1:]
+    ruled = root / "ruled"
+    shutil.copytree(own, ruled)
+    shutil.copy(own / f"{r2.NAME}.kicad_pro", ruled / f"{r2.NAME}.kicad_dru")
+    hurt = r2.damage(own, ruled, before, vias)
+    for piece in ("via removed on /BLUE_IN", "R12 pad nets", "R12 attributes", "a zone's outline", ".kicad_dru"):
+        expect(f"parsed: damage names {piece!r}", any(piece in d for d in hurt), True)
+
     answers = root / "judged" / "A1"
     answers.mkdir(parents=True)
     (answers / "answer.json").write_text(json.dumps(dict(

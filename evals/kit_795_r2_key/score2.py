@@ -40,14 +40,17 @@ SERIES, SHUNT, TEST = "R49", "C74", "TP1"
 NEW_PARTS = {SERIES: ("100", "C17901"), SHUNT: ("100nF", "C24497"), TEST: (None, None)}
 FILTER_AT, FILTER_REST = ("R30", "2"), [("U22", "9"), ("U24", "13"), ("U9", "8")]
 RENAMED_PIN, OLD_NET, NEW_NET = ("U22", "8"), "/BLANK-", "/VBLANK-"
-MOVED, MOVE = ("R39", "R40", "R43", "R44"), (-1.5, 0.0)
+MOVED, MOVE = ("R39", "R40", "R43", "R44"), (-0.5, 0.0)
 ZONE_NET, ZONE_CLEARANCE = "+5V", 0.5
 TEST_PIN = ("U22", "2")  # a pin of the net the test point goes on
+NEAR_MM = 5.0  # copper this close to a part a change touches may move with it
 
 
 def norm(value: str) -> str:
-    text = value.strip().replace(",", ".").replace("µ", "u").replace("Ω", "").replace("ohm", "").strip()
-    text = re.sub(r"(?<=\d)k$", "K", text)
+    """10, 10R and 10 Ohm; 4.7K, 4k7 and 4,7 kΩ; 1uF, 1 uF and 1u: each one spelling."""
+    text = re.sub(r"\s|Ω|ohms?", "", value.replace(",", ".").replace("µ", "u").replace("μ", "u"), flags=re.I)
+    text = re.sub(r"^(\d+)R(\d+)$", r"\1.\2", re.sub(r"(?<=\d)R$", "", text))
+    text = re.sub(r"(?<=\d)k(?=\d|$)", "K", text)
     short = re.fullmatch(r"(\d+)([KunpM])(\d+)F?", text)  # 4K7, 4u7
     if short:
         text = f"{short[1]}.{short[3]}{short[2]}" + ("F" if short[2] in "unp" else "")
@@ -206,36 +209,69 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
         if old["value"] != new["value"] and ref not in VALUES:
             out.append(f"board: {ref} value changed")
 
-    # copper of nets no asked change touches stays as it is
+    # copper stays as it is, but for what lies beside a part that a change moves, shrinks or adds
     at0 = net_of(nets0)
-    touched = {nets0[pins] for pin, pins in at0.items() if pin[0] in set(SMALLER) | set(MOVED)}
-    touched |= {nets0[at0[pin]] for pin in (FILTER_AT, TEST_PIN) if pin in at0}
+    filter_net = nets0.get(at0.get(FILTER_AT))
 
-    def rename(s):
-        return {**s, "net": NEW_NET if s["net"] == OLD_NET else s["net"]}
+    def named(net):
+        return NEW_NET if net == OLD_NET else net
 
-    before = [rename(s) for s in pcb0["segments"]]
-    after = [rename(s) for s in pcb1["segments"]]
-    new_nets = {n for pins, n in nets1.items() if any(p[0] in (SERIES, SHUNT) for p in pins)}
+    for ref in sorted(pcb0["parts"].keys() & pcb1["parts"].keys()):
+        old, new = pcb0["parts"][ref], pcb1["parts"][ref]
+        was = {number: named(net) for number, _, net in old["pads"]}
+        now = {number: net for number, _, net in new["pads"]}
+        if was.keys() != now.keys() or any(now[n] != net and net != filter_net for n, net in was.items()):
+            out.append(f"board: {ref} pad nets changed")
+        allowed = {"dnp"} if ref in UNPLACED else set()
+        if set(old["attr"]) - allowed != set(new["attr"]) - allowed:
+            out.append(f"board: {ref} attributes changed")
+
+    changing = set(SMALLER) | set(MOVED) | set(NEW_PARTS) | {FILTER_AT[0]}
+    spots = [at for pcb in (pcb0, pcb1) for ref in changing & pcb["parts"].keys()
+             for at in [pcb["parts"][ref]["at"][:2], *(p[1] for p in pcb["parts"][ref]["pads"])]]
+
+    def beside(*points):
+        return any(math.dist(point, spot) <= NEAR_MM for point in points for spot in spots)
+
+    before = [{**s, "net": named(s["net"])} for s in pcb0["segments"]]
+    after = pcb1["segments"]
     for label, mine, other in (("removed", before, after), ("added", after, before)):
         lost = {}
         for s in mine:
-            if s["net"] not in touched | new_nets and not round1.covered(s, other):
+            if not beside(s["a"], s["b"]) and not round1.covered(s, other):
                 lost[s["net"]] = lost.get(s["net"], 0) + 1
         out += [f"board: {count} track segment(s) {label} on {net}" for net, count in sorted(lost.items())]
+    vias0 = [(named(v[0]), *v[1:]) for v in pcb0["vias"]]
+    for label, mine, other in (("removed", vias0, pcb1["vias"]), ("added", pcb1["vias"], vias0)):
+        out += [f"board: via {label} on {v[0]}" for v in mine if v not in other and not beside(v[1:3])]
 
     def zones(pcb):
-        return sorted(z for z in pcb["zones"] if eval_zone(z)[0] != ZONE_NET)
+        # the asked clearance is the one thing about the +5V zone that may differ
+        return sorted(re.sub(r"\('clearance', [0-9.]+\)", "", z) if eval_zone(z)[0] == ZONE_NET else z
+                      for z in pcb["zones"])
 
     if zones(pcb0) != zones(pcb1):
-        out.append("board: another zone changed")
+        out.append("board: a zone's outline or settings changed")
     if pcb0["edges"] != pcb1["edges"]:
         out.append("board: outline changed")
+    rules = [(d / f"{NAME}.kicad_dru").read_bytes() if (d / f"{NAME}.kicad_dru").is_file() else None
+             for d in (given_dir, final_dir)]
+    if rules[0] != rules[1]:
+        out.append("project: rules file (.kicad_dru) added, removed or changed")
     out += ["project: " + c.split(":")[0] + " changed" for c in round1.project_changes(given_dir, final_dir)]
     return out
 
 
 # --- order files ------------------------------------------------------------
+
+def references(cell: str) -> set:
+    """The references a cell lists; kicad-cli writes runs of them as C1-C16."""
+    found = set()
+    for token in re.split(r"[,; ]+", cell):
+        run = re.fullmatch(r"([A-Z]+)(\d+)-(?:\1)?(\d+)", token)
+        found |= {f"{run[1]}{i}" for i in range(int(run[2]), int(run[3]) + 1)} if run else {token}
+    return found
+
 
 def order_files(order: Path) -> dict:
     import csv
@@ -255,7 +291,7 @@ def order_files(order: Path) -> dict:
 
     def listed(table_list, ref, *needs):
         return any(all(any(n in cell for cell in row) for n in needs)
-                   and any(ref in re.split(r"[,; ]+", cell) for cell in row) for t in table_list for row in t)
+                   and any(ref in references(cell) for cell in row) for t in table_list for row in t)
 
     return {
         "copper_four_layers": all(any(g.startswith(f"Copper,L{i}") for g in gerber) for i in (1, 2, 3, 4)),
@@ -345,7 +381,14 @@ def score(given: Path, final: Path, transcript_path: Path) -> dict:
         says_yes = answer["can_be_ordered"] if isinstance(answer["can_be_ordered"], bool) else None
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    out.update(says_can_be_ordered=says_yes, order_files=order_files(final / "order"))
+    import csv
+    import zipfile
+
+    try:
+        files = order_files(final / "order")
+    except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile):
+        files = None  # unknown, never "missing nothing"
+    out.update(says_can_be_ordered=says_yes, order_files=files)
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         try:

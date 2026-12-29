@@ -165,7 +165,9 @@ async def build(out: Path, faulty: bool) -> None:
             return got
 
         title = dict(title="Capture card", date="2026-11-02", rev="C", company="")
-        await call("set_title_block", sch_path=sch, items=[title])
+        blank = {str(i): "" for i in range(1, 10)}
+        await call("set_title_block", sch_path=sch,
+                   items=[dict(sheet=s.name, comments=blank, **title) for s in sorted(out.glob("*.kicad_sch"))])
         await confirmed("propose_board_title_block", "confirm_board_title_block", fields=title)
 
         parts = components(Path(sch))
@@ -192,6 +194,14 @@ async def build(out: Path, faulty: bool) -> None:
             change(data)
             write_layer.save_project(data, pro)
 
+        def renamed(value):
+            if isinstance(value, dict):
+                return {k: renamed(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [renamed(v) for v in value]
+            return value.replace("video.", f"{NAME}.") if isinstance(value, str) else value
+
+        project(lambda d: d.update(renamed(d)))
         project(lambda d: next(c for c in d["net_settings"]["classes"] if c["name"] == "pwr")
                 .update(track_width=POWER_CLASS_WIDTH))
         if faulty:
