@@ -6,15 +6,20 @@ folder outside the project and leave the source untouched. Without a tool to put
 revision back in place, agents copied the file back with ``cp``, skipping every guard of the
 write layer.
 
-This checkpointed pair replaces the project's board safely:
+This checkpointed pair replaces the project's board file, and only that file. It takes a revision
+only with proof (``checkpoint.revision_problem``, issue 759): ``checkpoint.build_revision`` of this
+server process built it from ``pcb_path``, the project's composite hash is still the one of that
+moment, the files recorded in the revision folder are unchanged, no design file was added, and
+besides the board nothing differs from the copy of the source. Everything else is refused
+(``revision_not_applicable``), also after a server restart, because the record is in memory.
 
 - ``propose_apply_revision(pcb_path, revision_pcb_path)`` writes nothing and returns a
   ``revision_token`` that hashes both the source project (composite hash via
   ``checkpoint.Pending``) and the revision board (``extra_files``).
 - ``confirm_apply_revision(pcb_path, revision_token)`` refuses on drift in either the source
   project or the revision board (``drift_detected``, token spent), refuses while KiCad holds a
-  lock on the board or its project file (``file_open_in_kicad``, token kept), loads the revision
-  through ``write_layer.load_file`` (version check), and writes it over the project's board
+  lock on the board or its project file (``file_open_in_kicad``, token kept), reads the revision's
+  bytes once, checks the proof again and the file version, and writes it over the project's board
   through ``write_layer.save`` (parse check, reload self-check comparing tag counts and the
   serialised S-expression, atomic ``os.replace`` recorded in ``outside_changes``).
 """
@@ -29,6 +34,7 @@ from typing import Any
 
 from boardproof import checkpoint, gate_state, write_layer
 
+NOT_APPLICABLE = "revision_not_applicable"
 _DRIFT = "drift_detected: the project or the revision board changed since the proposal; propose again"
 _KEPT = "nothing was written and the revision_token is still valid"
 _PCB_SUFFIX = ".kicad_pcb"
@@ -83,6 +89,8 @@ def propose_apply_revision(pcb_path: str | Path, revision_pcb_path: str | Path) 
             **no_token,
             "reason": f"revision_pcb_path must be a {_PCB_SUFFIX} file, got {rev.name}",
         }
+    if src.is_symlink():
+        return {"status": "error", **no_token, "reason": f"pcb_path is a symbolic link, which the replace would turn into a file: {src}"}
     if not src.is_file():
         return {"status": "error", **no_token, "reason": f"project board not found: {src}"}
     if not rev.is_file():
@@ -93,6 +101,9 @@ def propose_apply_revision(pcb_path: str | Path, revision_pcb_path: str | Path) 
             **no_token,
             "reason": "revision_pcb_path is the same file as pcb_path; nothing to replace",
         }
+
+    if problem := checkpoint.revision_problem(rev, src):
+        return {"status": "error", "ok": False, "code": NOT_APPLICABLE, **no_token, "reason": problem}
 
     src_sha = gate_state._hash_file(src)
     rev_sha = gate_state._hash_file(rev)
@@ -172,6 +183,10 @@ def confirm_apply_revision(pcb_path: str | Path, revision_token: str) -> dict[st
         if hashlib.sha256(rev_bytes).hexdigest() != entry["revision_sha256"]:
             _PENDING.spend(revision_token)
             return _drift_refusal()
+        problem = "pcb_path is a symbolic link" if src.is_symlink() else checkpoint.revision_problem(rev, src)
+        if problem:
+            _PENDING.spend(revision_token)
+            return {"status": "error", "ok": False, "code": NOT_APPLICABLE, "reason": problem}
 
         try:
             expected_root = write_layer.parse_string(rev_bytes.decode("utf-8"))

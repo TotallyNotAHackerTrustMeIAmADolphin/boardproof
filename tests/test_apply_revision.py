@@ -21,14 +21,25 @@ GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
 
 
-def _make_board_and_revision(tmp_path: Path) -> tuple[Path, Path]:
-    """Copy the golden board into ``proj`` and a modified revision into ``rev``."""
+def _build(src: Path, out_dir: Path, change) -> dict:
+    """A revision of ``src`` built the way the revision tools build one; ``change(pcb)`` edits the copy."""
+
+    def write(tmp: Path) -> None:
+        change(checkpoint.copy_project(src, tmp))
+
+    built = checkpoint.build_revision(
+        out_dir, source_pcb=src, write=write, verify=lambda tmp, state: {}, success="built", before_verified="x"
+    )
+    assert built["status"] == "built", built
+    return built
+
+
+def _make_board_and_revision(tmp_path: Path, change=None) -> tuple[Path, Path]:
+    """Copy the golden board into ``proj`` and build a revision of it into ``rev``."""
     copy_fixture(GOLDEN_DIR, tmp_path / "proj")
-    copy_fixture(GOLDEN_DIR, tmp_path / "rev")
     src = tmp_path / "proj" / GOLDEN_NAME
-    rev = tmp_path / "rev" / GOLDEN_NAME
-    _tweak_board_comment(rev, "revision from tool")
-    return src, rev
+    _build(src, tmp_path / "rev", change or (lambda pcb: _tweak_board_comment(pcb, "revision from tool")))
+    return src, tmp_path / "rev" / GOLDEN_NAME
 
 
 def _tweak_board_comment(pcb: Path, comment: str) -> None:
@@ -84,13 +95,10 @@ def test_propose_is_dry_run_and_confirm_replaces_board_via_write_layer(tmp_path:
 
 
 def test_propose_returns_nothing_to_do_for_identical_board(tmp_path: Path) -> None:
-    copy_fixture(GOLDEN_DIR, tmp_path / "proj")
-    copy_fixture(GOLDEN_DIR, tmp_path / "rev")
-    src = tmp_path / "proj" / GOLDEN_NAME
-    rev = tmp_path / "rev" / GOLDEN_NAME
+    src, rev = _make_board_and_revision(tmp_path, change=lambda pcb: None)
 
     result = apply_revision.propose_apply_revision(src, rev)
-    assert result["status"] == "nothing_to_do"
+    assert result["status"] == "nothing_to_do", result
     assert result["revision_token"] is None
 
 
@@ -100,15 +108,22 @@ def test_propose_refuses_invalid_paths(tmp_path: Path) -> None:
     same = apply_revision.propose_apply_revision(src, src)
     assert same["status"] == "error"
     assert same["revision_token"] is None
+    assert "same file" in same["reason"]
 
     missing = apply_revision.propose_apply_revision(src, tmp_path / "missing.kicad_pcb")
     assert missing["status"] == "error"
     assert missing["revision_token"] is None
+    assert "revision board not found" in missing["reason"]
+    no_board = apply_revision.propose_apply_revision(tmp_path / "missing.kicad_pcb", rev)
+    assert "project board not found" in no_board["reason"]
 
     not_pcb = tmp_path / "note.txt"
     bad_ext = apply_revision.propose_apply_revision(src, not_pcb)
     assert bad_ext["status"] == "error"
     assert bad_ext["revision_token"] is None
+    assert "revision_pcb_path must be a" in bad_ext["reason"]
+    bad_src = apply_revision.propose_apply_revision(src.with_suffix(".kicad_pro"), rev)
+    assert "pcb_path must be a" in bad_src["reason"]
 
 
 def test_confirm_refuses_drift_in_source_project(tmp_path: Path) -> None:
@@ -253,13 +268,11 @@ def test_mcp_server_registers_apply_revision_tools_always_loaded() -> None:
 
 def test_confirm_uses_resolved_revision_path_after_chdir(tmp_path: Path, monkeypatch) -> None:
     copy_fixture(GOLDEN_DIR, tmp_path / "proj")
-    copy_fixture(GOLDEN_DIR, tmp_path / "rev_a")
-    copy_fixture(GOLDEN_DIR, tmp_path / "rev_b")
     src = tmp_path / "proj" / GOLDEN_NAME
     rev_a = tmp_path / "rev_a" / GOLDEN_NAME
     rev_b = tmp_path / "rev_b" / GOLDEN_NAME
-    _tweak_board_comment(rev_a, "proposed rev A")
-    _tweak_board_comment(rev_b, "unproposed rev B")
+    _build(src, tmp_path / "rev_a", lambda pcb: _tweak_board_comment(pcb, "proposed rev A"))
+    _build(src, tmp_path / "rev_b", lambda pcb: _tweak_board_comment(pcb, "unproposed rev B"))
     expected_serialised = write_layer.serialise(write_layer.load_file(rev_a))
 
     monkeypatch.chdir(tmp_path / "rev_a")
@@ -321,3 +334,194 @@ def test_confirm_refuses_rev_swapped_between_claim_and_read(tmp_path: Path, monk
     second = apply_revision.confirm_apply_revision(src, token)
     assert second["status"] == "error"
     assert checkpoint.NO_PROPOSAL in second["reason"]
+
+
+# --- the pair takes only what it can prove (issue 759) --------------------------------------------
+
+
+def _refused(src: Path, rev: Path, *words: str) -> None:
+    before = src.read_bytes()
+    result = apply_revision.propose_apply_revision(src, rev)
+    assert result["status"] == "error", result
+    assert result["code"] == apply_revision.NOT_APPLICABLE
+    assert result["revision_token"] is None
+    for word in words:
+        assert word in result["reason"], result["reason"]
+    assert src.read_bytes() == before
+
+
+def test_a_revision_older_than_the_board_is_refused(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    _tweak_board_comment(src, "user work after the revision was built")
+    _refused(src, rev, "changed since the revision was built")
+
+
+def test_a_revision_that_changes_the_project_file_is_refused_and_the_reply_says_so(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN_DIR, tmp_path / "proj")
+    src = tmp_path / "proj" / GOLDEN_NAME
+    built = _build(src, tmp_path / "rev", lambda pcb: _touch_project_file(pcb, "new rules"))
+    assert built["apply_revision"] != checkpoint.APPLY_REVISION_HINT
+    assert "golden_attiny1616_board.kicad_pro" in built["apply_revision"]
+    _refused(src, tmp_path / "rev" / GOLDEN_NAME, "also changes", "golden_attiny1616_board.kicad_pro")
+
+
+def test_a_revision_that_removes_a_file_is_refused(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path, change=lambda pcb: pcb.with_suffix(".kicad_sch").unlink())
+    _refused(src, rev, "also changes", "golden_attiny1616_board.kicad_sch")
+
+
+def test_a_board_of_another_project_is_refused(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    copy_fixture(GOLDEN_DIR, tmp_path / "other")
+    _refused(tmp_path / "other" / GOLDEN_NAME, rev, "built from another board")
+    copy_fixture(GOLDEN_DIR, tmp_path / "by_hand")
+    _tweak_board_comment(tmp_path / "by_hand" / GOLDEN_NAME, "no tool built this")
+    _refused(src, tmp_path / "by_hand" / GOLDEN_NAME, "holds no record")
+
+
+def test_another_board_file_in_the_revision_folder_is_refused(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    second = rev.with_name("second.kicad_pcb")
+    second.write_bytes(rev.read_bytes())
+    _refused(src, second, "holds no record")
+
+
+def test_after_a_restart_the_record_is_gone_and_said_so(tmp_path: Path, monkeypatch) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    monkeypatch.setattr(checkpoint, "_RECORDS", {})
+    _refused(src, rev, "holds no record", "after a restart")
+
+
+@pytest.mark.parametrize("when", ["before propose", "after propose"])
+@pytest.mark.parametrize("what", ["changed", "added"])
+def test_a_revision_folder_changed_since_it_was_built_is_refused(tmp_path: Path, when: str, what: str) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    before = src.read_bytes()
+    token = None
+    if when == "after propose":
+        token = apply_revision.propose_apply_revision(src, rev)["revision_token"]
+    if what == "changed":
+        _touch_project_file(rev, "edited in the revision")
+    else:
+        rev.with_name("added.kicad_dru").write_bytes(b"(version 1)")
+    if token is None:
+        _refused(src, rev, "revision folder changed")
+        return
+    result = apply_revision.confirm_apply_revision(src, token)
+    assert result["ok"] is False and result["code"] == apply_revision.NOT_APPLICABLE, result
+    assert "revision folder changed" in result["reason"]
+    assert src.read_bytes() == before
+
+
+def test_a_project_that_changed_while_the_revision_was_built_gets_no_record(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN_DIR, tmp_path / "proj")
+    src = tmp_path / "proj" / GOLDEN_NAME
+
+    def change(pcb: Path) -> None:
+        _tweak_board_comment(pcb, "tool")
+        _touch_project_file(src, "the user saved during the build")
+
+    built = _build(src, tmp_path / "rev", change)
+    assert "changed while the revision was built" in built["apply_revision"]
+    _refused(src, tmp_path / "rev" / GOLDEN_NAME, "holds no record")
+
+
+def test_an_unreadable_file_is_never_taken_as_unchanged(tmp_path: Path, monkeypatch) -> None:
+    real = checkpoint._digest
+    monkeypatch.setattr(checkpoint, "_digest", lambda p: None if p.suffix == ".kicad_pro" else real(p))
+    src, rev = _make_board_and_revision(tmp_path)
+    _refused(src, rev, "also changes", "kicad_pro")
+
+
+def test_a_symlinked_board_path_is_refused(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    link = src.with_name("linked.kicad_pcb")
+    try:
+        link.symlink_to(src)
+    except OSError:
+        pytest.skip("no symbolic links here")
+    result = apply_revision.propose_apply_revision(link, rev)
+    assert result["status"] == "error" and "symbolic link" in result["reason"], result
+    assert link.is_symlink()
+
+
+def test_a_write_that_fails_before_the_move_leaves_the_old_board(tmp_path: Path, monkeypatch) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    before = src.read_bytes()
+    names = sorted(p.name for p in src.parent.iterdir())
+    token = apply_revision.propose_apply_revision(src, rev)["revision_token"]
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(write_layer.os, "replace", fail)
+    result = apply_revision.confirm_apply_revision(src, token)
+    monkeypatch.undo()
+    assert result["ok"] is False and "disk full" in result["reason"], result
+    assert src.read_bytes() == before
+    assert sorted(p.name for p in src.parent.iterdir()) == names
+
+
+@pytest.mark.parametrize("when", ["at propose", "at confirm"])
+def test_a_revision_of_a_newer_file_version_is_refused(tmp_path: Path, monkeypatch, when: str) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    before = src.read_bytes()
+    token = apply_revision.propose_apply_revision(src, rev)["revision_token"] if when == "at confirm" else None
+    monkeypatch.setitem(write_layer.NEWEST_MEASURED_VERSION, "kicad_pcb", 1)
+    if token is None:
+        result = apply_revision.propose_apply_revision(src, rev)
+        assert result["revision_token"] is None
+    else:
+
+        def never(*args, **kwargs):
+            raise AssertionError("a revision of a newer version must be refused before anything is written")
+
+        monkeypatch.setattr(write_layer, "save", never)
+        result = apply_revision.confirm_apply_revision(src, token)
+    assert result["ok"] is False and result["code"] == "unsupported_file_version", result
+    assert src.read_bytes() == before
+
+
+def test_propose_never_calls_unreadable_boards_identical(tmp_path: Path, monkeypatch) -> None:
+    """The record check reads the files first; these guards are for a file that stops being readable after it."""
+    src, rev = _make_board_and_revision(tmp_path)
+    monkeypatch.setattr(checkpoint, "revision_problem", lambda *a: None)
+    real = gate_state._hash_file
+    for unreadable, words in ((src, "project board could not be read"), (rev, "revision board could not be read")):
+        monkeypatch.setattr(gate_state, "_hash_file", lambda p, u=unreadable: None if Path(p) == u else real(p))
+        result = apply_revision.propose_apply_revision(src, rev)
+        assert result["status"] == "error" and words in result["reason"], result
+    monkeypatch.setattr(gate_state, "_hash_file", real)
+    monkeypatch.setattr(checkpoint, "composite_hash", lambda p: (None, "cannot hash"))
+    result = apply_revision.propose_apply_revision(src, rev)
+    assert result["revision_token"] is None and "cannot hash" in result["reason"], result
+
+
+@pytest.mark.parametrize("failure", ["revision unreadable", "parse check"])
+def test_confirm_reports_a_failure_and_leaves_the_board(tmp_path: Path, monkeypatch, failure: str) -> None:
+    src, rev = _make_board_and_revision(tmp_path)
+    before = src.read_bytes()
+    token = apply_revision.propose_apply_revision(src, rev)["revision_token"]
+    if failure == "parse check":
+
+        def refuse(*args, **kwargs):
+            raise write_layer.WriteLayerError("parse_check_failed", "KiCad cannot load it")
+
+        monkeypatch.setattr(write_layer, "parse_check", refuse)
+    else:
+        monkeypatch.setattr(apply_revision._PENDING, "claim", _claim_then_remove(rev.resolve()))
+    result = apply_revision.confirm_apply_revision(src, token)
+    assert result["ok"] is False, result
+    assert result["code"] == ("parse_check_failed" if failure == "parse check" else "drift_detected")
+    assert src.read_bytes() == before
+
+
+def _claim_then_remove(rev: Path):
+    real_claim = apply_revision._PENDING.claim
+
+    def claim(*args, **kwargs):
+        found = real_claim(*args, **kwargs)
+        rev.unlink()
+        return found
+
+    return claim

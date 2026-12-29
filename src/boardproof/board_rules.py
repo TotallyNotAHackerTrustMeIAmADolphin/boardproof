@@ -1674,6 +1674,7 @@ def confirm_board_rules(
     has_newline = "yes" if raw.endswith(b"\n") else "no"
     has_non_ascii = "yes" if any(b > 127 for b in raw) else "no"
     common = {
+        "apply_revision": built["apply_revision"],
         "output_pcb": str(out_pcb),
         "changes": changes,
         "loosened": loosened,

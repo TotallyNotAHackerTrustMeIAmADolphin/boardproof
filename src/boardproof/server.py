@@ -596,7 +596,11 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "Dry run of making a confirmed board revision the project's board: hashes the source project "
             "and revision_pcb_path, parses revision_pcb_path (version check), writes nothing, and returns "
             "a revision_token for confirm_apply_revision. Use this instead of copying a revision file "
-            "with cp. Returns nothing_to_do when the two files are byte-identical. "
+            "with cp. It takes only a revision that a revision tool of this server process built from "
+            "pcb_path, while the project and the revision folder are unchanged since and nothing but the board "
+            "file differs; anything else is refused with revision_not_applicable and the reason (after a "
+            "server restart the record is gone, so build the revision again). "
+            "Returns nothing_to_do when the two files are byte-identical. "
             "This tool gives no verdict: only verify_board does."
         ),
     )
@@ -608,8 +612,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         annotations=_DESTRUCTIVE,
         description=(
-            "Apply a propose_apply_revision proposal: replaces pcb_path with the revision board through "
-            "the write layer (drift guard on both the source project and the revision board, KiCad lock "
+            "Apply a propose_apply_revision proposal: replaces pcb_path (the board file only) with the revision "
+            "board through the write layer (drift guard on both the source project and the revision board, KiCad lock "
             "guard, version check, kicad-cli parse check, reload self-check comparing tag counts and the "
             "serialised S-expression, and atomic os.replace recorded in outside_changes). "
             "Refuses with drift_detected (token spent) if either changed since the proposal; "

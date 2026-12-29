@@ -1,6 +1,6 @@
 [writing_tool.confirm_apply_revision]
 self_check = "reload-verify"
-note = "Issue 745: apply_revision.confirm_apply_revision parses the bytes of the confirmed revision with write_layer.parse_string (version check) and replaces pcb_path through write_layer.save after drift guard (source project + revision board), KiCad lock guard, kicad-cli parse check, and a self-check that reloads the written copy with write_layer.load_file comparing tag counts and serialised S-expression; a mismatch raises checkpoint.NotVerified and leaves pcb_path untouched."
+note = "Issue 745: apply_revision.confirm_apply_revision parses the bytes of the confirmed revision with write_layer.parse_string (version check) and replaces pcb_path through write_layer.save after drift guard (source project + revision board), KiCad lock guard, kicad-cli parse check, the build record (checkpoint.revision_problem), and a self-check that reloads the written copy with write_layer.load_file comparing tag counts and serialised S-expression; a mismatch raises checkpoint.NotVerified and leaves pcb_path untouched."
 proof = [
     "tests/test_apply_revision.py::test_confirm_self_check_catches_corrupted_write",
 ]

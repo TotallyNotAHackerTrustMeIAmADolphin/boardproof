@@ -25,6 +25,9 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   project is copied into a temporary sibling directory, the tool's write step changes the copy,
   its verify step reloads and compares, and only then is the directory moved into place with
   ``write_layer.commit_directory``. A failure leaves nothing behind.
+- **what a revision changes** (``revision_problem``, issue 759): ``build_revision`` keeps, in this
+  process, a record of each revision it moved into place; ``apply_revision`` replaces a board only
+  on that proof, and the reply's ``apply_revision`` says so or says why not.
 - **the self-check result** (``NotVerified``): a verify step that finds the reload is not the
   intended change raises it, and the tool returns ``ok: false`` with ``code: write_not_verified``
   and the mismatch list (expected, actual, file). The source is never touched either way.
@@ -36,6 +39,7 @@ anyway, so reading it once more costs the same order.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import itertools
 import os
@@ -63,7 +67,18 @@ NO_PROPOSAL = "no pending proposal for this revision_token"
 PATH_MISMATCH = "pcb_path does not match the path this proposal was made for"
 APPLY_REVISION_HINT = (
     "To make this revision the project's board instead of copying it by hand, call "
-    "propose_apply_revision(pcb_path, revision_pcb_path) and confirm_apply_revision."
+    "propose_apply_revision(pcb_path, revision_pcb_path) and confirm_apply_revision, before the project "
+    "changes again and while this server process runs."
+)
+NO_RECORD = (
+    "this server process holds no record of this revision: a record is kept in memory only, so it is gone "
+    "after a restart, and a folder that no revision tool of this process built never had one. Nothing is "
+    "guessed from the files: build the revision again"
+)
+BY_HAND = (
+    "apply_revision replaces the board file only, so it cannot take this revision over: keep working in the "
+    "revision folder as the project, or take the changed files over yourself with KiCad closed, or build the "
+    "revision again"
 )
 
 _TOKEN = re.compile(r"([0-9a-f]{64})-([0-9a-f]{16})-c[0-9a-f]{8}")
@@ -324,6 +339,100 @@ def output_dir_problem(src: Path, out_dir: Path, *, what: str) -> str | None:
     return None
 
 
+# --- what a revision changes (issue 759) --------------------------------------------------------
+
+_DESIGN_SUFFIXES = (".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_dru", ".kicad_sym", ".kicad_mod")
+_DESIGN_NAMES = ("fp-lib-table", "sym-lib-table")
+
+
+@dataclass(frozen=True)
+class _Record:
+    """One revision ``build_revision`` moved into place: the board it was built from, the composite
+    hash of that project at that moment, the revision's files with their hashes, and the files
+    besides the board that differ from the copy of the source."""
+
+    source: str
+    board: str
+    project_hash: str
+    files: dict[str, str | None]
+    also_changes: tuple[str, ...]
+
+
+# out_dir -> record, in this process only (like the proposals: a stored record could be forged or go stale)
+_RECORDS: dict[str, _Record] = {}
+# (the temporary folder of the running build, the hashes of the fresh copy in it)
+_COPY_SINK: contextvars.ContextVar[tuple[str, dict] | None] = contextvars.ContextVar("copy_sink", default=None)
+
+
+def _tree_hashes(root: Path) -> dict[str, str | None]:
+    """``{relative path: sha256}`` of the files under ``root``, without what ``copy_project`` never
+    copies (VCS and cache folders, ``*-backups``, lock files) and without ``.kicad_prl`` (KiCad's view
+    settings of one user). A link is recorded by its target; an unreadable file as ``None``."""
+
+    def _fail(exc: OSError) -> None:
+        raise exc
+
+    found: dict[str, str | None] = {}
+    for folder, dirs, files in os.walk(root, onerror=_fail):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.endswith("-backups")]
+        for name in (*files, *(d for d in dirs if os.path.islink(os.path.join(folder, d)))):
+            if kicad_lock.is_lock_name(name) or name.endswith(".kicad_prl"):
+                continue
+            path = Path(folder) / name
+            found[path.relative_to(root).as_posix()] = f"link:{os.readlink(path)}" if path.is_symlink() else _digest(path)
+    return found
+
+
+def _record_revision(out_dir: Path, source_pcb: Path, project_hash: str | None, copied: dict) -> str | None:
+    """Record the revision just moved into ``out_dir``. ``None``: ``apply_revision`` can take it over;
+    else why not. It never raises: the revision is already in place."""
+    try:
+        board = Path(source_pcb).name
+        files = _tree_hashes(out_dir)
+        if project_hash is None or composite_hash(source_pcb)[0] != project_hash:
+            return "the project could not be hashed, or changed while the revision was built. " + BY_HAND
+        if not copied or files.get(board) is None:
+            return "what this revision changes could not be told. " + BY_HAND
+        also = tuple(sorted(n for n in copied.keys() | files.keys() if n != board and (copied.get(n) is None or copied.get(n) != files.get(n))))
+        _RECORDS[_norm(out_dir)] = _Record(_norm(source_pcb), board, project_hash, files, also)
+    except OSError as exc:
+        return f"the revision could not be recorded: {exc}. " + BY_HAND
+    return _also_reason(also) if also else None
+
+
+def _also_reason(also: tuple[str, ...]) -> str:
+    more = f" and {len(also) - _MAX_LISTED} more" if len(also) > _MAX_LISTED else ""
+    return f"the revision also changes {', '.join(also[:_MAX_LISTED])}{more}. {BY_HAND}"
+
+
+def revision_problem(revision_pcb: str | Path, pcb_path: str | Path) -> str | None:
+    """Why ``revision_pcb`` may not replace the board ``pcb_path``, or ``None``. Allowed is only a
+    revision this process built from that board, when the project still is what it was then, the
+    revision still is what was built, and nothing but the board differs."""
+    revision = Path(revision_pcb).resolve()
+    record = _RECORDS.get(_norm(revision.parent))
+    if record is None or record.board != revision.name:
+        return NO_RECORD
+    if record.source != _norm(pcb_path):
+        return f"this revision was built from another board ({record.source}), not from pcb_path"
+    if record.also_changes:
+        return _also_reason(record.also_changes)
+    if composite_hash(pcb_path)[0] != record.project_hash:
+        return (
+            "the project changed since the revision was built (or cannot be hashed now): applying it could undo "
+            "that change. Build the revision again from the project as it is"
+        )
+    try:
+        now = _tree_hashes(revision.parent)
+    except OSError as exc:
+        return f"the revision folder cannot be read: {exc}"
+    changed = [n for n, digest in record.files.items() if now.get(n) != digest]
+    changed += [n for n in now.keys() - record.files.keys() if n.endswith(_DESIGN_SUFFIXES) or Path(n).name in _DESIGN_NAMES]
+    if changed:
+        return f"the revision folder changed since it was built ({', '.join(sorted(changed)[:_MAX_LISTED])}); build the revision again"
+    return None
+
+
 def copy_project(
     src_pcb: Path,
     dest: Path,
@@ -361,6 +470,9 @@ def copy_project(
 
     shutil.copytree(source, dest, ignore=_ignore)
     make_tree_writable(dest)
+    sink = _COPY_SINK.get()
+    if sink is not None and sink[0] == _norm(dest):
+        sink[1].update(_tree_hashes(Path(dest)))
     return Path(dest) / src_pcb.name
 
 
@@ -422,10 +534,16 @@ def build_revision(
         return {"status": status, "reason": reason, "note": note, **extra}
 
     committed = False
+    project_hash = composite_hash(source_pcb)[0]  # before the copy: a change during the build is seen
+    copied: dict[str, str | None] = {}
     try:
         try:
             out_dir.parent.mkdir(parents=True, exist_ok=True)
-            state = write(tmp)
+            sink = _COPY_SINK.set((_norm(tmp), copied))
+            try:
+                state = write(tmp)
+            finally:
+                _COPY_SINK.reset(sink)
         except Failed as exc:
             return fail(exc.status, exc.reason, **exc.extra)
         except Exception as exc:  # noqa: BLE001  (any write error: nothing may be left behind)
@@ -449,7 +567,8 @@ def build_revision(
         except OSError as exc:
             return fail("incomplete", f"could not move the verified revision into place: {exc}")
         committed = True
-        return {"status": success, "apply_revision": APPLY_REVISION_HINT, **fields}
+        why_not = _record_revision(out_dir, source_pcb, project_hash, copied)
+        return {"status": success, "apply_revision": why_not or APPLY_REVISION_HINT, **fields}
     finally:
         if not committed:
             shutil.rmtree(tmp, ignore_errors=True)
