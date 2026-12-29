@@ -60,6 +60,8 @@ from mcp.server.mcpserver import Context, MCPServer
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import passive_distance
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
+from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
+from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
     UnsupportedConfigurationError,
@@ -490,6 +492,44 @@ def announced_and_timed(ctx: Context | None, plan: str, call: Callable[[], dict]
             error = f"{type(exc).__name__}: {exc}"
     result = call()
     return {**result, "wall_time_s": round(time.monotonic() - started, 2), "progress": {"plan": plan, "callback_error": error}}
+
+
+def _eurocircuits_board_class(
+    manufacturer: str,
+    layer_count: int | None,
+    copper_weight_oz: float | None,
+    config_id: str | None,
+    pcb_path: str,
+) -> dict:
+    """``get_manufacturer_design_rules`` with a board: the class the board reaches, or why none is given."""
+    try:
+        profile = get_profile(manufacturer)
+    except UnknownManufacturerError as exc:
+        return _incomplete(str(exc), available=[p.id for p in list_profiles()])
+    if profile.id != "eurocircuits":
+        return _incomplete(f"pcb_path derives a class for eurocircuits only, not for {profile.id}")
+    if config_id is not None:
+        return _incomplete("give pcb_path or config_id, not both: with pcb_path the class comes from the board")
+    if layer_count not in (None, 2):
+        return _incomplete("only 2-layer boards get a class")
+    copper = next((name for name, oz in COPPER_OZ.items() if oz == copper_weight_oz), None)
+    if copper is None:
+        return _incomplete("with pcb_path, copper_weight_oz is required: 0.5, 1 or 2 (18, 35 or 70 um)")
+    found = derive_eurocircuits_class(pcb_path, copper)
+    if found["status"] != "complete":
+        return _incomplete(found.pop("reason"), **{k: v for k, v in found.items() if k != "status"})
+    found.pop("status")
+    rules = profile.get_rules(2, copper_weight_oz, found["config_id"]) if found["config_id"] in profile.configs else None
+    if rules is None:
+        return _incomplete(f"Eurocircuits does not make {found['config_id']}", causes=found["causes"])
+    return {
+        "status": "complete",
+        "id": profile.id,
+        "source_url": profile.source_url,
+        "source_fetched_date": profile.source_fetched_date,
+        "board_class": found,
+        "design_rules": rules.to_dict(),
+    }
 
 
 def build(mcp: MCPServer) -> list[str]:
@@ -1057,6 +1097,7 @@ def build(mcp: MCPServer) -> list[str]:
         layer_count: int | None = None,
         copper_weight_oz: float | None = None,
         config_id: str | None = None,
+        pcb_path: str | None = None,
     ) -> dict:
         """Look up a PCB fab's published manufacturing capability limits.
 
@@ -1081,7 +1122,24 @@ def build(mcp: MCPServer) -> list[str]:
         they default to 2 and 1.0); eurocircuits always needs one
         (`available_configs` in `list_manufacturer_profiles`), and an
         unknown or not-made one is refused with the accepted names.
+
+        With `pcb_path` (eurocircuits only; `copper_weight_oz` 0.5, 1 or 2
+        required, no `config_id`) the answer also derives `board_class`:
+        the pattern and drill class that 2-layer board reaches, measured
+        from its copper, holes and outline, naming the governing items.
+        A pad's smaller side counts as a copper width.
+        Zone fills count, measured as stored and as refilled; a fill a
+        kicad-cli refill does not confirm is `incomplete`. Width and
+        spacing are measured on the merged copper of each layer.
+        Copper drawings and texts are read from KiCad's own plot. An oval
+        drill is a slot, at least 0.5 mm wide. Declared DRC rules are not
+        read. Any item not proven read (footprint zones, padstacks, custom
+        pads, local clearances, an outline in a footprint and others)
+        makes it `incomplete`, names the item and
+        gives no class.
         """
+        if pcb_path is not None:
+            return _eurocircuits_board_class(manufacturer, layer_count, copper_weight_oz, config_id, pcb_path)
         if config_id is None:  # the pre-config_id defaults, echoed as before
             layer_count = 2 if layer_count is None else layer_count
             copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
