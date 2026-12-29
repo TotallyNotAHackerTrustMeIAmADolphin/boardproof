@@ -2448,10 +2448,10 @@ def build(mcp: MCPServer) -> list[str]:
         outline_changed, keepout_changed, other_changed (any other token of the item; changed_tokens names it) and
         modified (several of these), grouped in by_net, with counts and tab-separated lines (first 50 unless
         detail=true). Items match by unique uuid (tstamp on older boards), then by place (same layers, within
-        pos_tol_mm and at least 0.001 mm): equal items first, then only neighbours; the rest of one place is
-        unmatched (ambiguous_position). Items that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
-        called removed or added, when the other side has an unreadable item of its kind or a shared-uuid item at
-        its position and layer. Only the two .kicad_pcb files are read, not .kicad_pro or .kicad_dru. nets limits the rows to those net
+        pos_tol_mm and at least 0.001 mm): equal items first, then only neighbours; an item that still has
+        a free neighbour is unmatched (ambiguous_position). Items that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
+        called removed or added, when the other side has an unreadable item of its kind or a shared-uuid item on
+        its layers within that distance. Only the two .kicad_pcb files are read, not .kicad_pro or .kicad_dru. nets limits the rows to those net
         names; a name that neither board has is an error.
 
         not_compared names kinds of difference without a row: other node kinds (footprint, gr_line, setup, ...),

@@ -17,10 +17,11 @@ Matching order per item kind:
 2. Unique non-empty UUID match across both files.
 3. Match by place for the items left (e.g. when a router assigns new UUIDs): same layers, every point
    within `pos_tol_mm` (at least 0.001 mm). Items equal in all but their id pair first, then two that are
-   each other's only neighbour. What still has a neighbour is listed in `unmatched` as `ambiguous_position`.
+   each other's only neighbour. An item that still has a free neighbour is listed in `unmatched` as
+   `ambiguous_position`. A `tstamp` that several items carry is no id.
 
 An item left over is not called removed or added when the other side has an unreadable item of its kind,
-or an unmatched shared-uuid item at its position and layer. Only the two board files are read. Not a DRC
+or a shared-uuid item on its layers within the tolerance of the place match. Only the two board files are read. Not a DRC
 run and not `verify_board`.
 """
 
@@ -28,7 +29,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,7 @@ class _Item:
     shape: tuple[str, ...] = ()
     keepout: bool = False
     node: Any = field(default=None, compare=False, repr=False)
+    stamped: bool = False  # its id is a (tstamp ...), which is not unique on every old board
 
 
 def _canon(node: Any) -> tuple[Any, ...]:
@@ -206,6 +208,11 @@ def _item_id(node: Any) -> str:
 
 
 def _parse_item(node: Any, table: dict[int, str]) -> _Item:
+    item = _parse_fields(node, table)
+    return replace(item, stamped=bool(item.uuid) and not raw_geometry.direct_uuid(node))
+
+
+def _parse_fields(node: Any, table: dict[int, str]) -> _Item:
     tag = node.name
     uuid = _item_id(node)
     net = raw_geometry.net_name(node, table)
@@ -263,15 +270,14 @@ def _pt_dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
-def _pos_key(item: _Item, decimals: int = 3) -> tuple[Any, ...]:
-    if item.kind == "zone":
-        polys = tuple(
-            tuple((_round_mm(p[0], decimals), _round_mm(p[1], decimals)) for p in poly)
-            for poly in (item.outline or ())
-        )
-        return (item.kind, item.layers, polys)
-    pts = tuple((_round_mm(p[0], decimals), _round_mm(p[1], decimals)) for p in item.coords)
-    return (item.kind, item.layers, pts)
+def _unshared_stamps(items: list[_Item]) -> list[_Item]:
+    """``items``, where a tstamp that several of one kind carry is no id."""
+    seen = Counter((i.kind, i.uuid) for i in items if i.stamped)
+    return [replace(i, uuid="") if i.stamped and seen[i.kind, i.uuid] > 1 else i for i in items]
+
+
+def _cell(pos_tol_mm: float) -> float:
+    return max(pos_tol_mm, 0.001)
 
 
 def _near(a: _Item, b: _Item, tol: float) -> bool:
@@ -299,7 +305,7 @@ def _match_by_place(
 
     An item's neighbours are the other side's items at its place. Items equal in all but their id pair first;
     then two that are each other's only neighbour. What still has a neighbour is neither removed nor added."""
-    cell = max(tol, 0.001)
+    cell = _cell(tol)
     grid: dict[tuple[Any, ...], list[_Item]] = defaultdict(list)
 
     def key(item: _Item, point: tuple[float, float], dx: int = 0, dy: int = 0) -> tuple[Any, ...]:
@@ -397,8 +403,9 @@ def _diff_fields(a: _Item, b: _Item, pos_tol_mm: float) -> list[str]:
         ):
             changed.append("outline")
     else:
-        if len(a.coords) != len(b.coords) or any(
-            _pt_dist(p, q) > pos_tol_mm for p, q in zip(a.coords, b.coords, strict=True)
+        ways = (b.coords,) if a.kind == "via" else (b.coords, b.coords[::-1])
+        if len(a.coords) != len(b.coords) or all(
+            any(_pt_dist(p, q) > pos_tol_mm for p, q in zip(a.coords, way, strict=True)) for way in ways
         ):
             changed.append("moved")
     return changed
@@ -544,9 +551,9 @@ def _diff_items(
 
     by_kind_before: dict[str, list[_Item]] = defaultdict(list)
     by_kind_after: dict[str, list[_Item]] = defaultdict(list)
-    for it in before_items:
+    for it in _unshared_stamps(before_items):
         by_kind_before[it.kind].append(it)
-    for it in after_items:
+    for it in _unshared_stamps(after_items):
         by_kind_after[it.kind].append(it)
 
     shared_uuid_count = 0
@@ -637,11 +644,11 @@ def _diff_items(
         ):
             other_side = "after" if side == "before" else "before"
             unread = any(u["side"] == other_side and u["kind"] == kind for u in unreadable)
-            shared = {_pos_key(o) for o in others if o.uuid in dup_uuids}
+            shared = [o for o in others if o.uuid in dup_uuids]
             for it in left:
                 if id(it) in matched:
                     continue
-                reason = "counterpart_unreadable" if unread else "counterpart_shared_uuid" if _pos_key(it) in shared else "ambiguous_position" if id(it) in ambiguous else ""
+                reason = "counterpart_unreadable" if unread else "counterpart_shared_uuid" if any(_near(it, o, _cell(pos_tol_mm)) for o in shared) else "ambiguous_position" if id(it) in ambiguous else ""
                 if reason:
                     unmatched.append({"side": side, "kind": kind, **_item_summary(it), "reason": reason})
                     doubtful += 1

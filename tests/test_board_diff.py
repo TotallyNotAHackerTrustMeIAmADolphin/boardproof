@@ -506,3 +506,37 @@ def test_a_move_within_tolerance_is_named_also_outside_the_nets_filter() -> None
     after = _root(_via("u1", "A", (1.0005, 1)) + _via("u2", "B", (4, 3)))
     result = board_diff.compare_board_roots(before, after, nets=["B"])
     assert "within tolerance" in [e["what"] for e in result["not_compared"]], result
+
+
+def test_a_tstamp_that_two_items_share_is_no_id() -> None:
+    board = _root(_old_via("0", (1, 1)) + _old_via("0", (2, 2)))
+    assert board_diff.compare_board_roots(board, board)["status"] == "none_found"
+
+
+@pytest.mark.parametrize(("shared_x", "tol"), [(1.0006, 0.001), (1.1, 0.5)])
+def test_an_item_near_a_shared_uuid_item_is_not_called_removed(shared_x: float, tol: float) -> None:
+    before = _root(_via("u1", "A", (1.0004, 1)))
+    after = _root(_via("dup", "A", (shared_x, 1)) + _via("dup", "A", (shared_x, 1)))
+    result = board_diff.compare_board_roots(before, after, pos_tol_mm=tol)
+    assert result["changes"] == [], result
+    assert "counterpart_shared_uuid" in [u["reason"] for u in result["unmatched"]]
+
+
+def test_two_items_that_want_the_same_neighbour_are_not_paired_by_guess() -> None:
+    before = _root(_via("a", "A", (1, 1)) + _via("b", "B", (1, 1)))
+    result = board_diff.compare_board_roots(before, _root(_via("c", "C", (1, 1))))
+    assert result["changes"] == [], result
+    assert [u["reason"] for u in result["unmatched"]] == ["ambiguous_position"] * 3
+
+
+@pytest.mark.parametrize("new_uuid", ["t", "u"])
+def test_a_track_whose_end_order_flips_within_tolerance_is_not_moved(new_uuid: str) -> None:
+    before = _root(_seg("t", "A", (1.0, 0), (1.0, 5)))
+    after = _root(_seg(new_uuid, "A", (1.0001, 0), (1.0, 5)))
+    result = board_diff.compare_board_roots(before, after)
+    assert result["changes"] == [] and result["unmatched"] == [], result
+
+
+def test_neighbours_across_a_cell_border_are_matched() -> None:
+    result = board_diff.compare_board_roots(_root(_via("a", "A", (1.0009, 1))), _root(_via("b", "A", (1.0011, 1))))
+    assert result["changes"] == [] and result["unmatched"] == [], result
