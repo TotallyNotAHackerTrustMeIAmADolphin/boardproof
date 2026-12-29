@@ -1830,7 +1830,7 @@ def _forced_not_provable(board: Path, root: Any) -> str | None:
     if os.path.lexists(board.with_suffix(".kicad_dru")):
         return f"the board has a .kicad_dru ({board.stem}.kicad_dru): its rules may lower a clearance"
     for footprint in (c for c in root.children if c.name == "footprint"):
-        for node in (footprint, *footprint.find_all("pad")):
+        for node in (footprint, *(c for c in footprint.children if c.name == "pad")):
             if any(c.name == "clearance" for c in node.children):
                 return "a footprint or pad has its own clearance, which may be lower than the net class clearance"
     return None
@@ -1859,7 +1859,7 @@ def _under_width(pcb_path: str | Path) -> dict[str, Any]:
         return _under_width_not_checked(f"{type(exc).__name__}: {exc}"[:500])
     unknown = {"neck_verdict": None, "neck_reason": None, "forced": None}
     try:
-        classified = rung_backends.classify_necks(board, items, project)
+        classified = rung_backends.classify_necks(board, items, project) if items else []  # it parses the board
         not_judged = _forced_not_provable(board, root)
     except Exception as exc:  # noqa: BLE001 - the list is proven, the mark is not
         not_judged = f"{type(exc).__name__}: {exc}"[:500]

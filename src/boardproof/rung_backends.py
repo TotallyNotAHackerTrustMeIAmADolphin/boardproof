@@ -728,7 +728,7 @@ def _requirement(data: dict, net: str, class_key: str, rule_key: str | None) -> 
 def _via_diameter(node: Any) -> float:
     """The narrowest diameter of a via: its ``(size)``, or a smaller one of a ``(padstack (layer ...))`` (issue 755)."""
     stack = node.find("padstack")
-    layers = stack.find_all("layer") if stack is not None else []
+    layers = [c for c in stack.children if c.name == "layer"] if stack is not None else []
     return min(_raw_mm(n, "size") for n in [node, *layers])
 
 
@@ -1258,8 +1258,6 @@ def classify_necks(board: str | Path, items: list[dict], project: dict, *,
     check cannot read next to a contact pad raises ``UnderWidthCheckError`` (the attempt is not judged)."""
     from boardproof import board_rules, pour_step
 
-    if not items:
-        return []
     bound = float(max_length_mm if max_length_mm is not None
                   else necked_pad_entry_policy()["max_length_beyond_pad_mm"])
     root = write_layer.load(board)

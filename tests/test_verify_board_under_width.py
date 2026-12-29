@@ -293,7 +293,7 @@ def test_padstack_via_is_judged_by_its_narrowest_layer(tmp_path: Path) -> None:
     assert [(i["dimension"], i["delivered_mm"], i["required_mm"]) for i in uw["items"]] == [("diameter", 0.4, 0.6)]
 
 
-def test_requirements_are_resolved_once_per_net_and_nothing_to_classify_reads_nothing(
+def test_requirements_are_resolved_once_per_net_and_nothing_to_classify_is_not_judged(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Issue 755: one deepcopy of the design settings per copper item added 90 s on a large board."""
@@ -316,11 +316,11 @@ def test_requirements_are_resolved_once_per_net_and_nothing_to_classify_reads_no
     assert items == [] and checked == 9
     assert len(asked) == len(set(asked))
 
-    def no_read(*_a, **_k):
-        raise AssertionError("the board was read with nothing to classify")
+    def no_judgement(*_a, **_k):
+        raise AssertionError("the necks were judged with nothing to classify")
 
-    monkeypatch.setattr(rung_backends.write_layer, "load", no_read)
-    assert rung_backends.classify_necks(pcb, [], project) == []
+    monkeypatch.setattr(rung_backends, "classify_necks", no_judgement)
+    assert verify_board._under_width(pcb)["forced_not_judged"] is None
 
 
 @pytest.mark.parametrize("override", ["pad", "footprint", "rules_file"])
@@ -337,8 +337,8 @@ def test_forced_is_unknown_where_a_lower_clearance_may_apply(tmp_path: Path, ove
         footprint.children.append(parse_string("(clearance 0.05)"))
     write_layer.save(root, pcb)
     if override == "rules_file":
-        pcb.with_suffix(".kicad_dru").write_text(
-            '(version 1)\n(rule "fine" (constraint clearance (min 0.05mm)))\n', encoding="utf-8")
+        rules = b'(version 1)\n(rule "fine" (constraint clearance (min 0.05mm)))\n'
+        write_layer.save_bytes(rules, pcb.with_suffix(".kicad_dru"), verify=lambda _path: None)
 
     uw = verify_board._under_width(pcb)
 
