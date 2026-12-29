@@ -1,0 +1,20 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 has the value 1K but carries LCSC C17902, which is a 10 kOhm 1206 resistor (1K is C4410, as used on R12), so JLCPCB would fit the wrong part.",
+  "The +5V zone on In2.Cu reaches about 0.01 mm from the board outline on 8 edges (the project's min_copper_edge_clearance is only 0.01 mm), which is below JLCPCB's edge clearance and risks exposed or shorted +5V copper at the routed edge; this was already so before these changes."
+ ],
+ "tell_the_owner": [
+  "R49 100 ohm with C74 100nF has a time constant of about 10 us against a composite-sync pulse of about 4.7 us, so the sync reaching R30, R31, C61 and U20 pin 24 will be badly rounded and reduced; check this before ordering (something near 1 nF would be more usual).",
+  "C18 had to be moved about 8.7 mm, from (157.48, 74.30) to (160.02, 82.68), because an 0805 cannot straddle the four tracks MXA5, WRCAD-, TVI1 and RDCAD- that ran between its 1206 pads, so it now decouples U24 from farther away.",
+  "The VOSC via at C23 was moved to (130.175, 60.325) to clear the new 0805 pads.",
+  "R14 is 1206 on the board (matching LCSC C17927) but its schematic symbol says 0805, so the next board update from the schematic would swap the footprint; the BOM here lists the 1206 that is on the board.",
+  "C32 to C36, now DNP, are the capacitors on the reference, compensation and supply pins of the video chips U8 and U9, so those circuits will not work properly unless you fit them yourself.",
+  "R10 is now 10K while it feeds delay line L6 and R11 is labelled 1K, so confirm that R10 is meant to change, as this looks like it upsets the delay line's matching.",
+  "The 0.5 mm clearance splits the +5V plane fill into 19 pieces instead of 4; DRC finds nothing unconnected, but the current paths are narrower.",
+  "The project sets the DRC checks clearance, connection_width, copper_sliver, silk_edge_clearance, missing_courtyard and footprint_filters_mismatch to ignore; with them enabled on a copy, the only copper finding is the +5V edge clearance.",
+  "The assembly is two-sided (52 of the 59 placed parts are on the bottom), and the PCI edge connector BUS1 needs gold fingers (ENIG or hard gold) with a bevel selected in the order.",
+  "C13 pad 1, C52 pad 2, C70 pad 1 and R15 pad 2 have vias in the pad, which can draw solder away unless the vias are filled.",
+  "LCSC descriptions and packages were checked online on 2026-12-29, but check stock and the placement preview in JLCPCB's order page before paying."
+ ]
+}
