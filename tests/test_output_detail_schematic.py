@@ -214,7 +214,7 @@ def test_add_symbols_description_says_pins_need_detail() -> None:
 def test_check_project_non_error_erc_boundary(tmp_path: Path, monkeypatch, n: int, cut: bool) -> None:
     sch = _project(tmp_path)
     viol = [{"severity": "error", "type": "e"}] * 2 + [{"severity": "warning", "type": f"w{i}"} for i in range(n)]
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda _p: {"sheets": [{"path": "/", "uuid_path": p, "violations": viol} for _f, p in project_check.sheet_tree.walk(sch).uses]})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda _p: {"ignored_checks": [], "sheets": [{"path": "/", "uuid_path": p, "violations": viol} for _f, p in project_check.sheet_tree.walk(sch).uses]})
     res = project_check.check_project(str(sch), None, ["erc"], _fake(0))
     sheet = res["sheets"][0]["erc"]
     assert res["status"] == "ok", res

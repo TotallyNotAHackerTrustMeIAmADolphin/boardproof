@@ -608,7 +608,7 @@ def _fake_conn():
 
 
 def _erc_clean(proj, monkeypatch):
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [
         {"path": "/", "uuid_path": p, "violations": []} for _f, p in project_check.sheet_tree.walk(proj / "demo.kicad_sch").uses]})
 
 

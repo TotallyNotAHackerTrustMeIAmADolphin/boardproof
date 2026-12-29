@@ -65,7 +65,7 @@ SENTENCE = (
     "that stays is listed in not_moved with why. The search keeps the board's clearances (pad, net class, custom rules, "
     "holes, board edge and slots), rule areas, courtyards (a part without one counts by its pads) and clearance_mm "
     "between courtyards and to the edge, and treats the old place of every footprint as occupied. It refuses what it does "
-    "not read: a custom rule of another kind (disallow and physical_clearance among them) or with a negative minimum, a "
+    "not read: a custom rule of another kind (disallow among them, and physical_clearance, also written mechanical_clearance) or with a negative minimum, a "
     "net tie, an unknown token, copper that is no pad, track, via or zone. A locked or grouped footprint is not moved. "
     "KiCad's DRC then judges the move on a scratch copy before and after: a part it names at its new place is not moved, "
     "a new error that names no moved part refuses the call, and a project that hides such findings is refused. No track "

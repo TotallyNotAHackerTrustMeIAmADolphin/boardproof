@@ -37,6 +37,16 @@ UNREAD = {
 }
 
 
+# issue 782: a rules file whose severities cannot be read makes pcb_run_drc incomplete; one that is only not read in a value does not
+UNREAD_SEVERITIES = {
+    "a file that is not closed": "never closed",
+    "a number without a unit": "a length without a unit",
+    "a variable": "uses a variable the project does not set",
+    "a folder": "could not be judged",
+    "no UTF-8": "UnicodeDecodeError",
+}
+
+
 def _rules(pcb: Path, text: str | bytes | None, link: bool = False) -> None:
     path = pcb.with_suffix(".kicad_dru")
     if link:
@@ -126,7 +136,12 @@ def test_a_rules_file_that_is_not_read_in_full_is_named_and_no_rule_is_stated(
     reasons["pcb_get_design_rules"] = read["reason"]
 
     drc = tools("pcb_run_drc")(str(board), manufacturer="jlcpcb")
-    assert drc["status"] == "complete"  # KiCad did run
+    assert drc["status"] == ("incomplete" if fault in UNREAD_SEVERITIES else "complete")
+    if fault in UNREAD_SEVERITIES:
+        [cause] = drc["incomplete_reasons"]
+        assert UNREAD_SEVERITIES[fault] in cause, cause
+    else:
+        assert "incomplete_reasons" not in drc
     assert drc["design_rules"]["status"] == drc["manufacturability"]["status"] == "incomplete"
     assert drc["design_rules"]["effective_rules"] is None
     assert [v["description"] for v in drc["violations"]] == ["one"] and drc["violation_count"] == 1
