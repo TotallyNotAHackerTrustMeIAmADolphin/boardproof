@@ -537,6 +537,7 @@ def test_a_track_whose_end_order_flips_within_tolerance_is_not_moved(new_uuid: s
     assert result["changes"] == [] and result["unmatched"] == [], result
 
 
-def test_neighbours_across_a_cell_border_are_matched() -> None:
-    result = board_diff.compare_board_roots(_root(_via("a", "A", (1.0009, 1))), _root(_via("b", "A", (1.0011, 1))))
+@pytest.mark.parametrize(("before", "after"), [((1.0009, 1), (1.0011, 1)), ((1, 1.0009), (1, 1.0011))])
+def test_neighbours_across_a_cell_border_are_matched(before, after) -> None:
+    result = board_diff.compare_board_roots(_root(_via("a", "A", before)), _root(_via("b", "A", after)))
     assert result["changes"] == [] and result["unmatched"] == [], result

@@ -304,7 +304,7 @@ def _match_by_place(
     """Pairs of the items left after the id match, and the ``id()`` of those whose counterpart is not known.
 
     An item's neighbours are the other side's items at its place. Items equal in all but their id pair first;
-    then two that are each other's only neighbour. What still has a neighbour is neither removed nor added."""
+    then two that are each other's only neighbour. What still has a free neighbour is neither removed nor added."""
     cell = _cell(tol)
     grid: dict[tuple[Any, ...], list[_Item]] = defaultdict(list)
 
