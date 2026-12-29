@@ -135,7 +135,7 @@ report_clearance_coverage	listed	nothing: no verdict word	tool text
 report_copper_resistance	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
 report_copper_width	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
 report_critical_nets	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
-report_mask_opening_distances	measured or none_found	nothing: not_checked (pads, copper graphics and texts, footprint zones, mask registration), coverage_complete false when something is not read	code
+report_mask_opening_distances	measured or none_found	nothing: not_checked (pads, copper graphics and texts, the refill and plot of footprint zones, mask registration), coverage_complete false when something is not read	code
 report_measured_clearances	status measured or at_least	nothing: an ignored clearance check blocks it	code
 report_mirror_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 report_sense_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
