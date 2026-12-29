@@ -1,0 +1,265 @@
+"""The Eurocircuits class a board reaches (issue 477): the five boards of the reopened issue, one refusal per
+kind that is not read, and the class limits. Every board is saved by the write layer, so kicad-cli loads it."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from kicad_tools.sexp import parse_string
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import write_layer
+from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
+from boardproof.toolsets import verification
+from tests.test_silk_overlap import _uid
+
+_LAYERS = (
+    '(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (9 "F.Adhes" user) (11 "B.Adhes" user) (13 "F.Paste" user)'
+    ' (15 "B.Paste" user) (5 "F.SilkS" user) (7 "B.SilkS" user) (1 "F.Mask" user) (3 "B.Mask" user)'
+    ' (17 "Dwgs.User" user) (25 "Edge.Cuts" user) (27 "Margin" user) (31 "F.CrtYd" user) (29 "B.CrtYd" user)'
+    ' (35 "F.Fab" user) (33 "B.Fab" user))'
+)
+
+
+def _seg(a, b, w=0.3, net="A", layer="F.Cu", extra=""):
+    return (f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {w}) (layer "{layer}") (net "{net}")'
+            f' (uuid "{_uid(f"seg{a}{b}{w}{layer}")}"){extra})')
+
+
+def _via(at, size=1.2, drill=0.6, net="A", extra=""):
+    return (f'(via (at {at[0]} {at[1]}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") (net "{net}")'
+            f' (uuid "{_uid(f"via{at}")}"){extra})')
+
+
+def _pad(kind="smd", shape="rect", size="1 1", at="0 0", drill="", layers='"F.Cu" "F.Mask"', net="A", number="1", extra=""):
+    return (f'(pad "{number}" {kind} {shape} (at {at}) (size {size}) {drill} (layers {layers}) (net "{net}")'
+            f' (uuid "{_uid(f"pad{number}{at}{kind}{size}")}"){extra})')
+
+
+def _fp(body, at="120 110", ref="J1", extra=""):
+    return (f'(footprint "T:{ref}" (layer "F.Cu") (uuid "{_uid(ref)}") (at {at})'
+            f' (property "Reference" "{ref}" (at 0 0 0) (layer "F.Fab") (uuid "{_uid(ref + "r")}")'
+            f" (effects (font (size 1 1) (thickness 0.15)))){extra} {body})")
+
+
+def _board(tmp_path, *items, size=(40, 30), thickness=1.6, name="b", outline=None, stack=""):
+    edge = outline if outline is not None else (
+        f'(gr_rect (start 100 100) (end {100 + size[0]} {100 + size[1]}) (stroke (width 0.05) (type default))'
+        f' (fill no) (layer "Edge.Cuts") (uuid "{_uid("edge")}"))'
+    )
+    text = (f'(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")'
+            f' (general (thickness {thickness}) (legacy_teardrops no)) (paper "A4") {_LAYERS}'
+            f' (setup (pad_to_mask_clearance 0){stack}) {edge} {" ".join(items)})')
+    pcb = tmp_path / f"{name}.kicad_pcb"
+    write_layer.save(parse_string(text), pcb)
+    return pcb
+
+
+TRACK = _seg((105, 105), (130, 105))
+
+
+def _derive(tmp_path, *items, copper="18um", **kw):
+    return derive_eurocircuits_class(_board(tmp_path, TRACK, *items, **kw), copper)
+
+
+def _refused(found, *needles):
+    assert found["status"] == "incomplete", found
+    assert not {"config_id", "pattern_class", "drill_class", "pcb_proto"} & set(found), found
+    text = str(found)
+    for needle in needles:
+        assert needle in text, found
+
+
+def test_plain_board_gets_the_loosest_class_and_is_proto_eligible(tmp_path):
+    found = _derive(tmp_path)
+    assert found["status"] == "complete", found
+    assert found["config_id"] == "2layer_18um_pattern3_drillA"
+    assert found["pcb_proto"] == {"eligible": True, "blockers": []}
+
+
+# --------------------------------------------------------------------------- the five boards of the issue
+
+
+def test_a_thin_copper_line_is_not_given_a_class(tmp_path):
+    line = ('(gr_line (start 105 120) (end 130 120) (stroke (width 0.05) (type default)) (layer "F.Cu")'
+            f' (uuid "{_uid("thin")}"))')
+    _refused(_derive(tmp_path, line), "gr_line", "F.Cu")
+
+
+def test_a_via_padstack_is_not_given_a_class(tmp_path):
+    stack = ' (padstack (mode front_inner_back) (layer "Inner" (size 1.2)) (layer "B.Cu" (size 0.6)))'
+    _refused(_derive(tmp_path, _via((110, 115), 1.2, 0.5, extra=stack)), "padstack")
+
+
+def test_a_pad_padstack_is_not_given_a_class(tmp_path):
+    stack = ' (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 1.6 1.6)) (layer "B.Cu" (shape circle) (size 0.9 0.9)))'
+    pad = _pad("thru_hole", "circle", "1.6 1.6", drill="(drill 0.8)", layers='"*.Cu"', extra=stack)
+    _refused(_derive(tmp_path, _fp(pad)), "padstack")
+
+
+def test_a_pad_local_clearance_is_not_given_a_class(tmp_path):
+    _refused(_derive(tmp_path, _fp(_pad(extra=" (clearance 0.05)"))), "clearance", "J1")
+
+
+def test_a_small_board_is_not_proto_eligible(tmp_path):
+    pcb = _board(tmp_path, _seg((101, 105), (108, 105)), size=(10, 10))
+    found = derive_eurocircuits_class(pcb, "18um")
+    assert found["status"] == "complete", found
+    assert found["pcb_proto"]["eligible"] is False and "20 x 20" in str(found["pcb_proto"])
+
+
+# --------------------------------------------------------------------------- kinds that are not read
+
+
+def _text(layer):
+    return f'(gr_text "x" (at 110 120 0) (layer "{layer}") (uuid "{_uid("t" + layer)}") (effects (font (size 1 1) (thickness 0.05))))'
+
+
+_ZONE = (f'(zone (net "A") (layer "F.Cu") (uuid "{_uid("z")}") (hatch edge 0.5) (connect_pads (clearance 0.5))'
+         " (min_thickness 0.25) (filled_areas_thickness no) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+         " (polygon (pts (xy 105 118) (xy 115 118) (xy 115 125))))")
+
+
+@pytest.mark.parametrize(("item", "needle"), [
+    (_ZONE, "zone"),
+    (_text("F.Cu"), "F.Cu"),
+    (_via((110, 115), extra=' (remove_unused_layers yes) (keep_end_layers no)'), "remove_unused_layers"),
+    (_fp(_pad("smd", "custom", extra=' (options (clearance outline) (anchor circle)) (primitives)')), "not read"),
+    (_fp(_pad("thru_hole", "oval", "2 3", drill="(drill oval 1 2)", layers='"*.Cu"')), "oval"),
+    (_fp(_pad(), extra=" (clearance 0.05)"), "clearance"),
+    (_fp(_pad("np_thru_hole", "circle", "2 2", drill="(drill 1)", layers='"*.Cu"', net="", number="")), "np_thru_hole"),
+    (_fp(_pad(), extra=' (net_tie_pad_groups "1,2")'), "net_tie_pad_groups"),
+])
+def test_a_kind_that_is_not_read_is_named_and_gets_no_class(tmp_path, item, needle):
+    _refused(_derive(tmp_path, item), needle)
+
+
+def test_drawings_off_the_copper_are_read(tmp_path):
+    assert _derive(tmp_path, _text("F.SilkS"), _text("Dwgs.User"))["status"] == "complete"
+
+
+@pytest.mark.parametrize("extra", [" (width 0.05)", " (solder_mask_margin 0.1)"])
+def test_a_repeated_or_unknown_token_of_a_track_is_refused(tmp_path, extra):
+    pcb = _board(tmp_path, TRACK)
+    root = write_layer.load(pcb)
+    segment = next(c for c in root.children if not c.is_atom and c.name == "segment")
+    segment.append(parse_string(extra.strip()))
+    # not saved through kicad-cli: the second token is what is under test
+    pcb.write_text(write_layer.serialise(root), encoding="utf-8")
+    _refused(derive_eurocircuits_class(pcb, "18um"), "segment")
+
+
+def test_a_short_between_two_nets_is_refused(tmp_path):
+    _refused(_derive(tmp_path, _seg((110, 102), (110, 110), net="B")), "short")
+
+
+def test_an_open_outline_is_refused(tmp_path):
+    line = f'(gr_line (start 100 100) (end 140 100) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{_uid("open")}"))'
+    _refused(_derive(tmp_path, outline=line), "outline")
+
+
+def test_a_file_that_is_no_board_is_incomplete(tmp_path):
+    _refused(derive_eurocircuits_class(tmp_path / "none.kicad_pcb", "18um"), "could not be read")
+
+
+def test_a_thicker_copper_in_the_stackup_is_refused(tmp_path):
+    stack = ' (stackup (layer "F.Cu" (type "copper") (thickness 0.07)) (layer "B.Cu" (type "copper") (thickness 0.035)))'
+    _refused(_derive(tmp_path, copper="35um", stack=stack), "stackup")
+
+
+# --------------------------------------------------------------------------- the classes
+
+
+def _pattern(found):
+    assert found["status"] == "complete", found
+    return found["pattern_class"]
+
+
+@pytest.mark.parametrize(("width", "cls"), [(0.25, 3), (0.249, 4), (0.175, 5), (0.15, 6), (0.125, 7), (0.1, 8), (0.09, 9)])
+def test_track_width(tmp_path, width, cls):
+    assert _pattern(_derive(tmp_path, _seg((105, 115), (130, 115), width))) == cls
+
+
+@pytest.mark.parametrize(("gap", "cls"), [(0.25, 3), (0.2, 4), (0.175, 5), (0.15, 6), (0.1, 8)])
+@pytest.mark.parametrize("net", ["A", "B"])
+def test_gap_between_tracks_of_any_net(tmp_path, gap, cls, net):
+    y = round(105 + 0.3 + gap, 6)
+    found = _derive(tmp_path, _seg((105, y), (130, y), net=net))
+    assert _pattern(found) == cls, found
+
+
+def test_too_tight_values_give_no_class(tmp_path):
+    _refused(_derive(tmp_path, _seg((105, 105.35), (130, 105.35), net="B")), "tighter")
+
+
+def test_via_ring_and_drill(tmp_path):
+    found = _derive(tmp_path, _via((110, 115), 0.6, 0.25))  # ring 0.175
+    assert (found["pattern_class"], found["drill_class"]) == (6, "C"), found
+    assert "via" in found["causes"]["drill"]["first"][0]["item"]
+    assert found["pcb_proto"]["eligible"] is True
+
+
+@pytest.mark.parametrize(("shape", "size", "drill", "cls"), [
+    ("circle", "1.6 1.6", "(drill 0.8)", 3),
+    ("circle", "1.1 1.1", "(drill 0.8)", 8),
+    ("rect", "2 1.2", "(drill 0.8)", 4),
+    ("oval", "2 1.2", "(drill 0.8)", 4),
+    ("roundrect", "2 1.2", "(drill 0.8)", 4),
+    ("rect", "1.6 1.6", "(drill 0.8 (offset 0.25 0))", 8),
+])
+def test_thru_pad_ring(tmp_path, shape, size, drill, cls):
+    extra = " (roundrect_rratio 0.25)" if shape == "roundrect" else ""
+    pad = _pad("thru_hole", shape, size, drill=drill, layers='"*.Cu" "*.Mask"', extra=extra)
+    assert _pattern(_derive(tmp_path, _fp(pad))) == cls
+
+
+def test_pad_position_follows_the_footprint_turn(tmp_path):
+    # footprint turned 90 degrees: local +x goes to page -y, so the pad at x=1 ends 0.15 mm (gap) under the track
+    pad = _pad("smd", "rect", "0.4 1", at="1 0 90", net="B")
+    y = 105 + 0.15 + 0.15 + 0.2 + 1
+    assert _pattern(_derive(tmp_path, _fp(pad, at=f"115 {y} 90"))) == 6
+
+
+def test_an_arc_is_measured(tmp_path):
+    arc = (f'(arc (start 105 115) (mid 110 112) (end 115 115) (width 0.15) (layer "F.Cu") (net "A")'
+           f' (uuid "{_uid("arc")}"))')
+    assert _pattern(_derive(tmp_path, arc)) == 6
+
+
+def test_holes_too_close_are_refused(tmp_path):
+    _refused(_derive(tmp_path, _via((110, 115)), _via((110.8, 115))), "holes")
+
+
+def test_board_thickness_against_the_drill_class(tmp_path):
+    _refused(_derive(tmp_path, _via((110, 115), 0.8, 0.3), thickness=2.6), "thick")
+
+
+# --------------------------------------------------------------------------- the tool
+
+
+async def _call(**args):
+    mcp = MCPServer("t")
+    verification.build(mcp)
+    result = await mcp.call_tool("get_manufacturer_design_rules", args)
+    return json.loads(result.content[0].text)
+
+
+@pytest.mark.asyncio
+async def test_the_tool_returns_the_class(tmp_path):
+    pcb = str(_board(tmp_path, TRACK))
+    out = await _call(manufacturer="eurocircuits", copper_weight_oz=0.5, pcb_path=pcb)
+    assert out["status"] == "complete", out
+    assert out["board_class"]["config_id"] == out["design_rules"]["config_id"] == "2layer_18um_pattern3_drillA"
+
+
+@pytest.mark.parametrize("args", [
+    {"manufacturer": "eurocircuits"},
+    {"manufacturer": "jlcpcb", "copper_weight_oz": 1.0},
+    {"manufacturer": "eurocircuits", "copper_weight_oz": 0.5, "config_id": "2layer_18um_pattern3_drillA"},
+    {"manufacturer": "eurocircuits", "copper_weight_oz": 0.5, "layer_count": 4},
+])
+@pytest.mark.asyncio
+async def test_the_tool_refuses_an_unclear_request(tmp_path, args):
+    out = await _call(pcb_path=str(_board(tmp_path, TRACK)), **args)
+    assert out["status"] == "incomplete" and "board_class" not in out, out
