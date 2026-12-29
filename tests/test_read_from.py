@@ -47,7 +47,6 @@ NON_REPORTING_READ_ONLY: dict[str, str] = {
     "copilot_propose_moves": "computes live IPC move proposals; no file path arg",
     "copilot_status": "queries live KiCad IPC connection status; no file path arg",
     "filter_parts": "filters parts index CSV/JSON, not a board or schematic",
-    "get_manufacturer_design_rules": "returns built-in fab profile rules",
     "jlcpcb_library_status": "reports local JLCPCB index status",
     "list_manufacturer_profiles": "lists built-in fab profiles",
     "list_package_types": "lists built-in footprint generator package types",

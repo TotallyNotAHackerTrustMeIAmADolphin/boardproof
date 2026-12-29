@@ -664,3 +664,12 @@ def test_a_blocker_under_a_custom_rule_names_the_rule_and_no_none(tmp_path: Path
     _rule(pcb, "A.Reference == 'TP*'")
     reason = reason_of(pcb, tmp_path)
     assert "blocked" in reason and "custom rule" in reason and "'tp_probe'" in reason and "None" not in reason, reason
+
+
+def test_the_joints_of_the_edit_are_in_the_proposal_and_the_confirm_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 780: the call is wired with this edit's own plan (what counts as a joint: tests/test_collinear_joints.py)."""
+    monkeypatch.setattr(js.te, "joints_left", lambda src, plan: {"of": [src.name, len(plan["remove"])]})
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    found = propose(pcb, tmp_path)
+    assert found["collinear_joints"] == {"of": [pcb.name, 2]}, found
+    assert js.confirm_jog_straightening(pcb, found["revision_token"])["collinear_joints"] == found["collinear_joints"]
