@@ -1365,7 +1365,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
             from boardproof import sheet_rename
 
             scope, why = sheet_rename.class_scope(tree, changed={path.resolve(): new})
-            if scope == "partial":
+            if scope in ("partial", "unprovable"):
                 result.update(sheet_rename.not_compared(why))
         else:
             lost, report = _judge_classes(tree, standalone, {path.resolve(): new}, outcome, told,

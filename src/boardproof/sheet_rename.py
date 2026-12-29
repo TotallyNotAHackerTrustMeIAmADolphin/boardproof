@@ -512,7 +512,7 @@ def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before:
     try:
         told = se.tell_apart(tree, [({}, before[0], before[1]), (changed, after[0], after[1])])
     except se.Unverifiable as exc:
-        if all(c == "Default" for side in nets for c in side.classes.values()) and class_scope(tree, changed=changed)[0] == "nothing":
+        if all(c == "Default" for side in nets for c in side.classes.values()) and class_scope(tree, changed=changed, edited=())[0] == "nothing":
             return [], None
         raise SheetAuthoringError("net_rules_unproven", f"the net classes cannot be compared: {exc}; nothing was written") from exc
     return follow_classes(tree, *nets, pins=told_pins(told, told.nets[0], told.nets[1]))
@@ -1028,7 +1028,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
         report["verify"](session, changed_files, before_nets, before_components)
         result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, "dry_run": dry_run, **report["result"]}
         scope, why = class_scope(tree, edited=changed_files)
-        if scope == "partial":
+        if scope in ("partial", "unprovable"):
             result.update(not_compared(why))
         result["files_changed"] = [tree.rel(f) for f in write_targets]
         if dry_run or not write_targets:

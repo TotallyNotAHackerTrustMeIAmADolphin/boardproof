@@ -518,6 +518,53 @@ def test_fix_annotation_puts_the_scope_of_its_per_use_step_into_the_answer(root,
     assert tools["fix_annotation"](str(root))["net_classes_checked"] is False
 
 
+def _gap(monkeypatch) -> None:
+    monkeypatch.setattr(sheet_rename, "_view_gap", lambda *a: "stand-in")
+
+
+def test_the_sheet_pin_tools_say_when_the_view_is_not_complete(root, tools, monkeypatch):
+    _gap(monkeypatch)
+    result = tools["remove_sheet_pins"](str(root), [{"sheet": "Sub", "pins": ["CLK"]}], allow_connectivity_change=True, dry_run=True)
+    assert result["ok"] is True and result["net_classes_checked"] is False, result
+
+
+def test_add_sheet_symbols_says_when_the_view_is_not_complete(root, tools, monkeypatch):
+    assert tools["create_sheets"](str(root), [{"file": "join.kicad_sch"}])["status"] == "ok"
+    _rules(root, "GL")
+    _gap(monkeypatch)
+    result = tools["add_sheet_symbols"](str(root), [{"file": "join.kicad_sch", "name": "J", "x": 152.4, "y": 101.6,
+                                                     "pins": [{"name": "P", "direction": "passive"}]}])
+    assert result["ok"] is True and result["net_classes_checked"] is False, result
+
+
+def test_the_per_use_step_says_when_the_view_is_not_complete(root, monkeypatch):
+    _gap(monkeypatch)
+    assert schematic_toolset._per_use_class_scope(root)["net_classes_checked"] is False
+
+
+def test_a_project_tree_that_reads_incompletely_makes_the_view_incomplete(root, monkeypatch):
+    write_layer.save_project({}, root.parent / "other.kicad_pro")
+    found = {"contains": [], "excluded": [], "unreadable": ["other.kicad_sch: a sheet file is missing"]}
+    monkeypatch.setattr(sheet_authoring, "discover_projects", lambda path: found)
+    assert "a sheet file is missing" in sheet_rename._view_gap(root, [_sub(root)])
+
+
+@pytest.mark.parametrize("tool, args", [("rename_net", [{"old": "GL", "new": "GLOB"}]),
+                                        ("rename_sheet", [{"sheet": "Sub", "new": "S2"}])])
+def test_the_rename_tools_say_when_nothing_is_provable(root, tools, monkeypatch, tool, args):
+    monkeypatch.setattr(sheet_rename, "class_scope", lambda *a, **kw: ("unprovable", "stand-in"))
+    result = tools[tool](str(root), args, dry_run=True)
+    assert result["ok"] is True and result["net_classes_checked"] is False, result
+
+
+def test_another_project_alone_does_not_refuse_netlists_that_cannot_be_told_apart(root, monkeypatch):
+    """No source of a class: nothing to refuse, whoever else uses the sheet."""
+    monkeypatch.setattr(sheet_rename, "_view_gap", lambda root, sheets: "stand-in" if sheets else "")
+    monkeypatch.setattr(sheet_editing, "tell_apart", _unverifiable)
+    side = ({"A": frozenset()}, [], {"A": "Default"})
+    assert sheet_rename.compare_copies(sheet_tree.walk(root), {}, side, side) == ([], None)
+
+
 # --------------------------------------------------------------------------- every writing tool
 
 PIPELINE = "sheet_editing._run judges"
