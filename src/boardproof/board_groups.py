@@ -26,11 +26,11 @@ from boardproof import drc_compare, placement_anchor, raw_geometry, write_layer
 
 
 # The texts measured to be read by KiCad 10.0.9 as the uuid they say: the full form, also in braces, or up to eight hex digits for
-# the end of an otherwise zero one. It also reads the full form without dashes, which is not
-# accepted here; for others (``hello``, ten digits, a digit short) it makes up a new uuid.
+# the end of an otherwise zero one. It also reads the full form without dashes (``_NO_DASHES``);
+# for others (``hello``, ten digits, a digit short) it makes up a new uuid.
 _FULL = r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _READ_BY_KICAD = re.compile(_FULL + r"|\{" + _FULL + r"\}|[0-9a-fA-F]{1,8}")
-_NO_DASHES = re.compile(r"[0-9a-fA-F]{32}")  # KiCad reads it too; no write takes it (``_names_one``)
+_NO_DASHES = re.compile(r"[0-9a-fA-F]{32}")  # KiCad reads it too
 def _top(root: Any, name: str) -> list[Any]:
     return [c for c in root.children if not c.is_atom and c.name == name]
 

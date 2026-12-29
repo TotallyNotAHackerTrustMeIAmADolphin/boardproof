@@ -1,7 +1,7 @@
-"""Issue 244: the pad, copper and graphic net readers of decoupling_check, the routing toolset and the
-placement toolset go through the shared reader of issue 224 (``raw_geometry.net_name``): KiCad 10
-(``(net "name")``) and older (``(net N "name")`` or ``(net N)`` plus a table) boards read the same,
-and an unknown form is refused, never read as an empty or a guessed name."""
+"""Issue 244: the pad and copper net readers of decoupling_check and the routing toolset go through the
+shared reader of issue 224 (``raw_geometry.net_name``): KiCad 10 (``(net "name")``) and older
+(``(net N "name")`` or ``(net N)`` plus a table) boards read the same, and an unknown form is refused,
+never read as an empty or a guessed name. The same reader reads a drawing's net on an older board."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from kicad_tools.sexp import SExp
 
 from boardproof import decoupling_check as dc
 from boardproof import raw_geometry, write_layer
-from boardproof.toolsets import placement, routing
+from boardproof.toolsets import routing
 
 FIXTURES = Path(__file__).parent / "fixtures"
 KICAD10 = FIXTURES / "zone_obstacle" / "zone_obstacle.kicad_pcb"  # version 20260206
@@ -107,26 +107,11 @@ def test_copper_net_unknown_form_is_refused() -> None:
         routing.raw_copper(_root_with(SExp.list("net", 1, 2, 3)))
 
 
-# --- placement._graphic_node_net_name ---------------------------------------------------------------------------------
-
-
-def _zone_name(path: Path, shape: str = "zone") -> str | None:
-    board = write_layer.load_pcb(path)
-    zone = next(n for n in placement._iter_top_level_graphics(board) if n.tag == shape)
-    return placement._graphic_node_net_name(zone, board)
-
-
-def test_graphic_net_on_the_kicad10_demo() -> None:
-    assert _zone_name(KICAD10) == "GND"
+# --- a drawing's net on an older board ----------------------------------------------------------------------------------
+# A zone's KiCad 10 form and the refusal of an unknown one: test_net_forms_zones.py.
 
 
 def test_graphic_net_on_an_older_board_comes_from_the_table() -> None:
-    assert _zone_name(OLDER, "gr_rect") == "VCC"  # (net 1), table (net 1 "VCC")
-
-
-def test_graphic_net_unknown_form_is_refused() -> None:
-    board = write_layer.load_pcb(KICAD10)
-    zone = next(n for n in placement._iter_top_level_graphics(board) if n.tag == "zone")
-    _replace_net(zone, SExp.list("net", 1, 2, 3))
-    with pytest.raises(raw_geometry.RawGeometryError):
-        placement._graphic_node_net_name(zone, board)
+    root = write_layer.load(OLDER)
+    rect = next(c for c in root.children if c.name == "gr_rect")
+    assert raw_geometry.net_name(rect, raw_geometry.net_table(root)) == "VCC"  # (net 1), table (net 1 "VCC")
