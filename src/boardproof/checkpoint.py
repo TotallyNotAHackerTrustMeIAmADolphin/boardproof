@@ -177,8 +177,12 @@ def _digest(path: Path) -> str | None:
 def composite_hash(pcb_path: str | Path) -> tuple[str | None, str | None]:
     """``(hash, note)``: the project's composite hash as the gate field computes it, or ``None``
     and the reason when the project cannot be fingerprinted (missing board, unreadable input,
-    over the size or file-count cap)."""
-    fingerprint = gate_state.GateState()._fingerprint(Path(pcb_path), {})
+    over the size or file-count cap). ``.kicad_prl`` (KiCad's view settings of one user) is left out:
+    ``kicad-cli`` creates one while a proposal is planned, after the hash of its start was taken."""
+    path = Path(pcb_path)
+    scan = gate_state._scan(path.parent)
+    scan.inputs = [entry for entry in scan.inputs if not entry[0].lower().endswith(".kicad_prl")]
+    fingerprint = gate_state.GateState()._fingerprint(path, {path.parent: scan})
     return fingerprint.project_sha, fingerprint.note
 
 

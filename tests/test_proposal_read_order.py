@@ -14,7 +14,8 @@ import pytest
 
 import boardproof
 from boardproof import checkpoint, pour_step, property_rename, write_layer
-from tests import test_pour_step, test_rename_property
+from tests import test_checkpoint, test_pour_step, test_rename_property
+from tests._fixture_copy import copy_fixture
 from tests.test_ratchets import _registered_tools
 
 _template = test_rename_property._template
@@ -31,7 +32,6 @@ OWN_STORE = {
     "propose_placement_optimization": "no hash: the confirm measures the poses again against the present board",
     "propose_remove_graphic_items": "no hash: the confirm removes the listed uuids",
     "propose_component_match": "reads no project file",
-    "propose_footprint_moves": "compares the live positions it read with those at the confirm",
 }
 CORE_NAME = {"propose_label_stubs": "boardproof.label_stubs.propose"}
 
@@ -43,7 +43,7 @@ def _bound_functions() -> dict[str, object]:
             continue
         module = importlib.import_module(f"boardproof.{info.name}")
         for name, value in vars(module).items():
-            if getattr(value, "reads_before_issue", False) and value.__module__ == module.__name__:
+            if getattr(value, "reads_before_issue", False) is True and value.__module__ == module.__name__:
                 found[name] = value
                 found[f"{module.__name__}.{name}"] = value
     return found
@@ -56,9 +56,13 @@ def test_every_registered_propose_tool_hashes_before_it_reads_or_is_listed() -> 
     assert unbound == set(OWN_STORE), (sorted(unbound - set(OWN_STORE)), sorted(set(OWN_STORE) - unbound))
 
 
+def _any_board(folder: Path) -> Path:
+    copy_fixture(test_checkpoint.GOLDEN_DIR, folder)
+    return folder / test_checkpoint.GOLDEN_NAME
+
+
 def test_issue_refuses_without_a_hash_taken_before_the_read(tmp_path: Path) -> None:
-    pcb = tmp_path / "b.kicad_pcb"
-    pcb.write_text("x")
+    pcb = _any_board(tmp_path / "proj")
     pending = checkpoint.Pending(clock=lambda: 0.0)
     with pytest.raises(checkpoint.Refused, match="before"):
         pending.issue(pcb, {})
@@ -67,9 +71,7 @@ def test_issue_refuses_without_a_hash_taken_before_the_read(tmp_path: Path) -> N
 
 
 def test_issue_refuses_an_outside_file_without_a_digest_and_binds_the_one_taken_before(tmp_path: Path) -> None:
-    (tmp_path / "proj").mkdir()
-    pcb = tmp_path / "proj" / "b.kicad_pcb"
-    pcb.write_text("x")
+    pcb = _any_board(tmp_path / "proj")
     outside = tmp_path / "model.step"
     outside.write_text("old")
     pending = checkpoint.Pending(clock=lambda: 0.0)
@@ -116,3 +118,13 @@ def test_a_board_edited_while_a_pour_is_planned_is_drift(board: Path, tmp_path: 
                                             parity_reason="fixture", baseline={})
     assert confirmed["status"] == "error" and "changed since" in confirmed["reason"], confirmed
     assert write_layer.load(board).name == "kicad_pcb"
+
+
+def test_a_view_settings_file_kicad_cli_creates_during_the_planning_is_no_drift(tmp_path: Path) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    with checkpoint.reading():
+        checkpoint.mark_read(pcb)
+        pcb.with_suffix(".kicad_prl").write_text("{}")
+        token = pending.issue(pcb, {})
+    assert pending.claim(token, pcb, drift_reason="drift") == ({}, None)
