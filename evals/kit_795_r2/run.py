@@ -1,4 +1,6 @@
-"""One run of round 2 (issue 795, part 3): python3 evals/kit_795_r2/run.py --group A|B|C --n 1|2|3
+"""One run of round 2 (issue 795, part 3): python3 evals/kit_795_r2/run.py --group A|B|C --n 1..6
+
+Issue 806 uses it again for group B alone, runs B4 to B6, with a newer server.
 
 As round 1's run.py, with these differences: the project is built here from KiCad's installed demo by the
 key branch's build script, the installation's demos are hidden from the agent, the proxy and certificate
@@ -26,8 +28,8 @@ ROUND1 = REPO / "evals" / "kit_795"
 BASE = Path("/srv/kit795r2")  # the agent's side
 PRIVATE = Path("/tmp/kit795r2")  # key, demo copy, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
-SERVER_COMMIT = "9fc536c2faa9a91be5bf94e005988dcb4c4795fb"  # today's main (manager, 16:08): all nine runs see it
-KEY_COMMIT = "287e670cfa477947391564da0066d3f57af6f301"  # the key branch's commit that builds and scores: the same for all nine runs
+SERVER_COMMIT = "864f33f1fd58ecadaae11c04a5e801184c6177ad"  # main with 803 and 781 (issue 806): runs B4 to B6 see it
+KEY_COMMIT = "c9c525146e692042df3b644ae00f7245c0d961b9"  # the key branch's commit that builds and scores: the same for B4 to B6
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 3600
@@ -229,9 +231,9 @@ def evaluate_only(group: str, n: int, kit_commit: str) -> int:
             "exit_code": None if not result else int(bool(result.get("is_error"))),
             "timed_out": None if not result else False, "certificates_ok": None, "scored": True,
             "evaluated_again": True,
-            "reason": "run.py broke in digest() after the agent had ended (an event's message was a string); "
-                      "only the evaluation was repeated on the kept files. wall_seconds and exit_code come from "
-                      "the result event; started and certificates_ok were lost."}
+            "reason": "run.py broke after the agent had ended; only the evaluation was repeated on the kept "
+                      "files. wall_seconds and exit_code come from the result event; started and certificates_ok "
+                      "were not kept."}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(json.dumps(meta))
     print(f"kit: result in {out}")
@@ -241,7 +243,7 @@ def evaluate_only(group: str, n: int, kit_commit: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--group", choices="ABC", required=True)
-    parser.add_argument("--n", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--n", type=int, choices=range(1, 7), required=True)
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--evaluate-only", action="store_true",
                         help="score the files a broken run kept; starts no agent")

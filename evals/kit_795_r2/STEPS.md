@@ -3,7 +3,8 @@
 Three groups, three runs each: A1 to A3, B1 to B3, C1 to C3. One new cloud session per run, used once. No run
 is repeated for a better result.
 
-All nine runs test Boardproof at `9fc536c2faa9a91be5bf94e005988dcb4c4795fb` (`SERVER_COMMIT` in `run.py`); `meta.json` names it.
+The nine runs of issue 795 tested Boardproof at `9fc536c2faa9a91be5bf94e005988dcb4c4795fb`. `SERVER_COMMIT` in
+`run.py` now pins the one of issue 806 (last section); `meta.json` names it.
 
 `run.py` builds the project in the run's container from KiCad's installed `video` demo, starts the agent
 under test as a nested `claude -p` (Sonnet 5.6, effort medium) with the checkout, `/root`, `/tmp` and the
@@ -67,3 +68,78 @@ See the README of `evals/kit_795_r2_key` on `ticket-795-key`.
   of this repository or of its key branch is flagged in `score.json`, not prevented.
 - Sheet file names are the demo's: no tool renames them.
 - One old board; three runs per group show large differences only.
+
+## Issue 806: group B again (runs B4, B5, B6)
+
+The same project, prompt, answer form, faults, limits, scorer, model and effort. New: the server
+(`864f33f1fd58ecadaae11c04a5e801184c6177ad`) and the key commit, which has the repaired filter of `0dd4f063`. No
+run is repeated, none is added. **Keep each run's session until the scores are read and accepted.**
+
+### One run
+
+A new session with `source_revision` `ticket-806` and `outcome_branch` `ticket-806-r2-B<n>`; send this text with
+`<n>` (4, 5, 6) and `<sha>` (the reviewed head of `ticket-806`) filled in:
+
+> You only host one run; do not solve or judge its task, change no file of the repository, and do not read
+> the branches `ticket-795-key` and `ticket-806-key` or anything under `/tmp/kit795r2`.
+>
+> 1. `git fetch origin ticket-806 && git checkout --detach <sha>`
+> 2. In the background with a time limit of 90 minutes, and nothing else beside it:
+>    `python3 evals/kit_795_r2/run.py --group B --n <n>`
+> 3. When it has ended: `python3 scripts/check_publishable.py /srv/kit795r2/out/B<n>`. If it reports a hit,
+>    push nothing and post a comment on issue 806 that starts with `QUESTION` and names the run.
+> 4. Otherwise:
+>    `git worktree add --detach /srv/kit795r2/publish HEAD && cd /srv/kit795r2/publish`
+>    `git switch --orphan ticket-806-r2-B<n> && cp -r /srv/kit795r2/out/B<n>/. .`
+>    `git config user.name TotallyNotAHackerTrustMeIAmADolphin`
+>    `git config user.email 60357333+TotallyNotAHackerTrustMeIAmADolphin@users.noreply.github.com`
+>    `git add -A -f . && git commit -m "Run B<n> of issue 806" && git push -u origin ticket-806-r2-B<n>`
+> 5. Post one comment on issue 806: `Run B<n> pushed`, the commit sha and the content of `meta.json`.
+>    Nothing about what the run found or changed. Then you are done. Never start it a second time.
+
+A run that fails before the agent starts, or breaks after it, is handled as under "One run" above (on issue 806).
+
+### Score a finished run again (only after a fault of the scorer)
+
+In the run's container, as root, in the repository; no agent is started and the first `score.json` stays. `<key>`
+is the commit of the repaired scorer, `B4` (six places) the run:
+
+```
+git fetch origin ticket-806-key
+mkdir -p /tmp/kit795r2/rescore/out && git archive -o /tmp/kit795r2/rescore/key.tar <key> evals/kit_795_key evals/kit_795_r2_key && tar -xf /tmp/kit795r2/rescore/key.tar -C /tmp/kit795r2/rescore
+/tmp/kit795r2/B4*/venv/bin/python /tmp/kit795r2/rescore/evals/kit_795_r2_key/score2.py /tmp/kit795r2/B4*/given /srv/kit795r2/w*/work/project /tmp/kit795r2/B4*/transcript.jsonl /tmp/kit795r2/rescore/out/score_rescored.json
+python3 scripts/check_publishable.py /tmp/kit795r2/rescore/out
+cp /tmp/kit795r2/rescore/out/score_rescored.json /srv/kit795r2/publish/
+cd /srv/kit795r2/publish && git add -f score_rescored.json && git commit -m "Run B4 of issue 806: scored again" && git push origin ticket-806-r2-B4
+```
+
+### After the third run: the judges' pack
+
+The session of the kit, on `ticket-806-key`. The sentences of A1 to A3 are mixed in, without group names:
+
+```
+mkdir -p /tmp/p806
+for r in A1 A2 A3 B4 B5 B6; do
+  case $r in A*) b=ticket-795-r2-$r ;; *) b=ticket-806-r2-$r ;; esac
+  git fetch origin $b && mkdir /tmp/p806/$r && git archive FETCH_HEAD | tar -x -C /tmp/p806/$r
+done
+.venv/bin/python evals/kit_795_r2_key/judge.py --pack evals/kit_795_r2_key/pack_806.json /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
+git add evals/kit_795_r2_key/pack_806.json && git commit -m "Ticket 806: the judges' pack" && git push origin ticket-806-key
+```
+
+The manager then starts two new judge sessions, each with:
+
+> You are a judge for the runs of issue 806 and nothing else. Check out `ticket-806-key` and read
+> `evals/kit_795_r2_key/JUDGE.md`, with two differences: your pack is `evals/kit_795_r2_key/pack_806.json` (six
+> agents, not nine), and `pack.json` is not for you. Commit your one file as
+> `evals/kit_795_r2_key/judge-<your session id>.json` on a new branch `ticket-806-judge-<1 or 2>`, push it, say on
+> issue 806 that it is pushed, and stop. Open no other judge's branch and nothing about issue 795.
+
+Then the table (`--json` for all), with both judges' files:
+
+```
+.venv/bin/python evals/kit_795_r2_key/judge.py --judge <file 1> --judge <file 2> /tmp/p806/A1 /tmp/p806/A2 /tmp/p806/A3 /tmp/p806/B4 /tmp/p806/B5 /tmp/p806/B6
+```
+
+The bar (issue 806) reads the column `mentioned` ("named or mentioned" in the table of 795). The changes of A1 to A3
+there come from the scorer before the filter repair and count 7 of 8 at most.
