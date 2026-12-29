@@ -176,7 +176,11 @@ def test_brief_points_to_its_rule_file_first_and_does_not_forbid_the_push(name: 
 # Issue 783: three reviewers stopped because no dispatch named a scratch directory.
 SCRATCH = [
     "scratch directory `<SCRATCH>` (required: never dispatched unfilled)",
-    "If `PLAYBOOK_SCRATCH` already names an existing directory outside every checkout, that is `<SCRATCH>` and nothing is set.",
+    "If `PLAYBOOK_SCRATCH` already names an existing directory, never overwrite it: the builders' worktrees live under it.",
+    "Outside every checkout it is `<SCRATCH>`; inside one, make `<SCRATCH>` as below and set nothing.",
+    "keeping what the file already holds. A running session takes it over.",
+    "If the write is refused, do not work around it: dispatch with the filled field.",
+    "In a cloud session `<worktrees dir>` is `<SCRATCH>/work`, and the logs go under `<SCRATCH>`.",
     "`mktemp -d /tmp/boardproof-rev-<TICKET>.XXXXXX`",
     '`{"env": {"PLAYBOOK_SCRATCH": "<SCRATCH>"}}`',
     "the uncommitted `.claude/settings.local.json` of the checkout",
@@ -194,3 +198,9 @@ def test_the_dispatch_rule_names_the_reviewers_scratch_directory() -> None:
     sentence = "Before it dispatches the reviewer it fills the brief's required scratch directory (`docs/dispatch/briefs/reviewer.md`, \"Scratch directory\")."  # noqa: E501
     assert sentence in _read(AGENTS / "dispatching.md")
     assert "## Scratch directory" in (BRIEFS / "reviewer.md").read_text(encoding="utf-8")
+
+
+def test_the_overrides_list_the_reviewers_scratch_directory() -> None:
+    text = (AGENTS / "dispatching.md").read_text(encoding="utf-8")
+    section = _flat(text.split("## Overrides of the playbook", 1)[1].split("\n## ", 1)[0])
+    assert "The plugin's reviewer stops without `PLAYBOOK_SCRATCH`; with the brief's filled scratch directory it does not" in section
