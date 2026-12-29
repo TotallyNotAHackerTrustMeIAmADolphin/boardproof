@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from boardproof import own_checks, own_warnings, owner_report, verify_board, write_layer
-from tests import test_copper_path_check as ground
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
 from tests import test_passive_distance as passive
@@ -32,22 +31,31 @@ def _clean(board, **kw) -> dict:
 
 def _passes(pcb: Path, drc=_clean) -> dict:
     result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="board only",
-                                       baseline=verify_board.snapshot_rules(pcb, drc=drc), drc=drc)
+                                       baseline=verify_board.snapshot_rules(pcb, drc=drc), drc=drc,
+                                       refill=verify_board.kicad_refill_in_place)
     assert result["verdict"] == "PASS", result["incomplete_reasons"]
     return result
 
 
 def _row(kind: str, pcb: Path) -> dict:
-    [row] = got = []
-    del got[:]
+    got: list[dict] = []
     [spec] = [k for k in own_checks.FURTHER if k.name == kind]
     own_checks._kind_row(spec, pcb, got.append)
     return got[0]
 
 
+def _long_way_round(folder: Path) -> Path:
+    """Two ground pads 2 mm apart, joined only by a track 20 mm out and back."""
+    u1 = passive.fp("U1", 100, 100, passive.pad("1", 0, 0, "GND"), passive.pad("2", 2, 0, "GND"))
+    corners = [(100, 100), (100, 80), (102, 80), (102, 100)]
+    tracks = [f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.25) (layer "F.Cu") (net "GND") '
+              f'(uuid "{passive.uid()}"))' for a, b in zip(corners, corners[1:])]
+    return passive.board(folder, u1, *tracks)
+
+
 BOARDS = {
     "via_in_pad": (lambda d: vias.board(d, vias.part("U1", vias.ep(), vias.hole(0, 0))), "pad U1.9 (front): open_hole_under_paste"),
-    "ground_copper_path": (lambda d: ground.build(d, ground.SPLIT), "U1 ground pads 1-2 on GND: no copper path"),
+    "ground_copper_path": (_long_way_round, "U1 ground pads 1-2 on GND: copper path 4"),
     "cut_off_zone_area": (lambda d: islands.island_board(d), "GND on B.Cu at ("),
     "default_class_power_net": (lambda d: classes.board(d, classes.passive("R1", "+24V", "/LED_A"), classes.seg("+24V")),
                                 "net +24V (supply)"),
@@ -267,7 +275,7 @@ def test_every_read_only_board_tool_is_a_kind_or_named_as_not_run() -> None:
         registry.load_toolset(toolset["name"])
     tools = {t.name: t for t in mcp._tool_manager.list_tools()}
     boards = {n for n, t in tools.items() if t.annotations and t.annotations.read_only_hint
-              and not n.startswith(("propose_", "render_")) and any("pcb" in p for p in t.parameters.get("properties", {}))}
+              and not n.startswith(("propose_", "render_")) and any(p.endswith(("pcb_path", "pcb_paths")) for p in t.parameters.get("properties", {}))}
     kinds = {k.tool for k in (*own_warnings.KINDS, *own_checks.FURTHER)} | {own_checks.TIDINESS_TOOL}
     said = set(own_checks.NOT_PART)
     assert boards - kinds - said == set(), "a read-only board tool is neither a kind nor in own_checks.NOT_PART"

@@ -106,7 +106,9 @@ def _default_class(pcb: Path) -> tuple[list[dict], list, str | None]:
 
     r = default_class_nets.find_default_class_power_nets(pcb, detail=True)
     _refused(r)
-    places = [{"where": f"net {f['net']} ({f['kind']}), {f['tracks']} track(s)"} for f in r.get("findings", [])]
+    if "findings" not in r:
+        raise ValueError("; ".join(map(str, r.get("incomplete_reasons") or ["no findings list"])))
+    places = [{"where": f"net {f['net']} ({f['kind']}), {f['tracks']} track(s)"} for f in r["findings"]]
     gap = None
     if r["status"] == "incomplete" or r["summary"].get("coverage_complete") is not True:
         gap = _gap(*(r.get("incomplete_reasons") or []), *(r.get("unmeasured") or [])) or "coverage not complete"
@@ -456,8 +458,8 @@ NOT_PART: tuple[str, ...] = (
     "check_bom_against_lcsc", "check_changed_copper", "check_fab_rules", "check_symbol_flag_parity", "check_symbol_pins_vs_pads",
     "compare_board_revisions", "compare_copper_width", "compare_drc_results", "compare_footprints_to_library",
     "copilot_get_board_state", "diagnose_placement_congestion", "find_alignment_offsets", "find_copper_shorts",
-    "find_floating_connections", "find_redundant_copper", "find_track_detours", "find_track_jogs",
-    "find_track_width_changes", "find_zone_fill_pieces", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
+    "find_floating_connections", "find_redundant_copper", "find_track_detours", "find_track_end_misses", "find_track_jogs",
+    "find_track_width_changes", "find_zone_fill_pieces", "get_manufacturer_design_rules", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
     "list_footprint_groups", "pcb_check_collisions", "pcb_check_manufacturability", "pcb_check_placement", "pcb_run_drc",
     "pcb_get_design_rules", "pcb_validate_proposed_placements", "query_board_window", "report_clearance_coverage",
     "report_copper_resistance", "report_copper_width", "report_critical_nets", "report_mask_opening_distances",
