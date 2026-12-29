@@ -88,12 +88,38 @@ def test_a_passing_board_shows_the_warning_at_its_place(tmp_path: Path, kind: st
     assert row["count"] >= 1 and any(where in p["where"] for p in row["places"]), row
 
 
-def test_a_board_with_nothing_to_judge_never_reads_as_nothing_found(tmp_path: Path) -> None:
-    pcb = passive.board(tmp_path)
-    for kind in ("via_in_pad", "ground_copper_path", "cut_off_zone_area", "testpoint_distance", "decoupling_distance",
-                 "passive_distance"):
-        row = _row(kind, pcb)
-        assert row["status"] in ("nothing_to_check", "partly_read") and "count" not in row, row
+_JUDGES_PARTS = ("via_in_pad", "ground_copper_path", "cut_off_zone_area", "testpoint_distance", "decoupling_distance",
+                 "passive_distance")
+
+
+def test_only_the_raw_board_says_that_there_is_nothing_to_check(tmp_path: Path) -> None:
+    empty = passive.board(tmp_path)
+    for kind in _JUDGES_PARTS:
+        row = _row(kind, empty)
+        assert row["status"] == "nothing_to_check" and "count" not in row, row
+    # an SMD pad without mask or paste, and a capacitor whose ground path is skipped: the board holds what the kind judges
+    bare = vias.board(tmp_path / "bare", vias.part("C1", vias.ep(layers='"F.Cu"')))
+    for kind in ("via_in_pad", "testpoint_distance"):
+        row = _row(kind, bare)
+        assert row["status"] == "partly_read" and row["reason"].startswith("nothing was judged"), row
+    cap = passive.board(tmp_path / "cap", passive.two("C1", 100, 100, "+3V3", "GND"))
+    row = _row("ground_copper_path", cap)
+    assert row["status"] == "partly_read" and "skipped" in row["reason"] and "nothing_recognised" not in row, row
+
+
+def test_no_sentence_for_a_row_where_only_no_such_part_was_recognised() -> None:
+    row = {"kind": "testpoint_distance", "status": "partly_read", "reason": "r", "tool": "check_testpoint_distances"}
+    assert owner_report._own({own_warnings.KEY: {"kinds": [{**row, "nothing_recognised": True}]}}) == []
+    assert "testpoint_distance" in owner_report._own({own_warnings.KEY: {"kinds": [row]}})[0]
+
+
+@pytest.mark.parametrize(("state", "said"), [("", True), ("(filling yes) (capping yes)", False)])
+def test_a_filled_and_capped_via_gets_no_solder_sentence(tmp_path: Path, state: str, said: bool) -> None:
+    pcb = vias.board(tmp_path, vias.part("U1", vias.ep()), vias.via(100, 80, extra=state))
+    row = _row("via_in_pad", pcb)
+    sentences = [e for e in owner_report._own({own_warnings.KEY: {"kinds": [row]}}) if "solder can run" in e]
+    assert bool(sentences) is said, (row, sentences)
+    assert all("not stated as filled" in e for e in sentences)
 
 
 @pytest.mark.parametrize("kind", [k.name for k in own_checks.FURTHER])

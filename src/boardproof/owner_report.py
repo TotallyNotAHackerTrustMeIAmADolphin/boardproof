@@ -224,7 +224,7 @@ def _own(result: dict) -> list[str]:
             if kind in first:
                 out.append(_cut(f"The check for {kind} did not run or read only part of the board ({row.get('reason')}).",
                                 own_warnings.KEY))
-            elif consequence or row["status"] == "not_read":
+            elif consequence and not row.get("nothing_recognised") or row["status"] == "not_read":
                 gaps.append(f"{kind} ({'did not run' if row['status'] == 'not_read' else 'read only in part'})")
         told = [p for p in row.get("places", []) if p.get("drains_solder", True)]
         if consequence and told:

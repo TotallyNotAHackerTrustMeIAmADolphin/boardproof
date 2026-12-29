@@ -182,7 +182,8 @@ def build_server() -> MCPServer:
         (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,
         tuning_profile_track_geometries: run with severity warning on a scratch copy, they enter no KiCad list and no pin) and
         tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
-        words: nothing_to_check (no such item on the board), in_kicad_lists (the project has that KiCad check on). Of these
+        words: nothing_to_check (proven from the raw board: it holds no footprint, no zone, no surface-mount pad or no profile
+        for the kind; a check that judged nothing for another reason is partly_read with why), in_kicad_lists (the project has that KiCad check on). Of these
         further kinds, kinds holds a row only for one with a finding or not fully read; the others are named in
         without_finding, nothing_to_check (with why) and in_kicad_lists. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 10 s, at
         most 60 s) after the verdict; no call waits for tidiness alone, which is ended as soon as the rest is there. Of

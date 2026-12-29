@@ -30,8 +30,13 @@ LIMIT_SHARE = 0.5
 _REASON = 300  # characters of one reason
 
 
-class NothingToCheck(Exception):
-    """The board was read and holds nothing this check judges: said as that, not as "nothing found"."""
+class NothingJudged(Exception):
+    """The check judged no item. Whether the board holds none is not its word: ``_absent`` decides that from the raw board.
+    ``unread``: something was skipped or could not be read, so it is more than "no such part was recognised"."""
+
+    def __init__(self, gap: str | None, *, unread: bool = False) -> None:
+        super().__init__(gap or "no such part was recognised")
+        self.unread = unread
 
 
 def _refused(result: dict) -> None:
@@ -59,8 +64,8 @@ def _xy(at: Any) -> str:
     return f"({at[0]:g}, {at[1]:g})"
 
 
-# the findings for which solder can run into the hole: only these go into the owner's sentence
-_DRAINS = ("open_hole_under_paste", "open_hole_in_solder_opening")
+# the one finding for which solder can run into the hole: only it goes into the owner's sentence
+_DRAINS = "open_hole_under_paste"
 
 
 def _vias_in_pads(pcb: Path) -> tuple[list[dict], list, str | None]:
@@ -71,10 +76,13 @@ def _vias_in_pads(pcb: Path) -> tuple[list[dict], list, str | None]:
     if "findings" not in r:
         raise ValueError(str(r.get("reason") or "no findings list"))
     found = sorted((f for f in r["findings"] if "accepted_reason" not in f),
-                   key=lambda f: _DRAINS.index(f["kind"]) if f["kind"] in _DRAINS else len(_DRAINS))
-    if r["summary"]["coverage_gaps"] == ["nothing_checked"]:
-        raise NothingToCheck("no surface-mount pad on the board")
-    places = [{"where": f"pad {f['pad']} ({f['side']}): {f['kind']}", "drains_solder": f["kind"] in _DRAINS} for f in found]
+                   key=lambda f: f["kind"] != _DRAINS)
+    gaps = r["summary"]["coverage_gaps"]
+    if "nothing_checked" in gaps:
+        raise NothingJudged(_not_whole(r), unread=gaps != ["nothing_checked"] or bool(r.get("unmeasured")))
+    places = [{"where": f"pad {f['pad']} ({f['side']}): {f['kind']}"
+                        + (", not stated as filled" if f["kind"] == _DRAINS else ""), "drains_solder": f["kind"] == _DRAINS}
+              for f in found]
     return places, [], _gap(_not_whole(r), _short_list(r, "findings"))
 
 
@@ -95,7 +103,7 @@ def _ground_paths(pcb: Path) -> tuple[list[dict], list, str | None]:
             unproven.append({"where": f"{ref} on {row['net']}: {'; '.join(map(str, row.get('reasons') or []))}"})
     gap = _not_whole(r)
     if not rows:
-        raise NothingToCheck(gap or "no IC or capacitor with a ground path to measure")
+        raise NothingJudged(gap, unread=bool(r.get("skipped")))
     return places, unproven, gap
 
 
@@ -105,8 +113,8 @@ def _cut_off(pcb: Path) -> tuple[list[dict], list, str | None]:
     r = zone_islands.find_cut_off_zone_areas(pcb)
     _refused(r)
     places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2"} for a in r["areas"]]
-    if r["status"] == "nothing_checked" and r["summary"]["coverage_gaps"] == ["nothing_checked"]:
-        raise NothingToCheck("no zone on a net")
+    if r["status"] == "nothing_checked":
+        raise NothingJudged(_not_whole(r), unread=r["summary"]["coverage_gaps"] != ["nothing_checked"])
     return places, [], _not_whole(r)
 
 
@@ -139,8 +147,8 @@ def _testpoints(pcb: Path) -> tuple[list[dict], list, str | None]:
         elif row["result"] != "clear":
             unproven.append(place)
     gap = _gap(*(r.get("incomplete_reasons") or []), _short_list(r, "rows"))
-    if r["status"] == "nothing_checked" and not gap and not r.get("unread_count"):
-        raise NothingToCheck("no test point on the board")
+    if r["status"] == "nothing_checked":
+        raise NothingJudged(gap, unread=bool(gap or r.get("unread_count") or r.get("refused")))
     return places, unproven, gap
 
 
@@ -163,8 +171,8 @@ def _decoupling(pcb: Path) -> tuple[list[dict], list, str | None]:
     gap = _gap(_not_whole(r), f"only {len(rows['items'])} of {rows['total']} rows were judged"
                if len(rows["items"]) < rows["total"] else None)
     summary = r["summary"]
-    if not summary["checked"] and not summary.get("skipped") and set(summary["coverage_gaps"]) <= {"nothing_checked"}:
-        raise NothingToCheck("no capacitor on a supply net with an IC pin")
+    if not summary["checked"]:
+        raise NothingJudged(gap, unread=bool(summary.get("skipped")))
     return places, unproven, gap
 
 
@@ -176,8 +184,8 @@ def _passives(pcb: Path) -> tuple[list[dict], list, str | None]:
     places = [{"where": f"{p['reference']} {p['distance_mm']:g} mm from {p['pin']} on {p['net']}"}
               for p in r["passives"] if p["over_threshold"]]
     gap = _gap(_not_whole(r), _short_list(r, "passives"))
-    if not r["summary"]["passives_found"] and set(r["summary"]["coverage_gaps"]) <= {"nothing_checked"}:
-        raise NothingToCheck("no passive part on the board")
+    if not r["summary"]["passives_found"]:
+        raise NothingJudged(gap, unread=bool(r["summary"].get("not_measured")))
     return places, [], gap
 
 
@@ -186,7 +194,7 @@ def _passives(pcb: Path) -> tuple[list[dict], list, str | None]:
 # keep their sentence whatever the count.
 FURTHER: tuple[Kind, ...] = (
     Kind("via_in_pad", "check_vias_in_pads", _vias_in_pads,
-         "solder can run into a hole under the paste and the joint fails"),
+         "solder can run into a hole under the paste that is not stated as filled or capped, and the joint fails"),
     Kind("ground_copper_path", "check_ground_copper_paths", _ground_paths, None),
     Kind("cut_off_zone_area", "find_cut_off_zone_areas", _cut_off, None),
     Kind("default_class_power_net", "find_default_class_power_nets", _default_class, None),
@@ -195,6 +203,35 @@ FURTHER: tuple[Kind, ...] = (
     Kind("decoupling_distance", "check_decoupling_placement", _decoupling, None),
     Kind("passive_distance", "check_passive_distance", _passives, None),
 )
+
+# The one proof that a board holds nothing a kind could judge: no such node in the raw board at all, a coarser test than
+# the check's own selection. (nodes, the pad type a node must have, what is said)
+_FOOTPRINT = (("footprint", "module"), None, "no footprint on the board")
+_ABSENCE: dict[str, tuple[tuple[str, ...], str | None, str]] = {
+    "via_in_pad": (("pad",), "smd", "no surface-mount pad on the board"),
+    "cut_off_zone_area": (("zone",), None, "no zone on the board"),
+    **dict.fromkeys(("testpoint_distance", "ground_copper_path", "decoupling_distance", "passive_distance"), _FOOTPRINT),
+}
+
+
+def _absent(kind: str, pcb: Path) -> str | None:
+    """What the board does not hold, or None when it may hold something for ``kind`` (also when it cannot be read)."""
+    if kind not in _ABSENCE:
+        return None
+    names, pad_type, said = _ABSENCE[kind]
+    try:
+        nodes = [write_layer.load(pcb)]
+        if nodes[0].name != "kicad_pcb":
+            return None
+        while nodes:
+            node = nodes.pop()
+            if node.name in names and (pad_type is None or node.get_string(1) == pad_type):
+                return None
+            nodes.extend(c for c in node.children if not c.is_atom)
+    except Exception:  # noqa: BLE001 - not proven
+        return None
+    return said
+
 
 # --- KiCad's checks that are off by default ----------------------------------
 
@@ -315,8 +352,12 @@ def _emit_found(emit: Callable[[dict], None], kind: str, tool: str, places: list
 def _kind_row(kind: Kind, pcb: Path, emit: Callable[[dict], None]) -> None:
     try:
         places, unproven, gap = kind.reader(pcb)
-    except NothingToCheck as exc:
-        emit({"kind": kind.name, "status": "nothing_to_check", "reason": str(exc)[:_REASON], "tool": kind.tool})
+    except NothingJudged as exc:
+        if said := _absent(kind.name, pcb):
+            emit({"kind": kind.name, "status": "nothing_to_check", "reason": said, "tool": kind.tool})
+        else:
+            emit({"kind": kind.name, "status": "partly_read", "reason": f"nothing was judged: {exc}"[:_REASON],
+                  **({} if exc.unread else {"nothing_recognised": True}), "tool": kind.tool})
     except Exception as exc:  # noqa: BLE001 - said as not read, never as none
         emit({"kind": kind.name, "status": "not_read", "reason": f"{type(exc).__name__}: {exc}"[:_REASON], "tool": kind.tool})
     else:
@@ -543,7 +584,7 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool, tidie
 
 
 if __name__ == "__main__":
-    # through the imported module, so that there is one NothingToCheck
+    # through the imported module, so that there is one NothingJudged
     from boardproof import _resistance_worker, own_checks
 
     # the parent's end of standard input ends this process and what it started, also when the parent dies
