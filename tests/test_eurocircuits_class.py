@@ -478,7 +478,9 @@ def test_the_refilled_copy_is_thrown_away_and_the_board_is_not_written(tmp_path,
 
     def refill(scratch, *args, **kwargs):
         given.append(scratch)
-        return real(scratch, *args, **kwargs)
+        report = real(scratch, *args, **kwargs)
+        scratch.write_bytes(scratch.read_bytes() + b"\n")  # the board is already filled: without this a write-back changes no byte
+        return report
 
     monkeypatch.setattr(verify_board, "kicad_refill_in_place", refill)
     assert derive_eurocircuits_class(pcb, "18um")["status"] == "complete"
