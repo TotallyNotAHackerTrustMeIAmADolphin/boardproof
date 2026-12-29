@@ -617,12 +617,29 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
         nets_before = se.nets_from(before_root, was)
         nets_after = se.nets_from(staged_root, now)
         proof = {"erc_new_violations": new, "erc_baseline_types": {t for (t, _s) in before_erc}, "nets_before": nets_before, "nets_after": nets_after}
+        from boardproof import sheet_rename
+
+        sides = []
+        for names, capture in ((nets_before, was), (nets_after, now)):
+            side = sheet_rename._Nets(names)
+            side.classes = capture["net_classes"]
+            sides.append(side)
+        scope, why = sheet_rename.class_scope(tree, changed={**plan.children, parent_key: plan.parent})
         try:
             told = se.tell_apart(tree, [({}, nets_before, was["components"]),
                                         ({**plan.children, parent_key: plan.parent}, nets_after, now["components"])])
-            return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None}
         except se.Unverifiable as exc:
-            return {**proof, "changes": [{"type": "not_checked", "reason": str(exc)}], "unverifiable": exc}
+            classed = scope != "nothing" or any(c != "Default" for side in sides for c in side.classes.values())
+            return {**proof, "changes": [{"type": "not_checked", "reason": str(exc)}], "unverifiable": exc,
+                    "lost": [], "classes": sheet_rename.not_compared(str(exc)) if classed else {}}
+        if scope == "unprovable":
+            lost, classes = [], sheet_rename.not_compared(why)
+        else:
+            lost, condition = sheet_rename.follow_classes(tree, *sides, pins=sheet_rename.told_pins(told, *told.nets))
+            classes = sheet_rename.class_report(lost, condition)
+            if scope == "partial":
+                classes.update(sheet_rename.not_compared(why))
+        return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None, "lost": lost, "classes": classes}
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)
         shutil.rmtree(staged_dir, ignore_errors=True)
@@ -857,7 +874,7 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
     key = {"add": "added", "remove": "removed", "move": "moved"}[op]
     result: dict[str, Any] = {
         "status": "ok", "ok": True, "written": False, "dry_run": dry_run, key: plan.report,
-        "count": sum(len(r["pins"]) for r in plan.report), "connectivity": connectivity,
+        "count": sum(len(r["pins"]) for r in plan.report), "connectivity": connectivity, **proof["classes"],
         "erc_new_violations": proof["erc_new_violations"],
         "child_files_written": sorted(tree.rel(f) for f in plan.children if plan.added_labels.get(f) or plan.removed_labels.get(f)),
     }
@@ -867,6 +884,10 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
     if op == "remove":
         result["child_labels"] = ("removed with the pins" if remove_child_labels else
                                   "left in the child sheets; an unmatched hierarchical label is an ERC error (hier_label_mismatch) until it is removed or its pin is added again")
+    if proof["lost"] and not allow and not changes:  # nobody asked for it (issue 777)
+        from boardproof import sheet_rename
+
+        raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(proof["lost"]), **proof["classes"])
     if changes and not allow:
         raise SheetAuthoringError(
             "connectivity_changed",
