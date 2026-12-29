@@ -11,6 +11,7 @@ from __future__ import annotations
 import codecs
 import os
 import sys
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -237,7 +238,7 @@ def build_server() -> MCPServer:
         result, snapshot, outside = await anyio.to_thread.run_sync(grade)
         # issue 702: changed_outside is a notice beside the finished verdict
         beside = {"board_sha": snapshot.sha, "project_sha": snapshot.project_sha, outside_changes.KEY: outside}
-        return gate.tool_answer(result, beside, detail=detail)
+        return gate.tool_answer(result, beside, detail=detail, project=Path(pcb_path).parent)
 
     @mcp.tool(
         annotations={
@@ -264,7 +265,7 @@ def build_server() -> MCPServer:
         from boardproof import verify_board as gate
 
         pinned = gate.pin_baseline_file(pcb_path)
-        return output_detail.limited(pinned, pinned, cuts={}, detail=False, keep=("baseline_path", "rules_digest", "dru_sha256"),
+        return output_detail.limited(pinned, project=Path(pcb_path).parent, keep=("baseline_path", "rules_digest", "dru_sha256"),
                                      retry="the file at baseline_path holds every pinned key")
 
     _gate_every_toolset_tool(mcp, gate_state)

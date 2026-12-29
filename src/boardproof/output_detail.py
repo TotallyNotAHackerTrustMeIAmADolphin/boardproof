@@ -4,6 +4,7 @@ not_measured, gate, refusal reasons) never go through here."""
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import secrets
@@ -77,11 +78,15 @@ def answers_dir() -> Path:
     return Path(value) if value else usage_log.data_dir() / "answers"
 
 
-def _write_complete(complete: dict) -> tuple[str | None, str | None]:
-    """``(path, None)`` of the file that holds ``complete``, or ``(None, why it could not be written)``. Only the newest
-    ``KEPT_FILES`` are kept."""
+def _write_complete(complete: dict, project: Path) -> tuple[str | None, str | None]:
+    """``(path, None)`` of the file that holds ``complete``, or ``(None, why there is none)``. Only the newest ``KEPT_FILES``
+    are kept. A folder that is relative or inside ``project`` is not used: the file lies outside the project."""
     try:
-        folder = answers_dir().absolute()
+        folder = answers_dir()
+        if not folder.is_absolute():
+            return None, f"the folder {folder} is relative; set {ENV_VAR} to an absolute folder outside the project"
+        if folder.resolve().is_relative_to(project.resolve()):
+            return None, f"the folder {folder} lies inside the project; set {ENV_VAR} to a folder outside it"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"answer-{time.time_ns()}-{secrets.token_hex(4)}.json"
         part = path.with_suffix(".part")
@@ -100,29 +105,98 @@ def _write_complete(complete: dict) -> tuple[str | None, str | None]:
     return str(path), None
 
 
-def _shrink(node: Any, cap: int, path: str, seen: dict[str, list[int]]) -> Any:
-    """``node`` with every list, large map and long text cut to ``cap``; ``seen[path]`` adds up ``[there, shown]``."""
+def _key(node: Any) -> str:
+    return json.dumps(node, sort_keys=True, default=str)
+
+
+def _objects(node: Any, found: set[str]) -> set[str]:
+    """Every object that stands in a list of ``node``, at any depth."""
+    if isinstance(node, dict):
+        for value in node.values():
+            _objects(value, found)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            if isinstance(item, dict):
+                found.add(_key(item))
+            _objects(item, found)
+    return found
+
+
+def _compare(complete: Any, answer: Any, path: str, present: set[str], seen: dict[str, list[int]]) -> None:
+    """Adds to ``seen[path]`` ``[there, shown]`` for what ``answer`` holds of ``complete``. Computed from the two, so that no
+    cut depends on a record of whoever made it. An item of a missing list that stands elsewhere in the answer (an example of
+    a group) counts as shown."""
     def note(there: int, shown: int) -> None:
         total = seen.setdefault(path, [0, 0])
         total[0] += there
         total[1] += shown
 
+    if isinstance(complete, dict) and isinstance(answer, dict):
+        missing = [k for k in complete if k not in answer]
+        if missing and len(complete) > _MAP_KEYS:  # a map: said once, not key by key
+            note(len(complete), len(complete) - len(missing))
+        for k, value in complete.items():
+            name = f"{path}.{k}" if path else str(k)
+            if k in answer:
+                _compare(value, answer[k], name, present, seen)
+            elif len(complete) <= _MAP_KEYS:
+                if isinstance(value, (list, tuple)):
+                    here = sum(1 for item in value if isinstance(item, dict) and _key(item) in present)
+                    if here < len(value):
+                        total = seen.setdefault(name, [0, 0])
+                        total[0] += len(value)
+                        total[1] += here
+                elif value not in (None, {}, ""):
+                    total = seen.setdefault(name, [0, 0])
+                    total[0] += len(value) if isinstance(value, dict) else 1
+    elif isinstance(complete, (list, tuple)) and isinstance(answer, (list, tuple)):
+        note(len(complete), len(answer))
+        for there, shown in zip(complete, answer):
+            _compare(there, shown, f"{path}[]", present, seen)
+    elif isinstance(complete, str) and isinstance(answer, str):
+        note(len(complete), len(answer))
+    elif type(complete) in (dict, list, str):
+        note(1, 0)
+
+
+def differences(complete: dict, answer: dict) -> dict[str, dict[str, int]]:
+    """``{path: {"count": n, "shown": k}}`` for everything of ``complete`` that ``answer`` does not hold."""
+    seen: dict[str, list[int]] = {}
+    _compare(complete, answer, "", _objects(answer, set()), seen)
+    return {name: {"count": there, "shown": shown} for name, (there, shown) in seen.items() if shown < there}
+
+
+def _set_flags(node: Any, path: str, cut: Collection[str]) -> None:
+    """The flags of the sections (``warnings_cut``, ``<list>_truncated``) from what was compared as cut."""
+    def is_cut(name: str) -> bool:
+        return any(c == name or c.startswith((f"{name}[", f"{name}.")) for c in cut)
+
+    if isinstance(node, dict):
+        here = f"{path}." if path else ""
+        if "warnings_cut" in node:
+            node["warnings_cut"] = any(c.startswith(f"{here}warnings") for c in cut)
+        for k in [k for k in node if f"{k}_count" in node or f"{k}_truncated" in node]:
+            if is_cut(f"{here}{k}"):
+                node[f"{k}_truncated"] = True
+        for k, value in node.items():
+            _set_flags(value, f"{here}{k}", cut)
+    elif isinstance(node, list):
+        for item in node:
+            _set_flags(item, f"{path}[]", cut)
+
+
+def _shrink(node: Any, cap: int) -> Any:
+    """``node`` with every list, large map and long text cut to ``cap``."""
     if isinstance(node, str):
         keep = _TEXT if cap > 1 else _TEXT // 10
-        if len(node) <= keep:
-            return node
-        note(len(node), keep)
         return node[:keep]
     if isinstance(node, (list, tuple)):
-        kept = list(node[:cap])
-        note(len(node), len(kept))
-        return [_shrink(item, cap, f"{path}[]", seen) for item in kept]
+        return [_shrink(item, cap) for item in node[:cap]]
     if isinstance(node, dict):
         keys = list(node)
         if len(keys) > max(cap, _MAP_KEYS):
-            note(len(keys), cap)
             keys = keys[:cap]
-        return {k: node[k] if k in NEVER_CUT else _shrink(node[k], cap, f"{path}.{k}" if path else str(k), seen) for k in keys}
+        return {k: node[k] if k in NEVER_CUT else _shrink(node[k], cap) for k in keys}
     return node
 
 
@@ -138,22 +212,23 @@ def _ordered(answer: dict) -> dict:
     return {**{k: answer[k] for k in _FIRST if k in answer}, **{k: v for k, v in answer.items() if k not in _FIRST}}
 
 
-def limited(view: dict, complete: dict, *, cuts: dict, detail: bool, keep: Collection[str] = (),
+def limited(complete: dict, view: dict | None = None, *, project: Path, detail: bool = False, keep: Collection[str] = (),
             retry: str = "call again with detail=true for every item") -> dict:
-    """The answer of a tool, within ``ANSWER_LIMIT`` (issue 792). ``view`` is the default answer, ``complete`` the one
-    with every item, ``cuts`` what ``view`` already leaves out of ``complete`` (``{name: {"count": n, ...}}``).
-    ``detail=True`` gives ``complete`` when it fits. Whenever something is left out, ``complete`` goes to a file and the
-    answer carries ``truncated`` and ``full_lists``. A file that cannot be written is said; with ``detail=True`` the
-    complete answer is then returned as it is, uncut. The keys of ``NEVER_CUT`` and ``keep`` are never cut: when they
-    alone are over the limit, ``full_lists.over_size_limit`` says so."""
+    """The answer of a tool, within ``ANSWER_LIMIT`` (issue 792): the last step, after every field is in ``complete``.
+    ``complete`` holds every item, ``view`` is the default answer made from it (itself when not given). ``detail=True``
+    gives ``complete`` when it fits. Whenever the answer does not hold all of ``complete``, that goes to a file outside
+    ``project``, and the answer carries ``truncated`` (compared here, ``differences``) and ``full_lists``. A file that
+    cannot be written is said; with ``detail=True`` the complete answer is then returned uncut. The keys of ``NEVER_CUT``
+    and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so."""
     if detail and size(complete) <= ANSWER_LIMIT:
         return _ordered(complete)
-    if not detail and not cuts and size(view) <= ANSWER_LIMIT:
+    view = complete if view is None else view
+    if not detail and size(view) <= ANSWER_LIMIT and not differences(complete, view):
         return _ordered(view)
-    path, error = _write_complete(complete)
-    if error is not None and detail:
-        return _ordered({**complete, "full_lists": {"error": f"the answer is over {ANSWER_LIMIT} characters and the file for it "
-                                                              f"could not be written ({error}): nothing is cut here"}})
+    path, error = _write_complete(complete, project)
+    if path is None and detail:
+        return _ordered({**complete, "full_lists": {"error": f"the answer is over {ANSWER_LIMIT} characters and there is no file "
+                                                              f"for it ({error}): nothing is cut here"}})
     if path is None:
         full_lists: dict[str, Any] = {"error": f"the complete lists could not be written to a file ({error}); {retry}"}
     else:
@@ -161,25 +236,21 @@ def limited(view: dict, complete: dict, *, cuts: dict, detail: bool, keep: Colle
     if detail:
         full_lists["why"] = f"detail=true is over {ANSWER_LIMIT} characters, so this is the short answer"
 
-    def assemble(body: dict, seen: dict[str, list[int]]) -> dict:
-        truncated = dict(cuts)
-        truncated.update({name: {"count": there, "shown": shown} for name, (there, shown) in seen.items() if shown < there})
+    def assemble(body: dict) -> dict:
+        body = copy.deepcopy(body)
+        truncated = differences(complete, body)
+        _set_flags(body, "", truncated)
         return _ordered({**body, "truncated": truncated, "full_lists": full_lists})
 
     protected = NEVER_CUT | frozenset(keep)
-    out = assemble(view, {})
+    out = assemble(view)
     for cap in _CAPS:
         if size(out) <= ANSWER_LIMIT:
             return out
-        seen: dict[str, list[int]] = {}
-        body = {k: v if k in protected else _shrink(v, cap, str(k), seen) for k, v in view.items()}
-        out = assemble(body, seen)
+        out = assemble({k: v if k in protected else _shrink(v, cap) for k, v in view.items()})
     if size(out) <= ANSWER_LIMIT:
         return out
-    body = _skeleton(view, protected) or {}
-    omitted = {str(k): {"omitted": True, **({"count": len(v)} if isinstance(v, (list, dict)) else {})}
-               for k, v in view.items() if k not in protected}
-    out = _ordered({**body, "truncated": {**cuts, **omitted}, "full_lists": full_lists})
+    out = assemble(_skeleton(view, protected) or {})
     if size(out) > ANSWER_LIMIT:
         full_lists["over_size_limit"] = f"the parts that are never cut are alone over {ANSWER_LIMIT} characters"
     return out

@@ -979,18 +979,20 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
             sent += 1
 
-        complete: dict = {}
-        result = pre_order_check.run_pre_order_check(
+        return pre_order_check.run_pre_order_check(
             pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
             manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
             schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
             rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
             order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
-            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
-            complete=complete,
-        )
-        return pre_order_check.tool_answer(result, complete.get("graded"), detail=detail)
+            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None,
+        )  # every item: answer below makes the short answer from it
 
+    def answer(result: dict, arguments: dict) -> dict:
+        return pre_order_check.tool_answer(result, detail=arguments.get("detail") is True,
+                                           project=Path(arguments["pcb_path"]).parent)
+
+    run_pre_order_check.finish_answer = answer  # type: ignore[attr-defined]  # after the gate field (gate_state)
     mcp.add_tool(
         run_pre_order_check,
         name="run_pre_order_check",

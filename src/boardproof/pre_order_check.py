@@ -230,7 +230,8 @@ def _pins_without_capacitor(rows: list[dict[str, Any]], named: dict[str, str]) -
 def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, not_decoupling: dict[str, str] | None = None,
                 detail: bool = False, board: Any = None) -> dict[str, Any]:
     named = not_decoupling or {}
-    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board)
+    every = {"detail": True, "limit": decoupling_check.MAX_LIMIT} if detail else {}
+    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board, **every)
     if result.get("status") not in ("ok", "nothing_checked"):
         return _item("incomplete", [str(result.get("reason"))])
     summary = result["summary"]
@@ -262,6 +263,8 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
         if result.get("status") != "ok" or len(_capacitor_rows(result)) != checked:
             return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
     rows = _capacitor_rows(result)
+    if detail and len(rows) != checked:
+        return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
     if named:
         kept = [r for r in rows if r["capacitor"] not in named]
         undecided = sum(r["status"] == "incomplete" for r in kept)
@@ -885,10 +888,8 @@ def run_pre_order_check(
     time_limit_s: int | None = None,
     detail: bool = False,
     progress: Callable[[str], None] | None = None,
-    complete: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run every item once and return them with the worst state on top (see the module docstring). ``complete``, when
-    given, gets the graded result of ``verify_board`` under "graded" (for ``tool_answer``)."""
+    """Run every item once and return them with the worst state on top (see the module docstring)."""
     from boardproof.toolsets import manufacturing
 
     pcb, out = Path(pcb_path), Path(output_dir)
@@ -904,8 +905,6 @@ def run_pre_order_check(
     def grade() -> dict[str, Any]:
         graded.update(gate.verify_board(pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
                                         progress=progress, time_limit_s=time_limit_s))
-        if complete is not None:
-            complete["graded"] = dict(graded)
         return _with(_board_gate(graded, detail), _parity_part(pcb, root, parity, parity_reason))
 
     board_gate = _guarded(grade)
@@ -969,22 +968,31 @@ def run_pre_order_check(
     return result
 
 
-def tool_answer(result: dict[str, Any], graded: dict[str, Any] | None, *, detail: bool) -> dict[str, Any]:
-    """The answer of the MCP tool: ``result`` within the size limit (``output_detail.limited``, issue 792). The file of
-    the complete answer holds verify_board's lists in full, whatever ``detail`` was."""
-    view, complete, cuts = result, result, {}
-    part = result.get("items", {}).get("board_gate", {})
-    if graded is not None and "verify_board" in part:
-        def with_gate(shown: dict[str, Any]) -> dict[str, Any]:
-            return {**result, "items": {**result["items"], "board_gate": {**part, "verify_board": shown}}}
+def _short_item(node: Any) -> Any:
+    """The default display of an item built with every item: the lists ``listing`` made are cut as it cuts them."""
+    if isinstance(node, dict):
+        out = {k: _short_item(v) for k, v in node.items()}
+        for k, value in node.items():
+            if isinstance(value, list) and f"{k}_count" in node and len(value) > output_detail.LIMIT:
+                out[k] = out[k][:output_detail.LIMIT]
+        for k in ("file_names_with_another_version", "file_names_undecided"):
+            if isinstance(node.get(k), dict):
+                out[k] = {name: files[:5] for name, files in node[k].items()}
+        if isinstance(node.get("capacitors"), dict) and "items" in node["capacitors"]:
+            out["capacitors"]["items"] = out["capacitors"]["items"][:decoupling_check.FINDINGS_CAP]
+        return out
+    if isinstance(node, list):
+        return [_short_item(item) for item in node]
+    return node
 
-        short = gate.shape_for_display(graded, detail=False)
-        complete = with_gate(gate.shape_for_display(graded, detail=True))
-        view = with_gate(short)
-        if not detail:
-            cuts = {f"items.board_gate.verify_board.{name}": cut for name, cut in gate.answer_cuts(graded, short).items()}
-    recorded = result.get(gate_state.GRADED_KEY)  # popped by the gate-field wrapper: not a part of the answer
-    drop = gate_state.GRADED_KEY
-    view, complete = ({k: v for k, v in d.items() if k != drop} for d in (view, complete))
-    out = output_detail.limited(view, complete, cuts=cuts, detail=detail)
-    return out if recorded is None else {**out, drop: recorded}
+
+def tool_answer(complete: dict[str, Any], *, detail: bool, project: Path) -> dict[str, Any]:
+    """The answer of the MCP tool, from the result of ``run_pre_order_check(detail=True)`` with every field of the tool
+    layer on it, within the size limit (``output_detail.limited``, issue 792)."""
+    if "items" not in complete:  # a refusal
+        return complete
+    items = {name: _short_item(item) for name, item in complete["items"].items()}
+    part = complete["items"].get("board_gate", {})
+    if "verify_board" in part:
+        items["board_gate"] = {**part, "verify_board": gate.short_of(part["verify_board"])}
+    return output_detail.limited(complete, {**complete, "items": items}, detail=detail, project=project)

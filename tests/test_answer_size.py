@@ -134,8 +134,11 @@ async def test_a_file_that_cannot_be_written_is_said(big: tuple, tmp_path: Path,
     assert "truncated" not in whole and "error" in whole["full_lists"]
 
 
+NO_PROJECT = Path(__file__).parent / "no-such-project"
+
+
 def _limited(view: dict, **extra: object) -> dict:
-    return output_detail.limited(view, view, cuts={}, detail=False, **extra)  # type: ignore[arg-type]
+    return output_detail.limited(view, project=NO_PROJECT, **extra)  # type: ignore[arg-type]
 
 
 def test_a_small_answer_is_left_as_it_is(answers: Path) -> None:
@@ -167,7 +170,7 @@ def test_what_cannot_be_cut_down_is_dropped_with_a_flag_and_nested_verdicts_stay
 
     assert _chars(out) <= LIMIT
     assert out["items"]["gate"] == {"state": "findings", "verdict": "FAIL"}
-    assert out["truncated"]["other"]["omitted"] is True
+    assert out["truncated"]["other"] == {"count": len(wide), "shown": 0}
 
 
 def test_reasons_are_never_cut_and_a_too_large_answer_says_so(answers: Path) -> None:
@@ -218,22 +221,117 @@ async def test_pin_rule_baseline_answer_fits(tmp_path: Path, answers: Path, monk
     assert out["truncated"] and json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8")) == pinned
 
 
+def _pre_order_complete(graded: dict) -> dict:
+    rows = [{"reference": f"R{n}", "finding": "x" * 40} for n in range(300)]
+    return {"status": "findings", "states": {"board_gate": "findings"},
+            "items": {"board_gate": {"state": "findings", "reasons": ["FAIL"], "verdict": "FAIL",
+                                     "verify_board": verify_board.shape_for_display(graded, detail=True)},
+                      "bom_fields": {"state": "findings", "reasons": ["300 errors"], "lines": rows, "lines_count": 300},
+                      "revision_marking": {"state": "warnings", "reasons": [], "file_names_undecided": {"3": [f"a{n}-r3" for n in range(9)]}}}}
+
+
+def _held(complete: object, answer: object, truncated: dict, path: str = "") -> None:
+    """Whatever differs from the complete answer is named in ``truncated``, at its path or above it."""
+    if any(path == name or path.startswith((f"{name}.", f"{name}[")) for name in truncated):
+        return
+    if isinstance(complete, dict):
+        assert isinstance(answer, dict), path
+        for key, value in complete.items():
+            name = f"{path}.{key}" if path else key
+            if key in answer:
+                _held(value, answer[key], truncated, name)
+            else:  # grouped: its items stand in the examples, or the key is named
+                assert name in truncated or not value or all(json.dumps(v) in json.dumps(answer) for v in value), name
+    elif isinstance(complete, list):
+        assert isinstance(answer, list) and len(answer) == len(complete), path
+        for there, shown in zip(complete, answer):
+            _held(there, shown, truncated, f"{path}[]")
+    else:
+        assert complete == answer or path.endswith(("_truncated", "_cut")), path
+
+
 @pytest.mark.parametrize("detail", [False, True])
-def test_pre_order_answer_fits_and_the_file_holds_the_gate_lists(detail: bool, big: tuple, answers: Path) -> None:
+def test_pre_order_answer_fits_names_every_cut_and_the_file_is_complete(detail: bool, big: tuple, answers: Path) -> None:
     _pcb, _baseline, graded = big
-    shown = verify_board.shape_for_display(graded, detail=detail)
-    result = {"status": "findings", "states": {"board_gate": "findings"},
-              "items": {"board_gate": {"state": "findings", "reasons": ["FAIL"], "verdict": "FAIL", "verify_board": shown}},
-              "_graded": {"verdict": "FAIL"}}
+    complete = _pre_order_complete(graded) | {"gate": {"line": "no PASS"}}
 
-    out = pre_order_check.tool_answer(result, graded, detail=detail)
+    out = pre_order_check.tool_answer(complete, detail=detail, project=NO_PROJECT)
 
-    assert out.pop("_graded") == {"verdict": "FAIL"}
     assert _chars(out) <= LIMIT
-    assert out["items"]["board_gate"]["verify_board"]["verdict"] == "FAIL"
+    assert json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8")) == complete
+    _held(complete, {k: v for k, v in out.items() if k not in ("truncated", "full_lists")}, out["truncated"])
+    assert out["truncated"]["items.board_gate.verify_board.under_width.items"]["count"] == len(graded["under_width"]["items"])
+    assert out["truncated"]["items.bom_fields.lines"]["count"] == 300
+    assert out["items"]["bom_fields"]["lines_truncated"] is True
+    assert out["truncated"]["items.revision_marking.file_names_undecided.3"]["count"] == 9
+
+
+def test_a_cut_of_warnings_by_the_size_guard_sets_warnings_cut(answers: Path) -> None:
+    warnings = [{"type": f"t{n}", "description": "d" * 1900} for n in range(18)]
+    complete = {"verdict": "FAIL", "warnings": warnings, "warnings_cut": False, "warnings_total": 18,
+                "unconnected": [{"net": "N", "items": ["i" * 100]}] * 3000}
+    view = {k: v for k, v in complete.items() if k != "warnings"} | {
+        "warnings_grouped": [{"type": w["type"], "count": 1, "examples": [w]} for w in warnings]}
+
+    out = output_detail.limited(complete, view, project=NO_PROJECT)
+
+    assert len(out["warnings_grouped"]) < 18 or any(not g["examples"] for g in out["warnings_grouped"])
+    assert out["warnings_cut"] is True and out["truncated"]["warnings"]["count"] == 18
+
+
+@pytest.mark.asyncio
+async def test_the_pre_order_tool_builds_every_item_and_counts_the_gate_field(
+        tmp_path: Path, answers: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb, _pro = _copy_base(tmp_path)
+    asked: list[object] = []
+
+    def fake(_pcb: str, _out: str, **kwargs: object) -> dict:
+        asked.append(kwargs["detail"])
+        lines = [{"reference": f"R{n}", "finding": "x" * 200} for n in range(300)]
+        return {"status": "findings", "states": {}, "items": {"bom_fields": {"state": "findings", "reasons": [], "lines": lines,
+                                                                             "lines_count": 300}}}
+
+    monkeypatch.setattr(pre_order_check, "run_pre_order_check", fake)
+    async with Client(build_server(), mode="auto") as client:
+        await _call(client, "load_toolset", name="manufacturing")
+        out = await _call(client, "run_pre_order_check", pcb_path=str(pcb), output_dir=str(tmp_path / "out"),
+                          parity="not_applicable", parity_reason="test")
+
+    assert asked == [True]
+    assert "gate" in out and _chars(out) <= LIMIT
     whole = json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8"))
-    lists = whole["items"]["board_gate"]["verify_board"]
-    assert lists["unconnected"] == graded["unconnected"] and lists["under_width"]["items"] == graded["under_width"]["items"]
+    assert len(whole["items"]["bom_fields"]["lines"]) == 300 and "gate" in whole
+
+
+@pytest.mark.parametrize("where", ["relative", "inside the project"])
+def test_a_folder_that_is_relative_or_inside_the_project_takes_no_file(
+        where: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(output_detail.ENV_VAR, "answers" if where == "relative" else str(tmp_path / "answers"))
+
+    out = output_detail.limited({"verdict": "FAIL", "list": ["x" * 100] * 600}, project=tmp_path)
+
+    assert "path" not in out["full_lists"] and where.split()[0] in out["full_lists"]["error"]
+    assert not (tmp_path / "answers").exists()
+
+
+def test_unreadable_stored_fill_has_no_zone_count() -> None:
+    result = {"runs": 3, "stored_fill": {"status": "unreadable", "zones": []}}
+
+    assert verify_board.answer_counts(result)["stored_fill_zones"] is None
+
+
+def test_pre_order_capacitor_rows_are_complete_with_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict] = []
+
+    def fake(_pcb: object, **kwargs: object) -> dict:
+        asked.append(kwargs)
+        return {"status": "error", "reason": "stop here"}
+
+    monkeypatch.setattr(pre_order_check.decoupling_check, "check_decoupling_placement", fake)
+    pre_order_check._decoupling(Path("x"), None, None, None, True)
+
+    assert asked[0]["detail"] is True and asked[0]["limit"] == pre_order_check.decoupling_check.MAX_LIMIT
 
 
 def test_nets_that_were_not_compared_are_counted_as_unknown() -> None:

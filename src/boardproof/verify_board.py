@@ -1950,33 +1950,22 @@ def answer_counts(result: dict[str, Any]) -> dict[str, Any]:
               for key in ("unconnected", "violations", "warnings", "net_differences", "nets_assigned_by_kicad")}
     if not result.get("net_propagation_checked"):
         counts["net_differences"] = counts["nets_assigned_by_kicad"] = None
-    zones = (result.get("stored_fill") or {}).get("zones")
+    stored = result.get("stored_fill") or {}
+    zones = None if stored.get("status") == "unreadable" else stored.get("zones")
     return {**counts, "under_width": None if under_width is None else len(under_width),
             "stored_fill_zones": None if zones is None else len(zones)}
 
 
-def answer_cuts(result: dict[str, Any], shown: dict[str, Any]) -> dict[str, Any]:
-    """What ``shown``, the default answer of ``result``, leaves out: ``{name: {"count": n, "grouped_in": key}}``."""
-    cuts: dict[str, Any] = {}
-    under_width = shown.get("under_width") or {}
-    if any(g["count"] > len(g["examples"]) for g in under_width.get("groups", [])):
-        cuts["under_width.items"] = {"count": under_width["count"], "grouped_in": "under_width.groups"}
-    if shown.get("warnings_cut"):
-        cuts["warnings"] = {"count": shown["warnings_total"], "grouped_in": "warnings_grouped"}
-    own = own_warnings.KEY
-    if own in shown and shown[own] != result[own]:
-        places = sum(len(row.get(name, [])) for row in result[own]["kinds"] for name in ("places", "unproven"))
-        cuts[f"{own}.places"] = {"count": places, "grouped_in": f"{own}.kinds"}
-    return cuts
+def short_of(complete: dict[str, Any]) -> dict[str, Any]:
+    """The default display of an answer that ``shape_for_display`` made with ``detail=True``."""
+    return shape_for_display({k: v for k, v in complete.items() if k not in ("warnings_total", "warnings_cut")}, detail=False)
 
 
-def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool) -> dict[str, Any]:
+def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool, project: Path) -> dict[str, Any]:
     """The answer of the MCP tool ``verify_board``: ``shape_for_display`` plus ``counts`` and the keys ``beside`` the
     library result, within the size limit (``output_detail.limited``, issue 792). The library result is unchanged."""
-    head = {"counts": answer_counts(result), **beside}
-    view = {**shape_for_display(result, detail=False), **head}
-    complete = {**shape_for_display(result, detail=True), **head}
-    return output_detail.limited(view, complete, cuts=answer_cuts(result, view), detail=detail)
+    complete = {**shape_for_display(result, detail=True), "counts": answer_counts(result), **beside}
+    return output_detail.limited(complete, short_of(complete), detail=detail, project=project)
 
 
 def verify_board(
