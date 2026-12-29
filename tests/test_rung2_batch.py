@@ -271,8 +271,9 @@ def test_the_staging_does_not_use_kicad_tools_board_model(kicad_demo, tmp_path, 
 #   "--save-board" string), keyed by the program's argv with every name in it replaced by its
 #   one value, plus ``cwd=`` with its value expanded the same way. Other keywords:
 #   capture_output, text, timeout and check are reviewed (they change capture and waiting, not
-#   what runs); any other (executable, shell, env, stdin...), ``**keywords`` or a positional
-#   argument after the argv leaves the launch without a key. A name bound more than once (a parameter rebound, ``+=``, a loop other than over
+#   what runs); ``stdin=``/``stdout=`` join the key when the value is ``subprocess.PIPE`` (the
+#   script talks to the program). Any other (executable, shell, env, stdin from a file...),
+#   ``**keywords`` or a positional argument after the argv leaves the launch without a key. A name bound more than once (a parameter rebound, ``+=``, a loop other than over
 #   a literal of constants), declared global or nonlocal, or, for the argv list and any list
 #   spread into it, used anywhere but the launch, a reader (str, len, enumerate...), an operand
 #   or a comparison (``cmd[1] = ...``, ``cmd.append``, ``c2 = cmd``, ``helper(cmd)``) leaves the
@@ -317,12 +318,21 @@ EVALS_RAW_WRITES = {  # (file under evals/, function, kind, target): (count, wha
     ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_fail_floor.json'"): (1, "floor declaration (JSON)"),
     ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_floor_result.json'"): (1, "floor record (JSON)"),
     ("rung2/record_first_batch.py", "<module>", "write_text", "out"): (1, "first_batch_record.json (JSON)"),
+    ("agent_runs/grade.py", "main", "write_text", "args.out"): (1, (
+        "the grade as JSON (json.dumps) at the caller's --out path; the script does not check that path")),
+    ("agent_runs/transcript.py", "main", "write_text", "args.out"): (1, (
+        "the tool call log as JSON (json.dumps) at the caller's --out path; the script does not check that path")),
+    ("agent_runs/user_series.py", "run", "write_text", "config"): (1, "mcp.json in the run's temporary folder (JSON)"),
+    ("agent_runs/user_series.py", "run", "write_text", "out / f'run-{number}.json'"): (1, "the run's record (JSON)"),
 }
 EVALS_HIGH_LEVEL_SAVES = {  # (file, function, kind, call text): (count, why it is still here)
     ("rung1/build_rung1.py", "main", "write", "s.write(SCH)"): (1, (
         "kicad_tools Schematic.write of the rung-1 schematic after setting LCSC/MPN through the "
         "high-level model (build ticket 09, before the write layer); not re-run since. Move it "
         "to the layer's typed setters and save in its own ticket; until then it may not grow.")),
+    ("agent_runs/user_series.py", "Conversation.turn", "write",
+     "self.process.stdin.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': message}}) + '\\n')"): (
+        1, "not a model save: one JSON line into the stdin pipe of the listed launch"),
 }
 EVALS_COPIES = {  # (file, function, kind, destination): (count, what it copies)
     ("rung1/build_rung1.py", "main", "shutil.copy", "stage"): (2, "KiCad's and the asset's .kicad_sym files, unchanged"),
@@ -334,6 +344,16 @@ EVALS_COPIES = {  # (file, function, kind, destination): (count, what it copies)
     ("rung2/measure_input_floor.py", "measure", "shutil.copytree", "beaut_in"): (1, "the prepared board, unchanged"),
     ("rung2/measure_input_floor.py", "measure", "shutil.copytree", "beaut_out"): (1, "the prepared board, unchanged"),
     ("rung2/stage_input.py", "stage", "shutil.copytree", "work_dir"): (1, "KiCad's demo project before the layer strips it"),
+    ("agent_runs/grade.py", "grade", "shutil.copytree", "source"): (1, "the committed rung-1 input, unchanged, to compare against"),
+    ("agent_runs/grade.py", "grade", "shutil.copytree", "copy"): (1, (
+        "the delivered project, without lock files, .boardproof and .history, into a temporary folder that is graded")),
+    ("agent_runs/transcript.py", "watch", "shutil.copytree", "snapshot"): (1, (
+        "the attempt's folder as it stands at the limit, without lock files")),
+    ("agent_runs/user_series.py", "make_project", "shutil.copytree", "folder"): (1, "the committed rung-1 input, unchanged"),
+    ("agent_runs/user_series.py", "make_project", "shutil.copytree", "folder / '.claude' / 'skills' / skill.name"): (1, (
+        "the repository's kicad-* skills, unchanged")),
+    ("agent_runs/user_series.py", "run", "shutil.copytree", "out / f'run-{number}-round-{round_number}'"): (1, (
+        "the agent's project after a round, without .claude, .boardproof, .history and lock files, kept as evidence")),
 }
 EVALS_LAUNCHES = {  # (file, function, kind, argv with its names expanded): (count, what the program writes)
     ("rung1/build_rung1.py", "main", "subprocess.run",
@@ -350,6 +370,14 @@ EVALS_LAUNCHES = {  # (file, function, kind, argv with its names expanded): (cou
      "'--report-json', str(report)] with cwd=str(krt_dir)"): (1, (
         "KRT's beautify_labels.py writes beaut_out/pic_programmer.kicad_pcb with KRT's own writer: "
         "the third-party tool whose effect on the floor is measured; its output is read, never pinned")),
+    ("agent_runs/user_series.py", "Conversation.__init__", "subprocess.Popen",
+     "['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', "
+     "'--model', 'claude-sonnet-5-6', '--effort', 'medium', '--permission-mode', 'auto', '--session-id', session, "
+     "'--setting-sources', 'project,local', '--mcp-config', str(config), '--strict-mcp-config', "
+     "'--allowedTools', 'mcp__boardproof'] with cwd=folder with stdin=subprocess.PIPE "
+     "with stdout=subprocess.PIPE"): (1, (
+        "the agent under test, started in a throwaway copy of the input: what it writes there is the agent's "
+        "work, not the script's, and grade.py judges it as delivered")),
 }
 _COPIED = "a copy listed in EVALS_COPIES"
 _CLEARED = "removes a scratch directory before a fresh copy; writes nothing"
@@ -387,6 +415,27 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
     ("rung2/measure_input_floor.py", "strip_tracks", "shutil.copyfile"): (1, _COPIED),
     ("rung2/stage_input.py", "stage", "shutil.copytree"): (1, _COPIED),
     ("rung2/stage_input.py", "stage", "shutil.rmtree"): (1, _CLEARED),
+    ("agent_runs/grade.py", "grade", "shutil.copytree"): (2, _COPIED),
+    ("agent_runs/grade.py", "grade", "shutil.ignore_patterns"): (1, "names what a copy leaves out; writes nothing"),
+    ("agent_runs/grade.py", "grade", "tempfile.TemporaryDirectory"): (1, (
+        "a new scratch folder for the two copies, removed on exit")),
+    ("agent_runs/grade.py", "main", "argparse.ArgumentParser"): (1, "reads the command line; writes no file"),
+    ("agent_runs/transcript.py", "main", "argparse.ArgumentParser"): (1, "reads the command line; writes no file"),
+    ("agent_runs/transcript.py", "read", "datetime.datetime.fromisoformat"): (1, "parses a timestamp"),
+    ("agent_runs/transcript.py", "watch", "datetime.UTC"): (1, "a time zone constant"),
+    ("agent_runs/transcript.py", "watch", "datetime.datetime.now"): (1, "reads the clock"),
+    ("agent_runs/transcript.py", "watch", "shutil.copytree"): (1, _COPIED),
+    ("agent_runs/transcript.py", "watch", "shutil.ignore_patterns"): (1, "names what a copy leaves out; writes nothing"),
+    ("agent_runs/user_series.py", "Conversation.__init__", "subprocess.PIPE"): (2, "the two pipes of the listed launch"),
+    ("agent_runs/user_series.py", "Conversation.__init__", "subprocess.Popen"): (1, _LAUNCHED),
+    ("agent_runs/user_series.py", "Conversation.turn", "threading.Timer"): (1, (
+        "kills the agent process after the turn's time limit; writes nothing")),
+    ("agent_runs/user_series.py", "make_project", "shutil.copytree"): (2, _COPIED),
+    ("agent_runs/user_series.py", "run", "shutil.copytree"): (1, _COPIED),
+    ("agent_runs/user_series.py", "run", "shutil.ignore_patterns"): (1, "names what a copy leaves out; writes nothing"),
+    ("agent_runs/user_series.py", "run", "shutil.rmtree"): (1, "removes the run's temporary folder after its record is written"),
+    ("agent_runs/user_series.py", "run", "tempfile.mkdtemp"): (1, "a new folder for the run, outside the repository"),
+    ("agent_runs/user_series.py", "run", "uuid.uuid4"): (1, "a random session id"),
 }
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
@@ -418,6 +467,9 @@ FRAME_ATTRIBUTES = frozenset({"tb_frame", "tb_next", "gi_frame", "cr_frame", "ag
 # change the program, its environment or its input, and leaves the launch without a key.
 LAUNCH_KEYWORDS = frozenset({"capture_output", "text", "timeout", "check"})
 LAUNCH_KEYED_KEYWORDS = frozenset({"cwd"})
+# Pipes to the script itself: keyed, and only with the value subprocess.PIPE (issue 771). A file
+# there would write (stdout) or feed (stdin) something the argv does not show.
+LAUNCH_PIPE_KEYWORDS = frozenset({"stdin", "stdout"})
 # Calls that read a launch's argv without changing it.
 ARGV_READERS = frozenset({"str", "len", "enumerate", "list", "tuple", "repr", "sorted"})
 SERIALISER_PAYLOAD = re.compile(r"sexp|serializ|serialis|to_string|SaveBoard", re.I)
@@ -693,6 +745,9 @@ def _evals_scanners():
                         raise _Unresolvable("**keywords the scan cannot read")
                     if keyword.arg in LAUNCH_KEYED_KEYWORDS:
                         key += f" with {keyword.arg}={ast.unparse(self._expand(keyword.value, call, 0))}"
+                    elif keyword.arg in LAUNCH_PIPE_KEYWORDS \
+                            and self.resolve(ratchets._dotted(keyword.value) or "") == "subprocess.PIPE":
+                        key += f" with {keyword.arg}=subprocess.PIPE"
                     elif keyword.arg not in LAUNCH_KEYWORDS and not (keyword.arg == "args" and not call.args):
                         raise _Unresolvable(f"keyword {keyword.arg}= is not a reviewed launch keyword")
                 return key
@@ -1100,6 +1155,12 @@ _MUTANTS |= {
         'subprocess.run(cmd, -1, "evil.exe", capture_output'),
     "launch keyword: a cwd added": (
         "rung1/build_rung1_layout.py", ("replace", "timeout=3 * 1800 + 600,"), 'timeout=3 * 1800 + 600, cwd="other",'),
+    # Issue 771: the agent-run scripts.
+    "a raw write in grade.py": ("agent_runs/grade.py", None, "Path('x').write_text('x')\n"),
+    "a raw write in transcript.py": ("agent_runs/transcript.py", None, "Path('x').write_text('x')\n"),
+    "a raw write in user_series.py": ("agent_runs/user_series.py", None, "Path('x').write_text('x')\n"),
+    "the agent's launch with another permission mode": (
+        "agent_runs/user_series.py", ("replace", '"--permission-mode", "auto"'), '"--permission-mode", "bypassPermissions"'),
     # Its B3 escapes from roots that are not modules: refused by attribute name (a cheap rule,
     # not a sandbox: see the blind spots in the header).
     "a builtin's __self__": ("rung2/record_first_batch.py", None, "print.__self__.exec('1')\n"),
@@ -1143,11 +1204,19 @@ def test_a_launch_key_holds_its_cwd_and_refuses_other_keywords():
         "def shell():\n    subprocess.run(['a'], shell=True)\n"
         "def opts(o):\n    subprocess.run(['a'], **o)\n"
         "def positional():\n    subprocess.run(['a'], -1, 'b.exe')\n"
+        "def pipes():\n    subprocess.Popen(['a'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n"
+        "def aliased():\n    from subprocess import PIPE as p\n    subprocess.Popen(['a'], stdout=p)\n"
+        "def to_file(f):\n    subprocess.Popen(['a'], stdout=f)\n"
+        "def from_file(f):\n    subprocess.Popen(['a'], stdin=f)\n"
+        "def lookalike(o):\n    subprocess.Popen(['a'], stdout=o.PIPE)\n"
+        "def errors():\n    subprocess.Popen(['a'], stderr=subprocess.PIPE)\n"
     )})
     keys = {k[1]: k[3] for k, _ in found["launch"]}
     assert keys["reviewed"] == keys["as_keyword"] == "['a']"
     assert keys["in_dir"] == "['a'] with cwd=str(d)"
-    for function in ("shell", "opts", "positional"):
+    assert keys["pipes"] == "['a'] with stdin=subprocess.PIPE with stdout=subprocess.PIPE"
+    assert keys["aliased"] == "['a'] with stdout=subprocess.PIPE"
+    for function in ("shell", "opts", "positional", "to_file", "from_file", "lookalike", "errors"):
         assert keys[function].startswith("<no key"), (function, keys[function])
 
 
