@@ -135,7 +135,7 @@ _MAP_ITEM = {
     "net": spec_check.need(spec_check.string), "through": spec_check.may(spec_check.text),
 }  # fmt: skip
 _RESISTOR_PARTS = {"R", "R_US", "R_Small", "R_Small_US"}
-_RESISTANCE = re.compile(r"(\d+([.,]\d+)?\s*[RrkKMG]?|\d+[RrkKM]\d+)\s*(\u03a9|\u2126|[Oo]hm)?")
+_RESISTANCE = re.compile(r"(?!0\d)(\d+([.,]\d+)?\s*[RrkKMG]?|\d+[RrkKM]\d+)\s*(\u03a9|\u2126|[Oo]hm)?")
 
 
 def _read_map(pin_map: Any) -> dict[str, dict[str, dict]]:
@@ -719,13 +719,13 @@ def _plan(root: Any, sch: dict, refs: list[str] | None, clearance: float, height
                 reason += f"; its earlier label {_label_text(owned[uid])!r} stays, unchecked"
             pin_refusals.append({"reference": ref, "pad": number, "reasons": [reason]})
 
+    out["refused"] += pin_refusals  # before ``unsure``: an orphan may be the earlier label of a refused pin
     alive = {_uid(link, "")[:24] for link in links if link}
     orphans = {u for u in owned if u[:24] not in alive}
     # a connector that was refused or lost its link may be the one an orphan belongs to: then the orphan stays and is listed
     unsure = bool(out["refused"]) or any(not _link(fp) and raw_geometry.reference_of(fp) in sch["components"] for fp in fps)
     owners = _owners(root, fps, {u: owned[u] for u in orphans}, {c["index"] for c in accepted}, sch, table)
     leaving = set() if unsure else {u for u in orphans if u[:24] not in owners}
-    out["refused"] += pin_refusals  # after ``unsure``: a refused pin says nothing about whose an orphan is
     kept = {u for c in accepted for u in c["held"]}  # these stay as they are, so the new labels keep clear of them
     planned = {u for u in owned if u[:24] in {c["prefix"] for c in accepted} and u not in kept} | leaving
     views: dict[str, dict] = {}
@@ -819,6 +819,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
     style = conn["style"] = {"side": side, "height": size[0], "thickness": size[1]}
     rows, used = conn["rows"], conn["used"] = [], set(conn["held"])
     standing = conn["standing"] = {}  # earlier labels in the line of a text of uncertain length: they stay
+    source_name = "the schematic" if conn["map"] is None else "the map"
 
     def skip(number: str, reason: str) -> None:
         out["not_labelled"].append({"reference": conn["ref"], "pad": number, "reason": reason})
@@ -846,7 +847,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
             odd, note = view["unmeasured"], ""
             if old is not None:  # nothing is known about its place, so it is neither moved nor removed
                 used.add(uid)
-                note = "; its label stays, unchecked" + ("" if old["text"] == text else f": it says {old['text']!r}, the schematic {text!r}")
+                note = "; its label stays, unchecked" + ("" if old["text"] == text else f": it says {old['text']!r}, {source_name} {text!r}")
             skip(number, f"{view['silk']} is not fully measured ({odd[0]}{f'; and {len(odd) - 1} more' if odd[1:] else ''}){note}")
             continue
         row = {"key": key, "number": number, "text": text, "source": source, "net": net, "pin_name": pin_name, "uuid": uid, "extra": extra,
@@ -860,7 +861,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
             if doubt := _doubt(space, [stands], space.clearance):
                 used.add(uid)
                 standing[uid] = stands  # an obstacle through ``olds``, from the next round of ``_plan`` on
-                says = "" if old["text"] == text else f": it says {old['text']!r}, the schematic {text!r}"
+                says = "" if old["text"] == text else f": it says {old['text']!r}, {source_name} {text!r}"
                 skip(number, f"its label stays, unchecked{says}; it stands in the line of a text on {view['silk']} that may be longer than here ({doubt})")
                 continue
         if old is not None and not (old["at"][2] - _upright(old["at"][2], side)) % 360.0:
@@ -872,7 +873,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
         if uid in frozen:
             used.add(uid)
             if old["text"] != text:
-                skip(number, f"its label is {frozen[uid]} and stays as it is; it says {old['text']!r}, the schematic {text!r}")
+                skip(number, f"its label is {frozen[uid]} and stays as it is; it says {old['text']!r}, {source_name} {text!r}")
                 continue
             if "at" not in row or old != _wanted(text, old["at"], style):
                 skip(number, f"its label is {frozen[uid]} and stays as it is, but its place, size, layer or style is not right")

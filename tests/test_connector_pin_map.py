@@ -10,6 +10,7 @@ import copy
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import connector_pin_labels as cpl
 from boardproof import write_layer
@@ -221,3 +222,41 @@ def test_a_demo_resistor_is_traced_from_kicads_own_netlist(kicad_demo, tmp_path)
     item = {"reference": "P301", "pin": "1", "label": "PIEZO", "net": far, "through": resistor}
     found = cpl.propose_connector_pin_labels(pcb, output_dir=tmp_path / "o", pin_map=[item])
     assert [r["through"]["reference"] for r in found["labels"]] == [resistor], found
+
+
+def test_after_a_new_symbol_link_a_refused_pins_label_is_not_removed(tmp_path, given):
+    pcb = _board(tmp_path, "a", [_header()])
+    given(_sch())
+    out = Path(cpl.confirm_connector_pin_labels(pcb, _propose(pcb, _map())["revision_token"])["output_pcb"])
+    root = write_layer.load(out)
+    link = next(c for c in cpl._footprints(root)[0].children if not c.is_atom and c.name == "path")
+    link.children[:] = parse_string('(path "/11111111-2222-3333-4444-555555555555")').children
+    write_layer.save(root, out)
+    sch = _sch()
+    sch["components"]["J9"]["paths"] = {"/11111111-2222-3333-4444-555555555555"}
+    given(sch, out.parent)
+    found = _propose(out, _map(p2={"net": "GND"}), "two")
+    assert "2" in _refusals(found)
+    assert "L2" not in [r["text"] for r in found["removed"]], found
+
+
+def test_a_reason_about_the_callers_text_does_not_name_the_schematic(tmp_path, given):
+    pcb = _board(tmp_path, "a", [_header()])
+    given(_sch())
+    out = Path(cpl.confirm_connector_pin_labels(pcb, _propose(pcb, _map())["revision_token"])["output_pcb"])
+    root = write_layer.load(out)
+    for node in root.children:
+        if not node.is_atom and node.name == "gr_text" and str(node.values[0]) == "L1":
+            node.append(parse_string("(locked yes)"))
+    write_layer.save(root, out)
+    given(_sch(), out.parent)
+    found = _propose(out, _map(p1={"label": "NEW"}), "two")
+    reason = next(r["reason"] for r in found["not_labelled"] if r["pad"] == "1")
+    assert "the map 'NEW'" in reason and "schematic" not in reason
+
+
+@pytest.mark.parametrize("value", ["0603", "0402"])
+def test_a_package_code_is_no_resistance(tmp_path, given, value):
+    pcb = _resistor_board(tmp_path)
+    given(_resistor_sch(value))
+    assert "not a plain resistance" in _refusals(_propose(pcb, _map(p2=THROUGH)))["2"]
