@@ -1948,6 +1948,8 @@ def answer_counts(result: dict[str, Any]) -> dict[str, Any]:
     under_width = (result.get("under_width") or {}).get("items")
     counts = {key: len(result[key]) if graded and key in result else None
               for key in ("unconnected", "violations", "warnings", "net_differences", "nets_assigned_by_kicad")}
+    if not result.get("net_propagation_checked"):
+        counts["net_differences"] = counts["nets_assigned_by_kicad"] = None
     zones = (result.get("stored_fill") or {}).get("zones")
     return {**counts, "under_width": None if under_width is None else len(under_width),
             "stored_fill_zones": None if zones is None else len(zones)}
@@ -2036,15 +2038,15 @@ def _graded(
     if drc is None:
         drc = functools.partial(kicad_cli.run_drc, timeout=limit)
     baseline_problem = None
-    if baseline is not None and "truncated" in baseline:  # a cut answer of pin_rule_baseline (issue 792)
-        baseline, baseline_problem = None, ("the baseline is a shortened answer of pin_rule_baseline, not the pinned rules: "
-                                            "pass its baseline_path")
     if baseline is not None and baseline_path is not None:
         return _incomplete_result(parity, parity_reason, [
             "baseline and baseline_path both given: pass exactly one of the two"
         ]) | {"progress": record.record}
     if baseline_path is not None:
         baseline, baseline_problem = load_baseline_file(baseline_path)
+    elif baseline is not None and "truncated" in baseline:  # a cut answer of pin_rule_baseline (issue 792)
+        baseline, baseline_problem = None, ("the baseline is a shortened answer of pin_rule_baseline, not the pinned rules: "
+                                            "pass its baseline_path")
     result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record, baseline_problem)
     if result.get("rule_loosening") is None:
         if baseline is None:

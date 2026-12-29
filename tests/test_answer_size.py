@@ -234,3 +234,39 @@ def test_pre_order_answer_fits_and_the_file_holds_the_gate_lists(detail: bool, b
     whole = json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8"))
     lists = whole["items"]["board_gate"]["verify_board"]
     assert lists["unconnected"] == graded["unconnected"] and lists["under_width"]["items"] == graded["under_width"]["items"]
+
+
+def test_nets_that_were_not_compared_are_counted_as_unknown() -> None:
+    result = {"runs": 3, "net_propagation_checked": False, "net_differences": [], "nets_assigned_by_kicad": [],
+              "unconnected": [], "violations": [], "warnings": []}
+
+    counts = verify_board.answer_counts(result)
+
+    assert counts["net_differences"] is None and counts["nets_assigned_by_kicad"] is None
+    assert counts["unconnected"] == 0
+
+
+def test_a_cut_baseline_beside_a_baseline_path_is_still_refused_as_both(tmp_path: Path) -> None:
+    pcb, _pro = _copy_base(tmp_path)
+
+    result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="test", baseline={"truncated": {}},
+                                       baseline_path=str(tmp_path / "pin.json"), drc=_clean_drc, refill=_touch_refill)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("exactly one" in reason for reason in result["incomplete_reasons"])
+
+
+def test_a_long_text_and_a_large_map_are_cut_themselves(answers: Path) -> None:
+    out = _limited({"verdict": "FAIL", "note": "y" * 90_000, "nets": {f"N{n}": "Default" for n in range(5000)}})
+
+    assert out["truncated"]["note"] == {"count": 90_000, "shown": len(out["note"])}
+    assert out["truncated"]["nets"] == {"count": 5000, "shown": len(out["nets"])}
+    assert 0 < len(out["nets"]) < 5000
+
+
+def test_nested_reasons_are_not_cut(answers: Path) -> None:
+    reasons = [f"reason {n}" for n in range(200)]
+
+    out = _limited({"status": "findings", "items": {"gate": {"reasons": reasons, "rows": ["x" * 100] * 1000}}})
+
+    assert out["items"]["gate"]["reasons"] == reasons and len(out["items"]["gate"]["rows"]) < 1000
