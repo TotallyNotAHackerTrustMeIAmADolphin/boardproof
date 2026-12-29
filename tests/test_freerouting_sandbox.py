@@ -28,6 +28,7 @@ import pytest
 
 from boardproof import rung_backends
 from boardproof.toolsets import routing as routing_toolset
+from tests.test_pcbnew_specctra import _GOOD, _fake_freerouting, _session, _tools, needs_kicad_python
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 SRC = Path(rung_backends.__file__).resolve().parents[1]
@@ -587,6 +588,7 @@ def test_the_availability_probe_runs_behind_the_closed_proxy(monkeypatch, tmp_pa
 
 
 def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy_and_names_it(monkeypatch):
+    _user_sets_java_options(monkeypatch)
     for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Xss2m"),
                         ("FREEROUTING__ROUTER__X", "1"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
         monkeypatch.setenv(name, value)
@@ -599,6 +601,82 @@ def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy_and
 
 @needs_freerouting
 def test_a_run_result_names_the_variables_it_dropped(tmp_path, fixture_dsn, monkeypatch):
+    _user_sets_java_options(monkeypatch)
     monkeypatch.setenv("_JAVA_OPTIONS", "-Xss2m")
     log = routing_toolset.run_freerouting(fixture_dsn, tmp_path / "b.ses", max_passes=1, timeout=120)
     assert log["environment_dropped"] == ["_JAVA_OPTIONS"] and log["environment_note"]
+
+
+def _user_sets_java_options(monkeypatch) -> None:
+    for name in [n for n in os.environ if n.upper().startswith("FREEROUTING__")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("_JAVA_OPTIONS", "-Xmx1g")
+
+
+def _fake_tools(monkeypatch, tmp_path, fake_run) -> None:
+    jar = tmp_path / "f.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setattr(routing_toolset, "find_java", lambda: Path("java"))
+    monkeypatch.setattr(routing_toolset, "find_freerouting_jar", lambda: jar)
+    monkeypatch.setattr(routing_toolset.subprocess, "run", fake_run)
+
+
+def test_run_freerouting_passes_the_closed_proxy_and_the_cleaned_environment(tmp_path, monkeypatch):
+    _user_sets_java_options(monkeypatch)
+    monkeypatch.setenv("NO_PROXY", "api.github.com")
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"], seen["env"] = list(args), kwargs["env"]
+        Path(args[args.index("-do") + 1]).write_text("(session)")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    _fake_tools(monkeypatch, tmp_path, fake_run)
+    routing_toolset.run_freerouting(tmp_path / "a.dsn", tmp_path / "a.ses", timeout=4)
+    assert "-Dhttps.proxyHost=127.0.0.1" in seen["args"][: seen["args"].index("-jar")]
+    assert not {"NO_PROXY", "_JAVA_OPTIONS"} & set(seen["env"])
+
+
+@pytest.mark.parametrize("failure", ["timeout", "no-session"])
+def test_a_failed_run_names_the_dropped_variables(tmp_path, monkeypatch, failure):
+    _user_sets_java_options(monkeypatch)
+
+    def fake_run(args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 4)
+        return subprocess.CompletedProcess(args, 1, b"x" * 2000, b"")
+
+    _fake_tools(monkeypatch, tmp_path, fake_run)
+    with pytest.raises(routing_toolset.FreeroutingError) as caught:
+        routing_toolset.run_freerouting(tmp_path / "a.dsn", tmp_path / "a.ses", timeout=4)
+    assert "_JAVA_OPTIONS" in str(caught.value)[:200]  # callers cut the message
+
+
+def test_a_failed_session_import_names_the_dropped_variables(tmp_path, monkeypatch):
+    monkeypatch.setattr(routing_toolset, "run_freerouting", lambda *a, **k: {"environment_dropped": ["_JAVA_OPTIONS"]})
+
+    def refuse(*_a):
+        raise routing_toolset.KicadSpecctraError("no import")
+
+    monkeypatch.setattr(routing_toolset, "import_ses_with_kicad", refuse)
+    with pytest.raises(routing_toolset.KicadSpecctraError, match="_JAVA_OPTIONS.*no import"):
+        routing_toolset._freerouting_attempt({"dsn_path": "a.dsn"}, tmp_path, max_passes=1, timeout=4)
+
+
+@needs_kicad_python
+def test_a_retry_attempt_that_fails_after_the_run_names_the_dropped_variables(tmp_path, monkeypatch):
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
+        shutil.copy(FIXTURE.parent / f"krt_stress_congestion{suffix}", tmp_path)
+    stress_board = tmp_path / "krt_stress_congestion.kicad_pcb"
+    _fake_freerouting(monkeypatch, _session(_GOOD))
+    fake = routing_toolset.run_freerouting
+    monkeypatch.setattr(routing_toolset, "run_freerouting",
+                        lambda *a, **k: {**fake(*a, **k), "environment_dropped": ["_JAVA_OPTIONS"]})
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("trial not written")
+
+    monkeypatch.setattr(routing_toolset, "_apply_specs", refuse)
+    result = _tools()["propose_route_with_retry"](str(stress_board), max_attempts=1)
+    (attempt,) = result["attempts"]
+    assert "trial not written" in attempt["error"] and attempt["environment_dropped"] == ["_JAVA_OPTIONS"], attempt

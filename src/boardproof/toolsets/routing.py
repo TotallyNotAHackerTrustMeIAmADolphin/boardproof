@@ -1122,7 +1122,8 @@ def offline_jvm():
     HTTP proxy on a port that is bound here and never listens refuses the request. Freerouting copies
     ``NO_PROXY`` over ``http.nonProxyHosts`` whatever the command line says, and ``_JAVA_OPTIONS`` overrides the
     command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` and no ``FREEROUTING__*``
-    setting. ``dropped`` names the last two kinds where the caller had set them, so no run loses them silently."""
+    setting. ``dropped`` names the last two kinds where the caller had set them; a run's result, or the message
+    of its failure, carries the names."""
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]
@@ -1132,6 +1133,11 @@ def offline_jvm():
                          if v and (k.upper() == "_JAVA_OPTIONS" or k.upper().startswith("FREEROUTING__")))
         env = {k: v for k, v in os.environ.items() if not (k.upper().endswith("_PROXY") or k in dropped)}
         yield [*flags, "-Dhttp.nonProxyHosts="], env, dropped
+
+
+def _dropped_prefix(dropped: list[str] | None) -> str:
+    """In front of a failure message, so that a caller that cuts the message keeps it."""
+    return f"(not passed to Freerouting: {', '.join(dropped)}) " if dropped else ""
 
 
 def decode_jvm_output(data: bytes | None) -> str:
@@ -1246,14 +1252,14 @@ def run_freerouting(
         try:
             proc = subprocess.run(args, capture_output=True, check=False, timeout=timeout, cwd=sandbox, env=env)
         except subprocess.TimeoutExpired as exc:
-            timeout_error = FreeroutingTimeout(f"Freerouting timed out after {timeout}s: {exc}")
+            timeout_error = FreeroutingTimeout(f"{_dropped_prefix(dropped)}Freerouting timed out after {timeout}s: {exc}")
             timeout_error.timeout = timeout
             timeout_error.elapsed_s = time.monotonic() - started
             raise timeout_error from exc
     stdout, stderr = decode_jvm_output(proc.stdout), decode_jvm_output(proc.stderr)
     if not ses_output_path.exists():
         raise FreeroutingError(
-            f"Freerouting did not produce {ses_output_path} (exit {proc.returncode}):\n"
+            f"{_dropped_prefix(dropped)}Freerouting did not produce {ses_output_path} (exit {proc.returncode}):\n"
             f"stdout: {stdout}\nstderr: {stderr}"
         )
     note = {"environment_dropped": dropped,
@@ -2572,7 +2578,11 @@ def _freerouting_attempt(
     log = run_freerouting(export["dsn_path"], ses, max_passes=max_passes, timeout=timeout,
                           optimization_strategy=optimization_strategy, selection_strategy=selection_strategy,
                           **({"java_path": java_path} if java_path else {}))
-    imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
+    try:
+        imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
+    except KicadSpecctraError as exc:
+        exc.args = (f"{_dropped_prefix(log.get('environment_dropped'))}{exc}",)
+        raise
     return {"freerouting_log": log, **imported}
 
 
@@ -3113,6 +3123,8 @@ def build(mcp: MCPServer) -> list[str]:
                     attempts.append({**head, "error": f"KiCad's SES import failed: {exc}"})
                     break
 
+                if dropped := attempt["freerouting_log"].get("environment_dropped"):
+                    head = {**head, "environment_dropped": dropped}  # also on the record of a later failure
                 trial_pcb = _trial_copy(Path(export["snapshot_pcb"]), attempt_dir / "trial")
                 try:
                     _apply_specs(trial_pcb, attempt["trace_specs"], attempt["via_specs"],
