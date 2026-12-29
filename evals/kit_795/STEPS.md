@@ -54,7 +54,8 @@ says `the agent did not start`), the run has not happened: post its last lines a
 **Time limit: 45 minutes per run** for the agent under test; `run.py` stops it then, `meta.json` says
 `timed_out`, and the session pushes and posts as usual: the run counts as broken off and is not repeated. If
 the 60 minutes of step 2 end before `run.py` does, the session posts `Run <G><n>: no result, time limit`, and
-pushes `/srv/kit795/out/<G><n>` as in step 3 and 4 if that folder exists. Also that run is not repeated.
+pushes `/srv/kit795/out/<G><n>` as in step 3 and 4 if that folder exists. Also that run is not repeated. Without a `meta.json` the scorer lists it as `not scored`;
+it counts as broken off and the summary names it.
 
 The runs can go side by side; each has its own container.
 
