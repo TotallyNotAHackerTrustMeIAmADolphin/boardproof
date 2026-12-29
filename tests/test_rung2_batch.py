@@ -764,6 +764,8 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'rest', 'write_text', "answers / 'answer.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2_key/examples.py', 'rest', 'write_text', "bom / 'bom.csv'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'rest.judged', 'write_text', 'path'):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'transcript', 'write_text', 'path'):
@@ -801,9 +803,11 @@ EVALS_REFERENCES |= {
     ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_795_r2_key/examples.py', 'rest', 'copy.deepcopy'):
-        (2, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copy'):
         (1, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree'):
+        (2, 'see EVALS_COPIES'),
     ('kit_795_r2_key/examples.py', 'rest.judged', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'routed_changes', 'copy.deepcopy'):
@@ -838,6 +842,8 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'damage', 'score.project_changes'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'damage.beside', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'eval_zone', 'ast.literal_eval'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'order_files', 'zipfile.ZipFile'):
@@ -860,6 +866,8 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'score', 'tempfile.TemporaryDirectory'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'zipfile.BadZipFile'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'transcript', 'score.FETCH'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'transcript', 'score.KEY_BRANCH'):
@@ -872,7 +880,11 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree', 'final'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copy', "ruled / f'{r2.NAME}.kicad_dru'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree', 'own'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree', 'ruled'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2_key/examples.py', 'tool_changes.steps', 'shutil.copy', 'pcb'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
