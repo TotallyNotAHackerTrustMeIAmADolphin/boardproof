@@ -42,3 +42,4 @@ The text above is the plan as committed before the first attempt. What differs:
 - `transcript.py` was changed after attempt 5: the minutes start at the task message, not at the first entry. The watcher of attempts 1 to 5 used the first entry; no attempt came near a limit.
 - Besides results, later commits changed `transcript.py`, its tests and `docs/TESTING.md`, and added `versions.json`. `task.md`, `grade.py` and the text above are unchanged, except for one correction of 2026-12-29: the first sentence said the agent had only the boardproof tools, which the tool call logs contradict.
 - `results.json` and the logs hold a description of each replayed chat message, not its words.
+- The grading above ran before protocol 11 (issue 768): "forced" was judged by the pad formula, which does not prove that no full-width route fits.

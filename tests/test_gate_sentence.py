@@ -10,8 +10,9 @@ OLD = "has not yet produced a board that passes the acceptance gate"
 CLAIM = "No rung has been passed with a plain PASS; `PASS (necked)` is weaker and always labelled (`docs/TESTING.md`, \"Acceptance ladder\")."
 FIGURES = (
     "protocol 6 KRT 0 of 5, Freerouting 5 of 5 `PASS (necked)`; protocol 8 KRT 0 of 5, Freerouting 0 of 5;",
-    "protocol 10 (current, issue 459: KRT's run via is the largest class via) KRT 3 of 5, every pass `PASS (necked)`, Freerouting 0 of 5. "
+    "protocol 10 (issue 459: KRT's run via is the largest class via) KRT 3 of 5, every pass `PASS (necked)`, Freerouting 0 of 5. "
     "No rung is claimed from a necked pass.",
+    "Protocol 11 (current, issue 768: a neck must be proven forced) has no batch",
     "each pass `PASS (necked)` (attempts 0, 2, 3: one forced neck on `+3V3` at U1 pad 4,",
     "so no plain PASS; attempts 1 and 4 left `+3V3` unconnected at U1 pad 4.",
     "a weaker statement than a plain PASS, always labelled",
