@@ -103,11 +103,6 @@ def test_export_without_schematic_still_produces_gerbers(tmp_path):
     assert result["gerbers"] and Path(result["gerbers"]).exists()
 
 
-# ---------------------------------------------------------------------------
-# Panelization (P5-02)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(("fields", "want"), [
     ({"LCSC#": "C1"}, "C1"),
     ({"JLCPCB Part": "C2"}, "C2"),

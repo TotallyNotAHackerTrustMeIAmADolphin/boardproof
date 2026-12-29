@@ -1,6 +1,6 @@
 ---
 name: kicad-verification
-description: Use when checking whether a KiCad design is correct or ready -- e.g. "check my design", "run DRC", "run ERC", "is this ready to fab", "are there any violations", "check for collisions/overlaps". Wraps this project's own `verification` MCP toolset (pcb_run_drc, pcb_check_placement, sch_run_erc, pcb_check_collisions, pcb_validate_proposed_placements, report_clearance_coverage, check_decoupling_placement).
+description: Use when checking whether a KiCad design is correct or ready -- e.g. "check my design", "run DRC", "does my SPICE netlist match the schematic", "run ERC", "is this ready to fab", "are there any violations", "check for collisions/overlaps". Wraps this project's own `verification` MCP toolset (pcb_run_drc, pcb_check_placement, sch_run_erc, pcb_check_collisions, pcb_validate_proposed_placements, report_clearance_coverage, check_decoupling_placement).
 ---
 
 # Verification workflow

@@ -662,7 +662,7 @@ def build(mcp: MCPServer) -> list[str]:
         ratings, package dimensions) from a fetched datasheet PDF, so a
         sourcing decision can be verified against the real part spec
         instead of trusting a parametric-search match alone. Call this
-        before confirming a component match -- see the kicad-sourcing
+        before settling on a component -- see the kicad-sourcing
         skill. A scanned/image-only PDF with no extractable text reports
         status: incomplete rather than a false pass.
 
@@ -986,7 +986,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         inspect_datasheet,
         name="inspect_datasheet",
-        description="Extract structured content (pin tables, absolute max ratings, package dimensions) from a fetched datasheet PDF, to verify a candidate part against its real spec before confirming a match. Call before select_component/confirm_component_match, per the kicad-sourcing skill. With package=\"SOT-23\" (and image_dir) it also returns pin_numbering for that package variant: machine_extracted true with the pins (a table found under a heading naming the package; completeness is not proven), or false with a reason and rendered page images (pin diagrams are usually images; false means the numbering is UNVERIFIED, never guess pin names).",
+        description="Extract structured content (pin tables, absolute max ratings, package dimensions) from a fetched datasheet PDF, to verify a candidate part against its real spec before confirming a match. Call before select_component, per the kicad-sourcing skill. With package=\"SOT-23\" (and image_dir) it also returns pin_numbering for that package variant: machine_extracted true with the pins (a table found under a heading naming the package; completeness is not proven), or false with a reason and rendered page images (pin diagrams are usually images; false means the numbering is UNVERIFIED, never guess pin names).",
         annotations={
             "readOnlyHint": False,  # writes PNG page crops to image_dir when given
             "destructiveHint": False,

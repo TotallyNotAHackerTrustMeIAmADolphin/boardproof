@@ -4,7 +4,7 @@
 
 * the write layer refuses first, before it writes anything, and once more right before the move;
 * every writer that bypasses the layer (the schematic writer, ``generate_footprint``, the
-  KiKit panelizer, the asset fetcher, ``fix_annotation``) calls the same check;
+  asset fetcher, ``fix_annotation``) calls the same check;
 * the checkpoint revision builder refuses on a locked source project, and its copies leave
   lock files behind;
 * every tool the server lists is classified as a writer or not, a writer carries the one pinned

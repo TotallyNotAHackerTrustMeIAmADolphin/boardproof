@@ -34,7 +34,6 @@ ALL_TOOLSETS = (
     "manufacturing",
     "routing",
     "copilot",
-    "simulation",
 )
 
 # Every registered tool that is NOT wrapped by read_from, with a short reason.

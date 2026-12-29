@@ -1017,7 +1017,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement, ratsnest queries, and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
+            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
             routing_toolset.build,
         )
 

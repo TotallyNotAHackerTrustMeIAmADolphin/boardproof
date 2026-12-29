@@ -1,5 +1,5 @@
 """Rung-1 schematic + BOM build (ticket 09), driven only through this
-project's own toolsets (project, library, schematic, sourcing, simulation)
+project's own toolsets (project, library, schematic, sourcing)
 plus kicad-cli for ERC.  Re-runnable: rebuilds evals/rung1/project/.
 
 Run:  .venv/Scripts/python.exe evals/rung1/build_rung1.py

@@ -1,4 +1,4 @@
-"""Routing toolset: track/via placement, ratsnest queries, and a
+"""Routing toolset: track/via placement and a
 Freerouting-backed autorouting proposal/confirm checkpoint.
 
 See archived backlog "Phase 4 -- Routing" (P4-01, P4-02) and docs/ARCHITECTURE.md's

@@ -38,7 +38,7 @@
 **KiCadRoutingTools**	9290e412222fb887	- **Clearance floor.** `board` policy does not bound clearance when `r
 **KiCadRoutingTools**	29353f20d53cd684	- **The route proposal, the pour step and the via reduction hand KRT t
 **KiCadRoutingTools**	f5490dbbde5252c7	- **Missing project file.** Without a sibling `.kicad_pro`, KRT uses t
-**KiCadRoutingTools**	934af7136d54e410	- **A board is read with the rules of the `.kicad_pro` of its own name
+**KiCadRoutingTools**	d7f6ed02a23fcf83	- **A board is read with the rules of the `.kicad_pro` of its own name
 **KiCadRoutingTools**	108838bc578d192d	- **KiCad says nothing about a value of the wrong JSON type in the `.k
 **KiCadRoutingTools**	867b12123784e70e	- **A class clearance that is absent, doubled or out of range (issue 6
 **KiCadRoutingTools**	208f558efb292d28	- **Which tools ask whether KiCad applies the `.kicad_pro` as written 
@@ -239,7 +239,7 @@
 **From mixelpixx/KiCAD-MCP-Server (studied 2026-10-19)**	4f2f445580624bfa	- **Best-of-N ranked by the router's own output.** Their `autoroute` b
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	865546ee9a19c93d	- Upstream response (checked 2026-10-20): all eight issues are closed 
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	bb646d20930cd6d2	- KiCad 10.0.7 lock files (build ticket 41, observed on this machine a
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	04220a290b8ca1d1	- **Every writer calls one lock check** (GitHub issue 68, `write_layer
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	719988dceb7c274d	- **Every writer calls one lock check** (GitHub issue 68, `write_layer
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	78ffd24fb4129e03	- git 2.55.0.windows.5: `git push --mirror` does not pass its ref dele
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	e44bbeba3894954a	- The git guards (build ticket 45) defend against accidental or carele
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	968dc07bf62b67b1	- The demo install guard hashes the **whole** demos tree at `kicad_dem
