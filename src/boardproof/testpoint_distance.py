@@ -98,8 +98,8 @@ class _Board:
     """The copper of both outer sides, from raw tokens. ``unread`` holds what could not be measured: ``item``, ``reason``,
     ``net`` (None when that is not known either) and ``layers`` it may lie on."""
 
-    def __init__(self, root: Any) -> None:
-        self.root = root
+    def __init__(self, root: Any, footprint_zones: bool = False) -> None:
+        self.root, self.footprint_zones = root, footprint_zones
         self.table = raw_geometry.net_table(root)
         self.copper = raw_geometry.board_copper_layers(root)
         if self.copper is None:
@@ -183,8 +183,10 @@ class _Board:
     def _zones(self) -> None:
         import shapely
 
-        # not those in a footprint: KiCad plots none, and one that it did would be copper nothing explains
+        # not those in a footprint unless asked: KiCad plots none, and one that it did would be copper nothing explains
         nodes = _kids(self.root, "zone")
+        if self.footprint_zones:
+            nodes += [zone for fp in self.footprints for zone in _kids(fp, "zone")]
         for node, geometry in zip(nodes, raw_geometry.read_zones(self.root), strict=False):  # the board's own come first
             if _kids(node, "keepout"):
                 continue
