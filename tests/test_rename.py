@@ -1263,3 +1263,57 @@ def test_an_entry_moved_onto_a_held_back_name_of_the_same_value_is_reported_as_d
     updated = sheet_rename._plan_project_rule_updates(session, {"A": "B", "B": "C"})  # B is held back: C has another value
     assert updated == [{"rule": "netclass_assignment", "from": "A", "to": "B", "deduplicated": True}]
     assert session.pro_new_data["net_settings"]["netclass_assignments"] == {"B": ["HV"], "C": ["LV"]}
+
+
+# --------------------------------------------------------------------------- issue 770: the same proof in rename_ref
+
+
+@pytest.mark.parametrize("rules", [{"netclass_patterns": [{"netclass": "HV", "pattern": "unconnected-(R2-*"}]},
+                                   {"netclass_assignments": {"unconnected-(R2-Pad2)": ["HV"]}}])
+def test_a_reference_rename_that_takes_an_automatic_net_out_of_its_class_refuses(root, tools, rules):
+    """Red before issue 770: ok with no word, and the net was Default afterwards."""
+    _set_project(root, **rules)
+    before = F.snapshot(root)
+    result = tools["rename_ref"](str(root), [{"old": "R2", "new": "R7"}])
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert [(c["net"], c["new_name"]) for c in result["net_class_changes"]] == [("unconnected-(R2-Pad2)", "unconnected-(R7-Pad2)")], result
+    allowed = tools["rename_ref"](str(root), [{"old": "R2", "new": "R7"}], allow_orphaned_net_rules=True, dry_run=True)
+    assert allowed["ok"] is True and allowed["warnings"][0]["code"] == "net_rule_orphaned" and "net_rule_orphaned" in allowed["note"], allowed
+
+
+def test_a_reference_rename_names_the_custom_rules_it_did_not_check(root, tools, monkeypatch):
+    real = sheet_rename._project_rules
+    rules = "(version 1) (rule r (condition \"A.NetName == 'unconnected-*'\") (constraint clearance (min 1mm)))"
+    monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
+    result = tools["rename_ref"](str(root), [{"old": "R2", "new": "R7"}], dry_run=True)
+    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["rules_file_not_checked"], result
+    assert "A.NetName" in result["note"], result
+
+
+def test_the_automatic_names_follow_their_pins_through_new_references():
+    pins = frozenset({("R1", "2")})
+    before = {"unconnected-(R1-Pad2)": pins, "unconnected-(R1-Pad2)_1": pins, "/A": pins, "unconnected-(R9-Pad1)": frozenset()}
+    after = {"unconnected-(R1-Pad2)": pins, "unconnected-(R2-Pad2)": frozenset({("R2", "2")}), "/A": pins}
+    both = {"unconnected-(R1-Pad2)", "unconnected-(R2-Pad2)"}
+    assert sheet_rename._auto_renames(before, after, {"R2": "R1"}) == {"unconnected-(R1-Pad2)": both, "unconnected-(R1-Pad2)_1": both}
+
+
+def test_a_subscript_is_no_bus_group_and_a_group_needs_an_assigned_member(root, tools):
+    """Review 1 of ticket 770. Red before: any ``{..}`` with any assignment was "not judged"."""
+    nets = sheet_rename._Nets()
+    for name in ("unconnected-(U1-V_{CC}-Pad1)", "/A/V^{CC}", "/A/D{x}"):
+        nets[name] = frozenset()
+    nets.classes = dict.fromkeys(nets, "Default")
+    nets.classes.update({n.replace("U1", "U9").replace("/A/", "/Z/"): "Default" for n in nets})
+    after = sheet_rename._Nets({n.replace("U1", "U9").replace("/A/", "/Z/"): v for n, v in nets.items()})
+    after.classes = nets.classes
+    mapping = {n: n.replace("U1", "U9").replace("/A/", "/Z/") for n in nets}
+    unrelated = {"net_settings": {"netclass_assignments": {"/nothing": ["Fast"], "CC": ["Fast"]}}}
+    assert sheet_rename._class_changes(mapping, nets, after, unrelated, unrelated) == []
+    member = {"net_settings": {"netclass_assignments": {"x": ["Fast"]}}}
+    assert [c["net"] for c in sheet_rename._class_changes(mapping, nets, after, member, member)] == ["/A/D{x}"]
+    # a vector, and a vector or group inside a group, are never judged: their members are not read here
+    for name in ("/A/D[0..3]", "/A/E{F{y}}", "/A/G{H[0..1]}"):
+        one, two = sheet_rename._Nets({name: frozenset()}), sheet_rename._Nets({"/Z/n": frozenset()})
+        one.classes, two.classes = {name: "Default"}, {"/Z/n": "Default"}
+        assert sheet_rename._class_changes({name: "/Z/n"}, one, two, unrelated, unrelated), name

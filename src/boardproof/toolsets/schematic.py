@@ -286,6 +286,9 @@ def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
             units.append({"sheet": rec["sheet"], "uuid": rec["uuid"], "unit": rec["unit"], "sheet_use": rec["path"],
                           "old": rec["ref"], "new": new})
 
+        body: dict[str, Any] = {"per_use": {"count": len(units), "units": units[:20]}}
+        sheet_rename._add_condition_warning(body, tree)
+
         def verify(sess: Any, changed: list[Path], b_nets: dict, b_comp: list[dict]) -> None:
             if not changed:
                 return
@@ -317,8 +320,12 @@ def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
                     "write_not_verified", "the per-use annotation is not shown by the result: " + "; ".join(problems)
                     + "; no per-use reference was written (the power-symbol repairs of this call stay written; "
                     "the sheets before the call are in backup_dir)", differences=problems)
+            # named, not refused: the repair needs new references, and an automatic net name is made from one
+            data = sheet_rename._project_data(sess.tree)
+            renames = sheet_rename._auto_renames(b_nets, after, back)
+            sheet_rename._add_judgement(body, sheet_rename.judge_net_rules(renames, b_nets, after, data, data, refuse=False))
 
-        return {"result": {"per_use": {"count": len(units), "units": units[:20]}}, "verify": verify}
+        return {"result": body, "verify": verify}
 
     return sheet_rename._guarded(str(root), None, dry_run, plan)
 
@@ -2921,6 +2928,10 @@ def build(mcp: MCPServer) -> list[str]:
         path (every unit of the part alike; two different parts that share a reference at one use are not renumbered and stay under annotation_left); kicad-cli's netlist must then hold each of these references once
         and the same nets, and each symbol must carry its planned reference at its use, or nothing of this step is written (write_not_verified; power repairs made before stay written); instance data that cannot be
         shown to be the entry KiCad reads is refused (instance_data_unproven). The result lists them under per_use.
+        A new reference changes the automatic net names made from it (Net-(R1-Pad1)). kicad-cli's netlist class of every
+        net and its netclass_assignments entry are compared before and after; a net that changes its class is named
+        in warnings (net_rule_orphaned) and in note, never refused, and a .kicad_dru with a condition gives
+        rules_file_not_checked. A project file that cannot be read refuses this step (project_file_unreadable).
         Apart from that, the reference of any other symbol is never changed, and neither is that of a power symbol of a
         project library (a library symbol flagged `(power)` under another id): a resistor with two
         `R1` on one sheet (or on two sheet files) is not renumbered here, and an unannotated `R?` stays. Such references are listed under
@@ -2993,6 +3004,7 @@ def build(mcp: MCPServer) -> list[str]:
             "references_after": after_refs,
             "changed": before_refs != after_refs,
             "per_use": per_use["per_use"],
+            **{k: per_use[k] for k in ("warnings", "note") if k in per_use},
             "backup_dir": str(backup_dir),
             **tree.report(),
         }
@@ -3257,10 +3269,13 @@ def build(mcp: MCPServer) -> list[str]:
         in the name changed. cause other_driver: KiCad now takes the net's name from another of its labels or sheets, which can
         also happen to a net named after a sheet you did not rename. At most 50 nets are listed (nets_renamed_count, nets_renamed_truncated).
 
-        The net rules of the project file, the custom rules and the board are not changed. A net-class pattern that matches a net only
-        under its old name, or a class assigned only to its old name, is refused (net_rule_orphaned) unless
-        allow_orphaned_net_rules is true; then it is a warning. Other warnings: net_rule_gained, net_rule_uncertain, rules_file_mentions_sheet. The board keeps its
-        old net names until it is updated from the schematic.
+        The net rules of the project file, the custom rules and the board are not changed. Net classes: the class kicad-cli's
+        netlist states for every net is compared before and after, by its new name, and a netclass_assignments entry, which the
+        netlist does not show, must be the same under the new name. A lost, gained or changed class is refused (net_rule_orphaned;
+        net_class_changes lists net, new_name, old_class, new_class) unless allow_orphaned_net_rules is true; then the same list is a
+        warning. A netlist that states no class refuses (net_rules_unproven). The condition of a custom rule is not judged: a
+        .kicad_dru with one gives the warning rules_file_not_checked, named in note. Other warning: rules_file_mentions_sheet.
+        The board keeps its old net names until it is updated from the schematic.
 
         Checked on a scratch copy before the write: kicad-cli must group the pins as before (else connectivity_changed),
         list the sheet under its new path, and report no more ERC violations of any type (else write_not_verified). A refusal writes
@@ -4956,7 +4971,10 @@ def build(mcp: MCPServer) -> list[str]:
             dry_run=dry_run,
         )
 
-    def rename_ref(sch_path: str, renames: list[dict], dry_run: bool = False, root_sch: str | None = None) -> dict:
+    def rename_ref(
+        sch_path: str, renames: list[dict], dry_run: bool = False, root_sch: str | None = None,
+        allow_orphaned_net_rules: bool = False,
+    ) -> dict:
         """Rename references in one call over the whole sheet tree: every unit of a multi-unit part, on every sheet,
         in the instance data KiCad reads the reference from and in the Reference property text.
 
@@ -4979,7 +4997,16 @@ def build(mcp: MCPServer) -> list[str]:
         Every other node of every sheet is checked unchanged, and each written file is reloaded and compared
         before it replaces the original; if a write fails the files already written are restored byte for byte
         and a file that could not be restored is named in restore_failed. dry_run true runs
-        all of this and writes nothing (would_rename). Connectivity never changes. The board keeps its old
+        all of this and writes nothing (would_rename). Connectivity never changes.
+
+        Net classes: an automatic net name such as Net-(R1-Pad1) is made from a reference, so it changes here. The
+        class kicad-cli's netlist states for every net is compared before and after (the net followed by its pins), and
+        a netclass_assignments entry of the project file, which the netlist does not show, must be the same under the
+        new name. A difference refuses (net_rule_orphaned; net_class_changes lists net, new_name, old_class,
+        new_class) unless allow_orphaned_net_rules is true; then the same list is a warning. A netlist that states no
+        class refuses (net_rules_unproven), a project file that cannot be read too (project_file_unreadable). The
+        condition of a custom rule is not judged: a .kicad_dru with one gives the warning rules_file_not_checked,
+        named in note. The project file is not written. The board keeps its old
         references until it is updated from the schematic. Returns renamed (per reference: old, new, units with
         sheet, uuid, unit, lib_id, sheet_use, reference_property), count, connectivity, files_changed and written.
 
@@ -4988,7 +5015,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import sheet_rename
 
-        return sheet_rename.rename_ref(sch_path, renames, root_sch, dry_run=dry_run)
+        return sheet_rename.rename_ref(sch_path, renames, root_sch, allow_orphaned_net_rules=allow_orphaned_net_rules, dry_run=dry_run)
 
     @_read_only
     def get_symbol_pins(
