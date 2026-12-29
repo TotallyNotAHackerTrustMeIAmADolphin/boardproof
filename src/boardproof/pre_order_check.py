@@ -135,15 +135,11 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
 
 
 def _check_project(root: Path) -> dict[str, Any]:
-    """The schematic toolset's own ``check_project`` of the tree at ``root``."""
-    from mcp.server.mcpserver import MCPServer
-
+    """``check_project`` of the tree at ``root``, with the schematic toolset's connectivity engine."""
+    from boardproof import project_check
     from boardproof.toolsets import schematic
 
-    mcp = MCPServer("pre-order")
-    schematic.build(mcp)
-    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "check_project")
-    return tool.fn(str(root), root_sch=str(root))
+    return project_check.check_project(str(root), str(root), None, schematic._connectivity_of)
 
 
 def _schematic_check(root: Path, declared: str | None, detail: bool) -> dict[str, Any]:

@@ -13,16 +13,18 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import drc_compare, kicad_cli, muted_checks, write_layer
+from boardproof import drc_compare, dru, kicad_cli, muted_checks, write_layer
 from boardproof import pre_order_check as poc
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import verification
+from tests import test_pre_order_check as _pre
 from tests import test_sheet_pins as _base
+from tests._fixture_copy import copy_fixture
 from tests.test_copper_width import board
 from tests.test_pad_vias import ep, hole, part
-from tests.test_pre_order_check import stubbed  # noqa: F401 - a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+stubbed = _pre.stubbed  # a fixture
 
 
 def _verification_tools() -> dict:
@@ -41,7 +43,7 @@ def made(tmp_path_factory) -> Path:
 
 @pytest.fixture
 def sch(made: Path, tmp_path: Path) -> Path:
-    shutil.copytree(made.parent, tmp_path / "p")
+    copy_fixture(made.parent, tmp_path / "p")
     return tmp_path / "p" / made.name
 
 
@@ -131,8 +133,7 @@ def test_pcb_run_drc_names_a_switched_off_check_and_counts_exclusions(tmp_path: 
 
 def test_a_rule_that_lowers_a_check_and_a_clearance_of_zero_are_named(tmp_path: Path) -> None:
     pcb = board(tmp_path, part("U1", ep()))
-    pcb.with_suffix(".kicad_dru").write_text(
-        '(version 1)\n(rule "mute" (severity ignore) (constraint clearance (min 0mm)))\n', encoding="utf-8")
+    dru.save_probed(pcb, "(version 1)\n", ('(rule "mute" (severity ignore) (constraint clearance (min 0mm)))',))
     found = muted_checks.drc_settings(pcb, {"ignored_checks": []}, "")
     assert [(e["check"], e["set_by"]) for e in found["lowered_checks"]] == [("clearance", 'rule "mute"')]
     assert 'rule "mute"' in found["shorts_not_ruled_out"][0]
