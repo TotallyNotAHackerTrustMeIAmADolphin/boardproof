@@ -1624,8 +1624,10 @@ reaches = [
 ]
 
 [read_only_tool_writes.verify_board]
-reason = "Copies the project into scratch directories for its kicad-cli DRC runs. Issue 592: with a renamed net one more scratch copy (a TemporaryDirectory) gets the schematic's net names through write_layer.save; the project's own files are never written (tests/test_verify_board_parity_findings.py::test_a_renamed_net_with_the_same_pads_stays_a_pass_and_is_named compares every file)."
+reason = "Copies the project into scratch directories for its kicad-cli DRC runs. Issue 592: with a renamed net one more scratch copy (a TemporaryDirectory) gets the schematic's net names through write_layer.save; the project's own files are never written (tests/test_verify_board_parity_findings.py::test_a_renamed_net_with_the_same_pads_stays_a_pass_and_is_named compares every file). Issue 792: an answer over the size limit writes the complete one (JSON) to the server's data directory, never into the project."
 reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "verify_board.py | _copy_project | shutil.copytree",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
@@ -1668,8 +1670,8 @@ reaches = [
 ]
 
 [not_a_file_writer.pin_rule_baseline]
-reason = "One DRC run on a scratch copy of the project (a second one when it fails), a netlist export and a schematic upgrade per sub-sheet that rewrites only the sheets of that copy, then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)."
-reaches = ["verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
+reason = "One DRC run on a scratch copy of the project (a second one when it fails), a netlist export and a schematic upgrade per sub-sheet that rewrites only the sheets of that copy, then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363). Issue 792: an answer over the size limit writes the complete one (JSON) to the server's data directory, never into the project."
+reaches = ["output_detail.py | _write_complete | os.replace", "output_detail.py | _write_complete | write_text", "verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
 
 [read_only_tool_writes.list_board_courtyard_errors]
 reason = "A library footprint is copied into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 533)."
