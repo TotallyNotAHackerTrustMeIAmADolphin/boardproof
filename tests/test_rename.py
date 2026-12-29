@@ -1255,3 +1255,11 @@ def test_an_entry_that_would_land_on_a_held_back_name_is_held_back_too():
     values = {"A": ["HV"], "B": ["LV"], "C": ["MV"]}
     assert sheet_rename._held_assignments(values, {"A": "Z", "B": "Z", "C": "A"}) == {"A", "B", "C"}
     assert sheet_rename._held_assignments(values, {"A": "B", "B": "A"}) == set()
+
+
+def test_an_entry_moved_onto_a_held_back_name_of_the_same_value_is_reported_as_deduplicated(root):
+    _set_project(root, netclass_assignments={"A": ["HV"], "B": ["HV"], "C": ["LV"]})
+    session = sheet_rename._session(sheet_rename.sheet_authoring._require_tree(root))
+    updated = sheet_rename._plan_project_rule_updates(session, {"A": "B", "B": "C"})  # B is held back: C has another value
+    assert updated == [{"rule": "netclass_assignment", "from": "A", "to": "B", "deduplicated": True}]
+    assert session.pro_new_data["net_settings"]["netclass_assignments"] == {"B": ["HV"], "C": ["LV"]}
