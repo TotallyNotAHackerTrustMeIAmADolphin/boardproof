@@ -859,7 +859,8 @@ def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp
     ((1.5, 2), (0, 0, 1, 2), False),  # not at a corner of the rectangle
     ((1, 2), (0, 0, 1, 3), False),  # the rectangle was changed
     ((1, 2), None, False),  # no rectangle any more
-], ids=["another corner", "no corner", "changed", "gone"])
+    ((1, 0), (0, 0, 1, 3), False),  # changed, the position is a corner of both: only the comparison of the two tells
+], ids=["another corner", "no corner", "changed", "gone", "changed at a corner"])
 def test_a_rectangle_is_the_same_one_at_any_of_its_corners(corner: tuple, now_rect: tuple | None, known: bool) -> None:
     places = {"f": (10.0, 10.0, 0.0, "front")}, {"f": (12.0, 10.0, 0.0, "front")}
 
