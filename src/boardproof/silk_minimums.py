@@ -551,7 +551,7 @@ def confirm_silkscreen_minimums(pcb_path: str | Path, revision_token: str) -> di
     _PENDING.spend(revision_token)
     return {
         "status": "applied",
-        "apply_revision": checkpoint.APPLY_REVISION_HINT,
+        "apply_revision": built["apply_revision"],
         "output_pcb": str(out_dir / src.name),
         "changed": built["changed"],
         "unhandled": built["unhandled"],

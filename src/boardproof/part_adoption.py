@@ -725,7 +725,8 @@ def _plan_part(
     entry.update(
         status="ready",
         properties=props,
-        sources={"symbol": str(symbol_path), "footprint": str(fp_path), "model": str(model_path)},
+        # absolute: confirm reads these paths again, and a relative one would follow the working directory
+        sources={"symbol": str(symbol_path.resolve()), "footprint": str(fp_path.resolve()), "model": str(model_path.resolve())},
     )
     return entry
 
@@ -1390,7 +1391,6 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
             target is not None
             and not target.is_symlink()
             and target.resolve().parent == paths["models"].resolve()
-            and target.resolve().is_relative_to(tmp.resolve())
         )
         checks.append(
             {

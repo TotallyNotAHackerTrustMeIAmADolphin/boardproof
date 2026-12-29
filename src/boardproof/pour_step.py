@@ -1752,6 +1752,7 @@ def _carry_over(
     out_pcb = out_dir / src.name
     return {
         "status": "poured",
+        "apply_revision": checkpoint.POUR_NOT_APPLICABLE,
         "output_pcb": str(out_pcb),
         "revision_sha256": _sha256(out_pcb),
         "zones": findings["zones"],
