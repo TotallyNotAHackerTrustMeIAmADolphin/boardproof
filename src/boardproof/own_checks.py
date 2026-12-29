@@ -1,0 +1,492 @@
+"""The further warnings of ``verify_board``: Boardproof's other board checks, KiCad's checks that are off by default, and
+what did not run (issue 781). ``own_warnings`` holds the section and its first kinds.
+
+Only the call of the tool ``verify_board`` makes them, and never as an input of the verdict. A worker process runs beside
+the gate on a scratch copy of the project and hands over one row per kind; after the verdict the call waits a limited time,
+then ends the worker, and every kind without a row is said as cut off. A part that was not read is never a count of zero.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any, Callable
+
+from boardproof import own_warnings, rule_files, write_layer
+from boardproof.own_warnings import Kind
+
+# After the verdict the worker may go on for the larger of these: seconds, and a share of the time the gate took.
+LIMIT_FLOOR_S = 20.0
+LIMIT_SHARE = 0.5
+_REASON = 300  # characters of one reason
+
+
+class NothingToCheck(Exception):
+    """The board was read and holds nothing this check judges: said as that, not as "nothing found"."""
+
+
+def _refused(result: dict) -> None:
+    if result.get("status") == "error":
+        raise ValueError(str(result.get("reason")))
+
+
+def _gap(*parts: Any) -> str | None:
+    said = [str(p) for p in parts if p]
+    return "; ".join(said) or None
+
+
+def _not_whole(result: dict) -> str | None:
+    summary = result.get("summary") or {}
+    if summary.get("coverage_complete") is True:
+        return None
+    return f"not all was judged: {', '.join(map(str, summary.get('coverage_gaps') or ['coverage not complete']))}"
+
+
+def _xy(at: Any) -> str:
+    return f"({at[0]:g}, {at[1]:g})"
+
+
+_VIA_ORDER = ("open_hole_under_paste", "open_hole_in_solder_opening", "open_hole_in_bare_opening")
+
+
+def _vias_in_pads(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import pad_vias
+
+    r = pad_vias.check_vias_in_pads(pcb, detail=True)
+    _refused(r)
+    if "findings" not in r:
+        raise ValueError(str(r.get("reason") or "no findings list"))
+    found = sorted((f for f in r["findings"] if "accepted_reason" not in f),
+                   key=lambda f: _VIA_ORDER.index(f["kind"]) if f["kind"] in _VIA_ORDER else len(_VIA_ORDER))
+    if r["summary"]["coverage_gaps"] == ["nothing_checked"]:
+        raise NothingToCheck("no surface-mount pad on the board")
+    return [{"where": f"pad {f['pad']} ({f['side']}): {f['kind']}"} for f in found], [], _not_whole(r)
+
+
+def _ground_paths(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import copper_path_check
+
+    r = copper_path_check.check_ground_copper_paths(pcb, detail=True)
+    _refused(r)
+    rows = [(row, str(row.get("ic") or row.get("capacitor"))) for key in ("ics", "capacitors") for row in r[key]["items"]]
+    places, unproven = [], []
+    for row, ref in rows:
+        pair = row.get("worst") or row.get("nearest") or {}
+        if row["status"] in ("long_path", "no_copper_path"):
+            path = "no copper path" if pair.get("path_mm") is None else f"copper path {pair['path_mm']:g} mm"
+            places.append({"where": f"{ref} ground pads {pair.get('pad_a')}-{pair.get('pad_b')} on {row['net']}: {path}, "
+                                    f"straight {pair.get('straight_mm')} mm"})
+        elif row["status"] != "ok":
+            unproven.append({"where": f"{ref} on {row['net']}: {'; '.join(map(str, row.get('reasons') or []))}"})
+    gap = _not_whole(r)
+    if not rows:
+        raise NothingToCheck(gap or "no IC or capacitor with a ground path to measure")
+    return places, unproven, gap
+
+
+def _cut_off(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import zone_islands
+
+    r = zone_islands.find_cut_off_zone_areas(pcb)
+    _refused(r)
+    places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2"} for a in r["areas"]]
+    if r["status"] == "nothing_checked" and r["summary"]["coverage_gaps"] == ["nothing_checked"]:
+        raise NothingToCheck("no zone on a net")
+    return places, [], _not_whole(r)
+
+
+def _default_class(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import default_class_nets
+
+    r = default_class_nets.find_default_class_power_nets(pcb, detail=True)
+    _refused(r)
+    places = [{"where": f"net {f['net']} ({f['kind']}), {f['tracks']} track(s)"} for f in r.get("findings", [])]
+    gap = None
+    if r["status"] == "incomplete" or r["summary"].get("coverage_complete") is not True:
+        gap = _gap(*(r.get("incomplete_reasons") or []), *(r.get("unmeasured") or [])) or "coverage not complete"
+    return places, [], gap
+
+
+def _testpoints(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import testpoint_distance
+
+    r = testpoint_distance.check_testpoint_distances(pcb, detail=True)
+    _refused(r)
+    places, unproven = [], []
+    for row in r["rows"]:
+        near = row.get("nearest_pad") or {}
+        said = f", {near['distance_mm']:g} mm to {near.get('part')} pad {near.get('pad')}" if near.get("distance_mm") is not None else ""
+        place = {"where": f"{row['testpoint']} pad {row['pad']}{said}"}
+        if row["result"] == "finding":
+            places.append(place)
+        elif row["result"] != "clear":
+            unproven.append(place)
+    gap = _gap(*(r.get("incomplete_reasons") or []))
+    if r["status"] == "nothing_checked" and not gap and not r.get("unread_count"):
+        raise NothingToCheck("no test point on the board")
+    return places, unproven, gap
+
+
+def _decoupling(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import decoupling_check
+
+    every: dict = {}
+    r = decoupling_check.check_decoupling_placement(pcb, every=every)
+    _refused(r)
+    places, unproven = [], []
+    for row in every["capacitors"]["items"]:
+        near = row.get("nearest") or {}
+        said = f", {near['gap_mm']:g} mm to {near.get('ic')}.{near.get('pin')}" if near.get("gap_mm") is not None else ""
+        place = {"where": f"{row['capacitor']} pad {row['supply_pad']} on {row['net']}: {row['status']}{said}"}
+        if row["status"] in ("too_far", "different_side"):
+            places.append(place)
+        elif row["status"] != "ok":
+            unproven.append(place)
+    gap = _not_whole(r)
+    summary = r["summary"]
+    if not summary["checked"] and not summary.get("skipped") and set(summary["coverage_gaps"]) <= {"nothing_checked"}:
+        raise NothingToCheck("no capacitor on a supply net with an IC pin")
+    return places, unproven, gap
+
+
+def _passives(pcb: Path) -> tuple[list[dict], list, str | None]:
+    from boardproof import passive_distance
+
+    r = passive_distance.check_passive_distance(pcb, detail=True)
+    _refused(r)
+    places = [{"where": f"{p['reference']} {p['distance_mm']:g} mm from {p['pin']} on {p['net']}"}
+              for p in r["passives"] if p["over_threshold"]]
+    gap = _not_whole(r)
+    if not r["summary"]["passives_found"] and set(r["summary"]["coverage_gaps"]) <= {"nothing_checked"}:
+        raise NothingToCheck("no passive part on the board")
+    return places, [], gap
+
+
+FURTHER: tuple[Kind, ...] = (
+    Kind("via_in_pad", "check_vias_in_pads", _vias_in_pads,
+         "solder can run into a hole under the paste and the joint fails"),
+    Kind("ground_copper_path", "check_ground_copper_paths", _ground_paths,
+         "a part's ground is joined only the long way round or not at all (the bound is Boardproof's own, not a datasheet's)"),
+    Kind("cut_off_zone_area", "find_cut_off_zone_areas", _cut_off, None),
+    Kind("default_class_power_net", "find_default_class_power_nets", _default_class,
+         "a net that looks like power gets the default track width, and DRC says nothing about it"),
+    Kind("testpoint_distance", "check_testpoint_distances", _testpoints,
+         "a slipping probe can short the test point to another net"),
+    Kind("decoupling_distance", "check_decoupling_placement", _decoupling,
+         "a capacitor far from its supply pin filters badly (a screening bound, not a datasheet rule)"),
+    Kind("passive_distance", "check_passive_distance", _passives, None),
+)
+
+# --- KiCad's checks that are off by default ----------------------------------
+
+KICAD_OFF = "verify_board(detail=true)"  # no other tool runs a check the project has off
+IGNORED_CHECKS: dict[str, str | None] = {  # check: consequence for the owner (None: only a warning)
+    "track_not_centered_on_via": None,
+    "missing_courtyard": "overlaps of that part with others cannot be found",
+    "footprint_type_mismatch": "the placement file may treat the part wrongly (surface mount against through hole)",
+    "footprint_filters_mismatch": None,
+    "tuning_profile_track_geometries": "a controlled-impedance track may not have the impedance of its profile",
+}
+_FILTERS = "footprint_filters_mismatch"
+_TUNING = "tuning_profile_track_geometries"
+# KiCad reports what a tuning profile asks under these types, not under the check's own name (measured with 10.0.9: a
+# profile's width as a track_width finding that names the board setup)
+_TUNING_TYPES = frozenset({_TUNING, "track_width", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long"})
+
+
+def _ignored_rows(pcb: Path, emit: Callable[[dict], None]) -> None:
+    """One DRC on a scratch copy in which the checks the project leaves off are warnings."""
+    from boardproof import kicad_cli, verify_board as gate
+    from boardproof.drc_limits import truncated_codes
+
+    def row(check: str, **said: Any) -> None:
+        emit({"kind": check, "tool": KICAD_OFF, **said})
+
+    left = list(IGNORED_CHECKS)
+    try:
+        if why := rule_files.problem(pcb, every_value=True):
+            raise ValueError(f"{rule_files.CODE}: {why}")
+        project = pcb.with_suffix(".kicad_pro")
+        data = json.loads(project.read_text(encoding="utf-8"))
+        severities = data.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rule_severities", {})
+        for check in list(left):
+            if severities.get(check, "ignore") != "ignore":
+                row(check, status="in_kicad_lists", reason="the project has this check on: see warnings and violations")
+                left.remove(check)
+        schematic = pcb.with_suffix(".kicad_sch")
+        if _FILTERS in left and not schematic.is_file():
+            row(_FILTERS, status="not_read", reason="no schematic beside the board")
+            left.remove(_FILTERS)
+        classes = (data.get("net_settings") or {}).get("classes") or []
+        if _TUNING in left and not any(c.get("tuning_profile") for c in classes):
+            row(_TUNING, status="nothing_to_check", reason="no net class names a tuning profile")
+            left.remove(_TUNING)
+        if not left:
+            return
+        # kicad-cli reports no parity finding, with exit code 0, for a schematic it cannot read: proven as the gate proves it
+        doubts: list[str] = []
+        if _FILTERS in left:
+            with tempfile.TemporaryDirectory() as tmp:
+                sheet = gate._copy_project(pcb, Path(tmp)).with_suffix(".kicad_sch")  # noqa: SLF001 - its load check rewrites sheets
+                doubts = gate._parity_doubts(sheet)  # noqa: SLF001
+
+        def run(raised: list[str], parity: bool) -> dict:
+            severities.update({c: "warning" if c in raised else "ignore" for c in left})
+            write_layer.save_project(data, project)
+            report = kicad_cli.run_drc(pcb, schematic_parity=parity)
+            if not all(isinstance(report.get(k), list) for k in ("violations", "ignored_checks")):
+                raise ValueError("the DRC report has no list of violations or of ignored checks")
+            if not str(report.get("kicad_version", "")).startswith("10."):
+                raise ValueError(f"not measured on KiCad {report.get('kicad_version')}")
+            if still := set(raised) & {str(e.get("key")) for e in report["ignored_checks"]}:
+                raise ValueError(f"KiCad still ignored {', '.join(sorted(still))}")
+            return report
+
+        report = run([c for c in left if c != _TUNING], _FILTERS in left)
+        findings = {c: [v for v in [*report["violations"], *(report.get("schematic_parity") or [])] if v.get("type") == c]
+                    for c in left if c != _TUNING}
+        cut = set(truncated_codes(report))
+        if _TUNING in left:  # raising it changes what the width checks ask: what only that run shows is the profile's
+            tuned = run(left, False)
+            before = Counter(map(_identity, report["violations"]))
+            findings[_TUNING] = []
+            for v in tuned["violations"]:
+                if v.get("type") in _TUNING_TYPES:
+                    if before[_identity(v)]:
+                        before[_identity(v)] -= 1
+                    else:
+                        findings[_TUNING].append(v)
+            if _TUNING_TYPES & set(truncated_codes(tuned)):
+                cut.add(_TUNING)
+    except Exception as exc:  # noqa: BLE001 - said per check, never as none
+        for check in left:
+            row(check, status="not_read", reason=f"{type(exc).__name__}: {exc}"[:_REASON])
+        return
+    for check in left:
+        if check == _FILTERS and not isinstance(report.get("schematic_parity"), list):
+            row(check, status="not_read", reason="the DRC report has no schematic comparison")
+            continue
+        places = [{"where": _finding_place(v)} for v in findings[check] if v.get("severity") != "exclusion"]
+        gap = _gap("KiCad stopped at its limit, so there are more" if check in cut else None,
+                   f"the schematic comparison is not proven: {'; '.join(doubts)}" if check == _FILTERS and doubts else None)
+        _emit_found(emit, check, KICAD_OFF, places, [], gap)
+
+
+def _identity(finding: dict) -> str:
+    return json.dumps([finding.get("type"), finding.get("description"), finding.get("items")], sort_keys=True)
+
+
+def _finding_place(finding: dict) -> str:
+    parts = []
+    for item in finding.get("items") or []:
+        pos = item.get("pos") or {}
+        parts.append(f"{item.get('description', '?')}" + (f" at ({pos['x']:g}, {pos['y']:g})" if "x" in pos and "y" in pos else ""))
+    return " / ".join(parts) or str(finding.get("description", "?"))
+
+
+def _emit_found(emit: Callable[[dict], None], kind: str, tool: str, places: list, unproven: list, gap: str | None) -> None:
+    if not unproven and not gap:
+        emit({"kind": kind, "status": "read", "count": len(places), "places": places, "tool": tool})
+        return
+    reason = _gap(gap, f"{len(unproven)} item(s) could not be judged (unproven)" if unproven else None)
+    emit({"kind": kind, "status": "partly_read", **({"count": len(places), "places": places} if places else {}),
+          **({"unproven": unproven} if unproven else {}), "reason": str(reason)[:_REASON], "tool": tool})
+
+
+def _kind_row(kind: Kind, pcb: Path, emit: Callable[[dict], None]) -> None:
+    try:
+        places, unproven, gap = kind.reader(pcb)
+    except NothingToCheck as exc:
+        emit({"kind": kind.name, "status": "nothing_to_check", "reason": str(exc)[:_REASON], "tool": kind.tool})
+    except Exception as exc:  # noqa: BLE001 - said as not read, never as none
+        emit({"kind": kind.name, "status": "not_read", "reason": f"{type(exc).__name__}: {exc}"[:_REASON], "tool": kind.tool})
+    else:
+        _emit_found(emit, kind.name, kind.tool, places, unproven, gap)
+
+
+# --- tidiness ----------------------------------------------------------------
+
+TIDINESS = "tidiness"
+TIDINESS_TOOL = "report_board_tidiness"
+# cheap first (measured on the video demo), so that a time limit cuts the least
+_TIDY_ORDER = ("mini_diagonals", "part_rows", "part_pairs", "width_changes", "via_lines", "detours", "free_ends",
+               "bundle_spacing", "stubs", "jogs")
+
+
+def _tidy_checks() -> list[str]:
+    from boardproof import board_tidiness
+
+    return sorted(board_tidiness.CHECKS, key=lambda c: _TIDY_ORDER.index(c) if c in _TIDY_ORDER else len(_TIDY_ORDER))
+
+
+def _tidy_part(check: str, pcb: Path) -> dict:
+    from boardproof import board_tidiness
+
+    try:
+        r = board_tidiness.report_board_tidiness(pcb, checks=[check])
+        _refused(r)
+        if check in r["checks"]:
+            done = r["checks"][check]
+            gap = None if done["status"] != "incomplete" and check not in [m["check"] for m in r["not_measured"]] else "in part"
+            return {"tidy": check, "count": done["count"], "gap": gap}
+        return {"tidy": check, "gap": "not measured"}
+    except Exception as exc:  # noqa: BLE001 - said, never as none
+        return {"tidy": check, "gap": f"{type(exc).__name__}: {exc}"[:_REASON]}
+
+
+def _tidiness_row(parts: list[dict], cut: str | None) -> dict:
+    """The one line of tidiness from the parts that came back; ``cut``: why the others did not."""
+    done = {p["tidy"]: p for p in parts}
+    counts = {c: p["count"] for c, p in done.items() if "count" in p and (p["count"] or not p["gap"])}
+    partly = [c for c, p in done.items() if p["gap"]]
+    missing = [c for c in _tidy_checks() if c not in done]
+    if not done:
+        return {"kind": TIDINESS, "status": "not_read", "reason": cut or "no part ran", "tool": TIDINESS_TOOL}
+    reason = _gap(f"not or only partly measured: {', '.join(partly)}" if partly else None,
+                  f"{cut}: {', '.join(missing)}" if missing else None)
+    return {"kind": TIDINESS, "status": "partly_read" if reason else "read", "counts": counts,
+            **({"reason": reason[:_REASON]} if reason else {}), "tool": TIDINESS_TOOL}
+
+
+# --- the worker --------------------------------------------------------------
+
+
+def work(pcb_path: Path, out: Path, tidiness: bool) -> None:
+    """The child: rows into ``out``, one line each, as they come."""
+    from boardproof import verify_board as gate
+
+    with out.open("w", encoding="utf-8", newline="\n") as lines, tempfile.TemporaryDirectory() as tmp:
+        def emit(row: dict) -> None:
+            lines.write(json.dumps(row).replace(json.dumps(tmp)[1:-1], "<copy>") + "\n")
+            lines.flush()
+
+        pcb = gate._copy_project(pcb_path, Path(tmp) / "checked")  # noqa: SLF001 - the user's files are never opened to write
+        for kind in FURTHER:
+            _kind_row(kind, pcb, emit)
+        # on a copy of its own: it changes the project's severities
+        _ignored_rows(gate._copy_project(pcb_path, Path(tmp) / "raised"), emit)  # noqa: SLF001
+        if tidiness:
+            for check in _tidy_checks():
+                emit(_tidy_part(check, pcb))
+
+
+def _worker_command() -> list[str]:
+    """The one place the child process is named (tests replace it)."""
+    return [sys.executable, "-P", "-X", "utf8", "-m", "boardproof.own_checks"]
+
+
+class Run:
+    """The worker of one ``verify_board`` call: started before the gate, ``finish`` after its verdict. Ends with the block."""
+
+    def __init__(self, pcb_path: str | Path, tidiness: bool = True) -> None:
+        self.tidiness = tidiness
+        self.child: subprocess.Popen | None = None
+        self.failed: str | None = None
+        self.started = time.monotonic()
+        self.tmp = tempfile.TemporaryDirectory(prefix="own_checks_", ignore_cleanup_errors=True)
+        folder = Path(self.tmp.name)
+        self.out, self.errors = folder / "rows.jsonl", folder / "errors.txt"
+        try:
+            if not Path(pcb_path).is_file():
+                raise FileNotFoundError("the board file was not found")
+            source = str(Path(__file__).resolve().parents[1])  # the same code as here
+            env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(folder)),
+                   "PYTHONPATH": os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))}
+            with self.errors.open("wb") as errors:
+                self.child = subprocess.Popen(
+                    [*_worker_command(), str(Path(pcb_path).resolve()), str(self.out), "1" if tidiness else "0"],
+                    stdin=subprocess.DEVNULL, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
+        except Exception as exc:  # noqa: BLE001 - said in the section, never at the cost of the verdict
+            self.failed = f"{type(exc).__name__}: {exc}"
+
+    def __enter__(self) -> "Run":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._end()
+        self.tmp.cleanup()
+
+    def _end(self) -> None:
+        if self.child is not None and self.child.poll() is None:
+            from boardproof.routers.kicad_placer_tools import _kill_tree
+
+            _kill_tree(self.child)
+            self.child.wait()
+
+    def _collect(self) -> tuple[list[dict], str]:
+        """The lines that came back, and why any other did not."""
+        from boardproof import _cancellable_child
+
+        if self.child is None:
+            return [], f"failed: {self.failed}"
+        limit = max(LIMIT_FLOOR_S, LIMIT_SHARE * (time.monotonic() - self.started))
+        late, _cancelled = _cancellable_child.wait_child(self.child, timeout=limit)
+        lines = self.out.read_text(encoding="utf-8").split("\n")[:-1] if self.out.is_file() else []
+        if late:
+            return [json.loads(line) for line in lines], f"cut off by time ({limit:.0f} s after the verdict)"
+        tail = self.errors.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+        return [json.loads(line) for line in lines], (
+            f"failed: the process of the checks ended early (exit code {self.child.returncode}{': ' + tail[0][:200] if tail else ''})")
+
+    def finish(self, section: dict[str, Any]) -> dict[str, Any]:
+        """``section`` (``boardproof_warnings`` of the library result) with the further kinds and ``not_run``."""
+        try:
+            lines, why = self._collect()
+        except Exception as exc:  # noqa: BLE001 - said, never at the cost of the verdict
+            lines, why = [], f"failed: {type(exc).__name__}: {exc}"
+        came = {line["kind"]: line for line in lines if "kind" in line}
+        named = [(k.name, k.tool) for k in FURTHER] + [(c, KICAD_OFF) for c in IGNORED_CHECKS]
+        rows = [came.get(name) or {"kind": name, "status": "not_read", "reason": why, "tool": tool} for name, tool in named]
+        if self.tidiness:
+            rows.append(_tidiness_row([line for line in lines if "tidy" in line], why))
+        return combined(section, rows, tidiness=self.tidiness)
+
+
+# --- what did not run --------------------------------------------------------
+
+# Read-only tools for a board that are no kind here (what the gate itself runs through kicad-cli is the verdict).
+NOT_PART: tuple[str, ...] = (
+    "check_bom_against_lcsc", "check_changed_copper", "check_fab_rules", "check_symbol_flag_parity", "check_symbol_pins_vs_pads",
+    "compare_board_revisions", "compare_copper_width", "compare_drc_results", "compare_footprints_to_library",
+    "copilot_get_board_state", "diagnose_placement_congestion", "find_alignment_offsets", "find_copper_shorts",
+    "find_floating_connections", "find_redundant_copper", "find_track_detours", "find_track_jogs",
+    "find_track_width_changes", "find_zone_fill_pieces", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
+    "list_footprint_groups", "pcb_check_collisions", "pcb_check_manufacturability", "pcb_check_placement", "pcb_run_drc",
+    "pcb_get_design_rules", "pcb_validate_proposed_placements", "query_board_window", "report_clearance_coverage",
+    "report_copper_resistance", "report_copper_width", "report_critical_nets", "report_mask_opening_distances",
+    "report_measured_clearances", "report_mirror_pairs", "report_sense_pairs", "report_track_bundles", "report_zone_corners",
+    "score_part_rotations", "sch_run_erc",
+)
+
+
+def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> dict[str, Any]:
+    rows = [*section["kinds"], *rows]
+    not_run: dict[str, Any] = {}
+    cut = [r["kind"] for r in rows if str(r.get("reason", "")).startswith("cut off by time")]
+    if cut:
+        not_run["cut_off_by_time"] = cut
+    failed = [r["kind"] for r in rows if r["status"] == "not_read" and r["kind"] not in cut]
+    if failed:
+        not_run["failed"] = failed
+    if not tidiness:
+        not_run["switched_off"] = [TIDINESS]
+    not_run["not_part_of_this_tool"] = list(NOT_PART)
+    states = {"read" if r["status"] in ("read", "nothing_to_check", "in_kicad_lists") else r["status"] for r in rows}
+    status = states.pop() if len(states) == 1 else "partly_read"
+    count = sum(r.get("count", 0) for r in rows)
+    return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": rows, "not_run": not_run,
+            "note": section.get("note", own_warnings.NOTE)}
+
+
+if __name__ == "__main__":
+    # through the imported module, so that there is one NothingToCheck
+    from boardproof import own_checks
+
+    own_checks.work(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] == "1")

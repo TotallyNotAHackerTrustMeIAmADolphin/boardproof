@@ -88,6 +88,7 @@ def build_server() -> MCPServer:
         detail: bool = False,
         time_limit_s: int | None = None,
         baseline_path: str | None = None,
+        tidiness: bool = True,
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
         refilled DRC runs, union of errors; a board with a stored fill also gets one DRC run WITHOUT refill, and an
@@ -175,6 +176,18 @@ def build_server() -> MCPServer:
         repairs it: collinear_joint (a joint that splits a straight track) and duplicate_track; not_merged on a place says
         why propose_track_cleanup leaves it. status read, partly_read (a pad may cover a joint, listed in unproven) or
         not_read (with reason): a missing count never means none.
+        More kinds, made by this tool's call only, each with the number, the first places and the tool with the full list:
+        via_in_pad, ground_copper_path, cut_off_zone_area, default_class_power_net, testpoint_distance, decoupling_distance,
+        passive_distance (those tools at their defaults), the five checks KiCad has at ignore by default
+        (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,
+        tuning_profile_track_geometries: run with severity warning on a scratch copy, they enter no KiCad list and no pin) and
+        tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
+        words: nothing_to_check (no such item on the board), in_kicad_lists (the project has that KiCad check on). The short
+        answer names rows without a finding in without_finding, nothing_to_check and in_kicad_lists; detail=true lists every
+        row. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 20 s)
+        after the verdict. not_run names what did not run: cut_off_by_time, failed, switched_off and
+        not_part_of_this_tool (read-only board tools, the schematic check sch_run_erc and find_floating_connections among
+        them): none of these was run here, so call them yourself.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
@@ -220,7 +233,7 @@ def build_server() -> MCPServer:
         import anyio
         import anyio.from_thread
 
-        from boardproof import owner_report
+        from boardproof import own_checks, own_warnings, owner_report
         from boardproof import verify_board as gate
 
         sent = 0
@@ -234,10 +247,12 @@ def build_server() -> MCPServer:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
             outside = outside_changes.project_report(pcb_path)
             by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
-            result = gate.verify_board(
-                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
-                time_limit_s=time_limit_s, **by_path,
-            )
+            with own_checks.Run(pcb_path, tidiness) as further:  # beside the gate (issue 781)
+                result = gate.verify_board(
+                    pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
+                    time_limit_s=time_limit_s, **by_path,
+                )
+                result[own_warnings.KEY] = further.finish(result[own_warnings.KEY])  # beside the finished verdict
             result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside

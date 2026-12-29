@@ -210,21 +210,30 @@ def _not_certified(result: dict) -> list[str]:
 
 
 def _own(result: dict) -> list[str]:
+    from boardproof import own_checks  # lazy: only for the names and consequences of its kinds
+
     section = result.get(own_warnings.KEY)
     if section is None:
         return ["Boardproof's own checks of the board did not run."]
-    consequences = {k.name: k.consequence for k in own_warnings.KINDS}
-    out = []
+    first = {k.name: k.consequence for k in own_warnings.KINDS}
+    consequences = {**first, **{k.name: k.consequence for k in own_checks.FURTHER}, **own_checks.IGNORED_CHECKS}
+    out, gaps = [], []
     for row in section["kinds"]:
         kind, consequence = row["kind"], consequences.get(row["kind"])
-        if row["status"] != "read":
-            out.append(_cut(f"The check for {kind} did not run or read only part of the board ({row.get('reason')}).",
-                            own_warnings.KEY))
+        if row["status"] in ("partly_read", "not_read"):
+            if kind in first:
+                out.append(_cut(f"The check for {kind} did not run or read only part of the board ({row.get('reason')}).",
+                                own_warnings.KEY))
+            elif consequence or row["status"] == "not_read":
+                gaps.append(f"{kind} ({'did not run' if row['status'] == 'not_read' else 'read only in part'})")
         if consequence and row.get("count"):
-            places = (f"net {p.get('net')} on {p.get('layer')} at {p.get('at')}" if p.get("net") else str(p)
+            places = (p.get("where") or (f"net {p.get('net')} on {p.get('layer')} at {p.get('at')}" if p.get("net") else str(p))
                       for p in row["places"])
             out.append(_cut(f"{row['count']} finding(s) of kind {kind}: {_listed(places, PLACES, own_warnings.KEY)}; "
                             f"{consequence} ({row['tool']} lists all).", own_warnings.KEY))
+    if gaps:
+        out.append(_cut(f"{len(gaps)} further check(s) of Boardproof did not run or read only part of the board, so faults may "
+                        f"not show: {_listed(gaps, MAX_NAMES, own_warnings.KEY)}.", own_warnings.KEY))
     return out
 
 
