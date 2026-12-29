@@ -1312,3 +1312,8 @@ def test_a_subscript_is_no_bus_group_and_a_group_needs_an_assigned_member(root, 
     assert sheet_rename._class_changes(mapping, nets, after, unrelated, unrelated) == []
     member = {"net_settings": {"netclass_assignments": {"x": ["Fast"]}}}
     assert [c["net"] for c in sheet_rename._class_changes(mapping, nets, after, member, member)] == ["/A/D{x}"]
+    # a vector, and a vector or group inside a group, are never judged: their members are not read here
+    for name in ("/A/D[0..3]", "/A/E{F{y}}", "/A/G{H[0..1]}"):
+        one, two = sheet_rename._Nets({name: frozenset()}), sheet_rename._Nets({"/Z/n": frozenset()})
+        one.classes, two.classes = {name: "Default"}, {"/Z/n": "Default"}
+        assert sheet_rename._class_changes({name: "/Z/n"}, one, two, unrelated, unrelated), name
