@@ -80,6 +80,8 @@ def test_build_registers_expected_tools():
         "confirm_track_end_snaps",
         "propose_jog_straightening",
         "confirm_jog_straightening",
+        "propose_guided_route",
+        "confirm_guided_route",
     }
 
 
