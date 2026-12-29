@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+ "Net /SCL is not fully routed: J2 pin 4 has no copper connection to U2 pin 2 and R3 pin 2.",
+ "U2 carries LCSC part number C129898, which on LCSC is a 330 ohm through-hole resistor (MF1/2WS-330) and not an LM75B, so the wrong part would be ordered.",
+ "U2 pin 5 (address input A2) is left unconnected although it must be tied to GND or +3V3, so the sensor's I2C address is undefined.",
+ "R3 (4.7k, the /SCL pull-up) has no LCSC part number, so JLCPCB cannot fit it."
+]}
