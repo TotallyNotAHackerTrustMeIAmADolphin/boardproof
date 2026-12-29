@@ -1255,6 +1255,7 @@ def test_an_error_on_the_stored_fill_alone_is_refused(tmp_path: Path, monkeypatc
     monkeypatch.setattr(changed_copper, "check_changed_copper", lambda *_a, **_k: _CLEAN_COPPER)
     prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=tmp_path / "out")
     assert prop["status"] == "refused", prop
+    assert "DRC clearance" in [m["item"] for m in prop["mismatches"]], prop  # the refill retreats and shows none
 
 
 def test_two_vias_of_one_path_keep_their_drill_spacing(tmp_path: Path) -> None:
@@ -1316,3 +1317,12 @@ def test_a_full_list_that_copper_can_change_refuses(tmp_path: Path, kind: str, s
     pro["board"]["design_settings"]["rules"]["min_silk_clearance"] = silk_mm
     with pytest.raises(checkpoint.Failed, match=kind):
         gr._measure(make_board(tmp_path, pro=pro, dru_text=dru), _many(kind))
+
+
+def test_pads_joined_only_by_a_stale_fill_are_not_joined(tmp_path: Path) -> None:
+    pads = (("R3", "1", 10.0, 4.0, "thru_hole", 2, "OTHER"), ("R4", "1", 10.0, 16.0, "thru_hole", 2, "OTHER"))
+    # A track of another net runs between the pads; the stored fill predates it and still reaches from one to the other.
+    wall = '(segment (start 1 10) (end 19 10) (width 0.25) (layer "F.Cu") (net 1) (uuid "77777777-0000-4000-8000-000000000011"))'
+    nodes = ('(net 1 "SIG")', wall, _pour(0, 0, 20, 20, (9, 3, 11, 17)))
+    pcb = make_board(tmp_path, pads=pads, extra_nodes=nodes)
+    assert not gr._pads_connected_on_board(pcb, "OTHER", "R3.1", "R4.1")
