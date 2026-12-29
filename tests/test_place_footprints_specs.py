@@ -1,4 +1,4 @@
-"""place_footprints and place_footprints_at_edge refuse what a spec asks and the tool would not do (issue 559, problem 1)."""
+"""place_footprints refuses what a spec asks and the tool would not do (issue 559, problem 1)."""
 
 from __future__ import annotations
 
@@ -155,12 +155,6 @@ def test_the_library_add_on_the_back_leaves_every_item_on_the_front(tmp_path, ch
     assert pads and all("F.Cu" in p.find("layers").values and "B.Cu" not in p.find("layers").values for p in pads)
 
 
-def test_the_edge_tool_refuses_an_unknown_key(two):
-    result = _refused(two, [{"reference": "R1", "edge": "left", "rotation": 90}], "invalid_spec", "'rotation'",
-                      "along_mm", "offset_mm", tool="place_footprints_at_edge")
-    assert result["problems"][0]["reference"] == "R1"
-
-
 def test_the_descriptions_state_the_refusals():
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
@@ -168,4 +162,3 @@ def test_the_descriptions_state_the_refusals():
     for key in KEYS:
         assert key in texts["place_footprints"]
     assert "unknown key" in texts["place_footprints"] and "other side" in texts["place_footprints"]
-    assert "unknown key" in texts["place_footprints_at_edge"]

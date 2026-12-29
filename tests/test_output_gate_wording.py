@@ -262,9 +262,6 @@ def _success_outputs(tmp_path: Path) -> dict[str, dict]:
     board = tmp_path / "led" / "board.kicad_pcb"
     board.parent.mkdir()
     shutil.copy(fixtures / "simple_led.kicad_pcb", board)
-    graphics = tmp_path / "graphics" / "board.kicad_pcb"
-    graphics.parent.mkdir()
-    shutil.copy(fixtures / "graphics_removal_board.kicad_pcb", graphics)
 
     outputs = {}
     # An empty proposal: confirm applies nothing, then runs its one DRC like any confirm.
@@ -273,10 +270,6 @@ def _success_outputs(tmp_path: Path) -> dict[str, dict]:
     token = "ticket-60-empty-placement"
     placement_toolset._PENDING_PLACEMENTS[token] = (str(board), {}, time.time() + 3600)
     outputs["confirm_placement_optimization"] = tools["confirm_placement_optimization"](token)
-    proposal = tools["propose_remove_graphic_items"](str(graphics), [{"layer": "F.Cu", "net_name": "GND"}])
-    outputs["confirm_remove_graphic_items"] = tools["confirm_remove_graphic_items"](
-        str(graphics), proposal["revision_token"]
-    )
     return outputs
 
 

@@ -419,39 +419,6 @@ path = "advisory"
 note = "Issue 635: raw_geometry.Arc.end, that module's own dataclass read from raw tokens, for the thin outline of the routing picture."
 
 [[convenience_read]]
-file = "toolsets/placement.py"
-function = "build.align_footprints"
-kind = "position"
-count = 1
-path = "mutation"
-note = "Footprint.position, the base of the computed move."
-
-[[convenience_read]]
-file = "toolsets/placement.py"
-function = "build.distribute_footprints"
-kind = "position"
-count = 1
-path = "mutation"
-note = "Footprint.position, the base of the computed move."
-
-[[convenience_read]]
-file = "toolsets/placement.py"
-function = "build.snap_footprints_to_grid"
-kind = "position"
-count = 1
-path = "mutation"
-note = "Footprint.position, snapped and written back."
-
-[[convenience_read]]
-file = "toolsets/placement.py"
-function = "build.pack_footprints_densely"
-kind = "position"
-count = 1
-path = "mutation"
-note = "Footprint.position, the base of the computed move."
-
-# Mutation paths, same family (ticket 07: 12 lines in the KRT and Freerouting delta code).
-[[convenience_read]]
 file = "routers/kicad_routing_tools.py"
 function = "_segment_key"
 kind = "start"
@@ -1076,18 +1043,6 @@ proof = [
 self_check = "none"
 note = "placed/moved are in-memory lists. Only a call that flips a footprint (side, issue 563) is checked before os.replace: _flip_check compares every top-level node and footprint_flip.pad_mismatches the pads of each flipped footprint, proven by the test_place_footprints_self_check_fires_* tests in tests/test_footprint_flip.py."
 
-[writing_tool.align_footprints]
-self_check = "none"
-note = "moved holds computed values (P3-11 still present)."
-
-[writing_tool.distribute_footprints]
-self_check = "none"
-note = "No check."
-
-[writing_tool.snap_footprints_to_grid]
-self_check = "none"
-note = "No check."
-
 [writing_tool.confirm_autoplacement]
 self_check = "reload-verify"
 note = "Issue 133: writes only each footprint's raw (at x y) through placement_anchor.write_positions (write_layer.set_number on the tree, saved by write_layer.save), whose verify reloads the temporary sibling and refuses (write_not_verified, token kept, board file untouched) unless every other top-level node equals the source and each footprint holds exactly the intended (at), with angle and lock unchanged. Before writing it re-measures the proposal against the board as it is (locked since, rotated, outside the outline, overlapping: refused, token kept)."
@@ -1126,10 +1081,6 @@ note = "Checks only that easyeda2kicad's files exist; a file from an earlier run
 [writing_tool.fix_annotation]
 self_check = "reload-observe"
 note = "Reloads the references and reports changed; never checks duplicates or ? are gone."
-
-[writing_tool.pack_footprints_densely]
-self_check = "reload-observe"
-note = "Reloads and runs the collision DRC; positions never compared with the plan."
 
 [writing_tool.confirm_placement_optimization]
 self_check = "reload-verify"
@@ -1360,20 +1311,6 @@ proof = [
     "tests/test_sheet_editing.py::test_move_labels_corrupted_write_is_refused",
 ]
 
-[writing_tool.align_items]
-self_check = "reload-verify"
-note = "Issue 90: sheet_align computes the new positions and runs them through sheet_editing.move_pipeline: a copy of the sheet's tree is changed in memory, every node not selected is checked unchanged, kicad-cli's netlist of the project before and after on scratch copies is compared (connectivity_changed unless allowed), and only then the sheet is saved through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
-proof = [
-    "tests/test_sheet_align.py::test_align_items_corrupted_write_is_refused",
-]
-
-[writing_tool.distribute_items]
-self_check = "reload-verify"
-note = "Issue 90: sheet_align computes the new positions and runs them through sheet_editing.move_pipeline: a copy of the sheet's tree is changed in memory, every node not selected is checked unchanged, kicad-cli's netlist of the project before and after on scratch copies is compared (connectivity_changed unless allowed), and only then the sheet is saved through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
-proof = [
-    "tests/test_sheet_align.py::test_distribute_items_corrupted_write_is_refused",
-]
-
 [writing_tool.connect_pins]
 self_check = "reload-verify"
 note = "Issue 86: pin_wiring plans the wires of pin-to-pin connections on a copy of the sheet's tree through sheet_editing.run (staged check that only the reported wires, junctions and labels were added; kicad-cli netlist before and after on scratch copies: every requested pair on one net or write_not_verified, no unrequested merge or named-net join unless allowed), and only then saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
@@ -1462,20 +1399,6 @@ proof = [
     "tests/test_silk_minimums.py::test_corrupting_writer_is_caught_by_reload_verification",
 ]
 note = "Checkpoint module."
-
-[writing_tool.confirm_remove_graphic_items]
-self_check = "reload-verify"
-proof = [
-    "tests/test_pcb_editing.py::test_confirm_detects_partial_removal_failure",
-    "tests/test_pcb_editing.py::test_confirm_detects_count_drift_as_corruption",
-]
-note = "Fresh PCB.load, every target uuid gone, per-tag counts exact."
-
-# --------------------------------------------------------------------------------------------
-# Tools not annotated read-only that write no KiCad file: the reason, and every write or commit
-# site (raw write, high-level save, rename, copy, --save-board) the tool reaches through the
-# static call graph, as "file | function | kind". These tools may reach no high-level save and
-# no kicad_file raw write; a new reached site fails until it is listed here, for the reviewer.
 
 [not_a_file_writer.list_toolsets]
 reason = "Meta tool, no annotations; lists toolsets."

@@ -10,7 +10,7 @@ from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
 from boardproof import placement_anchor, write_layer
-from tests.test_courtyard_hull import _fns, _raw_xs, c1206
+from tests.test_courtyard_hull import _fns, c1206
 
 
 def _board(tmp_path: Path) -> str:
@@ -52,15 +52,6 @@ def test_hull_covers_the_primitives_of_a_custom_pad(tmp_path: Path) -> None:
     assert moved[2] == pytest.approx(30 + 1.585 + 3.0, abs=1e-6)  # box_at takes a page position
 
 
-def test_pack_spaces_by_the_custom_pad_reach(tmp_path: Path) -> None:
-    path = _board(tmp_path)
-    _make_custom(path, "C1", POLY)
-    assert _fns()["pack_footprints_densely"](path, ["C1", "C2"], min_clearance_mm=0.2, acknowledge_unreadable_rules=True)["status"] in ("ok", "partial")
-    xs = _raw_xs(path)
-    # C1's reach to the right is 1.585 + 3.0 beyond its origin, C2's hull starts 2.335 left of its origin
-    assert xs["C2"] - xs["C1"] == pytest.approx(1.585 + 3.0 + 2.335 + 0.2, abs=1e-3)
-
-
 def test_an_unmeasurable_custom_pad_is_refused_for_its_own_reference(tmp_path: Path) -> None:
     path = _board(tmp_path)
     root = write_layer.load(path)  # in memory only: KiCad would not load this pad
@@ -80,9 +71,11 @@ def test_an_unmeasurable_footprint_does_not_refuse_unrelated_references(tmp_path
     write_layer.save(root, path)
     parts = placement_anchor.read_parts(write_layer.load(path), {"C1", "C2"})
     assert [p.reference for p in parts] == ["C1", "C2"]
-    assert _fns()["align_footprints"](path, ["C1", "C2"], "y", "min")["status"] == "ok"
-    refused = _fns()["align_footprints"](path, ["C2", "C3"], "y", "min")
-    assert refused["code"] == "footprint_unmeasurable"
+    placed = _fns()["place_footprints"](path, [{"reference": "C1", "x": 10.0, "y": 10.0}])
+    assert placed["status"] == "ok" and placed["moved_count"] == 1, placed
+    assert placed["collision_check"] == "not_measured" and "C3" in placed["collision_reason"], placed
+    refused = _fns()["propose_autoplacement"](path, ["C2", "C3"])
+    assert refused["status"] == "error" and refused["code"] == "unreadable_geometry" and "C3" in str(refused), refused
 
 
 def _rot(origin: tuple[float, float], angle_deg: float, local: tuple[float, float]) -> tuple[float, float]:

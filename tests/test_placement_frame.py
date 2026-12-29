@@ -29,9 +29,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 RULE_BBOX = "min corner of the Edge.Cuts bounding box (arc bulges and circles included)"
 RULE_NONE = "none: page origin (0,0)"
 COORDINATE_TOOLS = [
-    "place_footprints", "snap_footprints_to_grid", "propose_autoplacement",
+    "place_footprints", "propose_autoplacement",
 ]
-RELATIVE_TOOLS = ["align_footprints", "distribute_footprints", "confirm_autoplacement"]
+RELATIVE_TOOLS = ["confirm_autoplacement"]
 REFUSAL = "the Edge.Cuts outline cannot be read exactly: use propose_board_outline to normalise the outline"
 
 
@@ -170,12 +170,6 @@ def test_relative_tools_do_not_tell_the_caller_to_pass_coordinates(fns: dict, na
     assert "relative" in text and "local positions" in text
 
 
-def test_snap_description_says_the_grid_is_anchored_at_the_outline_corner(fns: dict) -> None:
-    text = _flat(fns["snap_footprints_to_grid"].description)
-    assert "anchored at the outline corner" in text
-    assert "not on the editor's absolute grid unless the corner is" in text
-
-
 def test_the_skill_states_the_rule() -> None:
     text = _flat((REPO / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8"))
     assert RULE_TEXT in text
@@ -242,7 +236,6 @@ def test_outlines_the_reader_cannot_read_exactly_are_refused_and_move_nothing(
     before = board.read_bytes()
     for name, kwargs in (
         ("place_footprints", {"specs": [{"reference": "R1", "x": 10.0, "y": 5.0}]}),
-        ("snap_footprints_to_grid", {"refs": ["R1"], "grid_mm": 1.0}),
         ("propose_autoplacement", {"refs": ["R1"]}),
     ):
         result = fns[name].fn(pcb_path=str(board), **kwargs)
@@ -342,11 +335,7 @@ def _assert_frame(result: dict) -> None:
 
 
 def test_every_tool_result_carries_origin_rule_and_frame(fns: dict, board: Path) -> None:
-    _assert_frame(fns["snap_footprints_to_grid"].fn(pcb_path=str(board), refs=["R1"], grid_mm=1.0))
-    _assert_frame(fns["align_footprints"].fn(pcb_path=str(board), refs=["R1", "D1"], axis="x", edge="min"))
-    _assert_frame(
-        fns["distribute_footprints"].fn(pcb_path=str(board), refs=["J1", "R1", "D1"], axis="x")
-    )
+    _assert_frame(_place(fns, board))
     proposal = fns["propose_autoplacement"].fn(pcb_path=str(board), refs=["R1"])
     _assert_frame(proposal)
     _assert_frame(fns["confirm_autoplacement"].fn(revision_token=proposal["revision_token"]))
@@ -354,22 +343,11 @@ def test_every_tool_result_carries_origin_rule_and_frame(fns: dict, board: Path)
 
 def test_error_and_incomplete_results_carry_the_frame_too(fns: dict, board: Path) -> None:
     for result in (
-        fns["align_footprints"].fn(pcb_path=str(board), refs=["R1", "NOPE"], axis="x", edge="min"),
-        fns["distribute_footprints"].fn(pcb_path=str(board), refs=["J1", "R1", "NOPE"], axis="x"),
-        fns["snap_footprints_to_grid"].fn(pcb_path=str(board), refs=["NOPE"], grid_mm=1.0),
+        fns["place_footprints"].fn(pcb_path=str(board), specs=[{"reference": "NOPE", "x": 1.0, "y": 1.0}]),
+        fns["propose_autoplacement"].fn(pcb_path=str(board), refs=["NOPE"]),
     ):
         assert result["status"] == "error"
         _assert_frame(result)
-
-
-def test_align_and_distribute_report_the_frame_when_the_outline_is_unusual(
-    fns: dict, board: Path
-) -> None:
-    text_on_edge_cuts(board)  # they work on relative positions, so they still run
-    aligned = fns["align_footprints"].fn(pcb_path=str(board), refs=["R1", "D1"], axis="x", edge="min")
-    assert aligned["status"] == "ok", aligned
-    assert aligned["origin_mm"] == [0.0, 0.0]
-    assert "NOT" in aligned["frame"]
 
 
 # -- rotation -----------------------------------------------------------------------------
@@ -393,7 +371,6 @@ def test_moving_without_a_rotation_keeps_the_existing_rotation(fns: dict, board:
 
 COORDINATE_CALLS = (
     ("place_footprints", lambda ref: {"specs": [{"reference": ref, "x": 10.0, "y": 5.0}]}),
-    ("snap_footprints_to_grid", lambda ref: {"refs": [ref], "grid_mm": 1.0}),
     ("propose_autoplacement", lambda ref: {"refs": [ref]}),
 )
 

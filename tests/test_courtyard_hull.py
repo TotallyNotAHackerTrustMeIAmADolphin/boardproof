@@ -209,18 +209,6 @@ def test_list_with_no_library_says_so(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- pack, align, distribute
 
 
-@pytest.fixture
-def board_with_wide_pads(tmp_path: Path) -> str:
-    fp = c1206(tmp_path / "C_1206.kicad_mod")
-    board = PCB.create(width=100.0, height=100.0)
-    board.add_footprint_from_file(fp, "C1", 10.0, 10.0)
-    board.add_footprint_from_file(fp, "C2", 20.0, 10.0)
-    board.add_footprint_from_file(fp, "C3", 40.0, 10.0)
-    path = tmp_path / "board.kicad_pcb"
-    write_layer.save_pcb(board, path)
-    return str(path)
-
-
 def _fns() -> dict:
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
@@ -234,35 +222,3 @@ def _raw_xs(path: str) -> dict[str, float]:
         ref = next(p for p in fp.find_all("property") if p.get_string(0) == "Reference").get_string(1)
         out[ref] = float(fp.find("at").values[0])
     return out
-
-
-def test_pack_keeps_the_pads_apart_not_only_the_courtyards(board_with_wide_pads: str) -> None:
-    result = _fns()["pack_footprints_densely"](board_with_wide_pads, ["C1", "C2", "C3"], min_clearance_mm=0.2, acknowledge_unreadable_rules=True)
-    assert result["status"] in ("ok", "partial"), result  # partial: a pad gap of exactly 0.2 mm reads 0.1999.. in the DRC
-    xs = _raw_xs(board_with_wide_pads)
-    # a pitch of the pad hull (4.67) plus the clearance, never the 3.2 mm courtyard plus the clearance
-    assert xs["C2"] - xs["C1"] == pytest.approx(4.67 + 0.2, abs=1e-3)
-    assert xs["C3"] - xs["C2"] == pytest.approx(4.67 + 0.2, abs=1e-3)
-
-
-def test_align_uses_the_hull_edge(board_with_wide_pads: str) -> None:
-    path = board_with_wide_pads
-    root = write_layer.load(path)
-    fp = [c for c in root.children if not c.is_atom and c.name == "footprint"][1]
-    pad = fp.find_all("pad")[1]
-    pad.find("size").children[0] = _n(4.0)  # C2's second pad is 4 mm wide: its hull reaches 3.585 right of the origin
-    write_layer.save(root, path)
-    assert _fns()["align_footprints"](path, ["C1", "C2"], "x", "max")["status"] == "ok"
-    xs = _raw_xs(path)
-    assert xs["C1"] + 2.335 == pytest.approx(xs["C2"] + 1.585 + 2.0, abs=1e-3)
-
-
-def test_distribute_spaces_the_hull_centres(board_with_wide_pads: str) -> None:
-    path = board_with_wide_pads
-    root = write_layer.load(path)
-    fp = [c for c in root.children if not c.is_atom and c.name == "footprint"][1]
-    fp.find_all("pad")[1].find("size").children[0] = _n(5.5)  # C2's hull reaches 2 mm further right: its centre is 1 mm right of the origin
-    write_layer.save(root, path)
-    assert _fns()["distribute_footprints"](path, ["C1", "C2", "C3"], "x")["status"] == "ok"
-    xs = _raw_xs(path)
-    assert (xs["C2"] + 1.0) - xs["C1"] == pytest.approx(xs["C3"] - (xs["C2"] + 1.0), abs=1e-3)

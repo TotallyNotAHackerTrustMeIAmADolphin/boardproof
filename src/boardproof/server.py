@@ -995,7 +995,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "placement",
-            "PCB footprint placement: batch place/move, courtyard-accurate alignment/distribution/grid-snap/dense-packing, and a checkpointed autoplacement proposal",
+            "PCB footprint placement: batch place/move and lock, silkscreen texts, test points, and checkpointed placement proposals",
             placement_toolset.build,
         )
 

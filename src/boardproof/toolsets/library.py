@@ -1231,7 +1231,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Read-only list of the adopted footprints (the project's library, default lib/project_parts.pretty beside the "
             "board) whose courtyard does not enclose every pad: each entry names the footprint, the uncovered pad "
             "numbers, the courtyard box, the pads' box and the box a new adoption would set (pads plus 0.25 mm). "
-            "Such a footprint packs and aligns too tightly and gives shorting items or solder-mask bridges in DRC "
+            "Such a footprint is placed too closely to others and gives shorting items or solder-mask bridges in DRC "
             "with no courtyard overlap. Refuses a library_dir that is absolute or holds '..'. An unreadable footprint, or one with a pad "
             "whose copper cannot be measured (a padstack, an unknown token), makes the status incomplete (listed under "
             "unreadable, never as enclosed). Writes nothing; propose_courtyard_rewrite fixes the ones it lists."

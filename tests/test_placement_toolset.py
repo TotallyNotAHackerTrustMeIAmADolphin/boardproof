@@ -49,16 +49,9 @@ def test_build_registers_expected_tools():
     names = placement_toolset.build(mcp)
     assert set(names) == {
         "place_footprints",
-        "place_footprints_at_edge",
         "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
-        "propose_group_lock",
-        "confirm_group_lock",
-        "propose_move_group",
-        "confirm_move_group",
-        "propose_create_group",
-        "confirm_create_group",
         "move_reference_designators_to_layer",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
@@ -70,16 +63,10 @@ def test_build_registers_expected_tools():
         "confirm_board_title_block",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
-        "align_footprints",
-        "distribute_footprints",
-        "snap_footprints_to_grid",
-        "pack_footprints_densely",
         "propose_autoplacement",
         "confirm_autoplacement",
         "propose_placement_optimization",
         "confirm_placement_optimization",
-        "propose_remove_graphic_items",
-        "confirm_remove_graphic_items",
         "propose_decoupling_placement",
         "confirm_decoupling_placement",
         "propose_passive_placement",
@@ -125,108 +112,6 @@ def test_place_footprints_missing_library_id_reports_error(tmp_path):
     result = tools["place_footprints"](str(pcb_path), [{"reference": "U1", "x": 0, "y": 0}])
     assert result["status"] == "error"
     assert result["errors"]
-
-
-def test_align_footprints_min_edge_uses_real_courtyard(board_with_three_chips):
-    from kicad_tools.schema import PCB
-
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-
-    result = tools["align_footprints"](board_with_three_chips, ["R1", "R2", "R3"], "y", "min")
-    assert result["status"] == "ok", result
-    assert all(m["used_courtyard"] for m in result["moved"]), "0402 IPC footprint should have real courtyard graphics"
-
-    board = PCB.load(board_with_three_chips)
-    from kicad_tools.geometry.courtyard import _courtyard_polygon
-    from shapely.geometry import Polygon
-
-    min_ys = []
-    for ref in ["R1", "R2", "R3"]:
-        fp = board.get_footprint(ref)
-        poly = _courtyard_polygon(fp, "F", Polygon)
-        min_ys.append(poly.bounds[1])
-    assert min_ys[0] == pytest.approx(min_ys[1], abs=1e-6)
-    assert min_ys[1] == pytest.approx(min_ys[2], abs=1e-6)
-
-
-def test_align_footprints_center_axis_x(board_with_three_chips):
-    from kicad_tools.schema import PCB
-
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["align_footprints"](board_with_three_chips, ["R1", "R2", "R3"], "x", "center")
-    assert result["status"] == "ok"
-
-    board = PCB.load(board_with_three_chips)
-    xs = [board.get_footprint(r).position[0] for r in ["R1", "R2", "R3"]]
-    assert xs[0] == pytest.approx(xs[1], abs=1e-6)
-    assert xs[1] == pytest.approx(xs[2], abs=1e-6)
-
-
-def test_align_footprints_rejects_unknown_ref(board_with_three_chips):
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["align_footprints"](board_with_three_chips, ["R1", "R99"], "x", "center")
-    assert result["status"] == "error"
-
-
-def test_distribute_footprints_evenly_spaces_centers(board_with_three_chips):
-    from kicad_tools.schema import PCB
-
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["distribute_footprints"](board_with_three_chips, ["R1", "R2", "R3"], "x")
-    assert result["status"] == "ok", result
-
-    board = PCB.load(board_with_three_chips)
-    xs = [board.get_footprint(r).position[0] for r in ["R1", "R2", "R3"]]
-    gap1 = xs[1] - xs[0]
-    gap2 = xs[2] - xs[1]
-    assert gap1 == pytest.approx(gap2, abs=1e-6)
-
-
-def test_snap_footprints_to_grid(board_with_three_chips):
-    from kicad_tools.schema import PCB
-
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["snap_footprints_to_grid"](board_with_three_chips, ["R1", "R2", "R3"], 5.0)
-    assert result["status"] == "ok", result
-
-    board = PCB.load(board_with_three_chips)
-    for ref in ["R1", "R2", "R3"]:
-        x, y = board.get_footprint(ref).position
-        assert x % 5.0 == pytest.approx(0.0, abs=1e-6)
-        assert y % 5.0 == pytest.approx(0.0, abs=1e-6)
-
-
-def test_snap_footprints_to_grid_rejects_nonpositive_grid(board_with_three_chips):
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["snap_footprints_to_grid"](board_with_three_chips, ["R1"], 0.0)
-    assert result["status"] == "error"
-
-
-def test_pack_footprints_densely_produces_collision_free_result(board_with_three_chips):
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-
-    align_result = tools["align_footprints"](board_with_three_chips, ["R1", "R2", "R3"], "y", "center")
-    assert align_result["status"] == "ok"
-
-    result = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"], min_clearance_mm=0.2, acknowledge_unreadable_rules=True)
-    # no .kicad_pro: the board rules are unknown, so it packs only when asked and no pair is checked (issues 378, 656)
-    assert result["status"] == "partial", result
-    assert result["not_checked_count"] == 2
-    assert result["post_pack_violation_count"] == 0
-
-
-def test_pack_footprints_densely_rejects_single_ref(board_with_three_chips):
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["pack_footprints_densely"](board_with_three_chips, ["R1"])
-    assert result["status"] == "error"
 
 
 def test_move_reference_designators_to_layer(board_with_three_chips):

@@ -287,10 +287,6 @@ def test_an_unreadable_lock_state_refuses_instead_of_meaning_no_locks(tmp_path, 
     monkeypatch.setattr(write_layer, "load", boom)
     calls = {
         "place_footprints": (str(pcb), [{"reference": "R1", "x": 1.0, "y": 1.0}]),
-        "align_footprints": (str(pcb), ["R1", "R2"], "y", "center"),
-        "distribute_footprints": (str(pcb), ["R1", "R2", "R3"], "x"),
-        "snap_footprints_to_grid": (str(pcb), ["R1"], 2.54),
-        "pack_footprints_densely": (str(pcb), ["R1", "R2"]),
         "propose_placement_optimization": (str(pcb),),
     }
     for name, args in calls.items():
@@ -422,25 +418,14 @@ def test_a_proposal_for_a_part_rotated_since_is_stale(tmp_path, chips, tools):
 # --------------------------------------------------------------------------- edge planning guards
 
 
-def test_a_reference_in_two_specs_is_a_duplicate(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
-    before = pcb.read_bytes()
-    result = tools["place_footprints_at_edge"](str(pcb), [
-        {"reference": "J1", "edge": "left"}, {"reference": "J1", "edge": "right"}])
-    assert result["status"] == "error" and result["problems"][0]["code"] == "duplicate_reference", result
-    assert pcb.read_bytes() == before
-
-
 def test_two_footprints_with_one_reference_are_ambiguous(tmp_path, chips, tools):
     pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30), ("J1", "1206", 60, 30)])
     before = pcb.read_bytes()
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left"}])
-    assert result["status"] == "error" and result["problems"][0]["code"] == "ambiguous_reference", result
-    assert pcb.read_bytes() == before
     result = tools["lock_footprints"](str(pcb), ["J1"])
     assert result["code"] == "ambiguous_reference", result
     result = tools["propose_autoplacement"](str(pcb), ["J1"])
     assert result["code"] == "ambiguous_reference", result
+    assert pcb.read_bytes() == before
 
 
 def test_a_single_gr_rect_outline_is_accepted(tmp_path, chips, tools):
@@ -457,9 +442,6 @@ def test_a_single_gr_rect_outline_is_accepted(tmp_path, chips, tools):
     write_layer.save(root, pcb)
     rect, problem = pa.outline_rect(_root(pcb))
     assert problem is None and rect.box == pytest.approx((x0, y0, x1, y1))
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "right", "offset_mm": 2.0}])
-    assert result["status"] == "ok", result
-    assert x1 - _raw_courtyard(pcb, "J1")[2] == pytest.approx(2.0, abs=1e-6)
     assert BOARD_W == x1 - x0
 
 
@@ -476,13 +458,19 @@ def _swap_set_at(monkeypatch, after):
     monkeypatch.setattr(pa, "_set_at", wrong)
 
 
+def _move_j1(pcb) -> None:
+    """``write_positions`` on J1, 3 mm to the left: the pose writer whose self-check the next tests feed."""
+    part = next(p for p in pa.read_parts(write_layer.load(pcb)) if p.reference == "J1")
+    pa.write_positions(pcb, {"J1": (part.at[0] - 3.0, part.at[1])})
+
+
 def test_tree_compare_alone_fires_when_a_neighbouring_node_is_corrupted(tmp_path, chips, tools, monkeypatch):
     """The position, angle and lock checks cannot see this: a node other than the footprint changed."""
     pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
     before = pcb.read_bytes()
     _corrupt_write(monkeypatch, lambda text: text.replace('(generator "kicad_tools")', '(generator "other")', 1))
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left", "offset_mm": 3.0}])
-    assert result.get("ok") is False and result["code"] == "write_not_verified", result
+    with pytest.raises(pa.NotVerified):
+        _move_j1(pcb)
     assert pcb.read_bytes() == before
 
 
@@ -490,8 +478,8 @@ def test_position_check_alone_fires_when_the_edit_itself_is_wrong(tmp_path, chip
     pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
     before = pcb.read_bytes()
     _swap_set_at(monkeypatch, lambda node, x, y: write_layer.set_number(node.find("at"), 0, x + 0.5))
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left", "offset_mm": 3.0}])
-    assert result.get("ok") is False and result["code"] == "write_not_verified", result
+    with pytest.raises(pa.NotVerified):
+        _move_j1(pcb)
     assert pcb.read_bytes() == before
 
 
@@ -499,9 +487,9 @@ def test_angle_check_alone_fires_when_the_edit_turns_the_part(tmp_path, chips, t
     pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30, 90.0)])
     before = pcb.read_bytes()
     _swap_set_at(monkeypatch, lambda node, x, y: write_layer.set_number(node.find("at"), 2, 0))
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left", "offset_mm": 3.0}])
-    assert result.get("ok") is False and result["code"] == "write_not_verified", result
-    assert "angle or lock" in " ".join(result["mismatches"])
+    with pytest.raises(pa.NotVerified) as refused:
+        _move_j1(pcb)
+    assert "angle or lock" in " ".join(refused.value.mismatches)
     assert pcb.read_bytes() == before
 
 
@@ -520,25 +508,9 @@ def test_lock_check_alone_fires_when_the_edit_locks_the_part(tmp_path, chips, to
         return real_save(path, both, check, needed)
 
     monkeypatch.setattr(pa, "save_footprint_edits", locking)
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left", "offset_mm": 3.0}])
-    assert result.get("ok") is False and result["code"] == "write_not_verified", result
-    assert "angle or lock" in " ".join(result["mismatches"])
-    assert pcb.read_bytes() == before
-
-
-def test_gap_check_alone_fires_when_the_plan_is_wrong(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
-    before = pcb.read_bytes()
-    real = pa.edge_target
-
-    def off(box, rect, edge, offset, along):
-        dx, dy = real(box, rect, edge, offset, along)
-        return dx + 0.5, dy
-
-    monkeypatch.setattr(pa, "edge_target", off)
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "left", "offset_mm": 3.0}])
-    assert result.get("ok") is False and result["code"] == "write_not_verified", result
-    assert "from the left edge" in " ".join(result["mismatches"])
+    with pytest.raises(pa.NotVerified) as refused:
+        _move_j1(pcb)
+    assert "angle or lock" in " ".join(refused.value.mismatches)
     assert pcb.read_bytes() == before
 
 

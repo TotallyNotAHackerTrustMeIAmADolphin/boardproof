@@ -1,5 +1,4 @@
-"""Short default answers of align_footprints, distribute_footprints, snap_footprints_to_grid,
-place_footprints_at_edge, the nets block of add_symbols and confirm_schematic_import (GitHub issue 261,
+"""Short default answers of the nets block of add_symbols and confirm_schematic_import (GitHub issue 261,
 follow-up of 230): the first 20 items and counts by default, every item with ``detail=true``; what a caller
 decides on (locked_skipped, not_measured, refusals, the existing-connectivity lists) is never behind it."""
 
@@ -9,92 +8,13 @@ import json
 from pathlib import Path
 
 import pytest
-from mcp.server.mcpserver import MCPServer
 
-from boardproof import output_detail, schematic_import, write_layer
-from boardproof.sourcing.footprint_gen import generate_footprint
-from boardproof.toolsets import placement as placement_toolset
+from boardproof import output_detail, schematic_import
 from boardproof.toolsets import schematic as schematic_toolset
 
 BOUNDARY = [(0, False), (20, False), (21, True)]
-N = 150
-
-
-@pytest.fixture
-def chip(tmp_path) -> Path:
-    result = generate_footprint("chip", str(tmp_path / "0402.kicad_mod"), size="0402")
-    assert result["status"] == "ok", result
-    return Path(result["path"])
-
-
-@pytest.fixture
-def big_board(tmp_path, chip) -> str:
-    from kicad_tools.schema import PCB
-
-    board = PCB.create(width=300.0, height=300.0)
-    for i in range(N):
-        board.add_footprint_from_file(chip, f"R{i + 1}", 10.0 + (i % 15) * 15.0, 10.0 + (i // 15) * 15.0)
-    (tmp_path / "proj").mkdir()
-    path = tmp_path / "proj" / "big.kicad_pcb"
-    write_layer.save_pcb(board, path)
-    return str(path)
-
-
-@pytest.fixture
-def tools() -> dict:
-    mcp = MCPServer("test")
-    placement_toolset.build(mcp)
-    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
 def _refs(n: int) -> list[str]:
     return [f"R{i + 1}" for i in range(n)]
-
-
-@pytest.mark.parametrize("tool,extra", [("align_footprints", {"axis": "x", "edge": "min"}),
-                                       ("distribute_footprints", {"axis": "x"}),
-                                       ("snap_footprints_to_grid", {"grid_mm": 0.5})])
-@pytest.mark.parametrize("n", [3, 20, 21])
-def test_moved_boundary_20_21(big_board, tools, tool, extra, n) -> None:
-    refs = _refs(n)
-    out = tools[tool](big_board, refs, **extra)
-    assert out["status"] == "ok", out
-    assert out["moved_count"] == n and len(out["moved"]) == min(n, 20) and out.get("moved_truncated", False) is (n > 20)
-    full = tools[tool](big_board, refs, detail=True, **extra)
-    assert len(full["moved"]) == n and "moved_truncated" not in full
-    assert out["locked_skipped"] == full["locked_skipped"] == []
-
-
-def test_zero_moved_has_a_count(big_board, tools) -> None:
-    tools["lock_footprints"](big_board, _refs(3))
-    out = tools["align_footprints"](big_board, _refs(3), axis="x", edge="min")
-    assert out["moved"] == [] and out["moved_count"] == 0 and out["locked_skipped"] == _refs(3)
-
-
-def test_locked_skipped_is_never_cut(big_board, tools) -> None:
-    tools["lock_footprints"](big_board, _refs(30)[1:])
-    out = tools["snap_footprints_to_grid"](big_board, _refs(30), grid_mm=0.5)
-    assert out["locked_skipped"] == _refs(30)[1:] and len(out["locked_skipped"]) == 29
-
-
-def test_edge_default_cut_and_detail(big_board, tools) -> None:
-    specs = [{"reference": r, "edge": "top", "offset_mm": 1.0, "along_mm": 10.0 + 11.0 * i} for i, r in enumerate(_refs(25))]
-    out = tools["place_footprints_at_edge"](big_board, specs)
-    if out["status"] == "error" and out.get("code") == "no_outline":
-        pytest.skip("fixture has no outline")
-    assert out["status"] == "ok", out
-    assert len(out["moved"]) == 20 and out["moved_count"] == 25 and out["moved_truncated"] is True
-    full = tools["place_footprints_at_edge"](big_board, specs, detail=True)
-    assert len(full["moved"]) == 25 and "moved_truncated" not in full
-
-
-def test_registered_text_names_detail() -> None:
-    mcp = MCPServer("t")
-    placement_toolset.build(mcp)
-    by = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    for name in ("align_footprints", "distribute_footprints", "snap_footprints_to_grid", "place_footprints_at_edge"):
-        assert "detail=true" in by[name].description and "moved_count" in by[name].description, name
-        assert by[name].parameters["properties"]["detail"]["default"] is False
 
 
 # --- add_symbols nets block ------------------------------------------------------------------------------------------

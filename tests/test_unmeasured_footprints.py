@@ -15,12 +15,17 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import group_edit, placement_anchor, raw_geometry, write_layer
+from boardproof import placement_anchor, raw_geometry, write_layer
 from boardproof.toolsets import placement as placement_toolset
-from tests.test_board_groups import FIXTURES, _fp_uuids, _group
-from tests.test_group_edit import _ats, _fp
+from tests.test_board_groups import FIXTURES
 
-PAIR = "dddddddd-0000-4000-8000-000000000001"
+def _fp(root, ref):
+    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == ref)
+
+
+def _ats(pcb: Path) -> dict[str, list]:
+    root = write_layer.load(pcb)
+    return {raw_geometry.reference_of(f): [float(v) for v in f.find("at").values] for f in root.children if not f.is_atom and f.name == "footprint"}
 
 
 @pytest.fixture
@@ -30,7 +35,6 @@ def board(tmp_path: Path) -> Path:
     for suffix in (".kicad_pcb", ".kicad_pro"):
         shutil.copy(FIXTURES / f"simple_led{suffix}", dest / f"simple_led{suffix}")
     pcb = dest / "simple_led.kicad_pcb"
-    ids = _fp_uuids(pcb)
     root = write_layer.load(pcb)
     logo = write_layer.parse_string(write_layer.serialise(_fp(root, "R1")))
     logo.children[:] = [
@@ -44,7 +48,6 @@ def board(tmp_path: Path) -> Path:
         if not c.is_atom and c.name in ("property", "fp_text") and str(c.children[0].value).lower() == "reference":
             c.children[1] = write_layer.string("LOGO1")
     root.append(logo)
-    root.append(_group("pair", PAIR, [ids["R1"], ids["D1"]]))
     write_layer.save(root, pcb)
     assert not placement_anchor.read_parts(write_layer.load(pcb), {"R1"}) == []
     with pytest.raises(raw_geometry.RawGeometryError):
@@ -56,25 +59,6 @@ def _tools() -> dict:
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-def test_move_group_succeeds_and_names_the_logo(board: Path, tmp_path: Path) -> None:
-    before = _ats(board)
-    found = group_edit.propose_move_group(board, ["pair"], 1.0, 2.0, tmp_path / "out")
-    assert found["status"] == "proposed" and found["not_measured"] == ["LOGO1"], found
-    result = group_edit.confirm_move_group(board, found["revision_token"])
-    assert result["status"] == "moved", result
-    after = _ats(Path(result["output_pcb"]))
-    assert after["R1"][:2] == [before["R1"][0] + 1.0, before["R1"][1] + 2.0]
-    assert after["LOGO1"] == before["LOGO1"]
-
-
-def test_a_group_member_without_shape_is_refused_not_moved(board: Path, tmp_path: Path) -> None:
-    root = write_layer.load(board)
-    root.append(_group("logos", "dddddddd-0000-4000-8000-000000000009", [raw_geometry.direct_uuid(_fp(root, "LOGO1"))]))
-    write_layer.save(root, board)
-    found = group_edit.propose_move_group(board, ["logos"], 1.0, 0.0, tmp_path / "out")
-    assert found["status"] == "refused" and "LOGO1" in found["refused"][0]["reason"], found
 
 
 def test_write_positions_moves_others_reports_the_logo_and_refuses_to_move_it(board: Path) -> None:
@@ -113,11 +97,6 @@ def test_a_lock_of_the_logo_is_refused_and_writes_nothing(board: Path) -> None:
     assert placement_anchor.write_lock_state(board, {"R1": True}) == {"changed": 1, "not_measured": ["LOGO1"]}
 
 
-def test_the_edge_tool_lists_the_logo(board: Path) -> None:
-    out = _tools()["place_footprints_at_edge"](str(board), [{"reference": "R1", "edge": "left", "offset_mm": 1.0}])
-    assert out["status"] == "ok" and out["not_measured"] == ["LOGO1"], out
-
-
 def test_a_logo_without_reference_is_named_by_its_lib_id_never_by_a_bare_id(board: Path) -> None:
     root = write_layer.load(board)
     for c in _fp(root, "LOGO1").children:
@@ -134,7 +113,7 @@ def test_the_not_measured_text_is_in_the_tool_descriptions() -> None:
     placement_toolset.build(mcp)
     tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
     sentence = "is listed under not_measured and left out of the collision check; that check says nothing about it."
-    for name in ("place_footprints_at_edge", "propose_autoplacement", "confirm_autoplacement"):
+    for name in ("propose_autoplacement", "confirm_autoplacement"):
         text = tools[name].description
         assert text.count(sentence) == 1 and "neither courtyard nor pad" in text, name
     for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):

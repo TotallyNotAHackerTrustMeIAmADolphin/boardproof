@@ -212,44 +212,6 @@ def test_the_values_for_new_items_are_passed_on_and_refuse_nothing(tools: Any, b
     assert tools("propose_fab_rules")(str(board), "jlcpcb")["status"] == "proposed"
 
 
-def test_packing_still_asks_for_the_clearances_only(tools: Any, board: Path) -> None:
-    _set(board, "board.design_settings.rules.min_track_width", 26)  # says nothing about a clearance
-    from kicad_tools.schema import PCB
-
-    model = PCB.load(board)
-    [pair] = placement._pack_pairs(board, model, [f.reference for f in model.footprints][:2], 0.1)
-    assert (pair["checked"], pair["clearance_mm"]) == (True, 0.6)
-
-
-@pytest.mark.parametrize("fault", ["the keys of the nets", "no nets"])
-def test_packing_moves_nothing_when_its_own_lookup_fails(
-    tools: Any, board: Path, fault: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Issue 612 changed the keys: the KeyError read as "board rules unreadable" and the parts moved to the caller's floor."""
-    from kicad_tools.schema import PCB
-
-    nets = {"by another key": set()} if fault == "the keys of the nets" else {}
-    monkeypatch.setattr(verification, "_footprint_nets", lambda *_a: nets)
-    before = board.read_bytes()
-    result = tools("pack_footprints_densely")(str(board), [f.reference for f in PCB.load(board).footprints][:2])
-    assert result["status"] == "incomplete" and "moved" not in result and "nothing was moved" in result["reason"]
-    assert "unreadable" not in result["reason"] and board.read_bytes() == before
-    assert ("KeyError" if nets else "could not be resolved to net classes") in result["reason"]
-
-
-def test_packing_keeps_to_the_class_clearance_beside_an_unreadable_rules_file(board: Path) -> None:
-    from kicad_tools.schema import PCB
-
-    # broken on purpose; a test-local .kicad_dru under tmp_path is the tolerated exception of P2
-    write_layer.save_bytes(b"(version 1", board.with_suffix(".kicad_dru"), verify=lambda _p: None)
-    model = PCB.load(board)
-    refs = [f.reference for f in model.footprints][:2]
-    with pytest.raises(placement._RulesUnreadable, match="kicad_dru"):
-        placement._pack_pairs(board, model, refs, 0.1)
-    [pair] = placement._pack_pairs(board, model, refs, 0.1, True)
-    assert (pair["checked"], pair["clearance_mm"]) == (False, 0.6) and "board rules unreadable" in pair["reason"]
-
-
 def _repository_projects() -> list[Path]:
     root = Path(__file__).parents[1]
     faulty = root / "tests/fixtures/issue643_cases/C07/C07.kicad_pro"  # a class clearance that is a text, on purpose

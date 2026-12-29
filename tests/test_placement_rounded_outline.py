@@ -212,26 +212,6 @@ def test_a_radius_over_half_the_shorter_side_is_refused(tmp_path):
 # --------------------------------------------------------------------------- the tools
 
 
-def test_edge_placement_in_a_rounded_corner_is_refused_and_writes_nothing(tmp_path, tools):
-    pcb = _rounded(tmp_path, 10.0)
-    before = pcb.read_bytes()
-    refused = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "top", "offset_mm": 0.0, "along_mm": 2.5}])
-    assert refused["status"] == "error", refused
-    assert any(p["code"] == "in_cutout" for p in refused.get("problems", refused.get("errors", []))) or refused.get("code") == "in_cutout", refused
-    assert pcb.read_bytes() == before
-    ok = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "top", "offset_mm": 0.0, "along_mm": 25.0}])
-    assert ok["status"] == "ok", ok
-
-
-def test_edge_placement_still_works_on_a_rounded_rectangle_away_from_the_corners(tmp_path, tools):
-    pcb = _rounded(tmp_path, 4.0)
-    result = tools["place_footprints_at_edge"](
-        str(pcb), [{"reference": "R1", "edge": "right", "offset_mm": 1.0}, {"reference": "C1", "edge": "left", "offset_mm": 1.0}])
-    assert result["status"] == "ok", result
-
-
 def test_autoplacement_keeps_parts_out_of_the_rounded_corners(tmp_path, tools):
     refs = ["C1", "R1", "D1"]
 
@@ -286,7 +266,7 @@ def test_the_circle_only_outline_stays_refused(tmp_path, tools):
         SExp.list("fill", write_layer.symbol("no")), SExp.list("layer", "Edge.Cuts"), SExp.list("uuid", str(uuid.uuid4())))])
     outline, problem = placement_anchor.outline_rect(write_layer.load(pcb))
     assert outline is None and problem
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "R1", "edge": "left"}])
+    result = tools["propose_autoplacement"](str(pcb), ["R1"])
     assert result["status"] == "error" and result["code"] == "outline_not_rectangular", result
 
 
@@ -406,8 +386,6 @@ def _descriptions() -> dict[str, str]:
 
 def test_the_tool_descriptions_state_the_rounded_corners_and_the_slot_refusal():
     d = _descriptions()
-    assert "its corners optionally rounded by quarter arcs" in d["place_footprints_at_edge"]
-    assert "overlap a slot or a rounded corner (in_cutout)" in d["place_footprints_at_edge"]
     assert "its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles" in d["propose_autoplacement"]
     assert "overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written" in d["place_footprints"]
 
@@ -416,7 +394,6 @@ def test_the_docstrings_state_the_same():
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
     doc = {t.name: (t.fn.__doc__ or "") for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    assert "each corner optionally replaced by a quarter-circle gr_arc" in doc["place_footprints_at_edge"]
     assert "would overlap a slot or a rounded corner of the outline is refused as in_cutout" in " ".join(doc["place_footprints"].split())
     assert "rounded corners and slots are obstacles" in " ".join(doc["propose_autoplacement"].split())
 
@@ -595,8 +572,6 @@ def test_a_corner_split_into_two_arcs_is_refused_by_every_placement_tool(tmp_pat
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 1.0, "y": 1.0}])  # inside the cut-away corner
     assert result["status"] == "error" and result["code"] == "outline_arcs_unreadable", result
     assert "several arcs" in result["reason"] and pcb.read_bytes() == before
-    edge = tools["place_footprints_at_edge"](str(pcb), [{"reference": "R1", "edge": "left"}])
-    assert edge["status"] == "error", edge
     auto = tools["propose_autoplacement"](str(pcb), ["R1"])
     assert auto["status"] == "error", auto
     assert pcb.read_bytes() == before
@@ -671,7 +646,6 @@ def test_a_lines_only_l_shape_refuses_place_footprints(tmp_path, tools):
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": L_MISSING[0], "y": L_MISSING[1]}])
     assert result["status"] == "error" and result["code"] == "outline_not_rectangular", result
     assert pcb.read_bytes() == before
-    assert tools["place_footprints_at_edge"](str(pcb), [{"reference": "R1", "edge": "left"}])["code"] == "outline_not_rectangular"
 
 
 def test_an_l_shaped_gr_poly_refuses_and_a_rectangular_one_is_accepted(tmp_path, tools):
