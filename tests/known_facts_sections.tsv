@@ -13,8 +13,8 @@
 -	b4cda1d41b09f737	- **Rule loosening since the pin (issue 481, `rule_loosening.py`).** `
 -	cc3dfc9c9fb01eb5	- **A connected server picks up changed source by itself (issue 564, `
 -	15a264ff3b740911	- **A tool called with a missing, unknown or wrong argument gets a hin
--	d0c5fc0a7eec30f2	- **An object a tool takes is checked by one module, `spec_check.py` (
--	1fffbe2de8bae287	- **The server's worker runs in Python's UTF-8 mode (issue 627).** `ki
+-	c0f5e35d1b8cd4e5	- **An object a tool takes is checked by one module, `spec_check.py` (
+-	01177359d8a6906c	- **The server's worker runs in Python's UTF-8 mode (issue 627).** `ki
 -	ead5f875c56bab61	- **A bare `Error executing tool <name>` is a crash whose cause the an
 -	2792f5120974a450	- **Three errors reached the client with no usable reason (issue 647; 
 -	927cf02ccfdd30c5	- **Repeated kicad-cli runs in the test suite: upgrades repeat, netlis
@@ -30,7 +30,7 @@
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	1d651032698cd0d3	- **Hierarchical schematics.** Resaving a subsheet through the high-le
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	1924d1ca4ae6a085	- **`PCB.from_schematic()`** without a resolvable `kicad-cli` falls ba
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	efecf1d673396c64	- **Parsing gaps.** Slotted pads `(drill oval W H)` parse as drill 0, 
-**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	40c5f5ab97be78ae	- **Smaller defects.** The ratsnest (`get_unrouted_nets`) reports nets
+**`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	ea3097a29d56dd52	- **Smaller defects.** `kicad_tools`' ratsnest reports nets as unroute
 **`kicad_tools` (v0.20.x until build ticket 42; v0.23.0 until build ticket 71; v0.24.0 since)**	5746f292fa34dec0	- **DSN/SES, six bugs (no longer on our path).** KiCad 8+ `(property "
 **KiCadRoutingTools**	58e85dbb8d5c746c	- **Minimum version 0.23.7 (issue 263, from the decision of issue 5).*
 **KiCadRoutingTools**	98a4d8c03e4df582	- MIT. The CLI has no `pcbnew` dependency and ships a prebuilt Rust bi
@@ -62,9 +62,6 @@
 **KiCad / `kicad-cli` 10.0.5**	29c70c90b1686115	- **SVG export** needs `--mode-multi` and a non-empty `--layers`.
 **KiCad / `kicad-cli` 10.0.5**	27c11b3aa113b63e	- **IPC API.** In KiCad 10 it serves the PCB editor; on the KiCad 11 n
 **KiCad / `kicad-cli` 10.0.5**	f18e504f0c2266ab	- **Fine-pitch rules.** A 0.4 mm-pitch VQFN cannot take a 0.2 mm track
-**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	e2422deabf65c026	- `wrdata` with several vectors writes one column group per vector, ea
-**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	b6e15ba43e8f75ca	- For `op`, the first column of a group is not a sweep variable (a div
-**ngspice (spice-simulation build ticket 02, real ngspice-47, 2026-10-28)**	c9a90692c4d13505	- An unknown vector (`v(nosuch)`) prints `Error: no such vector nosuch
 **Sourcing and fab data**	ecfc0bed57c28611	- LCSC sits behind Akamai Bot Manager and answers with an HTTP 200 car
 **Sourcing and fab data**	c850453cfe7b4d6e	- JLCPCB has three tiers: Basic, Preferred (no fee for Economic PCBA) 
 **This project's own tools (open silent failures)**	b65fc076ea5de129	- ~~`place_footprints` resets rotation to 0 when a spec omits it (P3-0
@@ -347,7 +344,7 @@
 ### Decoupling placement check (issue 26, formerly build ticket 115)	0bb0b394e4bac9f4	- **A thread that waits on standard input can stop the import of numpy
 ### Decoupling placement check (issue 26, formerly build ticket 115)	a1b115c9924bf353	- **`report_sense_pairs` (verification toolset, read-only, issue 309; 
 ### Decoupling placement check (issue 26, formerly build ticket 115)	ea5c5ab9cd3e5298	- **`compare_drc_results` (verification toolset, read-only, issue 311;
-### Decoupling placement check (issue 26, formerly build ticket 115)	54a5b05ebd34c231	- **A write judged by a DRC before and after it (issues 604 and 574; `
+### Decoupling placement check (issue 26, formerly build ticket 115)	8ad0036b32d50f84	- **A write judged by a DRC before and after it (issues 604 and 574; `
 ### Decoupling placement check (issue 26, formerly build ticket 115)	29cf07b791426f51	- **What decides the size of a via, and what a via does to a dropped f
 ### Decoupling placement check (issue 26, formerly build ticket 115)	7bb17abf11bcba8b	- **KiCad drops a zone clearance that is too large without a word (iss
 ### Decoupling placement check (issue 26, formerly build ticket 115)	191c5a7daa599eed	- **A zone without fill can be a complete refill (issue 634; kicad-cli
