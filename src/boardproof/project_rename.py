@@ -631,10 +631,13 @@ def _propose(path: str, new_name: Any) -> dict[str, Any]:
     if isinstance(path, str) and path:  # anything else is refused by name by the plan
         given = Path(path)
         folder = given if given.is_dir() else given.parent
-        if any(folder.glob("*.kicad_pro")):
-            if verify_board._directory_size(folder) > verify_board._MAX_COPY_BYTES:  # before every file of it is hashed
-                raise _refuse("copy_failed", "the project folder is too large to copy for the check; nothing was written")
-            checkpoint.mark_tree(folder)
+        try:
+            if any(folder.glob("*.kicad_pro")):
+                if verify_board._directory_size(folder) > verify_board._MAX_COPY_BYTES:  # before every file of it is hashed
+                    raise _refuse("copy_failed", "the project folder is too large to copy for the check; nothing was written")
+                checkpoint.mark_tree(folder)
+        except OSError as exc:
+            raise _refuse("copy_failed", f"the project could not be copied for the check ({exc}); nothing was written") from exc
     plan = _make_plan(path, new_name)
     project = plan.folder / (plan.old + ".kicad_pro")
     payload: dict[str, Any] = {"new": plan.new}

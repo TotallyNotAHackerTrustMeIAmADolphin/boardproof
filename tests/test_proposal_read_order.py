@@ -166,3 +166,15 @@ def test_a_rename_of_a_project_over_the_size_limit_is_refused_before_it_is_hashe
     result = project_rename.propose_rename_project(str(pcb.parent), "other")
     assert result["ok"] is False and result["code"] == "copy_failed", result
     assert names == []
+
+
+@pytest.mark.parametrize("fails", [(verify_board, "_directory_size"), (checkpoint, "mark_tree")], ids=["size", "hashing"])
+def test_a_project_folder_that_cannot_be_read_refuses_the_rename_by_name(tmp_path: Path, monkeypatch, fails) -> None:
+    pcb = _any_board(tmp_path / "proj")
+
+    def denied(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(*fails, denied)
+    result = project_rename.propose_rename_project(str(pcb.parent), "other")
+    assert result["ok"] is False and result["code"] == "copy_failed" and "denied" in result["reason"], result
