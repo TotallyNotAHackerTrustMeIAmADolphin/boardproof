@@ -83,7 +83,7 @@ A numbered entry in the "Decisions" section of docs/ARCHITECTURE.md, for example
 _Avoid_: ADR, RFC
 
 **Protocol N**:
-The version of the frozen plan by which a ladder rung is measured (`src/boardproof/autonomy_protocol.json`): attempts, levers, policies and what counts as official. Results are comparable only within one version. The current one is protocol 10.
+The version of the frozen plan by which a ladder rung is measured (`src/boardproof/autonomy_protocol.json`): attempts, levers, policies and what counts as official. Results are comparable only within one version. The current one is protocol 11.
 _Avoid_: test plan, benchmark
 
 **Official batch**:
@@ -99,7 +99,7 @@ The acceptance gate's verdict when the evidence is missing: a `kicad-cli` failur
 _Avoid_: partial pass, warning
 
 **`PASS (necked)`**:
-A label the rung runner gives an attempt since protocol 6 (build ticket 109). The board passed the gate, but it carries counted, forced necks: tracks narrower than their net class at a pad entry where the pad geometry leaves no room for the class width. It is a weaker statement than a plain `PASS` and is always labelled. Whether a neck counts as forced is the owner's open decision (build ticket 111): the first segment of each neck on rung 1 is 0.15 mm wide where the pad would allow 0.2 mm, and under a stricter reading the five Freerouting passes would all FAIL. `verify_board` itself returns only `PASS`, `FAIL` or `INCOMPLETE`.
+A label the rung runner gives an attempt since protocol 6 (build ticket 109). The board passed the gate, but it carries counted, forced necks: tracks narrower than their net class at a pad where no track or via of the class width can touch the pad and keep the clearance (proven since protocol 11, issue 768; earlier results were judged by a pad formula that does not show it). It does not claim that the neck has to be this long, that it could not be wider, or that a zone could not connect the pad. It is a weaker statement than a plain `PASS` and is always labelled. `verify_board` itself returns only `PASS`, `FAIL` or `INCOMPLETE`.
 _Avoid_: "PASS" for such a board without the label
 
 **Pour step**:

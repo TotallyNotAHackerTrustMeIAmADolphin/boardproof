@@ -30,16 +30,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, dru
+from boardproof import board_rules, dru, raw_geometry
 
 _SLACK_MM = 0.001  # taken off the needed distance: covers KiCad's DRC epsilon, and errs towards room
 _RESOLUTION_MM = 0.001  # half side of the smallest square searched; an undecided one is not a proof
 _MAX_SQUARES = 200_000
-
-
-def _has(node: Any, name: str) -> bool:
-    """A direct child only: ``find`` goes deeper, and ``(options (clearance outline))`` is no clearance."""
-    return any(c.name == name for c in node.children)
 
 
 def clearance_unknown(board: Path, root: Any, project: dict, nets: set[str], clearance: float) -> str | None:
@@ -47,9 +42,9 @@ def clearance_unknown(board: Path, root: Any, project: dict, nets: set[str], cle
     if any(c.name == "net_class" for c in root.children):
         return "the board file carries its own net class"
     for fp in (c for c in root.children if c.name == "footprint"):
-        if _has(fp, "net_tie_pad_groups"):
+        if raw_geometry.child(fp, "net_tie_pad_groups") is not None:
             return "the board has a net tie footprint"
-        if _has(fp, "clearance") or any(_has(p, "clearance") for p in fp.children if p.name == "pad"):
+        if raw_geometry.child(fp, "clearance") is not None or any(raw_geometry.child(p, "clearance") is not None for p in fp.children if p.name == "pad"):
             return "the board has a pad or footprint with its own clearance"
     for net in sorted(nets):
         if not net:
@@ -110,8 +105,8 @@ def _floats(node: Any, count: int) -> list[float] | None:
 
 def _offset(node: Any) -> tuple[float, float] | None:
     """The shape's shift from the pad position, ``(drill (offset x y))``; ``None`` when not read."""
-    drill = node.find("drill")
-    offset = drill.find("offset") if drill is not None else None
+    drill = raw_geometry.child(node, "drill")
+    offset = raw_geometry.child(drill, "offset") if drill is not None else None
     if offset is None:
         return (0.0, 0.0)
     values = _floats(offset, 2)
@@ -122,9 +117,9 @@ def inner_solid(node: Any) -> _Solid:
     """A shape that lies inside the pad's copper (the pad as an obstacle). A shape, or a part of one, that is
     not read gives nothing."""
     shape = str(node.values[2]) if len(node.values) > 2 else ""
-    size = _floats(node.find("size"), 2)
+    size = _floats(raw_geometry.child(node, "size"), 2)
     offset = _offset(node)
-    if size is None or offset is None or node.find("padstack") is not None:
+    if size is None or offset is None or raw_geometry.child(node, "padstack") is not None:
         return _Solid()
     (sx, sy), (ox, oy) = size, offset
 
@@ -138,19 +133,19 @@ def inner_solid(node: Any) -> _Solid:
     if shape == "rect":
         return _Solid((box(sx / 2, sy / 2),))
     if shape == "trapezoid":
-        delta = node.find("rect_delta")
+        delta = raw_geometry.child(node, "rect_delta")
         values = _floats(delta, 2) if delta is not None else [0.0, 0.0]
         if values is None:
             return _Solid()
         cut = (abs(values[0]) + abs(values[1])) / 2
         return _Solid((box(sx / 2 - cut, sy / 2 - cut),)) if min(sx, sy) / 2 > cut else _Solid()
     if shape == "roundrect":
-        ratio = node.find("roundrect_rratio")
+        ratio = raw_geometry.child(node, "roundrect_rratio")
         values = _floats(ratio, 1) if ratio is not None else None
         if values is None:
             return _Solid()
         radius = values[0] * min(sx, sy)
-        chamfer = node.find("chamfer_ratio")
+        chamfer = raw_geometry.child(node, "chamfer_ratio")
         if chamfer is None:
             return _Solid((box(sx / 2, sy / 2, radius),))
         ratios = _floats(chamfer, 1)
@@ -160,20 +155,20 @@ def inner_solid(node: Any) -> _Solid:
         return _Solid((box(sx / 2 - cut, sy / 2), box(sx / 2, sy / 2 - cut)))
     if shape != "custom":
         return _Solid()
-    options = node.find("options")
-    anchor = options.find("anchor") if options is not None else None
+    options = raw_geometry.child(node, "options")
+    anchor = raw_geometry.child(options, "anchor") if options is not None else None
     kind = str(anchor.values[0]) if anchor is not None and anchor.values else ""
     boxes = {"circle": (box(sx / 2, sx / 2, sx / 2),), "rect": (box(sx / 2, sy / 2),)}.get(kind, ())
     polygons = []
-    primitives = node.find("primitives")
+    primitives = raw_geometry.child(node, "primitives")
     for prim in primitives.children if primitives is not None else []:
-        pts = prim.find("pts")
+        pts = raw_geometry.child(prim, "pts")
         if prim.name != "gr_poly" or pts is None or any(p.name != "xy" for p in pts.children):
             continue
         points = [_floats(p, 2) for p in pts.children]
         if len(points) < 3 or any(p is None for p in points):
             continue
-        width, fill = prim.find("width"), prim.find("fill")
+        width, fill = raw_geometry.child(prim, "width"), raw_geometry.child(prim, "fill")
         stroke = _floats(width, 1) if width is not None else None
         filled = fill is not None and bool(fill.values) and str(fill.values[0]) in ("yes", "solid")
         polygons.append((tuple((x + ox, y + oy) for x, y in points), stroke[0] / 2 if stroke else 0.0, filled))
