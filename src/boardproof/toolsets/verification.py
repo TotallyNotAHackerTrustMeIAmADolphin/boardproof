@@ -1128,8 +1128,11 @@ def build(mcp: MCPServer) -> list[str]:
         the pattern and drill class that 2-layer board reaches, measured
         from its copper, holes and outline, naming the governing items.
         A pad's smaller side counts as a copper width.
-        Declared DRC rules are not read. Any item not proven read (zones,
-        copper graphics or text, padstacks, custom pads, local clearances,
+        Zone fills count, measured as stored and as refilled; a fill a
+        kicad-cli refill does not confirm is `incomplete`. Width and
+        spacing are measured on the merged copper of each layer.
+        Declared DRC rules are not read. Any item not proven read (
+        footprint zones, copper graphics or text, padstacks, custom pads, local clearances,
         oval drills and others) makes it `incomplete`, names the item and
         gives no class.
         """

@@ -9,7 +9,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import write_layer
+from boardproof import kicad_cli, write_layer
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.toolsets import verification
 from tests.test_silk_overlap import _uid
@@ -122,7 +122,7 @@ _ZONE = (f'(zone (net "A") (layer "F.Cu") (uuid "{_uid("z")}") (hatch edge 0.5) 
 
 
 @pytest.mark.parametrize(("item", "needle"), [
-    (_ZONE, "zone"),
+    (_ZONE, "not confirmed"),
     (_text("F.Cu"), "F.Cu"),
     (_via((110, 115), extra=' (remove_unused_layers yes) (keep_end_layers no)'), "remove_unused_layers"),
     (_fp(_pad("smd", "custom", extra=' (options (clearance outline) (anchor circle)) (primitives)')), "not read"),
@@ -396,3 +396,120 @@ def test_the_net_form_of_kicad_9(tmp_path, monkeypatch):
 
     assert _edit(tmp_path, monkeypatch, lambda root: change(root, 1))["status"] == "complete"
     _refused(_edit(tmp_path, monkeypatch, lambda root: change(root, 7)), "not declared")
+
+
+# --------------------------------------------------------------------------- the merged copper
+
+
+def _arc(start, mid, end, w=0.3):
+    return (f'(arc (start {start[0]} {start[1]}) (mid {mid[0]} {mid[1]}) (end {end[0]} {end[1]}) (width {w})'
+            f' (layer "F.Cu") (net "A") (uuid "{_uid(f"arc{start}{end}")}"))')
+
+
+@pytest.mark.parametrize("middle", [110.35, 110.31])
+def test_a_track_in_three_pieces_has_no_gap(tmp_path, middle):
+    items = [_seg((105, 115), (110, 115)), _seg((110, 115), (middle, 115)), _seg((middle, 115), (120, 115))]
+    assert _pattern(_derive(tmp_path, *items)) == 3
+
+
+@pytest.mark.parametrize("r", [0.25, 0.3, 0.5])
+def test_a_filleted_corner_has_no_gap(tmp_path, r):
+    s = round(r * 0.7071068, 6)
+    items = [_seg((105, 115), (115, 115)), _arc((115, 115), (115 + s, round(115 + r - s, 6)), (115 + r, 115 + r)),
+             _seg((115 + r, 115 + r), (115 + r, 125))]
+    assert _pattern(_derive(tmp_path, *items)) == 3
+
+
+def test_a_short_shallow_arc_has_no_gap(tmp_path):
+    assert _pattern(_derive(tmp_path, _arc((110, 115), (110.198669, 115.019933), (110.389418, 115.078939)))) == 3
+
+
+@pytest.mark.parametrize(("gap", "cls"), [(0.25, 3), (0.2, 4), (0.175, 5), (0.15, 6), (0.125, 7), (0.1, 8)])
+def test_a_slot_inside_one_piece_of_copper(tmp_path, gap, cls):
+    y = round(115 + 0.3 + gap, 6)
+    items = [_seg((105, 115), (115, 115)), _seg((105, y), (115, y)), _seg((105, 115), (105, y))]
+    found = _derive(tmp_path, *items)
+    assert _pattern(found) == cls, found
+
+
+def test_a_slot_tighter_than_any_class(tmp_path):
+    items = [_seg((105, 115), (115, 115)), _seg((105, 115.35), (115, 115.35)), _seg((105, 115), (105, 115.35))]
+    _refused(_derive(tmp_path, *items), "tighter", "slot")
+
+
+def test_a_very_short_gap_between_two_parts_is_not_filtered(tmp_path):
+    # two track ends facing each other, 0.12 mm apart: round, so the facing piece is tiny
+    found = _derive(tmp_path, _seg((105, 115), (110, 115)), _seg((110.42, 115), (115, 115)))
+    assert _pattern(found) == 8, found
+
+
+def test_a_short_dead_end_is_counted_as_filtered(tmp_path):
+    items = [_seg((105, 115), (106, 115)), _seg((105, 115.4), (106, 115.4)), _seg((105, 115), (105, 115.4)),
+             _seg((105.2, 115), (105.2, 115.4))]
+    found = _derive(tmp_path, *items)
+    assert found["status"] == "complete" and "filtered" in found, found
+
+
+# --------------------------------------------------------------------------- copper pours
+
+
+def _pour(corners=((104, 110), (130, 110), (130, 128), (104, 128)), extra="(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))",
+          connect="(connect_pads (clearance 0.3))", net="A", name="z", layer="F.Cu"):
+    pts = " ".join(f"(xy {x} {y})" for x, y in corners)
+    return (f'(zone (net "{net}") (layer "{layer}") (uuid "{_uid(name)}") (hatch edge 0.5) {connect}'
+            f" (min_thickness 0.1) (filled_areas_thickness no) {extra} (polygon (pts {pts})))")
+
+
+def _filled(tmp_path, *items):
+    pcb = _board(tmp_path, TRACK, *items)
+    kicad_cli.refill_and_save(pcb, compare_only=True)
+    return pcb
+
+
+def test_a_board_with_a_filled_pour_gets_a_class(tmp_path):
+    found = derive_eurocircuits_class(_filled(tmp_path, _pour(), _via((110, 118))), "18um")
+    assert _pattern(found) == 3, found
+
+
+def test_a_pour_without_its_fill_is_refused(tmp_path):
+    _refused(derive_eurocircuits_class(_board(tmp_path, TRACK, _pour()), "18um"), "not confirmed")
+
+
+def test_a_stale_fill_is_refused(tmp_path):
+    pcb = _filled(tmp_path, _pour())
+    root = write_layer.load(pcb)
+    for point in _find(_find(root, "zone"), "polygon").children[0].children:
+        if float(point.values[0]) == 130:
+            write_layer.set_number(point, 0, 127)  # the outline moved after the fill
+    write_layer.save(root, pcb)
+    _refused(derive_eurocircuits_class(pcb, "18um"), "not confirmed")
+
+
+def test_the_refilled_copy_is_measured_too(tmp_path):
+    # the stored fill edge is moved 0.04 in, which the comparison lets pass: a track of the same net is 0.18 from the
+    # stored fill and 0.14 from the refilled one
+    pcb = _filled(tmp_path, _pour())
+    root = write_layer.load(pcb)
+    for point in _find(_find(root, "zone"), "filled_polygon").children[1].children:
+        if abs(float(point.values[0]) - 104) < 1e-3:
+            write_layer.set_number(point, 0, 104.04)
+    root.append(parse_string(_seg((103.71, 112), (103.71, 126))))
+    write_layer.save(root, pcb)
+    assert _pattern(derive_eurocircuits_class(pcb, "18um")) == 7
+
+
+def test_thin_thermal_spokes_count_as_width(tmp_path):
+    pad = _fp(_pad("smd", "rect", "2 2", layers='"F.Cu"'), at="117 119")
+    pour = _pour(connect="(connect_pads (clearance 0.3))",
+                 extra="(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.15))")
+    found = derive_eurocircuits_class(_filled(tmp_path, pad, pour), "18um")
+    assert _pattern(found) == 6, found
+    assert "neck" in str(found["causes"]["pattern"])
+
+
+def test_a_rule_area_is_no_copper(tmp_path):
+    area = (f'(zone (net "") (layers "F.Cu" "B.Cu") (uuid "{_uid("ra")}") (hatch edge 0.5) (connect_pads (clearance 0))'
+            " (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks not_allowed) (vias not_allowed)"
+            " (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill)"
+            " (polygon (pts (xy 105 120) (xy 110 120) (xy 110 125))))")
+    assert _pattern(_derive(tmp_path, area)) == 3

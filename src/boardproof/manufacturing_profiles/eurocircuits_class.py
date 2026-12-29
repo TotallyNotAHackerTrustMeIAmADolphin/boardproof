@@ -6,10 +6,10 @@ board gets no class. The class comes from what is on the board: track widths, th
 copper items on a layer that do not touch (whatever their nets), annular rings, holes, thickness.
 Declared rules (``.kicad_pro``, ``.kicad_dru``) put no copper on a board and are not read.
 
-Read as copper: ``segment``, ``arc``, through ``via``, and round, rect, oval and roundrect pads. Every
-core shape is convex (a point, a line or a rectangle, grown by a radius), so two of them that touch
-enclose no gap, and measuring every pair that does not touch finds every gap between items. Zones are
-not read: a board with one gets no class.
+Read as copper: ``segment``, ``arc``, through ``via``, round, rect, oval and roundrect pads, and the stored
+fill of board zones, which ``verify_board``'s comparison must confirm; the refilled fill is measured too and
+the class holds for both. Width and spacing are measured on the merged copper of each layer
+(``eurocircuits_narrow``). Drill holes are not cut from it: a ring is a value of its own.
 """
 
 from __future__ import annotations
@@ -19,8 +19,12 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from boardproof import edge_loops, raw_geometry, write_layer
+import shapely
 
+from boardproof import edge_loops, raw_geometry, write_layer
+from boardproof import verify_board as gate
+
+from . import eurocircuits_narrow as geometry
 from .eurocircuits import COPPER_OZ, DRILL, DRILL_MAX_THICKNESS_MM, EUROCIRCUITS_PROFILE, PATTERN
 
 COPPER_LAYERS = ("F.Cu", "B.Cu")
@@ -38,7 +42,8 @@ NOT_MEASURED = [
     "copper to board edge",
     "copper to NPTH hole",
     "silkscreen and solder mask",
-    "pockets enclosed by copper items that all touch each other",
+    "inside one connected piece of copper: dead ends that reach less far than a 45 degree corner does, and "
+    "narrow pieces under 0.0001 mm2 (those reaching past a right angle are counted in filtered)",
 ]
 
 _NON_COPPER = frozenset(
@@ -80,6 +85,8 @@ _VIA_FIELDS = frozenset(
     ("at", "size", "drill", "layers", "net", "uuid", "free", "locked", "tenting", "capping", "covering",
      "plugging", "filling", "teardrops", "remove_unused_layers", "keep_end_layers", "zone_layer_connections")
 )
+_ZONE_FIELDS = gate._READ_ZONE_TOKENS - {"tstamp"}
+_ZONE_REPEATED = frozenset(("filled_polygon", "polygon", "property"))
 _TRACK_FIELDS = frozenset(("start", "mid", "end", "width", "layer", "net", "uuid", "locked"))
 
 
@@ -172,11 +179,10 @@ class _Board:
         self.values: list[dict] = []  # kind ("width", "gap", "ring", "drill", "npth"), mm, what
         self.unread: list[str] = []
         self.nets: dict[str, str] = {}
-        self.items = 0
+        self.zones = False
 
-    def value(self, kind: str, mm: float, what: str, slack: float = EPS) -> None:
-        """``slack``: how far below a limit ``mm`` may read and still meet it (the sampling of an arc)."""
-        self.values.append({"kind": kind, "mm": mm, "what": what, "slack": slack})
+    def value(self, kind: str, mm: float, what: str) -> None:
+        self.values.append({"kind": kind, "mm": mm, "what": what})
 
     def net_of(self, fields: dict[str, Any]) -> str:
         words = _values(fields, "net")
@@ -189,15 +195,8 @@ class _Board:
             raise _Unread(f"(net {words[0]}) is not declared")
         return name
 
-    def add(self, layer: str, core: list, r: float, net: str, what: str, item: int | None = None,
-            slack: float = 0.0) -> None:
-        if item is None:
-            self.items += 1
-            item = self.items
-        self.copper.append(
-            {"layer": layer, "core": core, "r": r, "item": item, "net": net, "what": what, "box": _box(core, r),
-             "slack": slack}
-        )
+    def add(self, layer: str, core: list, r: float, net: str, what: str, sagitta: float = 0.0) -> None:
+        self.copper.append({"layer": layer, "core": core, "r": r, "sagitta": sagitta, "net": net, "what": what})
 
 
 def _what(node: Any, at: tuple[float, float] | None = None) -> str:
@@ -248,11 +247,8 @@ def _track(board: _Board, node: Any) -> None:
         for k in range(steps + 1)
     ]
     points[0], points[-1] = a, b
-    if math.dist(a, b) - width > EPS:  # the two ends of one arc face each other
-        board.value("gap", math.dist(a, b) - width, what)
-    board.items += 1
     for p, q in pairwise(points):
-        board.add(layer[0], [p, q], width / 2 + sagitta, net, what, board.items, ARC_SAGITTA_MM)
+        board.add(layer[0], [p, q], width / 2, net, what, sagitta)
 
 
 def _rings_kept(fields: dict[str, Any]) -> None:
@@ -275,9 +271,8 @@ def _via(board: _Board, node: Any) -> None:
     board.value("ring", (size - drill) / 2, what)
     board.value("drill", drill, what)
     board.holes.append({"core": [at, at], "r": drill / 2, "what": what, "box": _box([at], drill / 2)})
-    board.items += 1
     for layer in COPPER_LAYERS:
-        board.add(layer, [at, at], size / 2, net, what, board.items)
+        board.add(layer, [at, at], size / 2, net, what)
 
 
 def _rect(hx: float, hy: float) -> list[tuple[float, float]]:
@@ -377,9 +372,8 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
             depth = -_segment_distance(ends, core)
         board.value("ring", r + depth - drill / 2, what)
     net = board.net_of(fields)
-    board.items += 1
     for layer in on:
-        board.add(layer, [turned(p) for p in core], r, net, what, board.items)
+        board.add(layer, [turned(p) for p in core], r, net, what)
 
 
 def _footprint(board: _Board, footprint: Any) -> None:
@@ -399,6 +393,36 @@ def _footprint(board: _Board, footprint: Any) -> None:
                 _check_drawing(c)
         except (_Unread, raw_geometry.RawGeometryError) as exc:
             board.unread.append(f"footprint {ref}: {_what(c)}: {exc}")
+
+
+def _zone(board: _Board, node: Any) -> None:
+    """A rule area without fill, or a zone off the copper, is no copper; a copper zone is its stored fill."""
+    fields = _fields(node, _ZONE_FIELDS, _ZONE_REPEATED)
+    fills = [c for c in _nodes(node) if c.name == "filled_polygon"]
+    if "keepout" in fields:
+        if fills:
+            raise _Unread("a rule area with a fill is not read")
+        return
+    layers = _layers_under(node)
+    if layers and all(name in _NON_COPPER for name in layers):
+        return
+    named = _values(fields, "layers") + _values(fields, "layer")
+    if not named or any(name not in (*COPPER_LAYERS, "*.Cu", "F&B.Cu") for name in named):
+        raise _Unread(f"a zone on {named} is not read")
+    if "filled_areas_thickness" in fields and _values(fields, "filled_areas_thickness") != ["no"]:
+        raise _Unread("a fill drawn with an outline width (filled_areas_thickness) is not read")
+    board.zones = True
+    net = board.net_of(fields)
+    for fill in fills:
+        inner = _fields(fill, frozenset(("layer", "island", "pts")))
+        layer = _values(inner, "layer")
+        if len(layer) != 1 or layer[0] not in COPPER_LAYERS or "pts" not in inner:
+            raise _Unread(f"a filled_polygon on {layer} is not read")
+        points = _nodes(inner["pts"])
+        if len(points) < 3 or any(p.name != "xy" or len(_words(p)) != 2 for p in points):
+            raise _Unread("a filled_polygon that is not three or more (xy x y) is not read")
+        ring = [(raw_geometry.num(x, "xy"), raw_geometry.num(y, "xy")) for x, y in map(_words, points)]
+        board.add(layer[0], ring, 0.0, net, _what(node, ring[0]))
 
 
 def _stackup(board: _Board, setup: Any, copper: str) -> float:
@@ -452,6 +476,8 @@ def _walk(board: _Board, root: Any, copper: str) -> float | None:
                 _via(board, node)
             elif name == "footprint":
                 _footprint(board, node)
+            elif name == "zone":
+                _zone(board, node)
             elif name in _SHAPES and "Edge.Cuts" in _layers_under(node):
                 if _layers_under(node) != ["Edge.Cuts"]:
                     raise _Unread("an outline item on a second layer")
@@ -485,18 +511,7 @@ def _gap(a: dict, b: dict) -> float:
     return _segment_distance(a["core"], b["core"]) - a["r"] - b["r"]
 
 
-def _measure_gaps(board: _Board, hole_to_hole: float) -> None:
-    reach = max(space for _, space, _ in PATTERN.values())
-    for layer in COPPER_LAYERS:
-        for a, b in _pairs([i for i in board.copper if i["layer"] == layer], reach):
-            if a["item"] == b["item"]:
-                continue
-            gap = _gap(a, b)
-            if gap > EPS:
-                if gap < reach:
-                    board.value("gap", gap, f"{a['what']} and {b['what']} on {layer}", EPS + a["slack"] + b["slack"])
-            elif a["net"] != b["net"]:
-                board.unread.append(f"short: {a['what']} and {b['what']} on {layer} touch and are on different nets")
+def _holes(board: _Board, hole_to_hole: float) -> None:
     for a, b in _pairs(board.holes, hole_to_hole):
         gap = _gap(a, b)
         if gap < hole_to_hole - EPS:
@@ -520,6 +535,75 @@ def _limits(kind: str, copper: str) -> list[tuple[Any, float]]:
     return out
 
 
+def _confirmed_fill(path: Path, board: _Board) -> Any:
+    """The tree of a refilled scratch copy, once ``verify_board``'s comparison finds every stored fill equal to it;
+    else None, and ``board.unread`` says why."""
+    fresh: list[Any] = []
+
+    def refill(scratch: Path) -> None:
+        gate.kicad_refill_in_place(scratch, compare_only=True)
+        fresh.append(write_layer.load(scratch))
+
+    report = gate.stored_fill_report(path)
+    summary = gate.stored_fill_comparison(path, report, refill)
+    bad = [z for z in report.get("zones", []) if z.get("comparison") != "matches"]
+    if summary["status"] == "matches" and not bad and fresh:
+        return fresh[0]
+    for z in bad:
+        why = ", ".join([str(z.get("comparison")), *z.get("differences", [])])
+        board.unread.append(f"zone {z.get('name') or z.get('uuid')}: the stored fill is not confirmed by a refill ({why})")
+    if not bad:
+        board.unread.append(f"zones: the stored fill is not confirmed by a refill ({summary.get('reason') or summary['status']})")
+    return None
+
+
+def _entry(kind: str, mm: float, item: str, cls: Any) -> dict:
+    return {"kind": kind, "mm": round(mm, 4), "item": item, "class": cls}
+
+
+def _merged(board: _Board, copper: str, needed: int, too_tight: list, needs: list, filtered: dict) -> None:
+    """Width and spacing of the merged copper of each layer, and no two nets in one connected part."""
+    for layer in COPPER_LAYERS:
+        items = [i for i in board.copper if i["layer"] == layer]
+        grown = [geometry.shape(i["core"], i["r"], i["sagitta"], True) for i in items]
+        outer = geometry.merge(grown)
+        connected = geometry.parts(outer)
+        if not connected:
+            continue
+        tree = shapely.STRtree(connected)
+        nets: dict[int, dict[str, str]] = {}
+        for item, drawn in zip(items, grown, strict=True):
+            if drawn.is_empty:
+                continue
+            for k in tree.query(drawn.representative_point(), predicate="intersects").tolist():
+                nets.setdefault(k, {}).setdefault(item["net"], item["what"])
+        for found in nets.values():
+            if len(found) > 1:
+                (_, a), (_, b) = list(found.items())[:2]
+                board.unread.append(f"short: {a} and {b} on {layer} touch and are on different nets")
+        reach = max(space for _, space, _ in PATTERN.values())
+        for gap, (x, y) in geometry.part_gaps(outer, reach):
+            cls = next((c for c, limit in _limits("gap", copper) if gap >= limit - geometry.TOL_MM), None)
+            entry = _entry("gap", gap, f"{layer} at ({x:.3f}, {y:.3f})", cls)
+            (too_tight if cls is None else needs).append(entry)
+        inner = geometry.merge([geometry.shape(i["core"], i["r"], i["sagitta"], False) for i in items])
+        for kind, name, region in (("width", "neck", inner), ("gap", "slot", geometry.free_area(outer))):
+            under, places = None, []
+            for cls, limit in _limits(kind, copper):
+                if cls < needed:
+                    continue  # another value of this board needs a tighter class already
+                found, dropped = geometry.narrow(region, limit)
+                if not found:
+                    for x, y in dropped:
+                        filtered[f"{layer} at ({x:.3f}, {y:.3f})"] = name
+                    if under is not None:
+                        needs += [_entry(name, under, f"{layer} at ({x:.3f}, {y:.3f})", cls) for x, y in places]
+                    break
+                under, places = limit, found
+            else:
+                too_tight += [_entry(name, under, f"{layer} at ({x:.3f}, {y:.3f})", None) for x, y in places]
+
+
 def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, Any]:
     """``status`` "complete" with the class, or "incomplete" with ``reason`` and no class at all."""
 
@@ -536,8 +620,15 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
             return incomplete(f"{path.name} is not a board file")
         thickness = _walk(board, root, copper)
         outline = edge_loops.classify(root)
-        if not board.unread:  # gaps are pairwise work, wasted on a board that gets no class anyway
-            _measure_gaps(board, EUROCIRCUITS_PROFILE.configs[f"2layer_{copper}_pattern3_drillA"].min_via_hole_to_hole_mm)
+        boards = [board]
+        if not board.unread:  # nothing below is worth its time on a board that gets no class anyway
+            _holes(board, EUROCIRCUITS_PROFILE.configs[f"2layer_{copper}_pattern3_drillA"].min_via_hole_to_hole_mm)
+        if not board.unread and board.zones:
+            refilled = _confirmed_fill(path, board)
+            if refilled is not None:
+                boards.append(_Board())
+                _walk(boards[1], refilled, copper)
+                board.unread += [u for u in boards[1].unread if u not in board.unread]
     except Exception as exc:  # noqa: BLE001 - whatever stops the reading, there is no class
         return incomplete(f"{path.name} could not be read: {type(exc).__name__}: {exc}")
 
@@ -551,11 +642,20 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
 
     needs: dict[str, list[dict]] = {"pattern": [], "drill": []}
     too_tight = []
+    filtered: dict[str, str] = {}
     for v in board.values:
         family = "drill" if v["kind"] in ("drill", "npth") else "pattern"
-        cls = next((c for c, limit in _limits(v["kind"], copper) if v["mm"] >= limit - v["slack"]), None)
+        cls = next((c for c, limit in _limits(v["kind"], copper) if v["mm"] >= limit - EPS), None)
         entry = {"kind": v["kind"], "mm": round(v["mm"], 4), "item": v["what"], "class": cls}
         (too_tight if cls is None else needs[family]).append(entry)
+    if not board.unread and not too_tight:
+        needed = max((e["class"] for e in needs["pattern"]), default=min(PATTERN))
+        try:
+            for measured in boards:
+                _merged(measured, copper, needed, too_tight, needs["pattern"], filtered)
+        except Exception as exc:  # noqa: BLE001 - a geometry that cannot be built gives no class
+            return incomplete(f"the copper could not be measured: {type(exc).__name__}: {exc}")
+        board.unread += [u for u in boards[-1].unread if u not in board.unread]
 
     if board.unread:
         return incomplete(
@@ -601,5 +701,6 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
             "pattern": _capped([e for e in needs["pattern"] if e["class"] == pattern]),
             "drill": _capped([e for e in needs["drill"] if e["class"] == drill]),
         },
+        "filtered": _capped([f"{kind} {place}" for place, kind in filtered.items()]),
         "not_measured": NOT_MEASURED,
     }
