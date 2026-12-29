@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from kicad_tools.sexp import parse_string
+from shapely.geometry import LineString, Polygon
 
 from boardproof import guided_route as gr, write_layer
 from boardproof.changed_copper import check_changed_copper
@@ -163,6 +164,11 @@ def _raw_vias(pcb: Path) -> list[dict[str, Any]]:
                 "net_id": int(str(net.values[0])),
             })
     return out
+
+
+def _raw_vias_k10(pcb: Path) -> list[tuple[float, float]]:
+    root = write_layer.load(pcb)
+    return [tuple(float(str(v)) for v in n.find("at").values[:2]) for n in root.children if not n.is_atom and n.name == "via"]
 
 
 def test_simple_single_net_propose_and_confirm(tmp_path: Path) -> None:
@@ -864,3 +870,107 @@ def test_kicad10_board_is_routed(tmp_path: Path) -> None:
     root = write_layer.load(Path(done["output_pcb"]))
     nets = {str(n.find("net").values[0]) for n in root.children if not n.is_atom and n.name == "segment"}
     assert nets == {"SIG"}
+
+
+# --- audit 757 -----------------------------------------------------------------------------
+
+
+def _area(n: int, rects: list[tuple[float, float, float, float]], *, tracks: str = "allowed", vias: str = "allowed", layers: str = '"F.Cu" "B.Cu"') -> str:
+    """A rule area with one ``(polygon ...)`` per rectangle of ``rects``."""
+    polys = "".join(f"(polygon (pts (xy {a} {b}) (xy {c} {b}) (xy {c} {d}) (xy {a} {d})))" for a, b, c, d in rects)
+    return (
+        f'(zone (net 0) (net_name "") (layers {layers}) (uuid "99999999-0000-4000-8000-{n:012d}")'
+        f" (keepout (tracks {tracks}) (vias {vias}) (pads allowed) (copperpour allowed) (footprints allowed)) {polys})"
+    )
+
+
+def _via_window_board(tmp_path: Path, half: float) -> Path:
+    """A route that needs one via, and vias allowed only in a square of side 2 * ``half`` round a through-hole pad of its own net."""
+    nodes = (
+        _area(1, [(9, 0.5, 11, 19.5)], tracks="not_allowed", layers='"F.Cu"'),
+        _area(2, [(0.5, 0.5, 19.5, 10 - half), (0.5, 10 + half, 19.5, 19.5)], vias="not_allowed"),
+        _area(3, [(0.5, 10 - half, 6 - half, 10 + half), (6 + half, 10 - half, 19.5, 10 + half)], vias="not_allowed"),
+    )
+    pads = (
+        ("R1", "1", 3.0, 10.0, "smd", 1, "SIG"),
+        ("R2", "1", 16.0, 10.0, "thru_hole", 1, "SIG"),
+        ("R5", "1", 6.0, 10.0, "thru_hole", 1, "SIG"),
+    )
+    return _kicad10(make_board(tmp_path, pads=pads, extra_nodes=nodes))
+
+
+_VIA_ROUTE = [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu", "B.Cu"]}]
+
+
+def test_no_via_is_drilled_into_an_own_net_hole(tmp_path: Path) -> None:
+    pcb = _via_window_board(tmp_path, 0.5)  # every via centre in the window is within drill spacing of R5's hole
+    prop = gr.propose_guided_route(pcb, _VIA_ROUTE, grid_mm=0.2, output_dir=tmp_path / "out")
+    assert prop["status"] == "no_path", prop
+
+
+def test_via_keeps_drill_spacing_to_an_own_net_hole(tmp_path: Path) -> None:
+    pcb = _via_window_board(tmp_path, 1.6)
+    prop = gr.propose_guided_route(pcb, _VIA_ROUTE, grid_mm=0.2, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    vias = _raw_vias_k10(Path(done["output_pcb"]))
+    assert vias
+    for x, y in vias:  # hole radius 0.25 + via drill radius 0.15 + KiCad's default min_hole_to_hole 0.25
+        assert math.hypot(x - 6.0, y - 10.0) >= 0.65 - 1e-6
+
+
+def test_every_outline_of_a_rule_area_is_an_obstacle(tmp_path: Path) -> None:
+    pro = _default_pro()
+    pro["board"]["design_settings"]["rule_severities"] = {"items_not_allowed": "ignore"}  # DRC says nothing here
+    node = _area(1, [(1, 1, 2, 2), (9, 7, 11, 13)], tracks="not_allowed", layers='"F.Cu"')
+    pcb = _kicad10(make_board(tmp_path, extra_nodes=(node,), pro=pro))
+    prop = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    wall = Polygon([(9, 7), (11, 7), (11, 13), (9, 13)])
+    root = write_layer.load(Path(done["output_pcb"]))
+    for n in root.children:
+        if not n.is_atom and n.name == "segment":
+            ends = [tuple(float(str(v)) for v in n.find(tag).values) for tag in ("start", "end")]
+            assert not LineString(ends).intersects(wall), ends
+
+
+def test_a_new_warning_refuses_the_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proof does not rest on the planner: copper that KiCad only warns about is refused."""
+    pro = _default_pro()
+    pro["board"]["design_settings"]["rule_severities"] = {"items_not_allowed": "warning"}
+    node = _area(1, [(9, 7, 11, 13)], tracks="not_allowed", layers='"F.Cu"')
+    pcb = make_board(tmp_path, extra_nodes=(node,), pro=pro)
+    monkeypatch.setattr(gr, "_read_keepouts", lambda root, layers: [])
+    prop = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "refused", prop
+    assert "items_not_allowed" in prop["reason"]
+
+
+def test_a_repeated_pad_number_elsewhere_does_not_refuse_the_board(tmp_path: Path) -> None:
+    pcb = make_board(
+        tmp_path,
+        pads=(
+            ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+            ("R2", "1", 16.0, 10.0, "smd", 1, "SIG"),
+            ("H1", "1", 2.0, 2.0, "thru_hole", 2, "OTHER"),
+            ("H1", "1", 18.0, 18.0, "thru_hole", 2, "OTHER"),
+        ),
+    )
+    prop = gr.propose_guided_route(pcb, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+
+
+def test_two_routes_sharing_copper_write_it_once(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+    route = {"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}
+    prop = gr.propose_guided_route(pcb, [route, route], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    assert prop["segment_count"] == 1
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    again = gr.propose_guided_route(Path(done["output_pcb"]), [route], grid_mm=0.5, output_dir=tmp_path / "out2")
+    assert again["status"] == "refused", again
+    assert "already" in again["reason"]

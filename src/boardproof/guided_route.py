@@ -81,6 +81,10 @@ _DRIFT = "the board or its project/rule files changed since propose_guided_route
 _NOT_ROUTED_NOTE = (
     "This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as routed or done."
 )
+_KICAD_HOLE_TO_HOLE_MM = 0.25  # what KiCad applies when the project states no min_hole_to_hole
+_HOLE_MARGIN_MM = 0.001  # covers the chord error of a buffered circle
+# Findings about a footprint and its library: no footprint changes here (_verify_written), and many boards have KiCad's limit of them.
+_UNCHANGED_BY_COPPER = ("lib_footprint_issues", "lib_footprint_mismatch")
 _ROUTE_KEYS = frozenset({"net", "start", "end", "waypoints", "layers", "width_mm", "start_direction"})
 
 
@@ -112,9 +116,8 @@ def _parse_direction(raw: Any) -> tuple[int, int] | None:
             raise ValueError("start_direction [dx, dy] entries must be numbers")
         if not (math.isfinite(dx) and math.isfinite(dy)) or (dx == 0 and dy == 0):
             raise ValueError("start_direction [dx, dy] must be a finite non-zero vector")
-        angle = math.atan2(float(dy), float(dx))
+        angle = math.atan2(float(dy), float(dx))  # screen axes (+y is down), snapped to the nearest 45 degrees
         idx = int(round(angle / (math.pi / 4.0))) % 8
-        # Map angle index (0=E, 1=SE in screen coords where +y is down? Keep raw mathematical (cos, sin) matching dx,dy!)
         cos_v = math.cos(idx * math.pi / 4.0)
         sin_v = math.sin(idx * math.pi / 4.0)
         return (int(round(cos_v)), int(round(sin_v)))
@@ -168,8 +171,10 @@ def _read_pads(root: Any, board_layers: list[str]) -> dict[tuple[str, str], dict
                     copper_by_layer[layer] = core.buffer(radius) if radius > 0 else core
             key = (ref, str(pad.number))
             if key in pads:
-                raise checkpoint.Failed("incomplete", f"duplicate pad identifier {ref}.{pad.number} on board")
+                pads[key]["ambiguous"] = True  # which pad is meant cannot be told; refused only when a route names it
+                continue
             pads[key] = {
+                "ambiguous": False,
                 "ref_pad": f"{ref}.{pad.number}",
                 "net": net,
                 "at": (float(pad.at_mm[0]), float(pad.at_mm[1])),
@@ -215,24 +220,28 @@ def _read_keepouts(root: Any, board_layers: list[str]) -> list[dict[str, Any]]:
             raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} has unreadable layers {stated}: {exc}") from exc
         if not ko_layers:
             raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} resolves to no copper layers from {stated}")
-        poly_node = raw_geometry.child(node, "polygon")
-        if poly_node is None:
+        outlines = [c for c in node.children if not c.is_atom and c.name == "polygon"]
+        if not outlines:
             raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} has no (polygon ...) token")
-        pts_node = raw_geometry.child(poly_node, "pts")
-        if pts_node is None:
-            raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} has no (pts ...) token")
-        if any(not p.is_atom and p.name == "arc" for p in pts_node.children):
-            raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} contains an unsupported (arc ...) vertex")
-        ring = [
-            (raw_geometry.num(p.values[0], "keepout x"), raw_geometry.num(p.values[1], "keepout y"))
-            for p in pts_node.children
-            if not p.is_atom and p.name == "xy"
-        ]
-        if len(ring) < 3:
-            raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} polygon has fewer than 3 vertices ({len(ring)})")
-        poly = Polygon(ring).buffer(0)
-        if poly.is_empty:
-            raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} polygon encloses no area")
+        shapes = []
+        for poly_node in outlines:  # KiCad enforces every outline, not only the first
+            pts_node = raw_geometry.child(poly_node, "pts")
+            if pts_node is None:
+                raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} has no (pts ...) token")
+            if any(not p.is_atom and p.name == "arc" for p in pts_node.children):
+                raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} contains an unsupported (arc ...) vertex")
+            ring = [
+                (raw_geometry.num(p.values[0], "keepout x"), raw_geometry.num(p.values[1], "keepout y"))
+                for p in pts_node.children
+                if not p.is_atom and p.name == "xy"
+            ]
+            if len(ring) < 3:
+                raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} polygon has fewer than 3 vertices ({len(ring)})")
+            shape = Polygon(ring).buffer(0)
+            if shape.is_empty:
+                raise checkpoint.Failed("incomplete", f"keepout zone {ko_id} polygon encloses no area")
+            shapes.append(shape)
+        poly = unary_union(shapes)
         keepouts.append({
             "layers": ko_layers,
             "polygon": poly,
@@ -306,6 +315,8 @@ class _LayerObstacles:
         extra_vias: list[dict[str, Any]],
         *,
         board_layers: list[str] | None = None,
+        via_drill_mm: float = 0.0,
+        hole_to_hole_mm: float = 0.0,
     ) -> None:
         self.net = net
         self.layers = layers
@@ -393,6 +404,14 @@ class _LayerObstacles:
                     track_obs[layer].append(pt.buffer(max(r + c_track, hr + h_track) + self.half_w))
                 if layer in via_obs:
                     via_obs[layer].append(pt.buffer(max(r + c_via, hr + h_via) + self.via_r))
+
+        # Drill to drill: KiCad checks it whatever the net, and only warns, so a via keeps its distance from every hole,
+        # those of its own net too.
+        gap = via_drill_mm / 2.0 + hole_to_hole_mm + _HOLE_MARGIN_MM
+        first = self.board_layers[0]  # via_ok asks every board layer, so one layer holds these
+        for item in items.values():
+            via_obs[first].extend(core.buffer(radius + gap) for _on, core, radius in item.holes)
+        via_obs[first].extend(Point(v["x"], v["y"]).buffer(v["drill_mm"] / 2.0 + gap) for v in extra_vias)
 
         for ko in keepouts:
             poly = ko["polygon"]
@@ -721,6 +740,11 @@ def _write_plan(src: Path, segments: list[dict[str, Any]], vias: list[dict[str, 
     return {"pcb": dst, "added_uuids": added_uuids, "duplicates_skipped": applied["duplicates_skipped"]}
 
 
+def _segment_key(start: Any, end: Any, width: float, layer: str, net: str) -> tuple[Any, ...]:
+    ends = sorted((round(float(p[0]), 6), round(float(p[1]), 6)) for p in (start, end))
+    return (*ends, round(float(width), 6), layer, net)
+
+
 def _copper_snapshot(root: Any) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[str]]:
     """Return canonical raw (segments, vias, non_copper_tokens) for exact reload-and-compare verification."""
     table = raw_geometry.net_table(root)
@@ -843,14 +867,14 @@ def _verify_written(
 def _measure(pcb: Path, drc: Any) -> dict[str, Any]:
     report = _drc(drc, pcb, False)
     root = write_layer.load(pcb)
-    run = drc_compare.judged_run(report, pcb, root, by_uuid=False)
+    run = drc_compare.judged_run(report, pcb, root, warnings=True, exempt=_UNCHANGED_BY_COPPER)
     unconnected = net_groups.open_links(report, pcb, root)
     return {"run": run, "unconnected": unconnected, "report": report}
 
 
 def _shown(m: dict[str, Any]) -> dict[str, Any]:
     return {
-        "errors": len(m["run"]["violations"]),
+        "findings": len(m["run"]["violations"]),
         "unconnected": sum(ng.links for ng in m["unconnected"].values()),
     }
 
@@ -948,7 +972,7 @@ def _proof_problems(
         "clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
         "drc_before": _shown(before),
         "drc_after": _shown(after),
-        "note": "kicad-cli DRC counts on the stored zone fill before and after guided routing; not a verdict on the board and not verify_board.",
+        "note": "kicad-cli DRC counts (findings of every severity except the footprint-library ones) on the stored zone fill before and after guided routing; not a verdict on the board and not verify_board.",
     }
     return problems, shown
 
@@ -1016,6 +1040,19 @@ def _validate_and_plan(
     edge_clearance = float(edge_clearance)
     min_track_width = float(min_track_width)
 
+    hole_to_hole = board_rules._constraint_before(clearances.data, "min_hole_to_hole")[0]
+    if hole_to_hole is None:
+        hole_to_hole = _KICAD_HOLE_TO_HOLE_MM
+    if not _valid_nonneg(hole_to_hole):
+        raise checkpoint.Failed("incomplete", "project .kicad_pro does not specify a valid min_hole_to_hole")
+    # A custom rule may ask for more; its condition is not judged here, so the largest one holds everywhere.
+    hole_to_hole = max(
+        [float(hole_to_hole)]
+        + [c.min_mm for r in clearances.rules for c in r.constraints if c.kind == "hole_to_hole" and c.min_mm is not None]
+    )
+    # Copper the board already has, and copper of earlier routes: written once.
+    present = {_segment_key(x[0:2], x[2:4], x[4], x[5], x[6]) for x in _copper_snapshot(root)[0]}
+
     all_segments: list[dict[str, Any]] = []
     all_vias: list[dict[str, Any]] = []
     routed: list[dict[str, Any]] = []
@@ -1044,6 +1081,11 @@ def _validate_and_plan(
             raise checkpoint.Failed("error", f"routes[{idx}].end {spec.get('end')!r} not found on board")
         spad = pads[start_key]
         epad = pads[end_key]
+        for named in (spad, epad):
+            if named["ambiguous"]:
+                raise checkpoint.Failed(
+                    "incomplete", f"routes[{idx}]: duplicate pad identifier {named['ref_pad']}: more than one pad of the board carries it"
+                )
         if spad["net"] != net:
             raise checkpoint.Failed("error", f"routes[{idx}].start {spad['ref_pad']!r} belongs to net {spad['net']!r}, not {net!r}")
         if epad["net"] != net:
@@ -1141,6 +1183,8 @@ def _validate_and_plan(
             extra_segments=all_segments,
             extra_vias=all_vias,
             board_layers=board_layers,
+            via_drill_mm=v_drill,
+            hole_to_hole_mm=hole_to_hole,
         )
 
         # Build leg sequence: start -> wp1 -> wp2 -> ... -> end (grid always anchored at start pad centre).
@@ -1193,6 +1237,13 @@ def _validate_and_plan(
             continue
 
         segs, vias = _path_to_copper(full_path, net, width_mm, v_size, v_drill, board_layers)
+        new_segs = []
+        for seg in segs:
+            key = _segment_key(seg["start"], seg["end"], seg["width_mm"], seg["layer"], seg["net"])
+            if key not in present:
+                present.add(key)
+                new_segs.append(seg)
+        segs = new_segs
         all_segments.extend(segs)
         all_vias.extend(vias)
         routed.append({
@@ -1249,6 +1300,14 @@ def propose_guided_route(
         "via_count": len(plan["vias"]),
     }
     if not plan["segments"] and not plan["vias"]:
+        if plan["routed"]:
+            return {
+                "status": "refused",
+                "revision_token": None,
+                **summary,
+                "reason": "the board already has every segment of the planned route(s); nothing to write",
+                **te.frame(src),
+            }
         return {
             "status": "no_path",
             "revision_token": None,
