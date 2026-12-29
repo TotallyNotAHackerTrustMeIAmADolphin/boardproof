@@ -958,3 +958,4 @@ def test_an_unrecognised_voltage_net_is_never_waved_through_as_not_applicable(mo
     monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *a, **k: answer)
     item = poc._decoupling(Path("b.kicad_pcb"), None, "no capacitors needed")
     assert item["state"] == "incomplete" and item["unrecognised_voltage_nets"] == ["+5V_ESP"]
+    assert "+5V_ESP" in item["reasons"][0] and "power_nets" in item["reasons"][0]

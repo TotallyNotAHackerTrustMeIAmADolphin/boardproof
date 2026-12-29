@@ -248,6 +248,10 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                 return _item("warnings", [f"declared not applicable by the caller ({declared}), but parts on supply nets that are neither U<digits> "
                                           f"nor C<digits> were not judged: {', '.join(shown['not_judged_on_supply_nets'])}"], **shown)
             return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
+        if unrecognised := shown["unrecognised_voltage_nets"]:
+            return _item("incomplete", ["no capacitor on a supply net shared with an IC was found, and these voltage nets are not recognised "
+                                        f"as a supply: {', '.join(unrecognised)}. Name the rails among them in power_nets; a not_applicable "
+                                        "declaration does not cover them"], **shown)
         return _item("incomplete", ["no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or declare "
                                     "decoupling_distance in not_applicable when the board has none"], **shown)
     parts = []

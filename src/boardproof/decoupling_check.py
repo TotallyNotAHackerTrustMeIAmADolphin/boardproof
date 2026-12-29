@@ -467,8 +467,8 @@ def check_decoupling_placement(
             # true only when something was checked and every checked supply pad met the bound and the side rule; it
             # says nothing about what was skipped or not classified: read coverage_complete beside it
             "all_checked_within_bound": bool(rows) and flagged == 0,
-            # false whenever nothing was checked, something was skipped, a shared net was not classified, or a footprint on a
-            # supply net was left out by the reference rule (nothing on a supply net may be left unjudged)
+            # false whenever nothing was checked, something was skipped, a shared net was not classified, a voltage net is
+            # unrecognised, or a footprint on a supply net was left out by the reference rule (nothing there may stay unjudged)
             "coverage_complete": not gaps,
             "coverage_gaps": gaps,
         },

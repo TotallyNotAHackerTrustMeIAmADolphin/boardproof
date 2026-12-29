@@ -357,7 +357,7 @@ def test_at_the_limit_the_finished_path_is_returned_and_the_other_is_named(tmp_p
         "time.sleep(60)"
     )
     report, took = _limited_worker(tmp_path, monkeypatch, body, lines=[meta, first])
-    assert took < 10 and report["status"] == "incomplete"
+    assert took < 4.5 and report["status"] == "incomplete"  # the limit is 1.5 s
     assert report["counts_by_kind"] == {"narrower": 1, "not_calculated": 1}
     by_pads = {tuple(r["pads"]): r for r in report["paths"]}
     assert by_pads[("J1.1", "J2.1")] == done_row
