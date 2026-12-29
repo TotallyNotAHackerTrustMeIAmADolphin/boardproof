@@ -1,0 +1,9 @@
+[read_only_tool_writes.get_manufacturer_design_rules]
+reason = "Issue 477: with pcb_path the tool refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before measuring it; the board's own files are never written (tests/test_eurocircuits_class.py::test_a_board_with_a_filled_pour_gets_a_class compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "verify_board.py | _copy_project | shutil.copytree",
+]

@@ -467,8 +467,11 @@ def _filled(tmp_path, *items):
 
 
 def test_a_board_with_a_filled_pour_gets_a_class(tmp_path):
-    found = derive_eurocircuits_class(_filled(tmp_path, _pour(), _via((110, 118))), "18um")
+    pcb = _filled(tmp_path, _pour(), _via((110, 118)))
+    before = pcb.read_bytes()
+    found = derive_eurocircuits_class(pcb, "18um")
     assert _pattern(found) == 3, found
+    assert pcb.read_bytes() == before
 
 
 def test_a_pour_without_its_fill_is_refused(tmp_path):
