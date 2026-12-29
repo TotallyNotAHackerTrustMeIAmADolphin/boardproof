@@ -157,7 +157,7 @@ def test_phase1_ambiguous_match_checkpoint_is_reachable_end_to_end():
     # hand the choice back rather than silently guessing.
     candidates = [part("STM32F103C8T6"), part("STM32F103CBT6")]
     proposal = tools["select_component"](candidates)
-    assert proposal["status"] == "pending_confirmation"
+    assert proposal["status"] == "ambiguous"
     assert [c["mpn"] for c in proposal["candidates"]] == ["STM32F103C8T6", "STM32F103CBT6"]
     assert "chosen" not in proposal and "revision_token" not in proposal
 

@@ -539,7 +539,6 @@ NESTED_ONLY = {
     "differs": "symbol_flag_parity.py: per-symbol row status",
     "no_footprint": "symbol_flag_parity.py: per-symbol row status",
     # issue 544
-    "ambiguous": "erc_sheets.py: per-finding sheet_status",
     "remapped": "erc_sheets.py: per-finding sheet_status",
     "not_needed": "erc_sheets.py: status of the sheet_check / erc_sheet_check sub-record",
     # issue 565

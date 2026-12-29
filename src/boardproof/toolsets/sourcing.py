@@ -450,9 +450,8 @@ def build(mcp: MCPServer) -> list[str]:
         Returns either {"status": "selected", "chosen": <candidate>,
         "chosen_index": i, "reason": <why this one won>} (unambiguous --
         nothing further needed) or
-        {"status": "pending_confirmation", "candidates": [...]}
-        (ambiguous -- nothing is selected; the user or the caller chooses
-        among the candidates as given).
+        {"status": "ambiguous", "candidates": [...]}
+        (nothing is selected; the caller picks from the candidates).
         """
         if not candidates:
             return {"status": "error", "reason": "candidates must be a non-empty list"}
@@ -469,10 +468,11 @@ def build(mcp: MCPServer) -> list[str]:
             parsed, jlcpcb_report = jlc.annotate_part_results(parsed)
 
         if is_match_ambiguous(parsed, datasheet_inspection):
-            proposal = {"status": "pending_confirmation", "candidates": candidates}
+            proposal = {"status": "ambiguous", "candidates": candidates}
             proposal["reason"] = (
                 "more than one distinct plausible part, and neither a verified datasheet "
-                "inspection nor a decisive JLCPCB cost difference singled one out"
+                "inspection nor a decisive JLCPCB cost difference singled one out; nothing is selected, "
+                "the caller picks from candidates"
             )
             # Always attached, not only when a lookup ran: the caller needs to
             # see *why* cost failed to decide (unknown tiers? two equally cheap
@@ -880,8 +880,8 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Pick one component from a set of search_parts candidates. Returns the "
             "choice directly if unambiguous; if there's more than one distinct plausible "
-            "part and nothing resolved it, status is 'pending_confirmation' and the "
-            "candidates come back for the user to choose from, with nothing selected. "
+            "part and nothing resolved it, status is 'ambiguous': nothing is selected and the "
+            "caller picks from the returned candidates (ask the user when unsure). "
             "Resolution order is electrical fit first (a datasheet-verified leader is never "
             "displaced), then JLCPCB cost as a tiebreaker: a Basic/Preferred part is preferred "
             "over an Extended one only when the candidates were otherwise indistinguishable. "

@@ -370,7 +370,7 @@ def test_the_schema_walk_sees_each_form_of_an_object():
 
 # --------------------------------------------------------------------------- the guard
 
-ACCEPTED = {"ok", "complete", "partial", "proposed", "pending_confirmation", "listed", "scored", "measured", "selected", "findings", "nothing_to_do", "skipped"}
+ACCEPTED = {"ok", "complete", "partial", "proposed", "pending_confirmation", "listed", "scored", "measured", "selected", "findings", "nothing_to_do", "skipped", "ambiguous"}
 
 
 @pytest.mark.parametrize("tool", sorted(JUDGED))

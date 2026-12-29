@@ -250,7 +250,7 @@ def test_select_component_routes_through_checkpoint_when_ambiguous():
     tools = _build_and_get_fns(mcp, sourcing_toolset)
     candidates = [_part("R1").model_dump(mode="json"), _part("R2").model_dump(mode="json")]
     result = tools["select_component"](candidates)
-    assert result["status"] == "pending_confirmation"
+    assert result["status"] == "ambiguous"
     assert result["candidates"] == candidates and result["reason"]
     assert not {"revision_token", "chosen", "chosen_index"} & set(result), "nothing is selected and no token is given"
 
@@ -385,7 +385,7 @@ def test_select_component_still_checkpoints_when_cost_cannot_decide():
     a = _part("R1", jlcpcb_class="basic", jlcpcb_basic=True).model_dump(mode="json")
     b = _part("R2", jlcpcb_class="basic", jlcpcb_basic=True).model_dump(mode="json")
     result = tools["select_component"]([a, b])
-    assert result["status"] == "pending_confirmation"
+    assert result["status"] == "ambiguous"
     assert "reason" in result
     assert result["jlcpcb_cost_preference"]["decisive"] is False
 
@@ -409,7 +409,7 @@ def test_select_component_annotation_can_be_switched_off():
     basic = PartResult(manufacturer="onsemi", mpn="LM393DR2G", provider="fake", lcsc_id="C7955").model_dump(mode="json")
     extended = PartResult(manufacturer="RPi", mpn="RP2040", provider="fake", lcsc_id="C2040").model_dump(mode="json")
     result = tools["select_component"]([extended, basic], annotate_jlcpcb=False)
-    assert result["status"] == "pending_confirmation"
+    assert result["status"] == "ambiguous"
 
 
 def test_search_parts_annotates_results_with_jlcpcb_tier():
