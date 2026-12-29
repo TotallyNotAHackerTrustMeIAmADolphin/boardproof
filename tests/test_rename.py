@@ -1132,3 +1132,18 @@ def test_follow_sheet_pins_refuses_a_wired_sheet_symbol_without_a_file(root, too
     before = F.snapshot(root)
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], follow_sheet_pins=True)
     _refuses(result, "sheet_path_unresolved", before, root)
+
+
+def test_update_net_rules_holds_the_path_lock_of_the_project_file(root, tools, monkeypatch):
+    """Mutant: lock the sheets only -> another call of this server could write the project file in between."""
+    seen: list[set] = []
+    real = write_layer.path_lock
+    monkeypatch.setattr(write_layer, "path_lock", lambda files: seen.append({Path(f) for f in files}) or real(files))
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], dry_run=True)
+    assert result["ok"] is True and root.resolve().with_suffix(".kicad_pro") in seen[0], seen
+
+
+def test_the_project_file_check_names_a_change_outside_the_net_rules():
+    old = {"net_settings": {"netclass_patterns": []}, "board": {"a": 1}}
+    new = {"net_settings": {"netclass_patterns": []}, "board": {"a": 2}}
+    assert sheet_rename._verify_project_data(old, new, new) == ["unexpected project file change at /board/a"]
