@@ -2445,7 +2445,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         result = drc_compare.compare_drc_results(baseline, current)
         if result.get("lowered_checks", []) is None:  # which checks were off is not known, so "nothing new" proves nothing
-            result["incomplete_reasons"] = [*result["incomplete_reasons"], "a run does not state its lowered_checks: run pcb_run_drc again"]
+            result["incomplete_reasons"] = [*result["incomplete_reasons"], "a run does not state its lowered_checks: take both results from the DRC tool again"]
             result["summary"]["coverage_complete"] = False
             if result["status"] == "none_found":
                 result["status"] = "incomplete"
