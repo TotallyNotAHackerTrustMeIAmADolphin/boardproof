@@ -544,6 +544,8 @@ EVALS_REFERENCES |= {
         (2, "talks to Boardproof's server, whose tools write through the layer"),
     ('kit_795_r2/checks_server.py', '<module>', 'round1_checks_server.listed'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'build', 'round1_checks_server.TOOLS'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2/checks_server.py', 'build', 'round1_checks_server.build'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2/checks_server.py', 'without_order_files', 'functools.wraps'):
