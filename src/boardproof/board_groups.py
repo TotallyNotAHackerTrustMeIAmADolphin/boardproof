@@ -11,8 +11,7 @@ leaves a group only where the later member text is in a form KiCad reads and the
 every group that lists it keeps it, so a write refuses it and a zone counts as locked.
 
 Where several items of the board have a member's uuid, KiCad takes the last one of the file, whatever its kind, and the choice made
-here (the last footprint or zone with it among the top-level nodes) is not certain: ``list_groups`` names them all (issue 575),
-(issue 612).
+here (the last footprint or zone with it among the top-level nodes) is not certain: ``list_groups`` names them all (issue 575, 612).
 
 Reused: ``write_layer.load``, ``raw_geometry.reference_of`` and ``direct_uuid``, ``placement_anchor.is_locked``.
 """

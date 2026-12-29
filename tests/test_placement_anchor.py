@@ -205,30 +205,6 @@ def test_a_rotated_part_is_measured_by_its_rotated_courtyard(tmp_path, chips):
     assert part.box[2] - part.box[0] == pytest.approx(2.1, abs=1e-6)  # the 1206 courtyard is 4.4 x 2.1: turned, 2.1 wide
 
 
-def _outline_variant(tmp_path, chips, kind):
-    from kicad_tools.sexp import SExp
-
-    pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
-    root = write_layer.load(pcb)
-    lines = [n for n in root.children if not n.is_atom and n.name == "gr_line"]
-    if kind == "none":
-        for n in lines:
-            root.children.remove(n)
-    elif kind == "circle":
-        # the whole outline is one circle (a circle INSIDE the rectangle is a round cut-out since issue 132)
-        for n in lines:
-            root.children.remove(n)
-        root.children.append(SExp.list(
-            "gr_circle", SExp.list("center", 120, 100), SExp.list("end", 125, 100),
-            SExp.list("stroke", SExp.list("width", 0.1), SExp.list("type", "default")),
-            SExp.list("fill", write_layer.symbol("no")), SExp.list("layer", "Edge.Cuts")))
-    elif kind == "slanted":
-        end = lines[0].find("end")
-        write_layer.set_number(end, 1, float(end.values[1]) + 3.0)
-    write_layer.save(root, pcb)
-    return pcb
-
-
 @pytest.mark.parametrize("kind", ["none", "circle", "slanted"])
 def test_an_outline_that_is_no_rectangle_is_not_read_as_one(tmp_path, chips, kind):
     rect, problem = placement_anchor.outline_rect(write_layer.load(_outline_variant(tmp_path, chips, kind)))

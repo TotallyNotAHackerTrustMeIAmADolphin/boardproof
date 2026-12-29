@@ -100,12 +100,3 @@ def symbol_box(root: SExp, symbol: SExp) -> Box | None:
     placed = [se.place(px, py, rot, mirror) for px, py in points]
     xs, ys = [sx + p[0] for p in placed], [sy + p[1] for p in placed]
     return (min(xs), min(ys), max(xs), max(ys))
-
-
-# --------------------------------------------------------------------------- items
-
-
-# --------------------------------------------------------------------------- planning
-
-
-# --------------------------------------------------------------------------- entry points

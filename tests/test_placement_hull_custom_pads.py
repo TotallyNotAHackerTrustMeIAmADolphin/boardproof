@@ -71,9 +71,11 @@ def test_an_unmeasurable_footprint_does_not_refuse_unrelated_references(tmp_path
     write_layer.save(root, path)
     parts = placement_anchor.read_parts(write_layer.load(path), {"C1", "C2"})
     assert [p.reference for p in parts] == ["C1", "C2"]
-    assert _fns()["propose_autoplacement"](path, ["C1", "C2"]).get("code") != "footprint_unmeasurable"
+    placed = _fns()["place_footprints"](path, [{"reference": "C1", "x": 10.0, "y": 10.0}])
+    assert placed["status"] == "ok" and placed["moved_count"] == 1, placed
+    assert placed["collision_check"] == "not_measured" and "C3" in placed["collision_reason"], placed
     refused = _fns()["propose_autoplacement"](path, ["C2", "C3"])
-    assert refused["code"] == "unreadable_geometry" and "C3" in str(refused), refused
+    assert refused["status"] == "error" and refused["code"] == "unreadable_geometry" and "C3" in str(refused), refused
 
 
 def _rot(origin: tuple[float, float], angle_deg: float, local: tuple[float, float]) -> tuple[float, float]:

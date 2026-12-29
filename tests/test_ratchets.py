@@ -135,7 +135,6 @@ FROZEN_WITHOUT_PROVEN_SELF_CHECK = frozenset(
         # none (8; the four schematic builders became reload-verify with proofs, build ticket 38;
         # register_library_asset, build ticket 76)
         "place_footprints",
-       
         "add_traces", "project_create",
         "generate_footprint",
         # return-value (2)

@@ -138,3 +138,17 @@ async def test_no_description_names_what_issue_800_removed():
         texts |= {t.name: t.description or "" for t in (await client.list_tools()).tools}
     stale = re.compile("|".join(map(re.escape, names)) + r"|ratsnest quer|simulat(?:e|ion) (?:export|toolset)|paneli[sz]", re.IGNORECASE)
     assert not {n: stale.findall(text) for n, text in texts.items() if stale.search(text)}
+
+
+@pytest.mark.asyncio
+async def test_no_description_names_what_issue_802_removed():
+    """The removed editing tools are also promised in other words than their names (issue 802, review)."""
+    async with Client(build_server(), mode="auto") as client:
+        toolsets = await _listing(client)
+        for name in toolsets:
+            await client.call_tool("load_toolset", {"name": name})
+        texts = {f"toolset {n}": t["description"] for n, t in toolsets.items()}
+        texts |= {t.name: t.description or "" for t in (await client.list_tools()).tools}
+    texts["README.md"] = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    stale = re.compile(r"alignment/distribution|grid-snap/|dense-packing|packs and aligns|move this group|group and pack parts", re.IGNORECASE)
+    assert not {n: stale.findall(text) for n, text in texts.items() if stale.search(text)}
