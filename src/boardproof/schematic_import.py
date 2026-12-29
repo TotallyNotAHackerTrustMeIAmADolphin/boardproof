@@ -296,8 +296,10 @@ def _netlist_components(tree: Any) -> list[dict]:
             for field in (c for c in block.children if c.name == "field"):
                 atoms = [str(a.value) for a in field.children if a.is_atom]
                 fields[first(field, "name")] = atoms[0] if atoms else ""
+        libsource = next((c for c in comp.children if c.name == "libsource"), None)
         out.append(
             {
+                "part": first(libsource, "part") if libsource is not None else "",
                 "reference": first(comp, "ref"),
                 "value": first(comp, "value"),
                 "tstamps": first(comp, "tstamps"),
