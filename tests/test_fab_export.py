@@ -449,3 +449,34 @@ def test_the_skill_does_not_promise_that_a_row_shows_a_manufacturer():
 def test_one_manufacturer_and_one_empty_is_no_conflict():
     groups = fab_assembly.part_groups([_item("R1", lcsc="C1"), _item("R2", lcsc="C1", manufacturer="Yageo")])
     assert _refs(groups) == [["R1", "R2"]] and fab_assembly.part_number_conflicts(groups) == []
+
+
+# --- issue 799 ----------------------------------------------------------------------------------
+
+
+def test_a_number_from_an_override_and_a_part_only_in_the_cpl_are_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(mf, "_lcsc_of", lambda fields: "")
+    pcb = _project(tmp_path)
+    sch = pcb.with_suffix(".kicad_sch")
+    root = write_layer.load(sch)
+    for symbol in (c for c in root.children if not c.is_atom and c.name == "symbol"):
+        if any(not p.is_atom and p.name == "property" and p.children[0].value == "Reference"
+               and p.children[1].value == "D1" for p in symbol.children):
+            write_layer.set_symbol(next(c for c in symbol.children if not c.is_atom and c.name == "in_bom"), 0, "no")
+    write_layer.save(root, sch)
+    result = _export(pcb, tmp_path / "out", lcsc_overrides={"R1": "C2"})
+    assert result["lcsc_from_overrides"] == [{"reference": "R1", "override": "C2", "schematic": ""}]
+    assert result["cpl_not_in_bom"] == ["D1"] and "D1" in _rows(result["placement"])
+    override, placed = result["warnings"]
+    assert "lcsc_overrides" in override and override.endswith("R1")
+    assert "placement file but not in the BOM" in placed and placed.endswith("D1")
+
+
+def test_a_part_only_in_the_bom_is_named_and_an_override_equal_to_the_schematic_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(mf, "_lcsc_of", lambda fields: "C2")
+    pcb = _project(tmp_path)
+    _edit_footprint(pcb, "D1", _set_attr("smd", "exclude_from_pos_files"))
+    result = _export(pcb, tmp_path / "out", lcsc_overrides={"R1": "C2"})
+    assert "lcsc_from_overrides" not in result
+    [warning] = result["warnings"]
+    assert "in the BOM but not in the placement file" in warning and warning.endswith("D1")

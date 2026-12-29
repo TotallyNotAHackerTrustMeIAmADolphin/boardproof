@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bom_lcsc, field_check, write_layer
+from boardproof import bom_lcsc, field_check, sheet_tree, write_layer
 from boardproof.sourcing.models import PartResult
 from tests import _kicad_faults as _faults
 from tests import test_check_symbol_fields as _check
@@ -343,7 +343,7 @@ def test_every_provider_failing_is_unknown_stock_not_zero_and_the_search_stops(p
     assert sum(s["status"] == "not_queried" for s in stocks) == 2
     assert all(s["provider_errors"] == boom for s in stocks if s["status"] == "unknown")
     assert not any(f["code"] == "out_of_stock" for r in rows.values() for f in r["findings"])
-    assert result["ok"] is True and result["has_errors"] is False
+    assert (result["status"], result["ok"], result["has_errors"]) == ("incomplete", False, False)
 
 
 def test_a_success_resets_the_failure_stop(project, tools) -> None:
@@ -381,7 +381,8 @@ def test_a_missing_index_makes_every_stage_unknown_and_says_why(project, tools, 
     monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
     result = bom_lcsc.check_bom(str(project), references=["R10"])
     line = result["lines"][0]
-    assert result["ok"] is True and line["stage"] == "unknown" and line["stage_reason"] and "index" in line["stage_reason"].lower()
+    assert result["status"] == "incomplete" and "index is missing or unreadable" in result["reason"]
+    assert line["stage"] == "unknown" and line["stage_reason"] and "index" in line["stage_reason"].lower()
     assert "could not be loaded" in result["data"]["stage_and_package"] and result["data"]["index"] is None
 
 
@@ -766,3 +767,101 @@ def test_the_same_bad_value_on_every_unit_is_one_warning_not_one_per_unit(projec
     line = _units_with(project, tools, monkeypatch, [both, both])
     ignored = _ignored(line)
     assert len(ignored) == 1 and ignored[0]["message"].count("LCSC Part=C12x") == 1
+
+
+# ---------------------------------------------------------------------------- issue 799: a lookup without an answer is not ok
+
+
+_DOWN = [{"provider": "other", "error": "code=500"}]
+
+
+@pytest.mark.parametrize("answer,status", [
+    (lambda q: ([], _DOWN * 2), "incomplete"),  # no provider answers
+    (lambda q: ([], _DOWN), "incomplete"),  # one of two answers, without the part
+    (lambda q: ([_part(q, 7)], _DOWN), "ok"),  # one of two answers, with the stock
+    (lambda q: ([_part(q, 7)], []), "ok"),  # all answer
+], ids=["none", "one_without_the_part", "one_with_the_part", "all"])
+def test_a_stock_lookup_without_an_answer_makes_the_top_incomplete(project, tools, answer, status) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    result = bom_lcsc.check_bom(str(project), references=["R10"], include_stock=True, registry=_Registry(answer, providers=2))
+    assert (result["status"], result["ok"]) == (status, status == "ok"), result
+    missed = [] if status == "ok" else ["R10"]
+    assert [p["reference"] for p in result.get("parts_not_checked", [])] == missed
+    if missed:
+        assert result["reason"].startswith("1 part(s) not checked") and result["parts_not_checked"][0]["reason"] in result["reason"]
+
+
+def test_a_part_without_a_number_is_not_checked_only_when_stock_is_asked(project, tools) -> None:
+    reg = _Registry(lambda q: ([_part(q, 7)], []))
+    asked = bom_lcsc.check_bom(str(project), references=["R32"], include_stock=True, registry=reg)
+    assert asked["status"] == "incomplete" and "no usable LCSC number" in asked["reason"]
+    assert bom_lcsc.check_bom(str(project), references=["R32"])["status"] == "ok"
+
+
+@pytest.mark.parametrize("cap", [0, 50], ids=["over_the_cap", "stopped_after_failures"])
+def test_a_search_that_was_never_made_is_not_checked(project, tools, cap) -> None:
+    refs = ["R10", "R20", "R32", "R33", "R34"]
+    for ref, n in zip(refs, ("C25804", "C14663", "C4177", "C4172", "C4184"), strict=True):
+        _set(tools, project, ref, LCSC=n)
+    reg = _Registry(lambda q: ([], _DOWN))
+    result = bom_lcsc.check_bom(str(project), references=refs, include_stock=True, max_stock_lookups=cap, registry=reg)
+    assert result["status"] == "incomplete" and len(reg.calls) == (0 if cap == 0 else 3)
+    assert sorted(p["reference"] for p in result["parts_not_checked"]) == refs
+
+
+@pytest.mark.parametrize("include_stock", [False, True])
+@pytest.mark.parametrize("references,missed", [(["R999"], ["R999"]), (["R10", "R999"], ["R999"])], ids=["only_unknown", "one_unknown"])
+def test_a_named_part_without_a_line_is_not_checked(project, tools, references, missed, include_stock) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    result = bom_lcsc.check_bom(str(project), references=references, include_stock=include_stock, registry=_Registry(lambda q: ([_part(q, 7)], [])))
+    assert result["status"] == "incomplete" and [p["reference"] for p in result["parts_not_checked"]] == missed, result["reason"]
+    assert ("no part was checked" in result["reason"]) == (references == ["R999"])
+
+
+def _edit_symbol(project, reference: str, change) -> None:
+    path = project.parent / "connectors.kicad_sch"  # the sheet of R10
+    root = write_layer.load(path)
+    found = [s for s in root.find_children("symbol")
+             if any(n == "Reference" and v == reference for n, v, _ in map(sheet_tree.property_parts, s.find_children("property")))]
+    for symbol in found:
+        change(symbol)
+    assert found
+    write_layer.save(root, path)
+
+
+def test_a_dnp_part_counts_only_when_it_is_named(project) -> None:
+    _edit_symbol(project, "R10", lambda s: write_layer.set_symbol(s.find("dnp"), 0, "yes"))
+    named = bom_lcsc.check_bom(str(project), references=["R10"])
+    assert named["status"] == "incomplete" and "left out as a dnp symbol" in named["parts_not_checked"][0]["reason"]
+    whole = bom_lcsc.check_bom(str(project))
+    assert whole["status"] == "ok" and "R10" in [s["reference"] for s in whole["skipped"]["dnp"]]
+
+
+def test_a_symbol_without_a_library_id_is_not_checked(project) -> None:
+    _edit_symbol(project, "R10", lambda s: s.remove(s.find("lib_id")))
+    result = bom_lcsc.check_bom(str(project))
+    assert result["status"] == "incomplete" and result["parts_not_checked"] == [{"reference": "R10", "reason": "the symbol has no library id"}]
+
+
+@pytest.mark.parametrize("fields", [{"LCSC": "C25804", "LCSC Part": "C4184"}, {"LCSC": "", "LCSC Part": "25804"}], ids=["two_numbers", "not_a_number"])
+def test_an_lcsc_field_that_names_no_one_number_is_not_checked(project, tools, fields) -> None:
+    _set(tools, project, "R10", **fields)
+    result = bom_lcsc.check_bom(str(project), references=["R10"])
+    assert result["status"] == "incomplete" and "not one C<digits> number" in result["reason"]
+
+
+def test_an_unreadable_index_is_incomplete_also_without_any_number(project, monkeypatch) -> None:
+    from boardproof.sourcing import jlcpcb_basic as jlc
+
+    monkeypatch.setattr(jlc, "_INDEX_CACHE", None)
+    monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
+    result = bom_lcsc.check_bom(str(project), references=["R32"])
+    assert result["status"] == "incomplete" and "index is missing or unreadable" in result["reason"]
+
+
+def test_the_top_counts_the_lines_without_an_order_number(project, tools) -> None:
+    """Issue 799: ok must not read as "every part has an order number"."""
+    _set(tools, project, "R10", LCSC="C25804")
+    one = bom_lcsc.check_bom(str(project), references=["R10"])
+    two = bom_lcsc.check_bom(str(project), references=["R10", "R32"])
+    assert (one["lines_without_lcsc_number"], two["status"], two["lines_without_lcsc_number"]) == (0, "ok", 1)
