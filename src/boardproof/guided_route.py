@@ -41,6 +41,7 @@ from boardproof import (
     drc_compare,
     net_groups,
     raw_geometry,
+    spec_check,
     track_edit as te,
     write_layer,
 )
@@ -1002,6 +1003,12 @@ def _validate_and_plan(
     if via_drill_mm is not None and not _valid_positive(via_drill_mm):
         raise checkpoint.Failed("error", "via_drill_mm must be a finite positive number")
 
+    for idx, spec in enumerate(routes):  # a wrong key is said before the board is judged
+        if not isinstance(spec, dict):
+            raise checkpoint.Failed("error", f"routes[{idx}] must be an object")
+        if bad := spec_check.unknown(spec, _ROUTE_KEYS):
+            raise checkpoint.Failed("error", f"routes[{idx}] has {bad}")
+
     incomplete: list[str] = []
     try:
         clearances = changed_copper.PairClearances(src, incomplete)
@@ -1059,11 +1066,6 @@ def _validate_and_plan(
     no_path: list[dict[str, Any]] = []
 
     for idx, spec in enumerate(routes):
-        if not isinstance(spec, dict):
-            raise checkpoint.Failed("error", f"routes[{idx}] must be an object")
-        unknown = sorted(set(spec) - _ROUTE_KEYS)
-        if unknown:
-            raise checkpoint.Failed("error", f"routes[{idx}] has unknown keys: {unknown}")
         net = spec.get("net")
         if not isinstance(net, str) or not net:
             raise checkpoint.Failed("error", f"routes[{idx}].net must be a non-empty string")
