@@ -260,3 +260,69 @@ def test_a_package_code_is_no_resistance(tmp_path, given, value):
     pcb = _resistor_board(tmp_path)
     given(_resistor_sch(value))
     assert "not a plain resistance" in _refusals(_propose(pcb, _map(p2=THROUGH)))["2"]
+
+
+def test_after_a_new_symbol_link_only_the_refused_pins_old_label_stays(tmp_path, given):
+    pcb = _board(tmp_path, "a", [_header()])
+    given(_sch())
+    out = Path(cpl.confirm_connector_pin_labels(pcb, _propose(pcb, _map())["revision_token"])["output_pcb"])
+    root = write_layer.load(out)
+    link = next(c for c in cpl._footprints(root)[0].children if not c.is_atom and c.name == "path")
+    link.children[:] = parse_string('(path "/11111111-2222-3333-4444-555555555555")').children
+    write_layer.save(root, out)
+    sch = _sch()
+    sch["components"]["J9"]["paths"] = {"/11111111-2222-3333-4444-555555555555"}
+    given(sch, out.parent)
+    found = _propose(out, _map("1", "3", "4", p1={"label": "NEW"}), "two")
+    assert sorted(r["text"] for r in found["removed"]) == ["L1", "L3", "L4"], found
+    done = cpl.confirm_connector_pin_labels(out, found["revision_token"])
+    assert sorted(str(t.values[0]) for t in _texts(Path(done["output_pcb"]))) == ["L2", "L3", "L4", "NEW"], done
+    stays = next(r for r in found["not_labelled"] if r.get("text") == "L2")
+    assert "refused pin" in stays["reason"]
+
+
+def test_a_part_with_a_third_pin_is_not_a_resistor(tmp_path, given):
+    pcb = _resistor_board(tmp_path)
+    sch = _resistor_sch()
+    sch["pins"]["R5"]["3"] = [("GND", "")]
+    given(sch)
+    assert "not a resistor symbol" in _refusals(_propose(pcb, _map(p2=THROUGH)))["2"]
+
+
+def test_a_pin_the_netlist_lists_twice_is_refused_for_that(tmp_path, given):
+    pcb = _board(tmp_path, "a", [_header()])
+    sch = _sch()
+    sch["pins"]["J9"]["2"] *= 2
+    given(sch)
+    (entry,) = _propose(pcb, _map())["refused"]
+    assert "pin 2: the netlist lists this pin 2 times" in entry["reasons"]
+
+
+def test_nothing_is_traced_from_an_open_net(tmp_path, given):
+    open_net = "unconnected-(J9-Pin_2-Pad2)"
+    pcb = _board(tmp_path, "r", [_header(nets=[NETS[0], open_net, *NETS[2:]]), _header("R5", at=(154, 84, 0), nets=[open_net, FAR])])
+    sch = _resistor_sch()
+    for ref, pin in (("J9", "2"), ("R5", "1")):
+        sch["pins"][ref][pin] = [(open_net, sch["pins"][ref][pin][0][1])]
+    given(sch)
+    assert "not traced" in _refusals(_propose(pcb, _map(p2=THROUGH)))["2"]
+
+
+def test_an_orphan_reason_in_a_map_run_does_not_ask_for_refs(tmp_path, given):
+    pcb = _board(tmp_path, "a", [_header(), _header("J8", at=(154, 84, 0))])
+    sch = _sch()
+    other = _sch(ref="J8")
+    sch["components"].update(other["components"])
+    sch["pins"].update(other["pins"])
+    given(sch)
+    out = Path(cpl.confirm_connector_pin_labels(pcb, cpl.propose_connector_pin_labels(
+        pcb, ["J9"], pcb.parent / "root.kicad_sch", _out(pcb))["revision_token"])["output_pcb"])
+    root = write_layer.load(out)
+    link = next(c for c in cpl._footprints(root)[0].children if not c.is_atom and c.name == "path")
+    link.children[:] = parse_string('(path "/11111111-2222-3333-4444-555555555555")').children
+    write_layer.save(root, out)
+    sch["components"]["J9"]["paths"] = {"/11111111-2222-3333-4444-555555555555"}
+    given(sch, out.parent)
+    found = _propose(out, [{**r, "reference": "J8"} for r in _map()], "two")
+    reasons = [r["reason"] for r in found["not_labelled"] if "may belong to J9" in r["reason"]]
+    assert reasons and all("pin_map" in r and "refs" not in r for r in reasons), found

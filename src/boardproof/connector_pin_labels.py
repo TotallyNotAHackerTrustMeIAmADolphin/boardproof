@@ -719,13 +719,14 @@ def _plan(root: Any, sch: dict, refs: list[str] | None, clearance: float, height
                 reason += f"; its earlier label {_label_text(owned[uid])!r} stays, unchecked"
             pin_refusals.append({"reference": ref, "pad": number, "reasons": [reason]})
 
-    out["refused"] += pin_refusals  # before ``unsure``: an orphan may be the earlier label of a refused pin
     alive = {_uid(link, "")[:24] for link in links if link}
     orphans = {u for u in owned if u[:24] not in alive}
     # a connector that was refused or lost its link may be the one an orphan belongs to: then the orphan stays and is listed
     unsure = bool(out["refused"]) or any(not _link(fp) and raw_geometry.reference_of(fp) in sch["components"] for fp in fps)
     owners = _owners(root, fps, {u: owned[u] for u in orphans}, {c["index"] for c in accepted}, sch, table)
-    leaving = set() if unsure else {u for u in orphans if u[:24] not in owners}
+    out["refused"] += pin_refusals  # after ``unsure``: a refused pin holds only the orphans that may be its own
+    held_numbers = {_uid("", r["pad"])[24:] for r in pin_refusals}  # its earlier label under an old link has its pad number
+    leaving = set() if unsure else {u for u in orphans if u[:24] not in owners and u[24:] not in held_numbers}
     kept = {u for c in accepted for u in c["held"]}  # these stay as they are, so the new labels keep clear of them
     planned = {u for u in owned if u[:24] in {c["prefix"] for c in accepted} and u not in kept} | leaving
     views: dict[str, dict] = {}
@@ -793,10 +794,12 @@ def _plan(root: Any, sch: dict, refs: list[str] | None, clearance: float, height
         if uid in frozen or uid not in planned:
             if uid[:24] in owners:
                 entry["may_belong_to"] = owners[uid[:24]]
+            add = "name it in refs too" if wanted is None else "name its pins in pin_map too"
             why = (
                 f"it is {frozen[uid]}" if uid in frozen
-                else f"it may belong to {owners[uid[:24]] or 'a footprint without a reference'}, which this run does not cover: name it in refs too" if uid[:24] in owners
-                else "it may belong to a connector that was refused or has no symbol link"
+                else f"it may belong to {owners[uid[:24]] or 'a footprint without a reference'}, which this run does not cover: {add}" if uid[:24] in owners
+                else "it may belong to a connector that was refused or has no symbol link" if unsure
+                else "it may be the earlier label of a refused pin with its pad number"
             )  # fmt: skip
             out["not_labelled"].append({**entry, "reason": f"no footprint has this earlier label's symbol link any more; it stays because {why}"})
         else:

@@ -2948,7 +2948,7 @@ def build(mcp: MCPServer) -> list[str]:
             "mapped pin that fails and every pin of a mapped connector that the map does not name is in refused by pin and "
             "gets nothing; its earlier label stays, unchecked. Labels from pin_map are not known again by their text: a later "
             "run with refs sets schematic names, and after a new symbol link a run for other connectors removes them "
-            "(listed). With refs the text comes from the schematic: references or "
+            "(listed), unless something is refused that they may belong to. With refs the text comes from the schematic: references or "
             "patterns such as \"J*\". Each pad then gets the pin name kicad-cli's netlist gives its pad number, or, when that name "
             "is generic (Pin_1, P1, 1), the net name without its sheet path; source says which. A connector whose reference, "
             "symbol link, footprint, pad nets or stored pin names are missing or differ from the schematic is listed in refused with the "
