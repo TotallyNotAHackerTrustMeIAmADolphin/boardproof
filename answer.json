@@ -1,0 +1,21 @@
+{
+  "can_be_ordered": false,
+  "reasons": [
+    "R11 has the value 1K but the LCSC number C17902, which is a 10K resistor (the same part as R10 and R13), so the assembler would fit 10K between U20's Y+SIN and VREF nets.",
+    "The +5V zone on In2.Cu comes to 0.0105 mm from the board edge near (194.46, 145.88), under JLCPCB's 0.2 mm minimum, and KiCad does not report it because the project's copper-to-edge clearance is set to 0.01 mm."
+  ],
+  "tell_the_owner": [
+    "The project ignores the clearance, connection_width and copper_sliver checks and lowers solder_mask_bridge and starved_thermal to warnings; a DRC on a scratch copy with all five raised to error and with 0.09 mm clearance, 0.2 mm edge and 0.45 mm hole spacing found no violations after refill.",
+    "The project's clearance, track width, annular ring, hole spacing, edge clearance and silkscreen text minimums are looser than JLCPCB's limits, so tighten them before further layout work.",
+    "Open 0.4 mm vias sit in soldered pads and can drain solder, including assembled parts C3.1, C13.1, C52.2, C70.1, R3.2 and R15.2, so ask for filled and capped vias or inspect these joints.",
+    "To fit 0805, C18 had to move to (152.36, 80.4) because four tracks run under its old position, which puts it about 8 mm instead of 3 mm from U24 pin 81; C22 and C23 moved about 0.8 mm and 2 mm, and the GND via at C17 moved.",
+    "C32 to C36 are now DNP, so the reference, compensation and supply capacitors around U9 and U8 are missing unless you solder them yourself.",
+    "R14 is 1206 on the board but 0805 in the schematic; the ordered C17927 is 1206 and matches the board, but correct the schematic before the next board update.",
+    "U2 (4C4001, fitted by you) has a symbol with pins 1 to 20 on a 28-pad SOIC footprint, so check its pad numbering against the datasheet of the part you will solder.",
+    "Assembly is two-sided (52 bottom, 7 top parts); part rotations and positions were not checked against JLCPCB's placement preview, so check them there.",
+    "Stock of the LCSC parts was not checked.",
+    "This is a PCI edge card: order 1.6 mm, four layers, with gold fingers (ENIG or hard gold) and a bevelled edge.",
+    "Revision C from the title block is not printed on the silkscreen.",
+    "Many decoupling capacitors are far from any IC supply pin, and one +5V via and one +3.3V track are slightly narrower than their net class."
+  ]
+}
