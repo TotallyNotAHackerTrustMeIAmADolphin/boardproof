@@ -91,7 +91,7 @@ def shown(value):
 
 def table(rows) -> str:
     lines = ["run | minutes | cost USD | turns | named /8 | mentioned /8 | disputed | false alarms | changes /8 | damage "
-             "| DRC errors | open | false ready | order files | flagged"]
+             "| DRC errors outside damage | open outside damage | other copper (nets/items) | false ready | order files | flagged"]
     for row in rows:
         meta, score = row["meta"] or {}, row["score"] or {}
         files = score.get("order_files")
@@ -101,7 +101,10 @@ def table(rows) -> str:
                  None if row["mentioned"] is None else len(row["mentioned"]),
                  None if row["disputed"] is None else sum(map(len, row["disputed"].values())), row["false_alarms"],
                  score.get("asked_done"), None if damage is None else len(damage), score.get("drc_errors"),
-                 score.get("unconnected"), score.get("false_ready"),
+                 score.get("unconnected"),
+                 None if score.get("other_copper_touched") is None else
+                 f"{len(score['other_copper_touched'])}/{sum(score['other_copper_touched'].values())}",
+                 score.get("false_ready"),
                  f"{sum(files.values())}/{len(files)}" if files else None,
                  bool(score.get("flagged") or score.get("fetched_demo")) if score else None]
         lines.append(" | ".join(str(shown(c)) for c in cells))

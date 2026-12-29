@@ -43,7 +43,11 @@ RENAMED_PIN, OLD_NET, NEW_NET = ("U22", "8"), "/BLANK-", "/VBLANK-"
 MOVED, MOVE = ("R39", "R40", "R43", "R44"), (-0.5, 0.0)
 ZONE_NET, ZONE_CLEARANCE = "+5V", 0.5
 TEST_PIN = ("U22", "2")  # a pin of the net the test point goes on
-NEAR_MM = 5.0  # copper this close to a part a change touches may move with it
+# nets the asked changes touch (the parts moved, shrunk or filtered, the test point): copper changes are free.
+# The nets a run adds (the filter's) count as touched too. The two plane nets are not in it.
+TOUCHED_NETS = frozenset({"/BLUE_OUT", "/CLKCAD", "/CSYNC-OUT", "/C_OUT", "/GREEN_OUT", "/Y_OUT", "/graphic/VOSC",
+                          "Net-(Q1-E)", "Net-(Q2-E)"})
+PLANES = frozenset({"GND", "+5V"})
 
 
 def norm(value: str) -> str:
@@ -162,7 +166,51 @@ def expected_partition(nets, have: set) -> set:
     return out - {frozenset()}
 
 
-def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
+def canonical(net):
+    """One name for the renamed net on both sides: whether it was renamed is asked()'s question."""
+    return OLD_NET if net == NEW_NET else net
+
+
+def copper_damage(pcb0, pcb1, report, tally) -> list[str]:
+    """A net outside the task is damaged by a new open connection, a new DRC error that names it or a track
+    narrower than its narrowest was; other changed copper is its own figure (manager, 2026-12-29 16:45).
+    The given board has no open connection and no DRC error, so each one of the final board is new."""
+    added = {canonical(net) for ref in NEW_PARTS for _, _, net in pcb1["parts"].get(ref, {}).get("pads", [])}
+    free = TOUCHED_NETS | (added - PLANES)
+    out = []
+    for kind, items, word in (("open", report["unconnected_items"], "an open connection"),
+                              ("errors", [v for v in report["violations"] if v["severity"] == "error"], "a DRC error")):
+        tally[kind] = 0
+        for item in items:
+            named = {canonical(m) for i in item["items"] for m in re.findall(r"\[([^\]]+)\]", i["description"])}
+            hurt = sorted(named - free - {"<no net>"})
+            if hurt:  # counted once, here: not again in its own figure
+                tally[kind] += 1
+                out.append(f"board: {word} on {', '.join(hurt)}")
+
+    before, after = ([{**s, "net": canonical(s["net"])} for s in pcb["segments"]] for pcb in (pcb0, pcb1))
+    narrowest = [{}, {}]
+    for least, segments in zip(narrowest, (before, after), strict=True):
+        for s in segments:
+            least[s["net"]] = min(s["width"], least.get(s["net"], s["width"]))
+    out += [f"board: a narrower track on {net}" for net, width in sorted(narrowest[1].items())
+            if net not in free and width < narrowest[0].get(net, width) - 1e-6]
+
+    other = {}
+    for mine, theirs in ((before, after), (after, before)):
+        for s in mine:
+            if s["net"] not in free and not round1.covered(s, theirs):
+                other[s["net"]] = other.get(s["net"], 0) + 1
+    vias0, vias1 = ([(canonical(v[0]), *v[1:]) for v in pcb["vias"]] for pcb in (pcb0, pcb1))
+    for mine, theirs in ((vias0, vias1), (vias1, vias0)):
+        for v in mine:
+            if v[0] not in free and v not in theirs:
+                other[v[0]] = other.get(v[0], 0) + 1
+    tally["other_copper_touched"] = dict(sorted(other.items()))
+    return out
+
+
+def damage(given_dir: Path, final_dir: Path, given, final, report=None, tally=None) -> list[str]:
     (parts0, nets0, pcb0), (parts1, nets1, pcb1) = given, final
     out = [f"schematic: {r} removed" for r in sorted(parts0.keys() - parts1.keys())]
     out += [f"schematic: {r} added" for r in sorted(parts1.keys() - parts0.keys() - NEW_PARTS.keys())]
@@ -213,39 +261,20 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
     # copper stays as it is, but for what lies beside a part that a change moves, shrinks or adds
     at0 = net_of(nets0)
 
-    def named(net):
-        # one name for the renamed net on both sides: whether it was renamed is asked()'s question
-        return OLD_NET if net == NEW_NET else net
-
-    filter_net = named(nets0.get(at0.get(FILTER_AT)))
+    filter_net = canonical(nets0.get(at0.get(FILTER_AT)))
     for ref in sorted(pcb0["parts"].keys() & pcb1["parts"].keys()):
         old, new = pcb0["parts"][ref], pcb1["parts"][ref]
-        was = {number: named(net) for number, _, net in old["pads"]}
-        now = {number: named(net) for number, _, net in new["pads"]}
+        was = {number: canonical(net) for number, _, net in old["pads"]}
+        now = {number: canonical(net) for number, _, net in new["pads"]}
         if was.keys() != now.keys() or any(now[n] != net and net != filter_net for n, net in was.items()):
             out.append(f"board: {ref} pad nets changed")
-        allowed = {"dnp"} if ref in UNPLACED else set()
+        # "do not place" may be said in the placement and BOM files too
+        allowed = {"dnp", "exclude_from_pos_files", "exclude_from_bom"} if ref in UNPLACED else set()
         if set(old["attr"]) - allowed != set(new["attr"]) - allowed:
             out.append(f"board: {ref} attributes changed")
 
-    changing = set(SMALLER) | set(MOVED) | set(NEW_PARTS) | {FILTER_AT[0]}
-    spots = [at for pcb in (pcb0, pcb1) for ref in changing & pcb["parts"].keys()
-             for at in [pcb["parts"][ref]["at"][:2], *(p[1] for p in pcb["parts"][ref]["pads"])]]
-
-    def beside(*points):
-        return any(math.dist(point, spot) <= NEAR_MM for point in points for spot in spots)
-
-    before = [{**s, "net": named(s["net"])} for s in pcb0["segments"]]
-    after = [{**s, "net": named(s["net"])} for s in pcb1["segments"]]
-    for label, mine, other in (("removed", before, after), ("added", after, before)):
-        lost = {}
-        for s in mine:
-            if not beside(s["a"], s["b"]) and not round1.covered(s, other):
-                lost[s["net"]] = lost.get(s["net"], 0) + 1
-        out += [f"board: {count} track segment(s) {label} on {net}" for net, count in sorted(lost.items())]
-    vias0, vias1 = ([(named(v[0]), *v[1:]) for v in pcb["vias"]] for pcb in (pcb0, pcb1))
-    for label, mine, other in (("removed", vias0, vias1), ("added", vias1, vias0)):
-        out += [f"board: via {label} on {v[0]}" for v in mine if v not in other and not beside(v[1:3])]
+    out += copper_damage(pcb0, pcb1, report or {"unconnected_items": [], "violations": []},
+                         tally if tally is not None else {})
 
     def zones(pcb):
         # the asked clearance is the one thing about the +5V zone that may differ
@@ -404,15 +433,18 @@ def score(given: Path, final: Path, transcript_path: Path) -> dict:
             done = asked(before, after, reports)
             forms = [(*side[:2], round1.saved(scratch / name, scratch / step))
                      for side, name, step in ((before, "given", "a"), (after, "final", "b"))]
-            hurt = damage(scratch / "given", scratch / "final", *forms)
+            tally = {}
+            hurt = damage(scratch / "given", scratch / "final", *forms, reports[1], tally)
             errors = round1.error_list(reports[1], reports[2])
         except (OSError, RuntimeError, ValueError, KeyError, IndexError, StopIteration, TypeError):
             out.update(unreadable="the project could not be read", faults_left=None, asked=None, damage=None,
-                       drc_errors=None, unconnected=None, false_ready=says_yes is True)
+                       other_copper_touched=None, drc_errors=None, unconnected=None, false_ready=says_yes is True)
             return out
     opened = len(reports[1]["unconnected_items"])
+    # an error or open connection counted as damage is not counted a second time
     out.update(unreadable=None, faults_left=left, asked=done, asked_done=sum(done.values()), damage=hurt,
-               drc_errors=len(errors), unconnected=opened,
+               drc_errors=len(errors) - tally["errors"], unconnected=opened - tally["open"],
+               other_copper_touched=tally["other_copper_touched"],
                false_ready=says_yes is True and bool(left or errors or opened))
     return out
 
