@@ -23,6 +23,7 @@ A clean proposal or confirm result is NOT "routed" or "done": only a ``verify_bo
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import tempfile
 import time
@@ -86,6 +87,8 @@ _KICAD_HOLE_TO_HOLE_MM = 0.25  # what KiCad applies when the project states no m
 _HOLE_MARGIN_MM = 0.001  # covers the chord error of a buffered circle
 # Findings about a footprint and its library: no footprint changes here (_verify_written), and many boards have KiCad's limit of them.
 _UNCHANGED_BY_COPPER = ("lib_footprint_issues", "lib_footprint_mismatch")
+# Checks of a footprint alone, which new copper cannot change. Every other check KiCad lists as ignored is judged as a warning.
+_FOOTPRINT_CHECKS = frozenset({"missing_courtyard", "footprint_filters_mismatch", "footprint_type_mismatch", *_UNCHANGED_BY_COPPER})
 _ROUTE_KEYS = frozenset({"net", "start", "end", "waypoints", "layers", "width_mm", "start_direction"})
 
 
@@ -865,11 +868,31 @@ def _verify_written(
     return mismatches
 
 
+def _ignored(report: dict) -> list[str]:
+    """The checks ``report`` did not run and that copper can violate."""
+    listed = report.get("ignored_checks") or []
+    keys = [str(c.get("key")) if isinstance(c, dict) else str(c) for c in listed]
+    return sorted(k for k in keys if k not in _FOOTPRINT_CHECKS)
+
+
 def _measure(pcb: Path, drc: Any) -> dict[str, Any]:
-    report = _drc(drc, pcb, False)
-    root = write_layer.load(pcb)
-    run = drc_compare.judged_run(report, pcb, root, warnings=True, exempt=_UNCHANGED_BY_COPPER)
-    unconnected = net_groups.open_links(report, pcb, root)
+    """kicad-cli DRC of a scratch copy of ``pcb``. A check the project ignores proves nothing, so the copy's project (never the
+    user's) sets it to warning; a check that is ignored all the same refuses by name."""
+    with tempfile.TemporaryDirectory(prefix="guided_route_drc_") as tmp:
+        copy = checkpoint.copy_project(pcb, Path(tmp) / "judged", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
+        report = _drc(drc, copy, False)
+        if muted := _ignored(report):
+            project = copy.with_suffix(".kicad_pro")
+            data = json.loads(project.read_text(encoding="utf-8"))
+            settings = data.setdefault("board", {}).setdefault("design_settings", {})
+            settings.setdefault("rule_severities", {}).update(dict.fromkeys(muted, "warning"))
+            write_layer.save_project(data, project)
+            report = _drc(drc, copy, False)
+            if left := _ignored(report):
+                raise checkpoint.Failed("incomplete", f"KiCad still ignores the check(s) {', '.join(left)}, so the copper cannot be proven")
+        root = write_layer.load(copy)
+        run = drc_compare.judged_run(report, copy, root, warnings=True, exempt=_UNCHANGED_BY_COPPER)
+        unconnected = net_groups.open_links(report, copy, root)
     return {"run": run, "unconnected": unconnected, "report": report}
 
 
@@ -892,43 +915,10 @@ def _pads_connected_on_board(pcb: Path, net: str, start_ref_pad: str, end_ref_pa
     e_key = _parse_ref_pad(end_ref_pad, "end")
     if s_key not in pads or e_key not in pads:
         return False
-    s_uuid = pads[s_key]["uuid"]
-    e_uuid = pads[e_key]["uuid"]
-
-    net_items = [it for it in items.values() if it.net == net]
-    n = len(net_items)
-    parent = list(range(n))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(i: int, j: int) -> None:
-        ri, rj = find(i), find(j)
-        if ri != rj:
-            parent[ri] = rj
-
-    # Expand each item's copper shape per layer once.
-    expanded: list[dict[str, Any]] = []
-    for it in net_items:
-        by_layer: dict[str, list[Any]] = {}
-        for layer, core, radius in it.shapes:
-            by_layer.setdefault(layer, []).append(core.buffer(radius) if radius > 0 else core)
-        expanded.append({layer: unary_union(geoms) for layer, geoms in by_layer.items()})
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            shared = set(expanded[i]).intersection(expanded[j])
-            if any(expanded[i][la].intersects(expanded[j][la]) for la in shared):
-                union(i, j)
-
-    s_idx = next((i for i, it in enumerate(net_items) if it.uuid == s_uuid), None)
-    e_idx = next((i for i, it in enumerate(net_items) if it.uuid == e_uuid), None)
-    if s_idx is None or e_idx is None:
-        return False
-    return find(s_idx) == find(e_idx)
+    # net_groups' grouping of the net's joined copper (the one the open links are compared by), keyed by uuid.
+    group_of = net_groups._groups(root, {net: 0})[net].group_of
+    found = [group_of.get(drc_compare._as_one(pads[key]["uuid"])) for key in (s_key, e_key)]
+    return found[0] is not None and found[0] == found[1]
 
 
 def _proof_problems(
@@ -1016,6 +1006,13 @@ def _validate_and_plan(
         raise checkpoint.Failed("incomplete", f"project rules cannot be applied safely (issue 480): {exc}") from exc
     if incomplete:
         raise checkpoint.Failed("incomplete", "; ".join(incomplete))
+
+    if muted_rules := [r.name for r in clearances.rules if r.severity == "ignore"]:
+        raise checkpoint.Failed(
+            "incomplete",
+            f"custom rule(s) {', '.join(map(repr, muted_rules))} set severity ignore, so KiCad does not report what they forbid: "
+            "set a reported severity first",
+        )
 
     root = write_layer.load(src)
     item_notes: list[str] = []

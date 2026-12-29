@@ -4103,8 +4103,8 @@ def build(mcp: MCPServer) -> list[str]:
             "token, the proposed copper is written to a scratch copy through the add_traces write path and refused unless "
             "reloaded raw segments and vias match, check_changed_copper returns neither status error nor status incomplete, "
             "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened unconnected "
-            "pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity (footprint-library findings aside; a check "
-            "the project sets to ignore is not reported by KiCad). A clean proposal is not routed or "
+            "pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity (footprint-library findings aside; a check the project sets to ignore is judged "
+            "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). A clean proposal is not routed or "
             "done: only a verify_board PASS counts. " + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
@@ -4116,8 +4116,8 @@ def build(mcp: MCPServer) -> list[str]:
             "(never a pcbnew save), reloaded from disk and refused (ok false, nothing written) unless every listed "
             "segment and via landed, check_changed_copper on the new copper returns neither status error nor status incomplete, "
             "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened "
-            "unconnected pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity since the proposal (footprint-library "
-            "findings aside; a check the project sets to ignore is not reported by KiCad). "
+            "unconnected pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity since the proposal (footprint-library findings aside; a check the project sets to ignore is judged "
+            "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). "
             "A board changed since the proposal is refused. The revision_token is single use. This is not a routing or "
             "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE

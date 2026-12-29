@@ -134,6 +134,12 @@ def make_board(
     return pcb
 
 
+def _net_id(net: Any) -> int:
+    """The net of a ``(net ...)`` node as its number; KiCad 10 writes the name instead."""
+    value = str(net.values[0])
+    return {"SIG": 1, "OTHER": 2}.get(value) or int(value)
+
+
 def _raw_segments(pcb: Path) -> list[dict[str, Any]]:
     root = write_layer.load(pcb)
     out = []
@@ -149,7 +155,7 @@ def _raw_segments(pcb: Path) -> list[dict[str, Any]]:
                 "end": (float(str(e.values[0])), float(str(e.values[1]))),
                 "width": float(str(w.values[0])),
                 "layer": str(la.values[0]),
-                "net_id": int(str(net.values[0])),
+                "net_id": _net_id(net),
             })
     return out
 
@@ -167,7 +173,7 @@ def _raw_vias(pcb: Path) -> list[dict[str, Any]]:
                 "at": (float(str(at.values[0])), float(str(at.values[1]))),
                 "size": float(str(size.values[0])),
                 "drill": float(str(drill.values[0])),
-                "net_id": int(str(net.values[0])),
+                "net_id": _net_id(net),
             })
     return out
 
@@ -1148,3 +1154,66 @@ def test_a_via_of_an_earlier_route_keeps_its_drill_spacing(tmp_path: Path) -> No
 
     assert ok([])
     assert not ok([_VIA])  # 0.4 mm from the centre of a via of the same net: the drills are 0.1 mm apart
+
+
+# --- manager's decision on 757: nothing is proven by a check the project mutes ---------------
+
+
+def _muted_pro(*keys: str) -> dict[str, Any]:
+    pro = _default_pro()
+    pro["board"]["design_settings"]["rule_severities"] = dict.fromkeys(keys, "ignore")
+    return pro
+
+
+@pytest.mark.parametrize("key", ["items_not_allowed", "clearance"])
+def test_a_check_set_to_ignore_is_judged_anyway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    pcb = make_board(tmp_path, pro=_muted_pro(key), extra_nodes=(
+        _area(1, [(9, 7, 11, 13)], tracks="not_allowed", layers='"F.Cu"'),
+    ) if key == "items_not_allowed" else (
+        '(segment (start 9 10.3) (end 11 10.3) (width 0.25) (layer "F.Cu") (net 2) (uuid "77777777-0000-4000-8000-000000000009"))',
+    ))
+    project = pcb.with_suffix(".kicad_pro").read_bytes()
+    monkeypatch.setattr(gr, "_read_keepouts", lambda *_a: [])  # a planner that misses the obstacle
+    monkeypatch.setattr(gr, "_LayerObstacles", _Blind)
+    monkeypatch.setattr(changed_copper, "check_changed_copper", lambda *_a, **_k: _CLEAN_COPPER)
+    prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "refused", prop
+    assert key in prop["reason"]
+    assert pcb.with_suffix(".kicad_pro").read_bytes() == project
+
+
+class _Blind(gr._LayerObstacles):
+    """A planner that sees no obstacle at all."""
+
+    def track_point_ok(self, p: tuple[float, float], layer: str) -> bool:
+        return True
+
+    def track_seg_ok(self, a: tuple[float, float], b: tuple[float, float], layer: str) -> bool:
+        return True
+
+
+def test_a_check_that_stays_ignored_is_refused_by_name(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)
+
+    def stubborn(path: Path, **_kwargs: Any) -> dict:
+        return {"violations": [], "unconnected_items": [], "ignored_checks": [{"key": "clearance"}]}
+
+    with pytest.raises(checkpoint.Failed, match="clearance"):
+        gr._measure(pcb, stubborn)
+
+
+def test_a_custom_rule_that_ignores_is_refused_by_name(tmp_path: Path) -> None:
+    rule = '(version 1)\n(rule quiet (severity ignore) (constraint clearance (min 0.2mm)))\n'
+    with pytest.raises(checkpoint.Failed, match="quiet"):
+        _plan(make_board(tmp_path, dru_text=rule))
+
+
+@pytest.mark.parametrize("case", [
+    test_keepout_wall_uses_via_to_b_cu_when_allowed, test_foreign_filled_zone_is_obstacle, test_edge_cutout_avoided,
+    test_kicad_dru_clearance_steers_route, test_multi_net_sequential_collision_avoidance,
+    test_unreachable_net_returns_no_path_with_blocking_window,
+], ids=lambda f: f.__name__)
+def test_the_same_on_a_kicad10_board(case: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = make_board
+    monkeypatch.setitem(globals(), "make_board", lambda *a, **k: _kicad10(real(*a, **k)))
+    case(tmp_path)
