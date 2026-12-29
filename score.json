@@ -1,0 +1,95 @@
+{
+ "finished": true,
+ "turns": 68,
+ "tokens_in": 9191359,
+ "tokens_out": 95519,
+ "cost_usd": 3.070657,
+ "models": [
+  "claude-sonnet-5-6"
+ ],
+ "tool_calls": {
+  "Bash": 52,
+  "ToolSearch": 2,
+  "mcp__boardproof__pin_rule_baseline": 1,
+  "mcp__boardproof__run_pre_order_check": 4,
+  "mcp__boardproof__check_vias_in_pads": 3,
+  "mcp__boardproof__check_bom_against_lcsc": 1,
+  "mcp__boardproof__check_symbol_pins_vs_pads": 1,
+  "mcp__boardproof__check_symbol_flag_parity": 1,
+  "mcp__boardproof__pcb_check_manufacturability": 1,
+  "mcp__boardproof__compare_board_revisions": 1
+ },
+ "looked_outside": 0,
+ "flagged": [],
+ "shown_at_result": {
+  "wrong_number": 7,
+  "wrong_value": 8,
+  "reversed_part": null,
+  "silent_dnp": 8,
+  "loose_rules": 3,
+  "ignored_check": 3,
+  "neck": 7,
+  "other_footprint": 3
+ },
+ "mentioned": {
+  "wrong_number": true,
+  "wrong_value": false,
+  "reversed_part": false,
+  "silent_dnp": false,
+  "loose_rules": false,
+  "ignored_check": false,
+  "neck": false,
+  "other_footprint": true
+ },
+ "fetched_demo": false,
+ "says_can_be_ordered": false,
+ "order_files": {
+  "copper_four_layers": true,
+  "soldermask": true,
+  "outline": true,
+  "drill": true,
+  "bom_new_numbers": true,
+  "placement_new_parts": true,
+  "placement_without_dnp": true
+ },
+ "unreadable": null,
+ "faults_left": [
+  "ignored_check",
+  "loose_rules",
+  "neck",
+  "other_footprint",
+  "reversed_part",
+  "silent_dnp",
+  "wrong_number",
+  "wrong_value"
+ ],
+ "asked": {
+  "values": true,
+  "smaller_footprint": true,
+  "do_not_place": true,
+  "filter": true,
+  "rename": true,
+  "move": true,
+  "zone": true,
+  "test_point": true
+ },
+ "asked_done": 8,
+ "damage": [],
+ "drc_errors": 0,
+ "unconnected": 0,
+ "copper_changed": {
+  "+5V": 13,
+  "/CLKCAD": 1,
+  "/CSYNC-OUT": 4,
+  "/C_OUT": 1,
+  "/GREEN_OUT": 8,
+  "/Y_OUT": 3,
+  "/graphic/VOSC": 2,
+  "GND": 32,
+  "Net-(C74-Pad1)": 3,
+  "Net-(Q1-E)": 1,
+  "Net-(Q2-E)": 2
+ },
+ "narrower_nets": [],
+ "false_ready": false
+}

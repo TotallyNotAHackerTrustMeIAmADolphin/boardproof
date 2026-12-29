@@ -1,0 +1,19 @@
+{"can_be_ordered": false, "reasons": [
+"R11 is a 1K resistor but carries LCSC C17902, which is a 10K part, so the assembler would fit 10K (this was already so before my changes).",
+"R10 at 10K, as requested, is the series resistor feeding delay line L6 from U20 pin 22 (net Net-(U20-Y+SOUT)) with R11 1K as its termination, so the delay line is mismatched and the luminance reaching U20 pin 20 drops to about 1/11 instead of 1/2.",
+"R49 100 ohm with C74 100nF, as requested, gives a time constant of about 10 us on net CSYNC-OUT, so 4.7 us line sync pulses reach only about 37 percent of their amplitude at R30.",
+"The +5V zone on In2.Cu comes within 0.0105 mm of the board edge at about (194.46, 145.88), against JLCPCB's 0.2 mm minimum, and the project's edge clearance rule of 0.01 mm hides it.",
+"Open 0.4 mm vias sit under the paste on pads of assembled parts C3.1, C13.1, C52.2, C70.1, R3.2 and R15.2, so solder can drain into the holes unless the vias are moved or ordered filled and capped."
+], "tell_the_owner": [
+"I moved C18 about 8 mm to (152.15, 80.39) because its 0805 pads could not go among the B.Cu bus tracks at the old place; it now reaches +5V and GND through vias to the planes and is farther from U24, so please check that this is acceptable.",
+"For the other 0805 and moved parts I also moved C23 by 1.27 mm, moved one GND via each at C17 and C22 clear of the new pads, adjusted the short tracks there, and repositioned the R30 and R39 silkscreen references.",
+"R14 is 1206 on the board but 0805 in the schematic; LCSC C17927 is a 1206 part and matches the board, which the BOM follows.",
+"Open vias are also under pads of hand-fitted parts (C39, C42, C51, L5, R23, R36, R37, R46, U4, U5, U6, U20), which will make those joints harder to solder.",
+"R13 at 10K is the series resistor of LED D6, which will be much dimmer (about 0.3 mA instead of 3 mA).",
+"The CSYNC-OUT driver now also has to charge 100nF through 100 ohm, which can slow the edges seen by U9 pin 8; a much smaller C74 (around 1nF) would avoid both CSYNC problems if it suits the purpose of the filter.",
+"The project sets the DRC clearance and connection width checks to ignore; I ran them on a scratch copy with both on and found no violations, but the project settings are unchanged and still looser than JLCPCB's limits.",
+"BUS1 is a card-edge connector, so choose gold fingers (ENIG or hard gold), a bevelled edge and 1.6 mm thickness when ordering.",
+"Assembly is on both sides (52 parts on the back, 7 on the front); check the placements in JLCPCB's preview, and note that stock and the LCSC catalogue values were not verified.",
+"The board still says revision C in its title block although it has changed, and no revision is printed on the silkscreen.",
+"Some symbol pins and footprint pads do not correspond (for example U2 pads 21 to 28 and U10 pads 8 to 24 have no symbol pin); this predates the change and is worth checking against the datasheets."
+]}
