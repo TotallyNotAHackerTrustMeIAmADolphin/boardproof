@@ -1,7 +1,7 @@
 # Running on Linux and in the cloud
 
 This page links the facts; it owns none. The measured facts are in the Linux cloud container
-entry of the known facts in [docs/ARCHITECTURE.md](../ARCHITECTURE.md). The setup steps are
+entry of [docs/known-facts/environment-and-server.md](../known-facts/environment-and-server.md). The setup steps are
 [scripts/cloud_setup.sh](../../scripts/cloud_setup.sh). The Freerouting rule is P1 in
 [CLAUDE.md](../../CLAUDE.md).
 

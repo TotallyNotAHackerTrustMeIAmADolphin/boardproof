@@ -6,7 +6,7 @@ The short version is in the [README](../README.md#quick-start). This page holds 
 
 - Python 3.11 or newer.
 - KiCad 10 with `kicad-cli` (required). Tested with 10.0.7.
-- Windows or Linux. Tested on Windows 11 with KiCad 10.0.7, where every official measurement and gate run was made, and on Ubuntu 24.04 with KiCad 10.0.9: see [Running on Linux and in the cloud](wiki/setup-linux-cloud.md) and the Linux entry in the known facts of [docs/ARCHITECTURE.md](ARCHITECTURE.md). macOS has not been run.
+- Windows or Linux. Tested on Windows 11 with KiCad 10.0.7, where every official measurement and gate run was made, and on Ubuntu 24.04 with KiCad 10.0.9: see [Running on Linux and in the cloud](wiki/setup-linux-cloud.md) and the Linux entry in the [known facts on the environment](known-facts/environment-and-server.md). macOS has not been run.
 
 ## Without a clone (uv)
 

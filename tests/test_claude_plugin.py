@@ -105,6 +105,13 @@ def _broken_repo_links(text: str, root: Path) -> list[str]:
     return broken
 
 
+def test_the_plugin_overrides_every_server_of_the_root_mcp_json():
+    # "source": "./" makes the repository root the plugin root, so Claude Code reads the root .mcp.json as part of the
+    # plugin too (seen in `claude plugin validate`). Its servers run a script under the user's project folder; only an
+    # inline server of the same name replaces one.
+    assert set(_load_json(ROOT_MCP_JSON)["mcpServers"]) <= set(_load_json(PLUGIN_JSON)["mcpServers"])
+
+
 def test_skills_and_manifests_have_no_submodule_or_checkout_only_paths():
     for manifest in (PLUGIN_JSON, MARKETPLACE_JSON):
         text = manifest.read_text(encoding="utf-8")

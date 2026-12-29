@@ -85,7 +85,7 @@ Read the status of every report before its rows. `none_found` counts only with `
 
 Planned, not built: a project file check after a save, and new or existing marking of DRC findings inside the proposal tools (issue 317, parked; meanwhile `compare_drc_results`). Use neither until it lands, and never script a stand-in; do the part by hand through `propose_track_end_moves` or `propose_track_window_clear` with `add_traces`, by image, or put the change on the blocked list.
 
-A board saved by KiCad into a project folder from a folder without its project file replaced that `.kicad_pro` with defaults ([docs/ARCHITECTURE.md](https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof/blob/main/docs/ARCHITECTURE.md) known facts). The project's own tools copy the whole project directory, so make copies through them, and let `compare_drc_results` show when a DRC ran with other rules.
+A board saved by KiCad into a project folder from a folder without its project file replaced that `.kicad_pro` with defaults ([docs/known-facts/verification.md](https://github.com/TotallyNotAHackerTrustMeIAmADolphin/boardproof/blob/main/docs/known-facts/verification.md)). The project's own tools copy the whole project directory, so make copies through them, and let `compare_drc_results` show when a DRC ran with other rules.
 
 ## The whole-board pass
 
@@ -156,9 +156,9 @@ The finders were matched to the downstream stage scripts by their descriptions o
 
 ## Staged headless Freerouting (field-project notes)
 
-Experience from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. The field project ran `pcbnew` scripts; under hard rule 1, every step below is what a **tool** (or write-layer helper; none does this yet, issue 766) must do, never a script to run directly.
+Experience from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. The field project ran `pcbnew` scripts; no script may change a board or its project files, so every step below is what a **tool** (or write-layer helper; none does this yet, issue 766) must do.
 
-- **Per stage:** lock every existing track so Freerouting treats hand routing as fixed; export the Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import the SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run full DRC (`pcb_run_drc`).
+- **Per stage:** lock every existing track so Freerouting treats hand routing as fixed; export the Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import the SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run DRC (`pcb_run_drc`: one run, no zone refill and no schematic parity; `verify_board` checks both).
 - **What the net filter loses:** a net dropped from `network` loses its netclass and pair clearance, and a net that already has copper (so it stays) is routed anyway (measured, issue 758). The DRC is the check.
 - **Zones do not go through Freerouting:** refill after every import.
 - **Stage size and passes:** stages of 3 to 9 nets with everything else locked solved what one big run did not (on that board, one big run left 15 to 46 open connections with wide spread on the same placement). Raising the pass limit from 6 to 40 solved the last nets.

@@ -22,7 +22,7 @@ everything below and over the plugin's definition. The playbook is
 - Read the ticket, a GitHub issue, with `python scripts/issues.py show <n>` (issue text and comments;
   `docs/WORKFLOW.md`). Its acceptance list is your contract.
   Read `docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md` as CLAUDE.md requires (`docs/ARCHITECTURE.md` up to "Known facts and gotchas",
-  then search that section by topic; `docs/TESTING.md`'s acceptance gate section and the sections you touch), and
+  then search `docs/known-facts/`, which that section indexes, by topic; `docs/TESTING.md`'s acceptance gate section and the sections you touch), and
   use the glossary's words. Other large files (the playbook, big modules) you may read by grep or
   offset.
 - Verify first: for each acceptance item, `git log main --grep` and `git grep <symbol> main`. Build
@@ -132,6 +132,6 @@ everything below and over the plugin's definition. The playbook is
   text for names and paths first; a refusal (exit 2) is fixed by rewording, never bypassed.
 - Final message, under one page: head sha; built versus already on `main`; changes per acceptance
   item; decisions with the default taken and why; stale patterns flagged; the batch-gate verdict
-  line and every failure by id; findings for docs/ARCHITECTURE.md's "Known facts and gotchas" with
+  line and every failure by id; findings for `docs/known-facts/` with
   evidence; what is not done and which ticket should own it; any text an LLM reads at runtime that
   you changed (tool descriptions, skills), quoted.
