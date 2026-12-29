@@ -125,6 +125,6 @@ def test_a_view_settings_file_kicad_cli_creates_during_the_planning_is_no_drift(
     pending = checkpoint.Pending(clock=lambda: 0.0)
     with checkpoint.reading():
         checkpoint.mark_read(pcb)
-        pcb.with_suffix(".kicad_prl").write_text("{}")
+        pcb.with_suffix(".kicad_prl").touch()
         token = pending.issue(pcb, {})
     assert pending.claim(token, pcb, drift_reason="drift") == ({}, None)
