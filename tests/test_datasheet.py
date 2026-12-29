@@ -695,7 +695,9 @@ def test_a_read_only_file_is_not_replaced(tmp_path, monkeypatch):
 
     url = "https://example.org/ds.pdf"
     (tmp_path / "ds.pdf").write_bytes(b"%PDF-kept")
-    (tmp_path / "ds.pdf").chmod(0o444)
+    # what the process may not write, not the mode: another user's 0644 file has the owner's write bit
+    real = os.access
+    monkeypatch.setattr(os, "access", lambda path, mode, **kw: Path(path).name != "ds.pdf" and real(path, mode, **kw))
     monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-new")}))
     res = fetch_datasheet(url, tmp_path)
     assert res["status"] == "incomplete"

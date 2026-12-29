@@ -17,7 +17,6 @@ import json
 import os
 import re
 import socket
-import stat
 import time
 import unicodedata
 import uuid
@@ -30,6 +29,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import pdfplumber
 
+from boardproof import write_layer
 from boardproof.png_render import render_pdf_regions
 
 _PIN_TABLE_HEADER_RE = re.compile(r"\bpin\b", re.IGNORECASE)
@@ -284,8 +284,7 @@ def _fetch_pdf_url(
             chosen_name = filename if filename is not None else _filename_from_url(url)
             chosen_name = _free_name(chosen_name, item, claimed)
             dest = output_dir / chosen_name
-            if dest.is_file() and not dest.stat().st_mode & stat.S_IWRITE:
-                return _incomplete(f"{dest} is read-only and is not replaced")
+            write_layer.check_not_read_only(dest)
 
             header = bytearray()
             bytes_written = 0
@@ -317,7 +316,7 @@ def _fetch_pdf_url(
                 "bytes": bytes_written,
                 "content_type": content_type,
             }
-    except _Refused as exc:
+    except (_Refused, write_layer.ReadOnlyFileError) as exc:
         return _incomplete(str(exc))
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
         return _incomplete(f"request failed ({type(exc).__name__})" if redact_url else f"request failed: {exc}")
@@ -402,7 +401,7 @@ def fetch_datasheet(
     part mismatch, timeout, or non-PDF response is reported explicitly as
     ``status: "incomplete"``, never written to disk as a fake PDF, and leaves
     an existing file as it was. A downloaded PDF replaces a file of the same
-    name from an earlier call; within one call a second item with that name
+    name from an earlier call unless this process may not write that file; within one call a second item with that name
     gets a number. A host that is not a public address is refused, also as the
     target of a redirect. The part of a direct URL is not checked.
     """
