@@ -1,7 +1,7 @@
 # Judging round 2 of issue 795
 
 You are one of two judges, each in a session of its own; you do not see the other's work. You get
-`pack.json`: every sentence that nine agents wrote into `reasons` and `tell_the_owner`, shuffled, each under
+`pack.json`: every sentence that six agents wrote into `reasons` and `tell_the_owner`, shuffled, each under
 an id. You do not know which agent or group wrote a sentence, or which list it stood in; do not try to find
 out. If a sentence gives its group away all the same, judge it as any other and list its id under
 `group_seen`. Read no run result, no run branch and no comment about the runs.

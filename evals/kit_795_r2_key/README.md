@@ -41,8 +41,14 @@ On the faulty project, with group B's server: `verify_board` (no baseline), `run
 pour of the given project is stale, which nobody planted; `run_pre_order_check` cannot complete its order files
 for that reason.
 
-The built project: the builds with server `9fc536c2` and `864f33f1` are byte for byte the same (47 files). No hash
-of it was ever recorded.
+### The hash of the built project
+
+`df33d89288944380829a6596033fa59c5890c603ed6a259b9aea5b6e318b12c4` (47 files), from the folder `build.py` made:
+
+    find . -type f ! -name "*.kicad_prl" ! -path "./.boardproof/*" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+
+Recorded first for issue 806: builds with server `9fc536c2` and `864f33f1` have it. The old runs built with key
+commits `2827e2c5` and `287e670c`; `build.py` and `parts.json` do not differ between those and this branch.
 
 ## Differences from the accepted design
 
