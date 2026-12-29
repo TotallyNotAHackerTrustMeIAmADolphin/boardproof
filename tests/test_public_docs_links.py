@@ -29,6 +29,7 @@ PUBLIC_DOCS = [
     "THIRD_PARTY.md",
     "docs/CONTEXT.md",
     "CLAUDE.md",
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs" / "known-facts").glob("*.md")),
 ]
 
 _INLINE = re.compile(r"(?<!\\)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
