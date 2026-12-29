@@ -2416,7 +2416,8 @@ def build(mcp: MCPServer) -> list[str]:
         finding was read), incomplete (a violations or unconnected_items list missing, or nothing new but: a run has another
         status than the DRC tool's success status, a run names no project file, its design rules were read only partly or it
         has no rules_digest, a run states no all_track_errors, the digests, severity_all or all_track_errors differ, or an entry was unreadable: never none_found). Runs no DRC
-        and reads no file. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
+        and reads no file. lowered_checks names the checks either run states as below KiCad's default (null: a run does not
+        say): none_found says nothing about their findings. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
         """
         from boardproof import drc_compare
 

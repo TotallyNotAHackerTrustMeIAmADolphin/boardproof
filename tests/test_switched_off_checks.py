@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, muted_checks, write_layer
+from boardproof import drc_compare, kicad_cli, muted_checks, write_layer
 from boardproof import pre_order_check as poc
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import verification
@@ -151,3 +151,10 @@ def test_the_schematic_item_without_a_schematic(tmp_path: Path) -> None:
     missing = tmp_path / "none.kicad_sch"
     assert poc._schematic_check(missing, None, False)["state"] == "incomplete"
     assert poc._schematic_check(missing, "a board without a schematic", False)["state"] == "not_applicable"
+
+
+def test_a_comparison_of_two_runs_names_the_checks_that_were_off() -> None:
+    off = {"check": "clearance", "severity": "ignore", "kicad_default": "error", "set_by": "project"}
+    run = {"violations": [], "unconnected_items": [], "schematic_parity": [], "lowered_checks": [off]}
+    assert drc_compare.compare_drc_results(run, run)["lowered_checks"] == [off]
+    assert drc_compare.compare_drc_results(run, {})["lowered_checks"] is None

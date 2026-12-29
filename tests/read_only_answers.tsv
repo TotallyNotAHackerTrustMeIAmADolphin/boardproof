@@ -1,0 +1,148 @@
+tool	answer_that_reads_as_all_is_well	left_out_silently	basis
+check_bom_against_lcsc	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+check_changed_copper	no findings on the changed items	nothing: says it is a pre-check of the changed items; own geometry, no severity is read	code
+check_connectivity	status ok, empty lists	nothing: a narrow check that says it is no ERC; no severity applies	tool text
+check_decoupling_placement	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
+check_fab_rules	matches or meets_fab_floor true	a DRC check the project ignores or lowers is not named (follow-up)	tool text
+check_footprint_silk	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+check_ground_copper_paths	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
+check_net_voltage_limits	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+check_passive_distance	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
+check_project	no_findings true	nothing: as sch_run_erc; false with a lowered check (782)	measured
+check_project_portability	status ok	the global library tables; a folder with no table is ok with tables_checked [] (follow-up)	code
+check_schematic_style	no_findings or findings []	nothing: not_measured or skipped	tool text
+check_symbol_fields	no_findings or findings []	nothing: not_measured or skipped	tool text
+check_symbol_flag_parity	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+check_symbol_pins_vs_pads	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+check_testpoint_distances	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
+check_vias_in_pads	none_found or findings_accepted	nothing: not_checked and coverage_gaps	code
+compare_board_revisions	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+compare_copper_width	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
+compare_custom_rules	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+compare_drc_results	status none_found	nothing: lowered_checks of both runs (782)	code
+compare_footprints_to_library	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+compare_sheet_pins	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+compare_spice_netlist	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+copilot_get_board_state	data or a picture	nothing: no verdict word	tool text
+copilot_get_schematic_state	data or a picture	nothing: no verdict word	tool text
+copilot_get_selection	data or a picture	nothing: no verdict word	tool text
+copilot_propose_moves	data or a picture	nothing: no verdict word	tool text
+copilot_status	data or a picture	nothing: no verdict word	tool text
+diagnose_placement_congestion	no congestion listed	not examined	not read
+diff_schematic	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+export_spice_netlist	ok	nothing: incomplete with a reason	tool text
+filter_parts	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+find_alignment_offsets	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_copper_shorts	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_cut_off_zone_areas	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_default_class_power_nets	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+find_floating_connections	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+find_overlaps	no_findings or findings []	nothing: not_measured or skipped	tool text
+find_redundant_copper	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_track_detours	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_track_end_misses	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_track_jogs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_track_width_changes	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_zone_fill_pieces	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+get_manufacturer_design_rules	rules listed	nothing: no verdict word	tool text
+get_properties	data or a picture	nothing: no verdict word	tool text
+get_symbol_pins	data or a picture	nothing: no verdict word	tool text
+get_unrouted_nets	unrouted_net_count 0	nothing: note says an empty list proves nothing	code
+jlcpcb_library_status	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+list_adopted_courtyard_errors	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+list_assembly_variants	data or a picture	nothing: no verdict word	tool text
+list_board_courtyard_errors	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
+list_footprint_groups	data or a picture	nothing: no verdict word	tool text
+list_manufacturer_profiles	rules listed	nothing: no verdict word	tool text
+list_package_types	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+list_part_filters	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+list_sourcing_providers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+lookup_jlcpcb_part_tiers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+pcb_check_collisions	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+pcb_check_manufacturability	matches or meets_fab_floor true	a DRC check the project ignores or lowers is not named (follow-up)	tool text
+pcb_check_placement	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+pcb_get_design_rules	rules listed	nothing: no verdict word	tool text
+pcb_run_drc	status complete, violation_count 0	nothing: lowered_checks, off_by_default, excluded counts, shorts_not_ruled_out (782)	measured
+pcb_validate_proposed_placements	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+project_open	data or a picture	nothing: no verdict word	tool text
+propose_add_or_merge_zones	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_adopt_parts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_apply_revision	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_assembly_variants	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_autoplacement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_board_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_board_outline	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_board_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_board_texts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_board_title_block	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_bundle_pitch	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_component_match	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+propose_connector_pin_labels	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_create_group	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_dangling_copper_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_decoupling_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_fab_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_group_lock	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_input_preparation	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_jog_straightening	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_keepouts_and_slots	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_label_stubs	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_library_footprint_update	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_library_model_paths	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_library_pad_sizes	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_library_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_move_group	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_move_region	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_orphan_footprint_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_pad_stitching_vias	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_placement_optimization	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_pour_step	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_reference_text_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_remove_graphic_items	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_rename_project	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_rename_property	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_route_with_freerouting	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_route_with_retry	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_schematic_import	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_silk_trim	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_silkscreen_minimums	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_stitching_vias	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_testpoint_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_thermal_via_pads	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_track_cleanup	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_track_end_moves	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_track_end_snaps	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_track_widening	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_track_width_edits	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_track_window_clear	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_via_edits	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_via_fill_moves	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_via_grid	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_via_reduction	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_zone_outline_edits	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_zone_refill	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+query_board_window	listed	nothing: no verdict word	tool text
+render_board_diagnostic	data or a picture	nothing: no verdict word	tool text
+render_board_region	data or a picture	nothing: no verdict word	tool text
+render_board_routing	data or a picture	nothing: no verdict word	tool text
+render_region	data or a picture	nothing: no verdict word	tool text
+render_schematic_diagnostic	data or a picture	nothing: no verdict word	tool text
+report_board_tidiness	none_found	nothing: not_measured; ignored DRC checks give a reason	code
+report_clearance_coverage	listed	nothing: no verdict word	tool text
+report_copper_resistance	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
+report_copper_width	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
+report_critical_nets	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+report_measured_clearances	status measured or at_least	nothing: an ignored clearance check blocks it	code
+report_mirror_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+report_sense_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+report_track_bundles	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+report_zone_corners	listed	nothing: no verdict word	tool text
+resolve_jlcpcb_assets	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+run_spice_simulation	ok	nothing: incomplete with a reason	tool text
+sch_run_erc	status complete, violations []	nothing: lowered_checks, off_by_default, excluded_count (782)	measured
+score_part_rotations	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
+search_parts	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+select_component	ok or a list	nothing: partial, no_results and sheet_problems	tool text
+validate_klc	all checks passed	nothing: says it is a subset and names what is not checked	code
+verify_board	PASS	out of scope (780, 781)	not read

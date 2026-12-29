@@ -280,6 +280,14 @@ def _entries(name: str, run: dict, reasons: list[str]) -> list[tuple[str, Any]]:
     return out
 
 
+def _lowered(*runs: dict) -> list[dict] | None:
+    """The ``lowered_checks`` of the runs, each once; None when a run does not state them."""
+    if any(not isinstance(run.get("lowered_checks"), list) for run in runs):
+        return None
+    every = [e for run in runs for e in run["lowered_checks"]]
+    return [e for i, e in enumerate(every) if e not in every[:i]]
+
+
 def compare_drc_results(baseline: dict, current: dict) -> dict:
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         return {"status": "error", "reason": "baseline and current must be DRC results (objects)"}
@@ -353,6 +361,8 @@ def compare_drc_results(baseline: dict, current: dict) -> dict:
         "resolved": out_resolved,
         "lines": sorted(lines),
         "incomplete_reasons": reasons,
+        # checks switched off or lowered in either run (pcb_run_drc names them): "none_found" says nothing about an ignored one
+        "lowered_checks": _lowered(baseline, current),
         "summary": {
             "new": len(out_new),
             "existing": len(out_existing),
