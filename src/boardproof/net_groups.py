@@ -36,6 +36,7 @@ from boardproof.report_nets import BoardNets
 
 OPENED_CLAUSE = "one that closed does not make up for it, and a net whose joined copper cannot be compared refuses"
 ARC_CLAUSE = "an arc is read as joined only where one of its ends is the end of a track or of another arc, or lies in a zone fill"
+_LOST = "a new open link: "
 _IN_COPY = "KiCad's copy of the board"  # begins each reason that saving the board in KiCad removes
 _EPS = 0.005  # mm: an overlap smaller than KiCad's error for a curve drawn as a polygon is not certain
 _MAX_COPY_BYTES = 512 * 1024 * 1024
@@ -213,6 +214,33 @@ def opened(before: Mapping[str, NetGroups], after: Mapping[str, NetGroups]) -> l
     return out
 
 
+def split(before: Mapping[str, NetGroups], after: Mapping[str, NetGroups]) -> tuple[list[dict], dict[str, str]]:
+    """``(lost, unknown)`` for every net of ``after`` with an open link: ``lost`` names, item by item and also where the number of links
+    rose, what was joined and is not any more (``{net, text}``); ``unknown`` says per net why that cannot be told. ``before`` must hold
+    every net of ``after`` with an open link; one that it lacks is unknown."""
+    lost: list[dict] = []
+    unknown: dict[str, str] = {}
+    for net, new in after.items():
+        if not new.links:
+            continue
+        old = before.get(net)
+        if old is None:
+            unknown[net] = "its joined copper before the change was not read"
+        elif new.links <= old.links and not old.foreign and not new.foreign and old.content == new.content:
+            continue
+        elif why := old.foreign or new.foreign or old.unclear or new.unclear:
+            unknown[net] = why
+        else:
+            found: list[str] = []
+            _compare(old, new, found.append)
+            lost += [{"net": net, "text": text} for text in found if text.startswith(_LOST)]
+            if other := [text for text in found if not text.startswith(_LOST)]:
+                unknown[net] = other[0]
+            elif new.links > old.links and not found:
+                unknown[net] = f"{new.links} open links, {old.links} before, and no item was found that lost one"
+    return lost, unknown
+
+
 def _compare(old: NetGroups, new: NetGroups, add: Any) -> None:
     foreign = old.foreign or new.foreign
     first = "clear that contact" if foreign and not foreign.startswith(_IN_COPY) else "let KiCad 10 save the board so that both agree" if foreign else "close the net's open links"
@@ -231,11 +259,11 @@ def _compare(old: NetGroups, new: NetGroups, add: Any) -> None:
     for parts in now.values():
         keys = sorted(parts.values(), key=lambda k: (k not in new.pads, new.labels[k]))
         for key in keys[1:]:
-            add(f"a new open link: {new.labels[keys[0]]} and {new.labels[key]} were joined and are not any more")
+            add(f"{_LOST}{new.labels[keys[0]]} and {new.labels[key]} were joined and are not any more")
     known = {new.group_of[k] for k in same.values()}
     alone = {g: new.labels[k] for k, g in new.group_of.items() if g not in known}
     for label in alone.values():
-        add(f"a new open link: {label} is new and joined to nothing that was there")
+        add(f"{_LOST}{label} is new and joined to nothing that was there")
 
 
 def _same_items(old: NetGroups, new: NetGroups) -> dict[str, str]:
