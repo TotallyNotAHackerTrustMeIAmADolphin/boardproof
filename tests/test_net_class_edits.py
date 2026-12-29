@@ -601,6 +601,25 @@ def test_any_other_failure_of_the_comparison_keeps_its_refusal(root, tools, monk
     assert result["ok"] is False and result["code"] == "net_rules_unproven" and F.snapshot(root) == before, result
 
 
+@pytest.mark.parametrize("error", [write_layer.WriteLayerError("verify_failed", "stand-in"), OSError("stand-in")])
+@pytest.mark.parametrize("call", [_footprints, _property])
+def test_a_write_or_os_error_that_is_not_the_scratch_copy_ends_the_call(root, tools, monkeypatch, call, error):
+    """Only the write of the changed scratch sheet leaves the answer to the tool: here the copy of the project fails."""
+    assert tools["set_properties"](str(_sub(root)), [{"reference": "R10", "set": {"Code": "A"}}])["status"] == "ok"
+    _rules(root, "/SDA")
+
+    def fail(*_a, **_kw):
+        raise error
+
+    monkeypatch.setattr(sheet_authoring, "_copy_project", fail)
+    before = F.snapshot(root)
+    try:
+        result = call(root, tools)
+    except OSError:
+        result = {"status": "raised"}
+    assert result["status"] != "ok" and "net_classes_checked" not in result and F.snapshot(root) == before, result
+
+
 # --------------------------------------------------------------------------- every writing tool
 
 PIPELINE = "sheet_editing._run judges"
