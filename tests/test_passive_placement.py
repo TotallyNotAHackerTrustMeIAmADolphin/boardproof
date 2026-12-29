@@ -603,3 +603,26 @@ def test_self_check_covers_a_moved_footprint_beyond_its_position(
     conf = pp.confirm_passive_placement(pcb, prop["revision_token"])
     assert conf["code"] == "write_not_verified", conf
     assert not (tmp_path / "out").exists()
+
+
+def test_a_stray_edge_line_beside_the_outline_is_refused(tmp_path: Path) -> None:
+    stray = f'(gr_line (start 170 100) (end 175 100) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "{uid()}"))'
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), stray)
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop.get("code") == "parse_gap" and "outline" in prop["reason"], prop
+
+
+def test_selecting_a_passive_that_cannot_be_measured_is_refused(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), two("R2", 140, 120, "X", "GND"))
+    prop = pp.propose_passive_placement(pcb, passives=["R1", "R2"], output_dir=tmp_path / "out")
+    assert prop.get("code") == "parse_gap", prop
+    assert prop["not_measured"] == [{"reference": "R2", "reason": "no_part_pin_on_signal_net"}]
+
+
+def test_no_part_is_placed_over_the_board_edge(tmp_path: Path) -> None:
+    u = fp("U1", 90.4, 100, pad("1", 0, 0, "FB"), pad("2", 0, 4, "GND"))
+    pcb = make_board(tmp_path, u, two("R1", 130, 100, "FB", "GND"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    x, y = prop["moved"]["R1"]["to"]
+    # R1's pads reach from x-0.3 to x+1.3 and y-0.3 to y+0.3; the outline is (90, 90)-(160, 140), clearance 0.25
+    assert x - 0.3 >= 90.25 - 1e-6 and x + 1.3 <= 159.75 and y - 0.3 >= 90.25 and y + 0.3 <= 139.75, prop
