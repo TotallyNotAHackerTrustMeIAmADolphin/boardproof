@@ -619,3 +619,12 @@ def test_the_workers_group_is_ended_once(tmp_path: Path, monkeypatch: pytest.Mon
     with own_checks.Run(passive.board(tmp_path)) as run:
         run.cancel()
     assert len(killed) == 1, killed
+
+
+def test_a_count_of_a_check_that_measured_only_a_part_is_said_as_partly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import board_tidiness
+
+    monkeypatch.setattr(board_tidiness, "report_board_tidiness", lambda *_a, **_k: {
+        "status": "findings", "checks": {"detours": {"status": "findings", "count": 2}}, "not_measured": [{"check": "detours"}]})
+    row = own_checks._tidiness_row([own_checks._tidy_part("detours", Path("b"))], None)
+    assert row["counts"] == {"detours": 2} and row["status"] == "partly_read" and "detours" in row["reason"], row
