@@ -4194,6 +4194,14 @@ kind = "rewrite_bytes"
 code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
 note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."
 
+
+[[commit]]
+file = "manufacturing_profiles/eurocircuits_drawings.py"
+function = "plot.read"
+kind = "shutil.copyfile"
+code = "shutil.copyfile(path.with_suffix('.kicad_pro'), board.with_suffix('.kicad_pro'))"
+note = "Issue 477: copies the .kicad_pro into a TemporaryDirectory beside each trimmed scratch board that is plotted, because a text can show a project variable; the source folder is only read (tests/test_eurocircuits_class.py::test_the_board_is_only_read compares its bytes)."
+
 [[test_kicad_fault_call]]
 file = "test_guided_route.py"
 function = "test_unparseable_keepout_refused_incomplete"
