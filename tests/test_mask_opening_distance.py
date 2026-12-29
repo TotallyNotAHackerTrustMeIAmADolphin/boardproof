@@ -32,10 +32,9 @@ def tented(x: float, y: float, net: int, token: str) -> str:
     return via(x, y, net).replace("(net", f"{token} (net")
 
 
-def upright(x: float, y0: float = 38, y1: float = 42, net: int = 3, ident: str | None = None) -> str:
+def upright(x: float, y0: float = 38, y1: float = 42, net: int = 3) -> str:
     """A vertical track whose left edge is at ``x``."""
-    text = seg(x + 0.125, y0, x + 0.125, y1, net)
-    return text if ident is None else text[: text.index("(uuid")] + f'(uuid "{ident}"))'
+    return seg(x + 0.125, y0, x + 0.125, y1, net)
 
 
 def zone(x0: float, y0: float, x1: float, y1: float, stored: bool = False) -> str:
@@ -77,7 +76,11 @@ CASES = [
     pad("P1", 110, 40, shape="circle", layers='"F.Mask"', size="2 2"), seg(110.8, 41.0, 111.0, 40.8, 3).replace("(width 0.25)", "(width 0.05)"),
     # item 12: netless via and its netless track; a second netless track with the same uuid, 0.1 from the opening
     tented(120, 40, 0, OPEN), f'(segment (start 120 40) (end 122 40) (width 0.25) (layer "F.Cu") (uuid "{SHARED}"))',
-    upright(119.2, 38, 42, 0).replace("119.325", "119.425").replace("(net 0)", ""),
+    f'(segment (start 119.425 38) (end 119.425 42) (width 0.25) (layer "F.Cu") (uuid "{SHARED}"))',
+    # the back side, and a track and an arc with a mask opening of their own (0.125 + 0.05 from their centre line)
+    pad("B1", 130, 40, layers='"B.Cu" "B.Mask"'), upright(130.58).replace('"F.Cu"', '"B.Cu"'),
+    seg(140, 38, 140, 42, 1).replace('(layer "F.Cu")', '(layers "F.Cu" "F.Mask")'), upright(140.205),
+    f'(arc (start 150 38) (mid 152 40) (end 150 42) (width 0.25) (layers "F.Cu" "F.Mask") (net 1) {_uuid()})', upright(152.205),
     # item 8
     TABLE, upright(186.15),
 ]  # fmt: skip
@@ -99,9 +102,7 @@ def make(path: Path, nodes: list[str], *setup: str) -> Path:
 
 @pytest.fixture(scope="module")
 def cases(tmp_path_factory):
-    nodes = list(CASES)
-    nodes[-3] = nodes[-3][: nodes[-3].index("(uuid")] + f'(uuid "{SHARED}"))'
-    pcb = make(tmp_path_factory.mktemp("mask"), nodes)
+    pcb = make(tmp_path_factory.mktemp("mask"), CASES)
     kicad_cli.refill_and_save(pcb, 60)
     before = {p.name: p.read_bytes() for p in pcb.parent.iterdir() if p.is_file()}
     out = mask_opening_distance.report_mask_opening_distances(pcb, min_mm=0.1, detail=True)
@@ -129,6 +130,26 @@ def test_margins_and_the_board_is_only_read(cases) -> None:
     assert (footprint["margin_mm"], footprint["distance_to_opening_mm"], footprint["distance_to_copper_mm"]) == (0.1, near(0.03), near(0.13))
     assert (zero["margin_mm"], zero["distance_to_opening_mm"], zero["distance_to_copper_mm"]) == (0.05, near(0.08), near(0.13))
     assert footprint["below_min"] is True and footprint["opening"]["reference"] == "M1" and footprint["net"] == "VCC"
+
+
+def test_the_back_side_and_tracks_with_an_opening(cases) -> None:
+    out = cases[1]
+    [back] = [r for r in out["rows"] if r["layer"] == "B.Mask" and abs(r["opening"]["at"][0] - 130) < 0.5]
+    assert (back["opening"]["reference"], back["distance_to_opening_mm"], back["distance_to_copper_mm"]) == ("B1", near(0.03), near(0.08))
+    for x, kind in ((140, "track"), (150, "arc")):
+        row = only(out, x, 0.5)
+        assert (row["opening"]["kind"], row["distance_to_opening_mm"], row["distance_to_copper_mm"]) == (kind, near(0.03), near(0.08))
+
+
+def test_a_stale_fill_on_inner_layers_alone_is_no_gap(monkeypatch, tmp_path: Path) -> None:
+    from boardproof import verify_board
+
+    zones = [{"uuid": "a", "comparison": "stale", "intended_layers": ["In1.Cu"]}]
+    monkeypatch.setattr(verify_board, "stored_fill_report", lambda _p: {"zones": zones})
+    monkeypatch.setattr(verify_board, "stored_fill_comparison", lambda *_a: {"status": "stale"})
+    assert mask_opening_distance._stale_fills(tmp_path) == []
+    zones.append({"uuid": "b", "comparison": "not_compared", "intended_layers": ["In1.Cu", "B.Cu"]})
+    assert [z["uuid"] for z in mask_opening_distance._stale_fills(tmp_path)] == ["b"]
 
 
 def test_item_5_a_grown_rectangle_has_round_corners(cases) -> None:

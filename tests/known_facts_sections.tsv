@@ -420,4 +420,4 @@
 ### Zone outline edits (issue 560)	e24db3d8999f0cbb	- **One LCSC number on one package under two footprint names (issue 70
 ### Zone outline edits (issue 560)	450f0db295a41615	- **One LCSC number on different values (issue 717).** Before, two par
 ### Zone outline edits (issue 560)	0e77d6dd40cea5eb	- **A plain class name in `report_measured_clearances` (issue 706; kic
--	2dd59bdf6c4effa6	- **KiCad's solder mask openings and `solder_mask_bridge` DRC (issue 7
+-	c34f17aa6de4378a	- **KiCad's solder mask openings and `solder_mask_bridge` DRC (issue 7

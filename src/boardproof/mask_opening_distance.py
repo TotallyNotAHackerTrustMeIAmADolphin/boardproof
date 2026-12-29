@@ -428,7 +428,15 @@ def _stale_fills(src: Path) -> list[dict]:
     summary = gate.stored_fill_comparison(src, report, lambda scratch: gate.kicad_refill_in_place(scratch, compare_only=True))
     if summary["status"] in ("matches", "no_copper_zones"):
         return []
+    unproven = [z for z in report.get("zones", []) if z.get("comparison") != "matches"]
+
+    def inner_only(zone: dict) -> bool:
+        layers = {name for key in ("intended_layers", "filled_layers", "missing_layers") for name in zone.get(key, [])}
+        return bool(layers) and all(name.startswith("In") and name.endswith(".Cu") for name in layers)
+
     zones = [{"kind": "zone", "uuid": z.get("uuid"), "net": z.get("net"),
               "reason": "; ".join([f"its stored fill is {z.get('comparison')} against a refill", *z.get("differences", [])])}
-             for z in report.get("zones", []) if z.get("comparison") != "matches"]  # fmt: skip
-    return zones or [{"kind": "zone", "reason": f"the stored zone fill is {summary['status']}: {summary.get('reason', '')}"}]
+             for z in unproven if not inner_only(z)]  # fmt: skip
+    if zones or unproven:
+        return zones
+    return [{"kind": "zone", "reason": f"the stored zone fill is {summary['status']}: {summary.get('reason', '')}"}]
