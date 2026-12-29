@@ -50,6 +50,8 @@ RESULT_WORDS = frozenset(
      "SETUP_FAILED", "UNAVAILABLE", "already_loaded", "adopted", "already_present", "degraded", "no_local_assets", "no_results", "no_structured_tables_found", "violations_found", "applied", "stitched",
      # issue 518: run_pre_order_check's top-level status is one of its item states; fixed literals
      "no_findings", "warnings",
+     # issue 781: the status of a row in verify_board's own warnings; fixed literals
+     "in_kicad_lists",
      # issue 545: score_part_rotations' top-level status; a fixed literal
      "scored",
      # issue 533: confirm_courtyard_rewrite wrote a revision whose copies are not proven fixed; a fixed literal

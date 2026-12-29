@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from mcp.client.client import Client
 
-from boardproof import checkpoint, outside_changes, write_layer
+from boardproof import checkpoint, outside_changes, own_checks, write_layer
 from boardproof import verify_board as gate
 from boardproof.server import build_server
 from tests import _kicad_faults as faults
@@ -247,6 +247,8 @@ def test_nothing_is_written_beside_the_project_and_entries_of_gone_files_are_swe
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCOMPLETE"])
 async def test_verify_board_names_the_file_and_keeps_its_verdict(project: Path, monkeypatch: pytest.MonkeyPatch, verdict: str) -> None:
     monkeypatch.setattr(gate, "verify_board", lambda *_, **__: {"verdict": verdict, "unconnected": [], "violations": [], "incomplete_reasons": []})
+    # the two answers are compared whole, and what the further checks finish in their time differs from call to call
+    monkeypatch.setattr(own_checks.Run, "finish", lambda _self, section: section)
     pro, args = _saved(project, "simple_led"), {"pcb_path": str(project / "simple_led.kicad_pcb"), "parity": "required", "baseline": {}}
     async with Client(build_server(), mode="auto") as client:
         before = await _call(client, "verify_board", **args)

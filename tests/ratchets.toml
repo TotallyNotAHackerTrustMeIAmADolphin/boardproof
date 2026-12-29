@@ -4143,3 +4143,19 @@ kind = "write_unchecked"
 code = '''write_unchecked(root, pcb)'''
 note = "Issue 489 (4dae097): injects malformed keepout zones to prove propose_guided_route refuses them as incomplete; the unknown copper layer (Inner9.Cu) is refused by write_layer.save's kicad-cli pcb upgrade parse check (exit -11)."
 
+
+[[raw_write]]
+file = "own_checks.py"
+function = "work"
+kind = "open"
+code = '''out.open('w', encoding='utf-8', newline='\n')'''
+kicad_file = false
+note = "Issue 781: the child process hands over each row as one JSON line in the parent's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "own_checks.py"
+function = "Run.__init__"
+kind = "open"
+code = '''self.errors.open('wb')'''
+kicad_file = false
+note = "Issue 781: the child's own error output, in the call's own TemporaryDirectory; not a KiCad file."
