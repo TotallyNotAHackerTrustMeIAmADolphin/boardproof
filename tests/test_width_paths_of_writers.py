@@ -74,7 +74,9 @@ def test_the_tool_text_sends_a_failed_comparison_to_a_refilled_source() -> None:
 
 def proposal_token(src: Path) -> str:
     """A token as the server issues one (it ends in the code fingerprint since issue 723): never written by hand."""
-    return checkpoint.Pending(clock=time.monotonic).issue(src, {})
+    with checkpoint.reading():  # a token is issued only for a project hashed before it was read (issue 772)
+        checkpoint.mark_read(src)
+        return checkpoint.Pending(clock=time.monotonic).issue(src, {})
 
 
 def widths(src: Path, revision: Path, fill=lambda pcb: None, paths: dict | None = PATHS) -> dict:
