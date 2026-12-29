@@ -796,7 +796,7 @@ def _ground_alignment(run: _Run, sheet: _Sheet) -> None:
         common = max(counts, key=lambda y: (counts[y], y))  # the most used one, the lower one on the page on a tie
         node, at = max(rows, key=lambda r: abs(r[1][1] - common))
         run.find("ground_alignment", sheet, se._uuid(node), at, f"{len(rows)} ground symbols of one group lie at Y {', '.join(f'{y:g}' for y in sorted(counts))} mm",
-                 f"put them on one line, for example Y {common:g} (move_symbols or align_items)", common_y=common, y_values=sorted(counts),
+                 f"put them on one line, for example Y {common:g} (move_symbols)", common_y=common, y_values=sorted(counts),
                  items=[{"uuid": se._uuid(s), "at": se._round_pt(*p), "net": connectivity_check._value(s)} for s, p in rows])
 
 

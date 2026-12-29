@@ -1,4 +1,4 @@
-"""Edge anchoring, locked footprints and the inside-the-outline guarantee, on raw tokens
+"""Locked footprints, the board outline and footprint collisions, on raw tokens
 (GitHub issue 133).
 
 Every position here is read from the board's own S-expression tokens (a footprint's ``(at x y
@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, spec_check, write_layer
+from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, write_layer
 from boardproof.raw_geometry import Point, RawGeometryError
 
 Box = tuple[float, float, float, float]  # (min x, min y, max x, max y), page mm, y down
@@ -33,7 +33,6 @@ SIDES = {"F.Cu": "front", "B.Cu": "back"}  # the footprint layers KiCad writes; 
 _COURTYARD = {"front": "F.CrtYd", "back": "B.CrtYd"}
 
 EDGES = ("left", "right", "top", "bottom")
-_EDGE_KEYS = frozenset({"reference", "edge", "offset_mm", "along_mm"})
 _EPS = 1e-6
 # The outline test (issue 637). KiCad deflates each courtyard by 0.005 mm before it collides two; this tool erodes one of
 # them by less, so what the polylines and the 0.005 mm grid cost stays on the side of a reported overlap.
@@ -1186,108 +1185,11 @@ def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> d
     return save_footprint_edits(path, edit, check, frozenset(targets))
 
 
-# --------------------------------------------------------------------------- edge anchoring
-
-
-def edge_target(box: Box, rect: Box, edge: str, offset: float, along: float | None) -> tuple[float, float]:
-    """The shift ``(dx, dy)`` that puts the courtyard ``box`` ``offset`` mm from the ``edge`` of
-    ``rect`` and its centre ``along`` mm from the rect's top (left and right edges) or left corner
-    (top and bottom edges); ``None``: the middle of the edge."""
-    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-    if edge == "left":
-        want_x = rect[0] + offset + (box[2] - box[0]) / 2
-        want_y = (rect[1] + along) if along is not None else (rect[1] + rect[3]) / 2
-    elif edge == "right":
-        want_x = rect[2] - offset - (box[2] - box[0]) / 2
-        want_y = (rect[1] + along) if along is not None else (rect[1] + rect[3]) / 2
-    elif edge == "top":
-        want_y = rect[1] + offset + (box[3] - box[1]) / 2
-        want_x = (rect[0] + along) if along is not None else (rect[0] + rect[2]) / 2
-    else:
-        want_y = rect[3] - offset - (box[3] - box[1]) / 2
-        want_x = (rect[0] + along) if along is not None else (rect[0] + rect[2]) / 2
-    return want_x - cx, want_y - cy
-
-
-def gap_to_edge(box: Box, rect: Box, edge: str) -> float:
-    """Distance from the courtyard box to ``edge`` of the rectangle."""
-    return {"left": box[0] - rect[0], "right": rect[2] - box[2], "top": box[1] - rect[1], "bottom": rect[3] - box[3]}[edge]
+# --------------------------------------------------------------------------- numbers
 
 
 def _finite(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-
-def plan_edge_placement(
-    parts: list[Part], rect: Box, specs: list[dict], cutouts: tuple[Box, ...] = (), pcb: Path | None = None
-) -> tuple[dict[str, tuple[float, float]], dict[str, dict], list[dict]]:
-    """``(new_at, info, problems)``: for every valid spec the new page ``(x, y)`` of the footprint
-    and its facts; each problem is ``{"reference", "code", "reason"}``. All or nothing: the caller
-    writes only when ``problems`` is empty. ``cutouts`` are the slot boxes of the outline
-    (``Outline.cutouts``): a courtyard that would overlap one is the problem ``in_cutout``."""
-    by_ref: dict[str, list[Part]] = {}
-    for p in parts:
-        by_ref.setdefault(p.reference, []).append(p)
-    problems: list[dict] = []
-    new_at: dict[str, tuple[float, float]] = {}
-    boxes: dict[str, Box] = {}
-    info: dict[str, dict] = {}
-    seen: set[str] = set()
-
-    def bad(ref: Any, code: str, reason: str) -> None:
-        problems.append({"reference": ref, "code": code, "reason": reason})
-
-    for spec in specs:
-        ref = spec.get("reference") if isinstance(spec, dict) else None
-        if not isinstance(ref, str) or not ref:
-            bad(ref, "invalid_spec", "each spec needs a 'reference' string" + spec_check.hint(spec, _EDGE_KEYS))
-            continue
-        if unknown := spec_check.unknown(spec, _EDGE_KEYS):
-            bad(ref, "invalid_spec", unknown)
-            continue
-        if ref in seen:
-            bad(ref, "duplicate_reference", "a reference appears in two specs")
-            continue
-        seen.add(ref)
-        edge, offset, along = spec.get("edge"), spec.get("offset_mm", 0.0), spec.get("along_mm")
-        if edge not in EDGES:
-            bad(ref, "invalid_spec", f"edge must be one of {list(EDGES)}, got {edge!r}")
-            continue
-        if not _finite(offset) or offset < 0:
-            bad(ref, "invalid_spec", f"offset_mm must be a finite number >= 0, got {offset!r}")
-            continue
-        if along is not None and not _finite(along):
-            bad(ref, "invalid_spec", f"along_mm must be a finite number, got {along!r}")
-            continue
-        found = by_ref.get(ref, [])
-        if not found:
-            bad(ref, "unknown_reference", "no footprint with this reference on the board")
-            continue
-        if len(found) > 1:
-            bad(ref, "ambiguous_reference", f"{len(found)} footprints carry this reference")
-            continue
-        part = found[0]
-        if part.locked:
-            bad(ref, "locked_footprint", "the footprint is locked; unlock it with lock_footprints (locked=false) first")
-            continue
-        dx, dy = edge_target(part.box, rect, edge, float(offset), None if along is None else float(along))
-        dx, dy = round(dx, 6), round(dy, 6)
-        box = shift(part.box, dx, dy)
-        if not inside(box, rect):
-            bad(ref, "outside_outline", f"at edge {edge}, offset {offset} and along {along} its courtyard "
-                                        f"{[round(v, 6) for v in box]} leaves the outline {[round(v, 6) for v in rect]}")
-            continue
-        if any(overlap(box, cut) for cut in cutouts):
-            bad(ref, "in_cutout", f"its courtyard {[round(v, 6) for v in box]} would overlap a slot of the outline")
-            continue
-        new_at[ref] = (round(part.at[0] + dx, 6), round(part.at[1] + dy, 6))
-        boxes[ref] = box
-        info[ref] = {"edge": edge, "offset_mm": float(offset), "box": box, "box_source": part.box_source}
-    if not problems:
-        for pair in collisions(boxes, parts, pcb):
-            a, b = pair["between"]
-            bad(a, "collision", f"its courtyard at the new position overlaps {b}'s" + (f": {pair_text(pair)}" if {"which", "by_box", "boxes_only"} & pair.keys() else ""))
-    return new_at, info, problems
 
 
 # --------------------------------------------------------------------------- packing inside a region

@@ -113,7 +113,7 @@ def test_the_symbol_box_is_the_raw_library_geometry_of_the_sheet_file(sheet):
     assert sorted([start.get_float(0), end.get_float(0)]) == [-1.016, 1.016]
     assert sorted([start.get_float(1), end.get_float(1)]) == [-2.54, 2.54]
     r1 = _symbol(sheet, "R1")
-    assert sheet_align.symbol_box(root, r1, "pins") == pytest.approx((49.784, 46.99, 51.816, 54.61))
+    assert sheet_align.symbol_box(root, r1) == pytest.approx((49.784, 46.99, 51.816, 54.61))
 
 
 def test_the_box_follows_rotation_and_agrees_with_the_pin_positions(tmp_path, tools):
@@ -123,7 +123,7 @@ def test_the_box_follows_rotation_and_agrees_with_the_pin_positions(tmp_path, to
     root = _root(sch)
     node = _symbol(sch, "R1")
     pins = sheet_editing.pin_positions(root, node)
-    box = sheet_align.symbol_box(root, node, "pins")
+    box = sheet_align.symbol_box(root, node)
     assert box == pytest.approx((min(p["x"] for p in pins), 50.8 - 1.016, max(p["x"] for p in pins), 50.8 + 1.016))
     assert box[2] - box[0] == pytest.approx(7.62)
 
@@ -368,13 +368,13 @@ def test_a_hidden_pin_is_not_part_of_the_box(tmp_path, tools):
     assert tools["add_symbols"](str(sch), [{"lib_id": "power:GND", "x": 50.8, "y": 50.8, "ref": "#PWR01"}])["status"] == "ok"
     root = _root(sch)
     node = _symbol(sch, "#PWR01")
-    base = sheet_align.symbol_box(root, node, "pins")
+    base = sheet_align.symbol_box(root, node)
     lib = sheet_editing._lib_symbol(root, node)
     pins = [p for sub in sheet_editing._kids(lib, "symbol") for p in sheet_editing._kids(sub, "pin")]
     assert pins and not any(sheet_align._hidden(p) for p in pins)
     for pin in pins:
         write_layer.set_number(pin.find_children("at")[0], 1, 25.4)
-    visible = sheet_align.symbol_box(root, node, "pins")
+    visible = sheet_align.symbol_box(root, node)
     assert visible[1] < base[1] or visible[3] > base[3]                     # a visible pin far away widens the box
     for spelling in (lambda: SExp.list("hide", write_layer.symbol("yes")), lambda: write_layer.symbol("hide")):
         for pin in pins:
@@ -383,7 +383,7 @@ def test_a_hidden_pin_is_not_part_of_the_box(tmp_path, tools):
                     pin.children.remove(child)
             pin.children.append(spelling())
         assert all(sheet_align._hidden(p) for p in pins)
-        assert sheet_align.symbol_box(root, node, "pins") == pytest.approx(base)
+        assert sheet_align.symbol_box(root, node) == pytest.approx(base)
 
 
 # --------------------------------------------------------------------------- review of issue 90: boxes of real library parts

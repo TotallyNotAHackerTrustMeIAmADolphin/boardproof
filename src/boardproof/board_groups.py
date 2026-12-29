@@ -12,7 +12,7 @@ every group that lists it keeps it, so a write refuses it and a zone counts as l
 
 Where several items of the board have a member's uuid, KiCad takes the last one of the file, whatever its kind, and the choice made
 here (the last footprint or zone with it among the top-level nodes) is not certain: ``list_groups`` names them all (issue 575),
-and the group tools that write refuse the group (``member_ambiguity``, issue 612).
+(issue 612).
 
 Reused: ``write_layer.load``, ``raw_geometry.reference_of`` and ``direct_uuid``, ``placement_anchor.is_locked``.
 """
@@ -32,10 +32,6 @@ from boardproof import drc_compare, placement_anchor, raw_geometry, write_layer
 _FULL = r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _READ_BY_KICAD = re.compile(_FULL + r"|\{" + _FULL + r"\}|[0-9a-fA-F]{1,8}")
 _NO_DASHES = re.compile(r"[0-9a-fA-F]{32}")  # KiCad reads it too; no write takes it (``_names_one``)
-HELD_WORDS = ("An item that several groups list belongs to the last of them in the file only, as KiCad counts it: an earlier group "
-              "names it under held_by_other_group, with the group that has it")
-
-
 def _top(root: Any, name: str) -> list[Any]:
     return [c for c in root.children if not c.is_atom and c.name == name]
 
@@ -78,16 +74,6 @@ def _own_uuids(node: Any) -> set[str]:
     return {c.children[0].to_string().strip('"') for c in _uuid_nodes(node)}
 
 
-def _names_one(uid: str, held: dict[str, list[tuple[Any, Any]]]) -> bool:
-    """Whether ``uid`` is proven to name one item: one item of the board has it, that item has no other, and both texts are in a
-    form KiCad is known to read."""
-    found = held.get(drc_compare._as_one(uid), [])
-    if len(found) != 1:
-        return False
-    own = _own_uuids(found[0][1])
-    return len(own) == 1 and all(_READ_BY_KICAD.fullmatch(text) for text in (uid, *own))
-
-
 def _label(top: Any, node: Any) -> str:
     whole = f"{top.name} {raw_geometry.reference_of(top)}" if top.name == "footprint" else top.name
     return whole if node is top else f"{node.name} of {whole}"
@@ -96,44 +82,6 @@ def _label(top: Any, node: Any) -> str:
 def _footprints(found: list[tuple[Any, Any]]) -> list[Any]:
     """The footprints among or around the items, each once."""
     return list({id(top): top for top, _node in found if top.name == "footprint"}.values())
-
-
-def ambiguity(uuids: list[str], held: dict[str, list[tuple[Any, Any]]], ids: dict[int, dict]) -> dict | None:
-    """The refusal of a write to the items that ``uuids`` name, unless each is proven to name one item
-    (``_names_one``; ``held``: ``holders``; ``ids``: ``placement_anchor.identities``): KiCad takes the last item of the file with a uuid, and
-    the last uuid of an item."""
-    why, which = [], []
-    for u in uuids:
-        if _names_one(u, held):
-            continue
-        found = held.get(drc_compare._as_one(u), [])
-        names = ", ".join(_label(*one) for one in found)
-        why.append(f"several items have {u}: {names}" if len(found) > 1 else f"{names} has several uuids, {u} among them"
-                   if found and len(_own_uuids(found[0][1])) > 1 else f"{u!r} ({names or 'a member'}) is in no form this tool knows KiCad to read as the uuid of an item")
-        which += [ids[id(f)] for f in _footprints(found)]
-    if not why:
-        return None
-    return {"code": "ambiguous_reference", "reason": "a uuid does not say which item is meant: " + "; ".join(why), "which": which}
-
-
-def member_ambiguity(g: dict, held: dict[str, list[tuple[Any, Any]]], ids: dict[int, dict]) -> dict | None:
-    """The ``ambiguity`` of the members of group ``g`` (of ``resolve``); a member that matches nothing is ``unresolved``."""
-    if other := [text for n in g["node"].children if not n.is_atom and n.name == "members" for c in n.children
-                 if c.is_atom and (text := c.to_string().strip('"')) != str(c.value)]:
-        return {"code": "ambiguous_reference", "reason": f"this tool reads the member uuid(s) {other} as another value than their text", "which": []}
-    return ambiguity([u for u in g["member_uuids"] if u not in g["unresolved"]], held, ids)
-
-
-def find(entries: list[dict], ident: str, held: dict[str, list[tuple[Any, Any]]]) -> tuple[dict | None, str]:
-    """The one group of ``resolve`` with this uuid or name, or why there is none."""
-    hits = [e for e in entries if e["uuid"] == ident] or [e for e in entries if e["name"] == ident]
-    if not hits:
-        return None, "no group with this name or uuid"
-    if len(hits) > 1 and len({e["uuid"] for e in hits}) > 1:
-        return None, f"{len(hits)} groups share this name: use a uuid"
-    if (uid := hits[0]["uuid"]) and not _names_one(uid, held):  # a group without one is refused by the caller
-        return None, f"the uuid {uid} of the group does not name it alone, the group has several, or it is in no form this tool knows KiCad to read"
-    return (hits[0], "") if len(hits) == 1 else (None, f"{len(hits)} groups share this name and have no uuid")
 
 
 def _readable(uid: str) -> bool:

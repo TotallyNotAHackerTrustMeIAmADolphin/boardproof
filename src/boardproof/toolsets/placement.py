@@ -21,10 +21,8 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, kicad_cli, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, footprint_flip, kicad_cli, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
-from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
-from boardproof.group_lock import GROUP_LOCK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
 from boardproof.passive_placement import DEFAULT_CLEARANCE_MM as PASSIVE_DEFAULT_CLEARANCE_MM
@@ -36,7 +34,7 @@ _footprint_dir_checked = False
 
 
 def _named_revision(result: dict, source: str) -> dict:
-    """The gate field marks the source and the new revision, as confirm_group_lock does."""
+    """The gate field marks the source and the new revision."""
     output = result.get("output_pcb")
     return {**result, "pcb_path": output, "source_pcb": source} if isinstance(output, str) else result
 
@@ -73,20 +71,6 @@ def _ensure_kicad_footprint_dir_set() -> None:
         os.environ["KICAD_FOOTPRINT_DIR"] = str(footprint_dir)
 
 
-_MOVED_RULE = (
-    "The answer lists the first 20 footprints under moved with moved_count (moved_truncated when more were moved); "
-    "the optional detail=true lists every one. locked_skipped, not_measured and every refusal are never cut."
-)
-
-
-_SHARED_RULE = " A reference that several footprints share is refused (ambiguous_reference) and nothing is moved."
-
-
-def _moved_lists(moved: list[dict], detail: bool) -> dict:
-    """The footprints a call moved: the first 20 with ``moved_count`` without ``detail`` (issue 261)."""
-    return output_detail.listing("moved", moved, detail)
-
-
 def _raw_or_none(path: Path) -> Any:
     """The board's raw tokens as they are now (read after a write), or None when they cannot be read."""
     try:
@@ -109,94 +93,6 @@ def _collision_fields(before_root: Any, after_root: Any, path: Path, moved: set[
     return placement_anchor.collision_fields(report, detail)
 
 
-# KiCad constraints measured between two items; any other is a one-item constraint, where a
-# condition naming B has no B to read, so it counts as may-match (issue 378).
-_TWO_ITEM_CONSTRAINTS = frozenset({
-    "clearance", "creepage", "hole_clearance", "hole_to_hole", "edge_clearance", "courtyard_clearance",
-    "silk_clearance", *dru.PHYSICAL_KINDS, "diff_pair_gap", "skew",
-})
-
-
-class _RulesUnreadable(ValueError):
-    """The board's rules cannot be read; the message names the file and the reason."""
-
-
-def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float, acknowledged: bool = False) -> list[dict]:
-    """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
-    clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
-    caller's ``floor``), its source, and whether a conditioned or layer custom rule may change it
-    (``checked`` false, ``may_be_overridden_by``). Every failure raises, so that nothing is moved on it: ``_RulesUnreadable``
-    for a project that is absent or not applied as written and for an unreadable ``.kicad_dru``. With ``acknowledged``
-    an absent project (KiCad then applies its built-in class clearance) and an unreadable ``.kicad_dru`` leave every
-    pair not checked instead, at the largest clearance that is known."""
-    from boardproof import board_rules
-    from boardproof.manufacturing_profiles.board_rules import BUILTIN_DEFAULTS, _to_mm
-    from boardproof.toolsets.verification import _footprint_nets, _key, _may_touch
-
-    project = path.with_suffix(".kicad_pro")
-    absent = not os.path.lexists(project)  # a folder or a dangling link of that name is there, and unreadable
-    data, why = ({}, f"there is no {project.name} beside {path.name}") if absent else rule_files.load_clearances(project)
-    if data is None:
-        raise _RulesUnreadable(why)
-    custom, unread = rule_files.load_custom(path.with_suffix(".kicad_dru"))
-    why = "; ".join(w for w in (why, unread) if w)
-    if why and not acknowledged:
-        raise _RulesUnreadable(why)
-    nets = _footprint_nets(board, path)
-    if not nets and not absent:
-        raise ValueError("the nets of the footprints' pads could not be resolved to net classes")
-    fp_clear = dict.fromkeys(ordered, (BUILTIN_DEFAULTS["clearance_mm"], "kicad_default")) if absent else {
-        ref: max(
-            ((v, f"netclass:{cls}") for ctx in nets[_key(ref)] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
-             if v is not None),
-            default=(0.0, "netclass:none"),
-        )
-        for ref in ordered
-    }
-    board_min = max(
-        [_to_mm(data.get("board", {}).get("design_settings", {}).get("rules", {}).get("min_clearance")) or 0.0]
-        + [c.min_mm or 0.0 for r, c in custom if c.kind == "clearance" and not r.condition and not r.layer]
-    )
-    # a two-item rule other than plain clearance (courtyard, physical, hole, creepage ...) is not packed for:
-    # wherever it may apply, conditioned or not, the pair is not checked (issue 378 review)
-    conditioned = [(r, c) for r, c in custom if r.condition or r.layer or c.kind in _TWO_ITEM_CONSTRAINTS - {"clearance"}]
-    pairs = []
-    for a, b in zip(ordered, ordered[1:], strict=False):
-        value, source = max([fp_clear[a], fp_clear[b], (board_min, "board_minimum"), (floor, "caller_floor")],
-                            key=lambda vs: vs[0])
-        names = list(dict.fromkeys(
-            r.name for r, c in conditioned
-            if r.layer
-            or (c.kind not in _TWO_ITEM_CONSTRAINTS and "B." in (r.condition or ""))
-            or _may_touch(r.condition, [a, b], nets)
-        ))
-        pair = {"refs": [a, b], "class_pair": None if absent else "|".join(sorted(s.split(":", 1)[1] for s in (fp_clear[a][1], fp_clear[b][1]))),
-                "clearance_mm": value, "source": source, "checked": not names and not why}
-        pairs.append(pair | ({"may_be_overridden_by": names} if names else {})
-                     | ({"reason": f"board rules unreadable, packed at the largest clearance that is known: {why}"} if why else {}))
-    return pairs
-
-
-def _hull_boxes(board: Any, refs: list[str]) -> tuple[dict[str, tuple[tuple[float, float, float, float], bool]], dict | None]:
-    """({reference: (box, has_courtyard)}, refusal): the hull of each footprint's courtyard and
-    pads, read from the raw tokens (issue 228: pads can reach outside the courtyard of an adopted
-    footprint). ``board`` as in ``_tree``. A refusal dict when a reference is unknown or shared, or a footprint cannot be measured."""
-    try:
-        found = placement_anchor.read_parts(_tree(board), set(refs))
-    except placement_anchor.RawGeometryError as exc:
-        return {}, {"status": "error", "code": "footprint_unmeasurable", "reason": f"{exc}: nothing was moved"}
-    except Exception as exc:  # noqa: BLE001 - an unreadable board measures nothing
-        return {}, {"status": "incomplete", "reason": f"the board's footprints cannot be read raw: {exc}: nothing was moved"}
-    parts = {p.reference: p for p in found}
-    missing = [r for r in refs if r not in parts]
-    if missing:
-        return {}, {"status": "error", "reason": f"unknown references: {missing}"}
-    if doubled := [r for r in dict.fromkeys(refs) if parts[r].copies > 1]:  # one would be measured and another moved (issue 568)
-        return {}, {"status": "error", "code": "ambiguous_reference",
-                    "reason": f"several footprints carry the reference(s) {doubled}: nothing was moved"}
-    return {r: (parts[r].box, parts[r].box_source == "courtyard") for r in refs}, None
-
-
 def _split_test_points(root: Any, refs: list[str]) -> tuple[list[str], dict]:
     """(``refs`` without the test points, the answer field naming those left out) for a tool that computes where a
     footprint goes (issue 573). A reference counts only when every footprint that carries it is a test point, so no
@@ -215,15 +111,6 @@ def _split_test_points(root: Any, refs: list[str]) -> tuple[list[str], dict]:
         names += unnamed
     field = {"test_points_left_out": {"references": names, "reason": _TEST_POINT_REASON}} if names else {}
     return [r for r in refs if r not in left], field
-
-
-def _first_is_a_test_point(root: Any, refs: list[str]) -> list[str]:
-    """The references of ``refs`` whose first footprint in the file, the one a move by reference takes, is a test point."""
-    first: dict[str, bool] = {}
-    for node in root.children:
-        if not node.is_atom and node.name == "footprint":
-            first.setdefault(raw_geometry.reference_of(node), alignment_offsets.is_test_point(node))
-    return [r for r in dict.fromkeys(refs) if first.get(r)]
 
 
 def _too_few(left: dict, needed: str) -> dict:
@@ -264,204 +151,6 @@ def _evict_stale_pending_placements() -> None:
         overflow = len(_PENDING_PLACEMENTS) - _PENDING_PLACEMENT_MAX_ENTRIES
         for t, _ in oldest_first[:overflow]:
             del _PENDING_PLACEMENTS[t]
-
-
-# ---------------------------------------------------------------------------
-# P3-10: remove_graphic_items (propose/confirm) -- see archived backlog P3-10 and
-# docs/ARCHITECTURE.md's "No kicad_tools API to remove graphic items" finding.
-#
-# M-03 extension: `zone` was added to the removable-shape set. A top-level
-# `(zone ...)` node is structurally the same kind of node as a gr_rect/
-# gr_poly for every helper below -- it has its own (uuid ...), an optional
-# net child (any form KiCad writes, read by _graphic_node_net_name through the
-# shared raw_geometry.net_name), a (layer "...") child, and
-# its outline lives under (polygon (pts ...)) which SExp.find("pts") reaches
-# fine since find() searches all descendants, not just immediate children.
-# No new removal technique -- same live-_sexp-node-removal path P3-10 proved
-# safe, just widening which tags qualify.
-#
-# kicad_tools has no public API to add OR remove a standalone board-level
-# graphic item (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) -- the only thing
-# close to it is the private S-expression removal pattern inside
-# PCB.replace_outline()/PCB.remove_edge_contour(), which only handles
-# Edge.Cuts contours. Per CLAUDE.md's "never hand-edit KiCad files" rule and
-# this ticket's own instructions, this works the same way replace_outline
-# does: mutate the LIVE parsed node (`board._sexp`, kicad_tools' own private
-# root S-expression, the same attribute replace_outline itself reaches into)
-# directly, never a dataclass round-trip -- see the SymbolInstance.to_sexp()
-# finding in docs/ARCHITECTURE.md for why a rebuild-from-dataclass approach is
-# exactly the failure mode to avoid here. kicad_tools' own BoardGraphic model
-# doesn't even parse gr_poly or a graphic's (net ...) child (confirmed by
-# reading kicad_tools/schema/pcb.py directly), so filtering by shape/net
-# requires reading the raw sexp children ourselves rather than trusting the
-# in-memory board.graphics list.
-_GRAPHIC_SHAPES = frozenset({"gr_rect", "gr_poly", "gr_line", "gr_circle", "gr_arc", "zone"})
-_GRAPHIC_FILTER_KEYS = frozenset({"layer", "net_name", "shape", "bbox"})
-
-# pcb_path -> (target uuids, expiry). Mirrors _PENDING_PLACEMENTS' bound+TTL
-# pattern (archived backlog P1-19).
-_PENDING_GRAPHIC_REMOVALS: dict[str, tuple[str, list[str], float]] = {}
-_PENDING_GRAPHIC_REMOVAL_TTL_SECONDS = 60 * 60
-_PENDING_GRAPHIC_REMOVAL_MAX_ENTRIES = 1000
-
-
-def _evict_stale_pending_graphic_removals() -> None:
-    now = time.time()
-    expired = [t for t, (_, _, exp) in _PENDING_GRAPHIC_REMOVALS.items() if exp <= now]
-    for t in expired:
-        del _PENDING_GRAPHIC_REMOVALS[t]
-    if len(_PENDING_GRAPHIC_REMOVALS) > _PENDING_GRAPHIC_REMOVAL_MAX_ENTRIES:
-        oldest_first = sorted(_PENDING_GRAPHIC_REMOVALS.items(), key=lambda kv: kv[1][2])
-        overflow = len(_PENDING_GRAPHIC_REMOVALS) - _PENDING_GRAPHIC_REMOVAL_MAX_ENTRIES
-        for t, _ in oldest_first[:overflow]:
-            del _PENDING_GRAPHIC_REMOVALS[t]
-
-
-def _graphic_node_layer(node: Any) -> str:
-    layer = node.find("layer")
-    return (layer.get_string(0) or "") if layer is not None else ""
-
-
-def _graphic_node_net_name(node: Any, board: Any) -> str | None:
-    """Net name of a graphic item's (net ...) child: None if it has no (net ...)
-    child, "" for net 0 (KiCad's "no net"). Read from the raw S-expression by
-    raw_geometry.net_name, so KiCad 10's (net "name") and the older (net N) and
-    (net N "name") forms all work; an unknown form or an undeclared number
-    raises raw_geometry.RawGeometryError.
-    """
-    if node.find("net") is None:
-        return None
-    return raw_geometry.net_name(node, raw_geometry.net_table(board._sexp))  # unknown form: RawGeometryError
-
-
-def _graphic_node_uuid(node: Any) -> str:
-    u = node.find("uuid")
-    return (u.get_string(0) or "") if u is not None else ""
-
-
-def _graphic_node_points(node: Any) -> list[tuple[float, float]]:
-    points: list[tuple[float, float]] = []
-    for attr in ("start", "end", "mid", "center"):
-        child = node.find(attr)
-        if child is not None:
-            points.append((child.get_float(0) or 0.0, child.get_float(1) or 0.0))
-    pts = node.find("pts")
-    if pts is not None:
-        for xy in pts.children:
-            if xy.name == "xy":
-                points.append((xy.get_float(0) or 0.0, xy.get_float(1) or 0.0))
-    return points
-
-
-def _graphic_node_bbox(node: Any) -> tuple[float, float, float, float] | None:
-    """Approximate (minx, miny, maxx, maxy) bounding box in mm.
-
-    Exact for gr_rect/gr_line/gr_poly. Exact for gr_circle (derived from
-    center + radius, not just the two sexp points, which alone would only
-    bound a corner of the circle). Approximate for gr_arc (start/mid/end
-    points only, not full arc-sweep extrema) -- good enough for a
-    region-of-interest filter, not claimed to be precise.
-    """
-    if node.tag == "gr_circle":
-        center = node.find("center")
-        end = node.find("end")
-        if center is not None and end is not None:
-            cx, cy = center.get_float(0) or 0.0, center.get_float(1) or 0.0
-            ex, ey = end.get_float(0) or 0.0, end.get_float(1) or 0.0
-            r = ((ex - cx) ** 2 + (ey - cy) ** 2) ** 0.5
-            return (cx - r, cy - r, cx + r, cy + r)
-    points = _graphic_node_points(node)
-    if not points:
-        return None
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    return (min(xs), min(ys), max(xs), max(ys))
-
-
-def _describe_graphic_node(node: Any, board: Any) -> dict:
-    return {
-        "shape": node.tag,
-        "layer": _graphic_node_layer(node),
-        "net_name": _graphic_node_net_name(node, board),
-        "uuid": _graphic_node_uuid(node),
-        "bbox": _graphic_node_bbox(node),
-    }
-
-
-def _iter_top_level_graphics(board: Any):
-    for child in board._sexp.children:
-        if not child.is_atom and child.tag in _GRAPHIC_SHAPES:
-            yield child
-
-
-def _top_level_tag_counts(board: Any) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for child in board._sexp.children:
-        if child.is_atom:
-            continue
-        tag = child.tag or ""
-        counts[tag] = counts.get(tag, 0) + 1
-    return counts
-
-
-def _validate_graphic_filters(filters: list[dict]) -> str | None:
-    if not filters:
-        return "filters must be a non-empty list"
-    for i, f in enumerate(filters):
-        if not isinstance(f, dict):
-            return f"filters[{i}] must be an object"
-        if unknown := spec_check.unknown(f, _GRAPHIC_FILTER_KEYS):
-            return f"filters[{i}] has {unknown}"
-        for key in ("layer", "net_name", "shape"):
-            if f.get(key) is not None and not isinstance(f[key], str):
-                return f"filters[{i}].{key} must be a text, got {f[key]!r}"
-        if all(f.get(k) is None for k in _GRAPHIC_FILTER_KEYS):
-            return f"filters[{i}] specifies no criteria -- would match every graphic item on the board (including the board outline); refusing"
-        shape = f.get("shape")
-        if shape is not None and shape not in _GRAPHIC_SHAPES:
-            return f"filters[{i}]: unknown shape {shape!r} -- must be one of {sorted(_GRAPHIC_SHAPES)}"
-        bbox = f.get("bbox")
-        if bbox is not None and (not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or any(spec_check.number(v) for v in bbox)):
-            given = bbox if isinstance(bbox, (list, tuple)) else ()
-            return f"filters[{i}]: bbox must be [min_x, min_y, max_x, max_y], four finite numbers{spec_check.sent_as_text(*given)}"
-    return None
-
-
-def _graphic_filter_matches(node: Any, board: Any, f: dict) -> bool:
-    shape = f.get("shape")
-    if shape is not None and node.tag != shape:
-        return False
-    layer = f.get("layer")
-    if layer is not None and _graphic_node_layer(node) != layer:
-        return False
-    net_name = f.get("net_name")
-    if net_name is not None and _graphic_node_net_name(node, board) != net_name:
-        return False
-    bbox = f.get("bbox")
-    if bbox is not None:
-        item_bbox = _graphic_node_bbox(node)
-        if item_bbox is None:
-            return False
-        fx0, fy0, fx1, fy1 = bbox
-        ix0, iy0, ix1, iy1 = item_bbox
-        if ix1 < fx0 or ix0 > fx1 or iy1 < fy0 or iy0 > fy1:
-            return False
-    return True
-
-
-def _match_graphic_items(board: Any, filters: list[dict]) -> list:
-    """Live sexp nodes matching ANY filter (filters are OR'd; the criteria
-    within one filter are AND'd), de-duplicated, in stable document order.
-    """
-    matched = []
-    seen_ids: set[int] = set()
-    for node in _iter_top_level_graphics(board):
-        if id(node) in seen_ids:
-            continue
-        if any(_graphic_filter_matches(node, board, f) for f in filters):
-            seen_ids.add(id(node))
-            matched.append(node)
-    return matched
 
 
 _RULE_BBOX = "min corner of the Edge.Cuts bounding box (arc bulges and circles included)"
@@ -707,28 +396,6 @@ def _read_outline(board: Any) -> tuple[dict, str | None, str | None, list[str]]:
         )
     fields = {"origin_mm": [x, y], "origin_rule": rule, "frame": frame}
     return fields, problem, outline_problem, footprints
-
-
-_SNAP_ANCHORS = ("outline", "absolute")
-
-
-def _read_grid_origin(board: Any) -> tuple[float, float]:
-    """The board's user grid origin, page millimetres, from the RAW ``(setup (grid_origin x y))``
-    token; (0, 0) when the token is absent. A token that is not exactly two finite numbers
-    raises ValueError (the caller refuses; nothing is guessed). ``board`` as in ``_tree``."""
-    import math
-
-    setup = _tree(board).find("setup")
-    node = setup.find("grid_origin") if setup is not None else None
-    if node is None:
-        return (0.0, 0.0)
-    try:
-        values = [float(v) for v in node.values]
-    except (TypeError, ValueError):
-        values = []
-    if len(values) != 2 or not all(math.isfinite(v) for v in values):
-        raise ValueError("the board's (setup (grid_origin ...)) is not two finite numbers")
-    return (values[0], values[1])
 
 
 def _frame_fields(pcb_path: Any) -> dict:
@@ -1359,422 +1026,12 @@ def build(mcp: MCPServer) -> list[str]:
         return result
 
     @_with_frame
-    @_fail_closed
-    def align_footprints(pcb_path: str, refs: list[str], axis: str, edge: str, detail: bool = False) -> dict:
-        """Align a batch of footprints' edges or centers along a shared X/Y
-        coordinate (like a design tool's align-left/right/top/bottom/center).
-        Takes references and works on relative offsets (no coordinates are passed in); it
-        reports local positions, relative to origin_mm (see frame in the result).
-
-        axis: "x" or "y". edge: "min"/"max"/"center" of the bounding box on that axis of the
-        hull of the courtyard and the pads (read from the raw footprint tokens; the pads alone
-        when the footprint has no courtyard, reported per footprint via "used_courtyard").
-
-        The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
-        moved); detail=true lists every one. locked_skipped is never cut.
-        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
-        A test point is left out and named in test_points_left_out.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-
-        if axis not in ("x", "y"):
-            return {"status": "error", "reason": "axis must be 'x' or 'y'"}
-        if edge not in ("min", "max", "center"):
-            return {"status": "error", "reason": "edge must be 'min', 'max', or 'center'"}
-        if len(refs) < 2:
-            return {"status": "error", "reason": "need at least 2 refs to align"}
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        source = _unchanged_tree(path)
-        refusal = _frame_gate(source, board, strict=False)
-        if refusal is not None:
-            return refusal
-        frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
-
-        refs, left = _split_test_points(source, refs)
-        if left and len(refs) < 2:
-            return {**_too_few(left, "aligning needs at least 2 references"), **frame}
-        boxes, refused_boxes = _hull_boxes(source, refs)
-        if refused_boxes is not None:
-            return {**refused_boxes, **left, **frame}
-
-        axis_idx_min = 0 if axis == "x" else 1
-        axis_idx_max = 2 if axis == "x" else 3
-
-        def edge_value(bbox):
-            if edge == "min":
-                return bbox[axis_idx_min]
-            if edge == "max":
-                return bbox[axis_idx_max]
-            return (bbox[axis_idx_min] + bbox[axis_idx_max]) / 2
-
-        # Align to the first footprint's own edge value -- an arbitrary but
-        # stable, deterministic anchor (matches how most design-tool
-        # align-to-selection tools behave when no explicit anchor is given).
-        anchor_ref = refs[0]
-        target = edge_value(boxes[anchor_ref][0])
-
-        locked = _locked_references(path, source)
-        locked_skipped = [r for r in refs if r in locked]
-        moved: list[dict] = []
-        for ref in refs:
-            if ref in locked:
-                continue
-            bbox, used_courtyard = boxes[ref]
-            fp = board.get_footprint(ref)
-            cur_x, cur_y = fp.position
-            delta = target - edge_value(bbox)
-            new_x = cur_x + delta if axis == "x" else cur_x
-            new_y = cur_y + delta if axis == "y" else cur_y
-            _move_footprint(board, ref, new_x, new_y, None)
-            moved.append({"reference": ref, "x": new_x, "y": new_y, "used_courtyard": used_courtyard})
-
-        if moved:
-            try:
-                write_layer.save_pcb(board, path)
-            except Exception as exc:  # noqa: BLE001
-                if (refusal := write_layer.as_lock_refusal(exc)) is not None:
-                    return refusal
-                return {"status": "incomplete", "reason": f"aligned in-memory but failed to save: {exc}"}
-        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
-        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
-        return {"status": "ok", "axis": axis, "edge": edge, "anchor": anchor_ref, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
-
-    @_with_frame
-    @_fail_closed
-    def distribute_footprints(pcb_path: str, refs: list[str], axis: str, detail: bool = False) -> dict:
-        """Evenly space a batch of footprints (by the centre of the hull of courtyard and pads,
-        not the footprint origin) along an axis
-        between the first and last ref in the list (used as anchors).
-        Takes references and works on relative offsets (no coordinates are passed in); it
-        reports local positions, relative to origin_mm (see frame in the result).
-
-        The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
-        moved); detail=true lists every one. locked_skipped is never cut.
-        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-
-        if axis not in ("x", "y"):
-            return {"status": "error", "reason": "axis must be 'x' or 'y'"}
-        if len(refs) < 3:
-            return {"status": "error", "reason": "need at least 3 refs to distribute (first/last are anchors)"}
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        source = _unchanged_tree(path)
-        refusal = _frame_gate(source, board, strict=False)
-        if refusal is not None:
-            return refusal
-        frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
-
-        # centres of the hull of courtyard and pads, not the footprint origins (issue 228)
-        refs, left = _split_test_points(source, refs)
-        if left and len(refs) < 3:
-            return {**_too_few(left, "distributing needs at least 3 references"), **frame}
-        boxes, refused_boxes = _hull_boxes(source, refs)
-        if refused_boxes is not None:
-            return {**refused_boxes, **left, **frame}
-        positions: dict[str, tuple[float, float]] = {}
-        for ref in refs:
-            fp = board.get_footprint(ref)
-            if fp is None:
-                return {"status": "error", "reason": f"unknown references: {[ref]}", **frame}
-            positions[ref] = fp.position
-
-        idx = 0 if axis == "x" else 1
-        centre = {r: (boxes[r][0][idx] + boxes[r][0][idx + 2]) / 2 for r in refs}
-        start = centre[refs[0]]
-        end = centre[refs[-1]]
-        step = (end - start) / (len(refs) - 1)
-
-        locked = _locked_references(path, source)
-        locked_skipped = [r for r in refs if r in locked]
-        moved: list[dict] = []
-        for i, ref in enumerate(refs):
-            if ref in locked:
-                continue
-            cur_x, cur_y = positions[ref]
-            new_val = cur_x + (start + step * i - centre[ref]) if axis == "x" else cur_y + (start + step * i - centre[ref])
-            new_x = new_val if axis == "x" else cur_x
-            new_y = new_val if axis == "y" else cur_y
-            _move_footprint(board, ref, new_x, new_y, None)
-            moved.append({"reference": ref, "x": new_x, "y": new_y})
-
-        if moved:
-            try:
-                write_layer.save_pcb(board, path)
-            except Exception as exc:  # noqa: BLE001
-                if (refusal := write_layer.as_lock_refusal(exc)) is not None:
-                    return refusal
-                return {"status": "incomplete", "reason": f"distributed in-memory but failed to save: {exc}"}
-        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
-        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
-        return {"status": "ok", "axis": axis, **_moved_lists(moved, detail), "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
-
-    @_with_frame
-    @_fail_closed
-    def snap_footprints_to_grid(pcb_path: str, refs: list[str], grid_mm: float, anchor: str = "outline", detail: bool = False) -> dict:
-        """Snap a batch of footprints' positions to the nearest multiple of
-        grid_mm, in one call. The grid is anchored at the outline corner, so snapped
-        parts are not on the editor's absolute grid unless the corner is.
-        anchor chooses the grid (default "outline", the behaviour above): anchor="absolute"
-        snaps the PAGE coordinate to a grid whose origin is the grid origin KiCad stores in
-        the board (the raw (setup (grid_origin x y)) token, honoured; page (0, 0) when none); a malformed grid_origin refuses in that mode,
-        and any other anchor value refuses, writing nothing. The result carries anchor and
-        grid_anchor_mm (the page point of the grid's origin; local positions are reported either way).
-        Coordinates are BOARD-LOCAL millimetres: local (0,0) is the top-left corner of the
-        bounding box of the Edge.Cuts outline (arc bulges and circles included); the
-        tool refuses an outline it cannot read exactly (a curve, an arc inside a
-        polygon, a legacy arc without a mid point, Edge.Cuts graphics inside a footprint,
-        a malformed or unsupported Edge.Cuts item); without any outline coordinates are
-        page coordinates.
-
-        The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
-        moved); detail=true lists every one. locked_skipped is never cut.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-
-        if grid_mm <= 0:
-            return {"status": "error", "reason": "grid_mm must be > 0"}
-        if anchor not in _SNAP_ANCHORS:
-            return {
-                "status": "error",
-                "reason": f'anchor must be "outline" or "absolute", got {anchor!r}: nothing was moved',
-            }
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        source = _unchanged_tree(path)
-        refusal = _frame_gate(source, board, strict=True)
-        if refusal is not None:
-            return refusal
-
-        # page point of the grid's origin: the outline corner (local 0, 0) or the user grid origin
-        frame = _outline_frame(source)[0]  # also for the answers of a call that has written nothing
-        page_origin = tuple(frame["origin_mm"])
-        grid_anchor = list(page_origin)
-        if anchor == "absolute":
-            try:
-                grid_anchor = list(_read_grid_origin(source))
-            except ValueError as exc:
-                return {"status": "error", "reason": f"{exc}: nothing was moved", **frame}
-
-        def snap(v: float) -> float:
-            return round(v / grid_mm) * grid_mm
-
-        def snap_absolute(v: float, axis: int) -> float:
-            # _frame_gate cross-checked page_origin against the origin the library applies
-            page = v + page_origin[axis]
-            snapped = grid_anchor[axis] + round((page - grid_anchor[axis]) / grid_mm) * grid_mm
-            return round(snapped - page_origin[axis], 6)
-
-        refs, left = _split_test_points(source, refs)
-        if left and not refs:
-            return {**_too_few(left, "snapping needs a reference"), **frame}
-        if doubled := _first_is_a_test_point(source, refs):  # what is left of them shares its reference with a part
-            return {"status": "error", "code": "ambiguous_reference", **left, **frame,
-                    "reason": f"several footprints carry the reference(s) {doubled} and the first, the one snapping moves, is a "
-                              "test point: nothing was moved"}
-        missing: list[str] = []
-        moved: list[dict] = []
-        locked = _locked_references(path, source)
-        locked_skipped = [r for r in refs if r in locked]
-        for ref in refs:
-            fp = board.get_footprint(ref)
-            if fp is None:
-                missing.append(ref)
-                continue
-            if ref in locked:
-                continue
-            x, y = fp.position
-            if anchor == "absolute":
-                new_x, new_y = snap_absolute(x, 0), snap_absolute(y, 1)
-            else:
-                new_x, new_y = snap(x), snap(y)
-            _move_footprint(board, ref, new_x, new_y, None)
-            moved.append({"reference": ref, "x": new_x, "y": new_y})
-        if missing:
-            return {"status": "error", "reason": f"unknown references: {missing}", **left, **frame}
-
-        if moved:
-            try:
-                write_layer.save_pcb(board, path)
-            except Exception as exc:  # noqa: BLE001
-                if (refusal := write_layer.as_lock_refusal(exc)) is not None:
-                    return refusal
-                return {"status": "incomplete", "reason": f"snapped in-memory but failed to save: {exc}"}
-        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
-        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
-        return {"status": "ok", "grid_mm": grid_mm, "anchor": anchor, "grid_anchor_mm": grid_anchor, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
-
-    @_fail_closed
-    def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False,
-                                acknowledge_unreadable_rules: bool = False) -> dict:
-        """Tighten spacing between an already-aligned row/column of
-        footprints toward the board's clearance per neighbouring pair: the largest net-class
-        clearance of their pad nets, the board minimum and unconditioned custom clearance
-        rules, with min_clearance_mm as a floor only (issue 378). A pair a conditioned or layer
-        custom rule, or a two-item rule of another type than clearance, may change is not checked (pairs[].checked false, may_be_overridden_by) and
-        makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, it refuses
-        (board_rules_unreadable, naming the file and the reason) and moves nothing; acknowledge_unreadable_rules=true packs anyway,
-        never closer than the clearances that are known (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum,
-        readable custom rules), every pair not checked. A .kicad_pro that is unreadable or states clearances KiCad is not shown to
-        apply as written is refused with the argument too, nothing is moved.
-        Verifies the result with pcb_check_collisions before returning
-        (evidence-gated -- if the packed result still collides, that's
-        reported, not silently accepted). The answer also carries the courtyard collisions in which
-        a packed footprint takes part (the first 20 with collisions_count, every one with
-        detail=true; see collision_check).
-
-        Assumes refs are given in the order they should be packed along
-        whichever axis they're already predominantly separated on (inferred
-        from their current positions, not re-specified) -- pack along the
-        axis with greater spread among the given footprints' centers.
-
-        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-
-        if len(refs) < 2:
-            return {"status": "error", "reason": "need at least 2 refs to pack"}
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-
-        source = _unchanged_tree(path)
-        refs, left = _split_test_points(source, refs)
-        if left and len(refs) < 2:
-            return _too_few(left, "packing needs at least 2 references")
-        locked_now = _locked_references(path, source)
-        locked = [r for r in refs if r in locked_now]
-        if locked:
-            return {"status": "error", "code": "locked_footprint", "locked": locked, **left,
-                    "reason": f"{locked} are locked and packing moves every footprint it is given; "
-                              "unlock them with lock_footprints (locked=false) or leave them out: nothing was moved"}
-
-        project = path.with_suffix(".kicad_pro")
-        if os.path.lexists(project) and (why := rule_files.load_clearances(project)[1]):
-            return {"status": "incomplete", "code": "board_rules_unreadable",
-                    "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
-
-        boxes, refused_boxes = _hull_boxes(source, refs)
-        if refused_boxes is not None:
-            return {**refused_boxes, **left}
-
-        centers_x = [(boxes[r][0][0] + boxes[r][0][2]) / 2 for r in refs]
-        centers_y = [(boxes[r][0][1] + boxes[r][0][3]) / 2 for r in refs]
-        axis = "x" if (max(centers_x) - min(centers_x)) >= (max(centers_y) - min(centers_y)) else "y"
-        ai_min, ai_max = (0, 2) if axis == "x" else (1, 3)
-
-        ordered = sorted(refs, key=lambda r: (boxes[r][0][ai_min] + boxes[r][0][ai_max]) / 2)
-
-        try:
-            pairs = _pack_pairs(path, board, ordered, min_clearance_mm, acknowledge_unreadable_rules)
-        except _RulesUnreadable as exc:
-            return {"status": "incomplete", "code": "board_rules_unreadable",
-                    "reason": f"the clearances to pack at are not known: {exc}: nothing was moved. "
-                              "Repair or add the file, or pass acknowledge_unreadable_rules=true to pack at the clearances that are known"}
-        except Exception as exc:  # noqa: BLE001 - a clearance that is not known moves nothing
-            return {"status": "incomplete",
-                    "reason": f"the clearances to pack at could not be resolved ({type(exc).__name__}: {exc}): nothing was moved"}
-        cursor = boxes[ordered[0]][0][ai_min]
-        moved: list[dict] = []
-        for i, ref in enumerate(ordered):
-            bbox = boxes[ref][0]
-            size = bbox[ai_max] - bbox[ai_min]
-            fp = board.get_footprint(ref)
-            cur_x, cur_y = fp.position
-            shift = cursor - bbox[ai_min]
-            if axis == "x":
-                new_x, new_y = cur_x + shift, cur_y
-            else:
-                new_x, new_y = cur_x, cur_y + shift
-            _move_footprint(board, ref, new_x, new_y, None)
-            moved.append({"reference": ref, "x": new_x, "y": new_y})
-            cursor += size + (pairs[i]["clearance_mm"] if i < len(pairs) else 0.0)
-
-        try:
-            write_layer.save_pcb(board, path)
-        except Exception as exc:  # noqa: BLE001
-            if (locked := write_layer.as_lock_refusal(exc)) is not None:
-                return locked
-            return {"status": "incomplete", "reason": f"packed in-memory but failed to save: {exc}"}
-
-        after_root = _raw_or_none(path)  # the file as written, never source
-        collision = _collision_fields(source, after_root, path, set(refs), detail)
-        # Verify via the existing, already-tested collision checker rather
-        # than trusting our own arithmetic.
-        try:
-            board2 = write_layer.load_pcb(path)
-            collision_result = board2.run_drc(clearance=min_clearance_mm)
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "status": "partial",
-                "reason": f"packed and saved but post-pack verification failed: {exc}",
-                "axis": axis,
-                "moved": moved,
-                **left,
-                **_collision_fields(source, after_root, path, set(refs), True),
-            }
-        violation_count = getattr(collision_result, "violation_count", None)
-        if violation_count is None and hasattr(collision_result, "violations"):
-            violation_count = len(collision_result.violations)
-        clean = (violation_count or 0) == 0
-        not_checked = [p for p in pairs if not p["checked"]]
-        return {
-            "status": "ok" if clean and not not_checked else "partial",
-            "axis": axis,
-            "moved": moved,
-            "pairs": pairs,
-            "clearance_by_class_pair": {p["class_pair"]: {"clearance_mm": p["clearance_mm"], "source": p["source"]}
-                                        for p in pairs if p["class_pair"]},
-            "not_checked_count": len(not_checked),
-            **left,
-            "post_pack_violation_count": violation_count,
-            **(_collision_fields(source, after_root, path, set(refs), True) if not clean else collision),
-            "note": None if clean else "packed result still has DRC/placement violations at the caller floor min_clearance_mm (the post-pack check runs there; pairs use their own gaps) -- see post_pack_violation_count",
-        }
-
-    @_with_frame
     def lock_footprints(pcb_path: str, refs: list[str], locked: bool = True, detail: bool = False) -> dict:
         """Lock (locked=true, the default) or unlock (locked=false) a batch of footprints in one
         call. A locked footprint carries the raw token (locked yes), the one KiCad's editor shows
-        as a lock and refuses to drag; place_footprints, align_footprints, distribute_footprints,
-        snap_footprints_to_grid, pack_footprints_densely, place_footprints_at_edge,
-        propose_autoplacement and propose_placement_optimization never move it, and the two confirm
-        tools refuse a proposal for a footprint locked since. Nothing else on the board changes. A reference that is not on the
+        as a lock and refuses to drag; place_footprints, propose_autoplacement and
+        propose_placement_optimization never move it, and the two confirm tools refuse a proposal for a
+        footprint locked since. Nothing else on the board changes. A reference that is not on the
         board, or carried by two footprints, refuses the whole call and nothing is written.
         Locking an already locked footprint is not an error (it is counted in unchanged_count).
         The answer carries changed_count and unchanged_count; detail=true adds the lists changed and unchanged.
@@ -1836,20 +1093,6 @@ def build(mcp: MCPServer) -> list[str]:
 
         return board_groups.list_groups(pcb_path)
 
-    def propose_group_lock(pcb_path: str, groups: list[str], locked: bool = True, output_dir: str | None = None) -> dict:
-        from boardproof import group_lock
-
-        return group_lock.propose_group_lock(pcb_path, groups, locked, output_dir)
-
-    def confirm_group_lock(pcb_path: str, revision_token: str) -> dict:
-        from boardproof import group_lock
-
-        result = group_lock.confirm_group_lock(pcb_path, revision_token)
-        output = result.get("output_pcb")
-        if isinstance(output, str):  # the gate field marks the source and the revision
-            return {**result, "pcb_path": output, "source_pcb": pcb_path}
-        return result
-
     def propose_decoupling_placement(pcb_path: str, capacitors: list[str] | None = None, power_nets: list[str] | None = None,
                                      seed: int = 0, timeout_seconds: int = 300, output_dir: str | None = None) -> dict:
         from boardproof import krt_decoupling_placement
@@ -1881,16 +1124,6 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import passive_placement
 
         return _named_revision(passive_placement.confirm_passive_placement(pcb_path, revision_token), pcb_path)
-
-    def propose_move_group(pcb_path: str, groups: list[str], dx: float, dy: float, output_dir: str | None = None, detail: bool = False) -> dict:
-        from boardproof import group_edit
-
-        return group_edit.propose_move_group(pcb_path, groups, dx, dy, output_dir, detail)
-
-    def confirm_move_group(pcb_path: str, revision_token: str, detail: bool = False) -> dict:
-        from boardproof import group_edit
-
-        return _named_revision(group_edit.confirm_move_group(pcb_path, revision_token, detail), pcb_path)
 
     def propose_reference_text_placement(
         pcb_path: str, refs: list[str] | None = None, output_dir: str | None = None,
@@ -1951,16 +1184,6 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token, width_paths), pcb_path)
 
-    def propose_create_group(pcb_path: str, name: str, members: list[str], output_dir: str | None = None) -> dict:
-        from boardproof import group_edit
-
-        return group_edit.propose_create_group(pcb_path, name, members, output_dir)
-
-    def confirm_create_group(pcb_path: str, revision_token: str) -> dict:
-        from boardproof import group_edit
-
-        return _named_revision(group_edit.confirm_create_group(pcb_path, revision_token), pcb_path)
-
     def score_part_rotations(pcb_path: str, parts: list[str] | None = None, rotations: list[float] | None = None,
                              placements: list[dict] | None = None, plane_nets: list[str] | None = None,
                              detail: bool = False) -> dict:
@@ -1977,103 +1200,6 @@ def build(mcp: MCPServer) -> list[str]:
         result = part_rotation_score.score_part_rotations(
             pcb_path, parts, rotations, placements, plane_nets, detail, origin_mm=tuple(frame["origin_mm"]))
         return {**result, **frame}
-
-    @_with_frame
-    def place_footprints_at_edge(pcb_path: str, specs: list[dict], detail: bool = False) -> dict:
-        """Place a batch of existing footprints at an edge of the board outline, a given distance
-        in from it (banana sockets, connectors, mounting parts). Never call this once per
-        footprint -- pass the whole batch.
-
-        Each spec: {"reference": str, "edge": "left"|"right"|"top"|"bottom", "offset_mm": float
-        (default 0: the gap between the outline edge and the footprint's courtyard on that side),
-        "along_mm": float (optional: where the courtyard centre sits along the edge, measured
-        from the outline's top-left corner, so from the top on left and right, from the left
-        on top and bottom; default the middle of the edge)}. An unknown key is refused by name. The footprint keeps its rotation
-        and layer; rotate it first with place_footprints. The box measured is the hull of the
-        courtyard and the pads, read from the raw footprint tokens (the pads' box alone when it
-        has no courtyard; reported as box_source).
-
-        Needs an outline that is one axis-aligned rectangle (one gr_rect or four closing
-        gr_line, each corner optionally replaced by a quarter-circle gr_arc), else
-        outline_not_rectangular or no_outline. The rounded corners and the slots are missing
-        material: a courtyard that would overlap one is refused as in_cutout. All or nothing: a spec that is
-        invalid, names an unknown, ambiguous or locked footprint, would leave the outline, or
-        would overlap another courtyard (collision) refuses the whole call and nothing is
-        written; every problem is listed under problems. Coordinates are BOARD-LOCAL
-        millimetres: local (0,0) is the top-left corner of the Edge.Cuts bounding box.
-
-        A footprint on the board with neither courtyard nor pad (a logo) is listed under not_measured and left out of the collision check; that check says nothing about it.
-
-        The result reports each footprint's position and gap read back from the reloaded file;
-        the reload must hold exactly the intended positions and nothing else changed, else
-        write_not_verified and the board file is untouched.
-
-        The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
-        moved); detail=true lists every one. locked_skipped is never cut.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-        if not isinstance(specs, list) or not specs:
-            return {"status": "error", "code": "invalid_argument", "reason": "specs must be a non-empty list"}
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            root = write_layer.load(path)
-            not_measured: list[str] = []
-            parts = placement_anchor.read_parts(root, unmeasured=not_measured)
-            outline, problem = placement_anchor.outline_rect(root)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "error", "code": "unreadable_geometry", "reason": f"{exc}: nothing was moved"}
-        if problem is not None:
-            return {"status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was moved"}
-        if outline is None:
-            return {"status": "error", "code": "no_outline",
-                    "reason": "the board has no Edge.Cuts outline to anchor to (propose_board_outline makes one): nothing was moved"}
-        new_at, info, problems = placement_anchor.plan_edge_placement(parts, outline.box, specs, outline.cutouts, path)
-        if problems:
-            return {"status": "error", "code": problems[0]["code"], "problems": problems,
-                    "reason": f"{len(problems)} problem(s), nothing was moved"}
-
-        def gaps(reloaded: Any, before: list[placement_anchor.Part]) -> list[str]:
-            after = {p.reference: p for p in placement_anchor.read_parts(reloaded, unmeasured=[])}
-            out = []
-            for ref, facts in info.items():
-                gap = placement_anchor.gap_to_edge(after[ref].box, outline.box, facts["edge"])
-                if abs(gap - facts["offset_mm"]) > 1e-5:
-                    out.append(f"{ref} is {gap:.6f} mm from the {facts['edge']} edge, intended {facts['offset_mm']}")
-                if not placement_anchor.inside(after[ref].box, outline.box):
-                    out.append(f"{ref} lies outside the outline")
-            return out
-
-        try:
-            placement_anchor.write_positions(path, new_at, extra=gaps)
-        except placement_anchor.NotVerified as exc:
-            return _not_verified(exc)
-        except Exception as exc:  # noqa: BLE001
-            if (refusal := write_layer.as_lock_refusal(exc)) is not None:
-                return refusal
-            return {"status": "incomplete", "reason": f"failed to write the positions: {exc}"}
-        try:
-            after_root = write_layer.load(path)  # the file as written, never root
-            reloaded = {p.reference: p for p in placement_anchor.read_parts(after_root, unmeasured=[])}
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"written, but the file could not be read back: {exc}"}
-        ox, oy = outline.origin
-        moved = []
-        for ref, facts in info.items():
-            part = reloaded[ref]
-            moved.append({
-                "reference": ref, "x": round(part.at[0] - ox, 6), "y": round(part.at[1] - oy, 6),
-                "edge": facts["edge"], "offset_mm": facts["offset_mm"],
-                "gap_mm": round(placement_anchor.gap_to_edge(part.box, outline.box, facts["edge"]), 6),
-                "courtyard_mm": [round(part.box[0] - ox, 6), round(part.box[1] - oy, 6),
-                                 round(part.box[2] - ox, 6), round(part.box[3] - oy, 6)],
-                "box_source": part.box_source,
-            })
-        return {"status": "ok", **_moved_lists(moved, detail), **({"not_measured": sorted(not_measured)} if not_measured else {}),
-                **_collision_fields(root, after_root, path, set(info), detail), **_written_frame(after_root)}
 
     @_with_frame
     def propose_autoplacement(
@@ -2506,223 +1632,10 @@ def build(mcp: MCPServer) -> list[str]:
         return {"status": "confirmed", "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
                 "drc_after": _drc_counts(path), "note": GATE_NOTE, **fields}
 
-    def propose_remove_graphic_items(pcb_path: str, filters: list[dict]) -> dict:
-        """Propose removing a batch of board-level graphic items
-        (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching any of the given
-        filters, in one call. Read-only -- does NOT modify the board. Call
-        confirm_remove_graphic_items(pcb_path, revision_token) to apply.
-
-        Built for archived backlog P3-10: no kicad_tools API exists to remove a
-        standalone graphic item, which has blocked replacing hand-drawn
-        copper rectangles/polygons (an ad-hoc power-plane substitute some
-        boards use) with real zones -- the old copper and the new zone end
-        up coexisting, which is a real source of DRC clearance errors.
-
-        Each filter in `filters` may combine any of:
-          - "layer": exact layer name, e.g. "F.Cu"
-          - "net_name": exact net name -- only meaningful for copper-layer
-            graphics; a graphic with no net never matches a net_name filter
-          - "shape": one of "gr_rect"/"gr_poly"/"gr_line"/"gr_circle"/"gr_arc"/"zone"
-          - "bbox": [min_x, min_y, max_x, max_y] in mm -- matches items
-            whose own bounding box intersects this region (exact for
-            rect/line/poly/circle, approximate for arc)
-        An item matches this call if it satisfies every criterion given in
-        AT LEAST ONE filter (criteria AND within a filter, filters OR
-        across the list). A filter with no criteria at all is refused --
-        it would otherwise match every graphic item on the board, including
-        the board outline.
-
-        Destructive per docs/ARCHITECTURE.md's human-in-the-loop policy: nothing
-        is removed until confirm_remove_graphic_items is called with the
-        returned revision_token. A filter set that matches zero items is a
-        legitimate outcome -- returns status "complete", removed_count 0 --
-        not an error.
-        """
-
-        err = _validate_graphic_filters(filters)
-        if err:
-            return {"status": "error", "reason": err}
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-
-        try:
-            matched_nodes = _match_graphic_items(board, filters)
-            items = [_describe_graphic_node(n, board) for n in matched_nodes]
-        except raw_geometry.RawGeometryError as exc:
-            return {"status": "incomplete", "reason": f"net of a graphic item unreadable: {exc}"}
-        if not matched_nodes:
-            return {
-                "status": "complete",
-                "removed_count": 0,
-                "matched_items": [],
-                "note": "no graphic items matched the given filters -- nothing to remove",
-            }
-
-        if any(not it["uuid"] for it in items):
-            # Without a stable per-item identifier we cannot safely
-            # re-locate the exact same node at confirm time if the file
-            # changes in between -- refuse rather than risk removing the
-            # wrong item (or the right item by lucky re-match).
-            return {
-                "status": "error",
-                "reason": "one or more matched graphic items have no uuid -- cannot safely propose removal for them",
-            }
-
-        _evict_stale_pending_graphic_removals()
-        token = checkpoint.register_token(uuid.uuid4().hex, "graphics", time.time, _PENDING_GRAPHIC_REMOVAL_TTL_SECONDS)
-        uuids = [it["uuid"] for it in items]
-        _PENDING_GRAPHIC_REMOVALS[token] = (str(path), uuids, time.time() + _PENDING_GRAPHIC_REMOVAL_TTL_SECONDS)
-        return {
-            "status": "pending_confirmation",
-            "revision_token": token,
-            "matched_count": len(items),
-            "matched_items": items,
-            "note": (
-                "destructive, irreversible file mutation -- review matched_items, then call "
-                "confirm_remove_graphic_items with this revision_token to actually remove them."
-            ),
-        }
-
-    def confirm_remove_graphic_items(pcb_path: str, revision_token: str) -> dict:
-        """Apply a previously proposed graphic-item removal by its
-        revision_token. Consumes the token -- a second confirm with the
-        same token fails rather than re-applying.
-
-        Verification is non-negotiable for an operation this destructive:
-        after saving, the board is reloaded FRESH from disk (never the
-        in-memory object this function just mutated and saved) and the
-        removal is checked against that fresh parse -- every targeted item
-        is confirmed gone, the removed-per-shape counts match exactly what
-        was requested, and every OTHER top-level node type's count is
-        unchanged (catches the file having been corrupted or a sibling
-        node accidentally touched, not just "did anything get removed").
-        Trusting an in-memory return value instead of the reloaded file is
-        exactly the kicad_tools.schema.symbol.SymbolInstance.to_sexp()
-        failure mode documented in docs/ARCHITECTURE.md; this tool re-verifies
-        from disk specifically so it can't repeat that mistake.
-
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-        it would write; close the file in KiCad, then retry.
-        """
-
-        _evict_stale_pending_graphic_removals()
-        entry = _PENDING_GRAPHIC_REMOVALS.pop(revision_token, None)
-        if entry is None:
-            return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "graphics")}
-        proposal_path, target_uuids, _expires_at = entry
-
-        if str(Path(pcb_path)) != proposal_path:
-            _PENDING_GRAPHIC_REMOVALS[revision_token] = entry  # put back -- caller mismatch, not a decision to discard
-            return {"status": "error", "reason": "pcb_path does not match the path this proposal was made for"}
-
-        path = Path(pcb_path)
-        if not path.exists():
-            return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-        try:
-            board = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"failed to load board before removal: {exc}"}
-
-        before_counts = _top_level_tag_counts(board)
-        target_set = set(target_uuids)
-        to_remove = [n for n in _iter_top_level_graphics(board) if _graphic_node_uuid(n) in target_set]
-        found_uuids = {_graphic_node_uuid(n) for n in to_remove}
-        missing = target_set - found_uuids
-        if missing:
-            return {
-                "status": "error",
-                "reason": (
-                    f"{len(missing)} of the proposed graphic items are no longer present on the board "
-                    "(it changed since the proposal was made) -- re-run propose_remove_graphic_items"
-                ),
-            }
-
-        for node in to_remove:
-            if not board._sexp.remove(node):
-                return {
-                    "status": "error",
-                    "reason": "internal error: a matched graphic node could not be removed from the parsed tree -- board left untouched on disk",
-                }
-
-        try:
-            write_layer.save_pcb(board, path)
-        except Exception as exc:  # noqa: BLE001
-            if (locked := write_layer.as_lock_refusal(exc)) is not None:
-                _PENDING_GRAPHIC_REMOVALS[revision_token] = entry  # nothing was written: the token stays valid
-                return locked
-            return {"status": "incomplete", "reason": f"removal computed but failed to save: {exc}"}
-
-        # Non-negotiable verification: reload FRESH from disk.
-        try:
-            reloaded = write_layer.load_pcb(path)
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "status": "error",
-                "reason": f"CRITICAL: file saved but failed to re-parse afterward -- board may be corrupted: {exc}",
-            }
-        after_counts = _top_level_tag_counts(reloaded)
-
-        still_present = {_graphic_node_uuid(n) for n in _iter_top_level_graphics(reloaded)} & target_set
-        if still_present:
-            return {
-                "status": "error",
-                "reason": f"CRITICAL: {len(still_present)} targeted graphic item(s) still present after save+reload -- removal did not take effect",
-            }
-
-        expected_after = dict(before_counts)
-        for tag in _GRAPHIC_SHAPES:
-            expected_after[tag] = before_counts.get(tag, 0) - sum(1 for n in to_remove if n.tag == tag)
-        unexpected_diffs = {
-            tag: {"before": before_counts.get(tag, 0), "after": after_counts.get(tag, 0)}
-            for tag in set(before_counts) | set(after_counts)
-            if after_counts.get(tag, 0) != expected_after.get(tag, before_counts.get(tag, 0))
-        }
-        if unexpected_diffs:
-            return {
-                "status": "error",
-                "reason": f"CRITICAL: node counts changed beyond what was requested -- possible corruption: {unexpected_diffs}",
-            }
-
-        drc_after: dict[str, Any]
-        try:
-            from boardproof import kicad_cli
-
-            kicad_cli.ensure_kicad_cli_on_path()
-            drc_report = kicad_cli.run_drc(path)
-            drc_after = {
-                "violation_count": len(drc_report.get("violations", [])),
-                "unconnected_count": len(drc_report.get("unconnected_items", [])),
-            }
-        except Exception as exc:  # noqa: BLE001 - removal already succeeded even if this verify step didn't
-            drc_after = {"status": "incomplete", "reason": f"removed but DRC could not run: {exc}"}
-
-        from boardproof.toolsets.routing import GATE_NOTE
-
-        return {
-            "status": "confirmed",
-            "removed_count": len(to_remove),
-            "removed_uuids": sorted(target_set),
-            "drc_after": drc_after,
-            "note": GATE_NOTE,
-        }
-
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
         description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        place_footprints_at_edge,
-        name="place_footprints_at_edge",
-        description=("Place a batch of existing footprints at an edge of the board outline, offset_mm in from it (connectors, banana sockets), optionally along_mm along the edge; the box measured is the hull of the courtyard and the pads (a custom pad counts by its anchor and its primitives), from the raw footprint tokens, and the file is read back after the write. Needs an outline that is one axis-aligned rectangle, its corners optionally rounded by quarter arcs. All or nothing: an unknown key in a spec, an unknown or locked footprint, a courtyard that would leave the outline, overlap a slot or a rounded corner (in_cutout) or overlap another one refuses the whole call and writes nothing. Rotation and layer are kept." + " " + _NOT_MEASURED_RULE + " " + _FRAME_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2734,7 +1647,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         lock_footprints,
         name="lock_footprints",
-        description=("Lock or unlock a batch of footprints (the raw (locked yes) token KiCad shows as a lock). The placement tools never move a locked footprint: place_footprints, place_footprints_at_edge, align, distribute, snap, pack, propose_autoplacement and propose_placement_optimization skip or refuse it, and confirm_autoplacement and confirm_placement_optimization refuse a proposal for one locked since. Nothing else on the board changes. The answer carries changed_count and unchanged_count; the optional detail=true adds the lists changed and unchanged." + " " + write_layer.LOCK_SENTENCE),
+        description=("Lock or unlock a batch of footprints (the raw (locked yes) token KiCad shows as a lock). The placement tools never move a locked footprint: place_footprints, propose_autoplacement and propose_placement_optimization skip or refuse it, and confirm_autoplacement and confirm_placement_optimization refuse a proposal for one locked since. Nothing else on the board changes. The answer carries changed_count and unchanged_count; the optional detail=true adds the lists changed and unchanged." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2742,68 +1655,6 @@ def build(mcp: MCPServer) -> list[str]:
         name="list_footprint_groups",
         description="List the KiCad groups of a board with their members: footprint references (and the locked ones), nested groups, other members by kind, and member uuids that match nothing. Where several footprints share a reference, which names the member by copy (its number among them in file order), uuid and at_page_mm. Reads the raw file; writes nothing. A plain move of one footprint does not move its group.",
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        propose_group_lock,
-        name="propose_group_lock",
-        description=(
-            "Dry run: for a list of KiCad groups (names or uuids, see list_footprint_groups) list the member footprints whose "
-            "lock flag would change and whether the group's own flag changes, for locked true (lock) or false (unlock). "
-            "Writes nothing; returns a revision_token for confirm_group_lock. " + GROUP_LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_group_lock,
-        name="confirm_group_lock",
-        description=(
-            "Apply a propose_group_lock proposal onto a new board revision (output_pcb; the source stays untouched), reload it, "
-            "check it and only then move it into place. " + GROUP_LOCK_SENTENCE + " A failed check returns ok false and leaves "
-            "the source as it was. The revision_token is single use and is refused if the board changed since the proposal. "
-            + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        propose_move_group,
-        name="propose_move_group",
-        description=(
-            "Dry run: for a list of KiCad groups (names or uuids, see list_footprint_groups) list each member footprint with its "
-            "old and new (at x y) for one offset dx, dy in mm. Writes nothing; returns a revision_token for confirm_move_group. "
-            + MOVE_GROUP_SENTENCE
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_move_group,
-        name="confirm_move_group",
-        description=(
-            "Apply a propose_move_group proposal onto a new board revision (output_pcb; the source stays untouched), reload it, "
-            "check it and only then move it into place. " + MOVE_GROUP_SENTENCE + " A failed check returns ok false and leaves "
-            "the source as it was. The revision_token is single use and is refused if the board changed since the proposal. "
-            + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        propose_create_group,
-        name="propose_create_group",
-        description=(
-            "Dry run: the new KiCad group that would be added for a name and a list of footprint references. Writes nothing; "
-            "returns a revision_token for confirm_create_group. " + CREATE_GROUP_SENTENCE
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_create_group,
-        name="confirm_create_group",
-        description=(
-            "Apply a propose_create_group proposal onto a new board revision (output_pcb; the source stays untouched), reload it, "
-            "check it and only then move it into place. " + CREATE_GROUP_SENTENCE + " A failed check returns ok false and leaves "
-            "the source as it was. The revision_token is single use and is refused if the board changed since the proposal. "
-            + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_reference_text_placement,
@@ -2880,30 +1731,6 @@ def build(mcp: MCPServer) -> list[str]:
         name="move_reference_designators_to_layer",
         description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on. With show_hidden=true, also removes hide flags from those matched reference texts (returns shown_count)." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        align_footprints,
-        name="align_footprints",
-        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _TEST_POINT_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        distribute_footprints,
-        name="distribute_footprints",
-        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _TEST_POINT_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        snap_footprints_to_grid,
-        name="snap_footprints_to_grid",
-        description=("Snap a batch of footprints' positions to the nearest grid point in one call; locked footprints stay (locked_skipped); where several footprints share a reference, the first one in the file moves (the call is refused as ambiguous_reference when that one is a test point and another is not)." + " " + _TEST_POINT_RULE + " " + _FRAME_RULE + " The grid is anchored at the outline corner, so snapped parts are not on the editor's absolute grid unless the corner is." + ' Optional anchor (default "outline", unchanged): anchor="absolute" snaps the page coordinate to a grid whose origin is the grid origin KiCad stores in the board (setup grid_origin, honoured; page (0, 0) when none); a malformed grid_origin or any other anchor value refuses and writes nothing. The result carries anchor and grid_anchor_mm.' + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        pack_footprints_densely,
-        name="pack_footprints_densely",
-        description=(_TEST_POINT_RULE + " Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance or its other name mechanical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_autoplacement,
@@ -3091,30 +1918,11 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    mcp.add_tool(
-        propose_remove_graphic_items,
-        name="propose_remove_graphic_items",
-        description="Propose removing a batch of board-level graphic items (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching layer/net/shape/bbox filters. Returns a proposal + revision_token; does not modify the board. Call confirm_remove_graphic_items to apply.",
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_remove_graphic_items,
-        name="confirm_remove_graphic_items",
-        description=("Apply a previously proposed graphic-item removal by its revision_token. Consumes the token. Re-verifies the result by reloading the saved file fresh before reporting success." + " " + write_layer.LOCK_SENTENCE),
-        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
-    )
     return [
         "place_footprints",
-        "place_footprints_at_edge",
         "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
-        "propose_group_lock",
-        "confirm_group_lock",
-        "propose_move_group",
-        "confirm_move_group",
-        "propose_create_group",
-        "confirm_create_group",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
         "propose_connector_pin_labels",
@@ -3126,10 +1934,6 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "move_reference_designators_to_layer",
-        "align_footprints",
-        "distribute_footprints",
-        "snap_footprints_to_grid",
-        "pack_footprints_densely",
         "propose_autoplacement",
         "confirm_autoplacement",
         "propose_placement_optimization",
@@ -3138,6 +1942,4 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_decoupling_placement",
         "propose_passive_placement",
         "confirm_passive_placement",
-        "propose_remove_graphic_items",
-        "confirm_remove_graphic_items",
     ]

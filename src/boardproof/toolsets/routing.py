@@ -1688,8 +1688,8 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
 WRITE_NOT_VERIFIED = "write_not_verified"
 
 # The `note` of every success output whose counts can all be 0 (confirm_route, and
-# placement's confirm_placement_optimization and confirm_remove_graphic_items): a 0 there reads like a verdict and is not one (build
-# ticket 60). tests/test_output_gate_wording.py checks these four outputs and scans src for
+# placement's confirm_placement_optimization): a 0 there reads like a verdict and is not one (build
+# ticket 60). tests/test_output_gate_wording.py checks these outputs and scans src for
 # the two keys written without a note, in the forms it lists there (not every form).
 GATE_NOTE = (
     "A count of 0 here (drc_after) comes from a single check, not the "
