@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import own_checks, own_warnings, owner_report, verify_board, write_layer
+from tests._fixture_copy import copy_fixture
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
 from tests import test_passive_distance as passive
@@ -30,8 +31,8 @@ def _clean(board, **kw) -> dict:
     return {"violations": [], "unconnected_items": [], "ignored_checks": []}
 
 
-def _passes(pcb: Path, drc=_clean) -> dict:
-    result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="board only",
+def _passes(pcb: Path, drc=_clean, parity: str = "not_applicable") -> dict:
+    result = verify_board.verify_board(pcb, parity=parity, parity_reason="board only" if parity == "not_applicable" else None,
                                        baseline=verify_board.snapshot_rules(pcb, drc=drc), drc=drc,
                                        refill=verify_board.kicad_refill_in_place)
     assert result["verdict"] == "PASS", result["incomplete_reasons"]
@@ -125,6 +126,7 @@ def test_missing_courtyard_and_footprint_type_and_via_off_centre(tmp_path: Path)
     part = vias.part("U1", vias.hole(0, 0, size=1.0)).replace('(at 100 80) ', '(at 100 80) (attr smd) ', 1)
     track = '(segment (start 110 80) (end 115.2 80) (width 0.25) (layer "F.Cu") (net 0) (uuid "00000000-0000-4000-8000-00000000aaaa"))'
     pcb = vias.board(tmp_path, part, track, vias.via(115, 80))
+    _passes(pcb)
     rows = _ignored(pcb)
     assert "Footprint U1" in rows["missing_courtyard"]["places"][0]["where"], rows
     assert "Footprint U1" in rows["footprint_type_mismatch"]["places"][0]["where"], rows
@@ -141,14 +143,13 @@ def test_a_check_the_project_has_on_is_left_to_kicads_lists(tmp_path: Path) -> N
     assert _ignored(pcb)["missing_courtyard"]["status"] == "in_kicad_lists"
 
 
-def _demo_copy(kicad_demo) -> Path:
-    return kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
-
-
 @real_kicad
-def test_footprint_filters_are_read_against_the_schematic(kicad_demo) -> None:
-    row = _ignored(_demo_copy(kicad_demo))["footprint_filters_mismatch"]
-    assert row["count"] >= 1 and row["places"][0]["where"].startswith("Footprint "), row
+def test_footprint_filters_are_read_against_the_schematic(tmp_path: Path) -> None:
+    folder = copy_fixture(FIXTURES / "golden_attiny1616_board", tmp_path / "golden")
+    pcb = folder / "golden_attiny1616_board.kicad_pcb"
+    _passes(pcb, lambda board, **kw: _clean(board) | {"schematic_parity": []}, parity="required")
+    row = _ignored(pcb)["footprint_filters_mismatch"]
+    assert row["count"] == 2 and row["places"][0]["where"].startswith("Footprint J1 at ("), row
 
 
 @real_kicad
@@ -167,6 +168,7 @@ def test_a_tuning_profile_that_the_tracks_do_not_follow_is_found(tmp_path: Path)
         data["net_settings"]["meta"] = {"version": 5}
 
     _severities(pcb, tune)
+    _passes(pcb)
     row = _ignored(pcb)["tuning_profile_track_geometries"]
     assert row["count"] == 6 and "on F.Cu" in row["places"][0]["where"], row
 
@@ -262,12 +264,13 @@ def _wait_for(done, what: str) -> None:
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
-@pytest.mark.parametrize("end", ["finish", "error", "cancel"])
+@pytest.mark.parametrize("end", ["finish", "error", "cancel", "died"])
 def test_the_worker_and_what_it_started_are_gone_however_the_call_ends(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str) -> None:
     pids = tmp_path / "pids"
     _child(monkeypatch, "import os,subprocess,sys,time; c=subprocess.Popen([sys.executable,'-c','import time; time.sleep(600)']); "
-                        f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{c.pid}} '); time.sleep(600)", limit=0.2)
+                        f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{c.pid}} '); "
+                        + ("sys.exit(3)" if end == "died" else "time.sleep(600)"), limit=0.2)
     pcb = passive.board(tmp_path)
     try:
         with own_checks.Run(pcb) as run:
@@ -345,7 +348,7 @@ def test_every_read_only_board_tool_is_a_kind_or_named_as_not_run() -> None:
     boards = {n for n, t in tools.items() if t.annotations and t.annotations.read_only_hint
               and not n.startswith(("propose_", "render_")) and any(p.endswith(("pcb_path", "pcb_paths")) for p in t.parameters.get("properties", {}))}
     kinds = {k.tool for k in (*own_warnings.KINDS, *own_checks.FURTHER)} | {own_checks.TIDINESS_TOOL}
-    said = set(own_checks.NOT_PART)
+    said = set(own_checks.NOT_PART) | set(own_checks.TIDY_TOOLS.values())
     gate = {"pcb_run_drc"}  # the gate runs DRC itself
     assert boards - kinds - said - gate == set(), "a read-only board tool is neither a kind nor in own_checks.NOT_PART"
     assert said <= set(tools) and not said & kinds, sorted(said - set(tools))
@@ -385,3 +388,129 @@ def test_a_cancelled_tool_call_ends_the_worker_at_once(tmp_path: Path, monkeypat
 
     anyio.run(cancelled)
     assert seen[0].child.poll() is not None and seen[0].cancelled.is_set()
+
+
+# --- every guard of the readers and of the raised checks ----------------------------------------------------------------
+
+
+def _fake_drc(monkeypatch: pytest.MonkeyPatch, *reports: dict) -> None:
+    """``kicad-cli`` gives these reports, one per run, the last one again for any further run."""
+    from boardproof import kicad_cli
+
+    left = list(reports)
+
+    def run_drc(_pcb, **_kw):
+        return {"violations": [], "ignored_checks": [], "kicad_version": "10.0.9", "schematic_parity": [],
+                **(left.pop(0) if len(left) > 1 else left[0])}
+
+    monkeypatch.setattr(kicad_cli, "run_drc", run_drc)
+
+
+def _finding(kind: str, text: str = "x", **more) -> dict:
+    return {"type": kind, "severity": "warning", "description": text, "items": [{"description": text, "pos": {"x": 1, "y": 2}}], **more}
+
+
+@pytest.mark.parametrize(("report", "why"), [
+    ({"ignored_checks": [{"key": "missing_courtyard"}]}, "still ignored"),
+    ({"kicad_version": "11.0.0"}, "not measured on KiCad"),
+    ({"violations": None}, "no list"),
+])
+def test_a_drc_run_that_proves_nothing_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: dict, why: str) -> None:
+    _fake_drc(monkeypatch, report)
+    row = _ignored(vias.board(tmp_path))["missing_courtyard"]
+    assert row["status"] == "not_read" and why in row["reason"] and "count" not in row, row
+
+
+def test_an_excluded_finding_is_left_out_and_a_capped_kind_says_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import drc_limits
+
+    _fake_drc(monkeypatch, {"violations": [_finding("missing_courtyard"), _finding("missing_courtyard", severity="exclusion")]})
+    monkeypatch.setattr(drc_limits, "truncated_codes", lambda _report: ["footprint_type_mismatch"])
+    rows = _ignored(vias.board(tmp_path))
+    assert rows["missing_courtyard"]["count"] == 1, rows
+    assert rows["footprint_type_mismatch"]["status"] == "partly_read" and "more" in rows["footprint_type_mismatch"]["reason"], rows
+
+
+def test_only_what_the_raised_tuning_check_adds_is_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = vias.board(tmp_path)
+    _severities(pcb, lambda d: d["net_settings"]["classes"][0].update(tuning_profile="P"))
+    monkeypatch.setattr(own_checks.rule_files, "problem", lambda *_a, **_k: None)
+    old, new = _finding("track_width", "board minimum"), _finding("track_width", "profile")
+    _fake_drc(monkeypatch, {"violations": [old]}, {"violations": [old, new, _finding("clearance", "other")]})
+    row = _ignored(pcb)["tuning_profile_track_geometries"]
+    assert row["count"] == 1 and "profile" in row["places"][0]["where"], row
+
+
+def test_footprint_filters_without_a_proven_comparison_are_partly_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = vias.board(tmp_path)
+    pcb.with_suffix(".kicad_sch").touch()
+    monkeypatch.setattr(verify_board, "_parity_doubts", lambda _sheet: ["the sheet was not read"])
+    _fake_drc(monkeypatch, {})
+    row = _ignored(pcb)["footprint_filters_mismatch"]
+    assert row["status"] == "partly_read" and "not proven" in row["reason"] and "count" not in row, row
+
+
+_PARTLY = {"coverage_complete": False, "coverage_gaps": ["skipped"], "skipped": 1, "checked": 1, "passives_found": 1}
+_ROW = {"ic": "U1", "net": "GND", "status": "incomplete", "reasons": ["no fill"]}
+
+
+@pytest.mark.parametrize(("kind", "module", "answer", "unproven"), [
+    ("ground_copper_path", "copper_path_check", {"ics": {"items": [_ROW]}, "capacitors": {"items": []}}, True),
+    ("testpoint_distance", "testpoint_distance", {"rows": [{"testpoint": "TP1", "pad": "1", "result": "unknown"}]}, True),
+    ("testpoint_distance", "testpoint_distance", {"rows": [], "incomplete_reasons": ["copper not measured"]}, False),
+    ("default_class_power_net", "default_class_nets", {"findings": [], "incomplete_reasons": ["a pad without pintype"]}, False),
+    ("cut_off_zone_area", "zone_islands", {"areas": []}, False),
+])
+def test_what_a_check_did_not_read_is_never_a_count_of_zero(monkeypatch: pytest.MonkeyPatch, kind: str, module: str,
+                                                            answer: dict, unproven: bool) -> None:
+    import importlib
+
+    name = {"ground_copper_path": "check_ground_copper_paths", "testpoint_distance": "check_testpoint_distances",
+            "default_class_power_net": "find_default_class_power_nets", "cut_off_zone_area": "find_cut_off_zone_areas"}[kind]
+    monkeypatch.setattr(importlib.import_module(f"boardproof.{module}"), name,
+                        lambda *_a, **_k: {"status": "incomplete", "summary": _PARTLY, **answer})
+    row = _row(kind, Path("b.kicad_pcb"))
+    assert row["status"] == "partly_read" and "count" not in row and bool(row.get("unproven")) is unproven, row
+
+
+def test_an_incomplete_decoupling_row_and_rows_left_out_are_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import decoupling_check
+
+    def check(_pcb, *, every):
+        every["capacitors"] = {"total": 3, "items": [{"capacitor": "C1", "supply_pad": "1", "net": "+3V3", "status": "incomplete"}]}
+        return {"status": "incomplete", "summary": {"coverage_complete": True, "coverage_gaps": [], "checked": 3}}
+
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", check)
+    row = _row("decoupling_distance", Path("b.kicad_pcb"))
+    assert row["status"] == "partly_read" and row["unproven"] and "only 1 of 3 rows" in row["reason"], row
+
+
+def test_a_tidiness_check_that_read_only_a_part_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import board_tidiness
+
+    monkeypatch.setattr(board_tidiness, "report_board_tidiness", lambda *_a, **_k: {
+        "status": "incomplete", "checks": {"detours": {"status": "incomplete", "count": 0}}, "not_measured": []})
+    row = own_checks._tidiness_row([own_checks._tidy_part("detours", Path("b"))], None)
+    assert row["status"] == "partly_read" and row["counts"] == {} and "detours" in row["reason"], row
+
+
+def test_the_sentence_on_vias_counts_only_the_holes_that_take_solder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import pad_vias
+
+    findings = [{"pad": "U1.9", "side": "front", "kind": "free_via_in_pad"},
+                {"pad": "U2.1", "side": "front", "kind": "open_hole_under_paste"},
+                {"pad": "U3.1", "side": "front", "kind": "open_hole_under_paste", "accepted_reason": "wanted"}]
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {
+        "status": "findings", "summary": {"coverage_complete": True, "coverage_gaps": []}, "findings": findings})
+    row = _row("via_in_pad", Path("b.kicad_pcb"))
+    assert row["count"] == 2, row
+    [sentence] = owner_report._own({own_warnings.KEY: {"kinds": [row]}})
+    assert sentence.startswith("1 finding(s)") and "U2.1" in sentence and "U1.9" not in sentence, sentence
+    assert owner_report._own({own_warnings.KEY: {"kinds": [{**row, "places": row["places"][1:]}]}}) == []
+    partly = {"kind": "via_in_pad", "status": "partly_read", "reason": "r", "tool": "check_vias_in_pads"}
+    assert "via_in_pad (read only in part)" in owner_report._own({own_warnings.KEY: {"kinds": [partly]}})[0]
+
+
+def test_a_finder_that_tidiness_ran_is_not_named_as_not_run() -> None:
+    ran = own_checks.combined({"kinds": []}, [], tidiness=True, tidied=frozenset({"detours"}))["not_run"]["not_part_of_this_tool"]
+    assert "find_track_detours" not in ran and {"find_alignment_offsets", "find_track_width_changes"} <= set(ran)

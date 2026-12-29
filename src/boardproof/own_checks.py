@@ -51,11 +51,16 @@ def _not_whole(result: dict) -> str | None:
     return f"not all was judged: {', '.join(map(str, summary.get('coverage_gaps') or ['coverage not complete']))}"
 
 
+def _short_list(result: dict, name: str) -> str | None:
+    return f"only a part of the {name} was listed" if result.get(f"{name}_truncated") else None
+
+
 def _xy(at: Any) -> str:
     return f"({at[0]:g}, {at[1]:g})"
 
 
-_VIA_ORDER = ("open_hole_under_paste", "open_hole_in_solder_opening", "open_hole_in_bare_opening")
+# the findings for which solder can run into the hole: only these go into the owner's sentence
+_DRAINS = ("open_hole_under_paste", "open_hole_in_solder_opening")
 
 
 def _vias_in_pads(pcb: Path) -> tuple[list[dict], list, str | None]:
@@ -66,10 +71,11 @@ def _vias_in_pads(pcb: Path) -> tuple[list[dict], list, str | None]:
     if "findings" not in r:
         raise ValueError(str(r.get("reason") or "no findings list"))
     found = sorted((f for f in r["findings"] if "accepted_reason" not in f),
-                   key=lambda f: _VIA_ORDER.index(f["kind"]) if f["kind"] in _VIA_ORDER else len(_VIA_ORDER))
+                   key=lambda f: _DRAINS.index(f["kind"]) if f["kind"] in _DRAINS else len(_DRAINS))
     if r["summary"]["coverage_gaps"] == ["nothing_checked"]:
         raise NothingToCheck("no surface-mount pad on the board")
-    return [{"where": f"pad {f['pad']} ({f['side']}): {f['kind']}"} for f in found], [], _not_whole(r)
+    places = [{"where": f"pad {f['pad']} ({f['side']}): {f['kind']}", "drains_solder": f["kind"] in _DRAINS} for f in found]
+    return places, [], _gap(_not_whole(r), _short_list(r, "findings"))
 
 
 def _ground_paths(pcb: Path) -> tuple[list[dict], list, str | None]:
@@ -132,7 +138,7 @@ def _testpoints(pcb: Path) -> tuple[list[dict], list, str | None]:
             places.append(place)
         elif row["result"] != "clear":
             unproven.append(place)
-    gap = _gap(*(r.get("incomplete_reasons") or []))
+    gap = _gap(*(r.get("incomplete_reasons") or []), _short_list(r, "rows"))
     if r["status"] == "nothing_checked" and not gap and not r.get("unread_count"):
         raise NothingToCheck("no test point on the board")
     return places, unproven, gap
@@ -153,7 +159,9 @@ def _decoupling(pcb: Path) -> tuple[list[dict], list, str | None]:
             places.append(place)
         elif row["status"] != "ok":
             unproven.append(place)
-    gap = _not_whole(r)
+    rows = every["capacitors"]
+    gap = _gap(_not_whole(r), f"only {len(rows['items'])} of {rows['total']} rows were judged"
+               if len(rows["items"]) < rows["total"] else None)
     summary = r["summary"]
     if not summary["checked"] and not summary.get("skipped") and set(summary["coverage_gaps"]) <= {"nothing_checked"}:
         raise NothingToCheck("no capacitor on a supply net with an IC pin")
@@ -167,7 +175,7 @@ def _passives(pcb: Path) -> tuple[list[dict], list, str | None]:
     _refused(r)
     places = [{"where": f"{p['reference']} {p['distance_mm']:g} mm from {p['pin']} on {p['net']}"}
               for p in r["passives"] if p["over_threshold"]]
-    gap = _not_whole(r)
+    gap = _gap(_not_whole(r), _short_list(r, "passives"))
     if not r["summary"]["passives_found"] and set(r["summary"]["coverage_gaps"]) <= {"nothing_checked"}:
         raise NothingToCheck("no passive part on the board")
     return places, [], gap
@@ -322,6 +330,8 @@ TIDINESS_TOOL = "report_board_tidiness"
 # The sub-checks run here, under 6 s each on the video demo (5.8 MB); the others took 9 to 62 s there and never start here.
 TIDY_HERE = ("mini_diagonals", "part_rows", "part_pairs", "width_changes", "via_lines", "detours")
 TIDY_NOT_HERE = ("free_ends", "bundle_spacing", "stubs", "jogs")
+# the finders that a sub-check run here is: they are named as not run only when it did not run
+TIDY_TOOLS = {"detours": "find_track_detours", "width_changes": "find_track_width_changes", "via_lines": "find_alignment_offsets"}
 
 
 def _tidy_part(check: str, pcb: Path) -> dict:
@@ -406,7 +416,7 @@ class Run:
                    "PYTHONPATH": os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))}
             with self.errors.open("wb") as errors:
                 self.child = subprocess.Popen(
-                    [*_worker_command(), str(Path(pcb_path).resolve()), str(self.out), "1" if tidiness else "0"],
+                    [*_worker_command(), str(Path(pcb_path).absolute()), str(self.out), "1" if tidiness else "0"],
                     stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         except Exception as exc:  # noqa: BLE001 - said in the section, never at the cost of the verdict
@@ -427,9 +437,10 @@ class Run:
     def _end(self) -> None:
         if self.child is None:
             return
-        if self.child.poll() is None:
-            from boardproof.routers.kicad_placer_tools import _kill_tree
+        from boardproof.routers.kicad_placer_tools import _kill_tree
 
+        # also when it has ended by itself: what it started is in its group and can still run
+        if self.child.poll() is None or os.name != "nt":
             _kill_tree(self.child)
             self.child.wait()
         if self.child.stdin is not None:
@@ -449,9 +460,14 @@ class Run:
         limit = limit_s(time.monotonic() - self.started)
         stop = threading.Event()
 
+        seen = -1
+
         def only_tidiness_left() -> None:
-            if self.cancelled.is_set() or any("before_tidiness" in line for line in self._lines()):
+            nonlocal seen
+            size = self.out.stat().st_size if self.out.is_file() else 0
+            if self.cancelled.is_set() or size != seen and any("before_tidiness" in line for line in self._lines()):
                 stop.set()
+            seen = size
 
         late, stopped = _cancellable_child.wait_child(self.child, timeout=limit, cancel=stop, on_poll=only_tidiness_left)
         lines = self._lines()
@@ -476,7 +492,8 @@ class Run:
         rows = [came.get(name) or {"kind": name, "status": "not_read", "reason": why, "tool": tool} for name, tool in named]
         if self.tidiness:
             rows.append(_tidiness_row([line for line in lines if "tidy" in line], why))
-        return combined(section, rows, tidiness=self.tidiness)
+        tidied = frozenset(line["tidy"] for line in lines if "count" in line and "tidy" in line)
+        return combined(section, rows, tidiness=self.tidiness, tidied=tidied)
 
 
 # --- what did not run --------------------------------------------------------
@@ -485,9 +502,9 @@ class Run:
 NOT_PART: tuple[str, ...] = (
     "check_bom_against_lcsc", "check_changed_copper", "check_fab_rules", "check_symbol_flag_parity", "check_symbol_pins_vs_pads",
     "compare_board_revisions", "compare_copper_width", "compare_drc_results", "compare_footprints_to_library",
-    "copilot_get_board_state", "diagnose_placement_congestion", "find_alignment_offsets", "find_copper_shorts",
-    "find_floating_connections", "find_redundant_copper", "find_track_detours", "find_track_end_misses", "find_track_jogs",
-    "find_track_width_changes", "find_zone_fill_pieces", "get_manufacturer_design_rules", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
+    "copilot_get_board_state", "diagnose_placement_congestion", "find_copper_shorts",
+    "find_floating_connections", "find_redundant_copper", "find_track_end_misses", "find_track_jogs",
+    "find_zone_fill_pieces", "get_manufacturer_design_rules", "list_adopted_courtyard_errors", "list_board_courtyard_errors",
     "list_footprint_groups", "pcb_check_collisions", "pcb_check_manufacturability", "pcb_check_placement",
     "pcb_get_design_rules", "pcb_validate_proposed_placements", "query_board_window", "report_clearance_coverage",
     "report_copper_resistance", "report_copper_width", "report_critical_nets", "report_mask_opening_distances",
@@ -496,7 +513,7 @@ NOT_PART: tuple[str, ...] = (
 )
 
 
-def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> dict[str, Any]:
+def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool, tidied: frozenset[str] = frozenset()) -> dict[str, Any]:
     first, further, rows = section["kinds"], rows, [*section["kinds"], *rows]
     not_run: dict[str, Any] = {}
     cut = [r["kind"] for r in rows if str(r.get("reason", "")).startswith("cut off by time")]
@@ -509,7 +526,7 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> di
         not_run["not_started_here"] = {"tool": TIDINESS_TOOL, "sub_checks": list(TIDY_NOT_HERE)}
     else:
         not_run["switched_off"] = [TIDINESS]
-    not_run["not_part_of_this_tool"] = list(NOT_PART)
+    not_run["not_part_of_this_tool"] = sorted([*NOT_PART, *(tool for check, tool in TIDY_TOOLS.items() if check not in tidied)])
     states = {"read" if r["status"] in ("read", "nothing_to_check", "in_kicad_lists") else r["status"] for r in rows}
     status = states.pop() if len(states) == 1 else "partly_read"
     count = sum(r.get("count", 0) for r in rows)

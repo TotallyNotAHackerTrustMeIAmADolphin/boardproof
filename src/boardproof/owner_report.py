@@ -226,11 +226,13 @@ def _own(result: dict) -> list[str]:
                                 own_warnings.KEY))
             elif consequence or row["status"] == "not_read":
                 gaps.append(f"{kind} ({'did not run' if row['status'] == 'not_read' else 'read only in part'})")
-        if consequence and row.get("count"):
+        told = [p for p in row.get("places", []) if p.get("drains_solder", True)]
+        if consequence and told:
             places = (p.get("where") or (f"net {p.get('net')} on {p.get('layer')} at {p.get('at')}" if p.get("net") else str(p))
-                      for p in row["places"])
-            out.append(_cut(f"{row['count']} finding(s) of kind {kind}: {_listed(places, PLACES, own_warnings.KEY)}; "
-                            f"{consequence} ({row['tool']} lists all).", own_warnings.KEY))
+                      for p in told)
+            lists = row["tool"] if row["tool"].endswith(")") else f"{row['tool']} with detail=true"
+            out.append(_cut(f"{len(told)} finding(s) of kind {kind}: {_listed(places, PLACES, own_warnings.KEY)}; "
+                            f"{consequence} ({lists} lists all).", own_warnings.KEY))
     if gaps:
         out.append(_cut(f"{len(gaps)} further check(s) of Boardproof did not run or read only part of the board, so faults may "
                         f"not show: {_listed(gaps, MAX_NAMES, own_warnings.KEY)}.", own_warnings.KEY))
