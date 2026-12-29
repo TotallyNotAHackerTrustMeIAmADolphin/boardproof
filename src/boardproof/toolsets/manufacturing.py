@@ -519,7 +519,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "The checks before a board is ordered, in one call; no design file of the project is written, the fresh order files go to "
             "output_dir (a new or empty folder outside the project). " + kicad_cli.PRL_SENTENCE + " "
             "tell_the_owner, near the top, is what the owner has to be told before the board is ordered, one sentence per entry: "
-            "pass on every entry; an empty or short list never means ready to order. "
+            "pass on every entry; an empty or short list is no go-ahead for an order. "
             "Items: board_gate (a full verify_board run with your "
             "parity, parity_reason, baseline_path from pin_rule_baseline, and time_limit_s; only its PASS counts for the board), "
             "schematic_check (check_project: connectivity and ERC of the sheet tree; an ERC check that reports errors and is switched off makes it incomplete), "

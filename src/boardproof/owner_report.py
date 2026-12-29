@@ -112,8 +112,10 @@ def _parity(result: dict) -> list[str]:
     warned = result.get("warnings") or []
     if renamed:  # verify_board proved these have the same pads: KiCad's net_conflict warnings on them are no other wiring
         warned = [w for w in warned if w.get("type") != "net_conflict"]
-        out.append(f"Schematic and board differ in the name of {len(renamed)} net(s), which connect the same pads "
-                   f"({_listed((f'{n.get('board_net')} (schematic {n.get('schematic_net')})' for n in renamed), PLACES, 'parity.renamed_nets')}): the wiring is the same, the board is not up to date.")
+        names = _listed((f"{n.get('board_net')} (schematic {n.get('schematic_net')})" for n in renamed), PLACES,
+                        "parity.renamed_nets")
+        out.append(f"Schematic and board differ in the name of {len(renamed)} net(s), which connect the same pads ({names}): "
+                   "the wiring is the same, the board is not up to date.")
     findings = [*(result.get("violations") or []), *warned]
     for kind, found in _by_type(f for f in findings if f.get("type") in _PARITY):
         what, consequence = _PARITY[kind]
