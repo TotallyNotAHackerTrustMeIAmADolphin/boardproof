@@ -1,7 +1,7 @@
 # Workflow: planning and tickets are GitHub issues
 
 Everything planned, decided or reviewed in this project is a GitHub issue of this repository. There
-is no private planning folder. Write every issue and every comment so that it may become public:
+is no private planning folder. Every issue and every comment is public, so write
 facts only, no real name, no machine path, no candid judgement of a person or of another project.
 The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py` flags (see
 "The helper" below).

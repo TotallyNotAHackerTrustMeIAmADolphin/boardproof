@@ -70,6 +70,21 @@ def test_the_scan_catches_a_stale_reference_and_a_bare_link_target_outside_docs(
     assert got == ["a.md:1: TESTING.md", "a.md:1: ROADMAP.md", "docs/b.md:1: ARCHITECTURE.md"]
 
 
+def tracked_tmp_roots(files: list[str]) -> list[str]:
+    """Root names starting with "tmp" among tracked paths: a directory, or anything else tracked there."""
+    return sorted({f.split("/", 1)[0] for f in files if f.startswith("tmp")})
+
+
+def test_no_tmp_entry_is_tracked_at_the_root():
+    # Issue 793: a temporary directory left in the checkout must not reach the public repository.
+    assert tracked_tmp_roots(_tracked()) == []
+
+
+def test_the_tmp_scan_names_root_entries_only():
+    files = ["tmpab1/x.py", "tmpab1/y", "tmpfile", "tests/tmp/a", "docs/tmp.md", "src/a.py"]
+    assert tracked_tmp_roots(files) == ["tmpab1", "tmpfile"]
+
+
 CARRIED_OVER_IDS = ("P3-11", "P3-13", "P4-11", "P2-07", "P3-07 / P3-12", "P4-08", "P1-25", "P1-02 / P1-03")
 
 

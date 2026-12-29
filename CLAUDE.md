@@ -44,6 +44,6 @@ A Python MCP server (`src/boardproof/`) that automates KiCad PCB work. One earli
 
 ## Agent skills
 
-- P3: Planning and tickets are GitHub issues, through `python scripts/issues.py`; write each so that it may become public (no real name, no machine path): `docs/WORKFLOW.md`, `docs/agents/issue-tracker.md`.
+- P3: Planning and tickets are GitHub issues, through `python scripts/issues.py`; each is public, so write no real name, no machine path: `docs/WORKFLOW.md`, `docs/agents/issue-tracker.md`.
 - P13: Glossary, decisions and known facts: above; evidence and superseded wording `docs/HISTORY.md`; the memory directory; `docs/agents/domain.md`.
 - P16, P17: `docs/dispatch/dispatching.md`, "Skills".

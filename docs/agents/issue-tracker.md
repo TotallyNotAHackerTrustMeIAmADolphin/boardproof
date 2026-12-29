@@ -12,7 +12,7 @@ Answer and review comments) is `docs/WORKFLOW.md`; read it first.
 - **Close**: `python scripts/issues.py close <n> [--comment-file F]` (the ticket session closes its build ticket at the landing).
 - The script wraps `gh`, names the repository itself and refuses a text that
   `scripts/check_publishable.py` flags (home paths, e-mail addresses, token shapes, the private
-  forbidden-patterns file). Write every text so that it may become public.
+  forbidden-patterns file). Every text is public: write no real name and no machine path.
 - Labels: one type (`build`, `research`, `decision`, `task`), plus `critical`, `parked`,
   `needs-owner` where they apply, and `map` for a map. Blocking is a `Blocked by #n` line in the
   body. Status is open or closed.
