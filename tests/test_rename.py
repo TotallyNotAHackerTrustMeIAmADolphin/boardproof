@@ -248,10 +248,10 @@ def test_a_net_class_rule_that_would_be_orphaned_refuses(root, tools):
     before = F.snapshot(root)
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
     _refuses(result, "net_rule_orphaned", before, root)
-    assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": "/SDA", "netclass": "Fast", "net": "/SDA"}]
+    assert _changes(result) == {"/SDA": ("Fast,Default", "Default")}, result
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     _refuses(result, "net_rule_orphaned", before, root)
-    assert result["orphaned_rules"] == [{"rule": "netclass_assignment", "net": "/Sub/CLK"}]
+    assert [(c["net"], c["old_assignment"], c["new_assignment"]) for c in result["net_class_changes"]] == [("/Sub/CLK", ["Fast"], None)], result
 
 
 def test_a_rule_that_still_matches_does_not_block_and_the_override_lists_the_orphan(root, tools):
@@ -262,13 +262,13 @@ def test_a_rule_that_still_matches_does_not_block_and_the_override_lists_the_orp
     assert result["ok"] is True and result["warnings"][-1]["code"] == "net_rule_orphaned", result
 
 
-def test_a_rename_into_a_net_class_pattern_is_a_warning(root, tools):
-    """Issue 183 (former 182 point 2). Mutant: drop the new-direction check -> no warning."""
+def test_a_rename_into_a_net_class_pattern_refuses(root, tools):
+    """Issue 183 (former 182 point 2); issue 764: a gained class is a difference like a lost one."""
     _set_project(root, netclass_patterns=[{"netclass": "Power", "pattern": "/PWR_*"}])
+    before = F.snapshot(root)
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "PWR_SDA"}])
-    assert result["ok"] is True, result
-    assert result["warnings"] == [{"code": "net_rule_gained", "rules": [{"rule": "netclass_pattern", "pattern": "/PWR_*", "netclass": "Power", "net": "/PWR_SDA"}],
-                                   "note": "the new name matches these net-class patterns, so the net joins their class on the board; check that this is meant"}]
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert _changes(result) == {"/SDA": ("Default", "Power,Default")}, result
 
 
 @pytest.mark.parametrize(("pattern", "old"), [("/S.A", "/SDA"), ("/[S]DA", "/SDA"), ("VCC[0-9]*", "VCC"), ("/SD|NONE", "/SDA")])
@@ -279,15 +279,16 @@ def test_a_net_class_pattern_is_also_read_as_a_regex_as_in_kicad(root, tools, pa
     before = F.snapshot(root)
     result = tools["rename_net"](str(root), [{"old": old, "new": "DATA"}])
     _refuses(result, "net_rule_orphaned", before, root)
-    assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": pattern, "netclass": "Fast", "net": old}]
+    assert _changes(result) == {old: ("Fast,Default", "Default")}, result
 
 
-def test_a_pattern_outside_the_board_rules_allowlist_is_a_warning_not_a_silent_ok(root, tools):
-    """Coordinator decision: a pattern board_rules._pattern_syntax_problem flags is uncertain (Python re stands in for wxRegEx only inside the allowlist)."""
-    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/S{1}DA"}])
+def test_a_pattern_outside_the_board_rules_allowlist_is_judged_by_kicad(root, tools):
+    """Issue 764: kicad-cli's netlist says which class such a pattern gives, so nothing is guessed."""
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/S(?:D)A"}])
+    before = F.snapshot(root)
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
-    assert result["ok"] is True, result
-    assert [w for w in result["warnings"] if w["code"] == "net_rule_uncertain"][0]["patterns"] == ["/S{1}DA"]
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert _changes(result) == {"/SDA": ("Fast,Default", "Default")}, result
 
 
 def test_a_label_stored_with_an_escaped_slash_is_renamed(root, tools):
@@ -322,7 +323,7 @@ def test_a_custom_rules_file_that_mentions_the_net_is_a_warning(root, tools, mon
     rules = "(version 1) (rule x (condition \"A.NetName == '/SDA'\") (constraint clearance (min 0.3mm)))"
     monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
-    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["rules_file_mentions_net"], result
+    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["rules_file_mentions_net", "rules_file_not_checked"], result
 
 
 def test_an_unreadable_project_file_refuses(root, tools, monkeypatch):
@@ -947,7 +948,7 @@ def test_update_net_rules_refuses_non_exact_regex_or_wildcard_pattern(root, tool
         before = F.snapshot(root)
         result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
         _refuses(result, "net_rule_orphaned", before, root)
-        assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": pat, "netclass": "Fast", "net": "/SDA"}]
+        assert [c["net"] for c in result["net_class_changes"]] == ["/SDA"], result
 
 
 def test_update_net_rules_refuses_new_name_with_regex_special_chars(root, tools):
@@ -974,6 +975,8 @@ def test_update_net_rules_corrupted_project_write_fires_write_not_verified(root,
     real_save_project = write_layer.save_project
 
     def corrupt_save(data, path, *, verify=None):
+        if Path(path).resolve() != root.resolve().with_suffix(".kicad_pro"):
+            return real_save_project(data, path, verify=verify)
         bad = copy.deepcopy(data)
         bad["net_settings"]["netclass_patterns"][0]["pattern"] = "/WRONG"
         return real_save_project(bad, path, verify=verify)
@@ -1024,26 +1027,14 @@ def test_update_net_rules_handles_swap_with_assignments_only(root, tools):
 
 
 def test_update_net_rules_merge_reports_dropped_assignment(root, tools):
-    """Round 0 BLOCKS 2: merging into a net that already has an assignment must never silently drop the source entry."""
-    _set_project(
-        root,
-        netclass_patterns=[{"netclass": "Fast", "pattern": "/Sub/CLK"}],
-        netclass_assignments={"/Sub/CLK": "Fast", "/Sub/LOC": "Slow"},
-    )
-    result = tools["rename_net"](
-        str(root),
-        [{"old": "/Sub/CLK", "new": "LOC"}],
-        merge=True,
-        update_net_rules=True,
-    )
+    """Round 0 BLOCKS 2: merging into a net that already has an assignment must never silently drop the source entry.
+    Only an entry of the same class is dropped (issue 764)."""
+    _set_project(root, netclass_patterns=[], netclass_assignments={"/Sub/CLK": "Fast", "/Sub/LOC": "Fast"})
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "LOC"}], merge=True, update_net_rules=True)
     assert result["ok"] is True and result["written"] is True, result
     pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
-    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/LOC": "Slow"}
-    reported = [
-        u for u in result.get("updated_net_rules", [])
-        if u.get("rule") == "netclass_assignment" and u.get("from") == "/Sub/CLK"
-    ]
-    assert reported == [{"rule": "netclass_assignment", "from": "/Sub/CLK", "to": "/Sub/LOC", "deduplicated": True}], result
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/LOC": "Fast"}
+    assert result["updated_net_rules"] == [{"rule": "netclass_assignment", "from": "/Sub/CLK", "to": "/Sub/LOC", "deduplicated": True}], result
 
 
 def test_update_net_rules_sheet_reload_failure_restores_project_file(root, tools, monkeypatch):
@@ -1080,16 +1071,21 @@ def test_update_net_rules_corrupted_reload_returns_write_not_verified(root, tool
     before = F.snapshot(root)
     pro_path = root.with_suffix(".kicad_pro").resolve()
     real_read_text = Path.read_text
-    calls = 0
+    real_save_project = write_layer.save_project
+    written = False
+
+    def spy_save(data, path, *, verify=None):
+        nonlocal written
+        out = real_save_project(data, path, verify=verify)
+        written = written or Path(path).resolve() == pro_path
+        return out
 
     def corrupt_after_write(self, *args, **kwargs):
-        nonlocal calls
-        if self.resolve() == pro_path:
-            calls += 1
-            if calls >= 3:
-                return "{not json"
+        if written and self.resolve() == pro_path:
+            return "{not json"
         return real_read_text(self, *args, **kwargs)
 
+    monkeypatch.setattr(write_layer, "save_project", spy_save)
     monkeypatch.setattr(Path, "read_text", corrupt_after_write)
     result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}], update_net_rules=True)
     monkeypatch.undo()
@@ -1119,9 +1115,9 @@ def test_update_net_rules_with_allow_orphaned_updates_exact_and_warns_non_exact(
         {"netclass": "Wild", "pattern": "/SD*"},
     ]
     orphaned_warnings = [w for w in result["warnings"] if w["code"] == "net_rule_orphaned"]
-    assert orphaned_warnings and orphaned_warnings[0]["rules"] == [
-        {"rule": "netclass_pattern", "pattern": "/SD*", "netclass": "Wild", "net": "/SDA"}
-    ]
+    assert orphaned_warnings and [(c["net"], c["old_class"], c["new_class"]) for c in orphaned_warnings[0]["changes"]] == [
+        ("/SDA", "Fast,Wild,Default", "Fast,Default")
+    ], result
 
 
 
@@ -1147,3 +1143,65 @@ def test_the_project_file_check_names_a_change_outside_the_net_rules():
     old = {"net_settings": {"netclass_patterns": []}, "board": {"a": 1}}
     new = {"net_settings": {"netclass_patterns": []}, "board": {"a": 2}}
     assert sheet_rename._verify_project_data(old, new, new) == ["unexpected project file change at /board/a"]
+
+
+# --------------------------------------------------------------------------- issue 764: one proof for every net rule
+
+
+def _changes(result: dict) -> dict[str, tuple[str, str]]:
+    return {c["net"]: (c["old_class"], c["new_class"]) for c in result["net_class_changes"]}
+
+
+@pytest.mark.parametrize(("name", "bystander"), [("V.1", "V_1"), ("CS*", "CS1")])
+def test_a_rewritten_pattern_that_another_net_matched_refuses(root, tools, name, bystander):
+    assert tools["rename_net"](str(root), [{"old": "/Sub/LOC", "new": name}, {"old": "/Sub/CLK", "new": bystander}])["ok"] is True
+    _set_project(root, netclass_patterns=[{"netclass": "HV", "pattern": f"/Sub/{name}"}])
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": f"/Sub/{name}", "new": "X"}], update_net_rules=True)
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert _changes(result) == {f"/Sub/{bystander}": ("HV,Default", "Default")}, result
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_a_merge_of_two_assigned_classes_refuses_and_names_both(root, tools, update):
+    _set_project(root, netclass_assignments={"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]})
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "LOC"}], merge=True, update_net_rules=update)
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert "HV" in result["reason"] and "LV" in result["reason"], result
+
+
+def test_a_merge_of_two_assigned_classes_is_never_deduplicated(root, tools):
+    _set_project(root, netclass_assignments={"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]})
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "LOC"}], merge=True, update_net_rules=True,
+                                 allow_orphaned_net_rules=True)
+    assert result["ok"] is True and not [u for u in result.get("updated_net_rules", []) if u.get("deduplicated")], result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]}
+
+
+def test_a_swap_that_exchanges_assigned_classes_refuses(root, tools):
+    _set_project(root, netclass_assignments={"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]})
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "LOC"}, {"old": "/Sub/LOC", "new": "CLK"}])
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert {c["net"] for c in result["net_class_changes"]} == {"/Sub/CLK", "/Sub/LOC"}, result
+
+
+def test_a_netlist_that_states_no_class_refuses(root, tools, monkeypatch):
+    monkeypatch.setattr(sheet_editing, "net_classes_of", lambda parsed: {})
+    before = F.snapshot(root)
+    _refuses(tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}]), "net_rules_unproven", before, root)
+
+
+def test_a_custom_rule_condition_is_reported_as_not_checked(root, tools, monkeypatch):
+    real = sheet_rename._project_rules
+    rules = ("(version 1) (rule hv (condition \"A.NetName == '/Sub/CL*'\") (constraint clearance (min 3mm)))"
+             " (rule v (condition \"A.Type == 'via'\") (constraint clearance (min 1mm)))")
+    monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
+    assert result["ok"] is True, result
+    (warning,) = result["warnings"]
+    assert warning["code"] == "rules_file_not_checked" and warning["conditions"] == [
+        {"rule": "hv", "condition": "A.NetName == '/Sub/CL*'"}], result
+    assert "not checked" in result["note"] and "/Sub/CL*" in result["note"], result

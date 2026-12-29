@@ -36,12 +36,17 @@ reload-and-compare, ``os.replace``). Decision 4, the order of work for every cal
 5. only then the real write, one file after the other, every file reloaded and compared; a failure
    restores the files already written.
 
-Never touched: a library or PCB. The project file is touched only when ``update_net_rules=True`` and
-an exact-name ``netclass_patterns`` or dict ``netclass_assignments`` entry must be updated, written
-through ``write_layer.save_project`` with reload-and-diff self-check. A net-class assignment or
-pattern that would stop matching and is not updated is refused (``net_rule_orphaned``); a custom rules
-file that mentions the old net name is reported as a warning. The board keeps its old names until it
-is updated from the schematic.
+Net classes (issue 764): one proof, not a guess per rule. The class kicad-cli's netlist states for every
+net of the project is compared before and after, by renamed name, the after side with the project file as it
+would be written; a ``netclass_assignments`` entry, which the netlist does not show, must be the same under
+the new name. A difference refuses (``net_rule_orphaned``) unless ``allow_orphaned_net_rules``; a netlist
+without a class refuses (``net_rules_unproven``). A condition of the custom rules file is not judged
+(``rules_file_not_checked``).
+
+Never touched: a library or PCB. The project file is written only when ``update_net_rules=True`` and an
+exact-name ``netclass_patterns`` or dict ``netclass_assignments`` entry can be rewritten, through
+``write_layer.save_project`` with reload-and-diff self-check. The board keeps its old names until it is
+updated from the schematic.
 """
 
 from __future__ import annotations
@@ -56,7 +61,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
+from boardproof import board_rules, dru, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
@@ -153,16 +158,27 @@ def _sheet_file(tree: sheet_tree.SheetTree, parent_file: Path, sheet: SExp) -> P
 # --------------------------------------------------------------------------- the netlist oracle
 
 
-def _nets_and_components(tree: sheet_tree.SheetTree, replace: dict[Path, SExp] | None) -> tuple[dict[str, frozenset], list[dict]]:
-    """kicad-cli's netlist (name -> pins) and components of the project, from a scratch copy in which the
-    sheets of ``replace`` hold the given trees."""
+class _Nets(dict):
+    """Net name -> pins, with the class text kicad-cli's netlist states for each net in ``classes``."""
+
+    classes: dict[str, str]
+
+
+def _nets_and_components(tree: sheet_tree.SheetTree, replace: dict[Path, Any] | None) -> tuple[dict[str, frozenset], list[dict]]:
+    """kicad-cli's netlist (name -> pins, a ``_Nets``) and components of the project, from a scratch copy in which
+    the sheets of ``replace`` hold the given trees and a ``.kicad_pro`` of it the given data."""
     capture: dict = {}
     with tempfile.TemporaryDirectory(prefix="boardproof-rename-") as tmp:
         scratch = Path(tmp) / "p"
         root = sheet_authoring._copy_project(tree, [], scratch)
         for file, node in (replace or {}).items():
-            sheet_authoring._save(node, scratch / file.relative_to(tree.project_dir))
-        nets = se.nets_from(root, capture)
+            target = scratch / file.relative_to(tree.project_dir)
+            if file.suffix == ".kicad_pro":
+                write_layer.save_project(node, target)
+            else:
+                sheet_authoring._save(node, target)
+        nets = _Nets(se.nets_from(root, capture))
+    nets.classes = capture["net_classes"]
     return nets, capture["components"]
 
 
@@ -197,6 +213,67 @@ def _project_rules(tree: sheet_tree.SheetTree) -> tuple[list[str], list[tuple[st
     dru = tree.root.resolve().with_suffix(".kicad_dru")
     dru_text = dru.read_text(encoding="utf-8", errors="replace") if dru.is_file() else ""
     return assignments, patterns, dru_text
+
+
+# --------------------------------------------------------------------------- the net class proof
+
+
+def _assigned(data: Any, net: str) -> list[str] | None:
+    """The ``netclass_assignments`` entry of ``net`` in the project data, None when it has none."""
+    settings = data.get("net_settings") if isinstance(data, dict) else None
+    raw = settings.get("netclass_assignments") if isinstance(settings, dict) else None
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        value = raw.get(net)
+        return None if value is None else [str(v) for v in value] if isinstance(value, list) else [str(value)]
+    if isinstance(raw, list):
+        found = [json.dumps(i, sort_keys=True) for i in raw if (i.get("netname") if isinstance(i, dict) else i) == net]
+        return found or None
+    raise SheetAuthoringError("net_rules_unproven", "netclass_assignments of the project file is neither an object nor a list; nothing was written")
+
+
+def _class_changes(mapping: dict[str, str], before: _Nets, after: _Nets, data_before: Any, data_after: Any) -> list[dict[str, Any]]:
+    """Every net whose class is not proven to be the same under its name after the rename."""
+    settings = data_before.get("net_settings") if isinstance(data_before, dict) else None
+    assigns = bool(isinstance(settings, dict) and settings.get("netclass_assignments"))
+    sources: dict[str, list[str]] = {}
+    for name in before:
+        sources.setdefault(mapping.get(name, name), []).append(name)
+    out: list[dict[str, Any]] = []
+    for name in sorted(before):
+        new = mapping.get(name, name)
+        old_class, new_class = before.classes.get(name), after.classes.get(new)
+        if not old_class or not new_class:
+            raise SheetAuthoringError("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r} before or after the rename, "
+                                      "so the net rules cannot be checked; nothing was written")
+        old_entry, new_entry = _assigned(data_before, name), _assigned(data_after, new)
+        # KiCad can class a net through the members of a bus group or vector in its name, which an entry's key need not show
+        bus = assigns and new != name and bool(board_rules._bus_group_members(name.replace("{slash}", "/")) or board_rules._BUS_VECTOR.search(name))
+        if old_class == new_class and old_entry == new_entry and not bus:
+            continue
+        change: dict[str, Any] = {"net": name, "new_name": new, "old_class": old_class, "new_class": new_class}
+        if bus:
+            change["note"] = "a bus group or vector in the old name: an assignment of one of its members is not judged"
+        if old_entry != new_entry:
+            change.update(old_assignment=old_entry, new_assignment=new_entry)
+        if len(sources[new]) > 1:
+            change["merged_from"] = {n: ",".join(_assigned(data_before, n) or []) or before.classes.get(n, "") for n in sorted(sources[new])}
+        out.append(change)
+    return out
+
+
+def _condition_warning(dru_text: str, file_name: str) -> dict[str, Any] | None:
+    """``rules_file_not_checked`` when the custom rules file holds a condition: nothing here can judge one."""
+    if not re.search(r"\(\s*(condition\b|constraint\s+assertion\b)", dru_text):
+        return None
+    rules, _version, problems = dru.parse(dru_text)
+    named = [{"rule": r.name, "condition": r.condition} for r in rules if r.condition and re.search(r"(?i)net|diffpair", r.condition)]
+    out: dict[str, Any] = {"code": "rules_file_not_checked", "conditions": named,
+                           "note": f"the conditions and assertions of {file_name} were not checked against the new net names"}
+    if problems:
+        out["note"] += "; the file holds parts this project cannot read, so the quoted list may be incomplete"
+    return out
 
 
 # --------------------------------------------------------------------------- rename_net
@@ -352,21 +429,16 @@ def _literal_net_pattern_ok(net: str) -> bool:
     )
 
 
-def _plan_project_rule_updates(
-    session: Session,
-    mapping: dict[str, str],
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> list[dict[str, Any]]:
     """Plan exact-name edits to ``netclass_patterns`` and dict ``netclass_assignments`` in ``.kicad_pro``.
 
-    Returns ``(updated_rules, remaining_orphaned)``. Only updates exact-match ``pattern == old``
-    entries when ``new_net`` is a safe literal pattern, and dict ``netclass_assignments`` entries
-    in a single pass (supporting swaps without overwriting un-renamed keys). Non-exact patterns
-    and list-format assignments are left in ``remaining_orphaned`` so the caller refuses honestly
-    unless ``allow_orphaned_net_rules`` is true.
+    Only a proposal: ``_class_changes`` judges the result. An exact-name pattern is rewritten when the new
+    name is a safe literal; dict assignments are moved in one pass (swaps included), and an entry whose
+    target has another value of its own is kept.
     """
     pro = session.tree.root.resolve().with_suffix(".kicad_pro")
     if not pro.is_file():
-        return [], []
+        return []
     orig_bytes = pro.read_bytes()
     try:
         orig_data = board_rules._read_project(pro)
@@ -383,10 +455,9 @@ def _plan_project_rule_updates(
     new_data = copy.deepcopy(orig_data)
     settings = new_data.get("net_settings")
     if not isinstance(settings, dict):
-        return [], []
+        return []
 
     updated: list[dict[str, Any]] = []
-    remaining: list[dict[str, str]] = []
     changed = False
 
     # netclass_patterns: update only exact-name entries where new_net is a safe literal.
@@ -410,7 +481,6 @@ def _plan_project_rule_updates(
             if pat in mapping and mapping[pat] != pat:
                 new_net = mapping[pat]
                 if not _literal_net_pattern_ok(new_net):
-                    remaining.append({"rule": "netclass_pattern", "pattern": pat, "netclass": klass, "net": pat})
                     new_patterns.append(entry)
                     continue
                 if (klass, new_net) in kept_pairs:
@@ -435,25 +505,24 @@ def _plan_project_rule_updates(
         renamed_keys = {k: mapping[k] for k in raw_assign if k in mapping and mapping[k] != k}
         if renamed_keys:
             new_assign: dict[str, Any] = {}
+            kept: dict[str, Any] = {}
             for k, v in raw_assign.items():
-                if k in renamed_keys:
-                    new_net = renamed_keys[k]
-                    if new_net in raw_assign and new_net not in renamed_keys:
-                        # Target net already has its own assignment; keep target's assignment untouched and report removal.
-                        updated.append({"rule": "netclass_assignment", "from": k, "to": new_net, "deduplicated": True})
-                        changed = True
+                if k not in renamed_keys:
+                    new_assign[k] = v
+                    continue
+                new_net = renamed_keys[k]
+                if new_net in raw_assign and new_net not in renamed_keys:
+                    if _assigned(orig_data, k) != _assigned(orig_data, new_net):
+                        kept[k] = v  # another class: never dropped; the proof reports it
                         continue
+                    updated.append({"rule": "netclass_assignment", "from": k, "to": new_net, "deduplicated": True})
+                else:
                     new_assign[new_net] = v
                     updated.append({"rule": "netclass_assignment", "from": k, "to": new_net})
-                    changed = True
-                else:
-                    new_assign[k] = v
+                changed = True
+            for k, v in kept.items():
+                new_assign.setdefault(k, v)
             settings["netclass_assignments"] = new_assign
-    elif isinstance(raw_assign, list):
-        for item in raw_assign:
-            name = str(item.get("netname", item)) if isinstance(item, dict) else str(item)
-            if name in mapping and mapping[name] != name:
-                remaining.append({"rule": "netclass_assignment", "net": name})
 
     if changed:
         session.pro_path = pro
@@ -461,7 +530,7 @@ def _plan_project_rule_updates(
         session.pro_original_data = orig_data
         session.pro_new_data = new_data
         session.pro_changed = True
-    return updated, remaining
+    return updated
 
 
 def _verify_project_data(orig_data: dict[str, Any], new_data: dict[str, Any], reloaded: Any) -> list[str]:
@@ -513,7 +582,6 @@ def _plan_nets(
     session: Session,
     specs: list[tuple[str, str]],
     merge: bool,
-    allow_orphaned: bool,
     before: dict[str, frozenset],
     *,
     follow_sheet_pins: bool = False,
@@ -521,12 +589,9 @@ def _plan_nets(
 ) -> dict[str, Any]:
     names = _name_paths(session)
     olds = {o for o, _n in specs}
-    assignments, patterns, dru_text = _project_rules(session.tree)
+    _assignments, _patterns, dru_text = _project_rules(session.tree)  # refuses an unreadable project file
     mapping: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
-    orphaned: list[dict[str, str]] = []
-    gained: list[dict[str, str]] = []
-    uncertain: list[str] = []
     warnings: list[dict[str, Any]] = []
     seen_nodes: set[int] = set()
     for i, (old, new) in enumerate(specs):
@@ -569,52 +634,15 @@ def _plan_nets(
             if id(t.node) in seen_nodes:
                 raise SheetAuthoringError("invalid_spec", f"{where}: {t.kind} {se._uuid(t.node)} is already renamed by an earlier item")
             seen_nodes.add(id(t.node))
-        for pattern, klass in patterns:
-            was, will = _wildcard(pattern, old), _wildcard(pattern, new_net)
-            if None in (was, will):
-                uncertain.append(pattern)
-            elif was and not will:
-                orphaned.append({"rule": "netclass_pattern", "pattern": pattern, "netclass": klass, "net": old})
-            elif will and not was:
-                gained.append({"rule": "netclass_pattern", "pattern": pattern, "netclass": klass, "net": new_net})
-        if old in assignments and new_net not in assignments:
-            orphaned.append({"rule": "netclass_assignment", "net": old})
         if dru_text and old in dru_text:
             warnings.append({"code": "rules_file_mentions_net", "net": old, "note": f"the custom rules file ({session.tree.root.with_suffix('.kicad_dru').name}) mentions {old!r}; check it after the rename"})
         rows.append({"old": old, "new": new_net, "merge": merging, "targets": targets, "pins_joined": sorted(f"{r}.{p}" for r, p in before.get(new_net, ())) if merging else []})
     updated_rules: list[dict[str, Any]] = []
-    has_renamed_assignment = any(a in mapping and mapping[a] != a for a in assignments)
-    if update_net_rules and (orphaned or has_renamed_assignment):
-        updated_rules, remaining = _plan_project_rule_updates(session, mapping)
-        updated_pat_from = {u["from"] for u in updated_rules if u["rule"] == "netclass_pattern"}
-        updated_assign_from = {u["from"] for u in updated_rules if u["rule"] == "netclass_assignment"}
-        orphaned = [
-            o for o in orphaned
-            if not (o["rule"] == "netclass_pattern" and o["pattern"] in updated_pat_from)
-            and not (o["rule"] == "netclass_assignment" and o["net"] in updated_assign_from)
-        ]
-        for r in remaining:
-            if r not in orphaned:
-                orphaned.append(r)
-    if orphaned and not allow_orphaned:
-        hint = (
-            "update_net_rules only rewrites exact-name netclass_patterns and dict netclass_assignments entries. "
-            if update_net_rules
-            else "Pass update_net_rules true to rewrite exact-name rules, "
-        )
-        raise SheetAuthoringError(
-            "net_rule_orphaned",
-            f"the project file has {len(orphaned)} net-class rule(s) that name the old net and would stop matching the new name: {orphaned[0]}; "
-            f"{hint}change the rule first, or repeat with allow_orphaned_net_rules true to rename anyway and leave the rule orphaned; nothing was written",
-            orphaned_rules=orphaned[:MAX_LISTED])
-    if orphaned:
-        warnings.append({"code": "net_rule_orphaned", "rules": orphaned[:MAX_LISTED], "note": "these rules no longer match; fix them in KiCad's board setup"})
-    if uncertain:
-        warnings.append({"code": "net_rule_uncertain", "patterns": sorted(set(uncertain))[:MAX_LISTED],
-                         "note": "these net-class patterns use regex syntax outside what this project can read as KiCad does, so whether they match the old or new name is unknown; check them in KiCad's board setup"})
-    if gained:
-        warnings.append({"code": "net_rule_gained", "rules": gained[:MAX_LISTED],
-                         "note": "the new name matches these net-class patterns, so the net joins their class on the board; check that this is meant"})
+    if update_net_rules:
+        updated_rules = _plan_project_rule_updates(session, mapping)
+    condition = _condition_warning(dru_text, session.tree.root.with_suffix(".kicad_dru").name)
+    if condition:
+        warnings.append(condition)
     # apply: every target is a node of the in-memory copy, picked before any change
     for row in rows:
         listed = []
@@ -655,6 +683,15 @@ def _net_differences(expected: dict[str, frozenset], after: dict[str, frozenset]
 def _comp_table(components: list[dict], refmap: dict[str, str] | None = None) -> list[tuple]:
     """The components as a sorted multiset: a project with duplicate references keeps every one of them (issue 183)."""
     return sorted(((refmap or {}).get(c["ref"], c["ref"]), c["value"], tuple(sorted(c["fields"].items()))) for c in components)
+
+
+def _change_text(change: dict[str, Any]) -> str:
+    text = f"{change['net']} -> {change['new_name']}: {change['old_class']} -> {change['new_class']}"
+    if "old_assignment" in change:
+        text += f", assignment {change['old_assignment']} -> {change['new_assignment']}"
+    if "merged_from" in change:
+        text += f", merged from {change['merged_from']}"
+    return text
 
 
 # --------------------------------------------------------------------------- the shared run
@@ -798,7 +835,6 @@ def rename_net(
             session,
             specs,
             merge,
-            allow_orphaned_net_rules,
             before,
             follow_sheet_pins=follow_sheet_pins,
             update_net_rules=update_net_rules,
@@ -808,7 +844,11 @@ def rename_net(
         def verify(sess: Session, changed: list[Path], b_nets: dict[str, frozenset], b_comp: list[dict]) -> None:
             if not changed:
                 return
-            after, after_comp = _nets_and_components(sess.tree, {f: sess.news[f] for f in changed})
+            pro = sess.tree.root.resolve().with_suffix(".kicad_pro")
+            replace: dict[Path, Any] = {f: sess.news[f] for f in changed}
+            if sess.pro_changed:
+                replace[pro] = sess.pro_new_data
+            after, after_comp = _nets_and_components(sess.tree, replace)
             problems = _net_differences(_expected_nets(b_nets, mapping), after)
             if _comp_table(b_comp) != _comp_table(after_comp):
                 problems.append("the components (reference, value, fields) of the netlist changed")
@@ -818,6 +858,22 @@ def rename_net(
                     "kicad-cli's netlist of the result is not the netlist before with the nets renamed: " + "; ".join(_first(problems))
                     + "; nothing was written (a net can also be tied by a pin of the same name, which a rename of labels does not change)",
                     differences=problems[:MAX_LISTED])
+            data = sess.pro_original_data if sess.pro_changed else board_rules._read_project(pro) if pro.is_file() else {}
+            lost = _class_changes(mapping, b_nets, after, data, sess.pro_new_data if sess.pro_changed else data)
+            if not lost:
+                return
+            if not allow_orphaned_net_rules:
+                raise SheetAuthoringError(
+                    "net_rule_orphaned",
+                    f"{len(lost)} net(s) would not keep their net class: {'; '.join(_change_text(c) for c in _first(lost))}. "
+                    + ("update_net_rules only rewrites exact-name netclass_patterns and dict netclass_assignments entries; "
+                       if update_net_rules else "Pass update_net_rules true to rewrite exact-name rules, ")
+                    + "change the rules first, or repeat with allow_orphaned_net_rules true to rename anyway; nothing was written",
+                    net_class_changes=lost[:MAX_LISTED], net_class_change_count=len(lost))
+            body.setdefault("warnings", []).append(
+                {"code": "net_rule_orphaned", "changes": lost[:MAX_LISTED], "count": len(lost),
+                 "note": "these nets change their net class; fix the rules in KiCad's board setup"})
+            body["note"] += f"; {len(lost)} net(s) change their net class (warnings, net_rule_orphaned)"
 
         rows = planned["rows"]
         merges = [{"from": r["old"], "into": r["new"], "pins_joined": r["pins_joined"]} for r in rows if r.get("merge")]
@@ -834,6 +890,10 @@ def rename_net(
         if planned["warnings"]:
             body["warnings"] = planned["warnings"]
         body["note"] = "the board keeps its old net names until it is updated from the schematic"
+        for warning in planned["warnings"]:
+            if warning["code"] == "rules_file_not_checked":
+                named = "; ".join(f"{c['rule']}: {c['condition']}" for c in warning["conditions"][:MAX_LISTED])
+                body["note"] += f"; {warning['note']}" + (f" (naming a net or a net class: {named})" if named else "")
         return {"result": body, "verify": verify}
 
     result = _guarded(sch_path, root_sch, dry_run, plan)
