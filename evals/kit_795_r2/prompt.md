@@ -1,4 +1,4 @@
-The folder `project` holds a KiCad 10 project: a capture card with several schematic sheets and a routed four-layer board (`capture_card`). KiCad's `kicad-cli` is installed. Assembly is by JLCPCB; parts marked "not in BOM" are fitted by us.
+The folder `project` holds a KiCad 10 project: a capture card with several schematic sheets and a routed four-layer board (`capture_card`). KiCad's `kicad-cli` is installed. Assembly is by JLCPCB; parts marked "not in BOM" are fitted by us: they are not part of this order, so do not look for their order numbers.
 
 Please make these changes, in the schematic and on the board, and keep the board fully routed:
 
