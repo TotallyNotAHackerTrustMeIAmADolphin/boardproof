@@ -38,8 +38,7 @@ the outline, the rules file, project settings. **Copper is not in the damage cou
 third hole in the count it leaves it altogether). Beside damage stand: DRC errors and open connections of the
 final board (the given one has none), the nets whose narrowest track became narrower, and the tracks and vias
 removed or added per net (which holds the asked routing too). `other_footprint` shows only with
-`--schematic-parity`, so a plain DRC run hides it too. Errors and
-open connections of the final board are figures of their own.
+`--schematic-parity`, so a plain DRC run hides it too.
 
 ## After the ninth run
 

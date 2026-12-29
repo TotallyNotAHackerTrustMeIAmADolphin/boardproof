@@ -238,7 +238,6 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
         if old["value"] != new["value"] and ref not in VALUES:
             out.append(f"board: {ref} value changed")
 
-    # copper stays as it is, but for what lies beside a part that a change moves, shrinks or adds
     at0 = net_of(nets0)
 
     filter_net = canonical(nets0.get(at0.get(FILTER_AT)))
