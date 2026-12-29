@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
+from shapely.geometry import Polygon, box
 
 from boardproof import net_groups, raw_geometry, write_layer
 from boardproof import passive_placement as pp
@@ -396,3 +397,56 @@ def test_a_zone_inside_a_footprint_is_not_claimed_as_refilled(tmp_path: Path) ->
     done = pp.confirm_passive_placement(pcb, found["revision_token"])
     assert done["status"] == "placed", done
     assert done["zones_refilled"] == [] and "refilled" not in done["summary"], done
+
+
+def test_the_confirmed_revision_has_fresh_zone_fill(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, R1, pour("GND"))
+    found = propose(pcb)
+    done = pp.confirm_passive_placement(pcb, found["revision_token"])
+    x, y = found["moves"][0]["to"]
+    fb_pad = box(x - 0.3, y - 0.3, x + 0.3, y + 0.3)
+    [zone] = [z for z in write_layer.load(done["output_pcb"]).children if not z.is_atom and z.name == "zone"]
+    fills = [Polygon([(float(p.values[0]), float(p.values[1])) for p in fill.find("pts").children if not p.is_atom])
+             for fill in zone.children if not fill.is_atom and fill.name == "filled_polygon"]
+    assert fills and sum(f.intersection(fb_pad).area for f in fills) < 1e-6
+
+
+def test_a_hard_check_set_to_warning_still_refuses_the_part(tmp_path: Path, monkeypatch) -> None:
+    own = "77777777-0000-4000-8000-000000000001"
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND", own=own), pro={"courtyards_overlap": "warning"})
+    real = pp.placement_drc_gate.kicad_cli.run_drc
+
+    def planted(board, **kw):
+        report = real(board, **kw)
+        if Path(board).parent.name == "moved":
+            report["violations"].append({"type": "courtyards_overlap", "severity": "warning", "description": "planted",
+                                         "items": [{"uuid": own, "description": "R1", "pos": {"x": 1, "y": 1}}]})
+        return report
+
+    monkeypatch.setattr(pp.placement_drc_gate.kicad_cli, "run_drc", planted)
+    found = propose(pcb)
+    assert found["status"] == "nothing_to_do" and "planted" in why(found, "R1"), found
+
+
+def test_a_custom_rule_that_hides_a_courtyard_check_refuses(tmp_path: Path) -> None:
+    rules = "(rule q (severity ignore) (constraint courtyard_clearance (min 0.1mm)))"
+    found = propose(make_board(tmp_path, U1, R1, rules=rules))
+    assert found["code"] == "not_proven" and "severity ignore on courtyard_clearance" in found["reason"], found
+    assert found["coverage_gaps"] == [] and found["not_measured"]["count"] == 0  # a refusal after reading says it too
+
+
+def test_a_backdrilled_pad_or_a_distance_that_reads_otherwise_keeps_the_part(tmp_path: Path, monkeypatch) -> None:
+    pcb = make_board(tmp_path, U1, R1)
+    with monkeypatch.context() as patch:
+        patch.setattr(pp.raw_geometry, "unsure_rings", lambda *_a: {"F.Cu"})
+        assert "backdrilled" in why(propose(pcb), "R1")
+    real = pp._pin_places
+    monkeypatch.setattr(pp, "_pin_places", lambda root: {k: [(x + (k[0] == "U1"), y) for x, y in v] for k, v in real(root).items()})
+    assert "does not read as" in why(propose(pcb), "R1")
+
+
+def test_a_drc_that_names_a_part_that_is_not_moved_refuses(tmp_path: Path, monkeypatch) -> None:
+    real = pp.placement_drc_gate.Gate.check
+    monkeypatch.setattr(pp.placement_drc_gate.Gate, "check", lambda gate, positions: real(gate, positions) | {"blocked": {"U1": ["x"]}})
+    found = propose(make_board(tmp_path, U1, R1))
+    assert found["code"] == "not_proven" and "U1" in found["reason"], found

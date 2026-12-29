@@ -59,8 +59,9 @@ _FOOTPRINT_TOKENS = frozenset({
 _OWN_COPPER = frozenset({"pad", "segment", "arc", "via", "zone", "generated"})
 
 SENTENCE = (
-    "Moves only the passives named (R, RN, RV, RT, C, L and FB references), each to the free spot nearest the pin "
-    "check_passive_distance pairs it with, on its side and at its angle, within max_distance_mm of that pin; a named part "
+    "Moves only the passives named (R, RN, RV, RT, C, L and FB references), each to the free spot nearest (on a search grid "
+    "of 0.25 mm or coarser) the pin check_passive_distance pairs it with, on its side and at its angle, within "
+    "max_distance_mm of that pin; a named part "
     "that stays is listed in not_moved with why. The search keeps the board's clearances (pad, net class, custom rules, "
     "holes, board edge and slots), rule areas, courtyards (a part without one counts by its pads) and clearance_mm "
     "between courtyards and to the edge, and treats the old place of every footprint as occupied. It refuses what it does "
@@ -85,6 +86,9 @@ class _Refused(Exception):
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(reason)
         self.code = code
+
+
+_UNREAD = {"coverage_gaps": None, "not_measured": None}  # null: the call was refused before the passives were measured
 
 
 def _error(code: str, reason: str, **extra: Any) -> dict:
@@ -311,7 +315,9 @@ def _occupy(board: tpp._Board, mover: _Mover, offset: Any) -> None:
 # --- propose -------------------------------------------------------------------------------------
 
 
-def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float, power_nets: list[str] | None) -> dict:
+def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float, power_nets: list[str] | None,
+          measured: dict) -> dict:
+    """The moves and the parts that stay; ``measured`` takes the check's coverage as soon as it is known."""
     import numpy as np
 
     _check_content(root)
@@ -329,6 +335,7 @@ def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float
         raise _Refused("check_failed", f"check_passive_distance: {report.get('reason')}")
     if rails := report["classification"]["unknown_power_nets"]:
         raise _Refused("unknown_power_nets", f"power_nets names no net of the board: {', '.join(rails)}")
+    measured |= {"coverage_gaps": report["summary"]["coverage_gaps"], "not_measured": report["not_measured"]}
     rows = {r["reference"]: r for r in report["passives"]}
     unmeasured_why = {ref: why for why, refs in report["not_measured"]["by_reason"].items() for ref in refs}
 
@@ -381,7 +388,7 @@ def _plan(src: Path, root: Any, names: list[str], bound: float, clearance: float
                           "nets": sorted({i.net for i in mover.items if i.net})})
     return {
         "moves": moves, "not_moved": not_moved,
-        "coverage_gaps": report["summary"]["coverage_gaps"], "not_measured": report["not_measured"],
+        **measured,
         "footprints_without_courtyard_and_pad": sorted(board.unmeasured),
         "notes": board.notes,
     }
@@ -453,17 +460,19 @@ def propose_passive_placement(
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(src.resolve(), _OUT_SUFFIX)
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the passive placement"):
         return _error("invalid_output_dir", problem)
+    plan: dict = {}
+    measured: dict = {}
     try:
         root = write_layer.load(src)
-        plan = _plan(src, root, list(dict.fromkeys(passives)), float(max_distance_mm), float(clearance_mm), power_nets)
+        plan = _plan(src, root, list(dict.fromkeys(passives)), float(max_distance_mm), float(clearance_mm), power_nets, measured)
         judged = _proof(src, plan, out_dir) if plan["moves"] else _nothing_judged()
         zones = _zones(root) if plan["moves"] else []
     except _Refused as exc:
-        return _error(exc.code, str(exc))
+        return _error(exc.code, str(exc), **(_UNREAD | measured))
     except placement_drc_gate.Refused as exc:
-        return _error("not_proven", str(exc))
+        return _error("not_proven", str(exc), **(_UNREAD | measured))
     except Exception as exc:  # noqa: BLE001 - what cannot be read is never free
-        return _error("unread_board", f"the board could not be read: {exc}")
+        return _error("unread_board", f"the board could not be read: {exc}", **(_UNREAD | measured))
     moved = {m["reference"] for m in plan["moves"]}
     out = {
         **plan,
