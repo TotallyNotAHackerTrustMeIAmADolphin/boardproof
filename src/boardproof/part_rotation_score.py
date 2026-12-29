@@ -79,7 +79,8 @@ SENTENCE = (
     "single_pad_nets. A test point (reference TP<digit> or a library id naming TestPoint) is not scored, its pads join no "
     "connection, and it is named in test_points_left_out, also one you name in parts. nets lists, for all nets of the board as it stands, what was left out (left_out_as_plane), what a zone joins (joined_by_zone, with "
     "the connections_left that still count) and the supply- or ground-named nets no zone joins that were counted "
-    "(supply_nets_counted: pass them in plane_nets if they get a plane). "
+    "(supply_nets_counted: pass them in plane_nets if they get a plane), and in unrecognised_voltage_nets_counted the "
+    "counted nets that start with a voltage and are not recognised as a supply. "
     "Zones stored inside a footprint are not read: their footprints are in footprints_with_unread_zones, and the "
     "connections such a zone would save are counted unless the net is left out as a plane.\n\n"
     "status scored: every part asked for that is no test point was scored. incomplete: something was not, see coverage_gaps, not_scored "
@@ -475,7 +476,9 @@ def score_part_rotations(
             "joined_by_zone": [{"net": n, "pads": len(board.nets[n].pads), "connections_left": left[n]}
                                for n in sorted(left) if left[n] < len(board.nets[n].pads) - 1],
             "supply_nets_counted": sorted(n for n in left if left[n] == len(board.nets[n].pads) - 1
-                                          and (board.kinds[n] != "other" or is_voltage_name(n))),
+                                          and board.kinds[n] != "other"),
+            "unrecognised_voltage_nets_counted": sorted(n for n in left if left[n] == len(board.nets[n].pads) - 1
+                                                        and board.kinds[n] == "other" and is_voltage_name(n)),
             "footprints_with_unread_zones": sorted(board.footprint_zones),
         },
         "measure": "minimum spanning tree per net over copper pad centres (raw (at) plus drill offset), per pose",

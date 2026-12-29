@@ -12,9 +12,11 @@ How nets are classified (``classification`` in the result):
   * supply net: the caller named it in ``power_nets`` (basis ``caller``), or (unless ``use_name_patterns`` is false)
     its last path segment matches one of ``POWER_NAME_PATTERNS`` (basis ``name_pattern: <regex>``): a voltage
     such as +3V3, +5V, 12V, +1V8 (with a suffix only of the rail form, see ``_VOLTAGE_RAIL_SUFFIX``), or VCC, VDD, VBUS,
-    VBAT, VIN with an optional suffix; a capacitor left without a supply pad on another voltage name is skipped by name;
+    VBAT, VIN with an optional suffix;
   * any other net that a capacitor pad and an IC pad share is listed under ``unclassified_shared_nets`` and NOT
-    checked: pass it in ``power_nets`` to check it.
+    checked: pass it in ``power_nets`` to check it;
+  * every other net that starts with a voltage and is neither supply nor ground, on any pad, is listed under
+    ``unrecognised_voltage_nets`` and makes the coverage incomplete.
 An IC is a footprint whose reference matches ``U<digits>`` and a capacitor one matching ``C<digits>`` (the caller
 can name both sets). A supply pin is any pad of an IC on a supply net; the board file carries no pin type, so
 this is by net, never by what the datasheet says the pin is.
@@ -50,9 +52,9 @@ POWER_NAME_PATTERNS = (
     rf"^[+-]?\d+(\.\d+)?V\d*{_VOLTAGE_RAIL_SUFFIX}$",
     r"^[ADP]?V(CC|DD|BUS|BAT|BATT|IN)\w*$",
 )
-# A voltage with any underscore suffix: too wide to treat a net as a supply, but an unrecognised one is still named
-# wherever leaving it out would read as complete (issue 760).
-VOLTAGE_NAME_PATTERN = r"^[+-]?\d+(\.\d+)?V\d*(_\w+)?$"
+# Starts with a voltage: far too wide to treat a net as a supply, but one that is neither supply nor ground is named and
+# never reads as covered (issue 760).
+VOLTAGE_NAME_PATTERN = r"^[+-]?\d+(\.\d+)?V"
 GROUND_NAME_PATTERN = r"^([ADPCS]?GND\w*|VSS\w*|0V)$"
 _IC_REF = re.compile(r"^U\d+\w*$")
 _CAP_REF = re.compile(r"^C\d+\w*$")
@@ -343,14 +345,9 @@ def check_decoupling_placement(
         if v["capacitors"] and v["ics"]
     ]
 
-    named = {u["net"] for u in unclassified}
-    for ref in cap_refs if use_name_patterns else []:
-        pads = by_ref[ref][1]
-        if any(net in power for _p, net, _n in pads):
-            continue
-        nets = sorted({net for _p, net, _n in pads if net and kinds[net][0] == "other" and net not in named and is_voltage_name(net)})
-        if nets:
-            skipped.append({"reference": ref, "reason": "supply_not_recognised", "nets": nets})
+    # any pad of any footprint, whatever its reference: a supply left out of the patterns must not read as covered
+    unrecognised = sorted({net for nets in pad_nets for net in nets if net and net not in caller_power
+                           and classify_net(net, caller_power, use_name_patterns)[0] == "other" and is_voltage_name(net)})
 
     outlines: dict[int, dict[str, PadOutline] | str] = {}  # id(pad) -> its copper, or why it is not measured
 
@@ -447,6 +444,8 @@ def check_decoupling_placement(
         gaps.append("skipped")
     if unclassified:
         gaps.append("unclassified_shared_nets")
+    if unrecognised:
+        gaps.append("unrecognised_voltage_nets")
     if any(r["status"] == "incomplete" for r in rows):
         gaps.append("incomplete_rows")
     if excluded:
@@ -477,6 +476,7 @@ def check_decoupling_placement(
             "power_nets": [{"net": n, "basis": b} for n, b in sorted(power.items())],
             "ground_nets": ground,
             "unclassified_shared_nets": unclassified,
+            "unrecognised_voltage_nets": unrecognised,
             "capacitors": sorted(cap_refs),
             "ics": sorted(ic_refs),
             "unknown_references": unknown,

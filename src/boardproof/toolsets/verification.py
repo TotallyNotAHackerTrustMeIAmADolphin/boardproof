@@ -1464,11 +1464,10 @@ def build(mcp: MCPServer) -> list[str]:
         and different_side when no supply pin of its net is on its side. Rows come worst first (with detail=true: offset, limit up to 2000;
         summary counts cover all pages). Each supply pad of a capacitor is judged on its own net (a capacitor between +5V and +3V3
         gives two rows). skipped names, never drops: capacitors with no supply pin on their net, with both pads on one net, a
-        duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net, and a
-        capacitor with no supply pad but a net that starts with a voltage and is not recognised as a supply (supply_not_recognised).
+        duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.
         summary has NO pass word: all_checked_within_bound is true only when something was checked and every checked supply pad met
         the bound; coverage_complete is false whenever nothing was checked, anything was skipped, a shared net was left
-        unclassified or any footprint on a supply net was left out by the reference rule
+        unclassified, a voltage net is unrecognised or any footprint on a supply net was left out by the reference rule
         (excluded_footprints_on_supply_nets; test points, connectors and diodes make this common on real boards, by intent:
         true means nothing on a supply net was left unjudged). coverage_gaps says which. Read both, and never report all_checked_within_bound alone.
 
@@ -1482,7 +1481,9 @@ def build(mcp: MCPServer) -> list[str]:
         classification.excluded_by_reference_rule_on_supply_nets lists every other footprint with a pad on a supply net (a Q, a
         J, a REF**, or one you left out), so an exclusion is never silent. A voltage name may carry a single domain letter
         (+3V3A, 3V3D) or an underscore plus a rail-domain suffix (+5V_USB, 3V3_ANA); signals such as 3V3_EN, 5V_PGOOD or 5V_DETECT
-        are not classified as supply nets. Name any unrecognised rail in power_nets (and set use_name_patterns false when that matters).
+        are not classified as supply nets. classification.unrecognised_voltage_nets lists every net on any pad that starts with a
+        voltage and is neither supply nor ground, 3V3_EN too: whether it is a rail is not known, so coverage is incomplete. Where it
+        is a rail, naming it in power_nets settles it (and set use_name_patterns false when a pattern takes a signal for a supply).
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.

@@ -516,8 +516,10 @@ def test_every_demo_board_reads_and_every_many_pin_part_is_accounted_for(kicad_d
     assert total > 5
 
 
-def test_a_rail_not_recognised_as_a_supply_is_still_named_as_counted(tmp_path: Path) -> None:
-    """Issue 760: ``+5V_ESP`` is no supply name since issue 727, and its straight lines are still counted."""
-    u1 = fp("U1", 100, 100, pad("1", -2, 0, "SIG"), pad("2", 2, 0, "+5V_ESP"))
-    j1 = fp("J1", 90, 100, pad("1", 0, 0, "SIG"), pad("2", 0, 5, "+5V_ESP"))
-    assert run(board(tmp_path, u1, j1), parts=["U1"])["nets"]["supply_nets_counted"] == ["+5V_ESP"]
+@pytest.mark.parametrize("net", ["+5V_ESP", "3V3_EN"])
+def test_an_unrecognised_voltage_net_is_named_apart_from_the_supply_nets(tmp_path: Path, net: str) -> None:
+    """Issue 760: ``3V3_EN`` is no supply (issue 727); a rail left out of the allowlist is still named."""
+    u1 = fp("U1", 100, 100, pad("1", -2, 0, "SIG"), pad("2", 2, 0, net))
+    j1 = fp("J1", 90, 100, pad("1", 0, 0, "SIG"), pad("2", 0, 5, net))
+    nets = run(board(tmp_path, u1, j1), parts=["U1"])["nets"]
+    assert nets["supply_nets_counted"] == [] and nets["unrecognised_voltage_nets_counted"] == [net]
