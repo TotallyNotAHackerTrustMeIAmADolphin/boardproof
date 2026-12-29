@@ -762,15 +762,17 @@ def _evals_scanners():
             for node in ast.walk(self.nodes[0]):
                 if isinstance(node, ast.Attribute) and node.attr == "PIPE" and not isinstance(node.ctx, ast.Load):
                     return False
-                if isinstance(node, ast.alias):
-                    bound = node.asname or node.name.split(".")[0]
-                    if bound == "subprocess" and (node.name != "subprocess" or node.asname):
-                        return False
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for alias in node.names:
+                        plain = isinstance(node, ast.Import) and alias.name == "subprocess" and not alias.asname
+                        if (alias.asname or alias.name.split(".")[0]) == "subprocess" and not plain:
+                            return False
                 elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                     if node.id == "subprocess":
                         return False
-                elif "subprocess" in (getattr(node, "name", None), getattr(node, "arg", None),
-                                      getattr(node, "rest", None)):
+                elif not isinstance(node, ast.alias) and "subprocess" in (  # aliases: judged above
+                        getattr(node, "name", None), getattr(node, "arg", None),
+                        getattr(node, "rest", None)):
                     return False
             return True
 
@@ -1253,6 +1255,7 @@ _UNPROVEN_PIPES = {  # name: the body of a file after "import subprocess"
     "a def": f"def subprocess():\n    pass\n{_LAUNCH}\n",
     "an except name": f"try:\n    pass\nexcept OSError as subprocess:\n    {_LAUNCH}\n",
     "another import of the name": f"def g():\n    from os import path as subprocess\ndef f():\n    {_LAUNCH}\n",
+    "a from-import of the name": f"def g():\n    from os import subprocess\ndef f():\n    {_LAUNCH}\n",
     "PIPE assigned": f"def f(x):\n    subprocess.PIPE = x\n    {_LAUNCH}\n",
 }
 
@@ -1264,6 +1267,11 @@ def test_a_pipe_that_is_not_proven_leaves_a_launch_without_a_key(name):
     found = _evals_sites({"rung2/x.py": "import subprocess\n" + _UNPROVEN_PIPES[name]})
     keys = [k[3] for k, _ in found["launch"]]
     assert keys and all(key.startswith("<no key") for key in keys), keys
+
+
+def test_a_pipe_named_where_subprocess_is_not_imported_leaves_no_key():
+    found = _evals_sites({"rung2/x.py": f"from subprocess import Popen\ndef f():\n    {_LAUNCH.removeprefix('subprocess.')}\n"})
+    assert [k[3].startswith("<no key") for k, _ in found["launch"]] == [True]
 
 
 def test_an_import_that_outlives_its_scope_is_refused():
