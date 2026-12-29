@@ -252,14 +252,18 @@ def test_the_reach_of_an_unread_primitive_counts_the_default_line_width() -> Non
     assert rung_backends._primitive_reach(parse_string("(gr_line (start 0 0) (end 1 0) (width 0.1) (width 9))")) == math.inf
 
 
-def _open_contact(board_path: Path, size: str, points: str, neighbour: str, track=neck.TRACK) -> None:
+def _open_contact(board_path: Path, size: str, points: str, neighbour: str, track=neck.TRACK, wall: str | None = None) -> None:
+    """``wall``: y of a second neighbour on the other side; both are then long enough that no 0.4 mm copper reaches the
+    pad, so a neck can be proven forced (issue 768)."""
+    wide = "0.8" if wall is None else "2.4"
+    other = "" if wall is None else f' (pad "3" smd rect (at 0 {wall}) (size {wide} 0.3) (layers "F.Cu") (net 8 "GND"))'
     root = write_layer.load(board_path)
     xy = " ".join(f"(xy {p})" for p in points.split(","))
     root.children.append(parse_string(
         '(footprint "TEST:TP" (layer "F.Cu") (at 120 120) (property "Reference" "TP1") '
         f'(pad "1" smd custom (at 0 0) (size {size}) (layers "F.Cu") (net 1 "+3V3") (options (clearance outline) (anchor rect)) '
         f'(primitives (gr_poly (pts {xy}) (fill no)))) '
-        f'(pad "2" smd rect (at 0 {neighbour}) (size 0.8 0.3) (layers "F.Cu") (net 8 "GND")))'))
+        f'(pad "2" smd rect (at 0 {neighbour}) (size {wide} 0.3) (layers "F.Cu") (net 8 "GND")){other})'))
     write_layer.save(root, board_path)
     _add(board_path, track)
 
@@ -272,7 +276,7 @@ def test_a_neck_is_not_forced_when_the_default_line_width_makes_the_pad_wide_eno
 
 def test_a_neck_is_forced_when_the_default_line_width_takes_the_gap(neck_board) -> None:
     """Copper y -0.15..0.25, gap 0.19: limit 0.38 < 0.4. Without the line width 0.43: a FAIL for a PASS (necked)."""
-    _open_contact(neck_board, "0.8 0.3", "-0.3 0,0.3 0,0.3 0.2,-0.3 0.2", "0.59")
+    _open_contact(neck_board, "0.8 0.3", "-0.3 0,0.3 0,0.3 0.2,-0.3 0.2", "0.59", wall="-0.49")
     items = _classify(neck_board)
     assert _by_width(items) == [(0.15, "necked", "forced_neck")]
     assert items[0]["neck_pad_limit_mm"] == pytest.approx(0.38)
@@ -280,7 +284,8 @@ def test_a_neck_is_forced_when_the_default_line_width_takes_the_gap(neck_board) 
 
 def test_the_length_of_a_neck_starts_at_the_edge_kicad_draws(neck_board) -> None:
     """The copper ends at x = -0.65, so the neck is 1.98 mm long and not 2.03 (bound 2.0)."""
-    _open_contact(neck_board, "0.8 0.2", "-0.6 -0.04,0 -0.04,0 0.04,-0.6 0.04", "0.4", [((120.0, 120.0), (120.0 - 2.63, 120.0), 0.15)])
+    _open_contact(neck_board, "0.8 0.2", "-0.6 -0.04,0 -0.04,0 0.04,-0.6 0.04", "0.4", [((120.0, 120.0), (120.0 - 2.63, 120.0), 0.15)],
+                  wall="-0.4")
     items = _classify(neck_board)
     assert _by_width(items) == [(0.15, "necked", "forced_neck")]
     assert items[0]["neck_distance_mm"] == pytest.approx(1.98)

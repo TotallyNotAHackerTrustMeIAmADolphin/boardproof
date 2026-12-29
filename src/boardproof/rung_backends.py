@@ -43,7 +43,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, rule_files, write_layer
+from boardproof import neck_proof, raw_geometry, rule_files, write_layer
 from boardproof import rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 from boardproof.toolsets import routing as routing_toolset
@@ -804,7 +804,8 @@ def under_width_items(board: str | Path, before: Counter, project: dict, root: A
 #
 # The owner's decision of ticket 108 (evidence: research ticket 107): a track narrower than its net
 # class is a FORCED NECK, not an under-width fail, only if (1) the pad geometry forces it (the class
-# width plus the class clearance cannot fit between the neighbouring pads: w > s + 2 (g - c)),
+# width plus the class clearance cannot fit between the neighbouring pads: w > s + 2 (g - c), and,
+# issue 768, ``neck_proof``: no track of class width and no through via of class size can touch the pad),
 # (2) its width is at or above the board minimum, (3) it lies within the protocol's length bound from
 # the pad edge, and (4) it is counted and labelled "PASS (necked)" (the runner does that). Everything
 # below reads the raw S-expressions of the graded board; no kicad_tools convenience property.
@@ -835,12 +836,13 @@ class _NeckPad:
     claim copper that is not there, which would force a neck; issue 29). ``radius`` bounds the copper's
     distance from the centre in any orientation (``inf`` when even that is unknown)."""
 
-    __slots__ = ("ref", "number", "net", "layers", "centre", "angle", "box", "nbox", "radius")
+    __slots__ = ("ref", "number", "net", "layers", "centre", "angle", "box", "nbox", "radius", "node")
 
-    def __init__(self, ref, number, net, layers, centre, angle, box, nbox=None, radius=math.inf):
+    def __init__(self, ref, number, net, layers, centre, angle, box, nbox=None, radius=math.inf, node=None):
         self.ref, self.number, self.net, self.layers = ref, number, net, layers
         self.centre, self.angle, self.box = centre, angle, box
         self.nbox, self.radius = (box if nbox is None else nbox), radius
+        self.node = node
 
     @property
     def name(self) -> str:
@@ -1096,7 +1098,7 @@ def _neck_pads(root: Any, copper: list[str]) -> list[_NeckPad]:
                 nbox = (-sx / 2, -sy / 2, sx / 2, sy / 2)
             pads.append(_NeckPad(ref, str(pad.values[0]) if pad.values else "",
                                  raw_geometry.net_name(pad, table), on, (fx + rx, fy + ry), angle, box,
-                                 nbox, _pad_radius(pad)))
+                                 nbox, _pad_radius(pad), pad))
     return pads
 
 
@@ -1177,12 +1179,80 @@ def _entry_limit(contact: _NeckPad, direction: tuple[float, float], pads: list[_
     return best
 
 
-def _neck_network(root: Any, table: dict, pads: list[_NeckPad], project: dict, net: str, layer: str) -> dict:
-    """The straight tracks of one net on one layer as a graph, the pad entries that FORCE a neck (the
-    class width does not fit through them) and each node's distance from the nearest forcing pad's edge
-    along the tracks (the part of a track inside the pad does not count; full-width copper counts)."""
+def _not_proven(board: Path, root: Any, project: dict, contact: _NeckPad, pads: list[_NeckPad],
+                copper: list[str]) -> str | None:
+    """Why it is not proven that no track of class width and no through via of class size can touch ``contact`` and
+    keep the clearance (issue 768, ``neck_proof``), or ``None`` when it is. Every copper layer of the pad is
+    searched. A board that carries a micro, blind or buried via is not proven."""
+    if any(c.name == "via" and any(str(v) in ("micro", "blind", "buried") for v in c.values if not hasattr(v, "children"))
+           for c in root.children):
+        return "the board has a micro, blind or buried via"
+    net = contact.net
+    sizes = [_requirement(project, net, "track_width", "min_track_width")[0]]
+    vias = [("via_diameter", "min_via_diameter")]
+    if len(copper) > 2:
+        # not on a two-layer board: KiCad accepts one there, which the claim excludes (neck_proof)
+        vias.append(("microvia_diameter", "min_microvia_diameter"))
+    for key, floor in vias:
+        try:
+            sizes.append(_requirement(project, net, key, floor)[0])
+        except UnderWidthCheckError:
+            continue  # no such via size: none to place
+    own = _requirement(project, net, "clearance", "min_clearance")[0]
+    clearances = {other.net: max(own, _requirement(project, other.net, "clearance", "min_clearance")[0]) if other.net
+                  else own for other in pads if other.net != net}
+    why = neck_proof.clearance_unknown(board, root, project, net,
+                                       {**clearances, net: max([own, *clearances.values()])})
+    if why:
+        return why
+    for layer in sorted(contact.layers):
+        same = [p for p in pads if p.net == net and layer in p.layers]
+        boxes = {id(p): neck_proof.outer_box(p.node, p.box, p.radius) for p in same}
+        if any(box is None for box in boxes.values()):
+            return "a pad of the net has no readable outline"
+        joined = [contact]
+        for pad in joined:  # pads of the net that overlap are one piece of copper to reach (grows while read)
+            reach = pad.corners(boxes[id(pad)])
+            joined += [p for p in same if p not in joined and _quad_distance(reach, p.corners(boxes[id(p)])) == 0]
+        obstacles = [(p, neck_proof.inner_solid(p.node), clearances[p.net])
+                     for p in pads if p.net != net and layer in p.layers]
+        room = neck_proof.find_room([(p, boxes[id(p)]) for p in joined], obstacles, min(sizes) / 2)
+        if room:
+            return f"{room} on {layer}"
+    return None
+
+
+def _neck_distances(segments: list, cost: list[float], start: dict[int, dict]) -> tuple[dict, dict]:
+    """Each node's distance from the nearest of the ``start`` nodes along the tracks, and that entry."""
     import heapq
 
+    adjacent: dict[int, list[tuple[int, float]]] = {}
+    for k, (i, j, _a, _b) in enumerate(segments):
+        adjacent.setdefault(i, []).append((j, cost[k]))
+        adjacent.setdefault(j, []).append((i, cost[k]))
+    dist: dict[int, float] = {}
+    source: dict[int, dict] = dict(start)
+    queue = [(0.0, n) for n in start]
+    heapq.heapify(queue)
+    while queue:
+        d, n = heapq.heappop(queue)
+        if n in dist:
+            continue
+        dist[n] = d
+        for m, w in adjacent.get(n, ()):
+            if m not in dist:
+                heapq.heappush(queue, (d + w, m))
+                source.setdefault(m, source[n])
+    return dist, source
+
+
+def _neck_network(board: Path, root: Any, table: dict, pads: list[_NeckPad], project: dict, copper: list[str],
+                  net: str, layer: str) -> dict:
+    """The straight tracks of one net on one layer as a graph, the pad entries that FORCE a neck (the
+    class width does not fit through them) and each node's distance from the nearest forcing pad's edge
+    along the tracks (the part of a track inside the pad does not count; full-width copper counts).
+    ``dist`` starts at the pads where the neck is proven forced, ``formula_dist`` at every pad where the
+    pad formula says so."""
     class_width = _requirement(project, net, "track_width", "min_track_width")[0]
     nodes: list[tuple[float, float]] = []
 
@@ -1207,7 +1277,8 @@ def _neck_network(root: Any, table: dict, pads: list[_NeckPad], project: dict, n
         a, b = (a[0], a[1]), (b[0], b[1])
         segments.append((node(a), node(b), a, b))
 
-    entries: list[dict] = []
+    proofs: dict[int, str | None] = {}
+    proven: dict[int, dict] = {}
     trims: list[float] = [0.0] * len(segments)
     start: dict[int, dict] = {}
     for pad in pads:
@@ -1221,32 +1292,19 @@ def _neck_network(root: Any, table: dict, pads: list[_NeckPad], project: dict, n
                 direction = ((other[0] - end[0]) / length, (other[1] - end[1]) / length)
                 limit = _entry_limit(pad, direction, pads, layer, project)
                 if class_width > limit + _NECK_FORCE_TOL_MM:
-                    entry = {"pad": pad.name, "limit": limit}
-                    entries.append(entry)
+                    if id(pad) not in proofs:
+                        proofs[id(pad)] = _not_proven(board, root, project, pad, pads, copper)
+                    entry = {"pad": pad.name, "limit": limit, "why": proofs[id(pad)]}
                     start.setdefault(end_node, entry)
+                    if proofs[id(pad)] is None:
+                        proven.setdefault(end_node, entry)
                     trims[index] = max(trims[index], pad.inside_length(a, b))
 
     cost = [max(0.0, math.dist(a, b) - trims[k]) for k, (_i, _j, a, b) in enumerate(segments)]
-    adjacent: dict[int, list[tuple[int, float]]] = {}
-    for k, (i, j, _a, _b) in enumerate(segments):
-        adjacent.setdefault(i, []).append((j, cost[k]))
-        adjacent.setdefault(j, []).append((i, cost[k]))
-    dist: dict[int, float] = {}
-    source: dict[int, dict] = {}
-    queue = [(0.0, n) for n in start]
-    for n, entry in start.items():
-        source[n] = entry
-    heapq.heapify(queue)
-    while queue:
-        d, n = heapq.heappop(queue)
-        if n in dist:
-            continue
-        dist[n] = d
-        for m, w in adjacent.get(n, ()):
-            if m not in dist:
-                heapq.heappush(queue, (d + w, m))
-                source.setdefault(m, source[n])
-    return {"nodes": nodes, "node": node, "entries": entries, "dist": dist, "source": source}
+    dist, source = _neck_distances(segments, cost, proven)
+    formula_dist, formula_source = _neck_distances(segments, cost, start)
+    return {"nodes": nodes, "node": node, "dist": dist, "source": source,
+            "formula_dist": formula_dist, "formula_source": formula_source}
 
 
 def classify_necks(board: str | Path, items: list[dict], project: dict, *,
@@ -1254,8 +1312,9 @@ def classify_necks(board: str | Path, items: list[dict], project: dict, *,
     """``items`` (``under_width_items``) with each item's neck verdict added: ``neck_verdict`` is
     ``"necked"`` (a forced neck under the owner's four limits; counted, never a plain PASS) or
     ``"fail"``; ``neck_reason`` says which limit failed (``not_a_straight_track``,
-    ``below_board_minimum``, ``not_forced_by_pad_geometry``, ``neck_longer_than_bound``) or is
-    ``forced_neck``. A necked item also carries ``neck_pad``, ``neck_pad_limit_mm``,
+    ``below_board_minimum``, ``not_forced_by_pad_geometry``, ``neck_longer_than_bound``,
+    ``not_proven_forced``: the pad formula says forced but ``neck_proof`` does not prove it, with the why in
+    ``neck_unproven``) or is ``forced_neck``. A necked item also carries ``neck_pad``, ``neck_pad_limit_mm``,
     ``neck_distance_mm`` (its far end's distance from the pad edge along the net's straight tracks),
     ``neck_bound_mm`` and ``length_mm``. ``max_length_mm`` defaults to the protocol's bound. A pad the
     check cannot read next to a contact pad raises ``UnderWidthCheckError`` (the attempt is not judged)."""
@@ -1278,14 +1337,25 @@ def classify_necks(board: str | Path, items: list[dict], project: dict, *,
             item.update(neck_verdict="fail", neck_reason="below_board_minimum", board_minimum_mm=floor)
             continue
         if pads is None:
-            pads = _neck_pads(root, krt_tools.board_pour_info(board)["copper_layers"])
+            copper = krt_tools.board_pour_info(board)["copper_layers"]
+            pads = _neck_pads(root, copper)
         key = (item["net"], item["layer"])
         if key not in networks:
-            networks[key] = _neck_network(root, table, pads, project, *key)
+            networks[key] = _neck_network(Path(board), root, table, pads, project, copper, *key)
         network = networks[key]
         ends = [network["node"](tuple(item["start"])), network["node"](tuple(item["end"]))]
         far_node = max(ends, key=lambda n: network["dist"].get(n, math.inf))
         far = network["dist"].get(far_node, math.inf)
+        if far > bound + _NECK_FORCE_TOL_MM:
+            formula_node = max(ends, key=lambda n: network["formula_dist"].get(n, math.inf))
+            formula = network["formula_dist"].get(formula_node, math.inf)
+            why = network["formula_source"].get(formula_node, {}).get("why")
+            if formula <= bound + _NECK_FORCE_TOL_MM:
+                entry = network["formula_source"][formula_node]
+                item.update(neck_verdict="fail", neck_reason="not_proven_forced", neck_pad=entry["pad"],
+                            neck_unproven=why or "the pad that is proven is farther than the bound")
+                continue
+            far = formula
         if math.isinf(far):  # no pad entry that forces a neck reaches this copper along the net's tracks
             item.update(neck_verdict="fail", neck_reason="not_forced_by_pad_geometry")
         elif far > bound + _NECK_FORCE_TOL_MM:

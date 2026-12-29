@@ -65,7 +65,7 @@ def test_neck_network_segment_on_undeclared_net_fails_closed():
     root = parse_string('(kicad_pcb (version 20240108) (net 3 "GND") '
                         '(segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net 9)))')
     with pytest.raises(raw_geometry.RawGeometryError):
-        rung_backends._neck_network(root, {3: "GND"}, [], {}, "GND", "F.Cu")
+        rung_backends._neck_network(Path("unused.kicad_pcb"), root, {3: "GND"}, [], {}, ["F.Cu", "B.Cu"], "GND", "F.Cu")
 
 
 def test_segment_layer_mismatch_fails_closed():
