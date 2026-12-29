@@ -137,10 +137,15 @@ def _fake_stream(routes: dict[str, tuple[int, str, bytes] | list[bytes] | Except
         def __init__(self, status_code: int, content_type: str, body: bytes | list[bytes]) -> None:
             self.status_code = status_code
             self.headers = {"content-type": content_type}
-            self._chunks = body if isinstance(body, list) else [body]
+            self._chunks = [body] if isinstance(body, bytes) else body
 
         def iter_bytes(self):
-            yield from self._chunks
+            for chunk in self._chunks:
+                if chunk == "cut":
+                    import httpx
+
+                    raise httpx.ReadError("connection cut")
+                yield chunk
 
     @contextmanager
     def _stream(method, url, **kwargs):
@@ -348,3 +353,354 @@ def test_fetch_datasheet_live_lcsc_c20069112(tmp_path):
     assert res["bytes"] > 100_000
     assert Path(res["path"]).read_bytes().startswith(b"%PDF-")
     assert "url" not in res
+
+
+# --------------------------------------------------------------------------- audit (issue 763)
+
+
+@pytest.fixture(autouse=True)
+def _offline_dns(request, monkeypatch):
+    """Names resolve to one public address without the network; address literals and ``localhost`` stay what they are."""
+    if request.node.get_closest_marker("network") or "real_pdf" in request.node.name:
+        return
+    import socket
+
+    real = socket.getaddrinfo
+
+    def fake(host, port, *args, **kwargs):
+        if host == "localhost" or host.replace(".", "").isdigit() or ":" in host:
+            return real(host, port, *args, **kwargs)
+        address = "10.0.0.7" if host.endswith(".internal") else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+def test_batch_items_with_the_same_file_name_keep_both_documents(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/ds.pdf", "https://b.example.org/ds.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert [Path(r["path"]).read_bytes() for r in res["results"]] == [b"%PDF-A", b"%PDF-B"]
+    (tmp_path / "plain").write_bytes(b"")  # a download gets the mode of any new file, not the 0600 of a temporary one
+    assert {Path(r["path"]).stat().st_mode for r in res["results"]} == {(tmp_path / "plain").stat().st_mode}
+
+
+@pytest.mark.parametrize("body", [b"<html>blocked</html>", [b"%PDF-part", "cut"]], ids=["not_a_pdf", "cut_off"])
+def test_a_failed_download_writes_nothing_and_keeps_the_existing_file(tmp_path, monkeypatch, body):
+    import httpx
+
+    url = "https://example.org/ds.pdf"
+    (tmp_path / "ds.pdf").write_bytes(b"%PDF-earlier")
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", body)}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"ds.pdf": b"%PDF-earlier"}
+
+
+@pytest.mark.parametrize("bad", ["https://example.org/" + "n" * 300 + ".pdf", "http://[bad"], ids=["long_name", "bad_url"])
+def test_one_item_that_raises_does_not_lose_the_batch(tmp_path, monkeypatch, bad):
+    import httpx
+
+    good = "https://example.org/a.pdf"
+    real = _fake_stream({good: (200, "application/pdf", b"%PDF-A"), bad: (200, "application/pdf", b"%PDF-B")})
+
+    def stream(method, url, **kwargs):
+        if url.startswith("http://["):
+            raise httpx.InvalidURL("Invalid IPv6 URL")
+        return real(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(output_dir=tmp_path, items=[bad, good])
+    assert [r["status"] for r in res["results"]] == ["incomplete", "ok"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127.0.0.1/a.pdf", "http://localhost/a.pdf", "http://[::1]/a.pdf", "http://169.254.169.254/a.pdf", "https://nas.internal/a.pdf"],
+)
+def test_addresses_in_the_local_network_are_refused_before_a_request(tmp_path, monkeypatch, url):
+    import httpx
+
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "public address" in res["reason"]
+
+
+def test_a_redirect_into_the_local_network_is_refused(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/a.pdf"
+    real = _fake_stream({url: (302, "text/html", b"")})
+
+    @__import__("contextlib").contextmanager
+    def stream(method, u, **kwargs):
+        assert kwargs["follow_redirects"] is False
+        with real(method, u, **kwargs) as response:
+            response.headers["location"] = "http://192.168.1.1/a.pdf"
+            yield response
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "public address" in res["reason"]
+
+
+def test_a_download_past_the_time_limit_is_incomplete(tmp_path, monkeypatch):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    url = "https://example.org/slow.pdf"
+    monkeypatch.setattr(datasheet, "_TOTAL_TIMEOUT_S", -1.0)
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-slow")}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "time limit" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def _page(payload: str) -> str:
+    import json
+
+    return f"<script>self.__next_f.push([1,{json.dumps(payload)}])</script>"
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        # the part has no datasheet of its own, a related part has one
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":null}{"componentCode":"C2","dataManualFileAccessIdUrl":"$21"}',
+        # the related part comes after a price tier that names the requested number
+        '{"componentCode":"C1","startNumber":1}{"componentCode":"C2","dataManualFileAccessIdUrl":"$21"}',
+        # two records of the requested part that point to different documents
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$21"}{"componentCode":"C1","dataManualFileAccessIdUrl":"$22"}',
+    ],
+    ids=["no_own_datasheet", "tier_then_related", "two_documents"],
+)
+def test_parse_takes_the_document_only_from_the_record_of_the_requested_part(objects):
+    from boardproof.sourcing.datasheet import _parse_jlcpcb_partdetail
+
+    one = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    two = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/two.pdf"
+    payload = f"21:T{len(one):x},{one}\n22:T{len(two):x},{two}\n{objects}"
+    assert _parse_jlcpcb_partdetail(_page(payload), "C1")["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    ("cap", "value", "item", "match"),
+    [
+        ("_MAX_DATASHEET_BYTES", 6, "https://example.org/big.pdf", "byte cap"),
+        ("_MAX_PAGE_BYTES", 6, "C1", "byte cap"),
+    ],
+)
+def test_size_caps(tmp_path, monkeypatch, cap, value, item, match):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    monkeypatch.setattr(datasheet, cap, value)
+    url = item if "://" in item else f"https://jlcpcb.com/partdetail/{item}"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-too-long")}))
+    res = fetch_datasheet(item, tmp_path)
+    assert res["status"] == "incomplete"
+    assert match in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def test_the_time_limit_is_checked_between_chunks(tmp_path, monkeypatch):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    clock = [0.0]
+    monkeypatch.setattr(datasheet.time, "monotonic", lambda: clock[0])
+
+    def chunks():
+        yield b"%PDF-first"
+        clock[0] = 1000.0
+        yield b"late"
+
+    url = "https://example.org/slow.pdf"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", chunks())}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "during the download" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$21"}{"componentCode":"C1","dataManualFileAccessIdUrl":"$99"}',
+        '{"componentCode":"C1","dataManualFileAccessIdUrl":"$22"}',
+    ],
+    ids=["one_record_without_text", "not_https"],
+)
+def test_parse_refuses_a_missing_text_record_and_a_plain_http_link(records):
+    from boardproof.sourcing.datasheet import _parse_jlcpcb_partdetail
+
+    one = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    plain = "http://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a/one.pdf"
+    payload = f"21:T{len(one):x},{one}\n22:T{len(plain):x},{plain}\n{records}"
+    assert _parse_jlcpcb_partdetail(_page(payload), "C1")["status"] == "incomplete"
+
+
+def test_refused_arguments_request_nothing(tmp_path, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    assert "too many items" in fetch_datasheet(output_dir=tmp_path, items=[f"C{i}" for i in range(21)])["reason"]
+    assert "output_dir" in fetch_datasheet("https://example.org/a.pdf", "")["reason"]
+
+
+@pytest.mark.parametrize("broken", ["output_dir", "payload"])
+def test_an_unforeseen_error_is_an_incomplete_item(tmp_path, monkeypatch, broken):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    if broken == "payload":
+        monkeypatch.setattr(datasheet, "_parse_jlcpcb_partdetail", lambda *a: (_ for _ in ()).throw(RecursionError()))
+    good = "https://example.org/a.pdf"
+    routes = {
+        "https://jlcpcb.com/partdetail/C1": (200, "text/html", b"x"),
+        good: (200, "application/pdf", b"%PDF-A"),
+    }
+    monkeypatch.setattr(httpx, "stream", _fake_stream(routes))
+    out = f"{tmp_path}\x00" if broken == "output_dir" else tmp_path
+    res = fetch_datasheet(output_dir=out, items=["C1", good])
+    assert [r["status"] for r in res["results"]] == ["incomplete", "incomplete" if broken == "output_dir" else "ok"]
+
+
+def test_a_nat64_address_is_judged_by_the_address_inside_it():
+    from boardproof.sourcing.datasheet import _address_problem
+
+    assert _address_problem("http://[64:ff9b::7f00:1]/a.pdf")
+    assert _address_problem("http://[64:ff9b::5db8:d822]/a.pdf") is None
+
+
+def _redirecting(routes, location):
+    """``_fake_stream`` whose answers carry a ``location`` header."""
+    from contextlib import contextmanager
+
+    real = _fake_stream(routes)
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        with real(method, url, **kwargs) as response:
+            response.headers["location"] = location
+            yield response
+
+    return stream
+
+
+def test_an_error_text_that_holds_the_signed_link_is_not_passed_on(tmp_path, monkeypatch):
+    from boardproof.sourcing import datasheet
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("https://host/a.pdf?x-oss-signature=secret")
+
+    monkeypatch.setattr(datasheet, "_fetch_by_lcsc", boom)
+    res = fetch_datasheet("C1", tmp_path)
+    assert res["status"] == "incomplete"
+    assert "secret" not in str(res)
+
+
+@pytest.mark.parametrize("item", ["https://example.org/gone.pdf", "C1"], ids=["pdf", "partdetail"])
+def test_an_answer_that_is_not_200_is_incomplete(tmp_path, monkeypatch, item):
+    import httpx
+
+    url = item if "://" in item else f"https://jlcpcb.com/partdetail/{item}"
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (404, "application/pdf", b"%PDF-not-found")}))
+    res = fetch_datasheet(item, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "HTTP 404" in res["reason"]
+    assert not any(tmp_path.iterdir())
+
+
+def test_a_redirect_loop_ends(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/loop.pdf"
+    calls = []
+    real = _redirecting({url: (302, "text/html", b"")}, url)
+
+    def stream(method, u, **kwargs):
+        calls.append(u)
+        assert len(calls) < 20, "the redirects do not end"
+        return real(method, u, **kwargs)
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    res = fetch_datasheet(url, tmp_path)
+    assert "redirects" in res["reason"]
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize("url", ["http://224.0.0.1/a.pdf", "ftp://example.org/a.pdf"], ids=["multicast", "scheme"])
+def test_multicast_and_other_schemes_are_refused(url):
+    from boardproof.sourcing.datasheet import _address_problem
+
+    assert _address_problem(url)
+
+
+def test_names_that_differ_in_case_only_are_one_file_name(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/ds.pdf", "https://b.example.org/DS.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert len({Path(r["path"]).name.casefold() for r in res["results"]}) == 2
+
+
+@pytest.mark.parametrize("items", [None, ["https://example.org/a.pdf"]], ids=["single", "batch"])
+def test_nothing_is_requested_after_the_time_limit(tmp_path, monkeypatch, items):
+    import httpx
+
+    from boardproof.sourcing import datasheet
+
+    monkeypatch.setattr(datasheet, "_TOTAL_TIMEOUT_S", -1.0)
+    monkeypatch.setattr(httpx, "stream", _fake_stream({}))  # any request fails the test
+    res = fetch_datasheet(None if items else "https://example.org/a.pdf", tmp_path, items=items)
+    result = res["results"][0] if items else res
+    assert ("batch time limit" if items else "time limit") in result["reason"]
+
+
+@pytest.mark.parametrize("tail", [r"..\..\evil.pdf", "C:evil.pdf"], ids=["backslashes", "drive"])
+def test_a_file_name_from_the_web_cannot_leave_the_folder(tail):
+    from boardproof.sourcing.datasheet import _filename_from_url
+
+    assert _filename_from_url(f"https://example.org/a/{tail}") == "evil.pdf"
+
+
+def test_a_numbered_name_still_ends_in_pdf(tmp_path, monkeypatch):
+    import httpx
+
+    a, b = "https://a.example.org/.pdf", "https://b.example.org/.pdf"
+    monkeypatch.setattr(
+        httpx, "stream", _fake_stream({a: (200, "application/pdf", b"%PDF-A"), b: (200, "application/pdf", b"%PDF-B")})
+    )
+    res = fetch_datasheet(output_dir=tmp_path, items=[a, b])
+    assert [Path(r["path"]).name for r in res["results"]] == [".pdf", "-2.pdf"]
+
+
+def test_a_read_only_file_is_not_replaced(tmp_path, monkeypatch):
+    import httpx
+
+    url = "https://example.org/ds.pdf"
+    (tmp_path / "ds.pdf").write_bytes(b"%PDF-kept")
+    # what the process may not write, not the mode: another user's 0644 file has the owner's write bit
+    real = os.access
+    monkeypatch.setattr(os, "access", lambda path, mode, **kw: Path(path).name != "ds.pdf" and real(path, mode, **kw))
+    monkeypatch.setattr(httpx, "stream", _fake_stream({url: (200, "application/pdf", b"%PDF-new")}))
+    res = fetch_datasheet(url, tmp_path)
+    assert res["status"] == "incomplete"
+    assert "read-only" in res["reason"]
+    assert [p.name for p in tmp_path.iterdir()] == ["ds.pdf"]
+    assert (tmp_path / "ds.pdf").read_bytes() == b"%PDF-kept"

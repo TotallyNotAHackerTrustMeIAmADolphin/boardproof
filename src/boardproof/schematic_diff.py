@@ -272,9 +272,10 @@ def _check_revision(revision: str) -> str:
     return revision
 
 
-def materialise(project_dir: Path, revision: str, dest: Path) -> None:
+def materialise(project_dir: Path, revision: str, dest: Path) -> str:
     """Rebuild the project folder ``project_dir`` as it was at ``revision`` into the empty ``dest``: every ``.kicad_sch``
-    below it, and the ``.kicad_pro`` and the two library tables beside the root. Read from the object database only."""
+    below it, and the ``.kicad_pro`` and the two library tables beside the root. Read from the object database only.
+    Returns the commit that was read."""
     try:
         sha = _git(project_dir, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}").decode().strip()
     except _GitError as exc:
@@ -315,6 +316,7 @@ def materialise(project_dir: Path, revision: str, dest: Path) -> None:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
+    return sha
 
 
 # ------------------------------------------------------------------------------------------ states
@@ -327,6 +329,7 @@ class _State:
         self.root: Path | None = None  # the root sheet file the netlist is read from
         self.scratch = False
         self.problems: list[str] = []
+        self.commit = ""  # the commit a git state was read from
 
     @property
     def loaded(self) -> bool:
@@ -334,6 +337,8 @@ class _State:
 
     def report(self) -> dict[str, Any]:
         out: dict[str, Any] = {"label": self.label, "source": self.source, "loaded": self.loaded}
+        if self.commit:
+            out["commit"] = self.commit[:12]
         if self.tree is not None:
             out.update(root=self.tree.rel(self.root) if self.root else "", sheets=len(self.tree.files))
         if self.problems:
@@ -362,7 +367,7 @@ def _load(label: str, path: str, root_sch: str | None, revision: str | None, scr
         dest = scratch_dir / label
         dest.mkdir(parents=True)
         try:
-            materialise(project_dir, revision, dest)
+            state.commit = materialise(project_dir, revision, dest)
         except _GitError as exc:
             state.problems.append(str(exc))
             return state

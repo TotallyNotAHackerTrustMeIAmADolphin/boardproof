@@ -514,6 +514,7 @@ NON_KICAD_RAW = {
     ("verify_board.py", "pin_baseline_file"): "the rule baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)",
     ("rung_runner.py", "_write_json"): "run records (JSON) in the ladder's own run directory",
     ("sourcing/jlcpcb_basic.py", "write_index"): "the JLCPCB parts index (JSON), not a KiCad file",
+    ("sourcing/datasheet.py", "_fetch_pdf_url"): "moves a downloaded datasheet from its temporary .part file to its name in the caller's output_dir; the name always ends in .pdf, never a KiCad file (issue 763)",
     ("toolsets/routing.py", "_patch_dsn_with_pair_rules"): "the router's scratch DSN (Specctra text) in the trial copy directory, never a KiCad file (issue 212)",
     ("_png_worker.py", "main"): "diagnostic PNG raster written into the child process's own temp dir (issue 104)",
     ("_png_crop_worker.py", "main"): "datasheet page-image PNG written into the child process's own temp dir (issue 105)",

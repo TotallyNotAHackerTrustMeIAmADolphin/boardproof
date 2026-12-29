@@ -2,11 +2,11 @@
 
 Covers:
 * Unit behavior of ``boardproof.read_from`` (path resolution, short sha256,
-  scratch-copy flag, missing/directory handling, pre-call capture, sync/async).
+  missing/directory handling, pre-call capture, sync/async).
 * Every single registered MCP tool (core + all lazy toolsets): every tool must
   either be wrapped by ``read_from`` or explicitly classified as non-reporting,
   so no new reporting tool can slip through without it.
-* End-to-end MCP call verification for single-file, scratch-copy, and
+* End-to-end MCP call verification for single-file and
   multi-file reporting tools.
 """
 
@@ -238,10 +238,6 @@ def test_file_entry_resolves_path_and_hashes_content(tmp_path: Path, monkeypatch
 
     entry = read_from.file_entry("sample.bin")
     assert entry == {"path": str(target.resolve()), "sha256": _sha12(payload)}
-    assert "copy" not in entry
-
-    copy_entry = read_from.file_entry("sample.bin", is_copy=True)
-    assert copy_entry == {"path": str(target.resolve()), "sha256": _sha12(payload), "copy": True}
 
 
 def test_file_entry_returns_none_hash_for_missing_or_directory(tmp_path: Path) -> None:
@@ -296,7 +292,7 @@ def test_wrap_tool_captures_sha_before_call_and_preserves_signature(tmp_path: Pa
 
     out = wrapped(str(sample_file))
     assert out["ok"] is True
-    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before")}
+    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before"), "changed": True}
 
 
 def test_wrap_tool_async_and_non_dict_and_existing_key(tmp_path: Path) -> None:
@@ -309,7 +305,7 @@ def test_wrap_tool_async_and_non_dict_and_existing_key(tmp_path: Path) -> None:
 
     wrapped_async = read_from.wrap_tool(async_tool, name="async_tool", annotations={"readOnlyHint": True})
     out = asyncio.run(wrapped_async(str(sample_file)))
-    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before-async")}
+    assert out["read_from"] == {"path": str(sample_file.resolve()), "sha256": _sha12(b"before-async"), "changed": True}
 
     # Empty/None path arg yields no read_from key at all.
     def maybe_path(pcb_path: str | None = None) -> dict:
@@ -365,6 +361,90 @@ def test_snapshot_covers_additional_input_path_args(tmp_path: Path) -> None:
         ]
 
 
+def test_a_file_changed_during_the_call_is_marked(tmp_path: Path) -> None:
+    target = tmp_path / "sample.bin"
+    target.write_bytes(b"before")
+
+    def reads_after_an_edit(pcb_path: str) -> dict:
+        target.write_bytes(b"after")
+        return {"seen": target.read_bytes().decode()}
+
+    wrapped = read_from.wrap_tool(reads_after_an_edit, name="t", annotations={"readOnlyHint": True})
+    assert wrapped(str(target))["read_from"] == {"path": str(target.resolve()), "sha256": _sha12(b"before"), "changed": True}
+
+
+def test_a_path_the_system_refuses_still_reaches_the_tool(tmp_path: Path) -> None:
+    def refuses(pcb_path: str) -> dict:
+        return {"status": "incomplete"}
+
+    wrapped = read_from.wrap_tool(refuses, name="t", annotations={"readOnlyHint": True})
+    out = wrapped("bad\x00name")
+    assert out["status"] == "incomplete"
+    assert out["read_from"]["sha256"] is None
+
+
+def test_the_rule_baseline_file_is_named() -> None:
+    assert [e["path"] for e in read_from.snapshot({"pcb_path": "/x/a.bin", "baseline": "/x/b.bin"})] == ["/x/a.bin", "/x/b.bin"]
+
+
+def test_a_git_state_is_named_by_the_commit_the_tool_read(tmp_path: Path) -> None:
+    for name in ("a", "root", "ignored"):
+        (tmp_path / name).write_bytes(name.encode())
+
+    def diff_schematic(before: str, after: str | None = None, before_revision: str | None = None,
+                       after_revision: str | None = None, root_sch: str | None = None,
+                       after_root_sch: str | None = None) -> dict:
+        return {"states": [{"label": "before", "commit": "1" * 12}, {"label": "after", "commit": "2" * 12}]}
+
+    wrapped = read_from.wrap_tool(diff_schematic, name="diff_schematic", annotations={"readOnlyHint": True})
+    out = wrapped(str(tmp_path / "a"), before_revision="HEAD~1", after_revision="HEAD",
+                  root_sch=str(tmp_path / "root"), after_root_sch=str(tmp_path / "ignored"))["read_from"]
+    assert [(Path(e["path"]).name, e["sha256"], e["commit"]) for e in out] == [
+        ("root", None, "111111111111,222222222222"), ("a", None, "111111111111,222222222222")
+    ]
+
+
+def test_a_parameter_that_takes_no_string_names_no_file() -> None:
+    def compare(baseline: dict, current: dict) -> dict:
+        return {}
+
+    assert read_from.wrap_tool(compare, name="compare", annotations={"readOnlyHint": True}) is compare
+
+
+def test_a_writing_tool_is_not_wrapped() -> None:
+    def writes(pcb_path: str) -> dict:
+        return {}
+
+    assert read_from.wrap_tool(writes, name="writes", annotations={"readOnlyHint": False}) is writes
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ({"before_revision": "HEAD~1", "after_revision": "HEAD"}, [("a", False, "HEAD~1,HEAD")]),
+        ({"before_revision": "HEAD~1"}, [("a", True, "HEAD~1")]),
+        ({"after": "b", "before_revision": "HEAD~1"}, [("a", False, "HEAD~1"), ("b", True, None)]),
+    ],
+    ids=["two_revisions", "revision_against_working", "two_paths"],
+)
+def test_a_state_read_from_git_is_not_given_the_working_files_hash(tmp_path: Path, arguments: dict, expected: list) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name).write_bytes(name.encode())
+
+    def diff_schematic(before: str, after: str | None = None, before_revision: str | None = None,
+                       after_revision: str | None = None) -> dict:
+        return {}
+
+    wrapped = read_from.wrap_tool(diff_schematic, name="diff_schematic", annotations={"readOnlyHint": True})
+    given = dict(arguments, before=str(tmp_path / "a"))
+    if "after" in given:
+        given["after"] = str(tmp_path / given["after"])
+    out = wrapped(**given)["read_from"]
+    entries = out if isinstance(out, list) else [out]
+    assert [(Path(e["path"]).name, e["sha256"] is not None, e.get("revision")) for e in entries] == expected
+    assert not any("changed" in e for e in entries)
+
+
 # --------------------------------------------------------------------------- full registry coverage
 
 
@@ -404,18 +484,9 @@ def test_every_registered_tool_is_wrapped_or_explicitly_classified() -> None:
     assert wrapped | unwrapped == registered
 
 
-def test_all_scratch_copy_and_extra_reporting_tools_are_marked() -> None:
+def test_all_extra_reporting_tools_are_wrapped() -> None:
     mcp, tools = _load_full_server()
     registered = {t.name for t in tools}
-
-    for name in ("diff_schematic", "check_project", "run_pre_order_check"):
-        assert name in read_from.SCRATCH_COPY_TOOLS, f"{name} must be in SCRATCH_COPY_TOOLS"
-
-    for name in sorted(read_from.SCRATCH_COPY_TOOLS):
-        assert name in registered, f"unknown SCRATCH_COPY_TOOLS entry: {name}"
-        entry = mcp._tool_manager.get_tool(name)  # type: ignore[attr-defined]
-        assert getattr(entry.fn, "_read_from_wrapped", False), f"{name} not wrapped"
-        assert getattr(entry.fn, "_read_from_is_copy", False), f"{name} missing copy marker"
 
     for name in sorted(read_from.EXTRA_REPORTING_TOOLS):
         assert name in registered, f"unknown EXTRA_REPORTING_TOOLS entry: {name}"
@@ -461,24 +532,24 @@ def test_mcp_calls_attach_read_from_for_gate_drc_erc_render_and_compare(tmp_path
 
     v, drc, erc, ren, cmp, diff_sch, chk, spice, pre = (_parse_call_result(r) for r in asyncio.run(_run()))
 
-    assert v["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True}
+    assert v["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert drc["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert erc["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None}
-    assert ren["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True}
+    assert ren["read_from"] == {"path": str(missing_pcb.resolve()), "sha256": None}
     assert cmp["read_from"] == [
         {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a")},
         {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b")},
     ]
     assert diff_sch["read_from"] == [
-        {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a"), "copy": True},
-        {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b"), "copy": True},
+        {"path": str(file_a.resolve()), "sha256": _sha12(b"board-a")},
+        {"path": str(file_b.resolve()), "sha256": _sha12(b"board-b")},
     ]
-    assert chk["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None, "copy": True}
+    assert chk["read_from"] == {"path": str(missing_sch.resolve()), "sha256": None}
     assert spice["read_from"] == [
-        {"path": str(missing_sch.resolve()), "sha256": None, "copy": True},
-        {"path": str(spice_file.resolve()), "sha256": _sha12(b"* spice\n"), "copy": True},
+        {"path": str(missing_sch.resolve()), "sha256": None},
+        {"path": str(spice_file.resolve()), "sha256": _sha12(b"* spice\n")},
     ]
     assert pre["read_from"] == [
-        {"path": str(missing_pcb.resolve()), "sha256": None, "copy": True},
-        {"path": str(missing_sch.resolve()), "sha256": None, "copy": True},
+        {"path": str(missing_pcb.resolve()), "sha256": None},
+        {"path": str(missing_sch.resolve()), "sha256": None},
     ]
