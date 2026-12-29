@@ -230,6 +230,7 @@ def _problem(library_name: str, library_dir: str, names: Any) -> str | None:
     return footprint_courtyard._library_problem(library_name, library_dir) or _names_problem(names)
 
 
+@checkpoint.reads_before_issue
 def propose_courtyard_rewrite(
     pcb_path: str | Path,
     footprints: list[str],
@@ -531,6 +532,7 @@ def _board_digest(plan: dict) -> str:
     return hashlib.sha256(repr([(e["index"], e["courtyard_layer"], e["courtyard_after"]) for e in plan["rewrite"]]).encode()).hexdigest()
 
 
+@checkpoint.reads_before_issue
 def propose_board_courtyard_rewrite(pcb_path: str | Path, references: list[str], output_dir: str | Path | None = None) -> dict:
     """Dry run: per named footprint the courtyard before and after. Writes nothing."""
     src = Path(pcb_path)

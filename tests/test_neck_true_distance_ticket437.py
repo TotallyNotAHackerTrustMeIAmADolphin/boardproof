@@ -13,7 +13,7 @@ import pytest
 
 from boardproof import rung_backends
 
-from tests.test_neck_pad_limits_ticket29 import _footprint
+from tests.test_neck_pad_limits_ticket29 import COUNTED, _footprint
 from tests._fixture_copy import copy_fixture
 from tests.test_neck_pad_entry_protocol6 import BOARD_NAME, RUNG1
 from tests.test_neck_pad_entry_protocol6 import _by_width, _classify
@@ -42,11 +42,11 @@ def test_a_45_degree_entry_uses_the_true_edge_distance(board):
     assert _by_width(_classify(board)) == [(0.15, "fail", "not_forced_by_pad_geometry")]
 
 
-def test_a_45_degree_entry_with_a_truly_close_neighbour_stays_forced(board):
+def test_a_45_degree_entry_with_a_truly_close_neighbour_stays_counted(board):
     """Control: the neighbour touching the contact edge (true distance 0.02 mm): 0.707 + 2 (0.02 - 0.2)
-    = 0.347 < 0.4, forced."""
+    = 0.347 < 0.4, counted by the formula."""
     _diagonal(board, '(pad "2" smd rect (at 0 0.22) (size 0.2 0.2) (layers "F.Cu") (net 8 "GND"))')
-    assert _by_width(_classify(board)) == [(0.15, "necked", "forced_neck")]
+    assert _by_width(_classify(board)) == COUNTED
 
 
 def test_crossing_rectangles_with_no_corner_inside_have_distance_zero():

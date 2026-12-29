@@ -859,6 +859,7 @@ def _default_output_dir(pcb_path: Path) -> Path:
     return checkpoint.default_output_dir(pcb_path, "_outlined")
 
 
+@checkpoint.reads_before_issue
 def propose_board_outline(
     pcb_path: str | Path,
     outline: dict,

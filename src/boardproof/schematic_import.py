@@ -296,8 +296,10 @@ def _netlist_components(tree: Any) -> list[dict]:
             for field in (c for c in block.children if c.name == "field"):
                 atoms = [str(a.value) for a in field.children if a.is_atom]
                 fields[first(field, "name")] = atoms[0] if atoms else ""
+        libsource = next((c for c in comp.children if c.name == "libsource"), None)
         out.append(
             {
+                "part": first(libsource, "part") if libsource is not None else "",
                 "reference": first(comp, "ref"),
                 "value": first(comp, "value"),
                 "tstamps": first(comp, "tstamps"),
@@ -1980,6 +1982,7 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
     return out
 
 
+@checkpoint.reads_before_issue
 def propose_schematic_import(
     pcb_path: str | Path,
     schematic_path: str | Path | None = None,
@@ -2008,6 +2011,7 @@ def propose_schematic_import(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(sch)
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     if columns < 1 or spacing <= 0:

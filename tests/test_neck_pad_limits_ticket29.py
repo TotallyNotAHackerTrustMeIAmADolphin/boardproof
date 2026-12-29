@@ -25,6 +25,9 @@ def board(tmp_path):
 
 CONTACT = '(pad "1" smd rect (at 0 0) (size 0.8 0.2) (layers "F.Cu") (net 1 "+3V3"))'
 TRACK = [((120.0, 120.0), (119.0, 120.0), 0.15)]
+# The pad formula counts the neighbour, and the contact's other side is open, so nothing proves the neck (issue 768).
+# A neighbour the formula does not count gives not_forced_by_pad_geometry instead.
+COUNTED = [(0.15, "fail", "not_proven_forced")]
 
 
 def _footprint(board_path: Path, *neighbours: str, track=TRACK):
@@ -36,11 +39,11 @@ def _footprint(board_path: Path, *neighbours: str, track=TRACK):
     _add(board_path, track)
 
 
-def test_a_rect_neighbour_beside_the_contact_forces_the_neck(board):
+def test_a_rect_neighbour_beside_the_contact_is_counted(board):
     """Control for the two item-4 cases: a GND rect whose copper reaches y = 120.25 (gap 0.15 mm):
-    0.2 + 2 (0.15 - 0.2) = 0.1 < 0.4, forced."""
+    0.2 + 2 (0.15 - 0.2) = 0.1 < 0.4, counted."""
     _footprint(board, '(pad "2" smd rect (at 0 0.4) (size 0.8 0.3) (layers "F.Cu") (net 8 "GND"))')
-    assert _by_width(_classify(board)) == [(0.15, "necked", "forced_neck")]
+    assert _by_width(_classify(board)) == COUNTED
 
 
 def test_an_npth_hole_without_a_copper_ring_is_not_a_neighbour(board):
@@ -52,7 +55,7 @@ def test_an_npth_hole_without_a_copper_ring_is_not_a_neighbour(board):
 
 def test_an_npth_pad_with_a_copper_ring_is_a_neighbour(board):
     _footprint(board, '(pad "" np_thru_hole circle (at 0 0.4) (size 0.3 0.3) (drill 0.2) (layers "*.Cu" "*.Mask"))')
-    assert _by_width(_classify(board)) == [(0.15, "necked", "forced_neck")]
+    assert _by_width(_classify(board)) == COUNTED
 
 
 def test_a_custom_neighbour_is_judged_by_its_anchor_only(board):
@@ -83,18 +86,18 @@ def test_a_far_unreadable_pad_does_not_stop_the_judgement(board):
 # --- review follow-ups F2, F4, F5 -------------------------------------------------------------------
 
 
-def test_an_npth_rect_the_size_of_its_drill_keeps_copper_and_forces_the_neck(board):
+def test_an_npth_rect_the_size_of_its_drill_keeps_copper_and_is_counted(board):
     """F2: KiCad PAD::IsOnCopperLayer drops the copper of an NPTH pad only for a circle or an oval;
     a rect NPTH pad keeps it, so it stays a neighbour."""
     _footprint(board, '(pad "" np_thru_hole rect (at 0 0.4) (size 0.3 0.3) (drill 0.3) (layers "*.Cu" "*.Mask"))')
-    assert _by_width(_classify(board)) == [(0.15, "necked", "forced_neck")]
+    assert _by_width(_classify(board)) == COUNTED
 
 
-def test_an_npth_oval_with_a_drill_offset_keeps_copper_and_forces_the_neck(board):
+def test_an_npth_oval_with_a_drill_offset_keeps_copper_and_is_counted(board):
     """F2: with a drill offset KiCad keeps the NPTH pad's copper, even when it is no larger than the drill."""
     _footprint(board, '(pad "" np_thru_hole oval (at 0 0.4) (size 0.3 0.3) (drill oval 0.3 0.3 (offset 0.01 0)) '
                       '(layers "*.Cu" "*.Mask"))')
-    assert _by_width(_classify(board)) == [(0.15, "necked", "forced_neck")]
+    assert _by_width(_classify(board)) == COUNTED
 
 
 def test_a_trapezoid_reach_bound_includes_its_rect_delta(board):

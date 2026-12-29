@@ -33,6 +33,15 @@ FOREIGN = "for another propose/confirm pair"
 OTHER_CODE = "names other boardproof code"
 
 
+def _issue(pending, board, payload, *, extra_files=()):
+    """``pending.issue`` as a propose function calls it: the project and the files are hashed first."""
+    with checkpoint.reading():
+        checkpoint.mark_read(board)
+        for extra in extra_files:
+            checkpoint.mark_file(extra)
+        return pending.issue(board, payload, extra_files=extra_files)
+
+
 @pytest.fixture
 def board(tmp_path: Path) -> Path:
     copy_fixture(GOLDEN_DIR, tmp_path / "proj")
@@ -56,7 +65,7 @@ def _reason(pending: checkpoint.Pending, token: str, board: Path) -> str:
 def test_an_expired_token_is_told_from_one_never_issued(board: Path) -> None:
     clock = _Clock()
     pending = checkpoint.Pending(clock=clock)
-    token = pending.issue(board, {})
+    token = _issue(pending, board, {})
     clock.now += checkpoint.TTL_SECONDS
     expired = _reason(pending, token, board)
     assert EXPIRED in expired and "60 minutes" in expired and NEVER not in expired
@@ -68,26 +77,26 @@ def test_an_expired_token_is_told_from_one_never_issued(board: Path) -> None:
 def test_a_spent_and_a_pushed_out_token_are_closed_not_unknown(board: Path) -> None:
     clock = _Clock()
     pending = checkpoint.Pending(clock=clock, max_entries=1)
-    spent = pending.issue(board, {})
+    spent = _issue(pending, board, {})
     pending.spend(spent)
     assert CLOSED in _reason(pending, spent, board)
-    oldest = pending.issue(board, {})
+    oldest = _issue(pending, board, {})
     clock.now += 1
-    pending.issue(board, {})
+    _issue(pending, board, {})
     clock.now += 1
-    pending.issue(board, {})
+    _issue(pending, board, {})
     assert CLOSED in _reason(pending, oldest, board)
 
 
 def test_a_token_of_another_pair_is_named_so(board: Path) -> None:
     clock = _Clock()
-    token = checkpoint.Pending(clock=clock).issue(board, {})
+    token = _issue(checkpoint.Pending(clock=clock), board, {})
     assert FOREIGN in _reason(checkpoint.Pending(clock=clock), token, board)
 
 
 def test_a_token_of_other_server_code_is_refused_with_that_reason(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
-    token = pending.issue(board, {})
+    token = _issue(pending, board, {})
     assert token.endswith(f"-c{checkpoint.CODE}")
     other = "0" * 8 if checkpoint.CODE != "0" * 8 else "1" * 8
     reason = _reason(pending, token[:-8] + other, board)
@@ -106,7 +115,7 @@ def test_the_code_fingerprint_follows_the_source_files_only(tmp_path: Path) -> N
 
 
 def test_a_restarted_process_says_it_never_issued_the_token(board: Path) -> None:
-    token = checkpoint.Pending(clock=_Clock()).issue(board, {})
+    token = _issue(checkpoint.Pending(clock=_Clock()), board, {})
     code = (
         "import sys; from boardproof import checkpoint as c; "
         "print(c.Pending(clock=lambda: 0).claim(sys.argv[1], sys.argv[2], drift_reason='x')[1]['reason'])"
@@ -221,15 +230,15 @@ def test_the_copilot_propose_registers_its_token(monkeypatch) -> None:
 def test_a_closed_token_past_its_age_is_not_blamed_on_the_age(board: Path) -> None:
     clock = _Clock()
     pending = checkpoint.Pending(clock=clock, max_entries=1)
-    spent = pending.issue(board, {})
+    spent = _issue(pending, board, {})
     pending.spend(spent)
-    drifted = pending.issue(board, {}, extra_files=[board.parent / "outside.txt"])
+    drifted = _issue(pending, board, {}, extra_files=[board.parent / "outside.txt"])
     (board.parent / "outside.txt").write_text("changed")
     assert pending.claim(drifted, board, drift_reason="drift")[1]["reason"] == "drift"
-    pushed = pending.issue(board, {})
+    pushed = _issue(pending, board, {})
     for _ in range(2):
         clock.now += 1
-        pending.issue(board, {})
+        _issue(pending, board, {})
     clock.now += checkpoint.TTL_SECONDS
     for token in (spent, drifted, pushed):
         reason = _reason(pending, token, board)

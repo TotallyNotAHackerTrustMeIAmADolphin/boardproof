@@ -22,7 +22,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, edge_loops, pour_step, raw_geometry, spec_check, write_layer, zone_refill
+from boardproof import board_groups, checkpoint, edge_loops, pour_step, raw_geometry, spec_check, write_layer, zone_refill
 from boardproof import zone_outline_edit as zo
 
 _Refusal = zo._Refusal
@@ -363,6 +363,7 @@ def _plan(root: Any, add: list[dict], merge: list[dict]) -> list[dict]:
     return plan
 
 
+@checkpoint.reads_before_issue
 def propose_add_or_merge_zones(
     pcb_path: str | Path, add: list[dict] | None = None, merge: list[dict] | None = None, output_dir: str | Path | None = None,
 ) -> dict:

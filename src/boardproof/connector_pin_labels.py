@@ -7,6 +7,9 @@
   number, never by order or position. The text is the schematic pin name; a generic one (``Pin_1``, ``P1``,
   ``1``, none) is replaced by the net name without its sheet path. A net KiCad named itself (``Net-(...)``,
   ``unconnected-(...)``) names nothing, so that pin gets no label and is listed.
+* **Or the caller's map.** With ``pin_map`` (issue 769) the text is the caller's, and a pin gets it only when its net is
+  the expected one; ``through`` names one series resistor to that net (``_through``). Every other pin of a mapped
+  connector, and every mapped pin that fails, is listed in ``refused`` and its earlier label stays, unchecked.
 * **Disagreement refuses the connector.** Reference, symbol link, library footprint, the net of every pad and
   the pin name stored on a copper pad must be there and be what the netlist says; one difference refuses the whole
   connector, and none of its labels is touched. A numbered pad without a net and without a pin is only listed.
@@ -45,7 +48,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon, box
 
-from boardproof import checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, kicad_cli, raw_geometry, silk_minimums, silk_overlap, write_layer
+from boardproof import checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, kicad_cli, raw_geometry, silk_minimums, silk_overlap, spec_check, write_layer
 from boardproof import schematic_import as si
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.board_rules import read_board_project_rules
@@ -110,6 +113,7 @@ def _read_schematic(sch: Path, exporter: Any) -> dict:
         c.reference: {
             "footprint": c.footprint,
             "paths": {(records[c.reference]["sheet_tstamps"] or "/").rstrip("/") + "/" + u for u in records[c.reference]["uuids"]},
+            **{key: records[c.reference][key] for key in ("part", "value", "dnp", "variants")},
         }
         for c in netlist.components
     }
@@ -122,6 +126,111 @@ def _read_schematic(sch: Path, exporter: Any) -> dict:
                 raise _Refused(f"the netlist names pin {node.reference}.{node.pin} {name!r}, not in KiCad 10's <name>_<number> form")
             pins.setdefault(node.reference, {}).setdefault(str(node.pin), []).append((net.name, name.removesuffix(suffix)))
     return {"components": components, "pins": pins}
+
+
+# --- the caller's map ----------------------------------------------------------------------------
+
+_MAP_ITEM = {
+    "reference": spec_check.need(spec_check.text), "pin": spec_check.need(spec_check.text), "label": spec_check.need(spec_check.text),
+    "net": spec_check.need(spec_check.string), "through": spec_check.may(spec_check.text),
+}  # fmt: skip
+_RESISTOR_PARTS = {"R", "R_US", "R_Small", "R_Small_US"}
+_RESISTANCE = re.compile(r"(?!0\d)(\d+([.,]\d+)?\s*[RrkKMG]?|\d+[RrkKM]\d+)\s*(\u03a9|\u2126|[Oo]hm)?")
+
+
+def _read_map(pin_map: Any) -> dict[str, dict[str, dict]]:
+    """``{reference: {pin: item}}`` of the caller's list; raises ``ValueError`` on anything but the documented form."""
+    if bad := spec_check.problems(pin_map, _MAP_ITEM, "pin_map"):
+        raise ValueError(bad)
+    out: dict[str, dict[str, dict]] = {}
+    for i, item in enumerate(pin_map):
+        text = item["label"]
+        # printable ASCII only: the character widths of _text_extent are measured for it
+        if not (text.isascii() and text.isprintable() and text == text.strip()) or "${" in text or "@{" in text:
+            raise ValueError(f"pin_map[{i}]: the label must be printable ASCII without blanks at its ends and without a text variable: {text!r}")
+        pins = out.setdefault(item["reference"], {})
+        if item["pin"] in pins:
+            raise ValueError(f"pin_map names pin {item['pin']} of {item['reference']} twice")
+        pins[item["pin"]] = dict(item)
+    return out
+
+
+def _copper_pads(fps: list[Any], table: dict[int, str]) -> list[tuple[int, str, str]]:
+    """``(footprint index, pad number, net)`` of every pad on copper."""
+    return [
+        (i, str(pad.values[0]) if pad.values else "", raw_geometry.net_name(pad, table) or "")
+        for i, fp in enumerate(fps) for pad in _kids(fp, "pad") if raw_geometry.is_on_copper(pad)
+    ]  # fmt: skip
+
+
+def _through(ref: str, pin: str, item: dict, net: str, sch: dict, fps: list[Any], by_ref: dict, table: dict[int, str]) -> tuple[dict | None, str]:
+    """Whether the resistor ``item["through"]`` alone leads from pin ``ref``.``pin`` on ``net`` to the expected net:
+    ``(what was traced, "")`` or ``(None, why it is not proven)``."""
+    res, want = item["through"], item["net"]
+    comp, pins = sch["components"].get(res), sch["pins"].get(res, {})
+    if comp is None:
+        return None, f"the schematic has no part {res}"
+    if comp.get("part") not in _RESISTOR_PARTS or set(pins) != {"1", "2"} or any(len(v) != 1 for v in pins.values()):
+        return None, f"{res} is not a resistor symbol with the two pins 1 and 2 (one of {', '.join(sorted(_RESISTOR_PARTS))})"
+    if not _RESISTANCE.fullmatch(comp.get("value", "")):
+        return None, f"the value {comp.get('value', '')!r} of {res} is not a plain resistance"
+    if comp.get("dnp") is not False or comp.get("variants") is not False:
+        return None, f"{res} is marked do-not-populate or has design variants"
+    why = _disagreements(res, [fps[i] for i in by_ref.get(res, [])], sch, table)
+    if why:
+        return None, f"{res} differs between board and schematic: {'; '.join(why)}"
+    fp = fps[by_ref[res][0]]
+    if any("dnp" in [str(v) for v in c.values] for c in _kids(fp, "attr")):
+        return None, f"the footprint of {res} is marked do-not-populate"
+    near = [p for p in ("1", "2") if pins[p][0][0] == net]
+    if not net or net.startswith("unconnected-(") or len(near) != 1:
+        return None, f"{res} does not have exactly one pin on the pin's net {net!r}"
+    far = pins["2" if near[0] == "1" else "1"][0][0]
+    if far != want:
+        return None, f"{res} leads to {far!r}, not to {want!r}"
+    members = {(r, p) for r, entries in sch["pins"].items() for p, nets in entries.items() if any(n == net for n, _ in nets)}
+    here = {(by_ref[ref][0], pin), (by_ref[res][0], near[0])}
+    on_board = {(i, number) for i, number, n in _copper_pads(fps, table) if n == net}
+    if members != {(ref, pin), (res, near[0])} or on_board != here:
+        return None, f"{res} is not proven in series: the net {net!r} holds more than pin {pin} of {ref} and pin {near[0]} of {res}"
+    return {"reference": res, "value": comp["value"], "pin_net": net}, ""
+
+
+def _check_map(ref: str, wanted: dict[str, dict], sch: dict, fps: list[Any], by_ref: dict, table: dict[int, str]) -> tuple[dict, dict]:
+    """The mapped connector ``ref`` pin by pin: ``({pin: (label, expected net, traced or None)}, {pin: why not})``. Every pin of
+    the map, of the schematic and of the footprint's copper pads is in one of the two."""
+    pads = _copper_pads(fps, table)
+    nets: dict[str, set[str]] = {}
+    for i, number, net in pads:
+        if number and i in by_ref.get(ref, []):
+            nets.setdefault(number, set()).add(net)
+    pins = sch["pins"].get(ref, {})
+    good: dict[str, tuple] = {}
+    bad: dict[str, str] = {}
+    for n in sorted({*nets, *pins, *wanted}, key=si._natural_key):
+        item = wanted.get(n)
+        if item is None:
+            bad[n] = "the map does not name this pin"
+        elif n not in nets:
+            bad[n] = "the board has no copper pad with this number on the part"
+        elif n not in pins:
+            bad[n] = "the schematic has no pin with this number"
+        elif len(pins[n]) != 1:
+            bad[n] = f"the netlist lists this pin {len(pins[n])} times"
+        else:
+            net, want, traced = pins[n][0][0], item["net"], None
+            unused = net.startswith("unconnected-(") and all(not b or b.startswith("unconnected-(") for b in nets[n])
+            same = nets[n] == {net}
+            if "through" in item:
+                traced, why = _through(ref, n, item, net, sch, fps, by_ref, table) if same and len(by_ref[ref]) == 1 else (None, "board and schematic do not agree on the pin's net")
+                if traced is None:
+                    bad[n] = f"not traced through {item['through']}: {why}"
+                    continue
+            elif not (unused if not want else same and net == want):
+                bad[n] = f"the map expects {f'net {want!r}' if want else 'an open pin'}; the board has {sorted(nets[n])}, the schematic {net!r}"
+                continue
+            good[n] = (item["label"], want, traced)
+    return good, bad
 
 
 # --- the board --------------------------------------------------------------------------------------
@@ -298,8 +407,18 @@ _TEXTS = {"gr_text", "gr_text_box", "fp_text", "fp_text_box", "property"}
 def _mask_margin(*nodes: Any) -> float:
     """The largest solder mask margin that one of ``nodes`` sets, never below 0: a pad, its footprint and the board setup, or
     a graphic and the board setup. KiCad takes the innermost one; the largest can only keep a label further away."""
+    return max([0.0, *_mask_margins(nodes)])
+
+
+def _mask_margins(nodes: tuple) -> list[float]:
     found = [c for n in nodes if n is not None for tag in ("solder_mask_margin", "pad_to_mask_clearance") for c in _kids(n, tag)]
-    return max([0.0, *(raw_geometry.num(c.values[0], c.name) for c in found)])
+    return [raw_geometry.num(c.values[0], c.name) for c in found]
+
+
+def effective_mask_margin(*nodes: Any) -> float:
+    """The margin KiCad plots: the first of ``nodes`` (innermost first: pad, footprint, board setup) that sets one that is
+    not 0; a margin of 0 counts as not set (kicad-cli 10.0.9, GitHub issue 740)."""
+    return next((value for value in _mask_margins(nodes) if value), 0.0)
 
 
 def _side_view(root: Any, side: str, skip: set[str], pcb: Path | None = None) -> dict:
@@ -555,9 +674,11 @@ def _select(root: Any, refs: list[str]) -> tuple[list[str], list[str]]:
     return [n for n in names if n in chosen], [r for r, found in hits.items() if not found]
 
 
-def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float, thickness: float, pcb: Path | None = None) -> dict:
+def _plan(root: Any, sch: dict, refs: list[str] | None, clearance: float, height: float, thickness: float, pcb: Path | None = None,
+          wanted: dict | None = None) -> dict:
     """Every label of the chosen connectors: ``labels`` (action new, updated or kept), ``removed``, ``not_labelled``
-    and ``refused``. The board is only read; ``pcb`` is its file (``_side_view``)."""
+    and ``refused``. The board is only read; ``pcb`` is its file (``_side_view``). ``wanted``, the caller's map
+    (``_read_map``), takes the place of ``refs``."""
     try:
         board = copper_edge._board_area(root).buffer(-clearance - copper_edge._SLACK)
     except ValueError as exc:
@@ -576,32 +697,48 @@ def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float
     owned = _owned(root)
     members = {str(v) for g in _kids(root, "group") for m in _kids(g, "members") for v in m.values}
     frozen = {u: "locked" if _locked(n) else "in a group" for u, n in owned.items() if _locked(n) or u in members}
-    chosen, unknown = _select(root, refs)
+    if wanted is None:
+        chosen, unknown = _select(root, refs)
+    else:
+        chosen, unknown = sorted(set(wanted) & set(by_ref), key=si._natural_key), sorted(set(wanted) - set(by_ref), key=si._natural_key)
     out: dict[str, list] = {"labels": [], "removed": [], "not_labelled": [], "refused": []}
     for ref in unknown:
-        out["refused"].append({"reference": ref, "reasons": ["no footprint on the board matches"]})
+        named = {"pads": sorted(wanted[ref], key=si._natural_key)} if wanted else {}
+        out["refused"].append({"reference": ref, "reasons": ["no footprint on the board matches"], **named})
 
     accepted: list[dict] = []
+    pin_refusals: list[dict] = []
     for ref in chosen:
         index = by_ref[ref][0]
         why, link = _disagreements(ref, [fps[i] for i in by_ref[ref]], sch, table), _link(fps[index])
         if not why and links[link] > 1:
             why = [f"{links[link]} footprints have this symbol link, so their labels could not be told apart"]
+        good, bad = _check_map(ref, wanted[ref], sch, fps, by_ref, table) if wanted else ({}, {})
         if why:
+            why += [f"pin {n}: {reason}" for n, reason in bad.items()]
             stale = [u for u in owned if link and u[:24] == _uid(link, "")[:24]]
             entry = {"reference": ref, "reasons": why}
             out["refused"].append({**entry, "existing_labels_not_checked": len(stale)} if stale else entry)
             continue
         accepted.append({"ref": ref, "index": index, "link": link, "prefix": _uid(link, "")[:24], "side": raw_geometry._side(fps[index]),
-                         "angle": raw_geometry.at_of(fps[index], ref)[2]})  # fmt: skip
+                         "angle": raw_geometry.at_of(fps[index], ref)[2], "map": good if wanted else None, "held": set()})  # fmt: skip
+        for number, reason in bad.items():
+            uid = _uid(link, number)
+            if uid in owned:  # nothing about this pin is proven, so its earlier label is neither changed nor removed
+                accepted[-1]["held"].add(uid)
+                reason += f"; its earlier label {_label_text(owned[uid])!r} stays, unchecked"
+            pin_refusals.append({"reference": ref, "pad": number, "reasons": [reason]})
 
     alive = {_uid(link, "")[:24] for link in links if link}
     orphans = {u for u in owned if u[:24] not in alive}
     # a connector that was refused or lost its link may be the one an orphan belongs to: then the orphan stays and is listed
     unsure = bool(out["refused"]) or any(not _link(fp) and raw_geometry.reference_of(fp) in sch["components"] for fp in fps)
     owners = _owners(root, fps, {u: owned[u] for u in orphans}, {c["index"] for c in accepted}, sch, table)
-    leaving = set() if unsure else {u for u in orphans if u[:24] not in owners}
-    planned = {u for u in owned if u[:24] in {c["prefix"] for c in accepted}} | leaving
+    out["refused"] += pin_refusals  # after ``unsure``: a refused pin holds only the orphans that may be its own
+    held_numbers = {_uid("", r["pad"])[24:] for r in pin_refusals}  # its earlier label under an old link has its pad number
+    leaving = set() if unsure else {u for u in orphans if u[:24] not in owners and u[24:] not in held_numbers}
+    kept = {u for c in accepted for u in c["held"]}  # these stay as they are, so the new labels keep clear of them
+    planned = {u for u in owned if u[:24] in {c["prefix"] for c in accepted} and u not in kept} | leaving
     views: dict[str, dict] = {}
     held: dict[str, dict[str, Any]] = {}  # side -> the locked or grouped labels; they stay whatever the plan says, so everything else keeps clear
     for side in {c["side"] for c in accepted}:
@@ -667,10 +804,12 @@ def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float
         if uid in frozen or uid not in planned:
             if uid[:24] in owners:
                 entry["may_belong_to"] = owners[uid[:24]]
+            add = "name it in refs too" if wanted is None else "name its pins in pin_map too"
             why = (
                 f"it is {frozen[uid]}" if uid in frozen
-                else f"it may belong to {owners[uid[:24]] or 'a footprint without a reference'}, which this run does not cover: name it in refs too" if uid[:24] in owners
-                else "it may belong to a connector that was refused or has no symbol link"
+                else f"it may belong to {owners[uid[:24]] or 'a footprint without a reference'}, which this run does not cover: {add}" if uid[:24] in owners
+                else "it may belong to a connector that was refused or has no symbol link" if unsure
+                else "it may be the earlier label of a refused pin with its pad number"
             )  # fmt: skip
             out["not_labelled"].append({**entry, "reason": f"no footprint has this earlier label's symbol link any more; it stays because {why}"})
         else:
@@ -691,17 +830,24 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
     ``used`` the labels that stay, ``standing`` those of them in the line of a text of uncertain length."""
     side, view = conn["side"], space.view
     style = conn["style"] = {"side": side, "height": size[0], "thickness": size[1]}
-    rows, used = conn["rows"], conn["used"] = [], set()
+    rows, used = conn["rows"], conn["used"] = [], set(conn["held"])
     standing = conn["standing"] = {}  # earlier labels in the line of a text of uncertain length: they stay
+    source_name = "the schematic" if conn["map"] is None else "the map"
 
     def skip(number: str, reason: str) -> None:
         out["not_labelled"].append({"reference": conn["ref"], "pad": number, "reason": reason})
 
-    numbers = [n for i, n in dict.fromkeys(space.keys + space.other_side) if i == conn["index"] and n and n not in pins]
+    mapped = conn["map"]
+    numbers = [n for i, n in dict.fromkeys(space.keys + space.other_side) if i == conn["index"] and n and n not in pins and mapped is None]
     for number in sorted(numbers, key=si._natural_key):
         skip(number, "the schematic has no pin for this pad, and it is on no net")
-    for number, ((net, pin_name),) in sorted(pins.items(), key=lambda kv: si._natural_key(kv[0])):
-        text, source = label_text(number, pin_name, net)
+    chosen = [kv for kv in pins.items() if mapped is None or kv[0] in mapped]
+    for number, ((net, pin_name),) in sorted(chosen, key=lambda kv: si._natural_key(kv[0])):
+        if mapped is None:
+            (text, source), extra = label_text(number, pin_name, net), {}
+        else:
+            text, want, traced = mapped[number]
+            source, extra = "pin_map", {"expected_net": want, **({"through": traced} if traced else {})}
         uid, key = _uid(conn["link"], number), (conn["index"], number)
         old = _label_state(owned[uid]) if uid in owned else None
         if not text:
@@ -714,10 +860,10 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
             odd, note = view["unmeasured"], ""
             if old is not None:  # nothing is known about its place, so it is neither moved nor removed
                 used.add(uid)
-                note = "; its label stays, unchecked" + ("" if old["text"] == text else f": it says {old['text']!r}, the schematic {text!r}")
+                note = "; its label stays, unchecked" + ("" if old["text"] == text else f": it says {old['text']!r}, {source_name} {text!r}")
             skip(number, f"{view['silk']} is not fully measured ({odd[0]}{f'; and {len(odd) - 1} more' if odd[1:] else ''}){note}")
             continue
-        row = {"key": key, "number": number, "text": text, "source": source, "net": net, "pin_name": pin_name, "uuid": uid,
+        row = {"key": key, "number": number, "text": text, "source": source, "net": net, "pin_name": pin_name, "uuid": uid, "extra": extra,
                "pads": space.own[key], "old": old}  # fmt: skip
         if old is not None:
             try:
@@ -728,7 +874,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
             if doubt := _doubt(space, [stands], space.clearance):
                 used.add(uid)
                 standing[uid] = stands  # an obstacle through ``olds``, from the next round of ``_plan`` on
-                says = "" if old["text"] == text else f": it says {old['text']!r}, the schematic {text!r}"
+                says = "" if old["text"] == text else f": it says {old['text']!r}, {source_name} {text!r}"
                 skip(number, f"its label stays, unchecked{says}; it stands in the line of a text on {view['silk']} that may be longer than here ({doubt})")
                 continue
         if old is not None and not (old["at"][2] - _upright(old["at"][2], side)) % 360.0:
@@ -740,7 +886,7 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
         if uid in frozen:
             used.add(uid)
             if old["text"] != text:
-                skip(number, f"its label is {frozen[uid]} and stays as it is; it says {old['text']!r}, the schematic {text!r}")
+                skip(number, f"its label is {frozen[uid]} and stays as it is; it says {old['text']!r}, {source_name} {text!r}")
                 continue
             if "at" not in row or old != _wanted(text, old["at"], style):
                 skip(number, f"its label is {frozen[uid]} and stays as it is, but its place, size, layer or style is not right")
@@ -771,7 +917,7 @@ def _report(conn: dict, space: _Space, owned: dict, frozen: dict, rooms: dict[st
         old, new = row["old"], _wanted(row["text"], row["at"], conn["style"])
         entry = {"reference": conn["ref"], "pad": row["number"], "text": row["text"], "source": row["source"], "pin_name": row["pin_name"],
                  "net": row["net"], "layer": silk, "at": row["at"], "uuid": row["uuid"],
-                 "action": "new" if old is None else "kept" if old == new else "updated"}  # fmt: skip
+                 "action": "new" if old is None else "kept" if old == new else "updated", **row["extra"]}  # fmt: skip
         if entry["action"] == "updated":
             entry["before"] = {"text": old["text"], "at": old["at"]}
         out["labels"].append(entry)
@@ -819,24 +965,35 @@ def _changes(plan: dict) -> bool:
     return bool(plan["removed"]) or any(row["action"] != "kept" for row in plan["labels"])
 
 
+@checkpoint.reads_before_issue
 def propose_connector_pin_labels(
     pcb_path: str | Path,
-    refs: list[str],
+    refs: list[str] | None = None,
     schematic_path: str | Path | None = None,
     output_dir: str | Path | None = None,
     clearance_mm: float = DEFAULT_CLEARANCE_MM,
     text_height_mm: float | None = None,
     text_thickness_mm: float | None = None,
+    pin_map: list[dict] | None = None,
     *,
     netlist_exporter: Any = None,
 ) -> dict:
     """Dry run: every label the named connectors would get, and every pin or connector that gets none. Writes nothing."""
-    if not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r for r in refs):
+    if (refs is None) == (pin_map is None):
+        return {"status": "error", "reason": "give either refs or pin_map, not both and not neither"}
+    wanted = None
+    if pin_map is not None:
+        try:
+            wanted = _read_map(pin_map)
+        except ValueError as exc:
+            return {"status": "error", "reason": str(exc)}
+    elif not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r for r in refs):
         return {"status": "error", "reason": "refs must be a non-empty list of reference strings"}
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(sch)
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     resolved = src.resolve()
@@ -851,7 +1008,7 @@ def propose_connector_pin_labels(
     except _Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     try:
-        plan = _plan(write_layer.load(src), _read_schematic(sch, netlist_exporter), refs, clearance, height, thickness, src)
+        plan = _plan(write_layer.load(src), _read_schematic(sch, netlist_exporter), refs, clearance, height, thickness, src, wanted)
     except (si._Blocked, _Refused) as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never a guessed label
@@ -863,7 +1020,7 @@ def propose_connector_pin_labels(
     if not _changes(plan):
         status = "refused" if plan["refused"] and not plan["labels"] else "nothing_to_do"
         return {"status": status, "revision_token": None, "reason": "no label to add, change or remove", **base}
-    payload = {"sch": str(sch.resolve()), "out_dir": str(out_dir), "refs": list(refs), "style": (clearance, height, thickness), "plan": plan}
+    payload = {"sch": str(sch.resolve()), "out_dir": str(out_dir), "refs": None if refs is None else list(refs), "wanted": wanted, "style": (clearance, height, thickness), "plan": plan}
     try:
         token = _PENDING.issue(src, payload, extra_files=(sch,))
     except checkpoint.Refused as exc:
@@ -917,7 +1074,7 @@ def _write(src: Path, entry: dict, tmp: Path, netlist_exporter: Any, drc: Any) -
     pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), max_bytes=gate._MAX_COPY_BYTES)
     root = write_layer.load(pcb)
     sch = _read_schematic(Path(entry["sch"]), netlist_exporter)
-    plan = _plan(root, sch, entry["refs"], *entry["style"], pcb)
+    plan = _plan(root, sch, entry["refs"], *entry["style"], pcb, entry["wanted"])
     if plan != entry["plan"]:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
     before = _findings((drc or kicad_cli.run_drc)(pcb), pcb, root)
@@ -948,7 +1105,7 @@ def _verify(state: dict, entry: dict) -> dict:
     )
     if got != want:
         fail("a pin label is not as planned after the reload", "pin labels", [w[1] for w in want], [_label_state(n) for n in labels])
-    again = _plan(fresh, state["sch"], entry["refs"], clearance, height, thickness, pcb)
+    again = _plan(fresh, state["sch"], entry["refs"], clearance, height, thickness, pcb, entry["wanted"])
     if _changes(again):
         moved = [r for r in again["labels"] if r["action"] != "kept"] + again["removed"]
         fail("a written pin label is not free or not right in the saved revision", "labels that would change again", [], moved)

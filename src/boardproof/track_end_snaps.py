@@ -233,6 +233,7 @@ def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tupl
     return problems, shown
 
 
+@checkpoint.reads_before_issue
 def propose_track_end_snaps(pcb_path: str | Path, nets: list[str] | None = None, max_miss_mm: float = DEFAULT_MAX_MISS_MM,
                             min_piece_mm: float = DEFAULT_MIN_PIECE_MM, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: the snaps of every near-miss cluster, proven on a scratch copy. Writes nothing."""
@@ -290,8 +291,9 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
     if problems:
         return {"status": "refused", "revision_token": None, **shown, **proof, "mismatches": problems,
                 "reason": "the snapped copy fails the proof: " + "; ".join(f"{p}" for p in problems) + "; nothing was written"}
+    shown["collinear_joints"] = te.joints_left(src, plan)
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "before": before})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "before": before, "joints": shown["collinear_joints"]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc), **shown}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), **shown, **proof,
@@ -329,4 +331,5 @@ def confirm_track_end_snaps(pcb_path: str | Path, revision_token: str, *, drc: A
         built["output_pcb"] = str(out_dir / src.name)
         built["moved_uuids"] = sorted({u for u, _t, _p in entry["plan"]["moves"]})
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
+        built["collinear_joints"] = entry["joints"]
     return {**built, **te.frame(src)}

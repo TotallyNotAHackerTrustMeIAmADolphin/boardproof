@@ -398,6 +398,7 @@ def _settle(src: Path, picks: list[dict], drc: Any) -> tuple[list[dict], list[di
     return [], left, before, {}
 
 
+@checkpoint.reads_before_issue
 def propose_jog_straightening(pcb_path: str | Path, nets: list[str] | None = None, jog_max_mm: float = DEFAULT_JOG_MAX_MM,
                               protect_nets: list[str] | None = None, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: every jog that can be straightened, proven together on a scratch copy, and every one left alone. Writes nothing."""
@@ -460,12 +461,13 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
     if not picks:
         reason = "no jog can be straightened (see not_straightened)" if jogs else "find_track_jogs lists no jog"
         return {"status": "nothing_to_do", "revision_token": None, "reason": reason}
+    joints = te.joints_left(src, _edit(picks))
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": _edit(picks), "before": before})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": _edit(picks), "before": before, "joints": joints})
     except checkpoint.Refused as exc:
         left += _undecided(picks)
         raise checkpoint.Failed("incomplete", str(exc)) from exc
-    shown.update(straightened=picks)
+    shown.update(straightened=picks, collinear_joints=joints)
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), **proof,
             "note": "creates a new board revision; the original is untouched. Call confirm_jog_straightening to apply."}
 
@@ -507,4 +509,5 @@ def confirm_jog_straightening(pcb_path: str | Path, revision_token: str, *, drc:
         built["moved_uuids"] = sorted({u for u, _t, _p in entry["plan"]["moves"]})
         built["removed_uuids"] = sorted(entry["plan"]["remove"])
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
+        built["collinear_joints"] = entry["joints"]
     return {**built, **te.frame(src)}

@@ -704,3 +704,11 @@ def test_a_read_only_file_is_not_replaced(tmp_path, monkeypatch):
     assert "read-only" in res["reason"]
     assert [p.name for p in tmp_path.iterdir()] == ["ds.pdf"]
     assert (tmp_path / "ds.pdf").read_bytes() == b"%PDF-kept"
+
+
+def test_component_records_stop_at_the_object_around_the_key():
+    """Issue 774: without the ``break`` an outer object is listed once more for each key in an object inside it."""
+    from boardproof.sourcing.datasheet import _component_records
+
+    payload = '{"componentCode":"C1","dataManualFileAccessIdUrl":"$21","other":{"dataManualFileAccessIdUrl":"$22"}}'
+    assert [r["dataManualFileAccessIdUrl"] for r in _component_records(payload)] == ["$21"]

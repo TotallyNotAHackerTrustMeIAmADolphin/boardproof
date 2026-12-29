@@ -490,6 +490,7 @@ def _list_problem(names: Any, what: str) -> str | None:
     return None
 
 
+@checkpoint.reads_before_issue
 def propose_library_removal(
     pcb_path: str | Path, symbols: list[str] | None = None, footprints: list[str] | None = None, library_name: str = "project_parts",
     library_dir: str = "lib", output_dir: str | Path | None = None, detail: bool = False,

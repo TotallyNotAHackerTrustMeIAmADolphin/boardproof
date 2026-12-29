@@ -60,6 +60,7 @@ temporary-file write, copies and ``os.replace`` are reviewed entries in
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import hashlib
 import json
@@ -695,6 +696,15 @@ def serialise(node: SExp, *, compact: bool = False, legacy_board_layout: bool = 
 # --------------------------------------------------------------------------- loading
 
 
+# Set while a proposal is being made (``checkpoint.reads_before_issue``): told each file before it is read.
+READ_RECORDER: contextvars.ContextVar[Callable[[str | Path], None] | None] = contextvars.ContextVar("read_recorder", default=None)
+
+
+def _record_read(path: str | Path) -> None:
+    if (record := READ_RECORDER.get()) is not None:
+        record(path)
+
+
 def load(path: str | Path) -> SExp:
     """Parse a KiCad S-expression file as UTF-8 without newline translation (a raw carriage
     return inside a string survives; ``kicad_tools.sexp.parse_file`` turns it into ``\n``)."""
@@ -705,6 +715,7 @@ def load_file(path: str | Path) -> SExp:
     """What ``load`` does (read, parse, version check); the readers that are not the lock-state read
     call it by this name, so that a test that makes ``load`` fail to simulate an unreadable lock state
     does not also break the outline read (``toolsets/placement.py``)."""
+    _record_read(path)
     with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     root = parse_string(text)
@@ -736,6 +747,7 @@ def load_model(model: Any, path: str | Path) -> Any:
     position (GitHub issue 213). The one place that opens a board or schematic through the model;
     ``tests/test_direct_readers_version_guard.py`` fails on any other call. The file is parsed once, by the
     model: the version comes from the top-level blocks of the text (``check_text_version``)."""
+    _record_read(path)
     with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     check_text_version(text, path)

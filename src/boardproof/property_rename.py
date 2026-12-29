@@ -103,6 +103,7 @@ def _summary(plan: list[dict]) -> dict[str, Any]:
     return out
 
 
+@checkpoint.reads_before_issue
 def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sch: str | None = None) -> dict[str, Any]:
     try:
         old, new = _names(old_name, new_name)

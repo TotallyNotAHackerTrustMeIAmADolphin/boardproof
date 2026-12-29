@@ -235,3 +235,42 @@ def test_the_real_placer_places_c3_and_holds_everything_else(board):
     assert set(found["moved"]) == {"C3"} and found["grading_after"]["C3"][0]["status"] == "ok"
     again = _propose(board, seed=0)
     assert again["moved"] == found["moved"]  # deterministic per seed
+
+
+def _on_rail(board: Path, ref: str, rail: str) -> None:
+    """Move the supply pad of ``ref`` to the net ``rail``."""
+    root = placement_anchor.write_layer.load(board)
+    footprint = next(f for f in root.find_all("footprint")
+                     if any(p.get_string(0) == "Reference" and p.get_string(1) == ref for p in f.find_all("property")))
+    [net] = [n for pad in footprint.find_all("pad") for n in pad.find_all("net") if n.values[-1] in ("+3V3", "/VBUS_F")]
+    placement_anchor.write_layer.set_string(net, len(net.values) - 1, rail)
+    placement_anchor.write_layer.save(root, board)
+
+
+def test_nothing_to_do_names_the_unrecognised_rail(board, placer):
+    """Issue 774: capacitors on a rail the check does not know are not flagged, and must not read as all judged."""
+    for ref in ("C1", "C2", "C3"):
+        _on_rail(board, ref, "+5V_ESP")
+    found = kdp.propose_decoupling_placement(board, output_dir=board.parent.parent / "out")
+    assert found["status"] == "nothing_to_do", found
+    assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and "+5V_ESP" in found["reason"]
+    assert found["coverage_complete"] is False and "unrecognised_voltage_nets" in found["coverage_gaps"]
+
+
+def test_a_named_capacitor_on_an_unrecognised_rail_is_refused_naming_it(board, placer):
+    _on_rail(board, "C3", "+5V_ESP")
+    found = _propose(board)
+    assert found["code"] == "parse_gap" and "+5V_ESP" in found["reason"]
+
+
+@pytest.mark.parametrize("pose", [RULE_C3, PRE_114_C3], ids=["proposed", "left_in_place"])
+def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, pose):
+    _on_rail(board, "C1", "+5V_ESP")
+    placer({"C3": pose})
+    found = _propose(board)
+    assert found["status"] == ("proposed" if pose == RULE_C3 else "nothing_to_do"), found
+    assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and found["coverage_complete"] is False
+    if pose == RULE_C3:
+        done = kdp.confirm_decoupling_placement(board, found["revision_token"])
+        assert done["unrecognised_voltage_nets"] == ["+5V_ESP"] and done["coverage_complete"] is False
+        assert "unrecognised_voltage_nets" in done["coverage_gaps"]
