@@ -1,9 +1,13 @@
-"""Read-only comparison of two revisions of a KiCad PCB (issue 739).
+"""Read-only comparison of two revisions of a KiCad PCB (issue 739, rebuilt by issue 762).
 
-Compares top-level copper tracks (`segment`), arcs (`arc`), vias (`via`), and
-zone outlines (`zone`) from the raw S-expressions (`write_layer.load` and
-`raw_geometry`, CLAUDE.md hard rule 2). Stored zone fill (`filled_polygon`,
-`fill_segments`) is ignored because fill changes on every refill.
+Rows describe what differs in the top-level copper tracks (`segment`), arcs (`arc`), vias (`via`) and
+zones (`zone`), read from the raw S-expressions (`write_layer.load` and `raw_geometry`, CLAUDE.md hard
+rule 2). The named fields are compared by value; every other token of a matched item, except the stored
+zone fill, is compared as written and named in the row.
+
+"none_found" does not rest on those rows. It needs the two parsed boards to be equal node for node
+(``_canon``), where only the order of the top-level nodes, the direction of a track or arc and the order
+of a via's layers do not count. Whatever differs and has no row is named in ``not_compared``.
 
 Matching order per item kind:
 1. Items sharing a UUID with another item of the same kind in the same file
@@ -14,16 +18,15 @@ Matching order per item kind:
    left unmatched after step 2 (e.g. when a router assigns new UUIDs), only
    when the signature is unique on both sides.
 
-Unreadable items are recorded in `unreadable_items` and mark coverage
-incomplete (`none_found` is never returned when anything was unreadable or
-ambiguous). Not a DRC run and not `verify_board`.
+An item left over is not called removed or added when its counterpart may be one that was not read or
+not matched on the other side. Not a DRC run and not `verify_board`.
 """
 
 from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +34,11 @@ from boardproof import raw_geometry, write_layer
 
 _MAX_CHANGES_SUMMARY = 50
 _DIM_TOL_MM = 1e-6
+_ITEM_TAGS = ("segment", "arc", "via", "zone")
+_FILL_TAGS = ("filled_polygon", "fill_segments")
 _NOTE = (
-    "Read-only comparison of raw board S-expressions (tracks, arcs, vias, and zone outlines; "
-    "stored zone fill is ignored). Not a DRC run and not verify_board."
+    "Read-only comparison of raw board S-expressions. Rows cover tracks, arcs, vias and zones (stored zone fill is "
+    "not compared); not_compared names what differs without a row. Not a DRC run and not verify_board."
 )
 _CHANGE_BY_FIELD = {
     "net": "net_changed",
@@ -44,6 +49,7 @@ _CHANGE_BY_FIELD = {
     "moved": "moved",
     "outline": "outline_changed",
     "keepout": "keepout_changed",
+    "other": "other_changed",
 }
 
 
@@ -58,7 +64,67 @@ class _Item:
     size_mm: float | None = None
     drill_mm: float | None = None
     outline: tuple[tuple[tuple[float, float], ...], ...] | None = None
+    shape: tuple[str, ...] = ()
     keepout: bool = False
+    node: Any = field(default=None, compare=False, repr=False)
+
+
+def _canon(node: Any) -> tuple[Any, ...]:
+    """A node as a value: every name, list and atom, numbers as they are written."""
+    if node.is_atom:
+        raw = getattr(node, "_original_str", None)
+        return ("", type(node.value).__name__, str(node.value) if raw is None else raw)
+    return (str(node.name), *(_canon(c) for c in node.children))
+
+
+def _canon_top(node: Any) -> tuple[Any, ...]:
+    """``_canon``, with the ends of a track or arc and the layers of a via in one order."""
+    if node.is_atom or node.name not in ("segment", "arc", "via"):
+        return _canon(node)
+    parts = [_canon(c) for c in node.children]
+    if node.name == "via":
+        parts = [(p[0], *sorted(p[1:])) if p[0] == "layers" else p for p in parts]
+    else:
+        ends = {p[0]: i for i, p in reversed(list(enumerate(parts))) if p[0] in ("start", "end")}
+        if len(ends) == 2:
+            first, second = sorted((parts[ends["start"]][1:], parts[ends["end"]][1:]), key=repr)
+            parts[ends["start"]], parts[ends["end"]] = ("start", *first), ("end", *second)
+    return (str(node.name), *parts)
+
+
+def _residual(node: Any, *, keepout: bool = True) -> Counter:
+    """The tokens of an item that no named field covers. A field's node is left out once, and only in its plain
+    form, so a second one or one with more in it is still compared. The net is compared by its name."""
+    plain = {
+        "uuid": 1, "width": 1, "size": 1, "drill": 1, "layer": 1,
+        "start": 2, "mid": 2, "end": 2, "at": 2,
+    }  # fmt: skip
+    taken: set[str] = set()
+    rest: Counter = Counter()
+    for c in node.children:
+        if c.is_atom:
+            rest[_canon(c)] += 1
+            continue
+        name = str(c.name)
+        if name in _FILL_TAGS or (node.name == "zone" and name == "polygon") or (name == "keepout" and not keepout):
+            continue
+        atoms = all(v.is_atom for v in c.children)
+        covered = atoms and (name in ("net", "net_name", "layers") or plain.get(name) == len(c.children))
+        if covered and name not in taken:
+            taken.add(name)
+            continue
+        rest[_canon(c)] += 1
+    return rest
+
+
+def _changed_tokens(a: _Item, b: _Item) -> list[str]:
+    keepout = a.keepout == b.keepout
+    ra, rb = _residual(a.node, keepout=keepout), _residual(b.node, keepout=keepout)
+    return sorted({part[0] or "flag" for part in (ra - rb) + (rb - ra)})
+
+
+def _fill(item: _Item) -> list[Any]:
+    return [_canon(c) for c in item.node.children if not c.is_atom and c.name in _FILL_TAGS]
 
 
 def _error(reason: str) -> dict[str, Any]:
@@ -100,8 +166,10 @@ def _canon_pair(a: tuple[float, float], b: tuple[float, float]) -> tuple[tuple[f
     return (a, b) if a <= b else (b, a)
 
 
-def _parse_zone_outline(node: Any) -> tuple[tuple[tuple[float, float], ...], ...]:
+def _parse_zone_outline(node: Any) -> tuple[tuple[tuple[tuple[float, float], ...], ...], tuple[str, ...]]:
+    """The points of each outline polygon (an arc gives its start, mid and end) and what each is made of."""
     polys: list[tuple[tuple[float, float], ...]] = []
+    shape: list[str] = []
     for child in node.children:
         if child.is_atom or child.name != "polygon":
             continue
@@ -109,16 +177,24 @@ def _parse_zone_outline(node: Any) -> tuple[tuple[tuple[float, float], ...], ...
         if pts_node is None:
             raise raw_geometry.RawGeometryError("zone polygon missing (pts ...)")
         pts: list[tuple[float, float]] = []
+        kinds: list[str] = []
         for p in pts_node.children:
-            if p.is_atom or p.name != "xy" or len(p.values) < 2:
+            if not p.is_atom and p.name == "arc":
+                pts.extend(_parse_xy(p, name) for name in ("start", "mid", "end"))
+            elif p.is_atom or p.name != "xy":
+                raise raw_geometry.RawGeometryError(f"zone polygon has a ({p.name} ...) that is not read")
+            elif len(p.values) < 2:
                 raise raw_geometry.RawGeometryError("zone polygon has malformed (xy ...)")
-            pts.append((raw_geometry.num(p.values[0], "xy.x"), raw_geometry.num(p.values[1], "xy.y")))
+            else:
+                pts.append((raw_geometry.num(p.values[0], "xy.x"), raw_geometry.num(p.values[1], "xy.y")))
+            kinds.append(str(p.name))
         if len(pts) < 3:
             raise raw_geometry.RawGeometryError("zone polygon has fewer than 3 points")
         polys.append(tuple(pts))
+        shape.append(" ".join(kinds))
     if not polys:
         raise raw_geometry.RawGeometryError("zone outline has no polygons")
-    return tuple(polys)
+    return tuple(polys), tuple(shape)
 
 
 def _parse_item(node: Any, table: dict[int, str]) -> _Item:
@@ -129,37 +205,39 @@ def _parse_item(node: Any, table: dict[int, str]) -> _Item:
         start = _parse_xy(node, "start")
         end = _parse_xy(node, "end")
         width = _parse_float(node, "width")
-        layers = _parse_layers(node, allow_single=True, allow_multi=False)
+        layers = _parse_layers(node, allow_single=True, allow_multi=True)
         p1, p2 = _canon_pair(start, end)
-        return _Item(kind="track", uuid=uuid, net=net, layers=layers, coords=(p1, p2), width_mm=width)
+        return _Item(kind="track", uuid=uuid, net=net, layers=layers, coords=(p1, p2), width_mm=width, node=node)
     if tag == "arc":
         start = _parse_xy(node, "start")
         mid = _parse_xy(node, "mid")
         end = _parse_xy(node, "end")
         width = _parse_float(node, "width")
-        layers = _parse_layers(node, allow_single=True, allow_multi=False)
+        layers = _parse_layers(node, allow_single=True, allow_multi=True)
         p1, p2 = _canon_pair(start, end)
-        return _Item(kind="arc", uuid=uuid, net=net, layers=layers, coords=(p1, mid, p2), width_mm=width)
+        return _Item(kind="arc", uuid=uuid, net=net, layers=layers, coords=(p1, mid, p2), width_mm=width, node=node)
     if tag == "via":
         at = _parse_xy(node, "at")
         size = _parse_float(node, "size")
         drill = _parse_float(node, "drill")
         layers = _parse_layers(node, allow_single=False, allow_multi=True)
-        return _Item(kind="via", uuid=uuid, net=net, layers=layers, coords=(at,), size_mm=size, drill_mm=drill)
+        return _Item(kind="via", uuid=uuid, net=net, layers=layers, coords=(at,), size_mm=size, drill_mm=drill, node=node)
     if tag == "zone":
         layers = _parse_layers(node, allow_single=True, allow_multi=True)
-        outline = _parse_zone_outline(node)
+        outline, shape = _parse_zone_outline(node)
         keepout = raw_geometry.child(node, "keepout") is not None
-        return _Item(kind="zone", uuid=uuid, net=net, layers=layers, coords=outline, outline=outline, keepout=keepout)
+        return _Item(kind="zone", uuid=uuid, net=net, layers=layers, coords=outline, outline=outline, shape=shape, keepout=keepout, node=node)
     raise raw_geometry.RawGeometryError(f"unsupported item tag {tag!r}")
 
 
 def _read_root_items(root: Any, side: str) -> tuple[list[_Item], list[dict[str, Any]]]:
+    if root.name != "kicad_pcb":
+        raise raw_geometry.RawGeometryError(f"not a board: the file is a ({root.name} ...)")
     table = raw_geometry.net_table(root)
     items: list[_Item] = []
     unreadable: list[dict[str, Any]] = []
     for node in root.children:
-        if node.is_atom or node.name not in ("segment", "arc", "via", "zone"):
+        if node.is_atom or node.name not in _ITEM_TAGS:
             continue
         try:
             items.append(_parse_item(node, table))
@@ -231,7 +309,7 @@ def _diff_fields(a: _Item, b: _Item, pos_tol_mm: float) -> list[str]:
         if a.keepout != b.keepout:
             changed.append("keepout")
         oa, ob = a.outline or (), b.outline or ()
-        if len(oa) != len(ob) or any(
+        if a.shape != b.shape or len(oa) != len(ob) or any(
             len(pa) != len(pb) or any(_pt_dist(p, q) > pos_tol_mm for p, q in zip(pa, pb, strict=True))
             for pa, pb in zip(oa, ob, strict=True)
         ):
@@ -266,7 +344,7 @@ def compare_board_roots(
     nets: list[str] | None = None,
     detail: bool = False,
 ) -> dict[str, Any]:
-    """Compare tracks, arcs, vias, and zone outlines between two parsed board trees."""
+    """Compare two parsed board trees (see the module docstring)."""
     if err := _validate_args(pos_tol_mm, nets):
         return err
 
@@ -279,6 +357,14 @@ def compare_board_roots(
     except Exception as exc:  # noqa: BLE001
         return _error(f"could not read after_pcb_path: {exc}")
 
+    if nets is not None:
+        unknown = sorted(set(nets) - _net_names(before_root) - _net_names(after_root))
+        if unknown:
+            return _error(f"nets names no net of either board: {unknown}")
+
+    before_tops = Counter(_canon_top(n) for n in before_root.children)
+    after_tops = Counter(_canon_top(n) for n in after_root.children)
+
     return _diff_items(
         before_items,
         after_items,
@@ -288,7 +374,21 @@ def compare_board_roots(
         pos_tol_mm=pos_tol_mm,
         nets=nets,
         detail=detail,
+        gone=before_tops - after_tops,
+        new=after_tops - before_tops,
     )
+
+
+def _net_names(root: Any) -> set[str]:
+    """Every net a node of the board names, and "" for no net."""
+    table = raw_geometry.net_table(root)
+    names = {"", *table.values()}
+    for node in root.find_all("net"):
+        try:
+            names.add(raw_geometry.net_node_name(node, table))
+        except raw_geometry.RawGeometryError:
+            continue
+    return names
 
 
 def compare_board_revisions(
@@ -298,7 +398,7 @@ def compare_board_revisions(
     nets: list[str] | None = None,
     detail: bool = False,
 ) -> dict[str, Any]:
-    """Compare tracks, arcs, vias, and zone outlines between two PCB revisions."""
+    """``compare_board_roots`` on two board files."""
     if err := _validate_args(pos_tol_mm, nets):
         return err
 
@@ -338,6 +438,8 @@ def _diff_items(
     pos_tol_mm: float,
     nets: list[str] | None,
     detail: bool,
+    gone: Counter,
+    new: Counter,
 ) -> dict[str, Any]:
     unmatched: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
@@ -362,6 +464,8 @@ def _diff_items(
         by_kind_after[it.kind].append(it)
 
     shared_uuid_count = 0
+    doubtful = 0
+    notes: Counter[str] = Counter()
     for kind in ("track", "arc", "via", "zone"):
         b_list = by_kind_before.get(kind, [])
         a_list = by_kind_after.get(kind, [])
@@ -420,16 +524,28 @@ def _diff_items(
                 pairs.append((bit, ait, "position_layer"))
 
         for bit, ait, matched_by in pairs:
-            if not _keep(bit, ait):
-                continue
             fields = _diff_fields(bit, ait, pos_tol_mm)
+            tokens = _changed_tokens(bit, ait)
+            if tokens:
+                fields.append("other")
+            if _fill(bit) != _fill(ait):
+                notes["zone stored fill"] += 1
+            if bit.uuid != ait.uuid:
+                notes["uuid"] += 1
+            if not _keep(bit, ait):
+                if fields:
+                    notes["outside the nets filter"] += 1
+                continue
             if not fields:
+                if (bit.coords, bit.width_mm, bit.size_mm, bit.drill_mm) != (ait.coords, ait.width_mm, ait.size_mm, ait.drill_mm):
+                    notes["within tolerance"] += 1
                 continue
             change = _CHANGE_BY_FIELD[fields[0]] if len(fields) == 1 else "modified"
             changes.append({
                 "kind": kind,
                 "change": change,
                 "changed_fields": fields,
+                "changed_tokens": tokens,
                 "matched_by": matched_by,
                 "uuid": ait.uuid or bit.uuid,
                 "net": ait.net,
@@ -438,37 +554,54 @@ def _diff_items(
                 "after": _item_summary(ait),
             })
 
-        for it in b_left:
-            if id(it) in matched_b2 or not _keep(it):
-                continue
-            changes.append({
-                "kind": kind,
-                "change": "removed",
-                "changed_fields": ["removed"],
-                "matched_by": None,
-                "uuid": it.uuid,
-                "net": it.net,
-                "position": _format_coords(it),
-                "before": _item_summary(it),
-                "after": None,
-            })
-        for it in a_left:
-            if id(it) in matched_a2 or not _keep(it):
-                continue
-            changes.append({
-                "kind": kind,
-                "change": "added",
-                "changed_fields": ["added"],
-                "matched_by": None,
-                "uuid": it.uuid,
-                "net": it.net,
-                "position": _format_coords(it),
-                "before": None,
-                "after": _item_summary(it),
-            })
+        for side, change, left, matched, others in (
+            ("before", "removed", b_left, matched_b2, a_list),
+            ("after", "added", a_left, matched_a2, b_list),
+        ):
+            other_side = "after" if side == "before" else "before"
+            unread = any(u["side"] == other_side and u["kind"] == kind for u in unreadable)
+            shared = {_pos_key(o) for o in others if o.uuid in dup_uuids}
+            for it in left:
+                if id(it) in matched:
+                    continue
+                reason = "counterpart_unreadable" if unread else "counterpart_shared_uuid" if _pos_key(it) in shared else ""
+                if reason:
+                    unmatched.append({"side": side, "kind": kind, **_item_summary(it), "reason": reason})
+                    doubtful += 1
+                    continue
+                if not _keep(it):
+                    notes["outside the nets filter"] += 1
+                    continue
+                changes.append({
+                    "kind": kind,
+                    "change": change,
+                    "changed_fields": [change],
+                    "changed_tokens": [],
+                    "matched_by": None,
+                    "uuid": it.uuid,
+                    "net": it.net,
+                    "position": _format_coords(it),
+                    "before": _item_summary(it) if side == "before" else None,
+                    "after": _item_summary(it) if side == "after" else None,
+                })
 
     if shared_uuid_count:
         incomplete_reasons.append(f"{shared_uuid_count} item(s) with shared uuid were not matched by guess")
+
+    if doubtful:
+        incomplete_reasons.append(f"{doubtful} item(s) may have a counterpart that was not read or not matched")
+
+    # What differs outside the items: the other top-level nodes, by name.
+    others = sorted({str(k[0]) for k in (*gone, *new) if k[0] not in _ITEM_TAGS})
+    not_compared = [
+        {"what": name, "before": sum(n for k, n in gone.items() if k[0] == name), "after": sum(n for k, n in new.items() if k[0] == name)}
+        for name in others
+    ] + [{"what": what, "items": n} for what, n in sorted(notes.items())]
+    identical = not gone and not new
+    if not identical and not (changes or unmatched or not_compared or unreadable):
+        not_compared = [{"what": "the order or form of tokens", "items": sum(gone.values())}]
+    if not_compared:
+        incomplete_reasons.append("something differs that no row covers: " + ", ".join(e["what"] for e in not_compared))
 
     changes.sort(key=lambda r: (r["kind"], r["change"], r["net"], r["uuid"], str(r["position"])))
     by_change = dict(sorted(Counter(r["change"] for r in changes).items()))
@@ -480,10 +613,10 @@ def _diff_items(
             by_net_counts[r["before"]["net"]][r["change"]] += 1
     by_net = {net: dict(sorted(cnt.items())) for net, cnt in sorted(by_net_counts.items())}
 
-    coverage_complete = not unreadable and shared_uuid_count == 0
+    coverage_complete = not unreadable and not unmatched and not not_compared
     if changes or unmatched:
         status = "findings"
-    elif not coverage_complete:
+    elif unreadable or not identical:
         status = "incomplete"
     else:
         status = "none_found"
@@ -507,6 +640,7 @@ def _diff_items(
         "changes_truncated": truncated,
         "by_net": by_net,
         "unmatched": unmatched,
+        "not_compared": not_compared,
         "unreadable_items": unreadable,
         "incomplete_reasons": incomplete_reasons,
         "lines": [_line_for(r) for r in shown],

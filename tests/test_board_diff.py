@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
+import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_diff
+from boardproof import board_diff, write_layer
 from boardproof.toolsets import verification as verification_toolset
 
 SIMPLE_LED = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -113,7 +115,8 @@ def test_zone_fill_changes_are_ignored_but_outline_and_net_changes_are_reported(
     after = _root(_zone("z1", "GND", pts, fill=fill_b))
 
     same = board_diff.compare_board_roots(before, after)
-    assert same["status"] == "none_found", same
+    assert same["status"] == "incomplete", same
+    assert [e["what"] for e in same["not_compared"]] == ["zone stored fill"]
     assert same["changes"] == []
 
     after_outline = _root(_zone("z1", "GND", [(0, 0), (3, 0), (3, 2), (0, 2)], fill=fill_b))
@@ -208,9 +211,8 @@ def test_tool_registered_in_verification_toolset() -> None:
 def test_net_filter_does_not_hide_shared_uuid_incompleteness() -> None:
     via_a = _via("dup", "VCC", (1, 1))
     via_b = _via("dup", "VCC", (2, 2))
-    result = board_diff.compare_board_roots(
-        _root(f"{via_a} {via_b}"), _root(f"{via_a} {via_b}"), nets=["GND"]
-    )
+    body = f"{via_a} {via_b} {_via('g', 'GND', (5, 5))}"
+    result = board_diff.compare_board_roots(_root(body), _root(body), nets=["GND"])
     assert result["status"] != "none_found", result
     assert result["summary"]["coverage_complete"] is False
     assert result["summary"]["unmatched_shared_uuid"] > 0
@@ -262,3 +264,181 @@ def test_changes_truncated_unless_detail_true() -> None:
     assert full["changes_count"] == 60
     assert full["changes_truncated"] is False
     assert len(full["changes"]) == 60
+
+
+# --- issue 762: "none_found" is a proof, and nothing is called added or removed that was only unread ---------------
+
+_PTS = [(0, 0), (2, 0), (2, 2), (0, 2)]
+# Kinds of node and token the demo boards need not hold.
+_EXTRA = " ".join([
+    '(segment (start 5 20) (end 15 20) (width 0.3) (locked yes) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.1) (net "A") (uuid "m1"))',
+    '(via micro (at 20 10) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (free yes) (tenting (front no) (back none)) (net "A") (uuid "m2"))',
+    '(zone (net "A") (layer "F.Cu") (uuid "m3") (hatch edge 0.5) (priority 2) (connect_pads (clearance 0.5)) (min_thickness 0.2)'
+    ' (keepout (tracks allowed) (vias allowed)) (fill yes (thermal_gap 0.3)) (polygon (pts (xy 0 0) (xy 2 0) (xy 2 2)))'
+    ' (filled_polygon (layer "F.Cu") (island) (pts (xy 0 0) (xy 1 0) (xy 1 1))))',
+])
+
+
+def _paths(node, prefix=()):
+    path = (*prefix, node.name)
+    yield path, node
+    for child in node.children:
+        if not child.is_atom:
+            yield from _paths(child, path)
+
+
+def _covering_root(root):
+    """The top-level nodes that together hold every path of node names on the board."""
+    seen: set[tuple[str, ...]] = set()
+    keep = []
+    for top in root.children:
+        if top.is_atom:
+            continue
+        new = {path for path, _ in _paths(top)} - seen
+        if new or top.name == "net":  # a KiCad 9 board names its nets through the whole table
+            seen |= new
+            keep.append(top)
+    out = parse_string("(kicad_pcb)")
+    out.children = keep
+    return out
+
+
+def _sources() -> list:
+    demos = Path("/usr/share/kicad/demos")
+    boards = [demos / "ecc83" / "ecc83-pp.kicad_pcb", demos / "stickhub" / "StickHub.kicad_pcb"]
+    roots = [write_layer.load(p) for p in boards if p.is_file()]
+    return [write_layer.load(SIMPLE_LED), _root(_EXTRA), *roots]
+
+
+def test_one_changed_token_in_any_kind_of_node_is_never_none_found() -> None:
+    done: set[tuple[str, ...]] = set()
+    silent = []
+    for source in _sources():
+        root = _covering_root(source)
+        before = copy.deepcopy(root)
+        for path, node in list(_paths(root)):
+            if path in done or len(path) == 1:
+                continue
+            done.add(path)
+            kept = list(node.children)
+            atom = next((i for i, c in enumerate(node.children) if c.is_atom), None)
+            if atom is None:
+                node.children.append(parse_string("(a zzz)").children[0])
+            else:
+                old = str(node.children[atom].value)
+                node.children[atom] = parse_string(f"(a {'7.25' if old != '7.25' else '8.5'})").children[0]
+            result = board_diff.compare_board_roots(before, root)
+            if result["status"] == "none_found":
+                silent.append(path)
+            node.children = kept
+        assert board_diff.compare_board_roots(before, root)["status"] == "none_found", "equal boards give none"
+    assert len(done) > 100, len(done)
+    assert silent == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "token"),
+    [
+        ("(tracks allowed)", "(tracks not_allowed)", "keepout"),
+        ("(priority 2)", "(priority 3)", "priority"),
+        ("(clearance 0.5)", "(clearance 0.6)", "connect_pads"),
+        ("(via micro ", "(via blind ", "flag"),
+        ("(back none)", "(back yes)", "tenting"),
+        ("(locked yes) ", "", "locked"),
+        ("(solder_mask_margin 0.1)", "(solder_mask_margin 0.2)", "solder_mask_margin"),
+    ],
+)
+def test_a_change_outside_the_named_fields_is_a_row_with_its_token(old: str, new: str, token: str) -> None:
+    assert _EXTRA.count(old) == 1
+    result = board_diff.compare_board_roots(_root(_EXTRA), _root(_EXTRA.replace(old, new)))
+    assert result["status"] == "findings", result
+    assert [(r["change"], r["changed_tokens"]) for r in result["changes"]] == [("other_changed", [token])]
+
+
+def test_a_track_with_a_mask_opening_is_read() -> None:
+    result = board_diff.compare_board_roots(_root(_EXTRA), _root(_EXTRA))
+    assert result["unreadable_items"] == [] and result["status"] == "none_found", result
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "what"),
+    [
+        ('(gr_line (start 0 0) (end 1 1) (layer "F.Cu"))', '(gr_line (start 0 0) (end 2 1) (layer "F.Cu"))', "gr_line"),
+        ("(setup (pad_to_mask_clearance 0))", "(setup (pad_to_mask_clearance 0.1))", "setup"),
+        (_zone("z1", "A", _PTS, fill='(filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))'), _zone("z1", "A", _PTS), "zone stored fill"),
+        (_via("u1", "A", (1, 1)), _via("u2", "A", (1, 1)), "uuid"),
+        (_via("u1", "A", (1, 1)), _via("u1", "A", (1.0005, 1)), "within tolerance"),
+    ],
+)
+def test_a_difference_without_a_row_is_named_and_is_not_none_found(before: str, after: str, what: str) -> None:
+    result = board_diff.compare_board_roots(_root(before), _root(after))
+    assert result["status"] == "incomplete", result
+    assert result["summary"]["coverage_complete"] is False
+    assert [e["what"] for e in result["not_compared"]] == [what]
+
+
+def test_changes_outside_the_nets_filter_are_named() -> None:
+    before = _root(_via("u1", "A", (1, 1)) + _via("u2", "B", (3, 3)))
+    after = _root(_via("u1", "A", (1, 1)) + _via("u2", "B", (4, 3)))
+    result = board_diff.compare_board_roots(before, after, nets=["A"])
+    assert result["status"] == "incomplete", result
+    assert [e["what"] for e in result["not_compared"]] == ["outside the nets filter"]
+
+
+def test_a_net_that_neither_board_has_is_refused() -> None:
+    root = _root(_via("u1", "A", (1, 1)))
+    result = board_diff.compare_board_roots(root, root, nets=["A", "TYPO"])
+    assert result["status"] == "error" and "TYPO" in result["reason"], result
+
+
+def test_a_file_that_is_no_board_is_refused() -> None:
+    other = parse_string('(kicad_sch (version 20250114) (generator "eeschema"))')
+    for pair, side in (((other, _root("")), "before"), ((_root(""), other), "after")):
+        result = board_diff.compare_board_roots(*pair)
+        assert result["status"] == "error" and side in result["reason"], result
+
+
+@pytest.mark.parametrize("bad_side", ["before", "after"])
+def test_an_item_unread_on_one_side_is_not_added_or_removed(bad_side: str) -> None:
+    good = _root(_via("u1", "A", (1, 1)))
+    bad = _root(_via("u1", "A", (1, 1)).replace("(size 0.6)", ""))
+    pair = (bad, good) if bad_side == "before" else (good, bad)
+    result = board_diff.compare_board_roots(*pair)
+    assert result["changes"] == [], result
+    assert [u["reason"] for u in result["unmatched"]] == ["counterpart_unreadable"]
+    assert result["summary"]["coverage_complete"] is False
+
+
+@pytest.mark.parametrize("shared_side", ["before", "after"])
+def test_an_item_whose_counterpart_has_a_shared_uuid_is_not_added_or_removed(shared_side: str) -> None:
+    lone = _root(_via("u1", "A", (1, 1)))
+    shared = _root(_via("dup", "A", (1, 1)) + _via("dup", "A", (2, 2)))
+    pair = (shared, lone) if shared_side == "before" else (lone, shared)
+    result = board_diff.compare_board_roots(*pair)
+    assert [r["position"] for r in result["changes"]] == [], result
+    assert "counterpart_shared_uuid" in [u["reason"] for u in result["unmatched"]]
+
+
+def test_a_zone_outline_with_an_arc_is_read_and_is_not_the_same_as_its_three_points() -> None:
+    def zone(outline: str) -> str:
+        return f'(zone (net "A") (layer "B.Cu") (uuid "z1") (polygon (pts (xy 0 0) {outline} (xy 0 2))))'
+
+    arc = _root(zone("(arc (start 1 0) (mid 2 1) (end 1 2))"))
+    assert board_diff.compare_board_roots(arc, arc)["status"] == "none_found"
+
+    moved = board_diff.compare_board_roots(arc, _root(zone("(arc (start 1 0) (mid 2.5 1) (end 1 2))")))
+    assert [r["change"] for r in moved["changes"]] == ["outline_changed"], moved
+
+    straight = board_diff.compare_board_roots(arc, _root(zone("(xy 1 0) (xy 2 1) (xy 1 2)")))
+    assert [r["change"] for r in straight["changes"]] == ["outline_changed"], straight
+
+    other = board_diff.compare_board_roots(arc, _root(zone("(bezier (xy 1 0))")))
+    assert other["unreadable_items"][0]["reason"] == "zone polygon has a (bezier ...) that is not read"
+
+
+def test_incomplete_always_names_something() -> None:
+    before = _root('(via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "u1"))')
+    after = _root('(via (size 0.6) (at 1 1) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "u1"))')
+    result = board_diff.compare_board_roots(before, after)
+    assert result["status"] == "incomplete", result
+    assert [e["what"] for e in result["not_compared"]] == ["the order or form of tokens"]

@@ -2442,19 +2442,23 @@ def build(mcp: MCPServer) -> list[str]:
         nets: list[str] | None = None,
         detail: bool = False,
     ) -> dict:
-        """Read-only: compare tracks, arcs, vias, and zone outlines between two revisions of a board.
+        """Read-only: compare two revisions of a board, with rows for tracks, arcs, vias and zones.
 
-        Reads raw S-expressions from both files; stored zone fill (filled_polygon / fill_segments) is ignored because fill
-        changes on every refill. Items sharing a UUID within a file are never matched by guess: they are listed in
-        unmatched with reason shared_uuid and mark coverage incomplete. Remaining items match by unique UUID first, then
-        by exact rounded (position, layer) when unique on both sides (for router-rewritten UUIDs). Reports removed, added,
-        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, keepout_changed,
-        and modified rows, grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless
-        detail=true). Optional nets filters change rows to those net names; unreadable items and shared-UUID items are always
-        reported and mark coverage_complete false. Status: findings (any change or unmatched shared-UUID row; read
-        summary.coverage_complete), none_found (zero findings and coverage_complete true), incomplete (unreadable items with
-        no findings; never none_found), or error (missing file or bad input).
-        Not a DRC run and not verify_board.
+        Rows: removed, added, moved, net_changed, layer_changed, width_changed, size_changed, drill_changed,
+        outline_changed, keepout_changed, other_changed (any other token of the item; changed_tokens names it) and
+        modified (several of these), grouped in by_net, with counts and tab-separated lines (first 50 unless
+        detail=true). Items match by unique uuid, then by rounded (position, layer) when unique on both sides. Items
+        that share a uuid are listed in unmatched, never matched by guess; so is an item whose counterpart may be
+        unreadable or share a uuid, instead of being called removed or added. nets limits the rows to those net
+        names; a name that neither board has is an error.
+
+        not_compared names what differs without a row: other node kinds (footprint, gr_line, setup, ...), stored zone
+        fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter.
+
+        Status: findings (rows or unmatched items), incomplete (no rows, but something was unreadable or differs),
+        none_found (the two boards are the same node for node; top-level order, track direction and via layer order
+        aside), error (missing file, a file that is no board, bad input). summary.coverage_complete is true only when
+        nothing was unreadable, unmatched or left to not_compared. Not a DRC run and not verify_board.
         """
         from boardproof import board_diff
 
