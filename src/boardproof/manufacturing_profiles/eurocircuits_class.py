@@ -15,6 +15,7 @@ not read: a board with one gets no class.
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -247,7 +248,7 @@ def _track(board: _Board, node: Any) -> None:
     if math.dist(a, b) - width > EPS:  # the two ends of one arc face each other
         board.value("gap", math.dist(a, b) - width, what)
     board.items += 1
-    for p, q in zip(points, points[1:]):
+    for p, q in pairwise(points):
         board.add(layer[0], [p, q], width / 2 + sagitta, net, what, board.items)
 
 

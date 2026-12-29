@@ -145,8 +145,7 @@ def test_a_repeated_or_unknown_token_of_a_track_is_refused(tmp_path, extra):
     root = write_layer.load(pcb)
     segment = next(c for c in root.children if not c.is_atom and c.name == "segment")
     segment.append(parse_string(extra.strip()))
-    # not saved through kicad-cli: the second token is what is under test
-    pcb.write_text(write_layer.serialise(root), encoding="utf-8")
+    write_layer.save(root, pcb)  # kicad-cli loads a repeated token: it must not be read as the first one
     _refused(derive_eurocircuits_class(pcb, "18um"), "segment")
 
 
