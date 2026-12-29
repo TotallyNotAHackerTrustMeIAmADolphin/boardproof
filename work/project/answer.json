@@ -1,0 +1,5 @@
+{"can_be_ordered": false, "reasons": [
+"Net /SCL is not routed to J2 pin 4: the copper from U2 pin 2 and R3 pin 2 stops at a dangling via near (123.14, 115.84), so the I2C clock never reaches the connector.",
+"U2 pin 5 (address input A2) is left unconnected, although it must be tied to GND or +3V3, so the sensor's I2C address is undefined.",
+"R3 has no LCSC part number in the schematic or BOM, so JLCPCB assembly would not fit this SCL pull-up resistor."
+]}
