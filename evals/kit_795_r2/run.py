@@ -27,7 +27,7 @@ BASE = Path("/srv/kit795r2")  # the agent's side
 PRIVATE = Path("/tmp/kit795r2")  # key, demo copy, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 SERVER_COMMIT = "9fc536c2faa9a91be5bf94e005988dcb4c4795fb"  # today's main (manager, 16:08): all nine runs see it
-KEY_COMMIT = "2827e2c5a62f532f6d612908ecb862a7afb79d9d"  # the key branch's commit that builds and scores: the same for all nine runs
+KEY_COMMIT = "287e670cfa477947391564da0066d3f57af6f301"  # the key branch's commit that builds and scores: the same for all nine runs
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 3600
@@ -149,10 +149,15 @@ def digest(transcript: Path, out: Path) -> dict:
             event = json.loads(raw)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
         if event.get("subtype") == "init":
             servers = event.get("mcp_servers")
-        content = (event.get("message") or {}).get("content")
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None  # some events carry a string
         for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "text" and event.get("type") == "assistant":
                 lines.append({"said": block["text"]})
             elif block.get("type") == "tool_use":
@@ -170,14 +175,84 @@ def digest(transcript: Path, out: Path) -> dict:
     return servers
 
 
+def kept_files(name: str) -> tuple[Path, Path]:
+    """(the private folder, the agent's folder) of the one run of this container that was not evaluated."""
+    privates = [d for d in PRIVATE.glob(f"{name}*")
+                if not d.name.startswith(f"{name}-") and (d / "transcript.jsonl").is_file()]
+    if len(privates) != 1:
+        sys.exit(f"kit: {len(privates)} kept runs named {name}, not one: nothing evaluated")
+    private = privates[0]
+    noted = private / "run_dir.txt"
+    runs = [Path(noted.read_text(encoding="utf-8"))] if noted.is_file() else \
+        [d for d in BASE.glob("w*") if (d / "work" / "project").is_dir()]
+    if len(runs) != 1:
+        sys.exit(f"kit: {len(runs)} agent folders under {BASE}, not one: nothing evaluated")
+    return private, runs[0]
+
+
+def evaluate_only(group: str, n: int, kit_commit: str) -> int:
+    """Only what follows the agent, on the files a run kept: digest, answer, score, meta. No agent is started."""
+    name = f"{group}{n}"
+    out = BASE / "out" / name
+    if (out / "meta.json").exists() or (out / "score.json").exists():
+        sys.exit(f"kit: {out} holds a finished result already")
+    private, run_dir = kept_files(name)
+    out.mkdir(parents=True, exist_ok=True)
+    servers = digest(private / "transcript.jsonl", out / "digest.jsonl")
+    if servers is None:
+        sys.exit("kit: the kept transcript shows no start of an agent: nothing evaluated")
+    result = {}
+    for line in (private / "transcript.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            result = event
+    final = run_dir / "work" / "project"
+    if (final / "answer.json").is_file():
+        shutil.copy(final / "answer.json", out / "answer.json")
+    # the scorer of KEY_COMMIT (its reader is the repaired one), on the project the run built
+    again = private / "key-again"
+    if not again.exists():
+        export(KEY_COMMIT, ["evals/kit_795_key", "evals/kit_795_r2_key"], again)
+    scored = subprocess.run([str(private / "venv" / "bin" / "python"), str(again / "evals" / "kit_795_r2_key" / "score2.py"),
+                             str(private / "given"), str(final), str(private / "transcript.jsonl"),
+                             str(out / "score.json")], capture_output=True, text=True)
+    if scored.returncode != 0 or not (out / "score.json").is_file():
+        print(scored.stderr[-1500:])
+        sys.exit("kit: the scorer failed: nothing is finished, the kept files are unchanged")
+    took = result.get("duration_ms")
+    meta = {"group": group, "n": n, "trial": False, "kit_commit": kit_commit, "server_commit": SERVER_COMMIT,
+            "key_commit": KEY_COMMIT, "started": None, "model": MODEL, "effort": EFFORT, "server_status": servers,
+            "wall_seconds": None if took is None else round(took / 1000, 1),
+            "exit_code": None if not result else int(bool(result.get("is_error"))),
+            "timed_out": None if not result else False, "certificates_ok": None, "scored": True,
+            "evaluated_again": True,
+            "reason": "run.py broke in digest() after the agent had ended (an event's message was a string); "
+                      "only the evaluation was repeated on the kept files. wall_seconds and exit_code come from "
+                      "the result event; started and certificates_ok were lost."}
+    (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(json.dumps(meta))
+    print(f"kit: result in {out}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--group", choices="ABC", required=True)
     parser.add_argument("--n", type=int, choices=(1, 2, 3), required=True)
     parser.add_argument("--trial", action="store_true")
+    parser.add_argument("--evaluate-only", action="store_true",
+                        help="score the files a broken run kept; starts no agent")
+    parser.add_argument("--kit-commit", help="with --evaluate-only: the commit the run was started with")
     args = parser.parse_args()
     if os.geteuid() != 0 or REPO.parent == Path("/"):
         sys.exit("kit: needs root and a checkout in a folder of its own")
+    if args.evaluate_only:
+        if args.trial or not args.kit_commit:
+            sys.exit("kit: --evaluate-only takes --kit-commit and no --trial")
+        return evaluate_only(args.group, args.n, args.kit_commit)
     name = f"{args.group}{args.n}" + ("-trial" if args.trial else "")
     out, used = BASE / "out" / name, BASE / "used"
     if out.exists() or (used.exists() and not args.trial):
@@ -189,6 +264,7 @@ def main() -> int:
     run_dir = Path(tempfile.mkdtemp(prefix="w", dir=BASE))
     for sub in ("work", "home/.config/kicad/10.0", "config", "env"):
         (run_dir / sub).mkdir(parents=True)
+    (private / "run_dir.txt").write_text(str(run_dir), encoding="utf-8")
     for table in ("sym-lib-table", "fp-lib-table"):
         shutil.copy(Path("/usr/share/kicad/template") / table, run_dir / "home/.config/kicad/10.0" / table)
 
