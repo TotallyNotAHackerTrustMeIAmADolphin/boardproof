@@ -146,7 +146,7 @@ def test_reads_stay_allowed_with_every_lock_present(project):
     assert write_layer.load(project["sch"]).name == "kicad_sch"
     assert json.loads(project["pro"].read_text())
     tools = _tools(routing_toolset)
-    assert tools["query_board_window"](str(project["pcb"]), [{"layers": ["F.Cu"], "bbox": [0, 0, 300, 300]}])["status"] == "complete"
+    assert tools["query_board_window"](str(project["pcb"]), [{"layers": ["F.Cu"], "x_min": 0, "y_min": 0, "x_max": 300, "y_max": 300}])["status"] == "listed"
 
 
 def test_a_stale_lock_is_explained_and_still_refuses(project, monkeypatch):
