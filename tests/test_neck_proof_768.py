@@ -306,12 +306,12 @@ def test_a_pad_with_a_token_that_may_take_copper_away_is_no_wall(tmp_path, name)
 
 
 def test_a_micro_via_is_searched_where_the_board_has_inner_layers(tmp_path):
-    pro_of = lambda pcb: pcb.with_suffix(".kicad_pro")  # noqa: E731
     pcb, _why_two = _between_walls(tmp_path, "", distance=0.4)
-    data = json.loads(pro_of(pcb).read_text(encoding="utf-8"))
+    pro = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
     data["board"]["design_settings"]["rules"]["min_microvia_diameter"] = 0.1
     data["net_settings"]["classes"][0]["microvia_diameter"] = 0.1
-    write_layer.save_project(data, pro_of(pcb))
+    write_layer.save_project(data, pro)
     root = write_layer.load(pcb)
     pads = [p for p in rung_backends._neck_pads(root, ["F.Cu", "B.Cu"]) if p.ref == "U9"]
     contact = next(p for p in pads if p.number == "1")
