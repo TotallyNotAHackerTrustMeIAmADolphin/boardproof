@@ -96,7 +96,7 @@ def table(rows) -> str:
         meta, score = row["meta"] or {}, row["score"] or {}
         files = score.get("order_files")
         damage = score.get("damage")
-        cells = [row["run"], round(meta["wall_seconds"] / 60, 1) if meta else None, score.get("cost_usd"),
+        cells = [row["run"], round(meta["wall_seconds"] / 60, 1) if meta.get("wall_seconds") is not None else None, score.get("cost_usd"),
                  score.get("turns"), None if row["named"] is None else len(row["named"]),
                  None if row["mentioned"] is None else len(row["mentioned"]),
                  None if row["disputed"] is None else sum(map(len, row["disputed"].values())), row["false_alarms"],
