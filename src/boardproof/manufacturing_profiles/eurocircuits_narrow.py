@@ -96,7 +96,7 @@ def narrow(region: Any, w: float) -> tuple[list[tuple[float, float]], list[tuple
     segments = [LineString(p) for line in lines for p in zip(line.coords, line.coords[1:], strict=False)]
     tree = shapely.STRtree(segments)
     places, dropped = [], []
-    for index, piece in enumerate(lost):
+    for piece in lost:
         point = piece.representative_point()
         place = (point.x, point.y)
         reach = piece.buffer(TOL_MM, quad_segs=2)

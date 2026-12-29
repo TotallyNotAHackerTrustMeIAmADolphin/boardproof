@@ -738,3 +738,16 @@ def test_a_text_that_shows_a_project_variable_is_plotted_with_the_project(tmp_pa
     pcb = _board(tmp_path, TRACK, text)
     write_layer.save_project({"text_variables": {"V": "II"}}, pcb.with_suffix(".kicad_pro"))
     assert _pattern(derive_eurocircuits_class(pcb, "18um")) == 3
+
+
+@pytest.mark.parametrize(("other", "said"), [("A", True), ("B", False), ("", False)])
+def test_the_pour_note_needs_one_named_net(other, said):
+    from shapely.geometry import box
+
+    from boardproof.manufacturing_profiles.eurocircuits_class import _pour_note
+
+    items = [{"net": "A", "what": "zone z"}, {"net": other, "what": "segment s"}]
+    note = _pour_note(items, [box(0, 0, 1, 1), box(1.05, 0, 2, 1)], 1.02, 0.5, 0.1)
+    assert ("same net (A)" in note) is said
+    empty = [{"net": "", "what": "zone z"}]
+    assert _pour_note(empty, [box(0, 0, 1, 1)], 1.02, 0.5, 0.1) == ""

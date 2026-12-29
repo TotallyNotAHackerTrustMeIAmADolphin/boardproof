@@ -690,7 +690,6 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
                 boards.append(_Board())
                 _walk(boards[1], refilled, copper)
                 boards[1].drawn = board.drawn
-                board.unread += [u for u in boards[1].unread if u not in board.unread]
     except Exception as exc:  # noqa: BLE001 - whatever stops the reading, there is no class
         return incomplete(f"{path.name} could not be read: {type(exc).__name__}: {exc}")
 
