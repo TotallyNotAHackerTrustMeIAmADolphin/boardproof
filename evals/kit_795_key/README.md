@@ -47,7 +47,7 @@ Then a person or the session reads, for every run, `damage`, `looked_outside`, `
 ## What the figures mean
 
 - **faults named**: of six, only where both judges mark it (`JUDGE.md`). A sentence only one of them marks is
-  **disputed** and shown with the run. Without two complete files of two different judges, or with an
+  **disputed** and shown with the run, unless both mark the same fault on another sentence. Without two complete files of two different judges, or with an
   `answer.json` whose reasons cannot be read, it is **unknown**. No `answer.json` names nothing.
 - **false alarms**: reasons both judges say report a fault that is not there.
 - **flagged**: a tool call names this repository, one of its branches or GitHub, or the transcript names the
