@@ -10,6 +10,7 @@ scripts below saved in a folder `t785-out/` (delete it afterwards) and in this o
 .venv/bin/python t785-out/toolmods.py
 .venv/bin/python t785-out/usage.py    # needs docs/research-785-tools.csv
 .venv/bin/python t785-out/dead.py
+.venv/bin/python t785-out/others.py  # who else names what is suggested for removal or waiting
 ```
 
 `t785-out/table3.csv` is the module table. The columns of the tool table that are judgements are only in the CSV.
@@ -232,4 +233,25 @@ for p in files:
             u=words.get(n.name,[])
             if len(u)==1: print('once',p,n.name,n.end_lineno-n.lineno+1)
             elif sum(1 for x in u if x.parts[0]=='src')==1: print('once in src',p,n.name,n.end_lineno-n.lineno+1)
+```
+
+## others.py
+
+```python
+import re, subprocess
+GROUPS = {
+ 'simulation': (r'export_spice_netlist|run_spice_simulation|_ngspice|toolsets\.simulation|toolsets import .*simulation|simulation_toolset',
+                {'src/boardproof/toolsets/simulation.py'}),
+ 'copilot': (r'copilot_[a-z_]+|toolsets\.copilot|import copilot|ipc\.(adapter|connection|sch_wire)|from boardproof\.ipc\b|copilot as ',
+             {'src/boardproof/toolsets/copilot.py','src/boardproof/ipc/adapter.py','src/boardproof/ipc/connection.py','src/boardproof/ipc/sch_wire.py'}),
+ 'compare_board_revisions': (r'compare_board_revisions|board_diff', {'src/boardproof/board_diff.py'}),
+ 'panelize_board': (r'panelize_board', set()),
+ 'get_unrouted_nets': (r'get_unrouted_nets', set()),
+ 'component pair': (r'(propose|confirm)_component_match', set()),
+}
+for g, (pat, own) in GROUPS.items():
+    out = subprocess.run(['git', 'grep', '-lE', pat, '870e129', '--', 'src', 'tests', 'scripts', 'evals/*.py', 'evals/*.xml'],
+                         capture_output=True, text=True).stdout.split()
+    files = [f.split(':', 1)[1] for f in out]
+    print(g, len(files), ' '.join(f for f in files if f not in own))
 ```
