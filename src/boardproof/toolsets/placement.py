@@ -2966,7 +2966,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_decoupling_placement proposal onto a new board revision (output_pcb; the source stays untouched): "
             "only the target capacitors' (at x y angle) change, pad and text angles turn with them. The revision is reloaded and "
-            "every footprint pose compared with the proposal; only a match is moved into place, a mismatch returns ok false "
+            "every footprint pose compared with the proposal and judged again by KiCad's DRC; only a match without findings on a moved part is moved into place, a mismatch returns ok false "
             "and writes nothing. The revision_token is single use; a project changed since the proposal is refused "
             "with drift_detected. The result repeats what the proposal found (copper_hits, lost_connections, zone_refill, "
             "copper_check, summary, not_calculated). Run check_decoupling_placement and pcb_check_placement on output_pcb afterwards. Only a "
@@ -2982,7 +2982,7 @@ def build(mcp: MCPServer) -> list[str]:
             "they serve by check_passive_distance, moving each to the nearest free spot on the same side. "
             "Writes nothing; returns a revision_token for confirm_passive_placement, moved (from, to, distance_before_mm, "
             "distance_after_mm, pin, pad, net, trigger), no_free_spot, skipped, ends_disagree_skipped, and copper impact "
-            "(copper_hits, lost_connections, zone_refill, copper_check, summary). " + PASSIVE_PLACEMENT_SENTENCE
+            "(copper_hits, lost_connections, zone_refill, copper_check, summary), not_placed, warnings and unconnected_new. " + PASSIVE_PLACEMENT_SENTENCE
             + " Only a verify_board PASS is a verdict on a board."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -2993,7 +2993,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_passive_placement proposal onto a new board revision (output_pcb; the source stays untouched): "
             "only the selected passives' (at x y) change, angles stay unchanged. The revision is reloaded and "
-            "every footprint pose compared with the proposal; only a match is moved into place, a mismatch returns ok false "
+            "every footprint pose compared with the proposal and judged again by KiCad's DRC; only a match without findings on a moved part is moved into place, a mismatch returns ok false "
             "and leaves no output. The revision_token is single use; a project changed since the "
             "proposal is refused with drift_detected. The result repeats what the proposal found (moved, no_free_spot, "
             "skipped, ends_disagree_skipped, copper_hits, lost_connections, zone_refill, copper_check, summary). "

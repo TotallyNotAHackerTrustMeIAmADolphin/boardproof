@@ -13,8 +13,10 @@ The caller can choose which flagged passives to move via ``passives``: rows whos
 are selected and ``ends_disagree`` rows are listed under ``ends_disagree_skipped`` unless named in ``passives`` or
 ``include_ends_disagree=True``.
 
-Confirm writes a NEW revision (never in place), reloads both source and written board, and refuses with
-``write_not_verified`` if any footprint was added, removed, or sits anywhere other than its planned raw ``(at x y angle)``.
+Propose and confirm both put the move to KiCad's DRC (``placement_drc_gate``): a part named by a finding there is not
+placed. Confirm writes a NEW revision (never in place), reloads both source and written board, and refuses with
+``write_not_verified`` if any footprint was added, removed, or sits anywhere other than its planned raw ``(at x y angle)``,
+or the DRC names a moved part.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from boardproof import (
     edge_loops,
     passive_distance,
     placement_anchor,
+    placement_drc_gate,
     raw_geometry,
     write_layer,
 )
@@ -57,15 +60,19 @@ SENTENCE = (
     "Checks board outline (with cutout slots), same-side part boxes plus clearance_mm, and reports copper impact via "
     "copper_hits, lost_connections and zone_refill (nothing is rerouted). Refuses on any parse gap, unknown pattern, "
     "shared reference, unmeasurable target, a target locked itself or by its group, or a target carrying its own zone. "
-    "coverage_gaps and not_measured name what the check could not judge."
+    "coverage_gaps and not_measured name what the check could not judge. KiCad's DRC (zones refilled in memory) judges "
+    "the move on a scratch copy, before and after: a part named by an error-level or a copper, courtyard, edge, hole or "
+    "rule-area finding at its new place, or touching copper of another net, is listed under not_placed and not moved (no "
+    "second spot is tried); warnings and unconnected_new list the rest. The call refuses where the project hides such "
+    "findings, the DRC fails or a new finding names no moved part."
 )
 
 NOT_CHECKED = [
     "Not a verdict on layout quality and not verify_board.",
     "Translation only: rotation is kept unchanged, and a side is never changed.",
-    "Free spots are checked against part boxes (courtyard and pads) and the board outline on a grid of grid_step_mm; "
-    "silkscreen, routes, vias, rule areas and DRC rules are not checked by the placement search.",
-    "Copper impact is read from the board as it is; moved tracks and vias are not rerouted and zones are not refilled.",
+    "Free spots are searched with part boxes (courtyard and pads) and the board outline on a grid of grid_step_mm; "
+    "each found spot is then judged by KiCad's DRC, and a refused part gets no second spot.",
+    "Copper impact is read from the board as it is; moved tracks and vias are not rerouted and the zone fill of the revision is not made anew (the DRC refills in memory only).",
 ]
 
 
@@ -523,15 +530,52 @@ def propose_passive_placement(
             **coverage,
         }
 
-    poses = {r: (xy[0], xy[1], parts_by_ref[r].angle) for r, xy in positions.items()}
-    placed_tree = placement_anchor.posed_tree(src, poses)
-    copper = _normalise_copper(decoupling_copper.report(src, root, placed_tree, set(positions)))
     routed = decoupling_copper.routed_copper(root)
+    not_placed: list[dict[str, Any]] = []
+    try:
+        with placement_drc_gate.Gate(src, outputs=(out_dir.name,)) as gate:
+            while positions:
+                poses = {r: (xy[0], xy[1], parts_by_ref[r].angle) for r, xy in positions.items()}
+                placed_tree = placement_anchor.posed_tree(src, poses)
+                copper = _normalise_copper(decoupling_copper.report(src, root, placed_tree, set(positions)))
+                if copper["copper_hits"] is None:
+                    return _error("parse_gap", f"the copper could not be judged: {copper['copper_check']['reasons']}")
+                judged = gate.check(positions)
+                blocked = dict(judged["blocked"])
+                for ref, hits in copper["copper_hits"].items():
+                    if touching := sorted({f"touches {h['kind']} of net {h['net']!r}" for h in hits if h["touches"]}):
+                        blocked[ref] = blocked.get(ref, []) + touching
+                if not blocked:
+                    break
+                for ref, found in sorted(blocked.items()):
+                    not_placed.append({"reference": ref, "to": moved.pop(ref)["to"], "findings": found})
+                    del positions[ref]
+    except placement_drc_gate.Refused as exc:
+        return {"status": "incomplete", "revision_token": None, "reason": str(exc), "not_placed": not_placed, **coverage}
+    except Exception as exc:  # noqa: BLE001 - nothing is proposed that was not judged
+        return {"status": "incomplete", "revision_token": None, "reason": f"the move could not be judged: {exc}", **coverage}
+
+    if not positions:
+        return {
+            "status": "nothing_to_do",
+            "revision_token": None,
+            "reason": "every free spot found is refused by KiCad's DRC or the copper check",
+            "not_placed": not_placed,
+            "no_free_spot": no_free_spot,
+            "skipped": skipped,
+            "ends_disagree_skipped": sorted(ends_disagree_skipped),
+            **coverage,
+        }
+
     findings = {
         "board_routed": any(routed.values()),
         "routed_copper": routed,
         **copper,
         "moved": moved,
+        "not_placed": not_placed,
+        "warnings": judged["warnings"],
+        "warnings_cut_off": judged["warnings_cut_off"],
+        "unconnected_new": judged["unconnected_new"],
         "no_free_spot": no_free_spot,
         "skipped": skipped,
         "ends_disagree_skipped": sorted(ends_disagree_skipped),
@@ -589,7 +633,16 @@ def _write(src: Path, entry: dict, tmp: Path) -> Path:
     return pcb
 
 
-def _verify(src: Path, positions: dict[str, tuple[float, float]]):
+def _judge(src: Path, positions: dict[str, tuple[float, float]], out_name: str) -> dict:
+    """The DRC gate again, on the positions read back into ``positions``."""
+    try:
+        with placement_drc_gate.Gate(src, outputs=(out_name,)) as gate:
+            return gate.check(positions)
+    except placement_drc_gate.Refused as exc:
+        raise checkpoint.Failed("incomplete", str(exc), ok=False) from exc
+
+
+def _verify(src: Path, positions: dict[str, tuple[float, float]], out_name: str):
     def verify(tmp: Path, pcb: Path) -> dict:
         try:
             old_root = write_layer.load(src)
@@ -648,7 +701,15 @@ def _verify(src: Path, positions: dict[str, tuple[float, float]]):
                 f"{len(bad)} mismatch(es) found after reloading the revision",
                 bad,
             )
+        judged = _judge(src, positions, out_name)
+        if judged["blocked"]:
+            raise checkpoint.NotVerified(
+                "KiCad's DRC reports findings on moved passives in the revision",
+                [checkpoint.mismatch(pcb.name, ref, "no finding", found) for ref, found in judged["blocked"].items()],
+            )
         return {
+            "warnings": judged["warnings"],
+            "unconnected_new": judged["unconnected_new"],
             "verified": "reloaded from disk: only the selected passives' (at x y) changed, each to its proposed position with angle unchanged"
         }
 
@@ -670,7 +731,7 @@ def confirm_passive_placement(pcb_path: str | Path, revision_token: str) -> dict
         out_dir,
         source_pcb=src,
         write=lambda tmp: _write(src, entry, tmp),
-        verify=_verify(src, entry["positions"]),
+        verify=_verify(src, entry["positions"], out_dir.name),
         success="placed",
         before_verified="the passive placement failed before a revision was verified",
         note=_KEPT,
@@ -679,7 +740,7 @@ def confirm_passive_placement(pcb_path: str | Path, revision_token: str) -> dict
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["applied"] = sorted(entry["positions"])
-        built |= entry["findings"]
+        built = entry["findings"] | built
         built["not_checked"] = NOT_CHECKED
         built["note"] = (
             "Run check_passive_distance and pcb_check_placement on output_pcb. "

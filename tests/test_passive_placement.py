@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
+from boardproof import kicad_cli, placement_drc_gate
 from boardproof import passive_distance as pd
 from boardproof import passive_placement as pp
 from boardproof import raw_geometry, write_layer
@@ -626,3 +627,115 @@ def test_no_part_is_placed_over_the_board_edge(tmp_path: Path) -> None:
     x, y = prop["moved"]["R1"]["to"]
     # R1's pads reach from x-0.3 to x+1.3 and y-0.3 to y+0.3; the outline is (90, 90)-(160, 140), clearance 0.25
     assert x - 0.3 >= 90.25 - 1e-6 and x + 1.3 <= 159.75 and y - 0.3 >= 90.25 and y + 0.3 <= 139.75, prop
+
+
+def _keepout(x0: float, y0: float, x1: float, y1: float) -> str:
+    return (
+        f'(zone (net "") (layers "F.Cu") (uuid "{uid()}") (hatch edge 0.5) (keepout (tracks allowed) (vias allowed) '
+        "(pads not_allowed) (copperpour allowed) (footprints not_allowed)) "
+        f"(polygon (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))"
+    )
+
+
+def _yard(ref: str, x: float, y: float) -> str:
+    box = '(fp_rect (start -0.5 -0.5) (end 1.5 0.5) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))'
+    return fp(ref, x, y, pad("1", 0, 0, "FB"), pad("2", 1, 0, "GND"), box)
+
+
+def _rules(pcb: Path, *rules: str) -> None:
+    pcb.with_suffix(".kicad_dru").write_text("\n".join(["(version 1)", *rules]) + "\n")
+
+
+@pytest.mark.parametrize(
+    "rule, finding",
+    [
+        (None, "items_not_allowed"),
+        ('(rule "e" (constraint edge_clearance (min 0.5mm)))', "copper_edge_clearance"),
+        ('(rule "c" (constraint courtyard_clearance (min 2mm)))', "courtyards_overlap"),
+        ('(rule "w" (severity warning) (constraint courtyard_clearance (min 2mm)))', "courtyards_overlap"),
+    ],
+)
+def test_a_spot_the_drc_refuses_is_not_placed(tmp_path: Path, rule: str | None, finding: str) -> None:
+    if rule is None:
+        pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), _keepout(94, 94, 110, 106))
+    elif "edge" in rule:
+        u = fp("U1", 90.6, 100, pad("1", 0, 0, "FB"), pad("2", 0, 4, "GND"))
+        pcb = make_board(tmp_path, u, two("R1", 130, 100, "FB", "GND"))
+    else:
+        pcb = make_board(tmp_path, _yard("U1", 100, 100), _yard("R1", 130, 100))
+    if rule:
+        _rules(pcb, rule)
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop["status"] == "nothing_to_do", prop
+    assert prop["not_placed"][0]["reference"] == "R1"
+    assert any(f.startswith(finding) for f in prop["not_placed"][0]["findings"]), prop
+
+
+def test_only_the_refused_part_is_left_out(tmp_path: Path) -> None:
+    u2 = fp("U2", 130, 130, pad("1", 0, 0, "SDA2"))
+    pcb = make_board(
+        tmp_path, U1, u2, two("R1", 130, 100, "FB", "GND"), two("R2", 100, 130, "SDA2", "GND"), _keepout(94, 94, 110, 106)
+    )
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    assert set(prop["moved"]) == {"R2"} and [n["reference"] for n in prop["not_placed"]] == ["R1"]
+    assert pp.confirm_passive_placement(pcb, prop["revision_token"])["applied"] == ["R2"]
+
+
+def test_a_move_onto_a_foreign_track_is_not_placed(tmp_path: Path) -> None:
+    seg = _segment((90.5, 99), (110, 99), "SDA")
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), seg)
+    prop = pp.propose_passive_placement(pcb, search_radius_mm=1.2, output_dir=tmp_path / "out")
+    assert prop["status"] == "nothing_to_do", prop
+    assert any("clearance" in f or "short" in f or "touches" in f for f in prop["not_placed"][0]["findings"]), prop
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        '(rule "q" (severity ignore) (constraint courtyard_clearance (min 2mm)))',
+        '(rule "q" (severity ignore) (constraint clearance (min 1mm)))',
+        '(rule "q" (constraint clearance (min 0mm)))',
+    ],
+)
+def test_a_project_that_hides_such_findings_is_refused(tmp_path: Path, rule: str) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    _rules(pcb, rule)
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop["status"] == "incomplete" and "q" in prop["reason"], prop
+
+
+def test_a_drc_that_did_not_run_places_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("no kicad-cli")
+
+    monkeypatch.setattr(kicad_cli, "run_drc", broken)
+    again = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out2")
+    assert again["status"] == "incomplete" and again["revision_token"] is None, again
+    conf = pp.confirm_passive_placement(pcb, prop["revision_token"])
+    assert conf["status"] == "incomplete" and conf["ok"] is False, conf
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_confirm_judges_the_revision_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    real = placement_drc_gate.Gate.check
+
+    def refusing(self, positions):
+        return {**real(self, positions), "blocked": {"R1": ["items_not_allowed: x"]}}
+
+    monkeypatch.setattr(placement_drc_gate.Gate, "check", refusing)
+    conf = pp.confirm_passive_placement(pcb, prop["revision_token"])
+    assert conf["code"] == "write_not_verified", conf
+    assert not (tmp_path / "out").exists()
+
+
+def test_new_unconnected_items_are_listed(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), _segment((130, 100), (135, 100), "FB"))
+    prop = pp.propose_passive_placement(pcb, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    assert prop["unconnected_new"]["FB"][1] > prop["unconnected_new"]["FB"][0], prop
