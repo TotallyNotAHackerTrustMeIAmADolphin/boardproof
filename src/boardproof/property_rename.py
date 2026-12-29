@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, field_check, sheet_authoring, sheet_editing, sheet_tree, write_layer
+from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 
@@ -124,7 +124,23 @@ def _left(root: Any, old: str) -> list[str]:
     return [label for label, node in _owners(root) if any(sheet_tree.property_parts(q)[0] == old for q in node.find_children("property"))]
 
 
-def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
+def _class_changes(tree: Any, changed: dict[Path, Any]) -> dict[str, Any]:
+    """A variable such as ``${R1:Code}`` in a net name or in a directive label's Netclass field follows the field's name: a
+    class change is refused, nobody asked for a net to change (issue 777). Returns the keys the answer gets otherwise."""
+    from boardproof import sheet_rename
+
+    try:
+        lost, report = sheet_rename.staged_class_changes(tree, changed)
+    except (SheetAuthoringError, write_layer.WriteLayerError, OSError) as exc:
+        if not getattr(exc, "scratch_copy", False):
+            raise
+        return sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({exc})")  # the write and its self-check answer
+    if lost:
+        raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
+    return report
+
+
+def _write(tree: Any, plan: list[dict], old: str, new: str) -> tuple[list[str], dict[str, Any]]:
     """Stage every sheet, self-check the staged trees, then save each with a reload compare; a failure restores the files already written, byte for byte."""
     files = [Path(item["path"]) for item in plan]
     original_bytes = {f: f.read_bytes() for f in files}  # under the caller's path_lock, for a byte-exact restore
@@ -138,6 +154,7 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
         if left := _left(news[f], old):
             raise SheetAuthoringError("write_not_verified", f"check no_old_name_left: {old!r} is still on {tree.rel(f)} "
                                       + ", ".join(left[:10]) + "; nothing was written", check="no_old_name_left")
+    classes = _class_changes(tree, {f.resolve(): news[f] for f in files})
     write_layer.check_writable(*files)
     write_layer.check_not_read_only(*files)  # all sheets before the first write
     written: list[Path] = []
@@ -158,7 +175,7 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
             raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored and now "
                                       f"hold the new name: {', '.join(not_restored)}", restore_failed=not_restored) from failure
         raise
-    return [tree.rel(f) for f in files]
+    return [tree.rel(f) for f in files], classes
 
 
 def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any]:
@@ -171,11 +188,13 @@ def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any
                 return {**refusal, "ok": False, "written": False}
             old, new = payload["old"], payload["new"]
             _, tree, plan = _plan(sch_path, old, new, payload["root_sch"])
-            written = _write(tree, plan, old, new)
+            written, classes = _write(tree, plan, old, new)
         _PENDING.spend(revision_token)
-        return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan)}
+        return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan), **classes}
     except SheetAuthoringError as exc:
         return {**sheet_authoring.refusal(exc), "written": False}
+    except kicad_cli.KicadCliError as exc:  # the netlist export for the net classes
+        return {**sheet_authoring.kicad_cli_refusal(exc, sch_path), "written": False}
     except write_layer.WriteLayerError as exc:
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked

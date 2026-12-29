@@ -694,6 +694,32 @@ def _verify_staged(staged_root: Path, before: Counter, names: list[str], referen
     return {"erc_new_violations": new, "netlist_sheets": seen}
 
 
+def _attach_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before_root: Path, staged_root: Path) -> dict[str, Any]:
+    """What attaching the child sheets does to the net classes: their labels can join nets of the project (issue 777). Named,
+    not refused: the call asks for the sheets."""
+    from boardproof import sheet_editing, sheet_rename
+
+    # the sheets as they will be, and the staged tree: it holds what the attached sheets bring with them
+    scopes = [sheet_rename.class_scope(tree, changed=changed),
+              sheet_rename.class_scope(sheet_tree.walk(staged_root), edited=())]  # a scratch copy: the view is judged above
+    if why := next((why for scope, why in scopes if scope == "unprovable"), ""):
+        return sheet_rename.not_compared(why)
+    if all(scope == "nothing" for scope, _why in scopes):
+        return {}
+    gap = sheet_rename.not_compared(scopes[0][1]) if scopes[0][0] == "partial" else {}
+    sides = []
+    for root in (before_root, staged_root):
+        capture: dict = {}
+        nets = sheet_editing.nets_from(root, capture)
+        sides.append((nets, capture["components"], capture["net_classes"]))
+    try:
+        return {**sheet_rename.class_report(*sheet_rename.compare_copies(tree, changed, *sides)), **gap}
+    except SheetAuthoringError as exc:
+        if exc.code != "net_rules_unproven":
+            raise
+        return sheet_rename.not_compared(str(exc))
+
+
 def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, unlocked: set[Path] = frozenset()) -> dict[str, Any]:
     if not isinstance(specs, list) or not specs:
         raise SheetAuthoringError("invalid_spec", "specs must be a non-empty list of sheet symbols")
@@ -796,6 +822,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
                    "label_dangling": sum(len(r["labels_added"]) for r in report)}
         proof = _verify_staged(staged_root, before, [p["name"] for p in plans], [tree.rel(p["file"]) for p in plans], allowed,
                                disagreements_before)
+        classes = _attach_class_changes(tree, {parent_key: parent_root, **child_roots}, before_root, staged_root)
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)
         shutil.rmtree(staged_dir, ignore_errors=True)
@@ -816,7 +843,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         raise
     after = sheet_tree.walk(root)
     whole = not after.problems and not any(tree.rel(p["file"]) in after.unreferenced for p in plans)
-    return {"status": "ok", "ok": True, "inserted": report, "count": len(plans),
+    return {"status": "ok", "ok": True, "inserted": report, "count": len(plans), **classes,
             **({"needs_kicad": f"KiCad 7: a sheet symbol states its page in (instances ..), known from file version {SHEET_INSTANCES_SINCE} on, "
                 f"so KiCad 6 no longer opens {parent.name} (file version {version})"} if version < SHEET_INSTANCES_SINCE else {}),
             "verified": {"sheet_tree_whole": whole, **proof}, **after.report()}
