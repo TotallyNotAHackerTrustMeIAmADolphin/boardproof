@@ -205,6 +205,7 @@ def _plan(pcb: Path, manufacturer: str, layer_count: Any, copper_weight_oz: Any,
     }
 
 
+@checkpoint.reads_before_issue
 def propose_fab_rules(
     pcb_path: str | Path,
     manufacturer: str,

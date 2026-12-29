@@ -398,6 +398,7 @@ def _settle(src: Path, picks: list[dict], drc: Any) -> tuple[list[dict], list[di
     return [], left, before, {}
 
 
+@checkpoint.reads_before_issue
 def propose_jog_straightening(pcb_path: str | Path, nets: list[str] | None = None, jog_max_mm: float = DEFAULT_JOG_MAX_MM,
                               protect_nets: list[str] | None = None, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: every jog that can be straightened, proven together on a scratch copy, and every one left alone. Writes nothing."""

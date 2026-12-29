@@ -365,6 +365,7 @@ def left_out_boards(src: Path) -> list[str]:
     return sorted(p.name for p in src.parent.glob("*.kicad_pcb") if p.name != src.name)
 
 
+@checkpoint.reads_before_issue
 def propose_library_pad_sizes(
     pcb_path: str | Path, pads: list[dict], library_name: str = "project_parts", library_dir: str = "lib", output_dir: str | Path | None = None,
 ) -> dict:

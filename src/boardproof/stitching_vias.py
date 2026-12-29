@@ -56,6 +56,7 @@ def _vias(report: dict) -> list[dict]:
     return [r["proposed_via"] | {"area_layer": r["layer"], "area_mm2": r["area_mm2"]} for r in report["areas"] if r["proposed_via"]]
 
 
+@checkpoint.reads_before_issue
 def propose_stitching_vias(
     pcb_path: str | Path,
     nets: list[str] | str | None = None,

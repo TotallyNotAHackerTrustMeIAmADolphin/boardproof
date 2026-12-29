@@ -142,6 +142,7 @@ def _plan(pcb: Path) -> dict:
     return {"moves": moves, "no_point": no_point, "incomplete": incomplete, "unreadable": scene.reasons}
 
 
+@checkpoint.reads_before_issue
 def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: each via outside its net's stored fill with the point it would move to. Writes nothing."""
     src = Path(pcb_path)

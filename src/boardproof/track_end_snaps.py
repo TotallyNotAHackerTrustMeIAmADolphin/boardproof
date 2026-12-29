@@ -233,6 +233,7 @@ def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tupl
     return problems, shown
 
 
+@checkpoint.reads_before_issue
 def propose_track_end_snaps(pcb_path: str | Path, nets: list[str] | None = None, max_miss_mm: float = DEFAULT_MAX_MISS_MM,
                             min_piece_mm: float = DEFAULT_MIN_PIECE_MM, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: the snaps of every near-miss cluster, proven on a scratch copy. Writes nothing."""

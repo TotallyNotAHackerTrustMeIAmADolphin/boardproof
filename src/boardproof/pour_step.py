@@ -315,6 +315,7 @@ def propose_pour_step(
         return _no_token("error", f"file not found: {pcb_path}")
     if refused := rule_files.refusal(src, "the pour step (it fills zones)"):
         return {**refused, "revision_token": None}
+    read_sha = _sha256(src)  # before the board is read, so an edit since then is drift (issue 772)
     try:
         root = input_prep._parse(src)
         raw_geometry.copper_stack(root)  # raises where the names of the table are not KiCad's
@@ -368,7 +369,7 @@ def propose_pour_step(
     token = checkpoint.register_token(secrets.token_hex(8), "pour", lambda: _clock(), _PENDING_TTL_SECONDS)
     _PENDING[token] = {
         "src": input_prep._norm(src),
-        "sha": _sha256(src),
+        "sha": read_sha,
         "pours": wanted,
         "out_dir": str(out_dir),
         "expiry": _clock() + _PENDING_TTL_SECONDS,

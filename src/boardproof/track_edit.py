@@ -313,6 +313,7 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     }
 
 
+@checkpoint.reads_before_issue
 def propose_track_window_clear(pcb_path: str | Path, windows: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: each window ``{net, layer, x_min, y_min, x_max, y_max, expected}`` lists the top-level segments of
     ``net`` on ``layer`` whose two ends lie inside the rectangle (bounds inclusive); refused unless exactly
@@ -320,6 +321,7 @@ def propose_track_window_clear(pcb_path: str | Path, windows: list[dict], output
     return _propose(pcb_path, output_dir, windows, "windows", _plan_windows)
 
 
+@checkpoint.reads_before_issue
 def propose_track_end_moves(pcb_path: str | Path, moves: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: each move ``{net, layer, from, to, follow=false, expected=1}`` moves the track ends of ``net`` at
     ``from``: without ``follow`` the segment ends on ``layer``, with it every segment end of the net on any layer

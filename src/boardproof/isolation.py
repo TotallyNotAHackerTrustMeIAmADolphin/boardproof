@@ -610,6 +610,7 @@ def _default_output_dir(pcb_path: Path) -> Path:
     return checkpoint.default_output_dir(pcb_path, "_isolated")
 
 
+@checkpoint.reads_before_issue
 def propose_keepouts_and_slots(
     pcb_path: str | Path,
     keepouts: list[dict] | None = None,

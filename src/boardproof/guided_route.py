@@ -1302,6 +1302,7 @@ def _validate_and_plan(
     }
 
 
+@checkpoint.reads_before_issue
 def propose_guided_route(
     pcb_path: str | Path,
     routes: list[dict[str, Any]],

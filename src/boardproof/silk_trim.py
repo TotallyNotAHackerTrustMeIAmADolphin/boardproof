@@ -152,6 +152,7 @@ def _digest(plan: dict, gap: float) -> str:
     return hashlib.sha256(repr((gap, [(e["footprint"], e["lines"]) for e in plan["trim"]])).encode()).hexdigest()
 
 
+@checkpoint.reads_before_issue
 def propose_silk_trim(
     pcb_path: str | Path,
     footprints: list[str],

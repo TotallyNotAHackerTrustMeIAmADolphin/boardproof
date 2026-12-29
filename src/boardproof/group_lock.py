@@ -106,6 +106,7 @@ def _public(plan: dict) -> dict:
     return {"groups": [{k: v for k, v in g.items() if k != "footprint_uuids"} for g in plan["groups"]], "refused": plan["refused"]}
 
 
+@checkpoint.reads_before_issue
 def propose_group_lock(pcb_path: str | Path, groups: list[str], locked: bool = True, output_dir: str | Path | None = None) -> dict:
     """Dry run: per group the footprints whose lock flag would change. Writes nothing."""
     src = Path(pcb_path)

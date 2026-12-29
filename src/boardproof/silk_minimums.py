@@ -331,6 +331,7 @@ def below_minimums(pcb_path: str | Path, min_height_mm: float, min_thickness_mm:
     return {"status": "complete", "changes": changes, "unhandled": unhandled}
 
 
+@checkpoint.reads_before_issue
 def propose_silkscreen_minimums(
     pcb_path: str | Path,
     output_dir: str | Path | None = None,
