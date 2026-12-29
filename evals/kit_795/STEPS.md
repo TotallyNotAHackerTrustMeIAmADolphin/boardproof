@@ -39,12 +39,14 @@ send this text with `<G>`, `<n>` and `<sha>` filled in:
 > 4. Otherwise:
 >    `git worktree add --detach /srv/kit795/publish HEAD && cd /srv/kit795/publish`
 >    `git switch --orphan ticket-795-run-<G><n> && cp -r /srv/kit795/out/<G><n>/. .`
+>    `git config user.name TotallyNotAHackerTrustMeIAmADolphin`
+>    `git config user.email 60357333+TotallyNotAHackerTrustMeIAmADolphin@users.noreply.github.com`
 >    `git add -A -f . && git commit -m "Run <G><n> of issue 795" && git push -u origin ticket-795-run-<G><n>`
 > 5. Post one comment on issue 795: `Run <G><n> pushed`, the commit sha and the content of `meta.json`.
 >    Nothing about what the run found or changed. Then you are done. Never start the run a second time.
 
-If `run.py` itself fails before the agent starts (its output folder `/srv/kit795/out/<G><n>` does not
-exist), the run has not happened: post its last lines and start a new session for it.
+If `run.py` fails before the agent starts (its output folder `/srv/kit795/out/<G><n>` does not exist, or it
+says `the agent did not start`), the run has not happened: post its last lines and start a new session for it.
 
 The runs can go side by side; each has its own container.
 

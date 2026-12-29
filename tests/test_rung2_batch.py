@@ -494,6 +494,8 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795/run.py', 'install', 'shutil.copytree', "plugin / '.claude' / 'skills'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795/run.py', 'main', 'Path.rename', "out.rename(out.with_name(name + '-not-started'))"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795/run.py', 'main', 'shutil.copy', "run_dir / 'home/.config/kicad/10.0' / table"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795/run.py', 'main', 'shutil.copytree', "out / 'work'"):
