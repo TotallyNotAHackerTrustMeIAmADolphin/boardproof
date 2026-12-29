@@ -92,7 +92,7 @@ There is no hosted CI. The test gate is local: `python scripts/batch_gate.py` ru
 ## Where to read next
 
 - [docs/CONTEXT.md](CONTEXT.md): the glossary. Terms such as board class, checkpoint, drift and ratchet are defined there.
-- [docs/ARCHITECTURE.md](ARCHITECTURE.md): the decision record and, at the end, the known facts and gotchas with their evidence. It is long; start with "Decisions".
+- [docs/ARCHITECTURE.md](ARCHITECTURE.md): the decision record; at its end an index of the known facts and gotchas with their evidence (`docs/known-facts/`). It is long; start with "Decisions".
 - [docs/ROADMAP.md](ROADMAP.md): the Copilot tier, the frozen rung-3 state, the router-choice rule, carried-over defects, non-goals and deferred domains. The ladder itself (rungs, status, requirements) is in docs/TESTING.md.
 - [docs/TESTING.md](TESTING.md): the gate's contract, the acceptance ladder (rungs, status, requirements) and the test suite.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): how to propose a change.

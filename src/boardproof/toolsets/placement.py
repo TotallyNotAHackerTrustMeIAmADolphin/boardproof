@@ -26,10 +26,6 @@ from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SEN
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
-from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
-from boardproof.passive_placement import DEFAULT_CLEARANCE_MM as PASSIVE_DEFAULT_CLEARANCE_MM
-from boardproof.passive_placement import DEFAULT_GRID_STEP_MM as PASSIVE_DEFAULT_GRID_STEP_MM
-from boardproof.passive_placement import SENTENCE as PASSIVE_PLACEMENT_SENTENCE
 from boardproof.part_rotation_score import SENTENCE as ROTATION_SCORE_SENTENCE
 
 
@@ -1866,40 +1862,6 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
-    def propose_passive_placement(
-        pcb_path: str,
-        passives: list[str] | None = None,
-        parts: list[str] | None = None,
-        max_distance_mm: float = PASSIVE_DEFAULT_MAX_DISTANCE_MM,
-        power_nets: list[str] | None = None,
-        use_name_patterns: bool = True,
-        include_ends_disagree: bool = False,
-        grid_step_mm: float = PASSIVE_DEFAULT_GRID_STEP_MM,
-        search_radius_mm: float | None = None,
-        clearance_mm: float = PASSIVE_DEFAULT_CLEARANCE_MM,
-        output_dir: str | None = None,
-    ) -> dict:
-        from boardproof import passive_placement
-
-        return passive_placement.propose_passive_placement(
-            pcb_path,
-            passives,
-            parts=parts,
-            max_distance_mm=max_distance_mm,
-            power_nets=power_nets,
-            use_name_patterns=use_name_patterns,
-            include_ends_disagree=include_ends_disagree,
-            grid_step_mm=grid_step_mm,
-            search_radius_mm=search_radius_mm,
-            clearance_mm=clearance_mm,
-            output_dir=output_dir,
-        )
-
-    def confirm_passive_placement(pcb_path: str, revision_token: str) -> dict:
-        from boardproof import passive_placement
-
-        return _named_revision(passive_placement.confirm_passive_placement(pcb_path, revision_token), pcb_path)
-
     def propose_move_group(pcb_path: str, groups: list[str], dx: float, dy: float, output_dir: str | None = None, detail: bool = False) -> dict:
         from boardproof import group_edit
 
@@ -2838,7 +2800,7 @@ def build(mcp: MCPServer) -> list[str]:
             "and a text in that line is in not_placed with that board text named; one that may have any size does so for its whole layer. By default only the position "
             "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. With show_hidden=true, hidden Reference texts on a silk "
             "layer are also unhidden and placed (hidden references on other layers stay untouched); with allow_rotate=true, field texts also try the perpendicular "
-            "(+90 degree) angle when the original angle does not fit. Runs KiCad's DRC "
+            "(+90 degree) angle when no spot at the original angle is free and clear of other courtyards. Runs KiCad's DRC "
             "on a scratch copy before and after (about 5 to 20 s a run) and gives up any position it objects to. Returns moved (old "
             "and new footprint-local (at x y), plus angle_before/angle_after when rotated and shown=true when unhidden; over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
             "references (the hidden, those on another layer, the missing or unannotated), not_measured, and drc: before, after, removed and new "
@@ -2971,34 +2933,6 @@ def build(mcp: MCPServer) -> list[str]:
             "with drift_detected. The result repeats what the proposal found (copper_hits, lost_connections, zone_refill, "
             "copper_check, summary, not_calculated). Run check_decoupling_placement and pcb_check_placement on output_pcb afterwards. Only a "
             "verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        propose_passive_placement,
-        name="propose_passive_placement",
-        description=(
-            "Dry run: propose new positions (page (at x y); angle stays unchanged) for passives reported far from the pin "
-            "they serve by check_passive_distance, moving each to the nearest free spot on the same side. "
-            "Writes nothing; returns a revision_token for confirm_passive_placement, moved (from, to, distance_before_mm, "
-            "distance_after_mm, pin, pad, net, trigger), no_free_spot, skipped, ends_disagree_skipped, and copper impact "
-            "(copper_hits, lost_connections, zone_refill, copper_check, summary). " + PASSIVE_PLACEMENT_SENTENCE
-            + " Only a verify_board PASS is a verdict on a board."
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_passive_placement,
-        name="confirm_passive_placement",
-        description=(
-            "Apply a propose_passive_placement proposal onto a new board revision (output_pcb; the source stays untouched): "
-            "only the selected passives' (at x y) change, angles stay unchanged. The revision is reloaded and "
-            "every footprint pose compared with the proposal; only a match is moved into place, a mismatch returns ok false "
-            "and leaves no output. The revision_token is single use; a project changed since the "
-            "proposal is refused with drift_detected. The result repeats what the proposal found (moved, no_free_spot, "
-            "skipped, ends_disagree_skipped, copper_hits, lost_connections, zone_refill, copper_check, summary). "
-            "Run check_passive_distance and pcb_check_placement on output_pcb afterwards. Only a verify_board PASS is a "
-            "verdict on a board. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3149,8 +3083,6 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_placement_optimization",
         "propose_decoupling_placement",
         "confirm_decoupling_placement",
-        "propose_passive_placement",
-        "confirm_passive_placement",
         "propose_remove_graphic_items",
         "confirm_remove_graphic_items",
     ]

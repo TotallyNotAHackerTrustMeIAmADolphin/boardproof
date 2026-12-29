@@ -1,7 +1,0 @@
-[writing_tool.confirm_passive_placement]
-self_check = "reload-verify"
-proof = [
-    "tests/test_passive_placement.py::test_self_check_catches_corrupted_write",
-    "tests/test_passive_placement.py::test_self_check_catches_non_pose_mutation",
-]
-note = "Issue 551; passive_placement reloads both the source and the saved revision via write_layer.load/raw_geometry and refuses with write_not_verified unless all non-footprint nodes and unmoved footprints are unchanged, moved footprints are unchanged outside (at x y), and every moved footprint sits at its planned (at x y) with unchanged angle."

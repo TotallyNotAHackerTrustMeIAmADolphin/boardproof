@@ -21,6 +21,7 @@ import pytest
 from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
+from tests._docs_text import architecture_and_known_facts
 from boardproof import board_outline, kicad_cli, placement_anchor, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_isolation import GOLDEN_DIR, GOLDEN_NAME, SQUARE, apply
@@ -615,7 +616,7 @@ def test_the_new_codes_are_named_in_the_description_and_the_skill():
 
 
 def test_architecture_states_the_arc_rule_and_no_longer_the_limit():
-    arch = (Path(__file__).parents[1] / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
+    arch = architecture_and_known_facts()
     assert "or a single `gr_poly` that is not an axis-aligned rectangle, is refused whatever its arcs measure, so no size limit can leave a gap (issue 214, fail closed): `outline_arcs_unreadable` when it has any arc" in arch
     assert "`outline_not_rectangular` when it is lines only or a `gr_poly` (an L shape)" in arch
     assert "a corner built from two or more arcs (a split corner) is neither read" not in arch
@@ -929,7 +930,7 @@ def test_a_stadium_with_a_notch_or_a_split_side_is_refused_by_place_footprints(t
 
 
 def test_architecture_states_the_fail_closed_rule_and_the_circle_limit():
-    arch = (Path(__file__).parents[1] / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
+    arch = architecture_and_known_facts()
     assert "is refused as `slots_unreadable` by `placement_anchor.cutout_boxes`, which never lets `edge_loops.classify` problems or missing uuids switch the check off" in arch
     assert "a board with no Edge.Cuts item at all is not measured and `place_footprints` places as before" in arch
     assert ("Known limit: for a circle or a stadium `place_footprints` does not check a part against the outline itself, "

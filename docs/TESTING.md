@@ -122,7 +122,7 @@ The v1 fixture (`tests/fixtures/golden_attiny1616_board/`) stays as a regression
 
 ### Agent runs on rung 1 (ticket 741)
 
-How often an agent with only the boardproof tools and no human help brings the pinned rung 1 board to a `verify_board` PASS. Not a batch of protocol 10: no rung and no Autonomous tier is claimed from it. Sonnet 5.6 at effort medium, KiCad 10.0.9, boardproof at `0a601a96` (versions: `evals/agent_runs/versions.json`), measured on 2026-12-25.
+How often an agent that was told to use the boardproof tools, with no human help (it also had a shell and the harness's file tools), brings the pinned rung 1 board to a `verify_board` PASS. Not a batch of protocol 10: no rung and no Autonomous tier is claimed from it. Sonnet 5.6 at effort medium, KiCad 10.0.9, boardproof at `0a601a96` (versions: `evals/agent_runs/versions.json`), measured on 2026-12-25.
 
 Five valid runs: **0 plain PASS, 4 `PASS (necked)`, 1 not passed**. `verify_board` said PASS on all five; the run that did not pass left two 0.3 mm tracks in a 0.4 mm net class that no pad forces, which the gate does not report (issue 743). The four necked boards each carry one forced neck at U1.4. The runs took 2.1 to 2.4 minutes and 33 to 41 tool calls.
 
