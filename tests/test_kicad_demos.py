@@ -164,7 +164,7 @@ def test_a_linked_kicad_cli_finds_the_demos_of_the_real_install(tmp_path: Path) 
     assert path.resolve() == (tmp_path / "real" / "share" / "kicad" / "demos").resolve()
 
 
-# --- KiCad's symbol libraries, found the same way (test_simulation_toolset) ------------
+# --- KiCad's symbol libraries, found the same way (test_spice_compare) ------------
 
 
 def test_kicad_symbol_dir_wins_over_kicad_cli(tmp_path: Path) -> None:

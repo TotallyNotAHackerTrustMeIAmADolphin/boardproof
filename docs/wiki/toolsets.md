@@ -14,12 +14,11 @@ its arguments; an argument a tool does not have is refused by name before the to
 | `sourcing` | parts, datasheets, assets, BOM check | [kicad-sourcing](../../.claude/skills/kicad-sourcing/SKILL.md) |
 | `library` | adopt symbols and footprints, library fixes | [kicad-sourcing](../../.claude/skills/kicad-sourcing/SKILL.md), [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) |
 | `schematic` | schematic | [kicad-schematic](../../.claude/skills/kicad-schematic/SKILL.md) |
-| `simulation` | SPICE, a side step before layout | [kicad-simulation](../../.claude/skills/kicad-simulation/SKILL.md) |
 | `placement` | placement | [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md) |
 | `routing` | routing and finishing | [kicad-pcb](../../.claude/skills/kicad-pcb/SKILL.md), [kicad-route-finishing](../../.claude/skills/kicad-route-finishing/SKILL.md) |
 | `verification` | DRC, ERC and geometry checks (not the gate) | [kicad-verification](../../.claude/skills/kicad-verification/SKILL.md) |
 | `diagnostics` | renders for a visual check (not the gate) | [kicad-verification](../../.claude/skills/kicad-verification/SKILL.md) |
-| `manufacturing` | fab rules, export, panelizing | [kicad-manufacture](../../.claude/skills/kicad-manufacture/SKILL.md) |
+| `manufacturing` | fab rules, export | [kicad-manufacture](../../.claude/skills/kicad-manufacture/SKILL.md) |
 | `copilot` | live KiCad over IPC | none |
 
 ## Core tools for board setup

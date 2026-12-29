@@ -290,7 +290,7 @@ def test_the_wording_sweep_allows_a_case_file_phrase_for_its_own_tool_only(dummy
 
 
 _TOOLSET_MODULES = ("copilot", "diagnostics", "library", "manufacturing", "placement", "project",
-                    "routing", "schematic", "simulation", "sourcing", "verification")
+                    "routing", "schematic", "sourcing", "verification")
 
 
 @pytest.mark.parametrize("name", _TOOLSET_MODULES)

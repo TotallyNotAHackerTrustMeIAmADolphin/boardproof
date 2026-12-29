@@ -556,7 +556,6 @@ SCANS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
         "test_hermetic_git.py::test_no_test_runs_a_bare_subprocess_git_call",
         "test_krt_required.py::test_no_test_module_decides_a_krt_skip_on_its_own",
         "test_ladder_data_home.py::test_no_test_reads_the_scratch_folder",
-        "test_ngspice_required.py::test_no_other_test_module_decides_an_ngspice_skip_itself",
         "test_kicad_demos.py::test_the_exempt_test_data_is_still_there_and_hides_no_other_use",
         "test_verify_board_project_form.py::test_every_project_file_of_the_tests_and_of_kicads_install_has_the_normal_form")),
     ((TESTS, "evals/"), (

@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof.server import build_server
 
-TOOLSETS = ("copilot", "diagnostics", "library", "manufacturing", "placement", "project", "routing", "schematic", "simulation",
+TOOLSETS = ("copilot", "diagnostics", "library", "manufacturing", "placement", "project", "routing", "schematic",
             "sourcing", "verification")
 TABLE = Path(__file__).parent / "read_only_answers.tsv"
 

@@ -51,8 +51,7 @@ So boardproof follows one rule: **what an agent had to do by hand becomes a tool
 - `placement`: place, align, group and pack parts, put decoupling capacitors where they belong, label connectors.
 - `routing`: autoroute, lay tracks by coordinates, tidy up, edit vias and zones.
 - `verification`: DRC and ERC, clearances, ground paths, copper width, resistance and current density.
-- `simulation`: turn the schematic into a SPICE netlist and run it in ngspice.
-- `manufacturing`: Gerbers, drill files, BOM and placement files, panels, fab rules.
+- `manufacturing`: Gerbers, drill files, BOM and placement files, fab rules.
 - `diagnostics`: [pictures an agent can read](#pictures-an-agent-can-read), of a board or a sheet.
 - `copilot`: work in the KiCad window you have open.
 
@@ -163,7 +162,7 @@ claude mcp add --scope user boardproof -- uvx --from "boardproof[krt,copilot] @ 
 
 Then ask: *"Open the project in ~/boards/charger and tell me what is missing."* KiCad does not have to be running.
 
-Autorouters, ngspice and the JLCPCB part library are extras: [docs/INSTALL.md](docs/INSTALL.md). A tool that needs a missing program tells you how to get it.
+Autorouters and the JLCPCB part library are extras: [docs/INSTALL.md](docs/INSTALL.md). A tool that needs a missing program tells you how to get it.
 
 ## Good to know
 

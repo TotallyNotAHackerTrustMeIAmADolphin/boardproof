@@ -1006,7 +1006,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "manufacturing",
-            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers, and KiKit panelization -- exporting checks nothing: only verify_board gives a verdict; run_pre_order_check bundles the checks before an order in one call",
+            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers -- exporting checks nothing: only verify_board gives a verdict; run_pre_order_check bundles the checks before an order in one call",
             manufacturing_toolset.build,
         )
 
@@ -1017,7 +1017,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement, ratsnest queries, and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
+            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
             routing_toolset.build,
         )
 
@@ -1030,17 +1030,6 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
             "copilot",
             "Live copilot mode: connect to a running KiCad GUI over its IPC API, read live board/schematic state and the human's current selection, and apply small reviewed changes into their session -- fails closed rather than editing files behind an open editor",
             copilot_toolset.build,
-        )
-
-    try:
-        from boardproof.toolsets import simulation as simulation_toolset
-    except ImportError:
-        pass
-    else:
-        registry.register(
-            "simulation",
-            "SPICE netlist export (real kicad-cli) and headless ngspice simulation (DC/transient/AC), e.g. verifying an RC filter's cutoff frequency before layout",
-            simulation_toolset.build,
         )
 
 

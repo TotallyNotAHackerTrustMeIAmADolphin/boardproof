@@ -154,14 +154,14 @@ def listen(client):
 def test_changed_source_answers_the_next_call_with_the_same_toolsets(src, connect):
     client = connect()
     listen(client)
-    client.call("load_toolset", name="simulation")
+    client.call("load_toolset", name="sourcing")
     client.other.clear()
     edit(src, OLD_TEXT, NEW_TEXT)
     loaded, _ = client.loaded()
-    assert loaded == {"project", "simulation"}
+    assert loaded == {"project", "sourcing"}
     description, names = client.description()
     assert description.startswith(NEW_TEXT)
-    assert "run_spice_simulation" in names
+    assert "select_component" in names
     changed = [m for m in client.other if m.get("method") == "notifications/tools/list_changed"]
     assert changed and all(m["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "listen:0" for m in changed)
     # the replayed subscription still works, and neither its second acknowledgement nor the old one's end is shown
@@ -173,24 +173,24 @@ def test_changed_source_answers_the_next_call_with_the_same_toolsets(src, connec
 
 def test_a_startup_toolset_stays_unloaded_after_a_source_change(src, connect):
     """Issue 724: the new worker loads BOARDPROOF_TOOLSETS itself; what the client unloaded stays unloaded."""
-    client = connect(BOARDPROOF_TOOLSETS="simulation,library,nothing")
-    assert client.loaded()[0] == {"project", "simulation", "library"}
-    client.call("unload_toolset", name="simulation")
+    client = connect(BOARDPROOF_TOOLSETS="sourcing,library,nothing")
+    assert client.loaded()[0] == {"project", "sourcing", "library"}
+    client.call("unload_toolset", name="sourcing")
     edit(src, OLD_TEXT, NEW_TEXT)
     loaded, result = client.loaded()
     assert loaded == {"project", "library"}
     assert "old code" not in result["content"][-1]["text"]
     description, names = client.description()
-    assert description.startswith(NEW_TEXT) and "run_spice_simulation" not in names
+    assert description.startswith(NEW_TEXT) and "select_component" not in names
 
 
 def test_handshake_client_gets_the_new_code_too(src, connect):
     client = connect(modern=False)
     client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
     client.send("notifications/initialized")
-    client.call("load_toolset", name="simulation")
+    client.call("load_toolset", name="sourcing")
     edit(src, OLD_TEXT, NEW_TEXT)
-    assert client.loaded()[0] == {"project", "simulation"}
+    assert client.loaded()[0] == {"project", "sourcing"}
     assert client.description()[0].startswith(NEW_TEXT)
     assert "notifications/tools/list_changed" in client.methods()
 
@@ -205,11 +205,11 @@ def test_a_refused_handshake_is_not_replayed(src, connect):
     client.proc.stdin.flush()
     assert "error" in json.loads(client.answer_line(0))
     listen(client)
-    client.call("load_toolset", name="simulation")
+    client.call("load_toolset", name="sourcing")
     edit(src, OLD_TEXT, NEW_TEXT)
     loaded, result = client.loaded()
     assert "old code" not in result["content"][-1]["text"], result["content"][-1]["text"]
-    assert loaded == {"project", "simulation"}
+    assert loaded == {"project", "sourcing"}
     assert client.description()[0].startswith(NEW_TEXT)
     assert all("params" in m for m in client.other if m.get("method") == "notifications/tools/list_changed")
 

@@ -426,7 +426,7 @@ def test_the_setup_grants_no_permission() -> None:
 # --- the whole script, with every outside command faked ---
 
 REQUIRED = [
-    "KiCad 10 (kicad-cli)", "pcbnew under Python 3.12", "Java 25", "ngspice", "KiCad library tables",
+    "KiCad 10 (kicad-cli)", "pcbnew under Python 3.12", "Java 25", "KiCad library tables",
     "virtual environment with boardproof and its MCP server", "git hook pre-push", "git hook commit-msg",
 ]
 OPTIONAL = [
@@ -457,7 +457,7 @@ def _whole(tmp_path: Path, fail: str = "", kicad: str = "10.0.9") -> tuple[subpr
         (repo / "scripts" / "cloud_setup.sh").write_text(script, encoding="utf-8", newline="\n")
         git = shutil.which("git")
         for name, body in {
-            "sudo": "", "sleep": "", "python3.12": "", "java": "", "ngspice": "", "claude": "",
+            "sudo": "", "sleep": "", "python3.12": "", "java": "", "claude": "",
             "kicad-cli": 'echo "$KICAD"', "curl": 'while [ "$1" != -o ]; do shift; done; echo jar > "$2"',
             "python3": 'mkdir -p .venv/bin; cp "$(dirname "$0")/python3.12" .venv/bin/python',
             "git": f'case "$1" in submodule|clone) ;; *) exec "{git}" "$@";; esac',
@@ -497,7 +497,6 @@ def test_the_whole_setup_lists_every_item_also_when_it_runs_again(tmp_path: Path
     ("", "9.0.4", "KiCad 10 (kicad-cli)"),
     (r"^python3\.12 -c import wx", "10.0.9", "pcbnew under Python 3.12"),
     ("^java ", "10.0.9", "Java 25"),
-    ("^ngspice ", "10.0.9", "ngspice"),
     ("^python -c import boardproof.server", "10.0.9", "virtual environment with boardproof and its MCP server"),
 ])
 def test_a_missing_required_item_ends_the_setup_and_is_named(tmp_path: Path, fail: str, kicad: str, name: str) -> None:

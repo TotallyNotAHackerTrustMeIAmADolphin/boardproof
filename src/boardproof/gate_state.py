@@ -31,8 +31,8 @@ Rules (docs/ARCHITECTURE.md decision 14, spec "Gate field"):
   size cap being verify_board's own copy cap) or with an unreadable input file
   gets ``project_sha: None``, ``stale: true`` and a ``fingerprint_note``.
 * Conservative on purpose, and kept: ``export_*`` tools are not read-only, so
-  exporting stales a PASS even though it leaves the board alone; and
-  ``confirm_component_match`` has a ``revision_token`` but names no board, so it
+  exporting stales a PASS even though it leaves the board alone; and a mutating
+  call whose ``revision_token`` was issued without a board (a live-GUI proposal)
   raises the global unknown-mutation mark and stales every verdict. A false
   "stale" costs one re-run of ``verify_board``; a false "fresh" costs a wrong
   claim.

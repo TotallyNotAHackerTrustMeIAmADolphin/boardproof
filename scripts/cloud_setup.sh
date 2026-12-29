@@ -10,7 +10,7 @@
 # JAVA_PATH=/usr/lib/jvm/java-25-openjdk-amd64/bin/java, KICAD_PYTHON_PATH=/usr/bin/python3.12 (Ubuntu's wxPython is
 # built for 3.12; pcbnew under the container's 3.13 fails), BOARDPROOF_REPO=<owner>/boardproof,
 # BOARDPROOF_FORBIDDEN_FILE=<home>/.boardproof-forbidden.txt. They are not set yet while this script runs.
-# Not covered: private forbidden patterns, LTspice (Windows/macOS only; ngspice is installed instead), the KiCad nightly.
+# Not covered: private forbidden patterns, LTspice (Windows/macOS only), the KiCad nightly.
 set -euo pipefail
 
 KICAD_PPA="${KICAD_PPA:-ppa:kicad/kicad-10.0-releases}"   # the rungs pin KiCad 10.0.7; this PPA carries only the newest 10.0.x
@@ -128,11 +128,10 @@ fi
 # kicad-cli plus the libraries the tools read; Java 25 for Freerouting 2.5.0 (Java 21 is not enough).
 # The version pin refuses Ubuntu's own older KiCad when the PPA could not be reached, and the image's KiCad 9 PPA. The tests read kicad-demos,
 # which --no-install-recommends would leave out.
-apt_install "KiCad, Java and ngspice packages" --no-install-recommends 'kicad=10.*' 'kicad-demos=10.*' 'kicad-symbols=10.*' 'kicad-footprints=10.*' openjdk-25-jre-headless python3-venv git ngspice
+apt_install "KiCad and Java packages" --no-install-recommends 'kicad=10.*' 'kicad-demos=10.*' 'kicad-symbols=10.*' 'kicad-footprints=10.*' openjdk-25-jre-headless python3-venv git
 need "KiCad 10 (kicad-cli)" sh -c 'kicad-cli version | grep "^10\."'
 need "pcbnew under Python 3.12" /usr/bin/python3.12 -c "import wx, pcbnew; print('pcbnew', pcbnew.Version(), 'wx', wx.version())"
 need "Java 25" /usr/lib/jvm/java-25-openjdk-amd64/bin/java -version
-need "ngspice" ngspice --version
 # KiCad's global library tables: the GUI's first run copies them, a headless container never does (ERC then
 # reports every library missing).
 step="KiCad library tables"

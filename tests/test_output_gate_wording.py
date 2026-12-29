@@ -58,8 +58,6 @@ _CLAIM_NEGATIONS = {
     ("pour_step.py", "not mean the board is connected"),
     # A pad isolated because its zone has connect_pads no.
     ("pour_step.py", "no pad is connected"),
-    # panelize_board's refusal contract.
-    ("toolsets/manufacturing.py", "never passes an un-panelized board off as a panel"),
 }
 
 
@@ -268,7 +266,7 @@ def _success_outputs(tmp_path: Path) -> dict[str, dict]:
     graphics.parent.mkdir()
     shutil.copy(fixtures / "graphics_removal_board.kicad_pcb", graphics)
 
-    outputs = {"get_unrouted_nets": tools["get_unrouted_nets"](str(board))}
+    outputs = {}
     # An empty proposal: confirm applies nothing, then runs its one DRC like any confirm.
     token = routing_toolset._register_proposal(board, [], [])
     outputs["confirm_route"] = tools["confirm_route"](str(board), token)

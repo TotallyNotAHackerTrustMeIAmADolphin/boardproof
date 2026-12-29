@@ -5,8 +5,8 @@
 - **Q1-Q10:** single-tool lookups (DRC/ERC on `simple_led`, footprint counts, symbol values, the parametric footprint generator, datasheet extraction).
 - **Q11-Q15:** multi-step chains:
   - Q11: collision check, then placement check.
-  - Q12: DRC, then the unrouted-net query ("0 violations" does not mean fab-ready).
-  - Q13: ERC, then SPICE export, then reading the netlist.
+  - Q12: DRC, reading its unconnected items ("0 violations" does not mean fab-ready).
+  - Q13: ERC, then the BOM check against LCSC data, then reading its lines.
   - Q14: datasheet, then footprint generation, then minimal KLC.
   - Q15: open the project, run the manufacturing export, read the BOM and CPL.
 

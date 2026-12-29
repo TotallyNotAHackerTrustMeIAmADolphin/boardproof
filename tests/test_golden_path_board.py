@@ -19,12 +19,8 @@ gap found by inspection: a 2-pin header can't power the target during
 programming, which is what most UPDI programmer jigs expect to do.
 
 Honest limitations captured here, not glossed over:
-- ngspice is now genuinely installed for this session (see archived backlog
-  P-SIM-01's real-binary upgrade) and simulation logic is verified
-  against it elsewhere (test_simulation_toolset.py); this fixture's own
-  LED current check still uses the documented hand calculation below
-  rather than re-running ngspice per test, to keep this suite fast and
-  not dependent on NGSPICE_PATH being set in every environment.
+- No simulator is run: the LED current check is the documented hand
+  calculation below.
 - Freerouting's own routing INTEGRATION was real-bug-hunted and fixed
   across two sessions (a degenerate-boundary bug and a reference-
   designator-spelling bug in kicad_tools' DSN export, a net-name-
@@ -61,7 +57,6 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof.toolsets import manufacturing as manufacturing_toolset
-from boardproof.toolsets import routing as routing_toolset
 from boardproof.toolsets import verification as verification_toolset
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
@@ -79,11 +74,6 @@ def _tools_from(module):
 @pytest.fixture()
 def verification_tools():
     return _tools_from(verification_toolset)
-
-
-@pytest.fixture()
-def routing_tools():
-    return _tools_from(routing_toolset)
 
 
 def test_fixture_files_exist():
@@ -111,8 +101,8 @@ def test_schematic_erc_has_no_errors(verification_tools):
 
 
 def test_spice_netlist_was_exported_for_real():
-    """export_spice_netlist ran for real against real kicad-cli -- confirm
-    the captured netlist actually contains this board's real components,
+    """The netlist was captured from real kicad-cli's SPICE export -- confirm
+    it actually contains this board's real components,
     not a stale/placeholder file."""
     text = SPICE_PATH.read_text(encoding="utf-8")
     assert "R1" in text
@@ -121,11 +111,8 @@ def test_spice_netlist_was_exported_for_real():
 
 
 def test_led_current_hand_calculation():
-    """ngspice itself isn't installed in this sandbox (confirmed this
-    session) -- the simulation *run* honestly reports 'ngspice not found'
-    rather than a faked result (see the integration run's own output).
-    This is the documented hand-calculation fallback for the LED
-    current-limiting sub-circuit: I = (Vcc - Vf) / R."""
+    """The hand calculation for the LED current-limiting sub-circuit:
+    I = (Vcc - Vf) / R."""
     vcc = 5.0
     r1_ohms = 1000.0
     led_vf = 2.0
@@ -139,7 +126,7 @@ def test_pcb_placement_is_collision_clean(verification_tools):
     assert result["collision_count"] == 0, result
 
 
-def test_pcb_is_unrouted_and_reported_honestly(routing_tools):
+def test_pcb_is_unrouted_and_reported_honestly(verification_tools):
     """Documents the real, honest state of this fixture: placed but not
     routed. As of 2026-09-04 (archived backlog P4-03) this is no longer because
     routing fails or produces shorts -- a real end-to-end routing run
@@ -151,9 +138,9 @@ def test_pcb_is_unrouted_and_reported_honestly(routing_tools):
     baseline of 0 violations). This assertion exists so a future
     successful, DRC-clean routing pass is a deliberate, noticed change to
     this fixture, not a silent regression the other way."""
-    unrouted = routing_tools["get_unrouted_nets"](str(PCB_PATH))
-    assert unrouted["status"] == "complete", unrouted
-    assert unrouted["unrouted_net_count"] == 5, unrouted
+    drc = verification_tools["pcb_run_drc"](str(PCB_PATH))
+    assert drc["status"] == "complete", drc
+    assert drc["unconnected_count"] == 11, drc
 
 
 def test_manufacturing_export_produced_real_files(tmp_path):
