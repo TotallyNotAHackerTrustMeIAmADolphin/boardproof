@@ -947,3 +947,83 @@ def test_solve_relocation_refinement_is_order_independent():
         assert rest == [], f"order={order} failed to place all: moved={list(plan.moved)}"
         assert set(plan.moved) == {"uA", "uB"}
 
+
+
+# --- audit 761 ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("refs", [["R9"], None])
+def test_show_hidden_names_a_hidden_reference_it_cannot_measure(tmp_path, refs):
+    fp = _hidden_fp("R9", (148, 92, 0)).replace("(size 1.0 1.0) ", "")
+    pcb = _board(tmp_path, "hunm", [fp, _fp("R8", (148, 100, 0))])
+    res = rtp.propose_reference_text_placement(pcb, refs, output_dir=_out(tmp_path), show_hidden=True)
+    reasons = {n["reference"]: n["reason"] for n in res["not_placed"]}
+    assert reasons.get("R9", "").startswith("not measured"), res
+
+
+def test_an_objected_angle_stays_barred_across_a_rounding_difference():
+    from types import SimpleNamespace
+
+    plan = SimpleNamespace(barred={"u": [(0.0, 0.0, 0.0)]})
+    text = SimpleNamespace(uid="u", field=True)
+    assert rtp._Plan._is_barred(plan, text, (0.0, 0.0), 1e-9)
+
+
+def _fake_solve(slots: dict, order: list[str], angles: list[float] | None = None):
+    """``_solve`` over unit squares; ``slots`` maps a text uid to {angle: [anchor, ...]}."""
+    from types import SimpleNamespace
+
+    from shapely import STRtree
+    from shapely.geometry import box as sbox
+
+    def square(anchor, angle=None):
+        return sbox(anchor[0] - 0.5, anchor[1] - 0.5, anchor[0] + 0.5, anchor[1] + 0.5)
+
+    texts = {
+        uid: SimpleNamespace(uid=uid, ref=uid, layer="F.SilkS", field=True, index=i, pose=(0.0, 0.0, 0.0), at=(0.0, 0.0),
+                             angle=0.0, was_hidden=False, placed=square, geom=square((0.0, 0.0)))
+        for i, uid in enumerate(slots)
+    }
+
+    class _FakePlan(rtp._Plan):
+        def _angles(self, text):
+            return angles or [0.0]
+
+        def _slots(self, text, angle=None):
+            yield from slots[text.uid].get(angle, [])
+
+    scene = SimpleNamespace(board=sbox(-1, -1, 30, 30), fixed={"F.SilkS": STRtree([])}, moving={"F.SilkS": (STRtree([]), [])},
+                            courtyards={"F.SilkS": []}, texts=texts)
+    plan = _FakePlan(scene, 0.15, {})
+    return plan, rtp._solve(plan, order, {uid: [{"nobody"}] for uid in texts})
+
+
+def test_relocation_puts_back_a_blocker_that_has_no_other_slot():
+    plan, rest = _fake_solve({"uA": {0.0: [(5.0, 5.0)]}, "uB": {0.0: [(5.0, 5.0)]}}, ["uA", "uB"])
+    assert rest == ["uB"] and set(plan.moved) == {"uA"} and plan.moved["uA"][0] == (5.0, 5.0)
+
+
+def test_relocation_slot_budget_is_per_angle():
+    off_board = [(100.0 + i, 100.0) for i in range(60)]
+    plan, rest = _fake_solve(
+        {"uA": {0.0: [(5.0, 5.0), (15.0, 5.0)]}, "uB": {0.0: off_board, 90.0: [(5.0, 5.0)]}}, ["uA", "uB"], [0.0, 90.0])
+    assert rest == [] and set(plan.moved) == {"uA", "uB"}
+
+
+def test_the_mcp_tool_forwards_show_hidden_and_allow_rotate(monkeypatch):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import placement
+
+    mcp = MCPServer("test")
+    placement.build(mcp)
+    seen = {}
+
+    def fake(pcb_path, refs, output_dir, clearance_mm, **kw):
+        seen.update(kw)
+        return {"status": "nothing_to_do"}
+
+    monkeypatch.setattr(rtp, "propose_reference_text_placement", fake)
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}
+    tools["propose_reference_text_placement"].fn(pcb_path="a.kicad_pcb", show_hidden=True, allow_rotate=True)
+    assert seen == {"show_hidden": True, "allow_rotate": True}
