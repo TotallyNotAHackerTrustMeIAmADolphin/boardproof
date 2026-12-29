@@ -82,6 +82,8 @@ def test_build_registers_expected_tools():
         "confirm_remove_graphic_items",
         "propose_decoupling_placement",
         "confirm_decoupling_placement",
+        "propose_passive_placement",
+        "confirm_passive_placement",
     }
 
 

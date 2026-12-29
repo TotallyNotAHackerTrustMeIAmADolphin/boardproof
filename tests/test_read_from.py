@@ -158,6 +158,7 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_decoupling_placement",
     "confirm_group_lock",
     "confirm_move_group",
+    "confirm_passive_placement",
     "confirm_placement_optimization",
     "confirm_reference_text_placement",
     "confirm_remove_graphic_items",

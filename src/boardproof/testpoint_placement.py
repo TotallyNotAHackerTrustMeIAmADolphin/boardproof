@@ -89,6 +89,11 @@ class _TestPoint:
         self.uuid = raw_geometry.direct_uuid(part.node)
         self.centre = centre  # of the pad's copper, page mm
 
+    @property
+    def items(self) -> tuple[Any, ...]:
+        """The copper that moves with the footprint: what ``courtyard_blocked`` takes (``passive_placement`` has several pads)."""
+        return (self.item,)
+
 
 class _Board:
     """The board as the search sees it; ``place`` keeps it current while test points are moved."""
@@ -270,11 +275,11 @@ class _Board:
         import shapely
 
         blocked, room = np.zeros(len(offsets), dtype=bool), np.full(len(offsets), np.inf)
-        layers = {la for la, _c, _r in tp.item.shapes}
+        layers = {la for item in tp.items for la, _c, _r in item.shapes}
         foreign = [c for p in self.parts if p is not tp.part for c in self.courtyards[id(p)].values()]
-        for _on, core, r in tp.item.holes if foreign else []:
+        for _on, core, r in [h for item in tp.items for h in item.holes] if foreign else []:
             blocked[shapely.STRtree(foreign).query(_shifted(core, offsets), predicate="dwithin", distance=r + _SAG_MM)[0]] = True
-        holes = [shapely.buffer(core, r, quad_segs=64) for i in self.items.values() if i.kind == "pad" and i is not tp.item for _on, core, r in i.holes]
+        holes = [shapely.buffer(core, r, quad_segs=64) for i in self.items.values() if i.kind == "pad" and not any(i is own for own in tp.items) for _on, core, r in i.holes]
         for side, mine in self.courtyards[id(tp.part)].items():
             geoms = _shifted(mine, offsets)
             if holes:
