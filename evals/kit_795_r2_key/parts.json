@@ -1,0 +1,257 @@
+{
+ "C 100nF 1206": {
+  "lcsc": "C24497",
+  "model": "CL31B104KBCNNNC",
+  "listing": "100nF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 100nF 0805": {
+  "lcsc": "C28233",
+  "model": "CL21B104KCFNNNE",
+  "listing": "100nF ±10% 100V Ceramic Capacitor X7R 0805"
+ },
+ "C 4.7uF 1206": {
+  "lcsc": "C29823",
+  "model": "1206B475K500NT",
+  "listing": "4.7uF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 4.7uF 0805": {
+  "lcsc": "C1779",
+  "model": "CL21A475KAQNNNE",
+  "listing": "4.7uF ±10% 25V Ceramic Capacitor X5R 0805"
+ },
+ "C 22pF 0805": {
+  "lcsc": "C1804",
+  "model": "CL21C220JBANNNC",
+  "listing": "22pF ±5% 50V Ceramic Capacitor C0G 0805"
+ },
+ "C 47nF 0805": {
+  "lcsc": "C53134",
+  "model": "CL21B473KBCNNNC",
+  "listing": "47nF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 1uF 1206": {
+  "lcsc": "C1848",
+  "model": "CL31B105KBHNNNE",
+  "listing": "1uF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 1uF 0805": {
+  "lcsc": "C28323",
+  "model": "CL21B105KBFNNNE",
+  "listing": "1uF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 220nF 1206": {
+  "lcsc": "C1857",
+  "model": "1206B224K500NT",
+  "listing": "220nF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 220nF 0805": {
+  "lcsc": "C5378",
+  "model": "CL21B224KBFNNNE",
+  "listing": "220nF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 47uF 1206": {
+  "lcsc": "C96123",
+  "model": "CL31A476MPHNNNE",
+  "listing": "47uF ±20% 10V Ceramic Capacitor X5R 1206"
+ },
+ "C 47uF 0805": {
+  "lcsc": "C16780",
+  "model": "CL21A476MQYNNNE",
+  "listing": "47uF ±20% 6.3V Ceramic Capacitor X5R 0805"
+ },
+ "C 22uF 1206": {
+  "lcsc": "C5672",
+  "model": "CL31A226KPHNNNE",
+  "listing": "22uF ±10% 10V Ceramic Capacitor X5R 1206"
+ },
+ "C 22uF 0805": {
+  "lcsc": "C45783",
+  "model": "CL21A226MAQNNNE",
+  "listing": "22uF ±20% 25V Ceramic Capacitor X5R 0805"
+ },
+ "C 220pF 0805": {
+  "lcsc": "C107145",
+  "model": "CC0805KRX7R9BB221",
+  "listing": "220pF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 100pF 0805": {
+  "lcsc": "C1790",
+  "model": "CL21C101JBANNNC",
+  "listing": "100pF ±5% 50V Ceramic Capacitor C0G 0805"
+ },
+ "C 2.2uF 1206": {
+  "lcsc": "C50254",
+  "model": "CL31B225KBHNNNE",
+  "listing": "2.2uF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 2.2uF 0805": {
+  "lcsc": "C377773",
+  "model": "CL21A225KBQNNNE",
+  "listing": "2.2uF ±10% 50V Ceramic Capacitor X5R 0805"
+ },
+ "C 22nF 0805": {
+  "lcsc": "C1729",
+  "model": "CL21B223KBANNNC",
+  "listing": "22nF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 10nF 1206": {
+  "lcsc": "C1846",
+  "model": "1206B103K500NT",
+  "listing": "10nF ±10% 50V Ceramic Capacitor X7R 1206"
+ },
+ "C 10nF 0805": {
+  "lcsc": "C1710",
+  "model": "CL21B103KBANNNC",
+  "listing": "10nF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 10uF 1206": {
+  "lcsc": "C13585",
+  "model": "CL31A106KBHNNNE",
+  "listing": "10uF ±10% 50V Ceramic Capacitor X5R 1206"
+ },
+ "C 10uF 0805": {
+  "lcsc": "C15850",
+  "model": "CL21A106KAYNNNE",
+  "listing": "10uF ±10% 25V Ceramic Capacitor X5R 0805"
+ },
+ "C 470pF 0805": {
+  "lcsc": "C1743",
+  "model": "0805B471K500NT",
+  "listing": "470pF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "C 33pF 0805": {
+  "lcsc": "C107115",
+  "model": "CC0805JRNPO9BN330",
+  "listing": "33pF ±5% 50V Ceramic Capacitor NP0 0805"
+ },
+ "C 15pF 0805": {
+  "lcsc": "C107110",
+  "model": "CC0805JRNPO9BN150",
+  "listing": "15pF ±5% 50V Ceramic Capacitor NP0 0805"
+ },
+ "C 1nF 1206": {
+  "lcsc": "C9196",
+  "model": "1206B102K202NT",
+  "listing": "1nF ±10% 2kV Ceramic Capacitor X7R 1206"
+ },
+ "C 1nF 0805": {
+  "lcsc": "C46653",
+  "model": "CL21B102KBCNNNC",
+  "listing": "1nF ±10% 50V Ceramic Capacitor X7R 0805"
+ },
+ "R 220 0805": {
+  "lcsc": "C17557",
+  "model": "0805W8F2200T5E",
+  "listing": "220Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 470 0805": {
+  "lcsc": "C17710",
+  "model": "0805W8F4700T5E",
+  "listing": "470Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 10K 1206": {
+  "lcsc": "C17902",
+  "model": "1206W4F1002T5E",
+  "listing": "10kΩ ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 10K 0805": {
+  "lcsc": "C17414",
+  "model": "0805W8F1002T5E",
+  "listing": "10kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 1K 1206": {
+  "lcsc": "C4410",
+  "model": "1206W4F1001T5E",
+  "listing": "1kΩ ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 1K 0805": {
+  "lcsc": "C17513",
+  "model": "0805W8F1001T5E",
+  "listing": "1kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 68 0805": {
+  "lcsc": "C17802",
+  "model": "0805W8F680JT5E",
+  "listing": "68Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 2.2K 0805": {
+  "lcsc": "C17520",
+  "model": "0805W8F2201T5E",
+  "listing": "2.2kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 220K 0805": {
+  "lcsc": "C17556",
+  "model": "0805W8F2203T5E",
+  "listing": "220kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 1M 1206": {
+  "lcsc": "C17927",
+  "model": "1206W4F1004T5E",
+  "listing": "1MΩ ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 1M 0805": {
+  "lcsc": "C17514",
+  "model": "0805W8F1004T5E",
+  "listing": "1MΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 510 0805": {
+  "lcsc": "C17734",
+  "model": "0805W8F5100T5E",
+  "listing": "510Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 100 1206": {
+  "lcsc": "C17901",
+  "model": "1206W4F1000T5E",
+  "listing": "100Ω ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 100 0805": {
+  "lcsc": "C17408",
+  "model": "0805W8F1000T5E",
+  "listing": "100Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 10 1206": {
+  "lcsc": "C17903",
+  "model": "1206W4F100JT5E",
+  "listing": "10Ω ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 10 0805": {
+  "lcsc": "C17415",
+  "model": "0805W8F100JT5E",
+  "listing": "10Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 150 0805": {
+  "lcsc": "C17471",
+  "model": "0805W8F1500T5E",
+  "listing": "150Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 27K 0805": {
+  "lcsc": "C17593",
+  "model": "0805W8F2702T5E",
+  "listing": "27kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 330 0805": {
+  "lcsc": "C17630",
+  "model": "0805W8F3300T5E",
+  "listing": "330Ω ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 4.7K 1206": {
+  "lcsc": "C17936",
+  "model": "1206W4F4701T5E",
+  "listing": "4.7kΩ ±1% 250mW 1206 Thick Film Resistor"
+ },
+ "R 4.7K 0805": {
+  "lcsc": "C17673",
+  "model": "0805W8F4701T5E",
+  "listing": "4.7kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 47K 0805": {
+  "lcsc": "C17713",
+  "model": "0805W8F4702T5E",
+  "listing": "47kΩ ±1% 125mW 0805 Thick Film Resistor"
+ },
+ "R 22K 0805": {
+  "lcsc": "C17560",
+  "model": "0805W8F2202T5E",
+  "listing": "22kΩ ±1% 125mW 0805 Thick Film Resistor"
+ }
+}
