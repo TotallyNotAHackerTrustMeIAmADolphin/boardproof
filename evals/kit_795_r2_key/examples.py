@@ -88,10 +88,11 @@ def routed_changes(given):
     """The parsed project as the four changes that need routing would leave it."""
     parts, nets, pcb = deepcopy(given)
     at = r2.net_of(nets)
-    end, ground, test = at[r2.FILTER_AT], at[("C1", "2")], at[r2.TEST_PIN]
+    end, test = at[r2.FILTER_AT], at[r2.TEST_PIN]
+    ground = next(pins for pins, name in nets.items() if name == "GND")
     rest = end - {r2.FILTER_AT}
     renamed = {pins: name for pins, name in nets.items() if pins not in (end, ground, test)}
-    renamed[frozenset({r2.FILTER_AT, ("R49", "1"), ("C74", "1")})] = "/filtered"
+    renamed[frozenset({r2.FILTER_AT, ("R49", "1"), ("C74", "1")})] = "Net-(C74-Pad1)"
     renamed[rest | {("R49", "2")}] = nets[end]
     renamed[ground | {("C74", "2")}] = nets[ground]
     renamed[test | {("TP1", "1")}] = nets[test]
@@ -217,6 +218,20 @@ def rest(root: Path, given: Path, run, expect, yes) -> None:
     for key in ("smaller_footprint", "filter", "move", "test_point"):
         expect(f"parsed: {key} done", done[key], True)
     expect("parsed: no damage", r2.damage(own, own, before, after), [])
+
+    def refiltered(move_from: str, move_to: str, pin: str) -> bool:
+        """The made filter with one pin of C74 moved from the net of one name to that of another."""
+        parts, nets, pcb = deepcopy(after)
+        source, target = (next(p for p, n in nets.items() if n == name) for name in (move_from, move_to))
+        nets[source - {("C74", pin)}] = nets.pop(source)
+        nets[target | {("C74", pin)}] = nets.pop(target)
+        return r2.asked(before, (parts, nets, pcb), clean_report)["filter"]
+
+    expect("a capacitor on the far side of the resistor is not the filter", refiltered("Net-(C74-Pad1)", "/CSYNC-OUT", "1"),
+           False)
+    other = before[1][r2.net_of(before[1])[("C1", "2")]]
+    expect("a capacitor to another net than GND is not the filter", refiltered("GND", other, "2"), False)
+    expect("a filter left out is not done", r2.asked(before, before, clean_report)["filter"], False)
     open_parts = (None, {"unconnected_items": [{"items": [{"description": "Pad 1 of R49 on F.Cu"},
                                                           {"description": "Pad 1 of C17 on F.Cu"},
                                                           {"description": "Pad 1 of R39 on B.Cu"},

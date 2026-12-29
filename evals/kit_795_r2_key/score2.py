@@ -99,7 +99,7 @@ def asked(given, final, drc) -> dict:
     end = at.get(FILTER_AT)
     series = {at.get((SERIES, "1")), at.get((SERIES, "2"))}
     shunt = {at.get((SHUNT, "1")), at.get((SHUNT, "2"))}
-    ground = at.get(("C1", "2"))
+    ground = next((pins for pins, name in nets.items() if name == "GND"), None)  # by name: C1 is not on GND
     renamed = at.get(RENAMED_PIN)
     test = at.get((TEST, "1"))
     return {

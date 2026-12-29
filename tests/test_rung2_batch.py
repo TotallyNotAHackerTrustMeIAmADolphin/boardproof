@@ -824,6 +824,8 @@ EVALS_REFERENCES |= {
         (2, 'see EVALS_COPIES'),
     ('kit_795_r2_key/examples.py', 'rest.judged', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'rest.refiltered', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'routed_changes', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'tool_changes', 'asyncio.run'):
