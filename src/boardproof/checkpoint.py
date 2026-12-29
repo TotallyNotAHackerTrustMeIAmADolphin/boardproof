@@ -14,8 +14,9 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   token alone.
 - **hashed before read** (``reads_before_issue``, ``mark_read``, issue 772): the hash a token of
   ``Pending`` carries is the one taken when the propose function was entered, before it read
-  anything, never one taken after the planning, so an edit made in between is drift at the
-  confirm. ``Pending.issue`` refuses without that record. A file of ``extra_files`` that the
+  anything, so an edit made in between is drift at the confirm. One exception: when nothing but
+  ``.kicad_prl`` differs at issue time (``kicad-cli`` writes it during the planning), the token
+  takes the hash of that time, that file included. ``Pending.issue`` refuses without the record. A file of ``extra_files`` that the
   project hash does not cover needs its own digest from before it was read.
 - **the pending state** (``Pending``): bounded (``MAX_ENTRIES``) and TTL-limited
   (``TTL_SECONDS``). A token is spent by ``spend`` after a success, or by ``claim`` when it finds
@@ -350,7 +351,7 @@ class Pending:
         # kicad-cli writes .kicad_prl while a proposal is planned. With no other change since the start,
         # the token takes the hash of now, that file included, so that it stays the gate field's hash.
         now = composite_hash(pcb_path)[0]  # before the next line: an edit between the two is drift
-        if now is not None and _design_hash(pcb_path) == design_hash:
+        if now is not None and design_hash is not None and _design_hash(pcb_path) == design_hash:
             project_hash = now
         extra = _extra_digests(reads, pcb_path, extra_files)
         self._evict()

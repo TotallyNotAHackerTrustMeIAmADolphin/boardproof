@@ -196,3 +196,38 @@ def test_a_project_folder_that_cannot_be_read_refuses_the_rename_by_name(tmp_pat
     monkeypatch.setattr(*fails, denied)
     result = project_rename.propose_rename_project(str(pcb.parent), "other")
     assert result["ok"] is False and result["code"] == "copy_failed" and "denied" in result["reason"], result
+
+
+def test_an_edit_between_the_two_hashes_of_issue_is_drift(tmp_path: Path, monkeypatch) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    edited: list[bool] = []
+
+    def then_edit(real):
+        def read(path):
+            found = real(path)
+            if not edited:  # after whichever of the two returns first
+                edited.append(True)
+                test_checkpoint._touch_project_file(pcb)
+            return found
+
+        return read
+
+    with checkpoint.reading():
+        checkpoint.mark_read(pcb)
+        for name in ("composite_hash", "_design_hash"):
+            monkeypatch.setattr(checkpoint, name, then_edit(getattr(checkpoint, name)))
+        token = pending.issue(pcb, {})
+    monkeypatch.undo()
+    assert edited and pending.claim(token, pcb, drift_reason="drift")[1] == {"status": "error", "reason": "drift"}
+
+
+def test_a_design_hash_that_could_not_be_taken_proves_nothing(tmp_path: Path, monkeypatch) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    monkeypatch.setattr(checkpoint, "_design_hash", lambda path: None)
+    with checkpoint.reading():
+        checkpoint.mark_read(pcb)
+        test_checkpoint._touch_project_file(pcb)
+        token = pending.issue(pcb, {})
+    assert pending.claim(token, pcb, drift_reason="drift")[1] == {"status": "error", "reason": "drift"}
