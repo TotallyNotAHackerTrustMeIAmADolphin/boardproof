@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_rename, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
@@ -283,3 +283,16 @@ def test_a_net_that_loses_its_class_by_the_new_references_is_named(reused) -> No
     [warning] = [w for w in result["warnings"] if w["code"] == "net_rule_orphaned"]
     assert {(c["new_name"][:17], c["old_class"], c["new_class"]) for c in warning["changes"]} == {("unconnected-(R3-P", "HV,Default", "Default")}, warning
     assert "net_rule_orphaned" in result["note"], result
+
+
+def test_a_custom_rule_condition_is_named_as_not_checked(reused, monkeypatch) -> None:
+    """Review 1 of ticket 770. The rules text is handed in: a test may not write a .kicad_dru by hand."""
+    root, _sub = reused
+    real = sheet_rename._project_rules
+    rules = "(version 1) (rule r (condition \"A.NetName == 'unconnected-*'\") (constraint clearance (min 1mm)))"
+    monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert [w["code"] for w in result["warnings"]] == ["rules_file_not_checked"], result
+    assert "A.NetName" in result["note"], result

@@ -1296,3 +1296,19 @@ def test_the_automatic_names_follow_their_pins_through_new_references():
     after = {"unconnected-(R1-Pad2)": pins, "unconnected-(R2-Pad2)": frozenset({("R2", "2")}), "/A": pins}
     both = {"unconnected-(R1-Pad2)", "unconnected-(R2-Pad2)"}
     assert sheet_rename._auto_renames(before, after, {"R2": "R1"}) == {"unconnected-(R1-Pad2)": both, "unconnected-(R1-Pad2)_1": both}
+
+
+def test_a_subscript_is_no_bus_group_and_a_group_needs_an_assigned_member(root, tools):
+    """Review 1 of ticket 770. Red before: any ``{..}`` with any assignment was "not judged"."""
+    nets = sheet_rename._Nets()
+    for name in ("unconnected-(U1-V_{CC}-Pad1)", "/A/V^{CC}", "/A/D{x}"):
+        nets[name] = frozenset()
+    nets.classes = dict.fromkeys(nets, "Default")
+    nets.classes.update({n.replace("U1", "U9").replace("/A/", "/Z/"): "Default" for n in nets})
+    after = sheet_rename._Nets({n.replace("U1", "U9").replace("/A/", "/Z/"): v for n, v in nets.items()})
+    after.classes = nets.classes
+    mapping = {n: n.replace("U1", "U9").replace("/A/", "/Z/") for n in nets}
+    unrelated = {"net_settings": {"netclass_assignments": {"/nothing": ["Fast"], "CC": ["Fast"]}}}
+    assert sheet_rename._class_changes(mapping, nets, after, unrelated, unrelated) == []
+    member = {"net_settings": {"netclass_assignments": {"x": ["Fast"]}}}
+    assert [c["net"] for c in sheet_rename._class_changes(mapping, nets, after, member, member)] == ["/A/D{x}"]

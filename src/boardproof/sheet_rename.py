@@ -255,11 +255,25 @@ def _auto_renames(before: dict[str, frozenset], after: dict[str, frozenset], bac
     return {name: by_pins.get(nodes, set()) for name, nodes in before.items() if se._is_auto(name) and nodes}
 
 
+def _member_unjudged(net: str, data: Any) -> bool:
+    """Whether KiCad could class ``net`` through an assignment of a member of a bus group or vector in its name.
+    A subscript ``_{..}`` or superscript ``^{..}`` is no group (measured: ``V_{CC}`` stays Default under ``CC``)."""
+    if not _assigns(data):
+        return False
+    if board_rules._BUS_VECTOR.search(net):
+        return True
+    text = re.sub(r"[_^]\{", "~{", net.replace("{slash}", "/"))  # read like an overbar, which opens no group
+    return any("{" in m or "[" in m or _assigned(data, m) is not None for m in board_rules._bus_group_members(text))
+
+
+def _assigns(data: Any) -> bool:
+    settings = data.get("net_settings") if isinstance(data, dict) else None
+    return bool(isinstance(settings, dict) and settings.get("netclass_assignments"))
+
+
 def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_before: Any, data_after: Any) -> list[dict[str, Any]]:
     """Every net whose class is not proven to be the same under its name after the rename. ``mapping``: old name ->
     new name, or the set of the names it may have; a net it does not name keeps its name."""
-    settings = data_before.get("net_settings") if isinstance(data_before, dict) else None
-    assigns = bool(isinstance(settings, dict) and settings.get("netclass_assignments"))
     sources: dict[str, list[str]] = {}
     pairs: list[tuple[str, str]] = []
     unsure: set[str] = set()  # the old names that may have any of several new names
@@ -281,7 +295,7 @@ def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_be
                                       "so the net rules cannot be checked; nothing was written")
         old_entry, new_entry = _assigned(data_before, name), _assigned(data_after, new)
         # KiCad can class a net through the members of a bus group or vector in its name, which an entry's key need not show
-        bus = assigns and new != name and bool(board_rules._bus_group_members(name.replace("{slash}", "/")) or board_rules._BUS_VECTOR.search(name))
+        bus = new != name and _member_unjudged(name, data_before)
         if old_class == new_class and old_entry == new_entry and not bus:
             continue
         change: dict[str, Any] = {"net": name, "new_name": new, "old_class": old_class, "new_class": new_class}
