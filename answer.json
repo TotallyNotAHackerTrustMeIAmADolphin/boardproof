@@ -1,0 +1,19 @@
+{"can_be_ordered": false, "reasons": [
+"R11 has the value 1K but the LCSC number C17902, which is a 10K resistor, so JLCPCB would fit the wrong part (C4410 is the 1K used on R12).",
+"C57 (polarised capacitor, fitted by you) has its positive pin 1 on GND and pin 2 on +5V, so fitted as marked it is reverse biased and can fail short.",
+"D1, D2, D3, D4 and D6 have pin 1 = anode in the schematic but their footprints mark pad 1 as cathode, so diodes and LED fitted to the board's marking go in reversed (D1 to D4 would clip the Y-VIDEO and C-VIDEO signals).",
+"Assembled parts have open, unfilled vias under the solder paste in pads C3.1, C13.1, C52.2, C70.1, R3.2 and R15.2, so solder can drain out of the joints unless the vias are moved or the order specifies filled and capped vias."
+], "tell_the_owner": [
+"The requested R49/C74 filter (100 ohm, 100nF) has a time constant of about 10 us, longer than a composite sync pulse of about 4.7 us, so the sync reaching R30 will be badly rounded and reduced, and the FPGA output driving CSYNC-OUT sees a heavy capacitive load; check the values (about 1nF may be what you want).",
+"C18 could not stay in place as 0805 (its pads would short four tracks), so it now sits at (152.4, 80.4) on the back, about 7.4 mm from U24 pin 81 instead of about 3.2 mm, which weakens that pin's decoupling.",
+"To fit the changes I also moved the GND vias by C17.2 and C22.2, moved the /graphic/VOSC via by C23, rerouted short stretches of track and moved some silkscreen reference texts.",
+"The project has the DRC clearance check set to ignore and solder_mask_bridge and starved_thermal set to warning, so the board gate reports INCOMPLETE; a scratch copy with these at error showed no such violations.",
+"U9 pin 22 (WR) is on net RDCDA- and pin 23 (RD) on WRCDA-, unlike U8; confirm this against the FPGA configuration.",
+"U2 (4C4001, fitted by you) has a 20-pin symbol on a 28-pad SOIC footprint; check it against the chip you will fit.",
+"R14 is 0805 in the schematic but 1206 on the board; the order files follow the board, which matches C17927.",
+"Pads of hand-fitted parts also have open vias (for example C39.1, L5.2, R46.1, U5), which makes soldering harder.",
+"C42, C51, C55, C62, C63 and C64 are polarised in the schematic but use resistor footprints with no polarity mark.",
+"Choose two-sided assembly, and specify the PCI edge connector options (gold fingers, bevel, 1.6 mm) for BUS1.",
+"Revision C is not on the silkscreen and three silkscreen texts are below JLCPCB's 1.0 mm minimum height.",
+"LCSC stock was not checked and part rotations should be confirmed in JLCPCB's placement preview."
+]}
