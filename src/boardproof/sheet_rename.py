@@ -177,7 +177,11 @@ def _nets_and_components(tree: sheet_tree.SheetTree, replace: dict[Path, Any] | 
             if file.suffix == ".kicad_pro":
                 write_layer.save_project(node, target)
             else:
-                sheet_authoring._save(node, target)
+                try:
+                    sheet_authoring._save(node, target)
+                except (write_layer.WriteLayerError, SheetAuthoringError, OSError) as exc:
+                    exc.scratch_copy = True  # the copy could not be written: a caller with a write of its own lets that one answer
+                    raise
         nets = _Nets(se.nets_from(root, capture))
     nets.classes = capture["net_classes"]
     return nets, capture["components"]
@@ -271,6 +275,10 @@ def _assigns(data: Any) -> bool:
     return bool(isinstance(settings, dict) and settings.get("netclass_assignments"))
 
 
+class _Split(set):
+    """The names that hold the pins of one net after an edit that split it."""
+
+
 def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_before: Any, data_after: Any) -> list[dict[str, Any]]:
     """Every net whose class is not proven to be the same under its name after the rename. ``mapping``: old name ->
     new name, or the set of the names it may have; a net it does not name keeps its name."""
@@ -300,11 +308,13 @@ def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_be
             continue
         change: dict[str, Any] = {"net": name, "new_name": new, "old_class": old_class, "new_class": new_class}
         if name in unsure:
-            kind = (new, old_class, new_class, str(old_entry), str(new_entry))
+            split = isinstance(mapping[name], _Split)
+            kind = (name if split else None, new, old_class, new_class, str(old_entry), str(new_entry))
             if kind in listed:
                 continue
             listed.add(kind)
-            change["note"] = "several nets had the same pins before, so which of them this is cannot be told"
+            change["note"] = ("the net is split; some of its pins are under new_name now" if split
+                              else "several nets had the same pins before, so which of them this is cannot be told")
         if bus:
             change["note"] = "a bus group or vector in the old name: an assignment of one of its members is not judged"
         if old_entry != new_entry:
@@ -345,6 +355,200 @@ def judge_net_rules(mapping: dict[str, Any], before: _Nets, after: _Nets, data_b
             net_class_changes=lost[:MAX_LISTED], net_class_change_count=len(lost))
     return {"code": "net_rule_orphaned", "changes": lost[:MAX_LISTED], "count": len(lost),
             "note": "these nets change their net class; fix the rules in KiCad's board setup"}
+
+
+# --------------------------------------------------------------------------- an edit that is not a rename (issue 777)
+
+
+def _rules_text(tree: sheet_tree.SheetTree) -> str:
+    """The text of the custom rules file beside the root sheet, "" without one."""
+    dru = tree.root.resolve().with_suffix(".kicad_dru")
+    return dru.read_text(encoding="utf-8", errors="replace") if dru.is_file() else ""
+
+
+# Every source a net can have a class (or a rule about its class) from. ``class_scope`` is the one place that looks at them; a
+# source added here gets its test. In the project file, per entry of net_settings; on a sheet, per text in it.
+PROJECT_CLASS_SOURCES = ("netclass_patterns", "netclass_assignments", "classes.nets")
+SHEET_CLASS_SOURCES = ("netclass_flag", '"Netclass"')  # a directive label; a Netclass field of any object
+
+
+def _view_gap(root: Path, sheets) -> str:
+    """"" when no project but that of ``root`` is seen to use one of ``sheets``, else why the view of them is not complete:
+    another project holds one, or a project file or sheet tree there cannot be read whole. Looked for where
+    ``sheet_authoring.discover_projects`` looks, the sheet's folder and the folders above it; a project elsewhere is not
+    found. Without a second project file there no tree is walked."""
+    own = root.resolve().with_suffix(".kicad_pro")
+    others: set[str] = set()
+    unread: set[str] = set()
+    for sheet in sheets:
+        here = Path(sheet).resolve()
+        folders = [here.parent, *list(here.parent.parents)[:sheet_authoring.MAX_PARENTS_SEARCHED]]
+        projects = [p for folder in folders for p in folder.glob("*.kicad_pro")]
+        if all(p.resolve() == own for p in projects):
+            continue
+        for project in projects:
+            try:
+                json.loads(project.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                unread.add(f"{project}: {type(exc).__name__}")
+        found = sheet_authoring.discover_projects(here)
+        others |= {str(r) for r, _tree in found["contains"] if r.resolve() != root.resolve()}
+        unread |= set(found["unreadable"])
+    said = []
+    if others:
+        said.append(f"other projects use the sheet and their net classes are not judged: {', '.join(sorted(others))}; check again with "
+                    "such a project's root sheet (root_sch where the tool has it)")
+    if unread:
+        said.append(f"projects that cannot be read whole may use the sheet: {'; '.join(sorted(unread))}")
+    return "; ".join(said)
+
+
+def class_scope(tree: sheet_tree.SheetTree, standalone: str = "", changed: dict[Path, Any] | None = None, edited=None) -> tuple[str, str]:
+    """What there is to judge about the net classes, decided for every tool that can change a net (issue 777):
+    ("nothing", "") only as a proof, ("compare", ""), ("partial", why): compare, and say that other projects are not judged
+    (``_view_gap`` of ``edited``, default the sheets of ``changed``, else the root), or ("unprovable", why). The proof: the project root is known and
+    reaches the sheet (``standalone`` is ""), and neither the project file, a sheet of ``tree`` before or after the edit
+    (``changed``: resolved path -> new root node) nor a condition of the custom rules is a source of a class."""
+    if standalone:
+        return "unprovable", (f"the project root of the sheet is not known, or does not reach it ({standalone}); name the root "
+                              "sheet (root_sch) where the tool has it, or attach the sheet to its project, then check the classes again")
+    pro = tree.root.resolve().with_suffix(".kicad_pro")
+    found = False
+    try:
+        if pro.is_file():
+            data = json.loads(pro.read_text(encoding="utf-8"))
+            settings = data.get("net_settings", {}) if isinstance(data, dict) else None
+            classes = (settings.get("classes") or []) if isinstance(settings, dict) else None
+            if not isinstance(classes, list) or not all(isinstance(c, dict) for c in classes):
+                return "unprovable", f"the net settings of {pro.name} are not as KiCad writes them"
+            found = any(settings.get(key) for key in PROJECT_CLASS_SOURCES[:2]) or any(c.get("nets") for c in classes)
+        if _condition_warning(_rules_text(tree), tree.root.with_suffix(".kicad_dru").name):
+            found = True
+        for file in tree.files:
+            texts = [file.read_text(encoding="utf-8")]
+            if changed and (node := changed.get(file.resolve())) is not None:
+                texts.append(write_layer.serialise(node))
+            found = found or any(source in text for text in texts for source in SHEET_CLASS_SOURCES)
+        on_disk = {file.resolve() for file in tree.files} if changed else set()
+        found = found or any(source in write_layer.serialise(node) for file, node in (changed or {}).items()
+                             if file not in on_disk for source in SHEET_CLASS_SOURCES)
+        gap = _view_gap(tree.root, edited if edited is not None else (changed or [tree.root]))
+    except (OSError, ValueError) as exc:
+        return "unprovable", f"a source of net classes cannot be read ({type(exc).__name__}: {exc})"
+    if gap:
+        return "partial", gap
+    return ("compare" if found else "nothing"), ""
+
+
+def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, removed: set[str] = frozenset(),
+                   pins: tuple[dict, dict] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The class changes of an edit that may join, split or rename nets, and ``rules_file_not_checked``. Each net of
+    ``before`` is followed by its pins into ``after`` (``pins``: the same two netlists with every pin told apart, under
+    the same net names) and judged under every name its pins are on; the pins of the ``removed`` references are gone.
+    A net that can be followed neither by pins nor by name is listed when it had a class or an assignment."""
+    stated = [*before.classes.values(), *after.classes.values()]
+    if all(c == "Default" for c in stated) and class_scope(tree)[0] == "nothing":
+        return [], None
+    pins_before, pins_after = pins or (before, after)
+    homes: dict[tuple, set[str]] = {}
+    for name, nodes in pins_after.items():
+        for node in nodes:
+            homes.setdefault(node, set()).add(name)
+    mapping: dict[str, set[str]] = {}
+    untraced: list[str] = []
+    for name, nodes in pins_before.items():
+        if name not in before.classes:
+            raise SheetAuthoringError("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r}, "
+                                      "so the net rules cannot be checked; nothing was written")
+        kept = [n for n in nodes if n[0] not in removed]
+        if nodes and not kept:
+            continue  # its parts are deleted
+        targets = set().union(*(homes.get(n, set()) for n in kept)) or ({name} if name in after.classes else set())
+        if targets:
+            mapping[name] = targets
+        else:
+            untraced.append(name)
+    renamed = bool(untraced) or any(targets != {name} for name, targets in mapping.items())
+    if not renamed and all(before.classes[name] == after.classes.get(name) for name in mapping):
+        return [], None
+    data = _project_data(tree)
+    moved = {name: next(iter(t)) if len(t) == 1 else _Split(t) for name, t in mapping.items()}
+    followed = _Nets({name: pins_before[name] for name in moved})
+    followed.classes = before.classes
+    lost = _class_changes(moved, followed, after, data, data)
+    lost += [{"net": name, "new_name": None, "old_class": before.classes[name], "new_class": None,
+              "note": "neither the name nor the pins can be followed into the netlist after the edit"}
+             for name in sorted(untraced) if before.classes[name] != "Default" or _assigned(data, name) is not None]
+    return lost, _condition_warning(_rules_text(tree) if renamed else "", tree.root.with_suffix(".kicad_dru").name)
+
+
+def class_report(lost: list[dict[str, Any]], condition: dict[str, Any] | None) -> dict[str, Any]:
+    """The keys a tool adds to its answer for what ``follow_classes`` found, {} when it found nothing."""
+    out: dict[str, Any] = {}
+    if lost:
+        out.update(net_class_changes=lost[:MAX_LISTED], net_class_change_count=len(lost),
+                   net_class_note="these nets, or some of their pins, change their net class; check the rules in KiCad's board setup")
+    if condition:
+        out["net_rules_not_checked"] = condition
+    return out
+
+
+def orphan_refusal_text(lost: list[dict[str, Any]]) -> str:
+    return (f"{len(lost)} net(s), or some of their pins, would not keep their net class: "
+            f"{'; '.join(_change_text(c) for c in _first(lost))}. Change the net class rules in KiCad's board setup first"
+            " or, where this tool has allow_connectivity_change, repeat with it true; nothing was written")
+
+
+def not_compared(reason: str) -> dict[str, Any]:
+    """The keys of an answer whose tool could not compare the classes: at its top level, beside the status."""
+    return {"net_classes_checked": False, "net_class_note": f"the net classes were not compared: {reason}"}
+
+
+def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before: tuple[dict, list[dict], dict[str, str]],
+                   after: tuple[dict, list[dict], dict[str, str]]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """``follow_classes`` for two exports ``(nets, components, classes)`` of the project, the second with the sheets
+    ``changed``. Pins are told apart first; netlists that cannot do that raise ``net_rules_unproven``."""
+    nets = []
+    for names, _components, classes in (before, after):
+        side = _Nets(names)
+        side.classes = classes
+        nets.append(side)
+    try:
+        told = se.tell_apart(tree, [({}, before[0], before[1]), (changed, after[0], after[1])])
+    except se.Unverifiable as exc:
+        if all(c == "Default" for side in nets for c in side.classes.values()) and class_scope(tree, changed=changed, edited=())[0] == "nothing":
+            return [], None
+        raise SheetAuthoringError("net_rules_unproven", f"the net classes cannot be compared: {exc}; nothing was written") from exc
+    return follow_classes(tree, *nets, pins=told_pins(told, told.nets[0], told.nets[1]))
+
+
+def told_pins(told: se.Told, before: dict, after: dict) -> tuple[dict, dict]:
+    """``before`` and ``after`` of ``told`` under the project's net names, which the classes are stated under. Nets that share
+    a name once the references are told apart are one entry: KiCad's rules give a class by the name."""
+    out: list[dict] = []
+    for nets in (before, after):
+        shown: dict[str, frozenset] = {}
+        for name, nodes in nets.items():
+            shown[told.show(name)] = shown.get(told.show(name), frozenset()) | nodes
+        out.append(shown)
+    return out[0], out[1]
+
+
+SCRATCH_NOT_WRITTEN = "a scratch copy of the changed sheets could not be written"
+
+
+def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], standalone: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(changes, keys of the answer) for a tool that exports no netlist of the project itself: nothing is exported where
+    ``class_scope`` proves there is nothing to judge, or that nothing can be proven."""
+    scope, why = class_scope(tree, standalone, changed)
+    if scope in ("nothing", "unprovable"):
+        return [], (not_compared(why) if scope == "unprovable" else {})
+    sides = []
+    for replace in (None, changed):
+        nets, components = _nets_and_components(tree, replace)
+        sides.append((nets, components, nets.classes))
+    lost, condition = compare_copies(tree, changed, *sides)
+    return lost, {**class_report(lost, condition), **(not_compared(why) if scope == "partial" else {})}
 
 
 OVERRIDE_HINT = "Change the rules first, or repeat with allow_orphaned_net_rules true to rename anyway; "
@@ -830,6 +1034,9 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             write_layer.check_not_read_only(*write_targets)
         report["verify"](session, changed_files, before_nets, before_components)
         result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, "dry_run": dry_run, **report["result"]}
+        scope, why = class_scope(tree, edited=changed_files)
+        if scope in ("partial", "unprovable"):
+            result.update(not_compared(why))
         result["files_changed"] = [tree.rel(f) for f in write_targets]
         if dry_run or not write_targets:
             if not write_targets:
