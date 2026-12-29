@@ -251,3 +251,22 @@ def test_the_same_violation_kept_is_not_worse(tmp_path, monkeypatch):
     pcb = _board(tmp_path)
     _grades(monkeypatch, _g("FAIL", violations=[_violation(1.0)]), _g("FAIL", violations=[_violation(1.0)]))
     assert _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))["status"] == "proposed"
+
+
+def test_an_edit_made_while_the_plan_is_computed_is_drift_at_the_confirm(tmp_path):
+    """Issue 772: the token stands for the bytes the plan was made from, not for those present when it is issued."""
+    pcb = _board(tmp_path)
+    inner = _router([seg(141, 86.23, 147.5, 85.5)])
+
+    def user_edits_then_routes(*args, **kwargs):
+        root = write_layer.load(pcb)
+        table = net_table(root)
+        first = next(n for n in root.children if not n.is_atom and n.name == "segment" and net_name(n, table) == "VCC")
+        write_layer.set_number(first.find("width"), 0, 0.4)
+        write_layer.save(root, pcb)
+        return inner(*args, **kwargs)
+
+    result = _propose(pcb, user_edits_then_routes)
+    assert result["status"] == "proposed", result
+    confirmed = via_reduction.confirm_via_reduction(pcb, result["revision_token"])
+    assert confirmed["status"] == "error" and confirmed["reason"] == via_reduction._DRIFT, confirmed

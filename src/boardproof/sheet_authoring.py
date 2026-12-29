@@ -33,7 +33,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, sheet_tree, spec_check, write_layer
+from boardproof import _self_check, checkpoint, kicad_cli, sheet_tree, spec_check, write_layer
 
 SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli sch upgrade`
 # the first schematic file version whose KiCad reads the token (its parsers at 6.0.11, 7.0.11, 8.0.9 and 9.0.0, and sch_file_versions.h)
@@ -252,7 +252,14 @@ def discover_projects(path: Path) -> dict[str, list]:
 def find_root(path: Path, root_sch: str | None) -> Path:
     """The project's root sheet: ``root_sch`` if given, else ``path`` itself when a ``.kicad_pro``
     of the same name sits beside it, else the one ``.kicad_pro`` in its folder, else the one project
-    in the folders above whose sheet tree holds ``path`` (a child sheet in a subfolder)."""
+    in the folders above whose sheet tree holds ``path`` (a child sheet in a subfolder).
+    A proposal records the root's hash here, before the caller reads the tree (issue 772)."""
+    root = _find_root(path, root_sch)
+    checkpoint.mark_read(root)
+    return root
+
+
+def _find_root(path: Path, root_sch: str | None) -> Path:
     if root_sch:
         return Path(root_sch)
     if path.with_suffix(".kicad_pro").is_file():

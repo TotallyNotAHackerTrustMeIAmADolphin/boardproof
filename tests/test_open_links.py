@@ -971,6 +971,6 @@ def test_no_tool_counts_open_links_without_asking() -> None:
         called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "") for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
                   if isinstance(n, ast.Call)}
         judged = called & (readers | {"groups_of", "open_links", "graded_links"})
-        if judged and path.name != "net_groups.py" and not called & {"opened", "refuse_opened"}:
+        if judged and path.name != "net_groups.py" and not called & {"opened", "refuse_opened", "opened_items"}:
             silent.append(path.name)
     assert silent == []

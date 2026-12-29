@@ -26,6 +26,15 @@ GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
 
 
+def _issue(pending, board, payload, *, extra_files=()):
+    """``pending.issue`` as a propose function calls it: the project and the files are hashed first."""
+    with checkpoint.reading():
+        checkpoint.mark_read(board)
+        for extra in extra_files:
+            checkpoint.mark_file(extra)
+        return pending.issue(board, payload, extra_files=extra_files)
+
+
 @pytest.fixture
 def board(tmp_path: Path) -> Path:
     copy_fixture(GOLDEN_DIR, tmp_path / "proj")
@@ -60,8 +69,8 @@ class _Clock:
 
 def test_the_token_carries_the_composite_project_hash_and_a_per_proposal_id(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
-    first = pending.issue(board, {"n": 1})
-    second = pending.issue(board, {"n": 2})
+    first = _issue(pending, board, {"n": 1})
+    second = _issue(pending, board, {"n": 2})
     assert first != second
     assert checkpoint.token_project_hash(first) == _composite(board)
     assert checkpoint.token_project_hash(second) == _composite(board)
@@ -75,15 +84,15 @@ def test_a_malformed_token_carries_no_hash() -> None:
 
 def test_each_claim_returns_exactly_its_own_proposal(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
-    first = pending.issue(board, {"n": 1})
-    second = pending.issue(board, {"n": 2})
+    first = _issue(pending, board, {"n": 1})
+    second = _issue(pending, board, {"n": 2})
     assert pending.claim(second, board, drift_reason="drift") == ({"n": 2}, None)
     assert pending.claim(first, board, drift_reason="drift") == ({"n": 1}, None)
 
 
 def test_a_project_file_changed_after_the_proposal_refuses_the_claim_and_spends_the_token(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
-    token = pending.issue(board, {"n": 1})
+    token = _issue(pending, board, {"n": 1})
     _touch_project_file(board)
     payload, refusal = pending.claim(token, board, drift_reason="the board changed: re-propose")
     assert payload is None
@@ -97,8 +106,8 @@ def test_an_extra_file_outside_the_project_is_checked_too(board: Path, tmp_path:
     outside.parent.mkdir()
     shutil.copy(board.with_suffix(".kicad_sch"), outside)
     pending = checkpoint.Pending(clock=_Clock())
-    changed = pending.issue(board, {"n": 1}, extra_files=[outside])
-    removed = pending.issue(board, {"n": 2}, extra_files=[outside])
+    changed = _issue(pending, board, {"n": 1}, extra_files=[outside])
+    removed = _issue(pending, board, {"n": 2}, extra_files=[outside])
     shutil.copy(FIXTURES / "simple_led.kicad_sch", outside)  # another KiCad-written sheet's bytes
     _, refusal = pending.claim(changed, board, drift_reason="drift")
     assert refusal == {"status": "error", "reason": "drift"}
@@ -111,7 +120,7 @@ def test_a_different_path_is_refused_and_keeps_the_token(board: Path, tmp_path: 
     other = tmp_path / "other" / GOLDEN_NAME
     copy_fixture(GOLDEN_DIR, other.parent)
     pending = checkpoint.Pending(clock=_Clock())
-    token = pending.issue(board, {"n": 1})
+    token = _issue(pending, board, {"n": 1})
     _, refusal = pending.claim(token, other, drift_reason="drift")
     assert refusal == {"status": "error", "reason": "pcb_path does not match the path this proposal was made for"}
     assert pending.claim(token, board, drift_reason="drift") == ({"n": 1}, None)
@@ -119,7 +128,7 @@ def test_a_different_path_is_refused_and_keeps_the_token(board: Path, tmp_path: 
 
 def test_a_claim_does_not_spend_the_token_only_spend_does(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
-    token = pending.issue(board, {"n": 1})
+    token = _issue(pending, board, {"n": 1})
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     pending.spend(token)
@@ -129,7 +138,7 @@ def test_a_claim_does_not_spend_the_token_only_spend_does(board: Path) -> None:
 def test_the_token_expires_after_the_ttl(board: Path) -> None:
     clock = _Clock()
     pending = checkpoint.Pending(clock=clock)
-    token = pending.issue(board, {"n": 1})
+    token = _issue(pending, board, {"n": 1})
     clock.now += checkpoint.TTL_SECONDS - 1
     assert pending.claim(token, board, drift_reason="drift")[1] is None
     clock.now += 2
@@ -142,9 +151,9 @@ def test_the_store_is_bounded_and_drops_the_oldest(board: Path) -> None:
     tokens = []
     for n in range(checkpoint.MAX_ENTRIES + 1):
         clock.now += 1
-        tokens.append(pending.issue(board, {"n": n}))
+        tokens.append(_issue(pending, board, {"n": n}))
     clock.now += 1
-    pending.issue(board, {"n": "last"})  # issuing evicts down to the bound first
+    _issue(pending, board, {"n": "last"})  # issuing evicts down to the bound first
     assert "no longer holds the proposal" in pending.claim(tokens[0], board, drift_reason="drift")[1]["reason"]
     assert pending.claim(tokens[-1], board, drift_reason="drift")[1] is None
 
@@ -152,7 +161,7 @@ def test_the_store_is_bounded_and_drops_the_oldest(board: Path) -> None:
 def test_a_project_that_cannot_be_fingerprinted_gets_no_token(board: Path) -> None:
     pending = checkpoint.Pending(clock=_Clock())
     with pytest.raises(checkpoint.Refused) as caught:
-        pending.issue(board.parent / "missing.kicad_pcb", {"n": 1})
+        _issue(pending, board.parent / "missing.kicad_pcb", {"n": 1})
     assert "missing.kicad_pcb" in str(caught.value)
 
 
@@ -628,7 +637,7 @@ def test_a_link_at_a_default_name_is_not_free(tmp_path: Path) -> None:
 def test_a_folder_a_pending_proposal_holds_is_no_default(board: Path) -> None:
     """Also one the caller named that happens to be a default name."""
     held = board.parent.parent / "proj_x"
-    checkpoint.Pending(clock=_Clock()).issue(board, {"out_dir": str(held)})
+    _issue(checkpoint.Pending(clock=_Clock()), board, {"out_dir": str(held)})
     assert checkpoint.default_output_dir(board, "_x").name == "proj_x_2"
 
 

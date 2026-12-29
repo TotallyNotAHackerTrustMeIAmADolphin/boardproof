@@ -201,3 +201,12 @@ def test_an_open_link_list_that_kicad_cut_is_incomplete(board: Path, tmp_path: P
 
     proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out", drc=drc)
     assert proposal["status"] == "incomplete" and "unconnected_items at 499" in proposal["reason"], proposal
+
+
+def test_the_joints_of_the_edit_are_in_the_proposal_and_the_confirm_answer(board: Path, tmp_path: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 780: the call is wired with this edit's own plan (what counts as a joint: tests/test_collinear_joints.py)."""
+    monkeypatch.setattr(te, "joints_left", lambda src, plan: {"of": [src.name, len(plan["moves"])]})
+    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
+    assert proposal["collinear_joints"] == {"of": [board.name, len(proposal["moved"])]}, proposal
+    assert te.confirm_track_edit(board, proposal["revision_token"])["collinear_joints"] == proposal["collinear_joints"]

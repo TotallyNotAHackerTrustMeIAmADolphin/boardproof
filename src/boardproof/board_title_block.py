@@ -116,6 +116,7 @@ def _rows(before: dict[str, str], want: dict[str, str], given: dict, copied: dic
     return rows
 
 
+@checkpoint.reads_before_issue
 def propose_board_title_block(
     pcb_path: str | Path, fields: dict | None = None, copy_from_root_sheet: bool = False, schematic_path: str | Path | None = None,
     output_dir: str | Path | None = None,
@@ -131,6 +132,7 @@ def propose_board_title_block(
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the new board revision"):
         return {"status": "error", "reason": problem}
     root_sheet = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(root_sheet)
     seen, note = checkpoint.composite_hash(src)
     board_hash = checkpoint._digest(src)
     warnings: list[dict] = []
@@ -170,7 +172,7 @@ def propose_board_title_block(
         return {"status": "incomplete", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - unreadable, or KiCad did not run: no proposal
         return {"status": "incomplete", "reason": f"could not plan the title block: {exc}"}
-    if checkpoint.token_project_hash(token) != seen or (copy_from_root_sheet and checkpoint._digest(root_sheet) != sheet_hash):
+    if checkpoint.composite_hash(src)[0] != seen or (copy_from_root_sheet and checkpoint._digest(root_sheet) != sheet_hash):
         _PENDING.spend(token)
         return {"status": "incomplete", "reason": f"the project changed while the proposal was made{f' ({note})' if note else ''}: propose again"}
     return {

@@ -12,6 +12,12 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``. Confirm recomputes the composite hash and
   refuses on any difference; the drift guard (build ticket 40) can check the same hash from the
   token alone.
+- **hashed before read** (``reads_before_issue``, ``mark_read``, issue 772): the hash a token of
+  ``Pending`` carries is the one taken when the propose function was entered, before it read
+  anything, so an edit made in between is drift at the confirm. One exception: when nothing but
+  ``.kicad_prl`` differs at issue time (``kicad-cli`` writes it during the planning), the token
+  takes the hash of that time, that file included. ``Pending.issue`` refuses without the record. A file of ``extra_files`` that the
+  project hash does not cover needs its own digest from before it was read.
 - **the pending state** (``Pending``): bounded (``MAX_ENTRIES``) and TTL-limited
   (``TTL_SECONDS``). A token is spent by ``spend`` after a success, or by ``claim`` when it finds
   drift; every other refusal keeps it.
@@ -39,8 +45,11 @@ anyway, so reading it once more costs the same order.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import hashlib
+import inspect
 import itertools
 import os
 import re
@@ -48,7 +57,7 @@ import secrets
 import shutil
 import stat
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -174,10 +183,110 @@ def composite_hash(pcb_path: str | Path) -> tuple[str | None, str | None]:
     return fingerprint.project_sha, fingerprint.note
 
 
+def _design_hash(pcb_path: str | Path) -> str | None:
+    """``composite_hash`` without ``.kicad_prl`` (KiCad's view settings of one user), for
+    ``Pending.issue`` only: whether anything else changed since a proposal began."""
+    path = Path(pcb_path)
+    scan = gate_state._scan(path.parent)
+    scan.inputs = [entry for entry in scan.inputs if not entry[0].lower().endswith(".kicad_prl")]
+    return gate_state.GateState()._fingerprint(path, {path.parent: scan}).project_sha
+
+
 def token_project_hash(token: str) -> str | None:
     """The composite project hash a revision token carries, or ``None`` for a malformed token."""
     match = _TOKEN.fullmatch(token or "")
     return match.group(1) if match else None
+
+
+@dataclass
+class _Reads:
+    """What one proposal hashed before reading: the first record of each path stands."""
+
+    # path -> (hash, hash without the view settings, note)
+    projects: dict[str, tuple[str | None, str | None, str | None]] = field(default_factory=dict)
+    files: dict[str, str | None] = field(default_factory=dict)
+
+    def file(self, path: str | Path) -> None:
+        key = _norm(path)
+        if key not in self.files:
+            self.files[key] = _digest(Path(path))
+
+
+_READS: contextvars.ContextVar[_Reads | None] = contextvars.ContextVar("reads", default=None)
+
+
+@contextlib.contextmanager
+def reading() -> Iterator[None]:
+    """The scope of one proposal. Inside an outer scope that one is kept (its records are older)."""
+    if _READS.get() is not None:
+        yield
+        return
+    reads = _Reads()
+    scope = _READS.set(reads)
+    recorder = write_layer.READ_RECORDER.set(reads.file)
+    try:
+        yield
+    finally:
+        write_layer.READ_RECORDER.reset(recorder)
+        _READS.reset(scope)
+
+
+def mark_file(path: str | Path) -> None:
+    """Call BEFORE a file that a proposal depends on is read (or handed to a subprocess): record the
+    digest that its ``extra_files`` entry is bound to. Outside a proposal it does nothing."""
+    if (reads := _READS.get()) is not None:
+        reads.file(path)
+
+
+def mark_read(path: str | Path) -> None:
+    """Call BEFORE ``path`` is read: record the hash of the project ``path`` belongs to (what
+    ``Pending.issue`` for this path binds its token to), and the digests of the file, of the board of
+    its name and of the project files beside it (for ``extra_files``). Outside a proposal it does
+    nothing."""
+    reads = _READS.get()
+    if reads is None:
+        return
+    key = _norm(path)
+    if key not in reads.projects:
+        full, note = composite_hash(path)
+        reads.projects[key] = (full, _design_hash(path), note)
+    for file in (Path(path), Path(path).with_suffix(".kicad_pcb"), *Path(path).parent.glob("*.kicad_pro")):
+        reads.file(file)
+
+
+def mark_tree(folder: str | Path) -> None:
+    """``mark_read`` for a proposal that depends on any file under ``folder`` and learns which only
+    by reading: each project file gets its project hash and every file its digest. A folder with no
+    project file is left alone (no plan comes of it), as is anything that is no regular file."""
+    reads = _READS.get()
+    if reads is None or not any(Path(folder).glob("*.kicad_pro")):
+        return
+    for current, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.endswith("-backups")]
+        for name in files:
+            path = Path(current) / name
+            if not path.is_file():  # opening a pipe would wait for its writer
+                continue
+            (mark_read if name.endswith(".kicad_pro") else reads.file)(path)
+
+
+def reads_before_issue(propose: Callable[..., Any]) -> Callable[..., Any]:
+    """For every propose function of a ``Pending`` pair: its first argument, the path of the
+    project, is hashed before the function reads anything. A token for another path (a root sheet
+    found by reading) needs its own ``mark_read`` before that project is read."""
+    signature = inspect.signature(propose)
+    first = next(iter(signature.parameters))
+
+    @functools.wraps(propose)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with reading():
+            path = signature.bind_partial(*args, **kwargs).arguments.get(first)
+            if isinstance(path, (str, Path)) and os.path.isfile(path):
+                mark_read(path)
+            return propose(*args, **kwargs)
+
+    wrapper.reads_before_issue = True  # type: ignore[attr-defined]
+    return wrapper
 
 
 @dataclass
@@ -187,6 +296,24 @@ class _Entry:
     extra: dict[str, str | None]
     payload: Any
     expiry: float = field(default=0.0)
+
+
+def _extra_digests(reads: _Reads, pcb_path: str | Path, extra_files: Iterable[str | Path]) -> dict[str, str | None]:
+    """The digest of each extra file from before it was read. One without such a record passes only
+    when the project hash covers it, so that a change of it since then is drift by that hash."""
+    extra: dict[str, str | None] = {}
+    covered: set[str] | None = None
+    for path in extra_files:
+        key = _norm(path)
+        if key in reads.files:
+            extra[key] = reads.files[key]
+            continue
+        if covered is None:
+            covered = {_norm(full) for _, full, _ in gate_state._scan(Path(pcb_path).parent).inputs}
+        if key not in covered:
+            raise Refused(f"no proposal: {path} was not hashed before it was read")
+        extra[key] = _digest(Path(path))
+    return extra
 
 
 class Pending:
@@ -213,11 +340,20 @@ class Pending:
     def issue(self, pcb_path: str | Path, payload: Any, *, extra_files: Iterable[str | Path] = ()) -> str:
         """Record a proposal for ``pcb_path`` and return its token. ``extra_files`` are files the
         proposal depends on that may lie outside the board's directory tree (each hashed on its
-        own, a missing one as absent). Raises ``Refused`` when the project cannot be hashed."""
-        project_hash, note = composite_hash(pcb_path)
+        own, a missing one as absent). Raises ``Refused`` when the project cannot be hashed, or
+        was not hashed before it was read (``reads_before_issue``, ``mark_read``)."""
+        reads = _READS.get()
+        if reads is None or _norm(pcb_path) not in reads.projects:
+            raise Refused(f"no proposal without a project hash taken before {pcb_path} was read")
+        project_hash, design_hash, note = reads.projects[_norm(pcb_path)]
         if project_hash is None:
             raise Refused(f"no proposal without a project hash: {note}")
-        extra = {_norm(p): _digest(Path(p)) for p in extra_files}
+        # kicad-cli writes .kicad_prl while a proposal is planned. With no other change since the start,
+        # the token takes the hash of now, that file included, so that it stays the gate field's hash.
+        now = composite_hash(pcb_path)[0]  # before the next line: an edit between the two is drift
+        if now is not None and design_hash is not None and _design_hash(pcb_path) == design_hash:
+            project_hash = now
+        extra = _extra_digests(reads, pcb_path, extra_files)
         self._evict()
         if isinstance(payload, dict) and "out_dir" in payload:
             _note_named(payload["out_dir"])

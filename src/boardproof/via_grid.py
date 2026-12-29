@@ -392,6 +392,7 @@ def _row(i: int, spec: dict, grid: dict, detail: bool) -> dict:
     return row
 
 
+@checkpoint.reads_before_issue
 def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = False, output_dir: str | Path | None = None, *, fill: Any = None) -> dict:
     """Dry run: plan the vias of each grid, for ``pad_stitching_vias.confirm_pad_stitching_vias``. Does not write the board."""
     src = Path(pcb_path)

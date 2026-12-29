@@ -784,6 +784,7 @@ def _shown(op: dict, coverage: dict) -> dict:
     return {**out, **coverage.get(op["uuid"], {})}
 
 
+@checkpoint.reads_before_issue
 def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: every edited text before and after, what it covers, and KiCad's DRC before and after. Writes nothing."""
     if not isinstance(items, list) or not items or len(items) > MAX_ITEMS:
@@ -830,7 +831,7 @@ def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str
         token = _PENDING.issue(src, payload)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
-    if checkpoint.token_project_hash(token) != seen:
+    if checkpoint.composite_hash(src)[0] != seen:
         _PENDING.spend(token)
         return {"status": "incomplete", "reason": f"the project changed while the proposal was made{f' ({note})' if note else ''}: propose again"}
     asked = {op["index"] for op in ops}

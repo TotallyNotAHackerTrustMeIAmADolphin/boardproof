@@ -340,6 +340,7 @@ def _classes_problem(apply: Any) -> str | None:
     return None
 
 
+@checkpoint.reads_before_issue
 def propose_library_footprint_update(
     pcb_path: str | Path,
     references: str = "*",

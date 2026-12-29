@@ -872,6 +872,7 @@ def _bad_input(refs: Any, clearance: Any, show_hidden: Any = False, allow_rotate
     return None
 
 
+@checkpoint.reads_before_issue
 def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | None = None, output_dir: str | Path | None = None,
                                      clearance_mm: float = DEFAULT_CLEARANCE_MM, show_hidden: bool = False,
                                      allow_rotate: bool = False) -> dict:

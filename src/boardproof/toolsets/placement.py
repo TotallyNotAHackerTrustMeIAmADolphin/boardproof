@@ -26,6 +26,9 @@ from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SEN
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
+from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
+from boardproof.passive_placement import DEFAULT_CLEARANCE_MM as PASSIVE_DEFAULT_CLEARANCE_MM
+from boardproof.passive_placement import SENTENCE as PASSIVE_PLACEMENT_SENTENCE
 from boardproof.part_rotation_score import SENTENCE as ROTATION_SCORE_SENTENCE
 
 
@@ -1862,6 +1865,23 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def propose_passive_placement(
+        pcb_path: str,
+        passives: list[str],
+        max_distance_mm: float = PASSIVE_DEFAULT_MAX_DISTANCE_MM,
+        clearance_mm: float = PASSIVE_DEFAULT_CLEARANCE_MM,
+        power_nets: list[str] | None = None,
+        output_dir: str | None = None,
+    ) -> dict:
+        from boardproof import passive_placement
+
+        return passive_placement.propose_passive_placement(pcb_path, passives, max_distance_mm, clearance_mm, power_nets, output_dir)
+
+    def confirm_passive_placement(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import passive_placement
+
+        return _named_revision(passive_placement.confirm_passive_placement(pcb_path, revision_token), pcb_path)
+
     def propose_move_group(pcb_path: str, groups: list[str], dx: float, dy: float, output_dir: str | None = None, detail: bool = False) -> dict:
         from boardproof import group_edit
 
@@ -2937,6 +2957,31 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_passive_placement,
+        name="propose_passive_placement",
+        description=(
+            "Dry run: where each named passive that check_passive_distance reports far from its pin would go. Writes nothing; "
+            "returns a revision_token for confirm_passive_placement, moves (from, to, pin, distance_before_mm, "
+            "distance_after_mm), not_moved (each other named part with why), connections_lost, connections, nets_not_compared, "
+            "new_warnings, zones_refilled_on_confirm, coverage_gaps, not_measured, not_checked and summary. "
+            + PASSIVE_PLACEMENT_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_passive_placement,
+        name="confirm_passive_placement",
+        description=(
+            "Apply a propose_passive_placement proposal onto a new board revision (output_pcb; the source stays untouched). "
+            "The named passives' (at x y) change and, on a board with zones, KiCad refills them; the revision is reloaded and "
+            "compared with that, and KiCad's DRC and the link comparison run on it again: a mismatch or a finding the proposal "
+            "did not have returns ok false and leaves no output. The revision_token is single use; a project changed since the "
+            "proposal is refused with drift_detected. The result repeats what the proposal found. Only a verify_board PASS is "
+            "a verdict on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_connector_pin_labels,
         name="propose_connector_pin_labels",
         description=(
@@ -3091,6 +3136,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_placement_optimization",
         "propose_decoupling_placement",
         "confirm_decoupling_placement",
+        "propose_passive_placement",
+        "confirm_passive_placement",
         "propose_remove_graphic_items",
         "confirm_remove_graphic_items",
     ]

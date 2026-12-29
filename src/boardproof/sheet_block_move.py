@@ -763,6 +763,7 @@ def _move(path: str, spec: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
     return se.run(path, spec["root_sch"], mutate, allow_connectivity_change=False, dry_run=dry_run)
 
 
+@checkpoint.reads_before_issue
 def propose_move_region(sch_path: str, offset: Any, region: Any, references: Any, uuids: Any, edge_wires: Any, grid: Any, root_sch: str | None) -> dict[str, Any]:
     spec = {"offset": offset, "region": region, "references": references, "uuids": uuids, "edge_wires": edge_wires, "grid": grid, "root_sch": root_sch}
     result = _move(sch_path, spec, dry_run=True)

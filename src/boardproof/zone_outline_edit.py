@@ -435,6 +435,7 @@ def _plan(root: Any, edits: Any) -> list[dict]:
     ]
 
 
+@checkpoint.reads_before_issue
 def propose_zone_outline_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: check every edit against the raw board and list the planned outlines. Writes nothing."""
     return _propose(pcb_path, output_dir, lambda root: _plan(root, edits))
