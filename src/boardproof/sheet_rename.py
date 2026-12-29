@@ -431,12 +431,26 @@ def _literal_net_pattern_ok(net: str) -> bool:
     )
 
 
+def _held_assignments(values: dict[str, Any], renamed: dict[str, str]) -> set[str]:
+    """The renamed keys whose entry must stay where it is, so that no two different values end up on one name.
+    A held entry occupies its old name again, so the check repeats until nothing more is held."""
+    held: set[str] = set()
+    while True:
+        landing: dict[str, list[str]] = {}
+        for key in values:
+            landing.setdefault(key if key in held else renamed.get(key, key), []).append(key)
+        more = {k for keys in landing.values() if any(values[k] != values[keys[0]] for k in keys) for k in keys if k in renamed} - held
+        if not more:
+            return held
+        held |= more
+
+
 def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> list[dict[str, Any]]:
     """Plan exact-name edits to ``netclass_patterns`` and dict ``netclass_assignments`` in ``.kicad_pro``.
 
     Only a proposal: ``_class_changes`` judges the result. An exact-name pattern is rewritten when the new
-    name is a safe literal; dict assignments are moved in one pass (swaps included), and none is when two
-    different values would end up on one name.
+    name is a safe literal; dict assignments are moved in one pass (swaps included), except those that would
+    put two different values on one name.
     """
     pro = session.tree.root.resolve().with_suffix(".kicad_pro")
     if not pro.is_file():
@@ -505,19 +519,16 @@ def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> lis
     raw_assign = settings.get("netclass_assignments")
     if isinstance(raw_assign, dict):
         renamed_keys = {k: mapping[k] for k in raw_assign if k in mapping and mapping[k] != k}
-        landing: dict[str, list] = {}  # new name -> the values of every entry that would end up on it
-        for k in raw_assign:
-            landing.setdefault(renamed_keys.get(k, k), []).append(_assigned(orig_data, k))
-        # two different values on one name: no entry is moved or dropped, and the proof reports the nets
-        if renamed_keys and all(v == values[0] for values in landing.values() for v in values):
+        if renamed_keys:
+            held = _held_assignments({k: _assigned(orig_data, k) for k in raw_assign}, renamed_keys)
             new_assign: dict[str, Any] = {}
             for k, v in raw_assign.items():
-                new_net = renamed_keys.get(k)
+                new_net = None if k in held else renamed_keys.get(k)
                 if new_net is None:
-                    new_assign.setdefault(k, v)
+                    new_assign.setdefault(k, v)  # an entry already moved here holds the same value
                     continue
                 entry = {"rule": "netclass_assignment", "from": k, "to": new_net}
-                if new_net in new_assign or (new_net in raw_assign and new_net not in renamed_keys):
+                if new_net in new_assign or (new_net in raw_assign and (new_net not in renamed_keys or new_net in held)):
                     entry["deduplicated"] = True
                 updated.append(entry)
                 new_assign.setdefault(new_net, v)

@@ -1237,3 +1237,21 @@ def test_two_renamed_nets_of_different_assigned_classes_lose_no_entry(root, tool
     assert result["ok"] is True and "updated_net_rules" not in result, result
     pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
     assert pro["net_settings"]["netclass_assignments"] == {"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]}
+
+
+def test_a_conflict_on_one_name_does_not_hold_back_an_unrelated_assignment(root, tools):
+    _set_project(root, netclass_assignments={"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"], "/SDA": ["MV"]})
+    result = tools["rename_net"](
+        str(root), [{"old": "/Sub/CLK", "new": "Z"}, {"old": "/Sub/LOC", "new": "Z"}, {"old": "/SDA", "new": "DATA"}],
+        merge=True, update_net_rules=True, allow_orphaned_net_rules=True)
+    assert result["ok"] is True, result
+    assert result["updated_net_rules"] == [{"rule": "netclass_assignment", "from": "/SDA", "to": "/DATA"}], result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"], "/DATA": ["MV"]}
+
+
+def test_an_entry_that_would_land_on_a_held_back_name_is_held_back_too():
+    """Mutant: one pass only -> C is moved onto A, which keeps its own entry, and one of the two is dropped."""
+    values = {"A": ["HV"], "B": ["LV"], "C": ["MV"]}
+    assert sheet_rename._held_assignments(values, {"A": "Z", "B": "Z", "C": "A"}) == {"A", "B", "C"}
+    assert sheet_rename._held_assignments(values, {"A": "B", "B": "A"}) == set()

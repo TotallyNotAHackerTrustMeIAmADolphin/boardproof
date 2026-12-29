@@ -4924,8 +4924,8 @@ def build(mcp: MCPServer) -> list[str]:
         (net_rule_orphaned; net_class_changes lists net, new_name, old_class, new_class, also for a merge of two
         classes) unless allow_orphaned_net_rules is true; then the same list is a warning. A netlist that states no
         class refuses (net_rules_unproven). update_net_rules true proposes a rewrite of exact-name netclass_patterns
-        (when the new name has no wildcard or regex special characters) and of dict netclass_assignments entries (none
-        when two different values would end up on one name), saved with a JSON reload-and-diff self-check; the same
+        (when the new name has no wildcard or regex special characters) and of dict netclass_assignments entries (not
+        those that would put two different values on one name), saved with a JSON reload-and-diff self-check; the same
         comparison judges it. The condition of a custom rule is not judged: a .kicad_dru with one gives the warning
         rules_file_not_checked, named in note with the conditions that name a net or a net class; a mention of the old
         name is also rules_file_mentions_net. A dry run says would_rename and would_update_net_rules. The board keeps its old net
