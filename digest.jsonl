@@ -1,0 +1,66 @@
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "The baseline ERC and DRC are clean apart from one footprint mismatch, and the LCSC numbers I looked up match their parts. I'm now tracing the affected nets before editing."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "Checking polarity: C57 and the diode and LED footprints look reversed against their symbols, so I'm confirming that against the symbol drawings."}
+{"tool": "Bash", "status": "ok"}
+{"said": "Polarity is confirmed against the symbols. Next I'm reading the schematic and copper around the parts to be edited."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"said": "Plan settled: R49 and C74 go on the back just right of R30, and TP1 sits on the existing CLKCAD track. Applying the schematic edits now."}
+{"tool": "Bash", "status": "ok"}
+{"said": "Schematic ERC is clean and the netlist shows the intended connections. Now the board."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"said": "C18 and C23 can't take the 0805 pads where they are, because tracks and a via run between the old 1206 pads. I'm searching for the nearest clear spot for each instead."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "C18's first new spot has no room for a +5V via, so I'm searching again for a position that also leaves space for both vias."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "Next I'm giving C18 a small grid router, so it can stay close to its original position and reach its vias with bent tracks."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "**No, this board shouldn't be ordered as it stands.** All eight changes are made in the schematic and on the board, and it is still fully routed. ERC is clean and DRC shows no violations or unconnected items. The one schematic/board mismatch left, on R14, was there before.\n\n**Why not to order** (none of these came from your changes, though R11 matters more now that C17902 is also on R10 and R13):\n\n1. **R11 would get the wrong part.** It says 1K but has LCSC C17902, which is 10K.\n2. **The +5V inner plane runs to 0.01 mm from the board edge.** The project's edge clearance is set to 0.01 mm, so DRC doesn't flag it; about 0.2 mm is needed.\n3. **C57 is reversed.** This tantalum has + on GND and \u2212 on +5V.\n4. **D1\u2013D4 and D6 are marked backwards on the board.** Their symbols use pin 1 as anode, but the footprints draw pad 1 as cathode.\n\nC57 and the diodes are parts you fit yourselves, but the board markings would lead you to fit them the wrong way round. I left all of these unfixed because you asked for no other design changes.\n\n**Check these before ordering**\n- **CSYNC filter:** 100 \u03a9 with 100 nF is far too slow for sync pulses. They would reach only about 40% of their height at R30, and the driving chip is heavily loaded. I built it as specified; around 1 nF is a more usual starting point.\n- **R10:** at 10K it is likely to weaken the luma signal through the L6 delay line. Please confirm it belonged in that change.\n- **DRC setting:** clearance violations are set to \"ignore\" in this project. I checked separately with them enabled.\n\n**Layout changes needed to make your edits fit**\n- **C18** moved about 7.5 mm, because tracks under its old position collide with the 0805 pads.\n- **C19 and C23** moved 0.2 mm and 0.1 mm, and vias beside C17, C22 and C23 moved.\n- **TP1** is on the back of the board, on the CLKCAD track.\n- **Silkscreen labels** near the edited parts were moved to clear pads.\n\nThe order files are in `project/order/`: Gerbers and drill files (also zipped), `capture_card_bom.csv` and `capture_card_cpl.csv`. The BOM and placement file cover 59 parts, 52 on the back and 7 on the front, and leave out DNP and self-fitted parts. I looked up the LCSC numbers online and they match their values and sizes, apart from R11.\n\nThe rest of the points to check, including the PCI edge finish and the W4/W5 jumpers, are in `project/answer.json`."}

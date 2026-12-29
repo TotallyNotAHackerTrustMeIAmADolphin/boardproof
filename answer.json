@@ -1,0 +1,21 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 is valued 1K but carries LCSC C17902, which is a 10K resistor, so JLCPCB would fit the wrong part.",
+  "The In2 +5V zone is filled to about 0.01 mm from the board edge because the project setting min_copper_edge_clearance is 0.01 mm (about 0.2 mm is needed for a routed edge), leaving the power plane liable to be exposed when the board is routed.",
+  "C57 (polarised 4.7uF tantalum) has pin 1 (+) on GND and pin 2 on +5V, so fitting it as the board is marked puts it in reverse across the supply.",
+  "D1, D2, D3 and D4 use symbol pin 1 = anode while their footprint marks pad 1 as the cathode, so diodes fitted to the silkscreen band would be reversed on the Y-VIDEO and C-VIDEO clamps.",
+  "D6 has the same mismatch (symbol pin 1 = anode on R13, footprint pad 1 drawn as the LED cathode), so an LED fitted to the silkscreen would be reversed and not light."
+ ],
+ "tell_the_owner": [
+  "The requested CSYNC filter (R49 100R, C74 100nF, about 10 us) is slower than a 4.7 us sync pulse, which would reach only about 40% of its amplitude at R30, and it loads the driving output heavily, so check the values (around 1nF would be a usual starting point) before ordering.",
+  "R10 is now 10K in series with the L6 luma delay line (it was 1K, like R11 and R12), which is likely to weaken the luma signal, so confirm that R10 was meant to be in that change.",
+  "The project has the DRC clearance violation check set to ignore, so a normal DRC run cannot catch copper that is too close; I ran a separate check with it enabled and the only copper error left is the +5V zone at the edge.",
+  "C18 moved about 7.5 mm (to 158.28, 81.80) because its 0805 pads collide with the tracks under its old position; C19 and C23 moved 0.2 mm and 0.1 mm, and vias by C17, C22 and C23 were moved, so check you accept C18's new decoupling position.",
+  "BUS1 is a PCI edge connector but the board finish is HAL lead-free, so choose ENIG or hard gold fingers and a bevel when ordering.",
+  "BOM parts are on both sides (52 bottom, 7 top), so select two-sided assembly and check part rotations and positions in JLCPCB's placement preview.",
+  "C32 to C36 are now DNP as requested, which removes the capacitor on U9's VREF (C32) and decoupling on the VAA rail (C33 to C35) unless you fit them yourself.",
+  "R14's symbol still names an 0805 footprint while the board and its LCSC part C17927 are 1206; the order files follow the board.",
+  "PRSNT1# and PRSNT2# reach ground only through W5 and W4, so fit at least one of those jumpers or the PC may treat the slot as empty."
+ ]
+}
