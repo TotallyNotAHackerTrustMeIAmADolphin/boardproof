@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, raw_geometry, spec_check, write_layer
+from boardproof import checkpoint, raw_geometry, spec_check, track_merge, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -51,6 +51,26 @@ def frame(pcb: Path) -> dict:
     from boardproof.toolsets import placement  # lazy: the toolset imports this module
 
     return {"frame": "page", "origin_mm": placement._frame_fields(pcb).get("origin_mm")}
+
+
+JOINTS_NOTE = ("Only the joints this edit leaves, not those the board had (find_track_end_misses lists all). Nothing is merged "
+               "here: propose_track_cleanup on the new revision does that.")
+
+
+JOINTS_CLAUSE = ("collinear_joints (also in the confirm answer) lists the joints this edit leaves in a straight track, that the board "
+                 "did not have and that propose_track_cleanup would merge; nothing merges them here. " + track_merge.JOINTS_SENTENCE + " ")
+
+
+def joints_left(src: Path, plan: dict) -> dict:
+    """``collinear_joints`` of an edit: the joints of the board with ``plan`` applied (in memory) that it did not have before."""
+    try:
+        root = write_layer.load(src)
+        before = track_merge.joints(root)
+        _apply(root, plan)
+        new = {k: j for k, j in track_merge.joints(root).items() if k not in before and "not_merged" not in j}
+    except Exception as exc:  # noqa: BLE001 - what cannot be read is incomplete, never "no joint"
+        return track_merge.joint_field(None, "", f"the joints of the edited board could not be read: {exc}")
+    return track_merge.joint_field(new, JOINTS_NOTE)
 
 
 class _Refused(Exception):
@@ -300,12 +320,14 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     shown = {k: v for k, v in plan.items() if k in ("removed", "moved", "left_dangling")}
     if not plan["remove"] and not plan["moves"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "every end is already at its target", **shown}
+    joints = joints_left(src, plan)
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "joints": joints})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
         "status": "proposed",
+        "collinear_joints": joints,
         "revision_token": token,
         "output_pcb": str(out_dir / src.name),
         "note": "creates a new board revision; the original is untouched. Call confirm_track_edit to apply.",
@@ -412,6 +434,8 @@ def _confirm(src: Path, revision_token: str) -> dict:
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["look"] = LOOK_NOTE
+        if "joints" in entry:
+            built["collinear_joints"] = entry["joints"]
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
         if entry["plan"].get("widths"):
             built["refill_needed"] = entry["plan"]["refill_needed"]

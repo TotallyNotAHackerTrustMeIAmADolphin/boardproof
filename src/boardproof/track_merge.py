@@ -94,6 +94,9 @@ def _members(root: Any) -> set[str]:
     return found
 
 
+_FIXED = {"locked": "a locked track", "group member": "a group member"}  # why the cleanup leaves an item alone
+
+
 def _plan(root: Any) -> dict:
     """Pure: the duplicates and the collinear chains of a parsed board. Raises RawGeometryError on anything unread."""
     table = raw_geometry.net_table(root)
@@ -135,22 +138,25 @@ def _plan(root: Any) -> dict:
         if fixed:
             not_checked.append({"uuid": uid, "net": net, "layer": layer, "reason": f"it is a {fixed}" if fixed != "locked" else "it is locked"})
         segs.append({"i": len(segs), "order": order, "uuid": uid, "net": net, "layer": layer, "width": width,
-                     "start": a, "end": b, "fixed": bool(fixed)})
+                     "start": a, "end": b, "fixed": fixed})
 
     # duplicates: same net, layer, width and unordered ends; the first in file order stays
     removed: set[int] = set()
     duplicates: list[dict] = []
+    fixed_duplicates: list[dict] = []
     first: dict[tuple, dict] = {}
     for s in segs:
         k = (s["net"], s["layer"], _nm(s["width"]), frozenset((_key(s["start"]), _key(s["end"]))))
         keep = first.setdefault(k, s)
         if keep is s:
             continue
-        if s["fixed"]:
-            continue  # a locked or grouped copy stays (already in not_checked)
+        row = {"uuid": s["uuid"], "kept": keep["uuid"], "net": s["net"], "layer": s["layer"],
+               "start": list(s["start"]), "end": list(s["end"]), "width": s["width"]}
+        if s["fixed"]:  # a locked or grouped copy stays (already in not_checked)
+            fixed_duplicates.append(row | {"not_merged": _FIXED[s["fixed"]]})
+            continue
         removed.add(s["i"])
-        duplicates.append({"uuid": s["uuid"], "kept": keep["uuid"], "net": s["net"], "layer": s["layer"],
-                           "start": list(s["start"]), "end": list(s["end"]), "width": s["width"]})
+        duplicates.append(row)
 
     live = [s for s in segs if s["i"] not in removed]
     ends: dict[tuple[str, str, Point], list[tuple[dict, Point]]] = {}
@@ -162,13 +168,14 @@ def _plan(root: Any) -> dict:
         any_layer_ends[(layer, key)] = any_layer_ends.get((layer, key), 0) + len(items)
 
     link: dict[int, list[tuple[int, Point]]] = {}  # segment -> [(other segment, joint point)]
+    found_joints: list[dict] = []  # every merged joint, and every one a pad leaves unproven
     for (net, layer, key), items in sorted(ends.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
         if len(items) != 2:
             continue  # this net has one end here (a free end, or another net's end meets it) or a branch
         if any_layer_ends[(layer, key)] != 2:
             continue  # another net's track end is a third item at the joint
         (s, far_s), (t, far_t) = items
-        if s is t or s["fixed"] or t["fixed"] or s["width"] != t["width"]:
+        if s is t or s["width"] != t["width"]:
             continue
         if ("*", key) in stops or (layer, key) in stops:
             continue
@@ -176,10 +183,14 @@ def _plan(root: Any) -> dict:
         if math.dist(far_s, far_t) < ZERO_LENGTH_MM or not _collinear_between(joint, far_s, far_t):
             continue  # not exactly on the line in integer nm, or a fold-back
         covered = raw_geometry.pads_cover(pads, layer, joint)
-        if covered is None:
+        fixed = s["fixed"] or t["fixed"]
+        if covered is None and not fixed:
             not_checked.append({"net": net, "layer": layer, "at": list(joint),
                                 "reason": "a pad whose copper there cannot be proven may cover the joint"})
-        if covered is not False:
+        if covered is not True:
+            found_joints.append({"net": net, "layer": layer, "at": list(joint), "uuids": sorted((s["uuid"], t["uuid"])),
+                           "proven": covered is False, **({"not_merged": _FIXED[fixed]} if fixed else {})})
+        if covered is not False or fixed:
             continue
         link.setdefault(s["i"], []).append((t["i"], joint))
         link.setdefault(t["i"], []).append((s["i"], joint))
@@ -212,7 +223,40 @@ def _plan(root: Any) -> dict:
                        "start": list(a), "end": list(b), "pieces": len(chain)})
     merges.sort(key=lambda m: (m["net"], m["layer"], m["kept"]))
     duplicates.sort(key=lambda d: (d["net"], d["layer"], d["uuid"]))
-    return {"duplicates": duplicates, "merges": merges, "not_checked": not_checked, "segments": len(segs)}
+    return {"duplicates": duplicates, "merges": merges, "not_checked": not_checked, "segments": len(segs),
+            "joints": found_joints, "fixed_duplicates": fixed_duplicates}
+
+
+JOINTS_SENTENCE = (
+    "A collinear joint is a point where two track ends of one net, layer and width meet on one straight line with no "
+    "via, arc end or third track end there (pad copper at the point makes it none); propose_track_cleanup merges it "
+    "unless a track there is locked or a group member. status incomplete: the board could not be read, or a pad whose "
+    "copper cannot be judged may cover a joint (listed in unproven); no list or count then means none were proven, not "
+    "that there are none."
+)
+
+
+def joints(root: Any) -> dict[tuple, dict]:
+    """The joints of ``_plan``, keyed by net, layer, position (integer nm) and the two uuids. Raises on anything unread."""
+    return {(j["net"], j["layer"], _key(j["at"]), tuple(j["uuids"])): j for j in _plan(root)["joints"]}
+
+
+def place(joint: dict) -> dict:
+    return {k: v for k, v in joint.items() if k != "proven"}
+
+
+def joint_field(found: dict[tuple, dict] | None, note: str, reason: str = "") -> dict:
+    """The ``collinear_joints`` field. ``found`` None: nothing could be read (``reason``)."""
+    if found is None:
+        return {"status": "incomplete", "reason": reason}
+    rows = [found[k] for k in sorted(found)]
+    places = [place(j) for j in rows if j["proven"]]
+    unproven = [place(j) for j in rows if not j["proven"]]
+    if not unproven:
+        return {"status": "complete", "count": len(places), "places": places, "note": note}
+    shown = {"count": len(places), "places": places} if places else {}
+    return {"status": "incomplete", **shown, "unproven": unproven,
+            "reason": "a pad whose copper cannot be judged may cover the joint(s) in unproven", "note": note}
 
 
 def _signature(plan: dict) -> list:

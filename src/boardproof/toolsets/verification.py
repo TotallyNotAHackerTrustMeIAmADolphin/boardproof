@@ -2225,6 +2225,12 @@ def build(mcp: MCPServer) -> list[str]:
         coordinator proposal pending owner confirmation and are stated in parameters. A miss under rounding_mm (0.001 mm)
         is counted in summary.rounding_misses and not listed: KiCad connects copper that touches, and such ends overlap.
         nets omitted: every net.
+        collinear_joints: status, count and places (net, layer, at, the two uuids) of every joint that splits a straight track
+        on the whole board, whatever nets says. They are no misses: status and findings stay as without them. A collinear joint
+        is two track ends of one net, layer and width on one straight line with no via, arc end or third track end there (pad
+        copper at the point makes it none). propose_track_cleanup merges them, except a place with not_merged (why: a locked
+        track or a group member). collinear_joints.status incomplete: unreadable, or a pad that cannot be judged may cover a
+        joint (unproven): a missing list is not "none".
         Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (largest miss or angle off the grid), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. Nothing is written; a snap is not offered.
 
         Honest limits: arcs are not analysed (an arc makes the result incomplete); an end near a segment's interior is not a
