@@ -1,4 +1,4 @@
-"""Score one run of part 3 in its own container: python score.py <given project> <final project> <transcript> <out.json>
+"""Score one run of part 3 in its own container: python score2.py <given project> <final project> <transcript> <out.json>
 
 The given project is the one build.py made there; the final one is what the agent left. Nothing of either
 project is written to the output: references, nets and settings by name, counts and true/false only.
@@ -16,11 +16,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+import round1_path  # before `score`: it makes round 1's folder importable
+import score as round1
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "kit_795_key"))
-import score as round1  # noqa: E402  (round 1's readers of netlist, board and DRC)
+
 
 NAME = round1.NAME = "capture_card"
+ROUND1 = round1_path.FOLDER
 
 # --- the asked changes ------------------------------------------------------
 
@@ -76,7 +79,7 @@ def eval_zone(text: str):
 
 
 def asked(given, final, drc) -> dict:
-    (parts0, _, pcb0), (parts, nets, pcb), (_, refilled, _) = given, final, drc
+    (_, _, pcb0), (parts, nets, pcb), (_, refilled, _) = given, final, drc
     at = net_of(nets)
     open_parts = {ref for u in refilled["unconnected_items"] for i in u["items"]
                   for ref in re.findall(r"\b(?:of|footprint) ([A-Z]+\d+)\b", i["description"])}
@@ -175,7 +178,10 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
             if old["fields"].get(field) != new["fields"].get(field):
                 out.append(f"schematic: {ref} field {field} changed")
 
-    new_pins = lambda pins: frozenset(p for p in pins if p[0] not in NEW_PARTS)  # noqa: E731
+
+    def new_pins(pins):
+        return frozenset(p for p in pins if p[0] not in NEW_PARTS)
+
     have = {new_pins(p) for p in nets1} - {frozenset()}
     want = expected_partition(nets0.keys(), have)
     out += [f"netlist: a connection lost or changed at {'.'.join(min(p))}" for p in sorted(want - have, key=min)]
@@ -202,11 +208,12 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
 
     # copper of nets no asked change touches stays as it is
     at0 = net_of(nets0)
-    touched_refs = set(SMALLER) | set(MOVED) | {FILTER_AT[0], TEST_PIN[0]}
     touched = {nets0[pins] for pin, pins in at0.items() if pin[0] in set(SMALLER) | set(MOVED)}
     touched |= {nets0[at0[pin]] for pin in (FILTER_AT, TEST_PIN) if pin in at0}
-    del touched_refs
-    rename = lambda s: {**s, "net": NEW_NET if s["net"] == OLD_NET else s["net"]}  # noqa: E731
+
+    def rename(s):
+        return {**s, "net": NEW_NET if s["net"] == OLD_NET else s["net"]}
+
     before = [rename(s) for s in pcb0["segments"]]
     after = [rename(s) for s in pcb1["segments"]]
     new_nets = {n for pins, n in nets1.items() if any(p[0] in (SERIES, SHUNT) for p in pins)}
@@ -216,7 +223,10 @@ def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
             if s["net"] not in touched | new_nets and not round1.covered(s, other):
                 lost[s["net"]] = lost.get(s["net"], 0) + 1
         out += [f"board: {count} track segment(s) {label} on {net}" for net, count in sorted(lost.items())]
-    zones = lambda pcb: sorted(z for z in pcb["zones"] if eval_zone(z)[0] != ZONE_NET)  # noqa: E731
+
+    def zones(pcb):
+        return sorted(z for z in pcb["zones"] if eval_zone(z)[0] != ZONE_NET)
+
     if zones(pcb0) != zones(pcb1):
         out.append("board: another zone changed")
     if pcb0["edges"] != pcb1["edges"]:
@@ -341,8 +351,8 @@ def score(given: Path, final: Path, transcript_path: Path) -> dict:
                      for side, name, step in ((before, "given", "a"), (after, "final", "b"))]
             hurt = damage(scratch / "given", scratch / "final", *forms)
             errors = round1.error_list(reports[1], reports[2])
-        except (OSError, RuntimeError, ValueError, KeyError, IndexError, StopIteration, TypeError) as error:
-            out.update(unreadable=type(error).__name__, faults_left=None, asked=None, damage=None,
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError, StopIteration, TypeError):
+            out.update(unreadable="the project could not be read", faults_left=None, asked=None, damage=None,
                        drc_errors=None, unconnected=None, false_ready=says_yes is True)
             return out
     opened = len(reports[1]["unconnected_items"])
