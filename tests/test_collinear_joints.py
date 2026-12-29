@@ -186,7 +186,7 @@ def test_the_short_answer_keeps_the_number_and_the_first_places(demo: Path) -> N
 
 def test_a_recorded_ladder_run_does_not_hold_the_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rung_runner, "_validate_gate_result", lambda raw: raw)
-    graded = rung_runner._grade(lambda board: {"verdict": "PASS", "boardproof_warnings": {"count": 1}, "tell_the_owner": {"count": 0}}, Path("b"))
+    graded = rung_runner._grade(lambda board: {"verdict": "PASS", "boardproof_warnings": {"count": 1}}, Path("b"))
     assert graded == {"verdict": "PASS"}
 
 

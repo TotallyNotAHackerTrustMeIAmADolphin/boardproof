@@ -22,7 +22,7 @@ from functools import reduce
 from pathlib import Path
 from typing import Any
 
-from shapely import LineString, Point, Polygon
+from shapely import LineString, Point, Polygon, box
 from shapely.ops import nearest_points, polygonize_full, unary_union
 from shapely.prepared import prep
 
@@ -48,6 +48,27 @@ def _pt(node: Any, what: str) -> tuple[float, float]:
     return raw_geometry._point(node, what)
 
 
+def _exact_pad(pad: Any, copper: Any) -> bool:
+    """Whether the outline of this copper entry of ``pad`` is read with certainty as a core and a radius: a circle, oval or
+    rectangle, or a roundrect that states one usable ``roundrect_rratio``. Never with chamfers, removed rings, a second
+    drill or a counterbore."""
+    if (copper.shape not in ("circle", "oval", "rect", "roundrect") or copper.node is None or copper.chamfered
+            or (pad.chamfered and copper is pad.copper[0]) or pad.remove_unused_layers or pad.second_drills or pad.machined):
+        return False
+    if copper.shape != "roundrect":
+        return True
+    ratios = raw_geometry._children(copper.node, "roundrect_rratio")
+    return (len(ratios) == 1 and len(ratios[0].values) == 1
+            and 0.0 <= raw_geometry.num(ratios[0].values[0], "roundrect_rratio") <= 0.5)
+
+
+def _core(piece: Any) -> Any:
+    """The shapely form of a ``raw_geometry.Piece`` without its radius."""
+    if len(piece.points) == 1:
+        return Point(piece.points[0])
+    return Polygon(piece.points) if piece.filled else LineString(piece.points)
+
+
 def _copper(root: Any) -> list[dict]:
     items = []
     table = raw_geometry.net_table(root)
@@ -61,14 +82,17 @@ def _copper(root: Any) -> list[dict]:
                                            for lay in raw_geometry._children(ps, "layer") for s in raw_geometry._children(lay, "size")]
             r = max(raw_geometry.num(s.values[0], f"{what} size") for s in sizes) / 2
             geom, layers = Point(_pt(node.find("at"), what)).buffer(r), [str(v) for v in raw_geometry.child(node, "layers").values]
+            # with removed rings, which layers hold copper is not in the file
+            cores, exact = [(Point(_pt(raw_geometry.child(node, "at"), what)), r)], not raw_geometry._yes_no(node, "remove_unused_layers", what)
         else:
             pts = [_pt(node.find("start"), what), _pt(node.find("end"), what)]
             if node.name == "arc":
                 pts = footprint_silk._three_point_arc(pts[0], _pt(node.find("mid"), what), pts[1])
             w = raw_geometry.num(node.find("width").values[0], f"{what} width")
             geom, layers = LineString(pts).buffer(w / 2), [str(node.find("layer").values[0])]
+            cores, exact = [(LineString(pts), w / 2)], True
         items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom, "node": node,
-                      "table": table})
+                      "table": table, "cores": cores, "exact": exact})
     namesakes = placement_anchor.namesakes(root)
     for node, fp in zip(raw_geometry._children(root, "footprint"), raw_geometry.read_footprints(root), strict=True):
         which = {"which": [namesakes[id(node)]]} if id(node) in namesakes else {}
@@ -84,20 +108,26 @@ def _copper(root: Any) -> list[dict]:
                 ox, oy = cu.offset_mm
                 geom = unary_union([Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy))
                                              for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]) for x0, y0, x1, y1 in own])
+                drawn = raw_geometry.pad_drawing(pad, cu, fp.reference) if _exact_pad(pad, cu) else None
+                exact = drawn is not None and drawn.exact
                 items.append({"kind": "pad", "item": pad.uuid or f"{fp.reference}:{pad.number}", "layer": layer,
-                              "footprint": fp.reference, "geom": geom, "which": which})
+                              "footprint": fp.reference, "geom": geom, "which": which, "exact": exact,
+                              "cores": [(_core(piece), piece.radius) for piece in drawn.sure] if exact else [(geom, 0.0)]})
     zones = raw_geometry._children(root, "zone")
     for fp in raw_geometry._children(root, "footprint"):
         zones += raw_geometry._children(fp, "zone")
     for zone in zones:
         uid = raw_geometry._uuid(zone)
         for fill in raw_geometry._children(zone, "filled_polygon"):
+            if not str(raw_geometry.child(fill, "layer").values[0]).endswith(".Cu"):  # a fill on a mask, silk or other layer is no copper
+                continue
             contour = raw_geometry._contour(fill.find("pts"), f"zone {uid} fill")
             pts = []
             for c in contour.items:
                 pts += footprint_silk._three_point_arc(c.start, c.mid, c.end) if isinstance(c, raw_geometry.Arc) else [c]
+            geom = Polygon(pts).buffer(0)
             items.append({"kind": "zone_fill", "item": uid, "layer": str(fill.find("layer").values[0]),
-                          "footprint": None, "geom": Polygon(pts).buffer(0), "node": zone, "table": table})
+                          "footprint": None, "geom": geom, "node": zone, "table": table, "cores": [(geom, 0.0)], "exact": True})
     return items
 
 
@@ -142,11 +172,24 @@ def _unmeasured_copper(root: Any) -> list[str]:
     return found
 
 
+def _gap(core: Any, radius: float, area: Any, outline: Any) -> tuple[float, Any]:
+    """The distance of the copper ``core`` grown by ``radius`` to the outline (0 when it reaches it or lies past), and the
+    point of the copper that is nearest."""
+    near, edge = nearest_points(core, outline)
+    away = near.distance(edge)
+    if not area.contains(core) or away <= radius:
+        return 0.0, edge if away <= radius else near
+    share = radius / away
+    return away - radius, Point(near.x + (edge.x - near.x) * share, near.y + (edge.y - near.y) * share)
+
+
 def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:
     """The copper (tracks, vias, pads, zone fill as STORED in the file) that is closer than ``limit_mm`` to the Edge.Cuts
-    outline or its cut-outs, or past it: one finding per item and filled polygon with ``distance_mm`` (0 when it reaches
-    the outline) and ``net`` (tracks, vias, zone fill). ``status`` incomplete: nothing could be read. ``not_measured``:
-    copper drawings and texts, which are not measured."""
+    outline or its cut-outs, or past it: one finding per item and filled polygon with ``net`` (tracks, vias, zone fill).
+    ``exact`` true: the outline of the copper is read, and ``distance_mm`` is its distance (0 when it reaches the outline).
+    ``exact`` false (``_exact_pad``, a via with removed rings): only a box round it is known, so the copper MAY be that
+    close; ``at_least_mm`` is the box's distance. ``status`` incomplete: nothing could be read. ``not_measured``: copper
+    drawings and texts, which are not measured."""
     try:
         root = write_layer.load(pcb_path) if root is None else root
         area = _board_area(root)
@@ -155,16 +198,23 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
         outline = area.boundary
         findings = []
         for it in items:
-            if it["geom"].is_empty or far.contains(it["geom"]):
+            gaps = []
+            for core, radius in it["cores"]:
+                if core.is_empty:
+                    continue
+                x0, y0, x1, y1 = core.bounds
+                if not far.contains(box(x0 - radius, y0 - radius, x1 + radius, y1 + radius)):
+                    gaps.append(_gap(core, radius, area, outline))
+            if not gaps:
                 continue
-            distance = it["geom"].distance(outline) if area.contains(it["geom"]) else 0.0
+            distance, p = min(gaps, key=lambda g: g[0])
             if distance >= limit_mm - _SLACK:
                 continue
-            p = nearest_points(it["geom"], outline)[0]
             findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
                              "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
-                             "distance_mm": round(distance, 4), "position_mm": [round(p.x, 4), round(p.y, 4)]})
-        findings.sort(key=lambda f: (f["distance_mm"], f["kind"], f["item"]))
+                             "exact": it["exact"], ("distance_mm" if it["exact"] else "at_least_mm"): round(distance, 4),
+                             "position_mm": [round(p.x, 4), round(p.y, 4)]})
+        findings.sort(key=lambda f: (f.get("distance_mm", f.get("at_least_mm")), f["kind"], f["item"]))
         unmeasured = _unmeasured_copper(root)
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}

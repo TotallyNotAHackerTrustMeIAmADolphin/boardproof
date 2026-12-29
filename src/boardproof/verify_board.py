@@ -2020,12 +2020,12 @@ def verify_board(
     with ThreadPoolExecutor(max_workers=1) as side:
         own = side.submit(own_warnings.read, pcb_path)
         result = _graded(pcb_path, parity, parity_reason, baseline, drc, refill, progress, time_limit_s, baseline_path)
-    result |= {own_warnings.KEY: own.result()}
-    return result | {owner_report.KEY: _owner_section(result, pcb_path)}
+    return result | {own_warnings.KEY: own.result()}
 
 
-def _owner_section(result: dict[str, Any], pcb_path: str | Path) -> dict[str, Any]:
-    """``owner_report.for_gate``: after the verdict, and never an input of it (issue 803)."""
+def owner_section(result: dict[str, Any], pcb_path: str | Path) -> dict[str, Any]:
+    """``tell_the_owner`` of a ``verify_board`` result (``owner_report.for_gate``): for the tool's answer, not part of the
+    library result, so that the internal calls of other tools do not pay for it. Never an input of the verdict (issue 803)."""
     try:
         return owner_report.for_gate(result, pcb_path)
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the verdict

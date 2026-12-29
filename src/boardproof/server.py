@@ -220,6 +220,7 @@ def build_server() -> MCPServer:
         import anyio
         import anyio.from_thread
 
+        from boardproof import owner_report
         from boardproof import verify_board as gate
 
         sent = 0
@@ -237,6 +238,7 @@ def build_server() -> MCPServer:
                 pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
                 time_limit_s=time_limit_s, **by_path,
             )
+            result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside
 

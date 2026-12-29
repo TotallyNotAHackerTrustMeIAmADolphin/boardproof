@@ -295,21 +295,27 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
         raise ValueError(found["reason"])
     stale = _stale_zones(stored_fill)
     out = []
+    sure = [f for f in found["findings"] if f["exact"]]
     for rows, head, tail in (
-        ([f for f in found["findings"] if not f["distance_mm"]],
+        ([f for f in sure if not f["distance_mm"]],
          "copper item(s) lie ON or PAST the board outline", "cutting the board will cut this copper, even where the "
          "project's own rules let it pass"),
-        ([f for f in found["findings"] if f["distance_mm"]],
+        ([f for f in sure if f["distance_mm"]],
          f"copper item(s) lie closer to the board edge than the {limit} mm of {fab}", "cutting the outline may expose or "
          "damage this copper"),
+        ([f for f in found["findings"] if not f["exact"]],
+         f"pad(s) or via(s) MAY be closer to the board edge than the {limit} mm of {fab}", "their exact outline is not "
+         "measured, so look at them in KiCad"),
     ):
         if not rows:
             continue
         places = []
         for f in rows:
             what = f"pad of {f['footprint']}" if f["footprint"] else f"{f['kind']} of net {f['net'] or '(none)'}"
-            places.append(f"{what} on {f['layer']} at ({f['position_mm'][0]:g}, {f['position_mm'][1]:g}), {f['distance_mm']:g} mm")
-        text = f"{len(rows)} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
+            apart = f", {f['distance_mm']:g} mm" if f["exact"] else ""
+            places.append(f"{what} on {f['layer']} at ({f['position_mm'][0]:g}, {f['position_mm'][1]:g}){apart}")
+        count = len({(f["kind"], f["item"], f["layer"] if f["kind"] == "zone_fill" else "") for f in rows})  # not per layer
+        text = f"{count} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
         if any(f["kind"] == "zone_fill" for f in rows):
             text += ". Measured on the pour stored in the file, which is what the Gerbers get"
             if any(f["item"] in stale for f in rows):

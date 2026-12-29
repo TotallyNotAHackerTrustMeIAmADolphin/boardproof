@@ -114,9 +114,7 @@ def _with(item: dict[str, Any], parts: list[tuple[str, str]]) -> dict[str, Any]:
 
 def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     verdict = result.get("verdict")
-    # tell_the_owner stands once, at the top of the answer
-    listed = {k: v for k, v in result.items() if k != owner_report.KEY}
-    shown = {"verdict": verdict, "verify_board": gate.shape_for_display(listed, detail=detail)}
+    shown = {"verdict": verdict, "verify_board": gate.shape_for_display(result, detail=detail)}
     if verdict == "PASS":
         parts = []
         if result.get("warnings"):
@@ -431,9 +429,12 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         close = measured["findings"]
         if measured["status"] != "complete":
             parts.append(("incomplete", str(measured.get("reason"))))
-        elif close:
-            parts.append(("findings", f"{len(close)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "
-                                      f"the closest {close[0]['distance_mm']} mm (copper_near_edge)"))
+        if sure := [f for f in close if f["exact"]]:
+            parts.append(("findings", f"{len(sure)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "
+                                      f"the closest {sure[0]['distance_mm']} mm (copper_near_edge)"))
+        if unsure := len(close) - len([f for f in close if f["exact"]]):
+            parts.append(("incomplete", f"{unsure} pad(s) or via(s) may be closer to the board edge than the fab's "
+                                        f"{rule['fab_floor_mm']} mm: their exact outline is not measured (copper_near_edge)"))
     return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail),
                    **listing("copper_near_edge", close, detail))
 

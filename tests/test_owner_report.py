@@ -7,12 +7,16 @@ real ``kicad-cli``. Only the tests of how many findings are put into sentences b
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
+import pytest
 from kicad_tools.sexp import parse_string
+from mcp.client import Client
 
-from boardproof import copper_edge, output_detail, own_warnings, owner_report, verify_board, write_layer
+from boardproof import copper_edge, kicad_cli, output_detail, own_warnings, owner_report, verify_board, write_layer
 from boardproof import pre_order_check as poc
+from boardproof.server import build_server
 from tests.test_pre_order_check import _baseline, _project, _set_project
 from tests.test_silk_overlap import _board, _uid
 
@@ -80,6 +84,74 @@ def test_the_list_and_the_pre_order_item_name_the_fill_that_the_boards_own_rule_
     assert any("closest 0.01 mm" in r for r in item["reasons"]), item["reasons"]
 
 
+_LIMIT = 0.2
+_SHAPES = {"circle": (2.0, 2.0), "rect": (2.0, 1.0), "oval": (2.0, 1.0), "roundrect": (2.0, 1.0)}
+
+
+def _reach(shape: str, angle: float) -> float:
+    """How far the copper of the pad reaches towards +x from its centre, worked out by hand."""
+    w, h = _SHAPES[shape]
+    c, s = abs(math.cos(math.radians(angle))), abs(math.sin(math.radians(angle)))
+    r = {"circle": w / 2, "rect": 0.0, "oval": h / 2, "roundrect": 0.25 * h}[shape]
+    return (w / 2 - r) * c + (h / 2 - r) * s + r
+
+
+def _footprint(ref: str, pad: str, x: float, y: float) -> str:
+    return (f'(footprint "T:{ref}" (layer "F.Cu") (uuid "{_uid(ref)}") (at {x} {y} 0)'
+            f' (property "Reference" "{ref}" (at 0 0 0) (layer "F.Fab") (uuid "{_uid(ref + "/ref")}")'
+            f' (effects (font (size 1 1) (thickness 0.15)))) {pad})')
+
+
+def _pad(ref: str, shape: str, angle: float, size: tuple[float, float] = (2.0, 1.0), extra: str = "") -> str:
+    ratio = " (roundrect_rratio 0.25)" if shape == "roundrect" and "no_ratio" not in extra else ""
+    extra = extra.replace("no_ratio", "")
+    return (f'(pad "1" smd {shape} (at 0 0 {angle}) (size {size[0]} {size[1]}) (layers "F.Cu"){ratio}{extra}'
+            f' (uuid "{_uid(ref + "/1")}"))')
+
+
+@pytest.mark.parametrize("angle", [0, 45])
+def test_each_exact_pad_shape_is_near_the_edge_exactly_when_kicad_says_so(tmp_path: Path, angle: int) -> None:
+    items, close = [], set()
+    for n, (shape, gap) in enumerate((s, g) for s in _SHAPES for g in (_LIMIT - 0.01, _LIMIT + 0.01)):
+        ref = f"P{n}"
+        x = round(161 - gap - _reach(shape, angle), 6)
+        items.append(_footprint(ref, _pad(ref, shape, angle, _SHAPES[shape]), x, 79.5 + n * 2.3))
+        if gap < _LIMIT:
+            close.add(_uid(ref + "/1"))
+    pcb = _edge_board(tmp_path, f"shapes{angle}", items)
+    write_layer.save_project({"board": {"design_settings": {"rules": {"min_copper_edge_clearance": _LIMIT}}}},
+                             pcb.with_suffix(".kicad_pro"))
+    kicad = {i["uuid"] for v in kicad_cli.run_drc(pcb)["violations"] if v["type"] == "copper_edge_clearance" for i in v["items"]}
+    found = copper_edge.find_copper_near_edge(pcb, _LIMIT)["findings"]
+    assert {f["item"] for f in found} == close == kicad & {_uid(f"P{n}/1") for n in range(8)}
+    assert all(f["exact"] and f["distance_mm"] == pytest.approx(_LIMIT - 0.01, abs=0.001) for f in found), found
+
+
+@pytest.mark.parametrize(("shape", "extra"), [
+    ("trapezoid", " (rect_delta 0 0.2)"), ("roundrect", "no_ratio"), ("roundrect", " (chamfer_ratio 0.2) (chamfer top_left)"),
+    ("rect", " (remove_unused_layers yes)"), ("custom", " (options (clearance outline) (anchor rect)) (primitives)"),
+], ids=["trapezoid", "no ratio", "chamfered", "removed rings", "custom"])
+def test_a_pad_whose_outline_is_not_read_may_be_close_and_is_never_said_to_be(tmp_path: Path, shape: str, extra: str) -> None:
+    pcb = _edge_board(tmp_path, "unsure", [_footprint("P1", _pad("P1", shape, 0, extra=extra), 159.95, 87)])
+    [found] = copper_edge.find_copper_near_edge(pcb, _LIMIT)["findings"]
+    assert found["exact"] is False and "distance_mm" not in found and found["at_least_mm"] <= 0.06, found
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert "exact outline is not measured" in _one(said, "MAY be closer")
+    assert "ON or PAST" not in _text(said) and "item(s) lie closer" not in _text(said)
+    graded = {"verdict": "PASS", "incomplete_reasons": []}
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
+    assert any("may be closer" in r for r in item["reasons"]) and not any("the closest" in r for r in item["reasons"])
+    clear = _edge_board(tmp_path, "clear", [_footprint("P1", _pad("P1", shape, 0, extra=extra), 158, 87)])
+    assert copper_edge.find_copper_near_edge(clear, _LIMIT)["findings"] == []
+
+
+@pytest.mark.parametrize("layer", ["F.Mask", "F.SilkS"])
+def test_a_zone_that_is_no_copper_is_never_named(tmp_path: Path, layer: str) -> None:
+    pcb = _edge_board(tmp_path, "mask", [_zone(162, layer)])
+    assert copper_edge.find_copper_near_edge(pcb, _LIMIT)["findings"] == []
+    assert copper_edge.find_copper_outside_edge(pcb)["findings"] == []
+
+
 def test_copper_past_the_outline_has_its_own_sentence_and_a_stale_pour_is_said(tmp_path: Path) -> None:
     pcb = _edge_board(tmp_path, "past", [_zone(162), _zone(160.99, "B.Cu", "z2")])
     stale = {"zones": [{"uuid": _uid("z2"), "comparison": "stale"}]}
@@ -114,7 +186,8 @@ def _faulty(tmp_path: Path) -> Path:
 def test_every_listed_kind_is_one_sentence_of_the_list_of_verify_board(tmp_path: Path) -> None:
     pcb = _faulty(tmp_path)
     result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
-    said = result["tell_the_owner"]
+    assert "tell_the_owner" not in result  # only the tool's answer carries it
+    said = verify_board.owner_section(result, pcb)
     assert "clearance" in _one(said, "switched off in the project settings")
     looser = _one(said, "looser than the limits of JLCPCB (assumed, with 1 oz copper; another fab may differ)")
     assert "clearance_mm 0.05 mm" in looser and "edge_clearance_mm 0.01 mm" in looser
@@ -141,7 +214,7 @@ def test_a_board_without_findings_has_no_finding_sentence_and_still_says_what_di
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(
         min_copper_edge_clearance=0.5, min_via_annular_width=0.2, min_hole_to_hole=0.5))
     result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
-    said = _text(result["tell_the_owner"])
+    said = _text(verify_board.owner_section(result, pcb))
     assert result["verdict"] == "PASS", result
     for absent in ("switched off", "looser", "narrower", "closer to the board edge", "could not certify", "missing"):
         assert absent not in said, said
@@ -200,21 +273,32 @@ def test_a_new_kind_of_the_table_reaches_the_list_and_a_cosmetic_one_does_not(mo
 
 def test_a_part_that_fails_is_said_and_the_verdict_stays(tmp_path: Path, monkeypatch) -> None:
     pcb = _project(tmp_path)
-    baseline = _baseline(pcb, tmp_path)
+    result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
     with monkeypatch.context() as broken:
         broken.setattr(owner_report, "_under_width", lambda result: 1 / 0)
-        one = verify_board.verify_board(pcb, parity="required", baseline_path=baseline)
+        one = verify_board.owner_section(result, pcb)
     with monkeypatch.context() as broken:
         broken.setattr(owner_report, "for_gate", lambda result, path: 1 / 0)
-        all_gone = verify_board.verify_board(pcb, parity="required", baseline_path=baseline)
-    assert one["verdict"] == all_gone["verdict"] == "PASS"
-    _one(one["tell_the_owner"], "Could not be checked: track widths", "ZeroDivisionError")
-    _one(all_gone["tell_the_owner"], "could not be made")
+        all_gone = verify_board.owner_section(result, pcb)
+    assert result["verdict"] == "PASS"
+    _one(one, "Could not be checked: track widths", "ZeroDivisionError")
+    _one(all_gone, "could not be made")
 
 
 def test_a_board_that_could_not_be_graded_says_that_nothing_is_known(tmp_path: Path) -> None:
-    result = verify_board.verify_board(tmp_path / "gone.kicad_pcb", parity="not_applicable", parity_reason="x")
-    _one(result["tell_the_owner"], "could not grade the board")
+    gone = tmp_path / "gone.kicad_pcb"
+    result = verify_board.verify_board(gone, parity="not_applicable", parity_reason="x")
+    _one(verify_board.owner_section(result, gone), "could not grade the board")
+
+
+@pytest.mark.asyncio
+async def test_the_answer_of_the_tool_carries_the_list(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    async with Client(build_server(), mode="auto") as client:
+        answer = await client.call_tool("verify_board", {"pcb_path": str(pcb), "parity": "required"})
+    result = answer.structured_content or json.loads(answer.content[0].text)
+    _one(result["tell_the_owner"], "did not run the schematic check (ERC)")
+    assert list(result)[0] == "verdict"
 
 
 def _graded(**changed) -> dict:

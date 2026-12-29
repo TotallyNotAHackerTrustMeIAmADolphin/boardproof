@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_lock, owner_report, own_warnings, write_layer
+from boardproof import checkpoint, kicad_lock, own_warnings, write_layer
 
 PROTOCOL_FILE = Path(__file__).with_name("autonomy_protocol.json")
 # The committed, sanitised history of the batches already measured (protocols 2 onward), written
@@ -415,7 +415,7 @@ def _grade(gate: Gate, board: Path) -> dict:
     except Exception as exc:  # noqa: BLE001 - any gate crash must be recorded, not raised
         return _incomplete([f"gate raised {type(exc).__name__}: {exc}"])
     if isinstance(raw, dict):  # Boardproof's own warnings are no part of a recorded run (issue 780)
-        raw = {k: v for k, v in raw.items() if k not in (own_warnings.KEY, owner_report.KEY)}
+        raw = {k: v for k, v in raw.items() if k != own_warnings.KEY}
     return _validate_gate_result(raw)
 
 
