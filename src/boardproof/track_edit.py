@@ -15,6 +15,7 @@ planned new vias (``via_edit``, issue 639) stand at the end with exactly their t
 
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 from typing import Any
@@ -61,10 +62,20 @@ JOINTS_CLAUSE = ("collinear_joints (also in the confirm answer) lists the joints
                  "did not have and that propose_track_cleanup would merge; nothing merges them here. " + track_merge.JOINTS_SENTENCE + " ")
 
 
-def joints_left(src: Path, plan: dict) -> dict:
-    """``collinear_joints`` of an edit: the joints of the board with ``plan`` applied (in memory) that it did not have before."""
+def _editable(tree: Any, plan: dict) -> Any:
+    """A copy of ``tree`` that ``_apply`` may change: its own list of top-level items, and its own copy of each item ``plan`` moves."""
+    moved = {u for u, _tag, _values in plan["moves"]}
+    root = copy.copy(tree)
+    root.children = [copy.deepcopy(c) if not c.is_atom and c.name in ("segment", "via", "arc") and uuid(c) in moved else c
+                     for c in tree.children]
+    return root
+
+
+def joints_left(src: Path, plan: dict, tree: Any = None) -> dict:
+    """``collinear_joints`` of an edit: the joints of the board with ``plan`` applied (in memory) that it did not have before.
+    ``tree``: the tree of ``src`` the caller already has; it is only read."""
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if tree is None else _editable(tree, plan)
         before = track_merge.joints(root)
         _apply(root, plan)
         new = {k: j for k, j in track_merge.joints(root).items() if k not in before and "not_merged" not in j}

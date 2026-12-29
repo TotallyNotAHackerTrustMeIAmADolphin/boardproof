@@ -9,7 +9,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, verify_board, write_layer
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.toolsets import verification
 from tests.test_silk_overlap import _uid
@@ -470,6 +470,19 @@ def test_a_board_with_a_filled_pour_gets_a_class(tmp_path):
     found = derive_eurocircuits_class(pcb, "18um")
     assert _pattern(found) == 3, found
     assert pcb.read_bytes() == before
+
+
+def test_the_refilled_copy_is_thrown_away_and_the_board_is_not_written(tmp_path, monkeypatch):
+    pcb = _filled(tmp_path, _pour())
+    before, real, given = pcb.read_bytes(), verify_board.kicad_refill_in_place, []
+
+    def refill(scratch, *args, **kwargs):
+        given.append(scratch)
+        return real(scratch, *args, **kwargs)
+
+    monkeypatch.setattr(verify_board, "kicad_refill_in_place", refill)
+    assert derive_eurocircuits_class(pcb, "18um")["status"] == "complete"
+    assert len(given) == 1 and given[0] != pcb and not given[0].exists() and pcb.read_bytes() == before
 
 
 def test_a_pour_without_its_fill_is_refused(tmp_path):
