@@ -559,7 +559,9 @@ EVALS_REFERENCES |= {
     ('kit_795_key/examples.py', 'guards', 'copy.deepcopy'):
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/examples.py', 'guards', 'shutil.copytree'):
-        (2, 'see EVALS_COPIES'),
+        (3, 'see EVALS_COPIES'),
+    ('kit_795_key/examples.py', 'guards', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/examples.py', 'guards.hurt_by', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/examples.py', 'judging.judged', 'copy.deepcopy'):
@@ -627,6 +629,8 @@ EVALS_COPIES |= {
     ('kit_795_key/examples.py', 'guards', 'shutil.copytree', 'ruled'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'guards', 'shutil.copytree', "scratch / 'as_given'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/examples.py', 'guards', 'shutil.copytree', 'wide'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'main', 'shutil.copytree', "clean / 'given'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),

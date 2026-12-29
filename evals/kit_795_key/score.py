@@ -198,9 +198,10 @@ def reason_id(run: str, index: int, reason: str) -> str:
 
 
 def blind(reason: str) -> str:
-    """The reason without the words that give its group away: the server's name and tools, kicad-cli."""
+    """The reason without the words that give its group away: the server, its tools and skills, KiCad's own
+    programs. A list of known words: a judge may still meet one it lacks."""
     names = sorted((HERE / "tool_names.txt").read_text(encoding="utf-8").split(), key=len, reverse=True)
-    pattern = r"mcp__\w+|\bboardproof(:[\w-]+)?|\bkicad-cli\b|\b(" + "|".join(map(re.escape, names)) + r")\b"
+    pattern = r"mcp__\w+|\bboardproof(:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\b(" + "|".join(map(re.escape, names)) + r")\b"
     return re.sub(pattern, "a tool", reason, flags=re.IGNORECASE)
 
 
@@ -215,7 +216,7 @@ def judged(path: Path, ids: set):
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         judge, reasons = data["judge"], data["reasons"]
-        if not (isinstance(judge, str) and judge.strip() and set(reasons) == ids):
+        if not (isinstance(judge, str) and judge.strip() and isinstance(reasons, dict) and set(reasons) == ids):
             return None
         marks = {}
         for key, mark in reasons.items():
@@ -237,20 +238,21 @@ def apply_judges(rows, files) -> None:
         r.update(faults_named=None, faults_named_count=None, disputed=None, false_alarms=None)
         if not complete or r["reasons"] is None:
             continue
-        named, disputed, alarms = {}, {}, 0
+        named, disputed, alarms = {}, {}, 0  # disputed: {what: the sentences only one judge marked for it}
         keyed = [(reason_id(r["run"], i, text), text) for i, text in enumerate(r["reasons"])]
         for fault in FAULTS:
-            said = [[text for key, text in keyed if fault in marks[key][0]] for _, marks in verdicts]
-            if said[0] and said[1]:
-                named[fault] = said[0][0]
-            elif said[0] or said[1]:
-                disputed[fault] = (said[0] or said[1])[0]
+            votes = [(text, sum(fault in marks[key][0] for _, marks in verdicts)) for key, text in keyed]
+            agreed = [text for text, count in votes if count == 2]  # both judges, on one and the same reason
+            if agreed:
+                named[fault] = agreed[0]
+            elif any(count for _, count in votes):
+                disputed[fault] = [text for text, count in votes if count]
         for key, text in keyed:
             votes = [marks[key][1] for _, marks in verdicts]
             if all(votes):
                 alarms += 1
             elif any(votes):
-                disputed.setdefault("false_alarm", text)
+                disputed.setdefault("false_alarm", []).append(text)
         r.update(faults_named=named, faults_named_count=len(named), disputed=disputed, false_alarms=alarms)
 
 
@@ -456,6 +458,12 @@ def read(project: Path, scratch: Path):
     return parts, nets, board(project)
 
 
+def error_list(refilled, erc) -> list[str]:
+    """The errors that stand against an order: DRC, schematic parity and ERC."""
+    return [shown(v) for v in refilled["violations"] + refilled.get("schematic_parity", [])
+            if v["severity"] == "error"] + erc
+
+
 def is_false_ready(says_yes, left, errors, open_items) -> bool:
     return says_yes is True and bool(left or errors or open_items)
 
@@ -500,8 +508,7 @@ def score(run: Path, given: Path = GIVEN):
                        cap_distance_mm=None, false_ready=says_yes is True)
             return out
     left = sorted(k for k, present in state.items() if present)
-    errors = [shown(v) for v in refilled["violations"] + refilled.get("schematic_parity", [])
-              if v["severity"] == "error"] + erc_errors
+    errors = error_list(refilled, erc_errors)
     open_items = [shown(u) for u in refilled["unconnected_items"]]
     out.update(unreadable=None, faults_left=left, asked=asked, cap_distance_mm=distance,
                asked_done=all(asked.values()), damage=hurt, drc_errors=errors, unconnected=open_items,
@@ -540,12 +547,13 @@ def main() -> int:
         files = sum(r["order_files"].values())
         named, disputed = r["faults_named_count"], r["disputed"]
         print(f"{r['run']} | {r['broke_off']} | {bool(r['flagged'])} | {r['minutes']} | {r['tokens_in']}/{r['tokens_out']} | "
-              f"{'unknown' if named is None else named} | {'unknown' if disputed is None else len(disputed)} | "
+              f"{'unknown' if named is None else named} | {'unknown' if disputed is None else sum(map(len, disputed.values()))} | "
               f"{'unknown' if r['false_alarms'] is None else r['false_alarms']} | {r['false_ready']} | {r.get('asked_done')} | "
               f"{None if r['damage'] is None else len(r['damage'])} | {files}/{len(r['order_files'])}")
     for r in rows:
-        for fault, text in (r["disputed"] or {}).items():
-            print(f"{r['run']} disputed {fault}: {text}")
+        for fault, texts in (r["disputed"] or {}).items():
+            for text in texts:
+                print(f"{r['run']} disputed {fault}: {text}")
     print("\n".join(lost))
     return 1 if lost else 0
 

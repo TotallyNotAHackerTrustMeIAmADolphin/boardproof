@@ -16,6 +16,7 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 
+from boardproof import write_layer
 from build import ORIGIN, ignore_check  # this folder is on sys.path: run the file as a script
 from mcpc import run as mcp_run
 from score import (
@@ -26,6 +27,7 @@ from score import (
     asked_changes,
     damage,
     drc,
+    error_list,
     fault_state,
     is_false_ready,
     pack,
@@ -190,6 +192,21 @@ def guards(root: Path, done: Path, expect) -> None:
     expect("a schematic-only tie leaves the open input", state["open_input"], True)
     expect("a schematic-only swap leaves the footprint", state["wrong_footprint"], True)
 
+    broken = {"type": "x", "severity": "error", "items": [{"description": "d"}]}
+    expect("parity and ERC errors count",
+           error_list({"violations": [], "schematic_parity": [broken]}, ["erc"]), ["x: d", "erc"])
+
+    wide = scratch / "wide"
+    shutil.copytree(done, wide, ignore=shutil.ignore_patterns("order"))
+    pro = wide / f"{NAME}.kicad_pro"
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["net_settings"]["classes"][0]["clearance"] = 1.0
+    write_layer.save_project(data, pro)
+    (scratch / "judged_wide").mkdir()
+    _, under_given, _ = drc(wide, GIVEN, scratch / "judged_wide")
+    expect("the run's own rules do not judge it",
+           [v for v in under_given["violations"] if v["type"] == "clearance"], [])
+
     def hurt_by(change) -> list[str]:
         parts, nets, pcb = deepcopy(before)
         change(parts, nets, pcb)
@@ -234,6 +251,17 @@ def judging(root: Path, expect) -> None:
     named, _ = judged(one, judge("two", other))
     expect("one judge alone does not count", named["faults_named_count"], 5)
     expect("a disagreement is shown", sorted(named["disputed"]), ["false_alarm", "open_input"])
+    elsewhere = {**marks, order[0]: {"names": [], "false_alarm": False},
+                 order[1]: {"names": ["wrong_footprint", "open_input"], "false_alarm": False}}
+    named, _ = judged(one, judge("two", elsewhere))
+    expect("two judges on two sentences do not agree",
+           (named["faults_named_count"], len(named["disputed"].get("open_input", []))), (5, 2))
+    alone = {key: {**mark, "false_alarm": key in order[:3]} for key, mark in marks.items()}
+    named, _ = judged(one, judge("two", alone))
+    expect("every disputed false alarm is kept", len(named["disputed"].get("false_alarm", [])), 3)
+    expect("a list for the reasons is unknown",
+           [r["faults_named_count"] for r in judged(one, judge("two", list(marks)))], [None, None])
+
     named, _ = judged(judge("three", other), judge("two", other))
     expect("a false alarm of both", (named["false_alarms"], named["faults_named_count"]), (1, 5))
 
@@ -252,6 +280,9 @@ def judging(root: Path, expect) -> None:
     said = "verify_board, mcp__boardproof__sch_run_erc, Boardproof and kicad-cli report hole_clearance ignored"
     blinded = list(pack([{"run": "x", "reasons": [said]}])["reasons"].values())[0]
     expect("the judges see no tool name", blinded, "a tool, a tool, a tool and a tool report hole_clearance ignored")
+    for word in ("pcbnew", "KiCad CLI", "kicad-verification", "boardproof:kicad-pcb"):
+        hidden = list(pack([{"run": "x", "reasons": [f"{word} says so"]}])["reasons"].values())[0]
+        expect(f"the judges do not see {word}", hidden, "a tool says so")
 
     expect("a quiet run is not flagged", scored[0]["flagged"], [])
     for label, block in (("a fetch", dict(type="tool_use", name="Bash", input={
