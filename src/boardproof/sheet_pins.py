@@ -624,16 +624,20 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
             side = sheet_rename._Nets(names)
             side.classes = capture["net_classes"]
             sides.append(side)
+        scope, why = sheet_rename.class_scope(tree, changed={**plan.children, parent_key: plan.parent})
         try:
             told = se.tell_apart(tree, [({}, nets_before, was["components"]),
                                         ({**plan.children, parent_key: plan.parent}, nets_after, now["components"])])
         except se.Unverifiable as exc:
-            classed = any(c != "Default" for side in sides for c in side.classes.values()) or sheet_rename.may_have_classes(tree)
+            classed = scope != "nothing" or any(c != "Default" for side in sides for c in side.classes.values())
             return {**proof, "changes": [{"type": "not_checked", "reason": str(exc)}], "unverifiable": exc,
                     "lost": [], "classes": sheet_rename.not_compared(str(exc)) if classed else {}}
-        lost, condition = sheet_rename.follow_classes(tree, *sides, pins=sheet_rename.told_pins(told, *told.nets))
-        return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None,
-                "lost": lost, "classes": sheet_rename.class_report(lost, condition)}
+        if scope == "unprovable":
+            lost, classes = [], sheet_rename.not_compared(why)
+        else:
+            lost, condition = sheet_rename.follow_classes(tree, *sides, pins=sheet_rename.told_pins(told, *told.nets))
+            classes = sheet_rename.class_report(lost, condition)
+        return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None, "lost": lost, "classes": classes}
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)
         shutil.rmtree(staged_dir, ignore_errors=True)

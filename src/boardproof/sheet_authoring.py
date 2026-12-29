@@ -692,7 +692,11 @@ def _attach_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], 
     not refused: the call asks for the sheets."""
     from boardproof import sheet_editing, sheet_rename
 
-    if not (sheet_rename.may_have_classes(tree) or sheet_rename.may_have_classes(sheet_tree.walk(staged_root))):
+    # the sheets as they will be, and the staged tree: it holds what the attached sheets bring with them
+    scopes = [sheet_rename.class_scope(tree, changed=changed), sheet_rename.class_scope(sheet_tree.walk(staged_root))]
+    if why := next((why for scope, why in scopes if scope == "unprovable"), ""):
+        return sheet_rename.not_compared(why)
+    if all(scope == "nothing" for scope, _why in scopes):
         return {}
     sides = []
     for root in (before_root, staged_root):

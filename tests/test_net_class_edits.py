@@ -7,15 +7,17 @@ unconnected. Each case was measured with kicad-cli 10.0.9 as an answer ``ok`` wi
 
 from __future__ import annotations
 
+import inspect
 import json
 import types
+import uuid
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import board_rules, kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
-from boardproof.toolsets import schematic as schematic_toolset
+from boardproof.toolsets import schematic as schematic_toolset, sourcing
 from tests import rename_fixture as F
 
 
@@ -248,12 +250,174 @@ def _boom(*_a, **_kw):
     raise ValueError("not json")
 
 
-def test_the_add_tools_refuse_an_unreadable_project_file(root, tools, monkeypatch):
+def test_a_project_file_that_cannot_be_read_is_not_provable(root, tools, monkeypatch):
     _rules(root, "/SDA")
-    monkeypatch.setattr(board_rules, "_read_project", _boom)
+    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=_boom))
+    result = _wire_sda_to_gl(root, tools, dry_run=True)
+    assert result["net_classes_checked"] is False and "cannot be read" in result["net_class_note"], result
+
+
+# --------------------------------------------------------------------------- a root that is not told (round 1, finding 1)
+
+
+def _ambiguous(root: Path) -> Path:
+    """A second project of the folder uses the sheet too: the root of sub.kicad_sch cannot be told."""
+    write_layer.save(write_layer.load(root), root.parent / "other.kicad_sch")
+    write_layer.save_project({}, root.parent / "other.kicad_pro")
+    return _sub(root)
+
+
+def _loc_to_gl(sub, tools):
+    return tools["add_wires"](str(sub), [{"p1": [50.8, 54.61], "p2": [76.2, 46.99], "route": "direct"}])
+
+
+def test_an_add_tool_on_a_child_of_an_unknown_root_says_classes_were_not_compared(root, tools):
+    _rules(root, "/Sub/LOC")
+    result = _loc_to_gl(_ambiguous(root), tools)
+    assert result["status"] == "ok" and result["net_classes_checked"] is False and "root_sch" in result["net_class_note"], result
+
+
+def test_an_edit_on_a_child_of_an_unknown_root_says_classes_were_not_compared(root, tools):
+    _rules(root, "/Sub/LOC")
+    sub = _ambiguous(root)
+    result = tools["set_text"](str(sub), [{"uuid": _uuids(sub, "label", "LOC")[0], "text": "LOC2"}], allow_connectivity_change=True)
+    assert result["status"] == "ok" and result["standalone_sheet"] is True and result["net_classes_checked"] is False, result
+
+
+def test_assign_footprints_on_a_child_of_an_unknown_root_says_classes_were_not_compared(root, tools):
+    result = tools["assign_footprints"](str(_ambiguous(root)), {"R10": "Device:Nothing"})
+    assert result["net_classes_checked"] is False, result
+
+
+def test_fix_annotation_says_when_its_per_use_step_had_no_known_root(root, monkeypatch):
+    assert schematic_toolset._per_use_class_scope(root) == {}
+    assert schematic_toolset._per_use_class_scope(_sub(root))["net_classes_checked"] is False  # not the root
+    assert schematic_toolset._per_use_class_scope(_ambiguous(root))["net_classes_checked"] is False
+
+
+# --------------------------------------------------------------------------- directive labels (round 1, finding 2)
+
+
+def _flag(path: Path, at: tuple[float, float], netclass: str) -> None:
+    """A directive label with a Netclass field on ``at``: no tool places one."""
+    text = (f'(netclass_flag "" (length 2.54) (shape round) (at {at[0]} {at[1]} 0) (effects (font (size 1.27 1.27)) (justify left bottom)) '
+            f'(uuid "{uuid.uuid4()}") (property "Netclass" "{netclass}" (at {at[0]} {at[1]} 0) (effects (font (size 1.27 1.27)))))')
+    node = write_layer.load(path)
+    node.children.append(write_layer.parse_string(text))
+    write_layer.save(node, path)
+
+
+def _variable_class(root, tools, variable: str) -> None:
+    assert tools["set_properties"](str(_sub(root)), [{"reference": "R10", "set": {"Code": "Fast"}}])["status"] == "ok"
+    _flag(root, (63.5, 64.77), variable)
+
+
+def test_rename_property_refuses_when_a_directive_label_reads_the_field(root, tools):
+    _variable_class(root, tools, "${R10:Code}")
     before = F.snapshot(root)
-    result = _wire_sda_to_gl(root, tools)
-    assert result["status"] != "ok" and F.snapshot(root) == before, result
+    proposal = tools["propose_rename_property"](str(root), "Code", "Kode")
+    result = tools["confirm_rename_property"](str(root), proposal["revision_token"])
+    assert result["code"] == "net_rule_orphaned" and F.snapshot(root) == before, result
+
+
+def test_assign_footprints_refuses_when_a_directive_label_reads_the_footprint(root, tools):
+    assert tools["assign_footprints"](str(root), {"R10": "Device:Fast"})["status"] == "ok"
+    _flag(root, (63.5, 64.77), "${R10:FOOTPRINT}")
+    before = F.snapshot(root)
+    result = tools["assign_footprints"](str(root), {"R10": "Device:Slow"})
+    assert result["code"] == "net_rule_orphaned" and F.snapshot(root) == before, result
+
+
+# --------------------------------------------------------------------------- guards (round 1, finding 3)
+
+
+def test_the_sheet_pin_tools_refuse_a_class_change_nobody_asked_for(root, tools, monkeypatch):
+    lost = [{"net": "GL", "new_name": "X", "old_class": FAST, "new_class": "Default"}]
+    monkeypatch.setattr(sheet_rename, "follow_classes", lambda *a, **kw: (lost, None))
+    _rules(root, "GL")
+    before = F.snapshot(root)
+    result = tools["move_sheet_pins"](str(root), [{"sheet": "Sub", "pins": [{"name": "CLK", "side": "left", "offset": 30.48}]}])
+    assert result["code"] == "net_rule_orphaned" and F.snapshot(root) == before, result
+
+
+def _judged(root, outcome, told, before: dict, after: dict) -> list[dict]:
+    _rules(root, "N")
+    sides = [(nets, {name: FAST if name == "N" else "Default" for name in nets}) for nets in (before, after)]
+    return sheet_editing._judge_classes(sheet_tree.walk(root), "", {}, outcome, told, *sides)[0]
+
+
+def test_the_pipeline_follows_the_renumbered_pins_of_a_replaced_symbol(root):
+    before = {"N": frozenset({("R1", "1")}), "M": frozenset({("R1", "2")})}
+    after = {"N": frozenset({("R1", "A")}), "M": frozenset({("R1", "B")})}
+    outcome = sheet_editing.Outcome(judge_before={"N": after["N"], "M": after["M"]})
+    assert _judged(root, outcome, sheet_editing.Told([before, after]), before, after) == []
+
+
+def test_the_pipeline_drops_deleted_parts_of_netlists_told_apart(root):
+    before, after = {"N": frozenset({("X1", "1")})}, {"M": frozenset()}
+    told = sheet_editing.Told([before, after], renamed=True, names=[{("s", "/", "u"): "X1"}, {}], sheet="s")
+    assert _judged(root, sheet_editing.Outcome(deleted={"u"}), told, before, after) == []
+
+
+def test_add_sheet_symbols_looks_at_the_directive_label_a_child_brings(root, tools):
+    child = root.parent / "join.kicad_sch"
+    assert tools["create_sheets"](str(root), [{"file": child.name}])["status"] == "ok"
+    assert tools["add_labels"](str(child), [{"kind": "global", "x": 50.8, "y": 50.8, "text": "GL", "stub": False}])["status"] == "ok"
+    assert tools["add_wires"](str(child), [{"p1": [50.8, 50.8], "p2": [63.5, 50.8]}])["status"] == "ok"
+    _flag(child, (63.5, 50.8), "Fast")
+    result = tools["add_sheet_symbols"](str(root), [{"file": child.name, "name": "J", "x": 152.4, "y": 101.6,
+                                                     "pins": [{"name": "P", "direction": "passive"}]}])
+    assert ("GL", "GL", "Default", FAST) in _changes(result), result
+
+
+def test_rename_property_answers_when_kicad_cli_fails(root, tools, monkeypatch):
+    assert tools["set_properties"](str(_sub(root)), [{"reference": "R10", "set": {"Code": "A"}}])["status"] == "ok"
+    proposal = tools["propose_rename_property"](str(root), "Code", "Kode")
+
+    def fail(*_a):
+        raise kicad_cli.KicadCliError("stand-in")
+
+    monkeypatch.setattr(sheet_rename, "staged_class_changes", fail)
+    before = F.snapshot(root)
+    result = tools["confirm_rename_property"](str(root), proposal["revision_token"])
+    assert result["ok"] is False and result["written"] is False and F.snapshot(root) == before, result
+
+
+# --------------------------------------------------------------------------- what "nothing to judge" is a proof of
+
+
+@pytest.mark.parametrize("settings", [{"netclass_patterns": [{"netclass": "Fast", "pattern": "x"}]},
+                                      {"netclass_assignments": {"x": "Fast"}}, {"classes": [{"name": "Fast", "nets": ["x"]}]}])
+def test_each_source_in_the_project_file_is_looked_at(root, settings):
+    tree = sheet_tree.walk(root)
+    assert sheet_rename.class_scope(tree)[0] == "nothing"
+    write_layer.save_project({"net_settings": settings}, root.with_suffix(".kicad_pro"))
+    assert sheet_rename.class_scope(tree)[0] == "compare"
+
+
+@pytest.mark.parametrize("data", [{"net_settings": {"classes": "?"}}, {"net_settings": "?"}, {"net_settings": {"classes": ["?"]}}])
+def test_net_settings_of_another_shape_are_not_provable(root, data):
+    write_layer.save_project(data, root.with_suffix(".kicad_pro"))
+    assert sheet_rename.class_scope(sheet_tree.walk(root))[0] == "unprovable"
+
+
+def test_a_source_that_cannot_be_read_is_not_provable(root, monkeypatch):
+    tree = sheet_tree.walk(root)
+    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=_boom))
+    assert sheet_rename.class_scope(tree)[0] == "unprovable"
+
+
+def test_a_custom_rule_condition_is_a_source(root, monkeypatch):
+    monkeypatch.setattr(sheet_rename, "_rules_text", lambda tree: RULES)
+    assert sheet_rename.class_scope(sheet_tree.walk(root))[0] == "compare"
+
+
+@pytest.mark.parametrize("marker", ["netclass_flag", '"Netclass"'])
+def test_a_directive_label_and_a_netclass_field_are_sources(root, marker):
+    """Only the text of the sheets is searched, so a stand-in file serves."""
+    sheet = types.SimpleNamespace(read_text=lambda **_kw: marker, resolve=lambda: root)
+    tree = types.SimpleNamespace(root=root.parent / "none.kicad_sch", files=[sheet])
+    assert sheet_rename.class_scope(tree)[0] == "compare"
 
 
 # --------------------------------------------------------------------------- the judgement itself
@@ -288,37 +452,6 @@ def test_two_told_apart_nets_with_one_name_keep_all_their_pins():
     assert sheet_rename.told_pins(told, {"x": one, "y": two}, {}) == ({"N": one | two}, {})
 
 
-@pytest.mark.parametrize("settings", [
-    {"netclass_patterns": [{"netclass": "Fast", "pattern": "x"}]},
-    {"netclass_assignments": {"x": "Fast"}},
-    {"classes": [{"name": "Fast", "nets": ["x"]}]},
-    {"classes": "?"},
-    "?",
-])
-def test_a_project_that_may_give_a_class_is_looked_at(root, settings):
-    write_layer.save_project({"net_settings": settings}, root.with_suffix(".kicad_pro"))
-    assert sheet_rename.may_have_classes(sheet_tree.walk(root))
-
-
-def test_an_unreadable_project_file_may_give_a_class(root, monkeypatch):
-    tree = sheet_tree.walk(root)
-    assert not sheet_rename.may_have_classes(tree)
-    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=_boom))
-    assert sheet_rename.may_have_classes(tree)
-
-
-def test_a_custom_rule_condition_may_judge_a_class(root, monkeypatch):
-    monkeypatch.setattr(sheet_rename, "_rules_text", lambda tree: RULES)
-    assert sheet_rename.may_have_classes(sheet_tree.walk(root))
-
-
-@pytest.mark.parametrize("marker", ["netclass_flag", '"Netclass"'])
-def test_a_directive_on_a_sheet_may_give_a_class(root, marker):
-    """Only the text of the sheets is searched, so a stand-in file serves."""
-    sheet = types.SimpleNamespace(is_file=lambda: True, read_text=lambda **_kw: marker)
-    assert sheet_rename.may_have_classes(types.SimpleNamespace(root=root.parent / "none.kicad_sch", files=[sheet]))
-
-
 # --------------------------------------------------------------------------- every writing tool
 
 PIPELINE = "sheet_editing._run judges"
@@ -342,6 +475,7 @@ WRITING_TOOLS = {
     "set_paper": CANNOT + "refuses any netlist with other net names",
     "confirm_rename_project": CANNOT + "refuses a netlist whose net names are not equal",
     "confirm_assembly_variants": CANNOT + "writes variant blocks only, and the netlist is that of the default",
+    "confirm_component_match": CANNOT + "takes no schematic and writes no file; it returns the chosen candidate (sourcing toolset)",
 }
 
 
@@ -349,4 +483,15 @@ def test_every_writing_schematic_tool_is_judged_or_listed_with_the_reason():
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     writing = {t.name for t in mcp._tool_manager.list_tools() if not (t.annotations and t.annotations.read_only_hint)}
-    assert writing == set(WRITING_TOOLS)
+    assert writing == set(WRITING_TOOLS) - {"confirm_component_match"}
+
+
+def test_confirm_component_match_writes_no_file(tmp_path, monkeypatch):
+    mcp = MCPServer("test")
+    sourcing.build(mcp)
+    fn = {t.name: t.fn for t in mcp._tool_manager.list_tools()}
+    assert list(inspect.signature(fn["confirm_component_match"]).parameters) == ["revision_token", "chosen_index"]
+    monkeypatch.chdir(tmp_path)
+    token = fn["propose_component_match"]([{"lcsc": "C1"}])["revision_token"]
+    assert fn["confirm_component_match"](token, 0) == {"status": "confirmed", "chosen": {"lcsc": "C1"}}
+    assert not list(tmp_path.iterdir())

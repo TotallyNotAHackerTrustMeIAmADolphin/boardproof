@@ -1361,8 +1361,9 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
         if outcome.keep_classes:
             changes = [*changes, *class_changes(captured["net_classes"], capture["net_classes"])]
         lost, report = [], {}
-        if not outcome.classes_judged:
-            lost, report = _judge_classes(tree, outcome, told, (before, captured.get("net_classes", {})), (after, capture.get("net_classes", {})))
+        if standalone or not outcome.classes_judged:  # rename_sheet's own judgement needs a known root too
+            lost, report = _judge_classes(tree, standalone, {path.resolve(): new}, outcome, told,
+                                          (before, captured.get("net_classes", {})), (after, capture.get("net_classes", {})))
             result.update(report)
         result["connectivity"] = {"nets_before": len(before), "nets_after": len(after), "changed": bool(changes),
                                   "changes": _bounded(changes)}
@@ -1397,19 +1398,22 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
     return result
 
 
-def _judge_classes(tree: sheet_tree.SheetTree, outcome: Outcome, told: Told | None, before: tuple[dict, dict],
-                   after: tuple[dict, dict]) -> tuple[list[dict], dict[str, Any]]:
+def _judge_classes(tree: sheet_tree.SheetTree, standalone: str, changed: dict[Path, SExp], outcome: Outcome, told: Told | None,
+                   before: tuple[dict, dict], after: tuple[dict, dict]) -> tuple[list[dict], dict[str, Any]]:
     """The one judgement of the net classes for every tool of this pipeline (issue 777, ``sheet_rename.follow_classes``):
     the changes, and the keys of the answer. ``before`` and ``after``: (netlist, classes) of the project."""
     from boardproof import sheet_rename
 
+    scope, why = sheet_rename.class_scope(tree, standalone, changed)
+    if scope == "unprovable":
+        return [], sheet_rename.not_compared(why)
     sides = []
     for names, classes in (before, after):
         side = sheet_rename._Nets(names)
         side.classes = classes
         sides.append(side)
     if told is None:  # the pins cannot be told apart
-        if all(c == "Default" for side in sides for c in side.classes.values()) and not sheet_rename.may_have_classes(tree):
+        if scope == "nothing" and all(c == "Default" for side in sides for c in side.classes.values()):
             return [], {}
         return [], sheet_rename.not_compared("the pins of the netlists cannot be told apart")
     removed = told.gone(outcome.deleted) if told.renamed else outcome.removed_refs

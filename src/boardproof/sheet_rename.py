@@ -362,26 +362,43 @@ def _rules_text(tree: sheet_tree.SheetTree) -> str:
     return dru.read_text(encoding="utf-8", errors="replace") if dru.is_file() else ""
 
 
-def may_have_classes(tree: sheet_tree.SheetTree) -> bool:
-    """False only when nothing of the project can give a net a class or hold a rule condition: no pattern, assignment or
-    net list of a class in the project file, no directive label or Netclass field on a sheet, no condition in the custom
-    rules. A project file that cannot be read may hold any of them."""
+# Every source a net can have a class (or a rule about its class) from. ``class_scope`` is the one place that looks at them; a
+# source added here gets its test. In the project file, per entry of net_settings; on a sheet, per text in it.
+PROJECT_CLASS_SOURCES = ("netclass_patterns", "netclass_assignments", "classes.nets")
+SHEET_CLASS_SOURCES = ("netclass_flag", '"Netclass"')  # a directive label; a Netclass field of any object
+
+
+def class_scope(tree: sheet_tree.SheetTree, standalone: str = "", changed: dict[Path, Any] | None = None) -> tuple[str, str]:
+    """What there is to judge about the net classes, decided for every tool that can change a net (issue 777):
+    ("nothing", "") only as a proof, ("compare", "") or ("unprovable", why). The proof: the project root is known and
+    reaches the sheet (``standalone`` is ""), and neither the project file, a sheet of ``tree`` before or after the edit
+    (``changed``: resolved path -> new root node) nor a condition of the custom rules is a source of a class."""
+    if standalone:
+        return "unprovable", (f"the project root of the sheet is not known, or does not reach it ({standalone}); name the root "
+                              "sheet (root_sch) where the tool has it, or attach the sheet to its project, then check the classes again")
     pro = tree.root.resolve().with_suffix(".kicad_pro")
-    if pro.is_file():
-        try:
+    found = False
+    try:
+        if pro.is_file():
             data = json.loads(pro.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return True
-        settings = data.get("net_settings", {}) if isinstance(data, dict) else None
-        if not isinstance(settings, dict) or settings.get("netclass_patterns") or settings.get("netclass_assignments"):
-            return True
-        classes = settings.get("classes") or []
-        if not isinstance(classes, list) or any(not isinstance(c, dict) or c.get("nets") for c in classes):
-            return True
-    if _condition_warning(_rules_text(tree), tree.root.with_suffix(".kicad_dru").name):
-        return True
-    texts = (file.read_text(encoding="utf-8", errors="replace") for file in tree.files if file.is_file())
-    return any("netclass_flag" in text or '"Netclass"' in text for text in texts)
+            settings = data.get("net_settings", {}) if isinstance(data, dict) else None
+            classes = (settings.get("classes") or []) if isinstance(settings, dict) else None
+            if not isinstance(classes, list) or not all(isinstance(c, dict) for c in classes):
+                return "unprovable", f"the net settings of {pro.name} are not as KiCad writes them"
+            found = any(settings.get(key) for key in PROJECT_CLASS_SOURCES[:2]) or any(c.get("nets") for c in classes)
+        if _condition_warning(_rules_text(tree), tree.root.with_suffix(".kicad_dru").name):
+            found = True
+        for file in tree.files:
+            texts = [file.read_text(encoding="utf-8")]
+            if changed and (node := changed.get(file.resolve())) is not None:
+                texts.append(write_layer.serialise(node))
+            found = found or any(source in text for text in texts for source in SHEET_CLASS_SOURCES)
+        on_disk = {file.resolve() for file in tree.files} if changed else set()
+        found = found or any(source in write_layer.serialise(node) for file, node in (changed or {}).items()
+                             if file not in on_disk for source in SHEET_CLASS_SOURCES)
+    except (OSError, ValueError) as exc:
+        return "unprovable", f"a source of net classes cannot be read ({type(exc).__name__}: {exc})"
+    return ("compare" if found else "nothing"), ""
 
 
 def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, removed: set[str] = frozenset(),
@@ -391,7 +408,7 @@ def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, r
     the same net names) and judged under every name its pins are on; the pins of the ``removed`` references are gone.
     A net that can be followed neither by pins nor by name is listed when it had a class or an assignment."""
     stated = [*before.classes.values(), *after.classes.values()]
-    if all(c == "Default" for c in stated) and not may_have_classes(tree):
+    if all(c == "Default" for c in stated) and class_scope(tree)[0] == "nothing":
         return [], None
     pins_before, pins_after = pins or (before, after)
     homes: dict[tuple, set[str]] = {}
@@ -444,6 +461,7 @@ def orphan_refusal_text(lost: list[dict[str, Any]]) -> str:
 
 
 def not_compared(reason: str) -> dict[str, Any]:
+    """The keys of an answer whose tool could not compare the classes: at its top level, beside the status."""
     return {"net_classes_checked": False, "net_class_note": f"the net classes were not compared: {reason}"}
 
 
@@ -459,7 +477,7 @@ def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before:
     try:
         told = se.tell_apart(tree, [({}, before[0], before[1]), (changed, after[0], after[1])])
     except se.Unverifiable as exc:
-        if all(c == "Default" for side in nets for c in side.classes.values()) and not may_have_classes(tree):
+        if all(c == "Default" for side in nets for c in side.classes.values()) and class_scope(tree, changed=changed)[0] == "nothing":
             return [], None
         raise SheetAuthoringError("net_rules_unproven", f"the net classes cannot be compared: {exc}; nothing was written") from exc
     return follow_classes(tree, *nets, pins=told_pins(told, told.nets[0], told.nets[1]))
@@ -477,21 +495,18 @@ def told_pins(told: se.Told, before: dict, after: dict) -> tuple[dict, dict]:
     return out[0], out[1]
 
 
-def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """``follow_classes`` for a tool that exports no netlist of the project itself: nothing is exported for a project
-    that ``may_have_classes`` rules out."""
-    if not may_have_classes(tree):
-        return [], None
+def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], standalone: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(changes, keys of the answer) for a tool that exports no netlist of the project itself: nothing is exported where
+    ``class_scope`` proves there is nothing to judge, or that nothing can be proven."""
+    scope, why = class_scope(tree, standalone, changed)
+    if scope != "compare":
+        return [], (not_compared(why) if scope == "unprovable" else {})
     sides = []
     for replace in (None, changed):
         nets, components = _nets_and_components(tree, replace)
         sides.append((nets, components, nets.classes))
-    return compare_copies(tree, changed, *sides)
-
-
-def names_a_net_by_variable(tree: sheet_tree.SheetTree) -> bool:
-    """Whether a text that can name a net holds a variable, so that a change of a field can rename the net."""
-    return any("${" in text for file in tree.files for text in se._net_naming_texts(sheet_tree.parsed_sheet(tree, file)))
+    lost, condition = compare_copies(tree, changed, *sides)
+    return lost, class_report(lost, condition)
 
 
 OVERRIDE_HINT = "Change the rules first, or repeat with allow_orphaned_net_rules true to rename anyway; "

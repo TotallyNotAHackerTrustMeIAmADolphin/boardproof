@@ -1653,18 +1653,16 @@ def _place_symbol_texts(content: str, old_uuids: set[str]) -> str:
 
 
 def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
-    """(refusal, keys of the answer) for a write of symbol fields, which renames a net only through a text variable in a
-    net name. A class change is refused before anything is written: nobody asked for a net to change (issue 777)."""
+    """(refusal, keys of the answer) for a write of symbol fields, which can rename or re-class a net through a text
+    variable. A class change is refused before anything is written: nobody asked for a net to change (issue 777). Where the
+    classes cannot be compared at all (the project root is not told), the answer says so and nothing is refused."""
     from boardproof import sheet_authoring, sheet_editing, sheet_rename
 
     try:
-        tree, _standalone = sheet_editing._tree_for(path, None)
-        if not sheet_rename.names_a_net_by_variable(tree):
-            return None, {}
-        lost, condition = sheet_rename.staged_class_changes(tree, changed)
+        tree, standalone = sheet_editing._tree_for(path, None)
+        lost, report = sheet_rename.staged_class_changes(tree, changed, standalone)
     except sheet_authoring.SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc), {}
-    report = sheet_rename.class_report(lost, condition)
     if lost:
         error = sheet_authoring.SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
         return sheet_authoring.refusal(error), {}
@@ -1677,12 +1675,24 @@ def _added_class_changes(path: Path, written: Path) -> dict:
     from boardproof import sheet_authoring, sheet_editing, sheet_rename, write_layer
 
     try:
-        tree, _standalone = sheet_editing._tree_for(path, None)
-        return sheet_rename.class_report(*sheet_rename.staged_class_changes(tree, {path.resolve(): write_layer.load(written)}))
+        tree, standalone = sheet_editing._tree_for(path, None)
+        return sheet_rename.staged_class_changes(tree, {path.resolve(): write_layer.load(written)}, standalone)[1]
     except sheet_authoring.SheetAuthoringError as exc:
-        if exc.code == "project_file_unreadable":
-            raise
         return sheet_rename.not_compared(str(exc))
+
+
+def _per_use_class_scope(path: Path) -> dict:
+    """The keys of fix_annotation's answer when its per-use step judged ``path`` as a root it is not known to be."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_rename
+
+    try:
+        tree, standalone = sheet_editing._tree_for(path, None)
+    except sheet_authoring.SheetAuthoringError as exc:
+        return sheet_rename.not_compared(str(exc))
+    if not standalone and tree.root.resolve() == path.resolve():
+        return {}
+    scope, why = sheet_rename.class_scope(tree, standalone or f"{path.name} is not the root sheet {tree.root.name}")
+    return sheet_rename.not_compared(why) if scope == "unprovable" else {}
 
 
 def _write_schematic_utf8(
@@ -2228,7 +2238,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
-        classes could not be compared.
+        classes could not be compared, for example
+        because the project root of the sheet is not told.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2424,7 +2435,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
-        classes could not be compared.
+        classes could not be compared, for example
+        because the project root of the sheet is not told.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2590,7 +2602,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
-        classes could not be compared.
+        classes could not be compared, for example
+        because the project root of the sheet is not told.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2693,7 +2706,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
-        classes could not be compared.
+        classes could not be compared, for example
+        because the project root of the sheet is not told.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2853,7 +2867,9 @@ def build(mcp: MCPServer) -> list[str]:
         Before writing, it copies every sheet to the returned `backup_dir`, outside the project.
 
         A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
-        net class, the call is refused (net_rule_orphaned, net_class_changes) and nothing is written.
+        net class, or a directive label's Netclass field holds such a variable, the call is refused (net_rule_orphaned,
+        net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
+        nothing was refused for them.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3049,6 +3065,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return {**_incomplete(per_use.get("reason", "the per-use annotation failed")),
                         "error": per_use.get("code", "per_use_failed"), "code": per_use.get("code", "per_use_failed"), "backup_dir": str(backup_dir),
                         **{k: v for k, v in per_use.items() if k not in ("status", "ok", "code", "reason")}}
+            unjudged = _per_use_class_scope(path) if per_use["per_use"]["count"] else {}
             after_refs = sorted(ref for ref, _ in sheet_tree.placed_references(sheet_tree.walk(path)))
         except write_layer.WriteLayerError as exc:
             extra = {"backup_dir": str(backup_dir)} if backup_dir is not None else {}
@@ -3063,6 +3080,7 @@ def build(mcp: MCPServer) -> list[str]:
             "changed": before_refs != after_refs,
             "per_use": per_use["per_use"],
             **{k: per_use[k] for k in ("warnings", "note") if k in per_use},
+            **unjudged,
             "backup_dir": str(backup_dir),
             **tree.report(),
         }
@@ -3141,7 +3159,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
-        classes could not be compared.
+        classes could not be compared, for example
+        because the project root of the sheet is not told.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -5326,7 +5345,9 @@ def build(mcp: MCPServer) -> list[str]:
         each sheet is saved with a reload compare; when a later sheet fails, the sheets already saved are restored. Returns written_sheets and the renamed list.
 
         A net whose name holds a text variable of a field can be renamed by this call. When it would then change its
-        net class, the call is refused (net_rule_orphaned, net_class_changes) and nothing is written.
+        net class, or a directive label's Netclass field holds such a variable, the call is refused (net_rule_orphaned,
+        net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
+        nothing was refused for them.
         """
         from boardproof import property_rename
 

@@ -124,14 +124,11 @@ def _left(root: Any, old: str) -> list[str]:
 
 
 def _class_changes(tree: Any, changed: dict[Path, Any]) -> dict[str, Any]:
-    """A net name with a variable such as ``${R1:Code}`` follows the field's name: a class change is refused, nobody asked
-    for a net to change (issue 777). Returns the keys the answer gets otherwise."""
+    """A variable such as ``${R1:Code}`` in a net name or in a directive label's Netclass field follows the field's name: a
+    class change is refused, nobody asked for a net to change (issue 777). Returns the keys the answer gets otherwise."""
     from boardproof import sheet_rename
 
-    if not sheet_rename.names_a_net_by_variable(tree):
-        return {}
-    lost, condition = sheet_rename.staged_class_changes(tree, changed)
-    report = sheet_rename.class_report(lost, condition)
+    lost, report = sheet_rename.staged_class_changes(tree, changed)
     if lost:
         raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
     return report
