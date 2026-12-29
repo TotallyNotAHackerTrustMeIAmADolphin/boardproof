@@ -564,3 +564,10 @@ def test_a_file_replaced_by_a_link_is_a_change(tmp_path: Path) -> None:
     )
     assert built["status"] == "built", built
     _refused(src, tmp_path / "rev" / GOLDEN_NAME, "also changes", "kicad_pro")
+
+
+def test_hand_advice_is_not_given_once_the_project_has_changed(tmp_path: Path) -> None:
+    src, rev = _make_board_and_revision(tmp_path, change=lambda pcb: _touch_project_file(pcb, "new rules"))
+    _tweak_board_comment(src, "user work after the revision was built")
+    _refused(src, rev, "changed since the revision was built")
+    assert "take the changed files" not in apply_revision.propose_apply_revision(src, rev)["reason"]
