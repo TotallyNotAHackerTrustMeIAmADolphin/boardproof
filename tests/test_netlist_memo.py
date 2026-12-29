@@ -12,9 +12,7 @@ import pytest
 from boardproof import kicad_cli
 from boardproof import schematic_import as si
 from boardproof import write_layer
-from boardproof.ipc import discovery
 from tests import _netlist_memo as memo
-from tests._fixture_copy import copy_fixture
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_sch"
 
@@ -222,21 +220,39 @@ def test_a_library_outside_the_root_folder_does_not_reach_the_netlist(tmp_path, 
     assert fresh_memo["hits"] == 1
 
 
+def _own_config(tmp_path: Path, monkeypatch, *rows: str) -> Path:
+    """A config folder of the test's own, set up by kicad-cli, with this global table."""
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "cfg"))
+    memo._REAL_EXPORT(_copy(tmp_path / "setup"), tmp_path / "setup.net")
+    table = tmp_path / "cfg" / "10.0" / "sym-lib-table"
+    _table(table, *rows)
+    return table
+
+
 def test_a_changed_global_library_table_misses(tmp_path, fresh_memo, monkeypatch):
     """Probe (b) of issue 756: the global table changes inside the same KICAD_CONFIG_HOME."""
+    table = _own_config(tmp_path, monkeypatch, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/first.kicad_sym"))
     sch = _copy(tmp_path / "a")
-    memo._REAL_EXPORT(sch, tmp_path / "setup.net")  # the folder to copy is set up
-    copy_fixture(discovery._config_root() / "10.0", tmp_path / "cfg" / "10.0")
-    monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "cfg"))
-    table = tmp_path / "cfg" / "10.0" / "sym-lib-table"
-    assert "Device.kicad_sym" in _equals_a_real_export(sch, tmp_path / "a.net")
+    assert "first.kicad_sym" in _equals_a_real_export(sch, tmp_path / "a.net")
     _table(table, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/other.kicad_sym"))
     assert "other.kicad_sym" in _equals_a_real_export(sch, tmp_path / "b.net")
-    _table(table, LIB_ROW.format("more", "Table", "${KIPRJMOD}/nested"))
-    assert memo.key_for(sch, tmp_path / "c.net", "kicad_cli") is None  # the global table can nest one too
 
 
-def test_a_nested_library_table_is_not_memoised(tmp_path, fresh_memo):
+def test_a_hit_with_a_nested_global_table(tmp_path, fresh_memo, monkeypatch):
+    """KiCad 10's global table can be one row of type Table: still memoised, and the nested bytes are in the key."""
+    nested = tmp_path / "stock" / "sym-lib-table"
+    _table(nested, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/first.kicad_sym"))
+    _own_config(tmp_path, monkeypatch, LIB_ROW.format("KiCad", "Table", nested.as_posix()))
+    assert "first.kicad_sym" in _equals_a_real_export(_copy(tmp_path / "a"), tmp_path / "a.net")
+    _equals_a_real_export(_copy(tmp_path / "b"), tmp_path / "b.net")
+    assert fresh_memo["hits"] == 1
+    _table(nested, LIB_ROW.format("Device", "KiCad", "${KIPRJMOD}/other.kicad_sym"))
+    assert "other.kicad_sym" in _equals_a_real_export(_copy(tmp_path / "c"), tmp_path / "c.net")
+    nested.unlink()
+    assert memo.key_for(_copy(tmp_path / "d"), tmp_path / "d.net", "kicad_cli") is None  # a row that leads nowhere
+
+
+def test_a_nested_project_table_is_followed(tmp_path, fresh_memo):
     """A row of type Table can name a table outside the folder, which the netlist then follows."""
     nested = LIB_ROW.format("more", "Table", "${KIPRJMOD}/../shared/sym-lib-table")
     for side in ("x", "y"):

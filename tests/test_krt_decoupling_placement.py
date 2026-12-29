@@ -270,3 +270,7 @@ def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, p
     found = _propose(board)
     assert found["status"] == ("proposed" if pose == RULE_C3 else "nothing_to_do"), found
     assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and found["coverage_complete"] is False
+    if pose == RULE_C3:
+        done = kdp.confirm_decoupling_placement(board, found["revision_token"])
+        assert done["unrecognised_voltage_nets"] == ["+5V_ESP"] and done["coverage_complete"] is False
+        assert "unrecognised_voltage_nets" in done["coverage_gaps"]

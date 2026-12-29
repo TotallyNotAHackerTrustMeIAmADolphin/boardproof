@@ -20,8 +20,8 @@ reach the netlist, which names the table's URI and does not read the library (ki
 to the real call (a sheet reference that leaves the root's directory, a rebound global of
 kicad_cli, schematic_import or kicad_lock or a patched subprocess.run (see _seams_untouched for what
 is not detected), an explicit export timeout, a config folder that cannot be located or has no
-kicad_common.json yet, a project or global sym-lib-table with a row whose type is not "KiCad" (a "Table" row names
-another table, anywhere), a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
+kicad_common.json yet, a project or global sym-lib-table, or a table nested in one, with a row of a type other than
+"KiCad" and "Table" or a "Table" row whose table cannot be found (the tables that are found are in the key), a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
 or the ``no_netlist_memo`` marker. Nothing is written to disk but the requested output.
 """
 
@@ -34,7 +34,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from boardproof import kicad_cli, kicad_lock
+from boardproof import kicad_cli, kicad_lock, reduced_tables
 from boardproof.ipc import discovery
 from boardproof.toolsets import library
 from boardproof import schematic_import as si
@@ -86,9 +86,31 @@ def _seams_untouched() -> bool:
     return all(current[mod].get(name, _SNAPSHOT) is value for (mod, name), value in _SNAPSHOT.items())
 
 
+def _nested_tables(config: Path, project_dir: Path) -> list[Path] | None:
+    """Every table that a row of type Table in the global or the project sym-lib-table leads to, or None when one
+    cannot be followed or a row is of another type than "KiCad" or "Table". Paths are expanded as the product's
+    proven resolver does."""
+    resolver = reduced_tables._Tables(project_dir)
+    resolver.text_variables = resolver._text_variables()
+    todo = [t for t in (config / "sym-lib-table", project_dir / "sym-lib-table") if t.is_file()]
+    nested: list[Path] = []
+    while todo:
+        for row in library._read_table(todo.pop(), "sym").read.rows:
+            if row.field("type") == "Table":
+                target = resolver._path(row.field("uri"), "a nested table")
+                if not target.is_file():
+                    return None
+                if target not in nested:
+                    nested.append(target)
+                    todo.append(target)
+            elif row.field("type") != "KiCad":
+                return None
+    return nested
+
+
 def _config_files(version: str, project_dir: Path) -> list[tuple[str, Path]] | None:
-    """(name, path) of every file of KiCad's versioned config folder, or None when what kicad-cli would read
-    outside the project folder cannot be told."""
+    """(name, path) of every file of KiCad's versioned config folder and of every nested library table, or None
+    when what kicad-cli would read outside the project folder cannot be told."""
     number = re.search(r":(\d+\.\d+)\.", version)
     home = os.environ.get("KICAD_CONFIG_HOME")
     root = Path(home) if home else discovery._config_root()
@@ -97,13 +119,11 @@ def _config_files(version: str, project_dir: Path) -> list[tuple[str, Path]] | N
     config = root / number.group(1)
     if not (config / "kicad_common.json").is_file():
         return None  # kicad-cli would set the folder up
-    for each in (config / "sym-lib-table", project_dir / "sym-lib-table"):
-        if each.is_file() and any(row.field("type") != "KiCad" for row in library._read_table(each, "sym").read.rows):
-            return None
+    nested = _nested_tables(config, project_dir)
     files = sorted(p for p in config.rglob("*") if p.is_file())
-    if len(files) > _MAX_FILES:
+    if nested is None or len(files) > _MAX_FILES:
         return None
-    return [(p.relative_to(config).as_posix(), p) for p in files]
+    return [(p.relative_to(config).as_posix(), p) for p in files] + [("nested table", p) for p in nested]
 
 
 def _settings(name: str, path: Path) -> bytes:

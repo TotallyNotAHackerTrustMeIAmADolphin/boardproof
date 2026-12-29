@@ -310,7 +310,7 @@ def propose_decoupling_placement(
                                       if any(x["status"] != "ok" for x in grading_after.get(r, [{"status": "missing"}]))})
     poses = {r: [round(v, 6) for v in pose] for r, pose in poses_found.items()}
     findings = {"board_routed": any(routed.values()), "routed_copper": routed, **copper,
-                "not_calculated": not_calculated, "targets": targets}
+                "not_calculated": not_calculated, "targets": targets, **coverage}  # stored, so the confirm says it too
     findings["summary"] = _summary(findings)
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "poses": poses, "findings": findings})
@@ -322,7 +322,6 @@ def propose_decoupling_placement(
         "seed": seed,
         "placer": placer,
         **findings,
-        **coverage,
         "moved": {r: {"from": [round(parts[r].at[0], 6), round(parts[r].at[1], 6), parts[r].angle], "to": poses[r]}
                   for r in poses},
         "grading_before": grading_before,
