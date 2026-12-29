@@ -17,6 +17,9 @@ tools (`Bash`, `Read`, `Edit`, `Write`, `Skill`, `ToolSearch`), no web tools and
 | B | Boardproof's checking tools, through `checks_server.py` (`--list` shows the names) |
 | C | Boardproof as a plugin: the server and its skills |
 
+B and C get Boardproof at `870e129f559aa5272733d8e48d51492b63b952bb` (`SERVER_COMMIT` in `run.py`), not at
+`main`; `meta.json` names it.
+
 The session that starts `run.py` only hosts it. It does not solve, read or judge the task.
 
 ## Before the first run

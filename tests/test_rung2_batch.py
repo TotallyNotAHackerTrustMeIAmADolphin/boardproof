@@ -472,8 +472,10 @@ EVALS_REFERENCES |= {
         (1, 'see EVALS_COPIES'),
     ('kit_795/run.py', 'install', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
+    ('kit_795/run.py', 'install', 'shutil.rmtree'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795/run.py', 'install', 'subprocess.run'):
-        (2, 'see EVALS_LAUNCHES'),
+        (5, 'see EVALS_LAUNCHES'),
     ('kit_795/run.py', 'main', 'argparse.ArgumentParser'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795/run.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
@@ -504,8 +506,12 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
 }
 EVALS_LAUNCHES |= {
-    ('kit_795/run.py', 'install', 'subprocess.run', "[str(env_dir / 'venv' / 'bin' / 'pip'), 'install', '-q', f'{Path(__file__).resolve().parent.parent.parent}[krt,copilot]']"):
-        (1, "the server's venv in the run folder"),
+    ('kit_795/run.py', 'install', 'subprocess.run', '<no key: src is bound by a Tuple>'):
+        (1, 'the agent under test, in its own copy of the project'),
+    ('kit_795/run.py', 'install', 'subprocess.run', '<no key: tar is bound by a Tuple>'):
+        (2, 'the agent under test, in its own copy of the project'),
+    ('kit_795/run.py', 'install', 'subprocess.run', "['git', '-C', str(Path(__file__).resolve().parent.parent.parent), 'fetch', '-q', 'origin', '870e129f559aa5272733d8e48d51492b63b952bb']"):
+        (1, 'the agent under test, in its own copy of the project'),
     ('kit_795/run.py', 'install', 'subprocess.run', "[sys.executable, '-m', 'venv', str(env_dir / 'venv')]"):
         (1, "the server's venv in the run folder"),
     ('kit_795/run.py', 'main', 'subprocess.run', '<no key: keyword stdin= is not a reviewed launch keyword>'):
