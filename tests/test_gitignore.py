@@ -106,7 +106,6 @@ TRACKED_CASES = [
     "evals/rung1/assets/Rung1_USBC/Rung1_USBC.pretty/USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod",
     ".claude/settings.json",
     ".claude/skills/kicad-pcb/SKILL.md",
-    ".claude/skills/kicad-simulation/SKILL.md",
     "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.kicad_sym",
     "third_party/JLCPCB-Kicad-Library/README.md",
     "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.pretty/C1.kicad_mod",

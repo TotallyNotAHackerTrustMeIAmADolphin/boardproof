@@ -288,3 +288,11 @@ git dir (coordinator, once, after the merge); the `grilling` opt-out line. No `l
 are local (P12). The shared helper for the checkpoint boilerplate copied across
 `input_prep.py`, `schematic_import.py`, `board_rules.py`, `board_outline.py` and `silk_minimums.py`
 is build ticket 22, unblocked since 2026-10-19; it carries the self-check and the drift-guard token.
+
+## Six tools removed (issue 800, 2026-12-29)
+
+Removed: `export_spice_netlist` and `run_spice_simulation` (with the toolset `simulation` and the skill `kicad-simulation`), `panelize_board`, `get_unrouted_nets`, `propose_component_match` and `confirm_component_match`.
+
+Why: audit step 4 (issue 786), from the inventory of issue 785. They were never seen called in the usage data, were outside the direction (a daily helper with the weight on checking) or were covered by something else: `pcb_run_drc` and `verify_board` give KiCad's own unconnected list, KiKit panelizes on its own, and the confirmed component match was kept in memory only. `select_component` still gives the candidates of an ambiguous match, now without a token. The ngspice and KiKit code, tests and skip entries went with them.
+
+The last commit that has all of it (GREEN in full run 14): `73c3de383e8a7acda4b0a5a5a82b2e53231e76db`.

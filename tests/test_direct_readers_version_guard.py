@@ -57,7 +57,6 @@ def newer_sheet(tmp_path: Path) -> Path:
 # name -> callable(board, sheet, tools, tmp_path)
 BOARD_READERS = {
     "pcb_check_placement": lambda b, s, t, d: t["pcb_check_placement"](str(b)),
-    "get_unrouted_nets": lambda b, s, t, d: t["get_unrouted_nets"](str(b)),
     "place_footprints": lambda b, s, t, d: t["place_footprints"](str(b), [{"reference": "R1", "x": 1.0, "y": 1.0}]),
     "kicad_placer_tools._raw_poses": lambda b, s, t, d: kicad_placer_tools._raw_poses(b),
     "input_prep.check_router_text_moves": lambda b, s, t, d: input_prep.check_router_text_moves(b),
@@ -116,7 +115,6 @@ def test_project_open_refuses_a_newer_board_and_a_newer_schematic(tools, tmp_pat
 
 def test_the_older_and_the_newest_measured_boards_still_read(tools, tmp_path) -> None:
     board = with_version(BOARD, tmp_path / "ok.kicad_pcb", NEWEST["kicad_pcb"])
-    assert CODE not in json.dumps(tools["get_unrouted_nets"](str(board)), default=str)
     assert CODE not in json.dumps(tools["pcb_check_placement"](str(board)), default=str)
     assert board_rules._board_net_names(board)
     assert kicad_placer_tools._raw_poses(board)[0]

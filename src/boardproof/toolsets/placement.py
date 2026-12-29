@@ -243,8 +243,8 @@ _TEST_POINT_RULE = (
 )
 
 
-# Module-level pending-state for autoplacement proposals, mirroring
-# sourcing.py's _PENDING_MATCHES bound+TTL pattern (archived backlog P1-19) -- the
+# Module-level pending-state for autoplacement proposals, bounded and TTL'd
+# (archived backlog P1-19) -- the
 # first tool in this codebase to actually implement the dry-run +
 # revision-token pattern for a real mutating operation, not just describe
 # it (docs/ARCHITECTURE.md's "Status honesty" note on this).

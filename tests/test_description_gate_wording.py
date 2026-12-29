@@ -111,7 +111,6 @@ _CLAIM_WORD_ALLOWED = {
         "an output field name of the placement check; the text says it is false whenever anything is unchecked",
     ("check_ground_copper_paths", "coverage_complete"):
         "an output field name of the copper path check; the text says it is false whenever anything is unchecked",
-    ("panelize_board", "it never passes an un-panelized board off as a panel"): "negation",
 }
 # A new tool adds its phrases in tests/tool_cases/<tool>.py (WORDING_ALLOWED), not here (issue 147).
 _CLAIM_WORD_ALLOWED = _tool_registry.merged(
@@ -132,10 +131,8 @@ _MUST_NAME_THE_GATE = {
     # manufacturing
     "export_manufacturing_package",
     "run_pre_order_check",
-    "panelize_board",
     # routing
     "add_traces",
-    "get_unrouted_nets",
     "propose_route_with_freerouting",
     "propose_route_with_retry",
     "confirm_route",
@@ -225,7 +222,7 @@ async def test_the_sweep_fails_on_the_mutants() -> None:
     # allow-listed phrase in the same sentence.
     descriptions = await _descriptions()
     for name, mutant in [
-        ("get_unrouted_nets", "After this the board passes."),
+        ("add_traces", "After this the board passes."),
         ("confirm_route", "Every net is connected after this."),
         ("confirm_route", "Afterwards every net of the board in KiCad is connected."),
         ("propose_route_with_retry", "The board is connected whether or not the zones are filled."),

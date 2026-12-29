@@ -425,18 +425,6 @@ def test_a_dangling_end_of_a_removed_track_whose_uuid_a_pad_shares_is_no_old_one
     assert len(drc_compare.new_findings(old, tm._dangling(after, B, root, {}), "b")) == 1
 
 
-def test_the_panel_check_compares_each_type_and_refuses_a_cut_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    from boardproof.toolsets import manufacturing
-
-    reports = {"s": _report([_finding("silk_overlap", "a")]), "p": _report([_finding("clearance", "b")])}
-    monkeypatch.setattr(kicad_cli, "run_drc", lambda path: reports[path.name])
-    pair = manufacturing._drc_pair(Path("s"), Path("p"))
-    assert pair["status"] == "complete" and manufacturing._more_than_inherited(pair, 1) == {"clearance": 1}
-    reports["p"] = _report(_many("silk_overlap", 199))
-    pair = manufacturing._drc_pair(Path("s"), Path("p"))
-    assert pair["status"] == "incomplete" and "silk_overlap" in pair["reason"]
-
-
 def test_the_counts_of_a_placement_say_when_kicad_cut_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
     from boardproof.toolsets import placement
 

@@ -32,7 +32,6 @@ OWN_STORE = {
     "propose_autoplacement": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
     "propose_placement_optimization": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
     "propose_remove_graphic_items": "no hash: the confirm removes the listed uuids",
-    "propose_component_match": "reads no project file",
 }
 CORE_NAME = {"propose_label_stubs": "boardproof.label_stubs.propose"}
 

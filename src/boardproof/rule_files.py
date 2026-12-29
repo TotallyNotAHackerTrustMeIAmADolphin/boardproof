@@ -4,7 +4,7 @@ KiCad takes a board's net classes, constraints and rule severities from the ``.k
 SAME name beside it. Without that file it uses its built-in defaults and says nothing: a zone fill
 or a DSN export of such a board loses the net classes, and ``pcbnew`` saving it writes a default
 project file over whatever stands there. ``refusal`` is for the operations whose output carries the
-rules (zone fill, DSN export and autorouting, panelizing); ``warning`` is for every other one.
+rules (zone fill, DSN export and autorouting); ``warning`` is for every other one.
 
 A ``.kicad_dru`` alone is never required: a project without custom rules has none, so its absence
 says nothing. A copy that left a ``.kicad_dru`` behind is seen by verify_board's pinned rule

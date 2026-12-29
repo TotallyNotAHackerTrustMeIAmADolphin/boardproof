@@ -206,27 +206,13 @@ _SWEEP_ARGUMENTS = {
     "copilot_get_board_state": {"mode": "autopilot"},
     "copilot_get_selection": {"document": "pcb"},
     "copilot_connect": {"timeout_ms": 500},
-    # Outputs go beside the board in a scratch dir; missing KiKit/ngspice just
+    # Outputs go beside the board in a scratch dir; a missing external program just
     # yields the tool's honest "incomplete", which is still output to scan.
     "export_manufacturing_package": lambda board: {"output_dir": str(board.parent / "fab")},
     # Outside the project, or it refuses before it has anything to say.
     "run_pre_order_check": lambda board: {
         "output_dir": str(board.parent.with_name(board.parent.name + "-order")), "parity": "required"},
-    "panelize_board": lambda board: {
-        "output_path": str(board.parent / "panel.kicad_pcb"), "rows": 1, "cols": 2},
-    "export_spice_netlist": lambda board: {"output_path": str(board.parent / "out.cir")},
-    "run_spice_simulation": lambda board: {
-        "netlist_path": _write_netlist(board.parent / "rc.cir"),
-        "analysis": {"type": "op", "probe": ["out"]},
-    },
 }
-
-
-def _write_netlist(path: Path) -> str:
-    path.write_text(
-        "* divider\nV1 in 0 DC 1\nR1 in out 1k\nR2 out 0 1k\n.end\n", encoding="utf-8"
-    )
-    return str(path)
 
 
 # A plain word boundary would not split routed_nets; treat "_" as a boundary so
@@ -303,7 +289,7 @@ async def test_no_tool_output_but_the_gates_says_routed_or_done(board: Path) -> 
     assert _SWEEP_SKIP.keys() <= registered, f"skip entries for unknown tools: {_SWEEP_SKIP.keys() - registered}"
     assert set(swept) == registered - _SWEEP_SKIP.keys(), "swept set must be exactly registered minus skipped"
     assert set(_SWEEP_ARGUMENTS) <= set(swept)
-    assert {"pcb_run_drc", "get_unrouted_nets", "project_open", "add_traces"} <= set(swept)
+    assert {"pcb_run_drc", "query_board_window", "project_open", "add_traces"} <= set(swept)
 
 
 def _strings_of(text: str):

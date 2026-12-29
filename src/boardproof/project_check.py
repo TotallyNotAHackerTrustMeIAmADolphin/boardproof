@@ -125,8 +125,10 @@ def _severities(violations: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(Counter(str(v.get("severity", "?")) for v in violations).items()))
 
 
-def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity: Callable[[str], dict], detail: bool = False) -> dict[str, Any]:
-    """Read-only: connectivity and ERC findings of every sheet of the project, grouped per sheet file."""
+def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity: Callable[[str], dict], detail: bool = False,
+                  board: tuple[Path, Any] | None = None) -> dict[str, Any]:
+    """Read-only: connectivity and ERC findings of every sheet of the project, grouped per sheet file.
+    ``board``: a board file and its tree already read (or None), used when it is the project's board."""
     try:
         wanted = _checks(checks)
         file = Path(sch_path)
@@ -149,7 +151,7 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
     with tempfile.TemporaryDirectory(prefix="boardproof-check-project-") as scratch:
         scratch_root = sheet_authoring._copy_project(tree, [], Path(scratch))
         library_problems = _copy_project_libraries(tree.project_dir, Path(scratch))
-        return _check_tree(wanted, root_file, scratch_root, tree, connectivity, library_problems, detail)
+        return _check_tree(wanted, root_file, scratch_root, tree, connectivity, library_problems, detail, board)
 
 
 _LIB_TABLES = ("sym-lib-table", "fp-lib-table")
@@ -268,7 +270,8 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
                 shutil.copyfile(member, dest)
 
 
-def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: Any, connectivity: Callable[[str], dict], library_problems: list[str], detail: bool = False) -> dict[str, Any]:
+def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: Any, connectivity: Callable[[str], dict], library_problems: list[str], detail: bool = False,
+                shared: tuple[Path, Any] | None = None) -> dict[str, Any]:
     root_rel = tree.rel(root_file)
     rels = [tree.rel(f) for f in tree.files]
     uses_by_path = {path: tree.rel(f) for f, path in tree.uses}
@@ -385,11 +388,12 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     complete = not not_run and not tree.problems and not library_problems and not erc_unmapped and not erc_unreported and "incomplete_reasons" not in settings
     # issue 648: the 3D model paths of the project's board, read from the real folder (a scratch copy lacks the models)
     board = root_file.with_suffix(".kicad_pcb")
+    board_root = shared[1] if shared is not None and shared[0].resolve() == board.resolve() else None
     models: dict[str, Any] | None = None
     if os.path.lexists(board):
         from boardproof import model_paths
 
-        models = model_paths.check_board(board, detail or not complete)
+        models = model_paths.check_board(board, detail or not complete, board_root)
         if "models" in models:
             totals["model_paths_unresolved"] = models["unresolved_count"]
             totals["model_paths_not_checked"] = models["not_checked_count"]

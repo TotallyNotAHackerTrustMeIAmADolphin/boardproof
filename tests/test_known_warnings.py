@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import drc_compare, kicad_cli, known_warnings, raw_geometry, rule_loosening, write_layer
+from boardproof import drc_compare, footprint_flip, kicad_cli, known_warnings, raw_geometry, rule_loosening, write_layer
 from boardproof import verify_board as gate
 from boardproof.verify_board import pin_baseline_file, shape_for_display, verify_board
 from tests._fixture_copy import copy_fixture
@@ -565,3 +565,315 @@ def test_a_baseline_pinned_before_the_uuids_were_stored_matches_by_words_only() 
     _rename(root)
     said = _compared(state, root, [_via(NEW), _warning(1)])
     assert (said["status"], said["new"], said["known"], said["matched_by_renamed_net"]) == ("compared", 1, 1, 0)
+
+
+# --------------------------------------------------------------------------- a moved footprint (issue 791)
+
+OWN_LINE, OWN_TEXT, FOREIGN = (f"aaaaaaaa-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+
+
+def _footprint(root: SExp, reference: str) -> SExp:
+    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == reference)
+
+
+def _silk_line(uuid: str, start: tuple, end: tuple) -> SExp:
+    return parse_string(f'(fp_line (start {start[0]} {start[1]}) (end {end[0]} {end[1]}) (stroke (width 0.12) (type solid)) (layer "F.SilkS") (uuid "{uuid}"))')
+
+
+def _set_at(footprint: SExp, x: float, y: float, angle: float) -> None:
+    at = raw_geometry.child(footprint, "at")
+    write_layer.set_number(at, 0, x)
+    write_layer.set_number(at, 1, y)
+    if len(at.values) < 3:
+        at.append(write_layer.number(angle))
+    else:
+        write_layer.set_number(at, 2, angle)
+
+
+@pytest.mark.parametrize("how", ["move", "rotate", "flip"])
+def test_the_warnings_of_a_moved_footprint_are_known_and_counted_apart_with_the_real_kicad_cli(tmp_path: Path, how: str) -> None:
+    """The reported case: J1's own silkscreen on its own pads, and R1's line on a pad of J1."""
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    copy_fixture(PASS_BASE, tmp_path / "b")
+    board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
+    root = write_layer.load(board)
+    _footprint(root, "J1").append(_silk_line(OWN_LINE, (-1, 0), (1, 0)))
+    _footprint(root, "J1").append(parse_string(
+        f'(fp_text user "X" (at 0.5 0.3 0) (layer "F.SilkS") (uuid "{OWN_TEXT}") (effects (font (size 1 1) (thickness 0.15))))'))
+    _footprint(root, "R1").append(_silk_line(FOREIGN, (-7.5, 3.27), (-5.5, 3.27)))  # R1 is at (148.5, 85.5): onto J1's pad 2
+    write_layer.save(root, board)
+    path = pin_baseline_file(board)["baseline_path"]
+
+    root = write_layer.load(board)
+    j1 = _footprint(root, "J1")
+    if how == "flip":
+        footprint_flip.flip(j1, footprint_flip.Layers.of(root), angle=90)
+    else:
+        _set_at(j1, *((141.1, 87.5, 0) if how == "move" else (141, 87.5, 5)))
+    write_layer.save(root, board)
+    result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=path)
+
+    def on(w: dict) -> set[str]:
+        return {i["uuid"] for i in w["items"]}
+
+    own = [w for w in result["warnings"] if w["type"].startswith("silk") and on(w) & {OWN_LINE, OWN_TEXT} and FOREIGN not in on(w)]
+    assert len(own) >= 2 and not any("new_since_pin" in w for w in own), result["warnings"]
+    said = result["warnings_since_pin"]
+    assert said["matched_by_moved_item"] >= len(own) and "moved with their footprint" in said["statement"], said
+    foreign = [w for w in result["warnings"] if FOREIGN in on(w)]
+    assert len(foreign) == (0 if how == "flip" else 1), foreign  # flipped, J1's pad 2 is no longer under R1's line
+    assert all(w["new_since_pin"] is True and w["new_because"] == "same objects, moved" for w in foreign), foreign
+
+
+FP, FP_2 = "bbbbbbbb-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002"
+A, B, C = (f"cccccccc-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+CLOSE = "Silkscreen clearance (silk; actual {} mm)"
+
+
+def _two_footprints(x: float = 10.0, angle: float = 0.0, side: str = "F.Cu", other_x: float = 20.0) -> SExp:
+    """A and B are in the footprint at (x, 10), C is in the other one."""
+    return parse_string(
+        f'(kicad_pcb (footprint "X" (layer "{side}") (uuid "{FP}") (at {x} 10 {angle}) {_silk_line(A, (1, 0), (2, 0)).to_string()} {_silk_line(B, (0, 2), (1, 2)).to_string()})'
+        f' (footprint "Y" (layer "F.Cu") (uuid "{FP_2}") (at {other_x} 10) {_silk_line(C, (1, 0), (2, 0)).to_string()}))')
+
+
+def _silk(*items: tuple, description: str = "Silkscreen clearance", **changed) -> dict:
+    """``items``: (uuid, x, y) or (uuid, x, y, words)."""
+    return {"type": "silk_overlap", "severity": "warning", "description": description,
+            "items": [{"uuid": u, "description": words[0] if words else f"Segment {u[-1]} on F.Silkscreen", "pos": {"x": x, "y": y}}
+                      for u, x, y, *words in items], **changed}
+
+
+OWN = [(A, 11.0, 10.0), (B, 10.0, 12.0)]
+MOVED = [(A, 13.0, 10.0), (B, 12.0, 12.0)]  # the footprint at x 12
+TURNED = [(A, 10.0, 9.0), (B, 12.0, 10.0)]  # turned by 90 at x 10
+FLIPPED = [(A, 11.0, 10.0, "Segment 1 on B.Silkscreen"), (B, 10.0, 8.0, "Segment 2 on B.Silkscreen")]
+
+
+def _moved_case(before: list[dict], now: list[dict], **board) -> tuple[dict, dict]:
+    state = _state(_two_footprints(), before)
+    return known_warnings.compare({known_warnings.KEY: state}, now, _cut(now), lambda: _two_footprints(**board), changed=[],
+                                  unproven=False, run=RUN)
+
+
+@pytest.mark.parametrize(("now", "board"), [
+    (MOVED, {"x": 12.0}), (TURNED, {"angle": 90.0}), (FLIPPED, {"side": "B.Cu"}),
+], ids=["moved", "turned", "flipped"])
+def test_items_that_shifted_with_their_footprint_are_known(now: list, board: dict) -> None:
+    new, said = _moved_case([_silk(*OWN)], [_silk(*now)], **board)
+    assert new == {} and (said["matched_by_moved_item"], said["status"]) == (1, "compared"), said
+
+
+@pytest.mark.parametrize(("now", "board"), [
+    (MOVED, {}),  # the footprint did not move
+    ([MOVED[0], (B, 10.0, 12.0)], {"x": 12.0}),  # one item did not shift with it
+    (MOVED, {"x": 12.5}),  # shifted by another amount
+    ([FLIPPED[0], (B, 10.0, 12.0, "Segment 2 on B.Silkscreen")], {"side": "B.Cu"}),  # not mirrored
+    ([MOVED[0], (B, 12.0, 12.0, "Pad 2 on F.Cu")], {"x": 12.0}),  # other item words
+    ([FLIPPED[0], (B, 10.0, 8.0, "Segment 2 on F.Silkscreen")], {"side": "B.Cu"}),  # the side of the words did not change
+], ids=["footprint stayed", "one item stayed", "other amount", "not mirrored", "words", "side words"])
+def test_items_that_did_not_shift_with_their_footprint_stay_new(now: list, board: dict) -> None:
+    new, said = _moved_case([_silk(*OWN)], [_silk(*now)], **board)
+    assert list(new) == [0] and said["matched_by_moved_item"] == 0
+
+
+@pytest.mark.parametrize(("after", "words"), [
+    ("0.10", "same objects as a pinned warning, moved; distance 0.12 before, 0.10 now"),
+    ("0.12", "same objects as a pinned warning, moved; distance 0.12 before, 0.12 now"),
+])
+def test_two_footprints_that_moved_against_each_other_stay_new_with_the_words(after: str, words: str) -> None:
+    new, said = _moved_case([_silk(OWN[0], (C, 21.0, 10.0), description=CLOSE.format("0.12"))],
+                            [_silk(MOVED[0], (C, 21.0, 10.0), description=CLOSE.format(after))], x=12.0)
+    assert new == {0: words} and (said["status"], said["new"], said["matched_by_moved_item"]) == ("compared", 1, 0), said
+    assert "1 of the new ones name the same objects" in said["statement"]
+
+
+def test_two_footprints_without_a_distance_say_only_that_they_moved() -> None:
+    new, _said = _moved_case([_silk(OWN[0], (C, 21.0, 10.0))], [_silk(MOVED[0], (C, 21.0, 10.0))], x=12.0)
+    assert new == {0: "same objects, moved"}
+
+
+def test_a_smaller_distance_in_one_moved_footprint_stays_new() -> None:
+    new, said = _moved_case([_silk(*OWN, description=CLOSE.format("0.12"))], [_silk(*MOVED, description=CLOSE.format("0.10"))], x=12.0)
+    assert new == {0: "same objects as a pinned warning, moved; distance 0.12 before, 0.10 now"} and said["matched_by_moved_item"] == 0
+
+
+def test_a_really_new_warning_beside_moved_ones_is_still_new() -> None:
+    fresh = _silk(MOVED[0], MOVED[1], type="silk_over_copper")
+    new, said = _moved_case([_silk(*OWN)], [_silk(*MOVED), fresh], x=12.0)
+    assert new == {1: None} and (said["known"], said["matched_by_moved_item"]) == (1, 1)
+
+
+@pytest.mark.parametrize(("before", "now"), [
+    ([_silk(*OWN)], [_silk(*MOVED), _silk(*MOVED)]),
+    ([_silk(*OWN), _silk(*OWN)], [_silk(*MOVED)]),
+    ([_silk(*OWN, type="silk_over_copper")], [_silk(*MOVED)]),
+    ([_silk(*OWN)], [_silk(*MOVED, description="other words")]),
+    ([_silk(*OWN, severity="error")], [_silk(*MOVED, severity="error")]),
+], ids=["two now", "two at the pin", "type", "own words", "error"])
+def test_a_moved_warning_that_is_not_the_one_of_the_pin_stays_new(before: list, now: list) -> None:
+    new, said = _moved_case(before, now, x=12.0)
+    assert len(new) == len(now) and said["matched_by_moved_item"] == 0
+
+
+@pytest.mark.parametrize("when", ["pin", "now"])
+def test_a_kind_whose_list_kicad_cut_is_not_matched_by_a_move(when: str) -> None:
+    many = [{**_warning(n), "description": f"other {n}"} for n in range(198)]
+    new, said = _moved_case([_silk(*OWN), *(many if when == "pin" else [])], [_silk(*MOVED), *(many if when == "now" else [])], x=12.0)
+    assert 0 in new and said["matched_by_moved_item"] == 0
+
+
+def test_a_pin_without_footprint_places_gives_the_old_answer_and_says_to_pin_again() -> None:
+    state = _state(_two_footprints(), [_silk(*OWN)])
+    del state["footprints"]
+    state["digest"] = known_warnings._digest(state)
+    said = _compared(state, _two_footprints(x=12.0), [_silk(*MOVED)])
+    assert (said["status"], said["new"], said["matched_by_moved_item"]) == ("compared", 1, 0)
+    assert "has to be pinned again" in said["statement"]
+    assert "pinned again" not in _compared(state, _two_footprints(), [_silk(*OWN)])["statement"]
+
+
+def test_the_match_by_a_move_leaves_the_verdict_and_every_warning(tmp_path: Path, monkeypatch) -> None:
+    board = _write_board_dir(tmp_path)
+    root = write_layer.load(board)
+    for child in _two_footprints().children:
+        root.append(child)
+    write_layer.save(root, board)
+    path = pin_baseline_file(board, drc=_FakeDrc(_report(violations=[_silk(*OWN)])))["baseline_path"]
+    root = write_layer.load(board)
+    _set_at(next(f for f in root.children if not f.is_atom and f.name == "footprint" and FP in f.to_string()), 12, 10, 0)
+    write_layer.save(root, board)
+    with_match = _grade(board, _silk(*MOVED), baseline_path=path)
+    monkeypatch.setattr(known_warnings, "_moved", lambda *_a: (set(), {}))
+    without = _grade(board, _silk(*MOVED), baseline_path=path)
+    assert with_match["warnings_since_pin"]["new"] == 0 and without["warnings_since_pin"]["new"] == 1
+    for key in ("verdict", "incomplete_reasons", "violations", "unconnected"):
+        assert with_match.get(key) == without.get(key), key
+    assert len(with_match["warnings"]) == len(without["warnings"]) == 1
+
+
+@pytest.mark.parametrize("pairs", [1, 30, 3000])
+def test_the_short_answer_keeps_the_count_and_the_words_also_with_many_warnings(tmp_path: Path, pairs: int) -> None:
+    """Issue 791 under the size limit of issue 792: ``pairs`` warnings between the two footprints that moved against each other."""
+    words = "same objects, moved"
+    new = [{**_silk((A, 1.0, 1.0), (C, 2.0, float(n))), "new_since_pin": True, "new_because": words} for n in range(pairs)]
+    moved = {"status": "compared", "new": pairs, "known": 1, "matched_by_moved_item": 1, "reasons": [],
+             "statement": f"{pairs} of them.{known_warnings._said_still_new(pairs)}"}
+    result = {"verdict": "PASS", "incomplete_reasons": [], "notes": [], "runs": 3, "warnings_since_pin": moved, "warnings": [*new, _warning(1)]}
+    answer = gate.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert answer["warnings_since_pin"]["matched_by_moved_item"] == 1
+    assert f"{pairs} of the new ones name the same objects as a pinned warning, moved" in answer["warnings_since_pin"]["statement"]
+    if pairs == 1:
+        assert answer["warnings_new"][0]["new_because"] == words
+    else:
+        [group] = answer["warnings_new_grouped"]
+        assert group["new_because"] == [{"words": words, "count": pairs}]
+
+
+def test_a_group_counts_the_words_and_says_how_many_it_left_out() -> None:
+    new = [{**_warning(n), "new_since_pin": True, "new_because": f"words {n}"} for n in range(21)]
+    short = shape_for_display({"verdict": "PASS", "incomplete_reasons": [], "warnings": new, "runs": 3}, detail=False)
+    [group] = short["warnings_new_grouped"]
+    assert len(group["new_because"]) == gate.MAX_WORDS_PER_GROUP and group["new_because_left_out"] == 16 and short["warnings_cut"] is True
+
+
+@pytest.mark.parametrize("changed", [
+    {"type": "assertion_failure"}, {"type": "lib_footprint_mismatch"}, {"type": "silk_edge_clearance"},
+], ids=["assertion", "library", "edge"])
+def test_only_a_silkscreen_pair_is_known_after_a_move(changed: dict) -> None:
+    """Review 1: a warning of another kind may have a party it does not name (a rule area), so a move can make it new."""
+    for count in (1, 2):
+        new, said = _moved_case([_silk(*OWN[:count], **changed)], [_silk(*MOVED[:count], **changed)], x=12.0)
+        assert new == {0: "same objects, moved"} and said["matched_by_moved_item"] == 0
+
+
+def test_a_silkscreen_warning_with_one_item_is_not_known_after_a_move() -> None:
+    new, _said = _moved_case([_silk(OWN[0])], [_silk(MOVED[0])], x=12.0)
+    assert new == {0: "same objects, moved"}
+
+
+def test_two_footprints_shifted_alike_are_not_one_footprint() -> None:
+    new, said = _moved_case([_silk(OWN[0], (C, 21.0, 10.0))], [_silk(MOVED[0], (C, 23.0, 10.0))], x=12.0, other_x=22.0)
+    assert new == {0: "same objects, moved"} and said["matched_by_moved_item"] == 0
+
+
+def test_a_distance_that_changed_with_nothing_moved_does_not_say_moved() -> None:
+    new, _said = _moved_case([_silk(*OWN, description=CLOSE.format("0.12"))], [_silk(*OWN, description=CLOSE.format("0.10"))])
+    assert new == {0: None}
+
+
+def test_footprints_that_share_a_uuid_are_no_owner() -> None:
+    root = _two_footprints()
+    root.append(parse_string(f'(footprint "Z" (layer "F.Cu") (uuid "{FP}") (at 0 0))'))
+    names = known_warnings._names(root)
+    assert known_warnings._as_one(FP) not in names.places and known_warnings._as_one(A) not in names.owner
+    assert known_warnings._as_one(FP_2) in names.places
+
+
+@pytest.mark.parametrize(("then_at", "now_at", "then", "now", "known"), [
+    (0.0, 37.0, "Rectangle", "Polygon", True),
+    (37.0, 0.0, "Polygon", "Rectangle", True),
+    (0.0, 90.0, "Rectangle", "Polygon", False),
+], ids=["off the grid", "back", "on the grid"])
+def test_kicad_names_a_rectangle_off_the_grid_a_polygon(then_at: float, now_at: float, then: str, now: str, known: bool) -> None:
+    def at(angle: float, shape: str) -> dict:
+        points = [raw_geometry.place((10.0, 10.0), angle, local) for local in ((1, 0), (0, 2))]
+        return _silk(*((u, x, y, f"{words} of X on F.Silkscreen") for u, (x, y), words in zip((A, B), points, (shape, "Segment"), strict=True)))
+
+    state = _state(_two_footprints(angle=then_at), [at(then_at, then)])
+    new, _said = known_warnings.compare({known_warnings.KEY: state}, [at(now_at, now)], [], lambda: _two_footprints(angle=now_at),
+                                        changed=[], unproven=False, run=RUN)
+    assert (new == {}) is known
+
+
+@pytest.mark.parametrize("how", ["rotate", "flip"])
+def test_a_rectangle_turned_off_the_grid_stays_known_with_the_real_kicad_cli(tmp_path: Path, how: str) -> None:
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    copy_fixture(PASS_BASE, tmp_path / "b")
+    board = tmp_path / "b" / "verify_pass_base.kicad_pcb"
+    root = write_layer.load(board)
+    _footprint(root, "J1").append(parse_string(
+        f'(fp_rect (start 0.9 0.6) (end -1.2 -0.4) (stroke (width 0.12) (type solid)) (fill no) (layer "F.SilkS") (uuid "{OWN_LINE}"))'))
+    write_layer.save(root, board)
+    path = pin_baseline_file(board)["baseline_path"]
+    root = write_layer.load(board)
+    if how == "flip":
+        footprint_flip.flip(_footprint(root, "J1"), footprint_flip.Layers.of(root), angle=37)
+    else:
+        _set_at(_footprint(root, "J1"), 141, 87.5, 37)
+    write_layer.save(root, board)
+    result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=path)
+    own = [w for w in result["warnings"] if any(i["uuid"] == OWN_LINE for i in w["items"])]
+    assert own and any("Polygon of J1" in i["description"] for w in own for i in w["items"]), result["warnings"]
+    assert not any("new_since_pin" in w for w in own), own
+
+
+@pytest.mark.parametrize(("corner", "now_rect", "known"), [
+    ((1, 2), (0, 0, 1, 2), True),
+    ((1.5, 2), (0, 0, 1, 2), False),  # not at a corner of the rectangle
+    ((1, 2), (0, 0, 1, 3), False),  # the rectangle was changed
+    ((1, 2), None, False),  # no rectangle any more
+    ((1, 0), (0, 0, 1, 3), False),  # changed, the position is a corner of both: only the comparison of the two tells
+], ids=["another corner", "no corner", "changed", "gone", "changed at a corner"])
+def test_a_rectangle_is_the_same_one_at_any_of_its_corners(corner: tuple, now_rect: tuple | None, known: bool) -> None:
+    places = {"f": (10.0, 10.0, 0.0, "front")}, {"f": (12.0, 10.0, 0.0, "front")}
+
+    def item(x: float, y: float, rect: tuple | None) -> dict:
+        return {"u": {"owner": "f", "description": "Rectangle of X", "pos": {"x": x, "y": y}, **({"rect": rect} if rect else {})}}
+
+    assert known_warnings._carried(item(10, 10, (0, 0, 1, 2)), item(12 + corner[0], 10 + corner[1], now_rect), *places) is known
+
+
+def test_a_pinned_position_off_the_rectangle_is_not_carried() -> None:
+    places = {"f": (10.0, 10.0, 0.0, "front")}, {"f": (12.0, 10.0, 0.0, "front")}
+
+    def item(x: float) -> dict:
+        return {"u": {"owner": "f", "description": "Rectangle of X", "pos": {"x": x, "y": 10.0}, "rect": (0, 0, 1, 2)}}
+
+    assert known_warnings._carried(item(10.5), item(12.0), *places) is False

@@ -9,6 +9,8 @@ see it disappear.
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 from mcp.client.client import Client
@@ -75,35 +77,35 @@ async def test_toolsets_named_in_the_environment_are_loaded_at_the_start(monkeyp
     monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
     async with Client(build_server(), mode="auto") as client:
         plain_listing, plain = await _listing(client), await _surface(client)
-        for name in ("simulation", "verification"):
+        for name in ("diagnostics", "verification"):
             await client.call_tool("load_toolset", {"name": name})
         by_hand = await _surface(client)
 
-    monkeypatch.setenv("BOARDPROOF_TOOLSETS", " simulation, verification ,simulation,project,, ")
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", " diagnostics, verification ,diagnostics,project,, ")
     async with Client(build_server(), mode="auto") as client:
         listing = await _listing(client)
         assert await _surface(client) == by_hand
         assert set(listing) == set(plain_listing)
-        assert {n for n, t in listing.items() if t["loaded"]} == {"project", "simulation", "verification"}
-        again = json.loads((await client.call_tool("load_toolset", {"name": "simulation"})).content[0].text)
+        assert {n for n, t in listing.items() if t["loaded"]} == {"project", "diagnostics", "verification"}
+        again = json.loads((await client.call_tool("load_toolset", {"name": "diagnostics"})).content[0].text)
         assert again["status"] == "already_loaded"
         assert len((await client.list_tools()).tools) == len(by_hand)
-        await client.call_tool("unload_toolset", {"name": "simulation"})
+        await client.call_tool("unload_toolset", {"name": "diagnostics"})
         await client.call_tool("unload_toolset", {"name": "verification"})
         assert await _surface(client) == plain
 
 
 @pytest.mark.asyncio
 async def test_an_unknown_toolset_name_is_listed_and_logged(monkeypatch, capsys):
-    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "Simulation,routing placement,library,Simulation")
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "Diagnostics,routing placement,library,Diagnostics")
     async with Client(build_server(), mode="auto") as client:
         listing = await _listing(client)
     log = capsys.readouterr().err
     assert log.count("No such toolset") == 2  # each unknown name once
     known = sorted(n for n, t in listing.items() if not t.get("unknown"))
-    assert listing["library"]["loaded"] and not listing["simulation"]["loaded"]
-    assert [n for n, t in listing.items() if t.get("unknown")] == ["Simulation", "routing placement"]
-    for name in ("Simulation", "routing placement"):
+    assert listing["library"]["loaded"] and not listing["diagnostics"]["loaded"]
+    assert [n for n, t in listing.items() if t.get("unknown")] == ["Diagnostics", "routing placement"]
+    for name in ("Diagnostics", "routing placement"):
         assert listing[name]["loaded"] is False
         assert ", ".join(known) in listing[name]["description"]
         assert repr(name) in log
@@ -115,3 +117,24 @@ async def test_a_name_that_is_no_utf8_is_listed_and_does_not_end_the_answer(monk
     monkeypatch.setenv("BOARDPROOF_TOOLSETS", "a\udcff")
     async with Client(build_server(), mode="auto") as client:
         assert "a?" in await _listing(client)
+
+
+def _removed_tools() -> list[str]:
+    """The names docs/HISTORY.md lists as removed by issue 800, so that no second list of them exists."""
+    history = (Path(__file__).resolve().parents[1] / "docs" / "HISTORY.md").read_text(encoding="utf-8")
+    line = history.split("## Six tools removed (issue 800", 1)[1].split("Removed: ", 1)[1].split("\n", 1)[0]
+    return [name for name in re.findall(r"`(\w+)`", line) if "_" in name]
+
+
+@pytest.mark.asyncio
+async def test_no_description_names_what_issue_800_removed():
+    names = _removed_tools()
+    assert len(names) == 6, names
+    async with Client(build_server(), mode="auto") as client:
+        toolsets = await _listing(client)
+        for name in toolsets:
+            await client.call_tool("load_toolset", {"name": name})
+        texts = {f"toolset {n}": t["description"] for n, t in toolsets.items()}
+        texts |= {t.name: t.description or "" for t in (await client.list_tools()).tools}
+    stale = re.compile("|".join(map(re.escape, names)) + r"|ratsnest quer|simulat(?:e|ion) (?:export|toolset)|paneli[sz]", re.IGNORECASE)
+    assert not {n: stale.findall(text) for n, text in texts.items() if stale.search(text)}

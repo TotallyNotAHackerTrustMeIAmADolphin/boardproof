@@ -217,13 +217,16 @@ def test_incomplete_early_return_is_not_checked(tmp_path: Path) -> None:
 
 
 def test_shape_for_display_keeps_complete_under_width_list(tmp_path: Path) -> None:
+    """Issue 792 changed the promise: every item with detail=true; by default groups that count every item."""
     pcb, pro = _copy_base(tmp_path)
     _set_default_netclass(pro, track_width=0.4)
     result = _grade(pcb)
     shaped = shape_for_display(result, detail=False)
 
-    assert shaped["under_width"] == result["under_width"]
-    assert len(shaped["under_width"]["items"]) == 6
+    assert shape_for_display(result, detail=True)["under_width"] == result["under_width"]
+    assert len(result["under_width"]["items"]) == 6
+    assert shaped["under_width"]["count"] == sum(g["count"] for g in shaped["under_width"]["groups"]) == 6
+    assert shaped["under_width"]["status"] == "checked" and shaped["under_width"]["checked"] == result["under_width"]["checked"]
     assert list(shaped)[:3] == ["verdict", "incomplete_reasons", "notes"]
 
 

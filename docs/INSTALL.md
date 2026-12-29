@@ -73,11 +73,9 @@ Each tool is found the same way: an environment variable first, then `PATH`, the
 | Tool | Used for | Environment variable |
 |---|---|---|
 | KiCad 10 `kicad-cli` | **Required.** DRC, ERC, netlists, renders, exports, the gate | `KICAD_CLI_PATH` |
-| KiCad's bundled Python | Freerouting's Specctra export and import; KiKit | `KICAD_PYTHON_PATH` |
+| KiCad's bundled Python | Freerouting's Specctra export and import | `KICAD_PYTHON_PATH` |
 | KiCadRoutingTools v0.23.8, commit `c64c0db2` (MIT) | Routing and placement optimisation, run from a checkout. `python scripts/setup_krt.py` restores it into `.tools/KiCadRoutingTools` (the default; the variable wins) and fetches its prebuilt router, verified by SHA-256. A checkout older than 0.23.7, or one whose `VERSION` file cannot be read, is refused as unavailable | `KICAD_ROUTING_TOOLS_PATH`, `KICAD_ROUTING_TOOLS_PYTHON` |
 | Freerouting 2.5.0 jar (GPLv3) and Java 25 | Routing, as a subprocess | `FREEROUTING_JAR_PATH`, `JAVA_PATH` |
-| ngspice 47 (pinned; `ngspice_con.exe` on Windows) | SPICE simulation. **Optional while the simulation map is parked** (owner decision of 2026-10-30, issue 40): the batch gate does not require it, and its live tests skip, counted, when it is absent | `NGSPICE_PATH` |
-| KiKit | Panelisation | `KIKIT_PATH` |
 | KiCad's demo projects | Inputs of the second rung and of the oracle tests | `KICAD_DEMOS_DIR` |
 | KiCad's symbol libraries | Schematic building and tests | `KICAD_SYMBOL_DIR` |
 
@@ -152,3 +150,5 @@ The server keeps a small log of which of its own tools get called, so that unuse
 ## Record of written KiCad files (local, off with one variable)
 
 Boardproof remembers the hash and the time of each KiCad file it writes, so that `verify_board` and the writing tools can say when a file was changed outside Boardproof since. That is a notice only; a normal save in KiCad looks the same. The record is the folder `written` beside `usage.jsonl`, never in your project; an entry holds the file's path. `BOARDPROOF_WRITE_RECORD=off` turns it off and a folder path moves it. If you go back to a folder you used before, delete what is in it first: its old entries can name files that Boardproof wrote meanwhile. Deleting the folder is safe. To keep an AI agent from editing KiCad files as text, see [docs/wiki/protect-board-files.md](wiki/protect-board-files.md).
+
+When the answer of `verify_board`, `run_pre_order_check` or `pin_rule_baseline` would be too large for a client, it is cut and the complete answer is written to the folder `answers` beside `usage.jsonl` (the newest 20 are kept; deleting them is safe). `BOARDPROOF_ANSWER_DIR` names another folder.

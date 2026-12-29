@@ -44,10 +44,6 @@ def root(tmp_path, monkeypatch):
     krt = tmp_path / "krt"
     krt.mkdir()
     monkeypatch.setenv("KICAD_ROUTING_TOOLS_PATH", str(krt))
-    ngspice = tmp_path / "ngspice_con.exe"
-    ngspice.write_text("", encoding="utf-8")
-    monkeypatch.setenv("NGSPICE_PATH", str(ngspice))
-    monkeypatch.delenv("NGSPICE_REQUIRED", raising=False)
     monkeypatch.setattr(gate, "check_publishable_tracked", lambda *a, **kw: [])
     return r
 

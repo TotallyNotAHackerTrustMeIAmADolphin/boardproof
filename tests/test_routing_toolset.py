@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import routing as routing_toolset
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -44,7 +45,6 @@ def test_build_registers_expected_tools():
     names = routing_toolset.build(mcp)
     assert set(names) == {
         "add_traces",
-        "get_unrouted_nets",
         "propose_route_with_freerouting",
         "confirm_route",
         "propose_route_with_retry",
@@ -84,25 +84,6 @@ def test_build_registers_expected_tools():
     }
 
 
-def test_get_unrouted_nets_on_real_unrouted_fixture(tmp_path):
-    pcb = tmp_path / "board.kicad_pcb"
-    shutil.copy(FIXTURE, pcb)
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["get_unrouted_nets"](str(pcb))
-    assert result["status"] == "complete"
-    assert result["unrouted_net_count"] == 3
-    assert {n["net"] for n in result["unrouted_nets"]} == {"GND", "LED_ANODE", "VCC"}
-    assert result["segment_count"] == 0
-
-
-def test_get_unrouted_nets_missing_file_is_incomplete():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp)
-    result = tools["get_unrouted_nets"]("/does/not/exist.kicad_pcb")
-    assert result["status"] == "incomplete"
-
-
 def test_add_traces_batch(tmp_path):
     pcb = tmp_path / "board.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
@@ -119,8 +100,7 @@ def test_add_traces_batch(tmp_path):
     assert result["status"] == "complete"
     assert result["added"] == 1
 
-    after = tools["get_unrouted_nets"](str(pcb))
-    assert after["segment_count"] == 1
+    assert len(write_layer.load(pcb).find_all("segment")) == 1
 
 
 def test_add_traces_refuses_the_whole_call_for_one_malformed_spec(tmp_path):
@@ -372,8 +352,8 @@ class TestRealFreerouting:
         mcp = MCPServer("test")
         tools = _build_and_get_fns(mcp)
 
-        before = tools["get_unrouted_nets"](str(pcb))
-        assert before["unrouted_net_count"] == 3
+        assert kicad_cli.run_drc(pcb)["unconnected_items"], "the fixture has something left to route"
+        before = pcb.read_bytes()
 
         proposal = tools["propose_route_with_freerouting"](str(pcb), max_passes=10, timeout_seconds=240)
         assert proposal["status"] == "pending_confirmation"
@@ -381,9 +361,7 @@ class TestRealFreerouting:
         assert "revision_token" in proposal
 
         # Proposing must not have touched the board file.
-        untouched = tools["get_unrouted_nets"](str(pcb))
-        assert untouched["unrouted_net_count"] == 3
-        assert untouched["segment_count"] == 0
+        assert pcb.read_bytes() == before
 
         result = tools["confirm_route"](str(pcb), proposal["revision_token"])
         assert result["status"] == "confirmed"
@@ -394,22 +372,6 @@ class TestRealFreerouting:
         # running DRC on the un-routed fixture too -- see archived backlog P4-01).
         assert result["drc_after"]["violation_count"] == 3
         assert result["drc_after"]["unconnected_count"] == 0
-
-        # NOT asserted strictly: kicad_tools' own get_ratsnest() (used by
-        # get_unrouted_nets) sometimes still reports the same nets as
-        # "unrouted" here even though the real kicad-cli DRC above just
-        # confirmed 0 unconnected items -- an apparent floating-point-
-        # tolerance mismatch internal to kicad_tools' own connectivity
-        # computation, separate from the two bugs documented in routing.py's
-        # module docstring. Since this project treats kicad-cli's real DRC as
-        # the authoritative correctness signal (docs/ARCHITECTURE.md), not
-        # kicad_tools' internal ratsnest, this is reported rather than
-        # asserted on -- not filed upstream yet, budget didn't allow chasing
-        # it further on this already-deep investigation (P4-02 was flagged
-        # in archived backlog as the hardest part of this phase; two real bugs were
-        # enough of a haul for one session).
-        after = tools["get_unrouted_nets"](str(pcb))
-        print(f"get_unrouted_nets after a DRC-confirmed-clean route: {after['unrouted_net_count']} (informational only)")
 
     def test_confirm_route_rejects_stale_token(self, tmp_path):
         pcb = tmp_path / "board.kicad_pcb"

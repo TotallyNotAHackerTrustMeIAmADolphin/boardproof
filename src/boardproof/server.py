@@ -11,6 +11,7 @@ from __future__ import annotations
 import codecs
 import os
 import sys
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -90,8 +91,15 @@ def build_server() -> MCPServer:
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
         refilled DRC runs, union of errors; a board with a stored fill also gets one DRC run WITHOUT refill, and an
-        error or open item only that run shows carries stored_fill_only and makes the verdict FAIL) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
-        and the complete violation list. Only a PASS may be reported as routed or done.
+        error or open item only that run shows carries stored_fill_only and makes the verdict FAIL) and returns PASS, FAIL or INCOMPLETE with the per-net unconnected list
+        and the violation list. Only a PASS may be reported as routed or done.
+
+        Size: the answer stays under 40,000 characters of indented JSON. counts holds the number of items of each list (null
+        where nothing was read, never "none"). When anything is left out, truncated names each cut list with its count and
+        full_lists.path names a JSON file, outside the project, with the COMPLETE answer as detail=true gives it (the newest 20
+        are kept): report the complete lists from that file. full_lists.error: the file could not be written; detail=true then
+        returns everything uncut. The verdict and incomplete_reasons are never cut; if they alone are over the limit,
+        full_lists.over_size_limit says so. detail=true that is over the limit also gives the short answer and the file.
 
         parity: "required" (a missing or unannotated schematic, or one with stale instance
         paths, is INCOMPLETE) or "not_applicable" (give parity_reason, e.g. an imported board
@@ -105,12 +113,13 @@ def build_server() -> MCPServer:
         groups the warnings by type and description (warnings_grouped: up to 20 groups, largest first,
         a count and up to 3 examples each). warnings_cut says whether anything was left out of that
         view (true only then; with few warnings it is false and every warning is shown); detail=true
-        lists every warning in `warnings`. Errors (violations) and the unconnected list are always complete.
+        lists every warning in `warnings`. Errors (violations) and the unconnected list are cut only by the size limit above.
         warnings_since_pin: read it first among the warnings: a real fault can show only as a new silkscreen warning. statement says how
         many warnings are new since pin_rule_baseline (needs baseline_path); they stand apart in warnings_new (or
         warnings_new_grouped when more than 20; with detail=true first in `warnings`, marked new_since_pin), and warnings_grouped holds the known
         ones with their counts. new_because: it only counts as new, with the reason. matched_by_renamed_net: how many of the
-        known ones name a net that was renamed since the pin (same items and places; the net has the same pads, its old name is gone, the new one is new); never an error. status partly_compared: reasons name what is in doubt;
+        known ones name a net that was renamed since the pin (same items and places; the net has the same pads, its old name is gone, the new one is new); never an error. matched_by_moved_item: how many of the known ones are silk_overlap or silk_over_copper between items of one footprint
+        that was moved, turned or flipped (same words and items, each where that puts it); same items that moved otherwise stay new and new_because says so (in warnings_new_grouped each group counts these words). status partly_compared: reasons name what is in doubt;
         not_compared (a baseline pinned before warnings were stored, no baseline_path): nothing is known about new warnings, so
         never report "no new warnings"; compare_drc_results compares two pcb_run_drc results instead. Never a verdict input.
         net of an unconnected entry: the name in the board file (A{slash}B where KiCad prints A/B), or null with net_uncertain when
@@ -148,8 +157,9 @@ def build_server() -> MCPServer:
         "(direction unknown: it can loosen)") that a removed, added, moved or re-conditioned rule can loosen or tighten: never read null as harmless.
         under_width: every track, arc and via narrower than its net class (or board minimum, where larger; custom .kicad_dru
         rules are not read for that value, and a padstack via counts with its narrowest layer), read from the
-        raw board against its .kicad_pro. Listed beside the verdict and never changes PASS (list-only). Always complete,
-        never shortened or grouped. Each item holds net, netclass, kind, layer, dimension, start/end (tracks and arcs) or
+        raw board against its .kicad_pro. Listed beside the verdict and never changes PASS (list-only). By default in groups
+        by netclass, kind, dimension and required_mm (groups, each with count, narrowest_mm and up to 3 examples), count
+        giving all; detail=true lists every item in items. Each item holds net, netclass, kind, layer, dimension, start/end (tracks and arcs) or
         at (vias), delivered_mm, required_mm and required_from. The list does not judge whether a narrow place could have
         been avoided (a neck at a pad is listed like any other). status is "checked" (checked counts copper items
         examined) or "not_checked" with reason and items null when the project, net classes or copper cannot be read
@@ -227,9 +237,9 @@ def build_server() -> MCPServer:
             return result, snapshot, outside
 
         result, snapshot, outside = await anyio.to_thread.run_sync(grade)
-        shaped = gate.shape_for_display(result, detail=detail)
-        return {**shaped, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha,
-                outside_changes.KEY: outside}  # issue 702: a notice beside the finished verdict
+        # issue 702: changed_outside is a notice beside the finished verdict
+        beside = {"board_sha": snapshot.sha, "project_sha": snapshot.project_sha, outside_changes.KEY: outside}
+        return gate.tool_answer(result, beside, detail=detail, project=Path(pcb_path).parent)
 
     @mcp.tool(
         annotations={
@@ -245,15 +255,19 @@ def build_server() -> MCPServer:
         .boardproof/<board>.rule_baseline.json beside the board (it touches no KiCad file), so verify_board can
         list the rule changes behind a mismatch. It also stores the board's warnings, so verify_board can name those that are new since
         this pin; pinning again makes the present ones the known ones, so read them before. Returns baseline_path, dru_sha256 (of the file's bytes), rules_digest, the
-        pinned keys and known_warnings (their count, or why they could not be read; the rules are pinned all the same), never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
+        pinned keys and known_warnings (their count, or why they could not be read; the rules are pinned all the same), never the .kicad_dru text; pass baseline_path to verify_board. An answer over 40,000 characters is cut (truncated, full_lists, as verify_board's)
+        and is then refused as baseline: pass baseline_path. Pin again overwrites
         the file. Pin before the work, not after it.
         Duration: one kicad-cli DRC run as verify_board makes it, with zone refill and, with a schematic beside the board, parity
         (a second one without them if that run fails), and short
         netlist and schematic-upgrade calls that check the sheets as verify_board does. Measured: 0.4 to 8 s on boards up to 2.7 MB, 12 s on a 5.8 MB
         board with 8 sheets, 232 s on a 70 MB board with 37 sheets (26 s of it the sheet checks). No progress notification."""
+        from boardproof import output_detail
         from boardproof import verify_board as gate
 
-        return gate.pin_baseline_file(pcb_path)
+        pinned = gate.pin_baseline_file(pcb_path)
+        return output_detail.limited(pinned, project=Path(pcb_path).parent, keep=("baseline_path", "rules_digest", "dru_sha256"),
+                                     retry="the file at baseline_path holds every pinned key")
 
     _gate_every_toolset_tool(mcp, gate_state)
 
@@ -992,7 +1006,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "manufacturing",
-            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers, and KiKit panelization -- exporting checks nothing: only verify_board gives a verdict; run_pre_order_check bundles the checks before an order in one call",
+            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers -- exporting checks nothing: only verify_board gives a verdict; run_pre_order_check bundles the checks before an order in one call",
             manufacturing_toolset.build,
         )
 
@@ -1003,7 +1017,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement, ratsnest queries, and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
+            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
             routing_toolset.build,
         )
 
@@ -1016,17 +1030,6 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
             "copilot",
             "Live copilot mode: connect to a running KiCad GUI over its IPC API, read live board/schematic state and the human's current selection, and apply small reviewed changes into their session -- fails closed rather than editing files behind an open editor",
             copilot_toolset.build,
-        )
-
-    try:
-        from boardproof.toolsets import simulation as simulation_toolset
-    except ImportError:
-        pass
-    else:
-        registry.register(
-            "simulation",
-            "SPICE netlist export (real kicad-cli) and headless ngspice simulation (DC/transient/AC), e.g. verifying an RC filter's cutoff frequency before layout",
-            simulation_toolset.build,
         )
 
 

@@ -1,4 +1,4 @@
-"""Routing toolset: track/via placement, ratsnest queries, and a
+"""Routing toolset: track/via placement and a
 Freerouting-backed autorouting proposal/confirm checkpoint.
 
 See archived backlog "Phase 4 -- Routing" (P4-01, P4-02) and docs/ARCHITECTURE.md's
@@ -70,14 +70,13 @@ unrelated ones on the simple_led fixture):
 A fourth, minor discrepancy (not fixed, reported honestly in
 tests/test_routing_toolset.py rather than papered over): after a
 confirmed route where the real `kicad-cli` DRC reports 0 unconnected
-items, `kicad_tools.schema.PCB.get_ratsnest()` (which `get_unrouted_nets`
-wraps) sometimes still reports the same nets as unrouted -- an apparent
+items, `kicad_tools.schema.PCB.get_ratsnest()` sometimes still reports the same nets as unrouted -- an apparent
 floating-point-tolerance mismatch internal to kicad_tools' own
 connectivity computation, distinct from bugs #1/#2 above. Since this
 project treats `kicad-cli`'s real DRC as the authoritative signal
 (docs/ARCHITECTURE.md), not kicad_tools' internal ratsnest, `confirm_route`
 already reports the real DRC result directly -- callers should trust
-that over a subsequent `get_unrouted_nets` call on the same board. Not
+that over a later ratsnest of the same board. Not
 investigated further or filed upstream -- P4-02 was already flagged in
 archived backlog as the hardest part of this phase; two confirmed, worked-
 around bugs was enough for one session's budget.
@@ -1688,13 +1687,12 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
 
 WRITE_NOT_VERIFIED = "write_not_verified"
 
-# The `note` of every success output whose counts can all be 0 (get_unrouted_nets,
-# confirm_route, and placement's confirm_placement_optimization and
-# confirm_remove_graphic_items): a 0 there reads like a verdict and is not one (build
+# The `note` of every success output whose counts can all be 0 (confirm_route, and
+# placement's confirm_placement_optimization and confirm_remove_graphic_items): a 0 there reads like a verdict and is not one (build
 # ticket 60). tests/test_output_gate_wording.py checks these four outputs and scans src for
 # the two keys written without a note, in the forms it lists there (not every form).
 GATE_NOTE = (
-    "A count of 0 here (drc_after, unrouted_net_count) comes from a single check, not the "
+    "A count of 0 here (drc_after) comes from a single check, not the "
     "acceptance gate, and is not a verdict on this board. Only a verify_board PASS is a "
     "verdict; run verify_board."
 )
@@ -2500,8 +2498,7 @@ def _propose_with_kicad_routing_tools(
 
 
 # ---------------------------------------------------------------------------
-# Pending route proposals -- same bounded+TTL'd pattern as
-# toolsets/sourcing.py's _PENDING_MATCHES (not literally shared code across
+# Pending route proposals -- bounded and TTL'd (not literally shared code across
 # toolsets, but the same design, per docs/ARCHITECTURE.md's dry-run+revision-token
 # mechanism: each pending proposal is (data, expires_at)).
 # ---------------------------------------------------------------------------
@@ -2772,32 +2769,6 @@ def build(mcp: MCPServer) -> list[str]:
                                    net_differences=check["net_differences"], **report, **frame, look=_track_edit.LOOK_NOTE)
 
         return {"status": "complete", "added": added, "errors": errors, **report, **frame, **({"look": _track_edit.LOOK_NOTE} if added else {})}
-
-    def get_unrouted_nets(pcb_path: str) -> dict:
-        """Report every net that still needs routing, via the board's real
-        ratsnest -- the direct answer to "what's left to route", as
-        structured data rather than a rendered image.
-        """
-        path = Path(pcb_path)
-        if not path.is_file():
-            return _incomplete(f"file not found: {pcb_path}")
-        try:
-
-            board = write_layer.load_pcb(path)
-            ratsnest = board.get_ratsnest()
-            status = board.routing_status()
-        except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
-            return _incomplete(f"could not compute ratsnest: {exc}")
-        return {
-            "status": "complete",
-            "unrouted_net_count": len(ratsnest),
-            "unrouted_nets": ratsnest,
-            "segment_count": status.get("segments", 0),
-            "via_count": status.get("vias", 0),
-            "trace_length_mm": status.get("trace_length_mm", 0.0),
-            "unrouted_pads": [list(p) for p in status.get("unrouted_pads", [])],
-            "note": GATE_NOTE,
-        }
 
     def propose_route_with_freerouting(pcb_path: str, max_passes: int = 10, timeout_seconds: int = 300,
                                        java_path: str | None = None) -> dict:
@@ -3198,7 +3169,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_route(pcb_path: str, revision_token: str, acknowledge_router_flags: bool = False) -> dict:
         """Apply a previously-proposed autoroute result. Consumes the
         token -- a second confirm with the same token fails rather than
-        re-applying, same pattern as sourcing.py's confirm_component_match.
+        re-applying.
         Runs the real pcb_run_drc against the result before returning, so
         the caller immediately knows whether the applied routing is
         actually clean, not just "some traces got added".
@@ -3342,15 +3313,6 @@ def build(mcp: MCPServer) -> list[str]:
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        get_unrouted_nets,
-        description=(
-            "List the nets kicad_tools' ratsnest still shows as needing routing, as structured data: "
-            "a planning aid for what is left to route. It is kicad_tools' own ratsnest, not kicad-cli, "
-            "so an empty list proves nothing; only a verify_board PASS may be reported as routed or done."
-        ),
-        annotations=dict(_READ_ONLY_LOCAL),
     )
     mcp.add_tool(
         propose_route_with_freerouting,
@@ -4142,7 +4104,6 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_guided_route",
         "confirm_guided_route",
         "add_traces",
-        "get_unrouted_nets",
         "propose_route_with_freerouting",
         "confirm_route",
         "propose_route_with_retry",
