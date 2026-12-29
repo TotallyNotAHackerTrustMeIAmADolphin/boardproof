@@ -1258,13 +1258,14 @@ def test_an_error_on_the_stored_fill_alone_is_refused(tmp_path: Path, monkeypatc
     assert "DRC clearance" in [m["item"] for m in prop["mismatches"]], prop  # the refill retreats and shows none
 
 
-def test_two_vias_of_one_path_keep_their_drill_spacing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("waypoints", [[], [[10, 10]]], ids=["one_leg", "two_legs"])
+def test_two_vias_of_one_path_keep_their_drill_spacing(tmp_path: Path, waypoints: list) -> None:
     wall = _area(1, [(9.95, 0.5, 10.05, 19.5)], tracks="not_allowed", layers='"F.Cu"')
     window = _area(2, [(0.5, 0.5, 9.0, 19.5), (11.0, 0.5, 19.5, 19.5)], tracks="not_allowed", layers='"B.Cu"')
     pro = _default_pro()
     pro["board"]["design_settings"]["rules"]["min_hole_to_hole"] = 3.0  # further apart than the B.Cu window is wide
     pcb = make_board(tmp_path, pro=pro, extra_nodes=(wall, window))
-    with_window = [{**_F_ROUTE, "layers": ["F.Cu", "B.Cu"]}]
+    with_window = [{**_F_ROUTE, "layers": ["F.Cu", "B.Cu"], "waypoints": waypoints}]
     prop = gr.propose_guided_route(pcb, with_window, grid_mm=0.25, output_dir=tmp_path / "out")
     assert prop["status"] == "proposed", prop
     done = gr.confirm_guided_route(pcb, prop["revision_token"])

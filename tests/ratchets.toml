@@ -3849,7 +3849,7 @@ path = "cross-checked"
 note = "Issue 489: shifts page-coordinate trace and via specs to board-local for kicad_tools' PCB.add_trace / PCB.add_via (the add_traces write path); _verify_written reloads the saved file and cross-checks every raw (start)/(end)/(at) token against the intended page coordinates."
 
 [read_only_tool_writes.propose_guided_route]
-reason = "Issue 489: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; _write_plan writes the planned copper into the second copy through the add_traces write path and write_layer.save_pcb) to run read-back verification, check_changed_copper, and two kicad-cli DRC runs on the stored fill; the directory is removed when the call ends and the board's own files are never written (tests/test_guided_route.py::test_simple_single_net_propose_and_confirm checks the original bytes are unchanged)."
+reason = "Issue 489: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; _write_plan writes the planned copper into the second copy through the add_traces write path and write_layer.save_pcb) to run read-back verification, check_changed_copper, and kicad-cli DRC runs before and after on the stored and, where the board has a zone, the refilled fill; the directory is removed when the call ends and the board's own files are never written (tests/test_guided_route.py::test_simple_single_net_propose_and_confirm checks the original bytes are unchanged)."
 reaches = [
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",
@@ -3868,7 +3868,7 @@ self_check = "reload-verify"
 proof = [
     "tests/test_guided_route.py::test_self_check_fires_on_corrupted_write",
 ]
-note = "Issue 489: writes the planned segments and vias through the add_traces write path (board.add_trace / board.add_via + write_layer.save_pcb) into a scratch revision directory, reloads the raw S-expressions with _verify_written, runs check_changed_copper on the new copper and a kicad-cli DRC on the stored fill (no opened unconnected pair, no new error-level finding, start/end pad joined) before checkpoint.build_revision moves the revision into place."
+note = "Issue 489: writes the planned segments and vias through the add_traces write path (board.add_trace / board.add_via + write_layer.save_pcb) into a scratch revision directory, reloads the raw S-expressions with _verify_written, runs check_changed_copper on the new copper and kicad-cli DRC on the stored and the refilled fill (no opened unconnected pair, no new finding of any severity it judges, start/end pad joined) before checkpoint.build_revision moves the revision into place."
 
 [[test_kicad_write]]
 file = "test_guided_route.py"
