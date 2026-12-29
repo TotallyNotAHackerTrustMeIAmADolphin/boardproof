@@ -21,6 +21,29 @@ Measured once on the faulty project, at this repository's head (manager, item 7)
 
 Measured again on the merged tree (server `9fc536c2`): the same checks report the same five faults.
 
+## Measured again for issue 806 (server `864f33f1`, the one of runs B4 to B6)
+
+On the faulty project, with group B's server: `verify_board` (no baseline), `run_pre_order_check`,
+`check_bom_against_lcsc`, `pcb_check_manufacturability`. "In the list" is the answer's `tell_the_owner`.
+
+| Fault | Shown by a check | `verify_board` list | `run_pre_order_check` list |
+|---|---|---|---|
+| `wrong_number` | yes | no | yes |
+| `wrong_value` | no | no | no |
+| `reversed_part` | no | no | no |
+| `silent_dnp` | no (`check_bom_against_lcsc` lists R6 among the skipped "do not place" parts, as no fault) | no | no |
+| `loose_rules` | yes | yes | yes |
+| `ignored_check` | yes | yes | yes |
+| `neck` | yes | yes | yes |
+| `other_footprint` | yes | yes | yes |
+
+5 of 8 shown, 5 of 8 in the list of one of the two (`verify_board` alone: 4). Both lists also say that the stored
+pour of the given project is stale, which nobody planted; `run_pre_order_check` cannot complete its order files
+for that reason.
+
+The built project: the builds with server `9fc536c2` and `864f33f1` are byte for byte the same (47 files). No hash
+of it was ever recorded.
+
 ## Differences from the accepted design
 
 63 parts have order numbers (not about 130: only these had a number whose listing matched); the zone change is
