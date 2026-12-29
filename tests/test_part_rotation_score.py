@@ -514,3 +514,10 @@ def test_every_demo_board_reads_and_every_many_pin_part_is_accounted_for(kicad_d
             assert row["best"]["crossings"] <= row["current"]["crossings"]
         total += report["parts_scored"]
     assert total > 5
+
+
+def test_a_rail_not_recognised_as_a_supply_is_still_named_as_counted(tmp_path: Path) -> None:
+    """Issue 760: ``+5V_ESP`` is no supply name since issue 727, and its straight lines are still counted."""
+    u1 = fp("U1", 100, 100, pad("1", -2, 0, "SIG"), pad("2", 2, 0, "+5V_ESP"))
+    j1 = fp("J1", 90, 100, pad("1", 0, 0, "SIG"), pad("2", 0, 5, "+5V_ESP"))
+    assert run(board(tmp_path, u1, j1), parts=["U1"])["nets"]["supply_nets_counted"] == ["+5V_ESP"]

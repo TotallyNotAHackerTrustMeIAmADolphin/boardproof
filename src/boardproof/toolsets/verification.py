@@ -1464,7 +1464,8 @@ def build(mcp: MCPServer) -> list[str]:
         and different_side when no supply pin of its net is on its side. Rows come worst first (with detail=true: offset, limit up to 2000;
         summary counts cover all pages). Each supply pad of a capacitor is judged on its own net (a capacitor between +5V and +3V3
         gives two rows). skipped names, never drops: capacitors with no supply pin on their net, with both pads on one net, a
-        duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.
+        duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net, and a
+        capacitor with no supply pad but a net that starts with a voltage and is not recognised as a supply (supply_not_recognised).
         summary has NO pass word: all_checked_within_bound is true only when something was checked and every checked supply pad met
         the bound; coverage_complete is false whenever nothing was checked, anything was skipped, a shared net was left
         unclassified or any footprint on a supply net was left out by the reference rule
@@ -2052,7 +2053,8 @@ def build(mcp: MCPServer) -> list[str]:
         reached before this path was measured, or the worker ended early), unknown (one side is not measured:
         not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
         time_limit_s (5 to 3600, default 120) counts for the whole call, the refills included. When it is reached, the paths
-        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
+        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons
+        (reached before the pad pairs are known: paths is empty and incomplete_reasons says so).
         place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
         break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
         copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,

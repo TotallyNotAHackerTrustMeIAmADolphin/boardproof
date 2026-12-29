@@ -19,6 +19,7 @@ import pytest
 
 from boardproof import decoupling_check as dc
 from boardproof import raw_geometry, write_layer
+from tests import test_copper_width as w
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
@@ -594,10 +595,25 @@ def test_voltage_with_rail_suffix_is_a_supply(net: str) -> None:
     "5V_RESET", "3V3_RST", "5V_SENSE", "3V3_STAT", "5V_FAULT", "3V3_INT", "5V_ALERT",
     "12V_BOOT", "12V_FB", "12V_MODE1", "12V_PHASE", "12V_SW", "3V3_FB", "3V3_SW",
     "3V3_SCL", "3V3_SDA", "5V_CTRL", "3V3_SHDN", "5V_VALID", "3V3_READY",
-    "5VPG", "3V3EN", "/DCDC/12V_FB", "/DCDC/20V_EN", "3V3_CUSTOM_RAIL",
+    "5VPG", "3V3EN", "/DCDC/12V_FB", "/DCDC/20V_EN", "3V3_CUSTOM_RAIL", "12V_ADC", "5V_DAC", "3V3_ADC1",
 ])
 def test_voltage_signal_or_unknown_suffix_is_not_a_supply(net: str) -> None:
     assert dc.classify_net(net, set(), True) == ("other", "")
+
+
+@pytest.mark.parametrize("net", ["+5V_ESP", "/pwr/3V3_CUSTOM", "12V_ADC"])
+def test_a_capacitor_on_an_unrecognised_voltage_name_without_an_ic_pin_is_named(tmp_path: Path, net: str) -> None:
+    """Issue 760: before issue 727 such a capacitor was skipped by name; it must not fall out of the report."""
+    def cap(ref: str, x: float, supply: str) -> str:
+        return (f'(footprint "t:c" (layer "F.Cu") {w.uid()} (at {x} 80) (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS") {w.uid()}) '
+                f'(pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu") (net 2 "{supply}") {w.uid()}) '
+                f'(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net 3 "GND") {w.uid()}))')
+
+    pcb = w.board(tmp_path, w.smd("U1", 100, 90), cap("C1", 100, "VCC"), cap("C2", 110, net))
+    report = dc.check_decoupling_placement(pcb)
+    assert report["skipped"] == [{"reference": "C2", "reason": "supply_not_recognised", "nets": [net]}]
+    assert report["summary"]["coverage_complete"] is False
+    assert dc.check_decoupling_placement(pcb, use_name_patterns=False, power_nets=["VCC"])["skipped"] == []
 
 
 def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:

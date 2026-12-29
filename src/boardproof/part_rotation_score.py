@@ -31,7 +31,7 @@ import shapely
 from shapely.geometry import Polygon
 
 from boardproof import alignment_offsets, edge_loops, output_detail, raw_geometry, spec_check, write_layer
-from boardproof.decoupling_check import classify_net
+from boardproof.decoupling_check import classify_net, is_voltage_name
 
 MANY_PINS = 16  # connected pads that make a part "many-pin" when the caller names none
 MAX_ROTATIONS = 36
@@ -475,7 +475,7 @@ def score_part_rotations(
             "joined_by_zone": [{"net": n, "pads": len(board.nets[n].pads), "connections_left": left[n]}
                                for n in sorted(left) if left[n] < len(board.nets[n].pads) - 1],
             "supply_nets_counted": sorted(n for n in left if left[n] == len(board.nets[n].pads) - 1
-                                          and board.kinds[n] != "other"),
+                                          and (board.kinds[n] != "other" or is_voltage_name(n))),
             "footprints_with_unread_zones": sorted(board.footprint_zones),
         },
         "measure": "minimum spanning tree per net over copper pad centres (raw (at) plus drill offset), per pose",

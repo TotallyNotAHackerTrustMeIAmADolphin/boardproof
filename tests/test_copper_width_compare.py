@@ -446,3 +446,39 @@ def test_not_calculated_is_shown_when_detail_is_false() -> None:
     )
     assert report["status"] == "incomplete"
     assert [r["change"] for r in report["paths"]] == ["not_calculated"]
+
+
+def test_a_partial_answer_keeps_what_near_could_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    row = {"net": "VCC", "pads": ["J1.1", "J2.1"], "change": "narrower", "before_mm": 2.0, "after_mm": 1.0, "difference_mm": -1.0, "near": []}
+    meta = json.dumps({"meta": {"jobs": [["VCC", "J1.1", "J2.1"], ["VCC", "J1.1", "J3.1"]], "unnamed": [], "reasons": {}}})
+    first = json.dumps({"path": 0, "row": row, "pair_reasons": [], "unread": ["after: zone z: unreadable"]})
+    report, _took = _limited_worker(tmp_path, monkeypatch, "time.sleep(60)", limit=1.0, lines=[meta, first])
+    assert report["near_not_read"] == ["after: zone z: unreadable"]
+
+
+def test_the_worker_passes_pads_tolerance_and_detail_on(tmp_path: Path) -> None:
+    ends = (*ENDS, smd("J3", 110, 90))
+    tracks = (seg((100, 80), (120, 80), 2.0), seg((110, 80), (110, 90), 1.0))
+    one, two = board(tmp_path / "b", *ends, *tracks), board(tmp_path / "a", *ends, *tracks)
+    kwargs = {"pads": ["J1.1", "J2.1"], "tolerance_mm": 0.2, "resolution_mm": 0.05, "detail": True}
+    here = cmp.compare_copper_width(one, two, ["VCC"], **kwargs)
+    there = cmp.compare_copper_width(one, two, ["VCC"], time_limit_s=100, **kwargs)
+    assert here["parameters"].pop("time_limit_s") is None and there["parameters"].pop("time_limit_s") == 100
+    assert there == here and len(there["paths"]) == 1
+
+
+def test_each_finished_path_hands_over_what_near_could_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Unreadable(cmp._Surroundings):
+        def __init__(self, root: object) -> None:
+            super().__init__(root)
+            self.unread.append("item x")
+
+    monkeypatch.setattr(cmp, "_Surroundings", Unreadable)
+    before = board(tmp_path / "b", *ENDS, seg((100, 80), (120, 80), 2.0))
+    after = board(tmp_path / "a", *ENDS, seg((100, 80), (120, 80), 1.0))
+    parts: list[dict] = []
+    cmp.calculate({"before_pcb_path": str(before), "after_pcb_path": str(after), "nets": ["VCC"], "pads": None,
+                   "tolerance_mm": 0.05, "resolution_mm": 0.05, "detail": False}, parts.append)
+    assert parts[-1]["unread"] == ["before: item x", "after: item x"]

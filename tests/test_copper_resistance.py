@@ -167,6 +167,14 @@ def test_a_straight_track_with_its_loss_and_equivalent_width(tmp_path: Path) -> 
     assert pcb.read_bytes() == before
 
 
+def test_a_thin_track_at_7_degrees_is_measured_through_the_tool(tmp_path: Path) -> None:
+    """Issue 742, the board it reports: 0.1 mm x 20 mm between 0.1 mm pads; 98 mOhm = 19.9 mm / (0.1 mm x 35 um x copper)."""
+    x, y = round(100 + 20 * math.cos(math.radians(7)), 6), round(75 + 20 * math.sin(math.radians(7)), 6)
+    pcb = board(tmp_path, smd("J1", 100, 75, (0.1, 0.1)), smd("J2", x, y, (0.1, 0.1)), seg((100, 75), (x, y), 0.1))
+    path = only(ask(pcb, copper_um=35.0, current=1.0))
+    assert path["status"] == "measured" and path["resistance_mohm"] == pytest.approx(98.0, rel=0.03)
+
+
 def test_parallel_strips_add_up(tmp_path: Path) -> None:
     tall = (smd("J1", 100, 80, (2, 6)), smd("J2", 120, 80, (2, 6)))
     pcb = board(tmp_path, *tall, seg((100, 78), (120, 78), 1.0), seg((100, 82), (120, 82), 0.5))

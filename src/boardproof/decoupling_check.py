@@ -11,7 +11,8 @@ How nets are classified (``classification`` in the result):
   * ground net: the last path segment of the net name matches GND, AGND, DGND, PGND ..., VSS ...;
   * supply net: the caller named it in ``power_nets`` (basis ``caller``), or (unless ``use_name_patterns`` is false)
     its last path segment matches one of ``POWER_NAME_PATTERNS`` (basis ``name_pattern: <regex>``): a voltage
-    such as +3V3, +5V, 12V, +1V8, or VCC, VDD, VBUS, VBAT, VIN with an optional suffix;
+    such as +3V3, +5V, 12V, +1V8 (with a suffix only of the rail form, see ``_VOLTAGE_RAIL_SUFFIX``), or VCC, VDD, VBUS,
+    VBAT, VIN with an optional suffix; a capacitor left without a supply pad on another voltage name is skipped by name;
   * any other net that a capacitor pad and an IC pad share is listed under ``unclassified_shared_nets`` and NOT
     checked: pass it in ``power_nets`` to check it.
 An IC is a footprint whose reference matches ``U<digits>`` and a capacitor one matching ``C<digits>`` (the caller
@@ -36,11 +37,12 @@ DEFAULT_LIMIT = 200
 MAX_LIMIT = 2000
 
 # A voltage rail name may carry a single domain letter (+3V3A, 3V3D) or an underscore plus a rail-domain suffix
-# (+5V_USB, 3V3_ANA, +3V3_AON). Signals such as 3V3_EN, 5V_PGOOD or 12V_FB are not matched (fail closed: pass power_nets).
+# (+5V_USB, 3V3_ANA, +3V3_AON). Signals such as 3V3_EN, 5V_PGOOD, 12V_FB or 12V_ADC are not matched (fail closed: pass
+# power_nets).
 _VOLTAGE_RAIL_SUFFIX = (
     r"(?:[ADPSF]|_(?:[ADPSF]|ANA|ANALOG|DIG|DIGITAL|PWR|POWER|IO|USB|BUS|BAT|BATT|MCU|CPU|SOC|SOM"
     r"|CORE|SYS|AUX|AON|STBY|STB|MAIN|SEC|PRI|EXT|IN|OUT|REG|LDO|FILT|FILTERED|ISO|DRV|MOT|MOTOR"
-    r"|MEM|DDR|SRAM|FLASH|LED|LCD|DISP|ADC|DAC|PLL|RF|WIFI|BLE|GPS|LTE|CELL|CAN|ETH|SD|FMC|M2"
+    r"|MEM|DDR|SRAM|FLASH|LED|LCD|DISP|PLL|RF|WIFI|BLE|GPS|LTE|CELL|CAN|ETH|SD|FMC|M2"
     r"|AMP|AUDIO|MIC|SPK|LOGIC|LOAD|PROT|FUSED|BKP|BACKUP|RTC|RAW|UNREG|CLEAN|HV|LV|RAIL"
     r"|VCC|VDD|AVDD|DVDD)\d*)?"
 )
@@ -48,6 +50,9 @@ POWER_NAME_PATTERNS = (
     rf"^[+-]?\d+(\.\d+)?V\d*{_VOLTAGE_RAIL_SUFFIX}$",
     r"^[ADP]?V(CC|DD|BUS|BAT|BATT|IN)\w*$",
 )
+# A voltage with any underscore suffix: too wide to treat a net as a supply, but an unrecognised one is still named
+# wherever leaving it out would read as complete (issue 760).
+VOLTAGE_NAME_PATTERN = r"^[+-]?\d+(\.\d+)?V\d*(_\w+)?$"
 GROUND_NAME_PATTERN = r"^([ADPCS]?GND\w*|VSS\w*|0V)$"
 _IC_REF = re.compile(r"^U\d+\w*$")
 _CAP_REF = re.compile(r"^C\d+\w*$")
@@ -200,6 +205,11 @@ def _last_segment(net: str) -> str:
     return net.rsplit("/", 1)[-1]
 
 
+def is_voltage_name(net: str) -> bool:
+    """Whether the name starts with a voltage, recognised as a supply or not."""
+    return re.match(VOLTAGE_NAME_PATTERN, _last_segment(net), re.IGNORECASE) is not None
+
+
 def classify_net(net: str, caller: set[str], patterns: bool) -> tuple[str, str]:
     """("ground" | "power" | "other", basis)."""
     if net in caller:
@@ -332,6 +342,15 @@ def check_decoupling_placement(
         for n, v in sorted(shared.items())
         if v["capacitors"] and v["ics"]
     ]
+
+    named = {u["net"] for u in unclassified}
+    for ref in cap_refs if use_name_patterns else []:
+        pads = by_ref[ref][1]
+        if any(net in power for _p, net, _n in pads):
+            continue
+        nets = sorted({net for _p, net, _n in pads if net and kinds[net][0] == "other" and net not in named and is_voltage_name(net)})
+        if nets:
+            skipped.append({"reference": ref, "reason": "supply_not_recognised", "nets": nets})
 
     outlines: dict[int, dict[str, PadOutline] | str] = {}  # id(pad) -> its copper, or why it is not measured
 
