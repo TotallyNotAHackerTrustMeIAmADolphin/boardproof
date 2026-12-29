@@ -836,7 +836,7 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'asked.on_board', 'math.inf'):
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2_key/score2.py', 'copper_damage', 'score.covered'):
+    ('kit_795_r2_key/score2.py', 'copper_figures', 'score.covered'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/score2.py', 'damage', 'math.dist'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
