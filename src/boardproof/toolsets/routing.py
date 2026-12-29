@@ -1122,8 +1122,8 @@ def offline_jvm():
     HTTP proxy on a port that is bound here and never listens refuses the request. Freerouting copies
     ``NO_PROXY`` over ``http.nonProxyHosts`` whatever the command line says, and ``_JAVA_OPTIONS`` overrides the
     command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` and no ``FREEROUTING__*``
-    setting. ``dropped`` names the last two kinds where the caller had set them; a run's result, or the message
-    of its failure, carries the names."""
+    setting. ``dropped`` names the last two kinds where the caller had set them; a run's result carries the names,
+    and so does the message of a ``FreeroutingError`` or of a ``KicadSpecctraError`` from the session import."""
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]
