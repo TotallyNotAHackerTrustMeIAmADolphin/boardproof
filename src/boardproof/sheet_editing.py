@@ -1149,6 +1149,8 @@ class Outcome:
     preview_nets: bool = False                             # add the net change (``net_change``) to the result as ``nets`` (issue 124)
     post_netlist: Any = None                               # (components of the staged netlist) -> None, raises to refuse (issue 120)
     keep_classes: bool = False                             # a net whose class changes counts as a change of connectivity (issue 523)
+    classes_judged: bool = False                           # the tool judges the net classes itself (rename_sheet, issue 701)
+    judge_before: dict | None = None                       # set by compare: the old netlist with the new pin numbers (replace_symbols)
     lib_added: set[str] = field(default_factory=set)       # names of lib_symbols entries the call added on purpose (issue 112)
     lib_removed: set[str] = field(default_factory=set)     # names of lib_symbols entries the call dropped on purpose
     lib_changed: set[str] = field(default_factory=set)     # names of lib_symbols entries the call rewrote in place on purpose (issue 115)
@@ -1358,6 +1360,10 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
                 raise SheetAuthoringError(exc.code, told.show(str(exc)), **told.show(exc.details)) from exc
         if outcome.keep_classes:
             changes = [*changes, *class_changes(captured["net_classes"], capture["net_classes"])]
+        lost, report = [], {}
+        if not outcome.classes_judged:
+            lost, report = _judge_classes(tree, outcome, told, (before, captured["net_classes"]), (after, capture["net_classes"]))
+            result.update(report)
         result["connectivity"] = {"nets_before": len(before), "nets_after": len(after), "changed": bool(changes),
                                   "changes": _bounded(changes)}
         if outcome.preview_nets and told:
@@ -1367,7 +1373,12 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
                 "connectivity_changed",
                 f"the change would alter connectivity ({len(changes)} change(s), first: {changes[0]}); nothing was written. "
                 "Check the list, then repeat with allow_connectivity_change true if it is meant.",
-                connectivity=result["connectivity"], **{k: v for k, v in outcome.report.items() if k in ("would_delete", "would_move", "warnings")})
+                connectivity=result["connectivity"], **report,
+                **{k: v for k, v in outcome.report.items() if k in ("would_delete", "would_move", "warnings")})
+        if lost and not allow:  # nobody asked for it: no change of connectivity was allowed (issue 777)
+            from boardproof import sheet_rename
+
+            raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
     if dry_run:
         return result
     if outcome.no_change:
@@ -1384,6 +1395,27 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
     if normalised:
         result["layout_normalised"], result["normalised_lines"] = True, normalised
     return result
+
+
+def _judge_classes(tree: sheet_tree.SheetTree, outcome: Outcome, told: Told | None, before: tuple[dict, dict],
+                   after: tuple[dict, dict]) -> tuple[list[dict], dict[str, Any]]:
+    """The one judgement of the net classes for every tool of this pipeline (issue 777, ``sheet_rename.follow_classes``):
+    the changes, and the keys of the answer. ``before`` and ``after``: (netlist, classes) of the project."""
+    from boardproof import sheet_rename
+
+    sides = []
+    for names, classes in (before, after):
+        side = sheet_rename._Nets(names)
+        side.classes = classes
+        sides.append(side)
+    if told is None:  # the pins cannot be told apart
+        if all(c == "Default" for side in sides for c in side.classes.values()) and not sheet_rename.may_have_classes(tree):
+            return [], {}
+        return [], sheet_rename.not_compared("the pins of the netlists cannot be told apart")
+    removed = told.gone(outcome.deleted) if told.renamed else outcome.removed_refs
+    pins = sheet_rename.told_pins(told, outcome.judge_before if outcome.judge_before is not None else told.nets[0], told.nets[1])
+    lost, condition = sheet_rename.follow_classes(tree, *sides, removed=removed, pins=pins)
+    return lost, sheet_rename.class_report(lost, condition)
 
 
 # --------------------------------------------------------------------------- deletes
@@ -2774,6 +2806,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             numbers = {(ref, pin): (ref, pin + _DROPPED if by_ref[ref][_bare(pin)] is None else by_ref[ref][_bare(pin)])
                        for nodes in before.values() for ref, pin in nodes if _bare(pin) in by_ref.get(ref, {})}
             renumbered = _renumber(before, numbers)
+            outcome.judge_before = renumbered
             moved = _moved_pins(renumbered, after)
             moved_pins.update(moved, sheet.told.show(sorted(moved)) if sheet.told else ())
             return [*extras, *compare_nets(renumbered, after, removed)]

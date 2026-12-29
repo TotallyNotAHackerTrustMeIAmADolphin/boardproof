@@ -271,6 +271,10 @@ def _assigns(data: Any) -> bool:
     return bool(isinstance(settings, dict) and settings.get("netclass_assignments"))
 
 
+class _Split(set):
+    """The names that hold the pins of one net after an edit that split it."""
+
+
 def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_before: Any, data_after: Any) -> list[dict[str, Any]]:
     """Every net whose class is not proven to be the same under its name after the rename. ``mapping``: old name ->
     new name, or the set of the names it may have; a net it does not name keeps its name."""
@@ -300,11 +304,13 @@ def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_be
             continue
         change: dict[str, Any] = {"net": name, "new_name": new, "old_class": old_class, "new_class": new_class}
         if name in unsure:
-            kind = (new, old_class, new_class, str(old_entry), str(new_entry))
+            split = isinstance(mapping[name], _Split)
+            kind = (name if split else None, new, old_class, new_class, str(old_entry), str(new_entry))
             if kind in listed:
                 continue
             listed.add(kind)
-            change["note"] = "several nets had the same pins before, so which of them this is cannot be told"
+            change["note"] = ("the net is split; some of its pins are under new_name now" if split
+                              else "several nets had the same pins before, so which of them this is cannot be told")
         if bus:
             change["note"] = "a bus group or vector in the old name: an assignment of one of its members is not judged"
         if old_entry != new_entry:
@@ -345,6 +351,144 @@ def judge_net_rules(mapping: dict[str, Any], before: _Nets, after: _Nets, data_b
             net_class_changes=lost[:MAX_LISTED], net_class_change_count=len(lost))
     return {"code": "net_rule_orphaned", "changes": lost[:MAX_LISTED], "count": len(lost),
             "note": "these nets change their net class; fix the rules in KiCad's board setup"}
+
+
+# --------------------------------------------------------------------------- an edit that is not a rename (issue 777)
+
+
+def may_have_classes(tree: sheet_tree.SheetTree) -> bool:
+    """False only when nothing of the project can give a net a class or hold a rule condition: no pattern, assignment or
+    net list of a class in the project file, no directive label or Netclass field on a sheet, no condition in the custom
+    rules. A project file that cannot be read may hold any of them."""
+    pro = tree.root.resolve().with_suffix(".kicad_pro")
+    if pro.is_file():
+        try:
+            data = json.loads(pro.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True
+        settings = data.get("net_settings", {}) if isinstance(data, dict) else None
+        if not isinstance(settings, dict) or settings.get("netclass_patterns") or settings.get("netclass_assignments"):
+            return True
+        classes = settings.get("classes") or []
+        if not isinstance(classes, list) or any(not isinstance(c, dict) or c.get("nets") for c in classes):
+            return True
+    dru = tree.root.resolve().with_suffix(".kicad_dru")
+    if dru.is_file() and _condition_warning(dru.read_text(encoding="utf-8", errors="replace"), dru.name):
+        return True
+    texts = (file.read_text(encoding="utf-8", errors="replace") for file in tree.files if file.is_file())
+    return any("netclass_flag" in text or '"Netclass"' in text for text in texts)
+
+
+def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, removed: set[str] = frozenset(),
+                   pins: tuple[dict, dict] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The class changes of an edit that may join, split or rename nets, and ``rules_file_not_checked``. Each net of
+    ``before`` is followed by its pins into ``after`` (``pins``: the same two netlists with every pin told apart, under
+    the same net names) and judged under every name its pins are on; the pins of the ``removed`` references are gone.
+    A net that can be followed neither by pins nor by name is listed when it had a class or an assignment."""
+    stated = [*before.classes.values(), *after.classes.values()]
+    if all(c == "Default" for c in stated) and not may_have_classes(tree):
+        return [], None
+    pins_before, pins_after = pins or (before, after)
+    homes: dict[tuple, set[str]] = {}
+    for name, nodes in pins_after.items():
+        for node in nodes:
+            homes.setdefault(node, set()).add(name)
+    mapping: dict[str, set[str]] = {}
+    untraced: list[str] = []
+    for name, nodes in pins_before.items():
+        if name not in before.classes:
+            raise SheetAuthoringError("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r}, "
+                                      "so the net rules cannot be checked; nothing was written")
+        kept = [n for n in nodes if n[0] not in removed]
+        if nodes and not kept:
+            continue  # its parts are deleted
+        targets = set().union(*(homes.get(n, set()) for n in kept)) or ({name} if name in after.classes else set())
+        if targets:
+            mapping[name] = targets
+        else:
+            untraced.append(name)
+    renamed = bool(untraced) or any(targets != {name} for name, targets in mapping.items())
+    if not renamed and all(before.classes[name] == after.classes.get(name) for name in mapping):
+        return [], None
+    data = _project_data(tree)
+    moved = {name: next(iter(t)) if len(t) == 1 else _Split(t) for name, t in mapping.items()}
+    followed = _Nets({name: pins_before[name] for name in moved})
+    followed.classes = before.classes
+    lost = _class_changes(moved, followed, after, data, data)
+    lost += [{"net": name, "new_name": None, "old_class": before.classes[name], "new_class": None,
+              "note": "neither the name nor the pins can be followed into the netlist after the edit"}
+             for name in sorted(untraced) if before.classes[name] != "Default" or _assigned(data, name) is not None]
+    dru = tree.root.resolve().with_suffix(".kicad_dru")
+    text = dru.read_text(encoding="utf-8", errors="replace") if renamed and dru.is_file() else ""
+    return lost, _condition_warning(text, dru.name)
+
+
+def class_report(lost: list[dict[str, Any]], condition: dict[str, Any] | None) -> dict[str, Any]:
+    """The keys a tool adds to its answer for what ``follow_classes`` found, {} when it found nothing."""
+    out: dict[str, Any] = {}
+    if lost:
+        out.update(net_class_changes=lost[:MAX_LISTED], net_class_change_count=len(lost),
+                   net_class_note="these nets, or some of their pins, change their net class; check the rules in KiCad's board setup")
+    if condition:
+        out["net_rules_not_checked"] = condition
+    return out
+
+
+def orphan_refusal_text(lost: list[dict[str, Any]]) -> str:
+    return (f"{len(lost)} net(s), or some of their pins, would not keep their net class: "
+            f"{'; '.join(_change_text(c) for c in _first(lost))}. Change the net class rules in KiCad's board setup first"
+            " or, where this tool has allow_connectivity_change, repeat with it true; nothing was written")
+
+
+def not_compared(reason: str) -> dict[str, Any]:
+    return {"net_classes_checked": False, "net_class_note": f"the net classes were not compared: {reason}"}
+
+
+def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before: tuple[dict, list[dict], dict[str, str]],
+                   after: tuple[dict, list[dict], dict[str, str]]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """``follow_classes`` for two exports ``(nets, components, classes)`` of the project, the second with the sheets
+    ``changed``. Pins are told apart first; netlists that cannot do that raise ``net_rules_unproven``."""
+    nets = []
+    for names, _components, classes in (before, after):
+        side = _Nets(names)
+        side.classes = classes
+        nets.append(side)
+    try:
+        told = se.tell_apart(tree, [({}, before[0], before[1]), (changed, after[0], after[1])])
+    except se.Unverifiable as exc:
+        if all(c == "Default" for side in nets for c in side.classes.values()) and not may_have_classes(tree):
+            return [], None
+        raise SheetAuthoringError("net_rules_unproven", f"the net classes cannot be compared: {exc}; nothing was written") from exc
+    return follow_classes(tree, *nets, pins=told_pins(told, told.nets[0], told.nets[1]))
+
+
+def told_pins(told: se.Told, before: dict, after: dict) -> tuple[dict, dict]:
+    """``before`` and ``after`` of ``told`` under the project's net names, which the classes are stated under."""
+    out: list[dict] = []
+    for nets in (before, after):
+        shown = {told.show(name): nodes for name, nodes in nets.items()}
+        if len(shown) != len(nets):
+            raise SheetAuthoringError("net_rules_unproven", "two nets have one name once the references are told apart, so the net "
+                                      "classes cannot be compared; nothing was written")
+        out.append(shown)
+    return out[0], out[1]
+
+
+def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """``follow_classes`` for a tool that exports no netlist of the project itself: nothing is exported for a project
+    that ``may_have_classes`` rules out."""
+    if not may_have_classes(tree):
+        return [], None
+    sides = []
+    for replace in (None, changed):
+        nets, components = _nets_and_components(tree, replace)
+        sides.append((nets, components, nets.classes))
+    return compare_copies(tree, changed, *sides)
+
+
+def names_a_net_by_variable(tree: sheet_tree.SheetTree) -> bool:
+    """Whether a text that can name a net holds a variable, so that a change of a field can rename the net."""
+    return any("${" in text for file in tree.files for text in se._net_naming_texts(sheet_tree.parsed_sheet(tree, file)))
 
 
 OVERRIDE_HINT = "Change the rules first, or repeat with allow_orphaned_net_rules true to rename anyway; "

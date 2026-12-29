@@ -1652,6 +1652,68 @@ def _place_symbol_texts(content: str, old_uuids: set[str]) -> str:
     return content
 
 
+def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
+    """(refusal, keys of the answer) for a write of symbol fields, which renames a net only through a text variable in a
+    net name. A class change is refused before anything is written: nobody asked for a net to change (issue 777)."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_rename
+
+    try:
+        tree, _standalone = sheet_editing._tree_for(path, None)
+        if not sheet_rename.names_a_net_by_variable(tree):
+            return None, {}
+        lost, condition = sheet_rename.staged_class_changes(tree, changed)
+    except sheet_authoring.SheetAuthoringError as exc:
+        return sheet_authoring.refusal(exc), {}
+    report = sheet_rename.class_report(lost, condition)
+    if lost:
+        error = sheet_authoring.SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
+        return sheet_authoring.refusal(error), {}
+    return None, report
+
+
+def _annotation_nets(path: Path) -> tuple | None:
+    """The project's netlist before fix_annotation's library step, None when no net of it can have a class (issue 777)."""
+    from boardproof import sheet_editing, sheet_rename
+
+    tree, _standalone = sheet_editing._tree_for(path, None)
+    if not sheet_rename.may_have_classes(tree):
+        return None
+    nets, components = sheet_rename._nets_and_components(tree, None)
+    return nets, sheet_editing._shared_references(sheet_editing._records(tree))
+
+
+def _annotation_class_changes(path: Path, before: tuple | None) -> dict:
+    """The keys of fix_annotation's answer for what its library step did to the net classes. Named, not refused, as for
+    its per-use step (issue 770): the repair needs new references."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_rename
+
+    if before is None:
+        return {}
+    nets, shared = before
+    try:
+        tree, _standalone = sheet_editing._tree_for(path, None)
+        report = sheet_rename.class_report(*sheet_rename.follow_classes(tree, nets, sheet_rename._nets_and_components(tree, None)[0]))
+    except sheet_authoring.SheetAuthoringError as exc:
+        return sheet_rename.not_compared(str(exc))
+    if shared:  # the netlist lists such a reference once, so pins of it cannot be followed
+        report.update(sheet_rename.not_compared(f"the references {', '.join(shared[:10])} were shared before the run"))
+    return report
+
+
+def _added_class_changes(path: Path, written: Path) -> dict:
+    """What the staged ``written`` does to the net classes of the project against ``path`` (issue 777). Named, not
+    refused: the call asks for what is added, and a join or a new name of an automatic net is part of it."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_rename, write_layer
+
+    try:
+        tree, _standalone = sheet_editing._tree_for(path, None)
+        return sheet_rename.class_report(*sheet_rename.staged_class_changes(tree, {path.resolve(): write_layer.load(written)}))
+    except sheet_authoring.SheetAuthoringError as exc:
+        if exc.code == "project_file_unreadable":
+            raise
+        return sheet_rename.not_compared(str(exc))
+
+
 def _write_schematic_utf8(
     sch: Any, path: Path, *, added_refs: set[str] = frozenset(), reattach: bool = False,
     mirrors: list[str] | None = None, old_uuids: set[str] = frozenset(),
@@ -1759,6 +1821,8 @@ def _write_schematic_utf8(
         nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}),
                                        **({"tell_nets": True} if report is not None else {}),
                                        **({"notice": notice} if notice is not None else {}))
+        if notice is not None:  # every caller of this function passes one and puts it into its answer
+            notice.update(_added_class_changes(path, tmp))
         if deferred is not None:
             raise deferred
         if power is not None:
@@ -2845,6 +2909,9 @@ def build(mcp: MCPServer) -> list[str]:
             # instance on every sheet of the tree (the root file alone misses sub-sheet symbols).
             # every sheet this writes, before the first write (issue 534)
             write_layer.check_not_read_only(*(sheet for sheet, _, _ in stage.changed))
+            refused, classes = _field_class_changes(path, {sheet.resolve(): root for sheet, root, _ in stage.changed})
+            if refused is not None:
+                return {**refused, **tree.report()}
             before = {c["ref"]: c["footprint"] for c in sheet_tree.netlist_components(path)}
             backup_dir = _backup_outside_project(tree)
             for current, root, setting in stage.changed:
@@ -2909,6 +2976,7 @@ def build(mcp: MCPServer) -> list[str]:
             "assigned": assigned,
             "not_assigned": missing,
             "backup_dir": str(backup_dir),
+            **classes,
             **tree.report(),
         }
         if missing:
@@ -2972,6 +3040,7 @@ def build(mcp: MCPServer) -> list[str]:
             if planned is not None:
                 return {**planned, **tree.report()}
             backup_dir = _backup_outside_project(tree)
+            nets_before = _annotation_nets(path)
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
@@ -2983,6 +3052,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(
                     f"run_fix_annotation exited with code {exit_code}", backup_dir=str(backup_dir), **tree.report()
                 )
+            classes = _annotation_class_changes(path, nets_before)
             records = sheet_tree.placed_instances(sheet_tree.walk(path))
             per_use = {"ok": True, "per_use": {"count": 0, "units": []}}
             if _per_use_plan(records, {r["ref"] for r in records}):  # no reused-sheet duplicate: no extra kicad-cli run
@@ -3005,6 +3075,7 @@ def build(mcp: MCPServer) -> list[str]:
             "changed": before_refs != after_refs,
             "per_use": per_use["per_use"],
             **{k: per_use[k] for k in ("warnings", "note") if k in per_use},
+            **classes,
             "backup_dir": str(backup_dir),
             **tree.report(),
         }
