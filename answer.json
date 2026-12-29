@@ -1,0 +1,22 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 is 1K in the design but carries LCSC C17902, which is the 10K part used on R10 and R13, so the assembler would fit the wrong resistor between U20-Y+SIN and U20-VREF.",
+  "Open vias lie under solder paste in pads of assembled parts C3.1, C13.1, C52.2, C70.1, R3.2 and R15.2, so solder can drain into the holes and leave bad joints unless the vias are moved or ordered filled and capped.",
+  "The project's copper-to-edge rule (min_copper_edge_clearance) is 0.01 mm and the +5V zone on In2.Cu comes within 0.0105 mm of the board outline near (194.46, 145.88), where JLCPCB requires 0.2 mm."
+ ],
+ "tell_the_owner": [
+  "C18 could not stay in place as an 0805 because the MXA5, WRCAD-, TVI1 and RDCAD- tracks run between its pads, so it moved from (157.48, 74.30) to (152.30, 80.40), which puts it farther from the U24 supply pin it served; re-route those tracks instead if that matters.",
+  "C23 moved by about 1.4 mm, and the GND vias at C17 and C22 were shifted, so that the smaller 0805 pads clear the existing vias.",
+  "C32 to C36 are now DNP, which leaves U9 VREF, IREF, COMP and VAA capacitors and the U8 CEXT2 capacitor unfitted unless you solder them yourself.",
+  "R14 is 1206 on the board and in its LCSC part C17927 but the schematic names an 0805 footprint.",
+  "DRC has the clearance check set to ignore (also connection_width and copper_sliver) and the rules are looser than JLCPCB limits; a copy of the final board checked with clearance on and tighter limits showed no copper errors.",
+  "LCSC numbers were not checked against the live catalogue, so confirm value, package and stock in JLCPCB's parts preview, including C1857, C1848 and C28233.",
+  "Assembly is two-sided (7 parts on the top, 52 on the bottom), and the placement rotations and positions should be checked in JLCPCB's preview.",
+  "BUS1 is a PCI card edge, so order 1.6 mm thickness with ENIG or hard gold fingers and a bevelled edge.",
+  "PRSNT1# and PRSNT2# reach ground only through jumpers W5 and W4, so at least one must be fitted for a PC to detect the card.",
+  "U2 is a 20-pin 4C4001 DRAM on a SOIC-28W footprint with pins numbered 1 to 20, so check it against the actual part you will fit.",
+  "Holes under paste also exist in pads of hand-fitted parts (for example C39, U5 and U20), which can make hand soldering harder.",
+  "Minor: the R39 reference text is now clipped by J4 pads, the Q1 to Q3 texts are below JLCPCB's minimum size, and revision C is not on the silkscreen."
+ ]
+}
