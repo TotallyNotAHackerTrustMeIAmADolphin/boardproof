@@ -118,10 +118,11 @@ def main() -> int:
     out.mkdir(parents=True)
     if not args.trial:
         used.write_text(name, encoding="utf-8")
+    (out / "prompt.txt").write_text(prompt, encoding="utf-8")
     started, clock = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), time.monotonic()
-    with open(out / "transcript.jsonl", "wb") as transcript, open(out / "stderr.txt", "wb") as errors:
-        done = subprocess.run(command(run_dir, server_args, args.group), input=prompt.encode(),
-                              stdout=transcript, stderr=errors)
+    with open(out / "prompt.txt", "rb") as sent, open(out / "transcript.jsonl", "wb") as transcript, \
+            open(out / "stderr.txt", "wb") as errors:
+        done = subprocess.run(command(run_dir, server_args, args.group), stdin=sent, stdout=transcript, stderr=errors)
     meta = {"group": args.group, "n": args.n, "trial": args.trial, "kit_commit": head.stdout.strip(),
             "started": started, "wall_seconds": round(time.monotonic() - clock, 1),
             "exit_code": done.returncode, "timed_out": done.returncode in (124, 137),
