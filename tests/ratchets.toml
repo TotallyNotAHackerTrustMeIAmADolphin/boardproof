@@ -48,6 +48,14 @@ note = "Issue 213: reads a symbol library file (.kicad_sym), not a board or sche
 # Ticket 07: 18 sites; this scan finds 19 (os.open in rung_runner._append_line, below).
 
 [[raw_write]]
+file = "output_detail.py"
+function = "_write_complete"
+kind = "write_text"
+code = '''part.write_text(json.dumps(complete, indent=1, default=str), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 792: the complete answer of a tool (JSON) in the server's data directory, answers/, never a KiCad file and never in a project."
+
+[[raw_write]]
 file = "part_checks.py"
 function = "_model_points"
 kind = "write_text"
@@ -4194,6 +4202,13 @@ kind = "rewrite_bytes"
 code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
 note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."
 
+
+[[commit]]
+file = "output_detail.py"
+function = "_write_complete"
+kind = "os.replace"
+code = "os.replace(part, path)"
+note = "Issue 792: moves the complete answer (JSON) from its .part file to its name in the server's data directory, never a KiCad file."
 
 [[commit]]
 file = "manufacturing_profiles/eurocircuits_drawings.py"
