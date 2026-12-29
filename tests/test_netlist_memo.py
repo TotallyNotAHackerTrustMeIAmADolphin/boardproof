@@ -14,6 +14,7 @@ from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.ipc import discovery
 from tests import _netlist_memo as memo
+from tests._fixture_copy import copy_fixture
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_sch"
 
@@ -225,7 +226,7 @@ def test_a_changed_global_library_table_misses(tmp_path, fresh_memo, monkeypatch
     """Probe (b) of issue 756: the global table changes inside the same KICAD_CONFIG_HOME."""
     sch = _copy(tmp_path / "a")
     memo._REAL_EXPORT(sch, tmp_path / "setup.net")  # the folder to copy is set up
-    shutil.copytree(discovery._config_root() / "10.0", tmp_path / "cfg" / "10.0")
+    copy_fixture(discovery._config_root() / "10.0", tmp_path / "cfg" / "10.0")
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "cfg"))
     table = tmp_path / "cfg" / "10.0" / "sym-lib-table"
     assert "Device.kicad_sym" in _equals_a_real_export(sch, tmp_path / "a.net")
