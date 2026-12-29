@@ -235,11 +235,11 @@ Routing a real board (7 real filled zones from P3-07's pour work,
 already on the board) through `kicad_routing_tools` produced a proposal
 with 12 real shorts, including one power rail shorted directly to
 another -- correctly declined at the checkpoint, never applied. Root-
-caused by reading both backends' real obstacle/export code, then
+caused by reading the real obstacle and export code, then
 reproducing it directly (not assumed):
 
-13. **Neither backend's router ever sees filled zone copper as terrain
-   to avoid for a foreign net.** KiCadRoutingTools'
+13. **KiCadRoutingTools' router never sees filled zone copper as terrain
+   to avoid for a foreign net.** Its
    `obstacle_map.build_base_obstacle_map` -- the function that decides
    which grid cells its A* router may not enter -- stamps BGA exclusion
    boxes, other nets' existing segments/vias/pads, board-edge clearance,
@@ -251,13 +251,9 @@ reproducing it directly (not assumed):
    `pcb_data.zones` is connectivity bookkeeping for the zone's OWN net
    (`routing_common.filter_already_routed`, `check_connected`) or a soft
    steering cost near a zone's edge (`plane_fragility`), never a hard
-   block for a different net. `kicad_tools.export.dsn.
-   KiCadToDSNExporter` (the Freerouting path) is, if anything, worse: it
-   never mentions zones/pours/keepouts anywhere in its source at all
-   (`_generate_structure`/`_generate_placement`/`_generate_wiring`,
-   verified by reading all three) -- a filled zone doesn't even exist as
-   far as the DSN Freerouting receives is concerned, so it has the same
-   exposure as KRT, not a smaller one.
+   block for a different net. For the Freerouting path KiCad's own
+   exporter sends a zone's outline as a `(plane ...)`, not its stored
+   fill; whether Freerouting keeps clear of a stored fill is not measured.
 14. **Reproduced directly** (not just read): a 3-pad fixture
    (`tests/fixtures/zone_obstacle/`, built from `simple_led.kicad_pcb`
    plus a real `kicad_tools.zones.ZoneGenerator` GND pour straddling the
@@ -276,11 +272,8 @@ reproducing it directly (not assumed):
    result always carries `zone_obstacle_warning` once acknowledged).
    This is an upstream-PR candidate against KiCadRoutingTools (its
    signal obstacle map should treat other nets' zone fill the way it
-   already treats keepout rule areas) and, separately, against
-   `kicad_tools.export.dsn` (the DSN exporter should at minimum emit
-   zone outlines as a Specctra `(keepout ...)` so Freerouting can avoid
-   them) -- neither filed yet, per this project's policy of reporting a
-   finding before forking anything.
+   already treats keepout rule areas), not filed yet, per this project's
+   policy of reporting a finding before forking anything.
 
 ----------------------------------------------------------------------
 P4-09 (2026-09-13): a bare `.kicad_pcb` trial copy silently drops
@@ -1390,13 +1383,12 @@ _align_raw = raw_geometry.align_raw
 
 
 def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
-    """archived backlog P4-06: neither routing backend treats a pre-existing
-    FILLED COPPER ZONE (a pour/plane; a KiCad keepout rule area is a
-    different `Zone.keepout is not None` case and both backends DO honor
-    those) as a routing obstacle for a net other than the zone's own.
+    """archived backlog P4-06: a pre-existing FILLED COPPER ZONE (a pour/plane;
+    a KiCad keepout rule area is a different `Zone.keepout is not None` case)
+    is no routing obstacle for a net other than the zone's own in
+    KiCadRoutingTools, and is not shown to be one for Freerouting.
 
-    Confirmed by reading both backends' real obstacle/export code, then
-    reproducing it directly (never assumed):
+    Read in KRT's obstacle code and KiCad's exporter, and reproduced with KRT:
 
     * KiCadRoutingTools' `obstacle_map.build_base_obstacle_map` -- the
       function that turns board state into the grid cells its A* router
@@ -2946,17 +2938,15 @@ def build(mcp: MCPServer) -> list[str]:
         `pair_rules.pairs_not_applied`); any other rule of the file
         is listed in `pair_rules.custom_rules_not_seen`, and DRC may flag copper it forbids.
 
-        `acknowledge_unmodeled_zone_risk` (archived backlog P4-06): both backends
-        route this board's file as-is; neither treats a pre-existing FILLED
-        COPPER ZONE (a pour/plane, not a KiCad keepout rule area -- both
-        backends do honor those) as an obstacle for a net other than the
-        zone's own -- confirmed by reading KRT's `obstacle_map.
-        build_base_obstacle_map` and the earlier `kicad_tools` DSN exporter (KiCad's
-        own exporter, used since build ticket 46, sends a zone's outline as a
-        plane, not its fill; whether Freerouting then keeps clear is not
-        measured), then reproducing it directly: a
+        `acknowledge_unmodeled_zone_risk` (archived backlog P4-06):
+        KiCadRoutingTools does not treat a pre-existing FILLED COPPER ZONE (a
+        pour/plane, not a KiCad keepout rule area) as an obstacle for a net
+        other than the zone's own -- confirmed by reading its
+        `obstacle_map.build_base_obstacle_map`, then reproducing it directly: a
         LED_ANODE trace routed straight onto a pre-existing GND pour with
-        0.0mm actual clearance, a real DRC-confirmed short. This is exactly
+        0.0mm actual clearance, a real DRC-confirmed short. For Freerouting
+        KiCad's exporter sends a zone's outline as a plane, not its fill, and
+        whether Freerouting then keeps clear is not measured. This is exactly
         what produced 12 real shorts routing a real board (a real board)
         through this backend. Default False: if the board carries any
         pre-existing filled copper zone, this call refuses up front (status
@@ -3015,7 +3005,8 @@ def build(mcp: MCPServer) -> list[str]:
         # the time the result is read.
         zone_obstacle_warning = None
         if zone_report:
-            zone_names = ", ".join(f"{z['net']}/{z['layer']}" for z in zone_report["filled_zones"])
+            zone_names = ", ".join(f"{z['net']}/{'+'.join(z.get('layers') or [z['layer']])}"
+                                   for z in zone_report["filled_zones"])
             zone_obstacle_warning = (
                 f"acknowledge_unmodeled_zone_risk=True was passed with {zone_report['filled_zone_count']} "
                 f"pre-existing filled copper zone(s) on the board ({zone_names}). Neither backend can be "

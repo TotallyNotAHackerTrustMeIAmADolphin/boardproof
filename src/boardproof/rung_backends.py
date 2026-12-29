@@ -365,8 +365,8 @@ def pour_zones(board: str | Path) -> list[dict]:
 
 
 def _pour_problem(board: Path) -> str | None:
-    """Refuse a board that carries a pour with STORED fill (archived backlog P4-06: neither router
-    treats stored fill copper as an obstacle for a foreign net). A pour that is only an
+    """Refuse a board that carries a pour with STORED fill (archived backlog P4-06: KiCadRoutingTools
+    does not treat stored fill copper as an obstacle for a foreign net; not measured for Freerouting). A pour that is only an
     outline in the file (what the pour step writes: ``filled_in_file`` false) is allowed:
     there is no stored fill to be tracked through, and the gate refills before grading.
     Measured (ticket 23, KRT 0.22.0 + the real gate): routing a poured GND board produced
@@ -377,8 +377,8 @@ def _pour_problem(board: Path) -> str | None:
     if not filled:
         return None
     zones = ", ".join(f"{z['net']}/{z['layer']}" for z in filled)
-    return (f"board has {len(filled)} filled pour(s) with stored fill ({zones}); neither router "
-            "treats stored fill as an obstacle (P4-06)")
+    return (f"board has {len(filled)} filled pour(s) with stored fill ({zones}); KiCadRoutingTools does "
+            "not treat stored fill as an obstacle, and it is not measured for Freerouting (P4-06)")
 
 
 # --- KiCadRoutingTools ----------------------------------------------------------------------------
