@@ -520,6 +520,10 @@ EVALS_LAUNCHES |= {
 EVALS_RAW_WRITES |= {
     ('kit_795_key/build.py', 'steps', 'write_text', "OUT.parent / f'{OUT.name}.final'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_key/examples.py', 'guards', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_key/examples.py', 'main', 'write_text', 'bom'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'result', 'write_text', "out / 'meta.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'result', 'write_text', "out / 'transcript.jsonl'"):
@@ -536,12 +540,22 @@ EVALS_REFERENCES |= {
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/build.py', 'chain.near', 'math.dist'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_key/examples.py', 'add_rules_file.steps', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
     ('kit_795_key/examples.py', 'do_task.steps', 'shutil.copy'):
         (2, 'see EVALS_COPIES'),
+    ('kit_795_key/examples.py', 'guards', 'copy.deepcopy'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_key/examples.py', 'guards', 'shutil.copytree'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_key/examples.py', 'guards.hurt_by', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/examples.py', 'main', 'shutil.copytree'):
-        (3, 'see EVALS_COPIES'),
+        (4, 'see EVALS_COPIES'),
     ('kit_795_key/examples.py', 'main', 'tempfile.mkdtemp'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_key/examples.py', 'resave', 'subprocess.run'):
+        (1, 'see EVALS_LAUNCHES'),
     ('kit_795_key/examples.py', 'result', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_795_key/mcpc.py', '<module>', 'logging.INFO'):
@@ -578,6 +592,10 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/score.py', 'order_files', 'zipfile.is_zipfile'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_key/score.py', 'saved', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_key/score.py', 'saved', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/score.py', 'score', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),
     ('kit_795_key/score.py', 'score', 'shutil.ignore_patterns'):
@@ -586,9 +604,15 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
 }
 EVALS_COPIES |= {
+    ('kit_795_key/examples.py', 'add_rules_file.steps', 'shutil.copy', "Path(pcb).with_suffix('.kicad_dru')"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'do_task.steps', 'shutil.copy', "Path(pcb).with_suffix('.kicad_pro')"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'do_task.steps', 'shutil.copy', 'pcb'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/examples.py', 'guards', 'shutil.copytree', 'ruled'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/examples.py', 'guards', 'shutil.copytree', "scratch / 'as_given'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'main', 'shutil.copytree', "clean / 'given'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
@@ -596,9 +620,17 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'main', 'shutil.copytree', 'hurt_dir'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/examples.py', 'main', 'shutil.copytree', "hurt_dir.parent / 'done'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/examples.py', 'resave', '--save-board', "'--save-board'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/examples.py', 'result', 'shutil.copytree', "out / 'work' / 'project'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/score.py', 'drc', 'shutil.copytree', 'copy'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/score.py', 'saved', '--save-board', "'--save-board'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_key/score.py', 'saved', 'shutil.copytree', 'copy'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_key/score.py', 'score', 'shutil.copytree', "scratch / 'final'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
@@ -606,8 +638,14 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
 }
 EVALS_LAUNCHES |= {
+    ('kit_795_key/examples.py', 'resave', "argument '--save-board'", '--save-board'):
+        (1, 'the agent under test, in its own copy of the project'),
+    ('kit_795_key/examples.py', 'resave', 'subprocess.run', "['kicad-cli', 'pcb', 'drc', '--refill-zones', '--save-board', '-o', str(project.parent / 'resave.rpt'), str(project / f'{NAME}.kicad_pcb')]"):
+        (1, 'netlist export and DRC on a scratch copy'),
     ('kit_795_key/score.py', 'kicad_cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
         (1, 'netlist export and DRC on a scratch copy'),
+    ('kit_795_key/score.py', 'saved', "argument '--save-board'", '--save-board'):
+        (1, 'the agent under test, in its own copy of the project'),
 }
 
 EVALS_LAUNCH_CALLS = frozenset({

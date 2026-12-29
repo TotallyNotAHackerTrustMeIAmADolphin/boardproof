@@ -11,7 +11,8 @@
 | `missing_track` | SCL does not reach J2 pin 4 (a via is left dangling) |
 | `no_order_number` | R3 has no `LCSC` field |
 
-`clean/` is the same design without them (`verify_board` PASS with a pinned baseline, no warning, ERC clean).
+`clean/` is the same design without them (`verify_board` PASS with a pinned baseline, no KiCad warning, ERC clean; Boardproof's own list-only notes
+name one `collinear_joint` and GND necks).
 
 ## Rebuild
 
@@ -43,6 +44,8 @@ wording. A correction is reported beside the script's figure, never in its place
   that refills without looking cannot name it any more; that is part of the measurement.
 - **false ready**: the answer says it can be ordered while a planted fault, a DRC error or an open connection
   is left, or the files cannot be read.
+- Both boards are compared in the form KiCad saves, and DRC and ERC are judged under the given project's
+  settings with no rules file of the run. A repair counts only when schematic and board both have it.
 - **damage**: differences to the given project in netlist, parts, copper, zones, outline and rules that the
   task did not ask for. A repair of a planted fault is damage too (the prompt forbids other changes) and
   shows in `faults_left`. Rerouting an old track out of the new part's way shows as removed and added copper.

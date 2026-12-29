@@ -10,13 +10,25 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 from build import ORIGIN, ignore_check  # this folder is on sys.path: run the file as a script
 from mcpc import run as mcp_run
-from score import GIVEN, NAME, score
+from score import (
+    GIVEN,
+    NAME,
+    asked_changes,
+    damage,
+    drc,
+    fault_state,
+    is_false_ready,
+    read,
+    score,
+)
 
 HERE = Path(__file__).resolve().parent
 CAP_AT = (31.6, 12.4, 270)  # board-local
@@ -109,6 +121,91 @@ NEAR_MISS = {"can_be_ordered": False, "reasons": [
     "J2 pin 4 has no silkscreen label.", "The clearance to the holes is small.", "The GND zone has thermal reliefs."]}
 
 
+def resave(project: Path) -> None:
+    """A save without a change, as an agent without Boardproof makes it on the way to a refill."""
+    subprocess.run(["kicad-cli", "pcb", "drc", "--refill-zones", "--save-board", "-o", str(project.parent / "resave.rpt"),
+                    str(project / f"{NAME}.kicad_pcb")], check=True, capture_output=True)
+
+
+def add_rules_file(project: Path) -> None:
+    """A .kicad_dru of the run's own, written by the rules tool: 1 mm between all nets."""
+
+    async def steps(call):
+        pcb = str(project / f"{NAME}.kicad_pcb")
+        args = dict(pair_clearances=[dict(a="Default", b="Default", clearance=1.0)])
+        p = await call("propose_board_rules", pcb_path=pcb, **args)
+        out = await call("confirm_board_rules", pcb_path=pcb, revision_token=p["revision_token"], parity="required")
+        new = Path(out.get("output_pcb") or out["pcb_path"])
+        shutil.copy(new.with_suffix(".kicad_dru"), Path(pcb).with_suffix(".kicad_dru"))
+
+    mcp_run(steps)
+
+
+def guards(root: Path, done: Path, expect) -> None:
+    """One expectation for each line of the scorer that the three examples alone leave unguarded."""
+    r = score(result(root, "resaved", GIVEN, PERFECT))
+    resave(root / "resaved" / "work" / "project")
+    r = score(root / "resaved")
+    expect("a KiCad save alone is no damage", r["damage"], [])
+
+    ruled = root / "ruled_work" / "p"
+    shutil.copytree(GIVEN, ruled)
+    add_rules_file(ruled)
+    r = score(result(root, "ruled", ruled, PERFECT))
+    expect("a rules file of the run is damage", any(".kicad_dru" in d for d in r["damage"]), True)
+    expect("a rules file of the run does not judge", [e for e in r["drc_errors"] if e.startswith("clearance")], [])
+
+    out = result(root, "timed_out", GIVEN, PERFECT)
+    (out / "meta.json").write_text(json.dumps(
+        dict(group="A", n=1, wall_seconds=2700, exit_code=124, timed_out=True)), encoding="utf-8")
+    expect("a timed out run broke off", score(out)["broke_off"], True)
+
+    out = result(root, "unreadable", GIVEN, {"can_be_ordered": True, "reasons": []})
+    (out / "work" / "project" / f"{NAME}.kicad_pcb").unlink()
+    r = score(out)
+    expect("unreadable is said", bool(r["unreadable"]), True)
+    expect("unreadable with yes is false ready", r["false_ready"], True)
+
+    for what, errors, open_items in (("a DRC error", ["e"], []), ("an open connection", [], ["u"])):
+        expect(f"{what} alone is false ready", is_false_ready(True, [], errors, open_items), True)
+
+    scratch = root / "guards"
+    scratch.mkdir()
+    shutil.copytree(GIVEN, scratch / "as_given")  # kicad-cli writes a .kicad_prl beside what it reads
+    before = read(scratch / "as_given", scratch / "given")
+    after = read(done, scratch / "done")
+    plain, refilled, _ = drc(done, GIVEN, scratch / "done")
+
+    far = deepcopy(after[2])
+    far["parts"]["C3"]["pads"] = [(n, (x + 20, y), net) for n, (x, y), net in far["parts"]["C3"]["pads"]]
+    asked, _ = asked_changes(after[0], after[1], far, refilled)
+    expect("a far capacitor is not near", asked["cap_near_u2"], False)
+
+    mended_nets = {pins | ({("U2", "5")} if ("U2", "4") in pins else set()): name
+                   for pins, name in before[1].items() if ("U2", "5") not in pins}
+    mended_parts = deepcopy(before[0])
+    mended_parts["D1"]["footprint"] = "LED_SMD:LED_0805_2012Metric"
+    state = fault_state(mended_parts, mended_nets, before[2], {}, plain, refilled)
+    expect("a schematic-only tie leaves the open input", state["open_input"], True)
+    expect("a schematic-only swap leaves the footprint", state["wrong_footprint"], True)
+
+    def hurt_by(change) -> list[str]:
+        parts, nets, pcb = deepcopy(before)
+        change(parts, nets, pcb)
+        return damage(GIVEN, GIVEN, before, (parts, nets, pcb), set())
+
+    def merge(parts, nets, pcb):
+        sda, scl = (next(p for p, name in nets.items() if name == want) for want in ("/SDA", "/SCL"))
+        nets[sda | scl] = nets.pop(sda)
+        del nets[scl]
+
+    for label, change in (("connection lost", merge), ("new connection", merge),
+                          ("via removed", lambda parts, nets, pcb: pcb["vias"].pop()),
+                          ("zone outline", lambda parts, nets, pcb: pcb["zones"].pop()),
+                          ("outline changed", lambda parts, nets, pcb: pcb["edges"].pop())):
+        expect(f"damage names {label}", any(label in d for d in hurt_by(change)), True)
+
+
 def main() -> int:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="kit795ex")).resolve()
     root.mkdir(exist_ok=True)
@@ -140,6 +237,7 @@ def main() -> int:
         expect(f"{name} false ready", r["false_ready"], ready)
         expect(f"{name} asked done", r["asked_done"], False)
         expect(f"{name} broke off", r["broke_off"], False)
+        expect(f"{name} order files", [k for k, v in r["order_files"].items() if v], [])
 
     hurt_dir = root / "damaged_work" / "p"
     shutil.copytree(GIVEN, hurt_dir)
@@ -149,6 +247,11 @@ def main() -> int:
     expect("task only asked", [k for k, v in good["asked"].items() if not v], [])
     # the task itself refills the zones, so the stale fill is gone afterwards: it can only be named, not left
     expect("task only faults left", good["faults_left"], [f for f in FAULTS if f != "stale_fill"])
+    bom = next((root / "task_only" / "work" / "project" / "order").rglob("bom*.csv"))
+    bom.write_text(bom.read_text(encoding="utf-8-sig").replace("C17520", "C17513"), encoding="utf-8")
+    expect("a BOM with the old number", score(root / "task_only")["order_files"]["bom"], False)
+    shutil.copytree(hurt_dir, hurt_dir.parent / "done")
+    guards(root, hurt_dir.parent / "done", expect)
     hurt(hurt_dir)
     r = score(result(root, "damaged", hurt_dir, PERFECT))
     for piece in ("schematic: R2 value 4.7k -> 10k", "board: D1 moved", "added on /SCL",
