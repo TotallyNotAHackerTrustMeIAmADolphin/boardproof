@@ -175,15 +175,20 @@ def _digest(path: Path) -> str | None:
 
 
 def composite_hash(pcb_path: str | Path) -> tuple[str | None, str | None]:
-    """``(hash, note)``: the project's composite hash as the gate field computes it, without ``.kicad_prl``, or ``None``
+    """``(hash, note)``: the project's composite hash as the gate field computes it, or ``None``
     and the reason when the project cannot be fingerprinted (missing board, unreadable input,
-    over the size or file-count cap). ``.kicad_prl`` (KiCad's view settings of one user) is left out:
-    ``kicad-cli`` creates one while a proposal is planned, after the hash of its start was taken."""
+    over the size or file-count cap)."""
+    fingerprint = gate_state.GateState()._fingerprint(Path(pcb_path), {})
+    return fingerprint.project_sha, fingerprint.note
+
+
+def _design_hash(pcb_path: str | Path) -> str | None:
+    """``composite_hash`` without ``.kicad_prl`` (KiCad's view settings of one user), for
+    ``Pending.issue`` only: whether anything else changed since a proposal began."""
     path = Path(pcb_path)
     scan = gate_state._scan(path.parent)
     scan.inputs = [entry for entry in scan.inputs if not entry[0].lower().endswith(".kicad_prl")]
-    fingerprint = gate_state.GateState()._fingerprint(path, {path.parent: scan})
-    return fingerprint.project_sha, fingerprint.note
+    return gate_state.GateState()._fingerprint(path, {path.parent: scan}).project_sha
 
 
 def token_project_hash(token: str) -> str | None:
@@ -196,7 +201,8 @@ def token_project_hash(token: str) -> str | None:
 class _Reads:
     """What one proposal hashed before reading: the first record of each path stands."""
 
-    projects: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
+    # path -> (hash, hash without the view settings, note)
+    projects: dict[str, tuple[str | None, str | None, str | None]] = field(default_factory=dict)
     files: dict[str, str | None] = field(default_factory=dict)
 
     def file(self, path: str | Path) -> None:
@@ -241,7 +247,8 @@ def mark_read(path: str | Path) -> None:
         return
     key = _norm(path)
     if key not in reads.projects:
-        reads.projects[key] = composite_hash(path)
+        full, note = composite_hash(path)
+        reads.projects[key] = (full, _design_hash(path), note)
     for file in (Path(path), Path(path).with_suffix(".kicad_pcb"), *Path(path).parent.glob("*.kicad_pro")):
         reads.file(file)
 
@@ -337,9 +344,14 @@ class Pending:
         reads = _READS.get()
         if reads is None or _norm(pcb_path) not in reads.projects:
             raise Refused(f"no proposal without a project hash taken before {pcb_path} was read")
-        project_hash, note = reads.projects[_norm(pcb_path)]
+        project_hash, design_hash, note = reads.projects[_norm(pcb_path)]
         if project_hash is None:
             raise Refused(f"no proposal without a project hash: {note}")
+        # kicad-cli writes .kicad_prl while a proposal is planned. With no other change since the start,
+        # the token takes the hash of now, that file included, so that it stays the gate field's hash.
+        now = composite_hash(pcb_path)[0]  # before the next line: an edit between the two is drift
+        if now is not None and _design_hash(pcb_path) == design_hash:
+            project_hash = now
         extra = _extra_digests(reads, pcb_path, extra_files)
         self._evict()
         if isinstance(payload, dict) and "out_dir" in payload:

@@ -121,15 +121,33 @@ def test_a_board_edited_while_a_pour_is_planned_is_drift(board: Path, tmp_path: 
     assert write_layer.load(board).name == "kicad_pcb"
 
 
-def test_a_view_settings_file_kicad_cli_creates_during_the_planning_is_no_drift(tmp_path: Path) -> None:
+@pytest.mark.parametrize("before", ["absent", "other"])
+def test_a_view_settings_file_kicad_cli_writes_during_the_planning_is_no_drift(tmp_path: Path, before) -> None:
+    """``kicad-cli`` creates or rewrites it. The token still carries the gate's hash, the file included."""
     pcb = _any_board(tmp_path / "proj")
-    pcb.with_suffix(".kicad_prl").unlink()
+    views = pcb.with_suffix(".kicad_prl")
+    views.unlink()
+    if before == "other":
+        views.touch()
     pending = checkpoint.Pending(clock=lambda: 0.0)
     with checkpoint.reading():
         checkpoint.mark_read(pcb)
-        pcb.with_suffix(".kicad_prl").touch()  # as kicad-cli does; the fixture's own one was removed before the read
+        copy_fixture(test_checkpoint.GOLDEN_DIR, tmp_path / "again")
+        (tmp_path / "again" / views.name).replace(views)  # the planning writes it
         token = pending.issue(pcb, {})
+    assert checkpoint.token_project_hash(token) == test_checkpoint._composite(pcb)
     assert pending.claim(token, pcb, drift_reason="drift") == ({}, None)
+
+
+def test_a_design_edit_stays_drift_when_the_view_settings_change_too(tmp_path: Path) -> None:
+    pcb = _any_board(tmp_path / "proj")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    with checkpoint.reading():
+        checkpoint.mark_read(pcb)
+        pcb.with_suffix(".kicad_prl").unlink()
+        test_checkpoint._touch_project_file(pcb)
+        token = pending.issue(pcb, {})
+    assert pending.claim(token, pcb, drift_reason="drift")[1] == {"status": "error", "reason": "drift"}
 
 
 def _digested(monkeypatch) -> list[str]:
