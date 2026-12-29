@@ -7,7 +7,6 @@ unconnected. Each case was measured with kicad-cli 10.0.9 as an answer ``ok`` wi
 
 from __future__ import annotations
 
-import inspect
 import json
 import types
 import uuid
@@ -17,7 +16,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_rename, sheet_tree, write_layer
-from boardproof.toolsets import schematic as schematic_toolset, sourcing
+from boardproof.toolsets import schematic as schematic_toolset
 from tests import rename_fixture as F
 
 
@@ -643,7 +642,6 @@ WRITING_TOOLS = {
     "set_paper": CANNOT + "refuses any netlist with other net names",
     "confirm_rename_project": CANNOT + "refuses a netlist whose net names are not equal",
     "confirm_assembly_variants": CANNOT + "writes variant blocks only, and the netlist is that of the default",
-    "confirm_component_match": CANNOT + "takes no schematic and writes no file; it returns the chosen candidate (sourcing toolset)",
 }
 
 
@@ -651,15 +649,4 @@ def test_every_writing_schematic_tool_is_judged_or_listed_with_the_reason():
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     writing = {t.name for t in mcp._tool_manager.list_tools() if not (t.annotations and t.annotations.read_only_hint)}
-    assert writing == set(WRITING_TOOLS) - {"confirm_component_match"}
-
-
-def test_confirm_component_match_writes_no_file(tmp_path, monkeypatch):
-    mcp = MCPServer("test")
-    sourcing.build(mcp)
-    fn = {t.name: t.fn for t in mcp._tool_manager.list_tools()}
-    assert list(inspect.signature(fn["confirm_component_match"]).parameters) == ["revision_token", "chosen_index"]
-    monkeypatch.chdir(tmp_path)
-    token = fn["propose_component_match"]([{"lcsc": "C1"}])["revision_token"]
-    assert fn["confirm_component_match"](token, 0) == {"status": "confirmed", "chosen": {"lcsc": "C1"}}
-    assert not list(tmp_path.iterdir())
+    assert writing == set(WRITING_TOOLS)

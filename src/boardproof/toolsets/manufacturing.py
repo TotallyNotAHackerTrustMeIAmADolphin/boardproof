@@ -400,11 +400,6 @@ def _cpl_from_board(
     return _Cpl(path=path, errors=fab_assembly.reference_problems(rows), report=report, rows=rows)
 
 
-# --------------------------------------------------------------------------
-# Panelization (P5-02) -- KiKit subprocess wrapper
-# --------------------------------------------------------------------------
-
-
 def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         export_manufacturing_package,

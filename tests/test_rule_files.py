@@ -219,19 +219,10 @@ async def test_every_refusing_tool_says_so_in_its_description() -> None:
             await client.call_tool("load_toolset", {"name": toolset})
         texts = {t.name: " ".join((t.description or "").split()) for t in (await client.list_tools()).tools}
 
-    for name in ("propose_zone_refill", "propose_zone_outline_edits", "propose_add_or_merge_zones", "propose_via_grid", "propose_via_reduction", "panelize_board", "propose_pour_step",
+    for name in ("propose_zone_refill", "propose_zone_outline_edits", "propose_add_or_merge_zones", "propose_via_grid", "propose_via_reduction", "propose_pour_step",
                  "propose_route_with_freerouting", "propose_route_with_retry", "propose_fab_rules"):
         assert "project_file_missing" in texts[name], name
     assert "project_file_missing" in texts["verify_board"] and "stored_fill_only" in texts["verify_board"]
-
-
-def test_panelizing_is_refused_before_kikit_is_looked_for(tmp_path: Path, monkeypatch) -> None:
-    from boardproof.toolsets import manufacturing
-
-    board = _renamed_copy(tmp_path)
-    monkeypatch.setattr(manufacturing, "find_kikit", lambda: pytest.fail("KiKit was looked for"))
-    before = _files(tmp_path)
-    _refused(manufacturing.panelize_board(board, tmp_path / "panel.kicad_pcb"), tmp_path, before)
 
 
 def test_fab_rules_are_refused_without_the_demands_of_the_project_file(tmp_path: Path) -> None:

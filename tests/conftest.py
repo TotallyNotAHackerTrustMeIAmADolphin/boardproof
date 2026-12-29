@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests import _kicad_demos, _krt, _ngspice, _temp_guard
+from tests import _kicad_demos, _krt, _temp_guard
 from tests._test_times import pytest_fixture_setup as pytest_fixture_setup  # issue 720
 from tests._test_times import pytest_runtest_call as pytest_runtest_call  # issue 720
 from tests._test_times import pytest_runtest_logfinish as pytest_runtest_logfinish  # issue 65
@@ -89,15 +89,6 @@ def krt_checkout() -> Path:
     directory), for tests that only read it. Missing: skip with the reason, or fail when
     ``KICAD_ROUTING_TOOLS_REQUIRED`` is set."""
     return _krt.checkout_or_missing()
-
-
-@pytest.fixture(scope="session")
-def ngspice_exe() -> Path:
-    """The pinned ngspice (``NGSPICE_PATH``, else PATH). Missing: skip with the reason (ngspice is
-    optional in the batch gate while the simulation map is parked, issue 40; known-skips.toml allows
-    those skips), or fail only when ``NGSPICE_REQUIRED`` is set (build ticket 02, spice-simulation;
-    rule in ``tests/_ngspice.py``)."""
-    return _ngspice.exe_or_missing()
 
 
 _RUNG_TEST_PREFIXES = ("test_rung_runner", "test_autonomy_run", "test_rung_backends")

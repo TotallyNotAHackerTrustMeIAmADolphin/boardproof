@@ -21,11 +21,11 @@ from tests.test_orphan_footprints import _cli, make_board
 
 _ON_THE_ORIGINAL = (
     "pcb_run_drc", "sch_run_erc", "report_board_tidiness", "propose_dangling_copper_removal", "propose_track_widening",
-    "find_floating_connections", "check_connectivity", "export_spice_netlist", "propose_schematic_import",
+    "find_floating_connections", "check_connectivity", "propose_schematic_import",
     "propose_orphan_footprint_removal", "propose_connector_pin_labels", "render_board_diagnostic",
     "render_schematic_diagnostic", "export_manufacturing_package", "run_pre_order_check", "confirm_schematic_import",
     "confirm_connector_pin_labels", "confirm_track_widening", "confirm_keepouts_and_slots",
-    "fix_annotation", "panelize_board",
+    "fix_annotation",
 )
 _NO_WRITE = re.compile(r"writes? nothing|nothing is written|(?<!is )read-only|only read\b", re.IGNORECASE)
 

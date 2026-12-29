@@ -137,10 +137,9 @@ def test_phase1_pipeline_search_result_to_portable_registered_library(tmp_path: 
 
 
 def test_phase1_ambiguous_match_checkpoint_is_reachable_end_to_end():
-    """select_component actually routes an ambiguous set of search_parts-
-    shaped candidates through propose/confirm and back to a real choice --
-    proving archived backlog P1-16's reachability fix works as a real flow, not
-    just via its own unit tests calling propose/confirm directly."""
+    """select_component hands an ambiguous set of search_parts-shaped
+    candidates back for a choice -- proving archived backlog P1-16's
+    reachability fix works as a real flow."""
     mcp = MCPServer("phase1-acceptance-sourcing")
     tools = _tools(mcp, build_sourcing_toolset)
 
@@ -155,21 +154,12 @@ def test_phase1_ambiguous_match_checkpoint_is_reachable_end_to_end():
 
     # Ambiguous: two distinct real candidates search_parts might plausibly
     # return for a loose query, no datasheet verification yet -- must
-    # route through the checkpoint rather than silently guessing.
+    # hand the choice back rather than silently guessing.
     candidates = [part("STM32F103C8T6"), part("STM32F103CBT6")]
     proposal = tools["select_component"](candidates)
     assert proposal["status"] == "pending_confirmation"
-    token = proposal["revision_token"]
-    assert token
-
-    confirmed = tools["confirm_component_match"](token, 1)
-    assert confirmed["status"] == "confirmed"
-    assert confirmed["chosen"]["mpn"] == "STM32F103CBT6"
-
-    # The token is consumed -- a stale re-confirm must fail, not silently
-    # re-apply (docs/ARCHITECTURE.md's dry-run + revision-token guarantee).
-    stale = tools["confirm_component_match"](token, 0)
-    assert stale["status"] == "error"
+    assert [c["mpn"] for c in proposal["candidates"]] == ["STM32F103C8T6", "STM32F103CBT6"]
+    assert "chosen" not in proposal and "revision_token" not in proposal
 
     # Ambiguity resolved by a verified datasheet inspection instead --
     # select_component should return the leading candidate directly

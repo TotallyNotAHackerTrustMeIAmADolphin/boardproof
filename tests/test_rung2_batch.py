@@ -314,7 +314,6 @@ EVALS_RAW_WRITES = {  # (file under evals/, function, kind, target): (count, wha
     ("rung1/build_rung1.py", "main", "write_text", "HERE / 'nets.json'"): (1, "net list record (JSON)"),
     ("rung1/build_rung1.py", "main", "write_text", "HERE / 'results_steps.json'"): (1, "tool step results (JSON)"),
     ("rung1/build_rung1.py", "main", "write_text", "HERE / 'selection_log.json'"): (1, "part selection log (JSON)"),
-    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'spice_report.json'"): (1, "ngspice record (JSON)"),
     ("rung1/build_rung1_layout.py", "<module>", "write_text", "RECORD"): (1, "layout_run_record.json (JSON)"),
     ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_fail_floor.json'"): (1, "floor declaration (JSON)"),
     ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_floor_result.json'"): (1, "floor record (JSON)"),
@@ -390,8 +389,7 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
     ("rung1/build_rung1.py", "main", "kicad_tools.schematic.models.schematic.Schematic.load"): (1, (
         "loads the rung-1 schematic for the one high-level save listed in EVALS_HIGH_LEVEL_SAVES")),
     ("rung1/build_rung1.py", "main", "kicad_tools.schema.Schematic.load"): (1, "reads the schematic for the BOM"),
-    ("rung1/build_rung1.py", "main", "os.environ"): (2, "sets KICAD_SYMBOL_DIR and NGSPICE_PATH for the tools"),
-    ("rung1/build_rung1.py", "main", "os.environ.get"): (2, "reads NGSPICE_PATH"),
+    ("rung1/build_rung1.py", "main", "os.environ"): (1, "sets KICAD_SYMBOL_DIR for the tools"),
     ("rung1/build_rung1.py", "main", "shutil.copy"): (2, _COPIED),
     ("rung1/build_rung1.py", "main", "shutil.copytree"): (1, _COPIED),
     ("rung1/build_rung1.py", "main", "shutil.rmtree"): (1, _CLEARED),

@@ -31,7 +31,6 @@ from boardproof import board_outline, board_rules, input_prep, kicad_cli, part_a
 from boardproof import schematic_import, write_layer
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as library_toolset
-from boardproof.toolsets import manufacturing as manufacturing_toolset
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import routing as routing_toolset
@@ -245,15 +244,6 @@ def _fetch_part_assets(tmp_path):
                     no_control="the lock-free call fetches from the network through easyeda2kicad")
 
 
-def _panelize_board(tmp_path):
-    pcb = _led(tmp_path)
-    out = tmp_path / "panel" / "panel.kicad_pcb"
-    out.parent.mkdir()
-    tools = _tools(manufacturing_toolset)
-    return Scenario(out, lambda: tools["panelize_board"](str(pcb), str(out)),
-                    no_control="the lock-free call needs KiKit, which tests/test_manufacturing_toolset.py covers")
-
-
 def _sch(tool: str, args: Callable[[Path], tuple]) -> Callable[[Path], Scenario]:
     def make(tmp_path):
         project = _schematic_project(tmp_path)
@@ -378,7 +368,6 @@ SCENARIOS: dict[str, Callable[[Path], Scenario]] = {
     "generate_footprint": _generate_footprint,
     "register_library_asset": _register_library_asset,
     "fetch_part_assets": _fetch_part_assets,
-    "panelize_board": _panelize_board,
     "place_footprints": _pcb_tool("place_footprints", [{"reference": "R1", "x": 3.0, "y": 4.0}]),
     "move_reference_designators_to_layer": _pcb_tool("move_reference_designators_to_layer", ["R1"], "F.Fab"),
     "align_footprints": _pcb_tool("align_footprints", ["R1", "D1"], "x", "min"),

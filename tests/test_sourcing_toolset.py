@@ -42,14 +42,6 @@ def _clean_registry():
     PROVIDER_REGISTRY._providers.update(original)
 
 
-@pytest.fixture(autouse=True)
-def _clean_pending_matches():
-    # sourcing_toolset._PENDING_MATCHES is module-level state -- isolate each test.
-    sourcing_toolset._PENDING_MATCHES.clear()
-    yield
-    sourcing_toolset._PENDING_MATCHES.clear()
-
-
 def _part(mpn: str, **kwargs) -> PartResult:
     return PartResult(manufacturer="Acme", mpn=mpn, provider=kwargs.pop("provider", "fake"), **kwargs)
 
@@ -64,8 +56,6 @@ def test_build_registers_expected_tools():
         "refresh_parts_index",
         "list_sourcing_providers",
         "select_component",
-        "propose_component_match",
-        "confirm_component_match",
         "lookup_jlcpcb_part_tiers",
         "check_bom_against_lcsc",
         "jlcpcb_library_status",
@@ -212,61 +202,6 @@ def test_dedupe_merges_missing_fields_without_dropping_existing():
     assert merged[0].lcsc_id == "C1"
 
 
-def test_propose_then_confirm_happy_path():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp, sourcing_toolset)
-    candidates = [{"mpn": "R1"}, {"mpn": "R2"}]
-
-    proposal = tools["propose_component_match"](candidates)
-    assert proposal["status"] == "pending_confirmation"
-    assert proposal["candidates"] == candidates
-    token = proposal["revision_token"]
-
-    result = tools["confirm_component_match"](token, 1)
-    assert result["status"] == "confirmed"
-    assert result["chosen"] == {"mpn": "R2"}
-
-
-def test_confirm_with_out_of_range_index_keeps_proposal_pending():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp, sourcing_toolset)
-    token = tools["propose_component_match"]([{"mpn": "R1"}])["revision_token"]
-
-    bad = tools["confirm_component_match"](token, 5)
-    assert bad["status"] == "error"
-
-    # proposal should still be usable after an out-of-range attempt
-    good = tools["confirm_component_match"](token, 0)
-    assert good["status"] == "confirmed"
-
-
-def test_confirm_with_unknown_token():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp, sourcing_toolset)
-    result = tools["confirm_component_match"]("does-not-exist", 0)
-    assert result["status"] == "error"
-    assert "revision_token" in result["reason"]
-
-
-def test_confirming_same_token_twice_fails_second_time():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp, sourcing_toolset)
-    token = tools["propose_component_match"]([{"mpn": "R1"}, {"mpn": "R2"}])["revision_token"]
-
-    first = tools["confirm_component_match"](token, 0)
-    assert first["status"] == "confirmed"
-
-    second = tools["confirm_component_match"](token, 0)
-    assert second["status"] == "error"
-
-
-def test_propose_rejects_empty_candidates():
-    mcp = MCPServer("test")
-    tools = _build_and_get_fns(mcp, sourcing_toolset)
-    result = tools["propose_component_match"]([])
-    assert result["status"] == "error"
-
-
 def test_is_match_ambiguous_single_candidate_is_not_ambiguous():
     assert sourcing_toolset.is_match_ambiguous([_part("R1")]) is False
 
@@ -316,11 +251,8 @@ def test_select_component_routes_through_checkpoint_when_ambiguous():
     candidates = [_part("R1").model_dump(mode="json"), _part("R2").model_dump(mode="json")]
     result = tools["select_component"](candidates)
     assert result["status"] == "pending_confirmation"
-    assert "revision_token" in result
-
-    confirmed = tools["confirm_component_match"](result["revision_token"], 1)
-    assert confirmed["status"] == "confirmed"
-    assert confirmed["chosen"]["mpn"] == "R2"
+    assert result["candidates"] == candidates and result["reason"]
+    assert not {"revision_token", "chosen", "chosen_index"} & set(result), "nothing is selected and no token is given"
 
 
 def test_select_component_rejects_malformed_candidates():

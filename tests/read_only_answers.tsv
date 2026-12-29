@@ -30,7 +30,6 @@ copilot_propose_moves	data or a picture	nothing: no verdict word	tool text
 copilot_status	data or a picture	nothing: no verdict word	tool text
 diagnose_placement_congestion	no congestion listed	not examined	not read
 diff_schematic	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
-export_spice_netlist	ok	nothing: incomplete with a reason	tool text
 filter_parts	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 find_alignment_offsets	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 find_copper_shorts	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
@@ -47,7 +46,6 @@ find_zone_fill_pieces	none_found or listed	nothing: coverage_complete, incomplet
 get_manufacturer_design_rules	rules listed, or with pcb_path a class reached	nothing: the class lists not_measured, and a feature that is not read gives incomplete and no class	code
 get_properties	data or a picture	nothing: no verdict word	tool text
 get_symbol_pins	data or a picture	nothing: no verdict word	tool text
-get_unrouted_nets	unrouted_net_count 0	nothing: note says an empty list proves nothing	code
 jlcpcb_library_status	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 list_adopted_courtyard_errors	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
 list_assembly_variants	data or a picture	nothing: no verdict word	tool text
@@ -76,7 +74,6 @@ propose_board_rules	proposed or nothing to do	not examined: a proposal, the conf
 propose_board_texts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_board_title_block	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_bundle_pitch	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_component_match	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 propose_connector_pin_labels	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_create_group	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
@@ -142,7 +139,6 @@ report_sense_pairs	none_found or listed	nothing: coverage_complete, incomplete_r
 report_track_bundles	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 report_zone_corners	listed	nothing: no verdict word	tool text
 resolve_jlcpcb_assets	ok or a list	nothing: partial, no_results and sheet_problems	tool text
-run_spice_simulation	ok	nothing: incomplete with a reason	tool text
 sch_run_erc	status complete, violations []	nothing: lowered_checks, off_by_default, excluded_count (782)	measured
 score_part_rotations	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
 search_parts	ok or a list	nothing: partial, no_results and sheet_problems	tool text

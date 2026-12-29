@@ -166,8 +166,6 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "check_net_voltage_limits": [{"sch_path": SCH, "nets": [{"net": "/LBL", "max_v": 5, "min_v": 0, "voltage_only": False}],
                                   "limits": [{"reference": "R1", "pins": ["1"], "max_v": 5, "min_v": 0, "against": "ground", "kind": "pulse", "source": "p. 1"}],
                                   "differences": [{"net": "/LBL", "against_net": "/B", "max_v": 5, "min_v": 0}]}],
-    "run_spice_simulation": [{"netlist_path": "{cir}", "analysis": {"type": "op", "probe": ["out"]}},
-                             {"netlist_path": "{cir}", "analysis": {"type": "tran", "step": "1us", "stop": "1ms", "probe": ["out"]}}],
     "verify_board": [{"pcb_path": PCB, "parity": "required", "baseline": {}}],
     "export_manufacturing_package": [{"pcb_path": PCB, "output_dir": "{out}", "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90}, "position_offsets": {"C1": [0, 1]}}],
     "run_pre_order_check": [{"pcb_path": PCB, "output_dir": "{out}", "parity": "required", "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90}, "position_offsets": {"C1": [0, 1]},
@@ -175,7 +173,6 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
                              "order_files_dir": "{out}", "order_file_names": {"bom": "parts.csv"}}],
     "filter_parts": [{"attributes": [{"name": "R", "op": "eq", "value": "10k"}]}],
     "select_component": [{"candidates": [PART], "datasheet_inspection": {}, "annotate_jlcpcb": False}],
-    "propose_component_match": [{"candidates": [PART]}],
 }
 
 # (tool, path of the object; * is any list position or any of the caller's own names): why a made-up key says nothing.
@@ -188,7 +185,6 @@ FREE: dict[tuple[str, str], str] = {
     ("compare_drc_results", "baseline"): _RESULT + " (pcb_run_drc)",
     ("compare_drc_results", "current"): _RESULT + " (pcb_run_drc)",
     ("select_component", "datasheet_inspection"): _RESULT + " (inspect_datasheet)",
-    ("propose_component_match", "candidates.*"): "shown to the person who chooses exactly as given, so nothing is dropped",
     ("propose_pour_step", "pours"): "net names; one the board lacks is refused by name",
     ("pcb_validate_proposed_placements", "placements"): "references; one the board lacks is refused by name",
     ("report_copper_resistance", "copper_um"): "layer names; one the board lacks is refused by name",
@@ -451,8 +447,6 @@ def test_a_value_of_the_wrong_type_is_refused_and_named(tool, path, key, value, 
 
 # (tool, number of its example, object, key, value, words of the reason): what the guard's one call per tool does not reach.
 ELSEWHERE = [
-    ("run_spice_simulation", 1, ("analysis",), "stpo", "10ms", "'stpo' (did you mean 'stop'?)"),
-    ("run_spice_simulation", 1, ("analysis",), "stop", None, "analysis['stop'] must be a number"),
     ("propose_board_outline", 0, ("mounting_holes", 0), "keepout_radius", 3, "'keepout_radius' (did you mean 'keepout_radius_mm'?)"),
     ("propose_board_outline", 0, ("mounting_holes", 0), "x", "105", "a number sent as text"),
     ("propose_keepouts_and_slots", 0, ("keepouts", 0, "rect"), "widht", 1, "'widht' (did you mean 'width'?)"),

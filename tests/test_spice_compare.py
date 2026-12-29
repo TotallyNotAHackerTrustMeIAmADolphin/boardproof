@@ -2,7 +2,7 @@
 
 Real pairs: ``tests/fixtures/simple_led.kicad_sch`` (R1, D1, J1) and its kicad-cli netlist, with an LTspice-style
 text written for it (the .asc export shape: a comment line, V1 R1 D1, a .model and a .op), plus mutated copies;
-and the RC filter schematic of the simulation tests with kicad-cli's own SPICE export. The KiCad side is always
+and an RC filter schematic with kicad-cli's own SPICE export. The KiCad side is always
 kicad-cli's netlist of a scratch copy of a fixture; nothing is hand-written into a KiCad file.
 """
 
@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,12 +21,33 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_authoring, sheet_tree, spice_compare, write_layer
 from tests._fixture_copy import copy_fixture
-from boardproof.toolsets import simulation as simulation_toolset
 from boardproof.toolsets import verification
-from tests import test_simulation_toolset as _simulation_tests
+from tests import _kicad_demos
 
 FIXTURES = Path(__file__).parent / "fixtures"
-rc_filter_schematic = _simulation_tests.rc_filter_schematic  # the RC filter fixture of the simulation tests
+
+@pytest.fixture()
+def rc_filter_schematic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real RC low-pass: V1 (value "1 AC 1", exported as ``DC 1 AC 1``), R1, C1 and two GND symbols, wired pin to pin,
+    so the netlist has exactly three nets."""
+    # KiCad's symbol libraries from the install, skip or fail by the KICAD_DEMOS_REQUIRED rule (build ticket 34).
+    symbols = _kicad_demos.symbols_dir_or_missing(os.environ, kicad_cli.ensure_kicad_cli_on_path)
+    monkeypatch.setenv("KICAD_SYMBOL_DIR", str(symbols))
+
+    from kicad_tools.schematic.models.schematic import Schematic
+
+    sch_path = tmp_path / "rc_filter.kicad_sch"
+    sch = Schematic(title="RC Filter", project_name="rc_filter")
+    v1 = sch.add_symbol("Simulation_SPICE:VDC", 50, 50, ref="V1", value="1 AC 1", rotation=90)
+    r1 = sch.add_symbol("Device:R", 90, 50, ref="R1", value="1k", rotation=90)
+    c1 = sch.add_symbol("Device:C", 120, 50, ref="C1", value="100n", rotation=0)
+    sch.wire_pins(v1, "1", r1, "1")
+    sch.wire_pins(r1, "2", c1, "1")
+    sch.wire_power_to_pin("power:GND", v1, "2")
+    sch.wire_power_to_pin("power:GND", c1, "2")
+    sch.write(sch_path)
+    return sch_path
+
 
 LTSPICE_LED = """\
 * C:\\work\\led.asc
@@ -455,7 +478,8 @@ def test_tool_is_registered_read_only_with_honest_text():
 
 def test_real_rc_pair_with_kicad_clis_own_spice_export(rc_filter_schematic, tmp_path):
     export = tmp_path / "rc.cir"
-    assert simulation_toolset.export_spice_netlist(rc_filter_schematic, export)["status"] == "ok"
+    subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "export", "netlist", "--format", "spice", "-o", str(export),
+                    str(rc_filter_schematic)], check=True, capture_output=True, timeout=120)
     first = call({"sch_path": str(rc_filter_schematic), "root_sch": str(rc_filter_schematic), "spice_netlist": str(export)})
     assert first["status"] == "ok" and [u["sim_name"] for u in first["uncompared_parts"]] == ["V1"]
     assert first["topology_matches"] is False and first["parts_compared"] == 2
