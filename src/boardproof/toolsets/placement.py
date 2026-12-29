@@ -2838,7 +2838,7 @@ def build(mcp: MCPServer) -> list[str]:
             "and a text in that line is in not_placed with that board text named; one that may have any size does so for its whole layer. By default only the position "
             "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. With show_hidden=true, hidden Reference texts on a silk "
             "layer are also unhidden and placed (hidden references on other layers stay untouched); with allow_rotate=true, field texts also try the perpendicular "
-            "(+90 degree) angle when the original angle does not fit. Runs KiCad's DRC "
+            "(+90 degree) angle when no spot at the original angle is free and clear of other courtyards. Runs KiCad's DRC "
             "on a scratch copy before and after (about 5 to 20 s a run) and gives up any position it objects to. Returns moved (old "
             "and new footprint-local (at x y), plus angle_before/angle_after when rotated and shown=true when unhidden; over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
             "references (the hidden, those on another layer, the missing or unannotated), not_measured, and drc: before, after, removed and new "
