@@ -43,6 +43,7 @@ from boardproof import (
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
 from boardproof.manufacturing_profiles.registry import get_profile
+from boardproof import output_detail
 from boardproof.output_detail import listing
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
@@ -884,8 +885,10 @@ def run_pre_order_check(
     time_limit_s: int | None = None,
     detail: bool = False,
     progress: Callable[[str], None] | None = None,
+    complete: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run every item once and return them with the worst state on top (see the module docstring)."""
+    """Run every item once and return them with the worst state on top (see the module docstring). ``complete``, when
+    given, gets the graded result of ``verify_board`` under "graded" (for ``tool_answer``)."""
     from boardproof.toolsets import manufacturing
 
     pcb, out = Path(pcb_path), Path(output_dir)
@@ -901,6 +904,8 @@ def run_pre_order_check(
     def grade() -> dict[str, Any]:
         graded.update(gate.verify_board(pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
                                         progress=progress, time_limit_s=time_limit_s))
+        if complete is not None:
+            complete["graded"] = dict(graded)
         return _with(_board_gate(graded, detail), _parity_part(pcb, root, parity, parity_reason))
 
     board_gate = _guarded(grade)
@@ -962,3 +967,24 @@ def run_pre_order_check(
     if unchanged and graded.get("verdict"):  # popped by gate_state.attach_gate_field, which records the run
         result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": before[0][0], "project_sha": before[0][1]}
     return result
+
+
+def tool_answer(result: dict[str, Any], graded: dict[str, Any] | None, *, detail: bool) -> dict[str, Any]:
+    """The answer of the MCP tool: ``result`` within the size limit (``output_detail.limited``, issue 792). The file of
+    the complete answer holds verify_board's lists in full, whatever ``detail`` was."""
+    view, complete, cuts = result, result, {}
+    part = result.get("items", {}).get("board_gate", {})
+    if graded is not None and "verify_board" in part:
+        def with_gate(shown: dict[str, Any]) -> dict[str, Any]:
+            return {**result, "items": {**result["items"], "board_gate": {**part, "verify_board": shown}}}
+
+        short = gate.shape_for_display(graded, detail=False)
+        complete = with_gate(gate.shape_for_display(graded, detail=True))
+        view = with_gate(short)
+        if not detail:
+            cuts = {f"items.board_gate.verify_board.{name}": cut for name, cut in gate.answer_cuts(graded, short).items()}
+    recorded = result.get(gate_state.GRADED_KEY)  # popped by the gate-field wrapper: not a part of the answer
+    drop = gate_state.GRADED_KEY
+    view, complete = ({k: v for k, v in d.items() if k != drop} for d in (view, complete))
+    out = output_detail.limited(view, complete, cuts=cuts, detail=detail)
+    return out if recorded is None else {**out, drop: recorded}

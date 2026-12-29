@@ -979,14 +979,17 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
             sent += 1
 
-        return pre_order_check.run_pre_order_check(
+        complete: dict = {}
+        result = pre_order_check.run_pre_order_check(
             pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
             manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
             schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
             rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
             order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
             not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
+            complete=complete,
         )
+        return pre_order_check.tool_answer(result, complete.get("graded"), detail=detail)
 
     mcp.add_tool(
         run_pre_order_check,
@@ -1018,7 +1021,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "parity not_applicable is a warning of its own, and incomplete when schematic_path names a schematic. "
             "layer_count defaults to the board's own; config_id names a manufacturer rule set, as in "
             "get_manufacturer_design_rules (required for eurocircuits). Without detail=true long lists are cut, each with its count; "
-            "verify_board's violations and unconnected items are always listed in full. Takes as long as verify_board plus one "
+            "The answer stays under 40,000 characters: what is cut is named in truncated and written in full to the file full_lists.path. Takes as long as verify_board plus one "
             "zone refill and the export; sends verify_board's progress notifications."
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},

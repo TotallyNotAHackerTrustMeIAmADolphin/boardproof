@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, own_warnings, raw_geometry, rule_files, rule_loosening,
+    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, own_warnings, raw_geometry, rule_files, rule_loosening,
     schematic_parity, write_layer,
 )
 from boardproof.drc_limits import truncated_codes as _truncated_codes
@@ -1888,10 +1888,30 @@ def _grouped(warnings: list[dict]) -> tuple[list[dict], int, bool]:
     return shown, left_out, left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
 
 
+def _group_under_width(section: dict[str, Any]) -> dict[str, Any]:
+    """The under-width list in groups by net class, kind, dimension and required value (issue 792), largest first, each
+    with its count, the narrowest value and the narrowest ``EXAMPLES_PER_GROUP`` items (they carry their place). A
+    section that was not checked stays as it is."""
+    items = section.get("items")
+    if items is None:
+        return section
+    groups: dict[tuple, list[dict]] = {}
+    for item in items:
+        groups.setdefault((item["netclass"], item["kind"], item["dimension"], item["required_mm"]), []).append(item)
+    shown = []
+    for (netclass, kind, dimension, required), members in sorted(groups.items(), key=lambda g: -len(g[1])):
+        members = sorted(members, key=lambda i: i["delivered_mm"])
+        shown.append({"netclass": netclass, "kind": kind, "dimension": dimension, "required_mm": required, "count": len(members),
+                      "narrowest_mm": members[0]["delivered_mm"], "examples": members[:EXAMPLES_PER_GROUP]})
+    return {**{k: v for k, v in section.items() if k != "items"}, "count": len(items), "groups": shown}
+
+
 def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]:
     """The answer a client reads (issue 276): verdict, reasons and notes first; then what is said about new warnings and the
     new ones apart (issue 642); the others grouped by type and description unless ``detail``. Only the display of warnings is
-    cut: the verdict was decided on the complete lists, and errors and unconnected are never shortened here."""
+    cut: the verdict was decided on the complete lists. Without ``detail`` the under-width items are grouped too
+    (``_group_under_width``). Errors and unconnected are not shortened here; the size limit of the whole answer is
+    ``tool_answer``'s."""
     head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin", own_warnings.KEY) if k in result}
     if not detail and own_warnings.KEY in head:
         head[own_warnings.KEY] = own_warnings.shorten(head[own_warnings.KEY])
@@ -1899,6 +1919,8 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
     warnings = result.get("warnings", [])
     if detail:
         return {**head, "warnings": warnings, "warnings_total": len(warnings), "warnings_cut": False, **rest}
+    if "under_width" in rest:
+        rest["under_width"] = _group_under_width(rest["under_width"])
     new = [w for w in warnings if w.get("new_since_pin")]
     shown, left_out, cut = _grouped([w for w in warnings if not w.get("new_since_pin")])
     out = dict(head)
@@ -1918,6 +1940,41 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
             "The verdict was decided on the complete lists."
         )
     return {**out, **rest}
+
+
+def answer_counts(result: dict[str, Any]) -> dict[str, Any]:
+    """The number of items of each list of the answer; None where nothing was read, which is never "none"."""
+    graded = result.get("runs", 0) > 0
+    under_width = (result.get("under_width") or {}).get("items")
+    counts = {key: len(result[key]) if graded and key in result else None
+              for key in ("unconnected", "violations", "warnings", "net_differences", "nets_assigned_by_kicad")}
+    zones = (result.get("stored_fill") or {}).get("zones")
+    return {**counts, "under_width": None if under_width is None else len(under_width),
+            "stored_fill_zones": None if zones is None else len(zones)}
+
+
+def answer_cuts(result: dict[str, Any], shown: dict[str, Any]) -> dict[str, Any]:
+    """What ``shown``, the default answer of ``result``, leaves out: ``{name: {"count": n, "grouped_in": key}}``."""
+    cuts: dict[str, Any] = {}
+    under_width = shown.get("under_width") or {}
+    if any(g["count"] > len(g["examples"]) for g in under_width.get("groups", [])):
+        cuts["under_width.items"] = {"count": under_width["count"], "grouped_in": "under_width.groups"}
+    if shown.get("warnings_cut"):
+        cuts["warnings"] = {"count": shown["warnings_total"], "grouped_in": "warnings_grouped"}
+    own = own_warnings.KEY
+    if own in shown and shown[own] != result[own]:
+        places = sum(len(row.get(name, [])) for row in result[own]["kinds"] for name in ("places", "unproven"))
+        cuts[f"{own}.places"] = {"count": places, "grouped_in": f"{own}.kinds"}
+    return cuts
+
+
+def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool) -> dict[str, Any]:
+    """The answer of the MCP tool ``verify_board``: ``shape_for_display`` plus ``counts`` and the keys ``beside`` the
+    library result, within the size limit (``output_detail.limited``, issue 792). The library result is unchanged."""
+    head = {"counts": answer_counts(result), **beside}
+    view = {**shape_for_display(result, detail=False), **head}
+    complete = {**shape_for_display(result, detail=True), **head}
+    return output_detail.limited(view, complete, cuts=answer_cuts(result, view), detail=detail)
 
 
 def verify_board(
@@ -1979,6 +2036,9 @@ def _graded(
     if drc is None:
         drc = functools.partial(kicad_cli.run_drc, timeout=limit)
     baseline_problem = None
+    if baseline is not None and "truncated" in baseline:  # a cut answer of pin_rule_baseline (issue 792)
+        baseline, baseline_problem = None, ("the baseline is a shortened answer of pin_rule_baseline, not the pinned rules: "
+                                            "pass its baseline_path")
     if baseline is not None and baseline_path is not None:
         return _incomplete_result(parity, parity_reason, [
             "baseline and baseline_path both given: pass exactly one of the two"

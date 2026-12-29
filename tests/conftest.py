@@ -49,6 +49,8 @@ from tests import _kept_import
 os.environ["BOARDPROOF_USAGE_LOG"] = "off"
 # Issue 702: nor the user's record of written KiCad files; tests/test_outside_changes.py points it at tmp_path.
 os.environ["BOARDPROOF_WRITE_RECORD"] = "off"
+# Issue 792: nor the user's folder of complete tool answers.
+os.environ["BOARDPROOF_ANSWER_DIR"] = tempfile.mkdtemp(prefix="bp-answers-")
 os.environ.pop("BOARDPROOF_TOOLSETS", None)  # issue 724: a developer's own startup toolsets would change the server under test
 
 
