@@ -393,7 +393,7 @@ def test_after_a_restart_the_record_is_gone_and_said_so(tmp_path: Path, monkeypa
 
 
 @pytest.mark.parametrize("when", ["before propose", "after propose"])
-@pytest.mark.parametrize("what", ["changed", "added"])
+@pytest.mark.parametrize("what", ["changed", "added", "table added"])
 def test_a_revision_folder_changed_since_it_was_built_is_refused(tmp_path: Path, when: str, what: str) -> None:
     src, rev = _make_board_and_revision(tmp_path)
     before = src.read_bytes()
@@ -402,6 +402,8 @@ def test_a_revision_folder_changed_since_it_was_built_is_refused(tmp_path: Path,
         token = apply_revision.propose_apply_revision(src, rev)["revision_token"]
     if what == "changed":
         _touch_project_file(rev, "edited in the revision")
+    elif what == "table added":
+        shutil.copyfile(rev.with_suffix(".kicad_pro"), rev.with_name("fp-lib-table"))
     else:
         write_layer.save_bytes(b"(version 1)", rev.with_name("added.kicad_dru"), verify=lambda _p: None)
     if token is None:
@@ -411,6 +413,8 @@ def test_a_revision_folder_changed_since_it_was_built_is_refused(tmp_path: Path,
     assert result["ok"] is False and result["code"] == apply_revision.NOT_APPLICABLE, result
     assert "revision folder changed" in result["reason"]
     assert src.read_bytes() == before
+    again = apply_revision.confirm_apply_revision(src, token)
+    assert checkpoint.NO_PROPOSAL in again["reason"], again
 
 
 def test_a_project_that_changed_while_the_revision_was_built_gets_no_record(tmp_path: Path) -> None:
@@ -423,6 +427,8 @@ def test_a_project_that_changed_while_the_revision_was_built_gets_no_record(tmp_
 
     built = _build(src, tmp_path / "rev", change)
     assert "changed while the revision was built" in built["apply_revision"]
+    assert "build the revision again" in built["apply_revision"]
+    assert "revision folder" not in built["apply_revision"] and "take" not in built["apply_revision"].split()
     _refused(src, tmp_path / "rev" / GOLDEN_NAME, "holds no record")
 
 
@@ -525,3 +531,36 @@ def _claim_then_remove(rev: Path):
         return found
 
     return claim
+
+
+def test_a_scratch_copy_made_during_the_build_is_not_the_baseline(tmp_path: Path) -> None:
+    def change(pcb: Path) -> None:
+        _touch_project_file(pcb, "new rules")
+        checkpoint.copy_project(pcb, tmp_path / "scratch")
+
+    src, rev = _make_board_and_revision(tmp_path, change=change)
+    _refused(src, rev, "also changes", "golden_attiny1616_board.kicad_pro")
+
+
+def test_a_file_replaced_by_a_link_is_a_change(tmp_path: Path) -> None:
+    def change(pcb: Path) -> None:
+        pro = pcb.with_suffix(".kicad_pro")
+        elsewhere = tmp_path / "elsewhere.kicad_pro"
+        shutil.copyfile(pro, elsewhere)
+        pro.unlink()
+        try:
+            pro.symlink_to(elsewhere)
+        except OSError:
+            pytest.skip("no symbolic links here")
+
+    copy_fixture(GOLDEN_DIR, tmp_path / "proj")
+    src = tmp_path / "proj" / GOLDEN_NAME
+
+    def write(tmp: Path) -> None:
+        change(checkpoint.copy_project(src, tmp))
+
+    built = checkpoint.build_revision(
+        tmp_path / "rev", source_pcb=src, write=write, verify=lambda tmp, s: {}, success="built", before_verified="x"
+    )
+    assert built["status"] == "built", built
+    _refused(src, tmp_path / "rev" / GOLDEN_NAME, "also changes", "kicad_pro")

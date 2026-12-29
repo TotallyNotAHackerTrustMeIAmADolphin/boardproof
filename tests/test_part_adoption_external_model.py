@@ -419,8 +419,13 @@ def test_relative_part_paths_name_the_proposed_files_after_a_chdir(
     project: Path, tmp_path: Path, monkeypatch
 ) -> None:
     for folder, height in (("first", 0.4), ("second", 0.9)):
-        _symbol_file(tmp_path / folder / "R_CWD.kicad_sym", "R_CWD")
-        _footprint_file(tmp_path / folder / "R_CWD.kicad_mod", "R_CWD", model_uri=None)
+        symbol = _symbol_file(tmp_path / folder / "R_CWD.kicad_sym", "R_CWD")
+        root = write_layer.load(symbol)
+        root.find("symbol").append(_prop("Folder", f"from-{folder}"))  # not a property the proposal carries
+        write_layer.save(root, symbol)
+        _footprint_file(
+            tmp_path / folder / "R_CWD.kicad_mod", "R_CWD", model_uri=None if folder == "first" else "second.wrl"
+        )
         (tmp_path / folder / "R_CWD.wrl").write_text(BOX.format(z=height / 2, h=height), encoding="utf-8")
 
     monkeypatch.chdir(tmp_path / "first")
@@ -435,8 +440,13 @@ def test_relative_part_paths_name_the_proposed_files_after_a_chdir(
     monkeypatch.chdir(tmp_path / "second")
     result = pa.confirm_adopt_parts(project, proposed["revision_token"])
     assert result["status"] == "adopted", result
-    saved = tmp_path / "rev" / "lib" / "project_parts.3dshapes" / "R_CWD.wrl"
+    library = tmp_path / "rev" / "lib"
+    saved = library / "project_parts.3dshapes" / "R_CWD.wrl"
     assert saved.read_bytes() == (tmp_path / "first" / "R_CWD.wrl").read_bytes()
+    assert "from-first" in (library / "project_parts.kicad_sym").read_text(encoding="utf-8")
+    footprint = write_layer.load(library / "project_parts.pretty" / "R_CWD.kicad_mod")
+    rotate = pa._model_nodes(footprint)[0].find("rotate").find("xyz").values
+    assert [float(v) for v in rotate] == [0.0, 0.0, 0.0]  # the second folder's footprint turns its model by 90
 
 
 @needs_cli

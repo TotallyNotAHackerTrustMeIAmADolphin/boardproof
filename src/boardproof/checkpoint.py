@@ -71,16 +71,21 @@ APPLY_REVISION_HINT = (
     "changes again and while this server process runs."
 )
 NO_RECORD = (
-    "this server process holds no record of this revision: a record is kept in memory only, so it is gone "
-    "after a restart, and a folder that no revision tool of this process built never had one. Nothing is "
-    "guessed from the files: build the revision again"
+    "this server process holds no record that would let apply_revision take this revision: records are kept "
+    "in memory only, so they are gone after a restart, and none is kept for a folder that no revision tool of "
+    "this process built, for a pour step revision, or when a build could not be recorded (the reply of that "
+    "build said why). Nothing is guessed from the files: keep working in that folder as its own project, or "
+    "build a revision again from the project as it is now"
+)
+POUR_NOT_APPLICABLE = (
+    "apply_revision does not take a pour step revision (no record of it is kept): keep working in the revision "
+    "folder as the project"
 )
 BY_HAND = (
     "apply_revision replaces the board file only, so it cannot take this revision over: keep working in the "
-    "revision folder as the project, or take the changed files over yourself with KiCad closed, or build the "
-    "revision again"
+    "revision folder as the project, or take the changed files over yourself with KiCad closed"
 )
-
+REBUILD = "Do not put it over the project: build the revision again from the project as it is now"
 _TOKEN = re.compile(r"([0-9a-f]{64})-([0-9a-f]{16})-c[0-9a-f]{8}")
 _TAG = re.compile(r"-c([0-9a-f]{8})\Z")
 _MAX_LISTED = 20
@@ -390,13 +395,13 @@ def _record_revision(out_dir: Path, source_pcb: Path, project_hash: str | None, 
         board = Path(source_pcb).name
         files = _tree_hashes(out_dir)
         if project_hash is None or composite_hash(source_pcb)[0] != project_hash:
-            return "the project could not be hashed, or changed while the revision was built. " + BY_HAND
+            return "the project changed while the revision was built, or could not be hashed. " + REBUILD
         if not copied or files.get(board) is None:
-            return "what this revision changes could not be told. " + BY_HAND
+            return "what this revision changes could not be told. " + REBUILD
         also = tuple(sorted(n for n in copied.keys() | files.keys() if n != board and (copied.get(n) is None or copied.get(n) != files.get(n))))
         _RECORDS[_norm(out_dir)] = _Record(_norm(source_pcb), board, project_hash, files, also)
     except OSError as exc:
-        return f"the revision could not be recorded: {exc}. " + BY_HAND
+        return f"the revision could not be recorded: {exc}. " + REBUILD
     return _also_reason(also) if also else None
 
 
@@ -415,13 +420,13 @@ def revision_problem(revision_pcb: str | Path, pcb_path: str | Path) -> str | No
         return NO_RECORD
     if record.source != _norm(pcb_path):
         return f"this revision was built from another board ({record.source}), not from pcb_path"
-    if record.also_changes:
-        return _also_reason(record.also_changes)
     if composite_hash(pcb_path)[0] != record.project_hash:
         return (
             "the project changed since the revision was built (or cannot be hashed now): applying it could undo "
             "that change. Build the revision again from the project as it is"
         )
+    if record.also_changes:  # after the project check: BY_HAND is advice only for an unchanged project
+        return _also_reason(record.also_changes)
     try:
         now = _tree_hashes(revision.parent)
     except OSError as exc:

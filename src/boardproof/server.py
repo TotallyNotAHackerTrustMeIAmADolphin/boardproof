@@ -599,7 +599,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "with cp. It takes only a revision that a revision tool of this server process built from "
             "pcb_path, while the project and the revision folder are unchanged since and nothing but the board "
             "file differs; anything else is refused with revision_not_applicable and the reason (after a "
-            "server restart the record is gone, so build the revision again). "
+            "server restart the record is gone, so build the revision again; a pour step revision is never taken). "
             "Returns nothing_to_do when the two files are byte-identical. "
             "This tool gives no verdict: only verify_board does."
         ),
