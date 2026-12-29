@@ -328,13 +328,13 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
 
 
 def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *, assumed: bool = False,
-                stored_fill: dict | None = None) -> list[str]:
+                stored_fill: dict | None = None, board: Any = None) -> list[str]:
     """Rules looser than the fab's limits and copper near the edge; ``choice``: the board's tree to (layers, copper, config).
-    ``assumed``: the caller named no fab."""
+    ``assumed``: the caller named no fab. ``board``: the board's raw tree when the caller has read it; it is only read."""
     fab = _fab_name(manufacturer, assumed)
     out: list[str] = []
     try:
-        root = write_layer.load(pcb)
+        root = write_layer.load(pcb) if board is None else board
         layers, copper, config = choice(root)
     except Exception as exc:  # noqa: BLE001 - said, never silently left out
         return [_cut(f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
@@ -395,7 +395,7 @@ def _listed_reasons(reasons: list, where: str) -> str:
 
 
 def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufacturer: str,
-                  choice: Callable[[Any], tuple]) -> dict[str, Any]:
+                  choice: Callable[[Any], tuple], board: Any = None) -> dict[str, Any]:
     """The section of ``run_pre_order_check``: what ``verify_board`` found, against the chosen fab, and every further item."""
     entries: list[str] = []
     if graded:
@@ -403,7 +403,7 @@ def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufact
     else:
         entries.append(_cut("The board check (verify_board) did not run: "
                             f"{'; '.join(items['board_gate']['reasons'])}.", "items.board_gate"))
-    entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"))
+    entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"), board=board)
     # what only the pre-order check knows about its gate run: a schematic it did not compare
     entries += [_cut(f"{r}.", "items.board_gate") for r in items["board_gate"]["reasons"]
                 if r.startswith("verify_board did not compare")]

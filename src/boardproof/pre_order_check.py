@@ -1103,7 +1103,7 @@ def run_pre_order_check(
     states = {name: item["state"] for name, item in items.items()}
     result: dict[str, Any] = {
         "status": worst(list(states.values())),
-        owner_report.KEY: _guarded_owner(graded, items, pcb, manufacturer, layer_count, copper_weight_oz, config_id),
+        owner_report.KEY: _guarded_owner(graded, items, pcb, manufacturer, layer_count, copper_weight_oz, config_id, board),
         "states": states,
         "note": NOTE,
         "output_dir": str(out),
@@ -1118,10 +1118,10 @@ def run_pre_order_check(
 
 
 def _guarded_owner(graded: dict, items: dict, pcb: Path, manufacturer: str, layer_count: int | None,
-                   copper_weight_oz: float | None, config_id: str | None) -> dict[str, Any]:
+                   copper_weight_oz: float | None, config_id: str | None, board: Any) -> dict[str, Any]:
     try:
         return owner_report.for_pre_order(
-            graded, items, pcb, manufacturer, lambda root: _fab_choice(root, layer_count, copper_weight_oz, config_id))
+            graded, items, pcb, manufacturer, lambda root: _fab_choice(root, layer_count, copper_weight_oz, config_id), board)
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the items
         return owner_report.section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}: "
                                      f"{exc}): read the items before the board is ordered."])
