@@ -995,5 +995,5 @@ def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) 
         what = "positions and angles"
     elif changed_hide:
         what = "positions and hidden flags"
-    return {"status": "applied", "apply_revision": checkpoint.APPLY_REVISION_HINT, "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
+    return {"status": "applied", "apply_revision": built["apply_revision"], "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
             "note": f"only the moved texts' {what} changed; run verify_board on the revision."}

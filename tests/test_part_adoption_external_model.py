@@ -385,6 +385,71 @@ def test_in_project_symlink_in_models_dir_is_refused(project: Path, tmp_path: Pa
 
 
 @needs_cli
+def test_model_in_the_project_but_outside_the_models_folder_is_refused(
+    project: Path, tmp_path: Path, monkeypatch
+) -> None:
+    sym = _symbol_file(tmp_path / "ext" / "R_DIR.kicad_sym", "R_DIR")
+    fp = _footprint_file(tmp_path / "ext" / "R_DIR.kicad_mod", "R_DIR", model_uri=None)
+    vendor_model = tmp_path / "vendor" / "R_DIR.wrl"
+    vendor_model.parent.mkdir(parents=True)
+    vendor_model.write_text(BOX.format(z=0.2, h=0.4), encoding="utf-8")
+
+    def other_folder(state, want):
+        other = state["tmp"] / "other"
+        other.mkdir()
+        shutil.copyfile(want["model_file"], other / "R_DIR.wrl")
+        return "${KIPRJMOD}/other/R_DIR.wrl"
+
+    proposed = pa.propose_adopt_parts(
+        project,
+        [{"lcsc_id": "C46810", "symbol_path": str(sym), "footprint_path": str(fp), "model_path": str(vendor_model)}],
+        output_dir=tmp_path / "rev",
+        **COMMON,
+    )
+    assert proposed["status"] == "proposed", proposed
+    _rewrite_model_path(monkeypatch, other_folder)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert ("model_path_project_relative", "fail") in _failed_checks(result)
+    assert not (tmp_path / "rev").exists()
+
+
+@needs_cli
+def test_relative_part_paths_name_the_proposed_files_after_a_chdir(
+    project: Path, tmp_path: Path, monkeypatch
+) -> None:
+    for folder, height in (("first", 0.4), ("second", 0.9)):
+        symbol = _symbol_file(tmp_path / folder / "R_CWD.kicad_sym", "R_CWD")
+        root = write_layer.load(symbol)
+        root.find("symbol").append(_prop("Folder", f"from-{folder}"))  # not a property the proposal carries
+        write_layer.save(root, symbol)
+        _footprint_file(
+            tmp_path / folder / "R_CWD.kicad_mod", "R_CWD", model_uri=None if folder == "first" else "second.wrl"
+        )
+        (tmp_path / folder / "R_CWD.wrl").write_text(BOX.format(z=height / 2, h=height), encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path / "first")
+    proposed = pa.propose_adopt_parts(
+        project,
+        [{"lcsc_id": "C46811", "symbol_path": "R_CWD.kicad_sym", "footprint_path": "R_CWD.kicad_mod",
+          "model_path": "R_CWD.wrl"}],
+        output_dir=tmp_path / "rev",
+        **COMMON,
+    )
+    assert proposed["status"] == "proposed", proposed
+    monkeypatch.chdir(tmp_path / "second")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    library = tmp_path / "rev" / "lib"
+    saved = library / "project_parts.3dshapes" / "R_CWD.wrl"
+    assert saved.read_bytes() == (tmp_path / "first" / "R_CWD.wrl").read_bytes()
+    assert "from-first" in (library / "project_parts.kicad_sym").read_text(encoding="utf-8")
+    footprint = write_layer.load(library / "project_parts.pretty" / "R_CWD.kicad_mod")
+    rotate = pa._model_nodes(footprint)[0].find("rotate").find("xyz").values
+    assert [float(v) for v in rotate] == [0.0, 0.0, 0.0]  # the second folder's footprint turns its model by 90
+
+
+@needs_cli
 def test_confirm_refuses_when_kicad_variable_model_changes_after_propose(
     project: Path, tmp_path: Path, monkeypatch
 ) -> None:

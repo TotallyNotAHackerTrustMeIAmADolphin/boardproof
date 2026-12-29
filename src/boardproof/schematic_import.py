@@ -3349,7 +3349,7 @@ def confirm_schematic_import(
     plan = built["plan"]
     result = {
         "status": "imported",
-        "apply_revision": checkpoint.APPLY_REVISION_HINT,
+        "apply_revision": built["apply_revision"],
         "output_pcb": str(out_dir / src.name),
         **_confirm_lists(plan, detail),
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
