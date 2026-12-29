@@ -135,7 +135,10 @@ def should_wrap(name: str, annotations: Any, signature: inspect.Signature) -> bo
         return True
     if not _is_read_only(annotations):
         return False
-    return any(arg in signature.parameters for arg in PATH_ARGS)
+    # A parameter of such a name that takes no string names no file (compare_drc_results(baseline: dict)).
+    return any(
+        arg in signature.parameters and "str" in str(signature.parameters[arg].annotation) for arg in PATH_ARGS
+    )
 
 
 def snapshot(arguments: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]] | None:

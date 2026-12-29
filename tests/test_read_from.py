@@ -389,6 +389,13 @@ def test_the_rule_baseline_file_is_named() -> None:
     assert [e["path"] for e in read_from.snapshot({"pcb_path": "/x/a.bin", "baseline": "/x/b.bin"})] == ["/x/a.bin", "/x/b.bin"]
 
 
+def test_a_parameter_that_takes_no_string_names_no_file() -> None:
+    def compare(baseline: dict, current: dict) -> dict:
+        return {}
+
+    assert read_from.wrap_tool(compare, name="compare", annotations={"readOnlyHint": True}) is compare
+
+
 def test_a_writing_tool_is_not_wrapped() -> None:
     def writes(pcb_path: str) -> dict:
         return {}
