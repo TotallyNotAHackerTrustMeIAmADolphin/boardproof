@@ -158,6 +158,13 @@ def test_report_detects_keepout_zone_that_also_has_stored_fill():
     assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 0}]
 
 
+def test_report_names_every_layer_of_a_multi_layer_zone_with_stored_fill():
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False)])
+    root = _root("GND", extras=(f'(layers "F.Cu" "B.Cu") {_STORED_FILL}',))
+    report = routing_toolset._pre_existing_filled_zone_report(board, root)
+    assert report["filled_zones"][0]["layers"] == ["F.Cu", "B.Cu"]
+
+
 def test_report_on_the_real_zone_obstacle_fixture():
     from kicad_tools.schema import PCB
 
@@ -347,3 +354,56 @@ class TestRealZoneObstacleReproduction:
             f"got a clean result -- either KRT has since started respecting zones (great, but "
             f"then this guard's default should be relaxed) or this fixture stopped reproducing it: {result}"
         )
+
+
+def test_the_filled_zone_refusal_claims_nothing_unmeasured_about_freerouting(tmp_path):
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    result = _tools()["propose_route_with_retry"](str(pcb), backend="freerouting")
+    assert result["status"] == "incomplete"
+    assert "whether Freerouting keeps clear of it is not measured" in result["reason"]
+    assert "nor the freerouting/DSN backend treats" not in result["reason"]
+
+
+def test_no_text_about_stored_fill_claims_more_about_freerouting_than_was_measured():
+    from boardproof import rung_backends
+    from boardproof.routers import kicad_routing_tools
+
+    texts = {
+        "routing module": routing_toolset.__doc__,
+        "report": routing_toolset._pre_existing_filled_zone_report.__doc__,
+        "tool": _tools()["propose_route_with_retry"].__doc__,
+        "krt module": kicad_routing_tools.__doc__,
+        "rung refusal": rung_backends._pour_problem(ZONE_PCB),
+    }
+    claims = ("neither router treats", "neither treats", "neither backend's router", "neither routing backend",
+              "doesn't even exist", "has the same exposure", "invisible to both", "through this backend", "both backends route", "reading both backends")
+    found = [(where, claim) for where, text in texts.items() for claim in claims
+             if claim in " ".join(text.split()).lower()]
+    assert found == []
+    assert "not measured for Freerouting" in texts["rung refusal"]
+
+
+def test_the_acknowledged_warning_names_every_layer_of_a_filled_zone(tmp_path, monkeypatch):
+    monkeypatch.setattr(routing_toolset, "_pre_existing_filled_zone_report", lambda _b, _r: {
+        "filled_zone_count": 1,
+        "filled_zones": [{"net": "GND", "layer": "F.Cu", "layers": ["F.Cu", "B.Cu"], "priority": 0}],
+    })
+    monkeypatch.setattr(routing_toolset, "_propose_with_kicad_routing_tools", lambda *a, **kw: {"status": "incomplete"})
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    result = _tools()["propose_route_with_retry"](
+        str(pcb), backend="kicad_routing_tools", acknowledge_unmodeled_zone_risk=True)
+    assert "GND/F.Cu+B.Cu" in result["zone_obstacle_warning"]
+
+
+def test_the_rung_refusal_names_every_layer_of_a_filled_pour(tmp_path):
+    from kicad_tools.sexp import parse_string
+
+    from boardproof import rung_backends
+
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    root = write_layer.load(pcb)
+    zone = next(c for c in root.children if not c.is_atom and c.name == "zone")
+    at = next(i for i, c in enumerate(zone.children) if not c.is_atom and c.name == "layer")
+    zone.children[at] = parse_string('(layers "F.Cu" "B.Cu")')
+    write_layer.save(root, pcb)
+    assert "GND/F.Cu+B.Cu" in rung_backends._pour_problem(pcb)

@@ -228,18 +228,18 @@ docstring):
 
 ----------------------------------------------------------------------
 P4-06 (2026-09-12): pre-existing filled copper zones are invisible to
-both backends -- confirmed the hard way, on a real board
+KiCadRoutingTools -- confirmed the hard way, on a real board
 ----------------------------------------------------------------------
 
 Routing a real board (7 real filled zones from P3-07's pour work,
 already on the board) through `kicad_routing_tools` produced a proposal
 with 12 real shorts, including one power rail shorted directly to
 another -- correctly declined at the checkpoint, never applied. Root-
-caused by reading both backends' real obstacle/export code, then
+caused by reading the real obstacle and export code, then
 reproducing it directly (not assumed):
 
-13. **Neither backend's router ever sees filled zone copper as terrain
-   to avoid for a foreign net.** KiCadRoutingTools'
+13. **KiCadRoutingTools' router never sees filled zone copper as terrain
+   to avoid for a foreign net.** Its
    `obstacle_map.build_base_obstacle_map` -- the function that decides
    which grid cells its A* router may not enter -- stamps BGA exclusion
    boxes, other nets' existing segments/vias/pads, board-edge clearance,
@@ -251,13 +251,9 @@ reproducing it directly (not assumed):
    `pcb_data.zones` is connectivity bookkeeping for the zone's OWN net
    (`routing_common.filter_already_routed`, `check_connected`) or a soft
    steering cost near a zone's edge (`plane_fragility`), never a hard
-   block for a different net. `kicad_tools.export.dsn.
-   KiCadToDSNExporter` (the Freerouting path) is, if anything, worse: it
-   never mentions zones/pours/keepouts anywhere in its source at all
-   (`_generate_structure`/`_generate_placement`/`_generate_wiring`,
-   verified by reading all three) -- a filled zone doesn't even exist as
-   far as the DSN Freerouting receives is concerned, so it has the same
-   exposure as KRT, not a smaller one.
+   block for a different net. For the Freerouting path KiCad's own
+   exporter sends a zone's outline as a `(plane ...)`, not its stored
+   fill; whether Freerouting keeps clear of a stored fill is not measured.
 14. **Reproduced directly** (not just read): a 3-pad fixture
    (`tests/fixtures/zone_obstacle/`, built from `simple_led.kicad_pcb`
    plus a real `kicad_tools.zones.ZoneGenerator` GND pour straddling the
@@ -276,11 +272,8 @@ reproducing it directly (not assumed):
    result always carries `zone_obstacle_warning` once acknowledged).
    This is an upstream-PR candidate against KiCadRoutingTools (its
    signal obstacle map should treat other nets' zone fill the way it
-   already treats keepout rule areas) and, separately, against
-   `kicad_tools.export.dsn` (the DSN exporter should at minimum emit
-   zone outlines as a Specctra `(keepout ...)` so Freerouting can avoid
-   them) -- neither filed yet, per this project's policy of reporting a
-   finding before forking anything.
+   already treats keepout rule areas), not filed yet, per this project's
+   policy of reporting a finding before forking anything.
 
 ----------------------------------------------------------------------
 P4-09 (2026-09-13): a bare `.kicad_pcb` trial copy silently drops
@@ -530,37 +523,6 @@ def find_freerouting_jar() -> Path:
         "FREEROUTING_JAR_PATH to it. Freerouting is GPLv3 -- deliberately not "
         "bundled with or auto-downloaded by this project, see docs/ARCHITECTURE.md."
     )
-
-
-PINNED_FREEROUTING_VERSION = "2.5.0"
-# Same digest pinned by scripts/cloud_setup.sh for the Freerouting 2.5.0 release jar.
-PINNED_FREEROUTING_SHA256 = "f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7"
-
-
-def verify_freerouting_jar(jar: str | Path, *, expected_sha256: str = PINNED_FREEROUTING_SHA256) -> str:
-    """Return ``jar``'s SHA-256 hex digest if it matches ``expected_sha256``, else raise ``FreeroutingError``."""
-    import hashlib
-
-    path = Path(jar)
-    if not path.is_file():
-        raise FreeroutingError(f"Freerouting jar not found: {path}")
-    try:
-        digest = hashlib.sha256()
-        with path.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(chunk)
-        actual = digest.hexdigest()
-    except OSError as exc:
-        raise FreeroutingError(f"Could not read Freerouting jar {path}: {exc}") from exc
-    want = expected_sha256.strip().lower()
-    if actual != want:
-        raise FreeroutingError(
-            f"Freerouting jar SHA-256 mismatch for {path}: expected {want} "
-            f"(Freerouting {PINNED_FREEROUTING_VERSION}), got {actual}. "
-            "Refusing to run an unverified jar."
-        )
-    return actual
-
 
 
 # ---------------------------------------------------------------------------
@@ -1210,7 +1172,6 @@ def run_freerouting(
     fanout_enabled: bool | None = None,
     neck_width_um: int | None = None,
     java_path: str | None = None,
-    jar_path: str | Path | None = None,
 ) -> dict:
     """Run Freerouting without a window (``--gui.enabled=false``) and with usage analytics
     disabled (``-da``, see ``freerouting_command``) as a local subprocess. Freerouting 2.5.0
@@ -1238,12 +1199,7 @@ def run_freerouting(
     """
     router_options = freerouting_router_options(fanout_enabled=fanout_enabled, neck_width_um=neck_width_um)
     java = find_java(java_path) if java_path else find_java()
-    if jar_path is not None:
-        jar = Path(jar_path)
-        if not jar.is_file():
-            raise FreeroutingError(f"Freerouting jar not found: {jar}")
-    else:
-        jar = find_freerouting_jar()
+    jar = find_freerouting_jar()
     dsn_path = Path(dsn_path).resolve()
     ses_output_path = Path(ses_output_path).resolve()
     ses_output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1427,13 +1383,12 @@ _align_raw = raw_geometry.align_raw
 
 
 def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
-    """archived backlog P4-06: neither routing backend treats a pre-existing
-    FILLED COPPER ZONE (a pour/plane; a KiCad keepout rule area is a
-    different `Zone.keepout is not None` case and both backends DO honor
-    those) as a routing obstacle for a net other than the zone's own.
+    """archived backlog P4-06: a pre-existing FILLED COPPER ZONE (a pour/plane;
+    a KiCad keepout rule area is a different `Zone.keepout is not None` case)
+    is no routing obstacle for a net other than the zone's own in
+    KiCadRoutingTools, and is not shown to be one for Freerouting.
 
-    Confirmed by reading both backends' real obstacle/export code, then
-    reproducing it directly (never assumed):
+    Read in KRT's obstacle code and KiCad's exporter, and reproduced with KRT:
 
     * KiCadRoutingTools' `obstacle_map.build_base_obstacle_map` -- the
       function that turns board state into the grid cells its A* router
@@ -1503,13 +1458,15 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
     if not pours:
         return None
     nets = raw_geometry.net_table(root)
-    return {
-        "filled_zone_count": len(pours),
-        "filled_zones": [
-            {"net": raw_geometry.net_name(raw_of[id(zone)], nets), "layer": zone.layer, "priority": getattr(zone, "priority", 0)}
-            for zone in pours
-        ],
-    }
+    def _entry(zone: Any) -> dict:
+        entry = {"net": raw_geometry.net_name(raw_of[id(zone)], nets), "layer": zone.layer,
+                 "priority": getattr(zone, "priority", 0)}
+        many = raw_geometry.child(raw_of[id(zone)], "layers")
+        if many is not None:  # "layer" is only the first of a zone on several layers
+            entry["layers"] = [str(v) for v in many.values]
+        return entry
+
+    return {"filled_zone_count": len(pours), "filled_zones": [_entry(zone) for zone in pours]}
 
 
 def _unrouted_nets_from_status(status: dict) -> list[dict]:
@@ -2981,19 +2938,17 @@ def build(mcp: MCPServer) -> list[str]:
         `pair_rules.pairs_not_applied`); any other rule of the file
         is listed in `pair_rules.custom_rules_not_seen`, and DRC may flag copper it forbids.
 
-        `acknowledge_unmodeled_zone_risk` (archived backlog P4-06): both backends
-        route this board's file as-is; neither treats a pre-existing FILLED
-        COPPER ZONE (a pour/plane, not a KiCad keepout rule area -- both
-        backends do honor those) as an obstacle for a net other than the
-        zone's own -- confirmed by reading KRT's `obstacle_map.
-        build_base_obstacle_map` and the earlier `kicad_tools` DSN exporter (KiCad's
-        own exporter, used since build ticket 46, sends a zone's outline as a
-        plane, not its fill; whether Freerouting then keeps clear is not
-        measured), then reproducing it directly: a
+        `acknowledge_unmodeled_zone_risk` (archived backlog P4-06):
+        KiCadRoutingTools does not treat a pre-existing FILLED COPPER ZONE (a
+        pour/plane, not a KiCad keepout rule area) as an obstacle for a net
+        other than the zone's own -- confirmed by reading its
+        `obstacle_map.build_base_obstacle_map`, then reproducing it directly: a
         LED_ANODE trace routed straight onto a pre-existing GND pour with
-        0.0mm actual clearance, a real DRC-confirmed short. This is exactly
+        0.0mm actual clearance, a real DRC-confirmed short. For Freerouting
+        KiCad's exporter sends a zone's outline as a plane, not its fill, and
+        whether Freerouting then keeps clear is not measured. This is exactly
         what produced 12 real shorts routing a real board (a real board)
-        through this backend. Default False: if the board carries any
+        through KiCadRoutingTools. Default False: if the board carries any
         pre-existing filled copper zone, this call refuses up front (status
         `incomplete`, naming every such zone) rather than risk silently
         proposing a shorted board again. Pass True only after verifying out
@@ -3027,11 +2982,12 @@ def build(mcp: MCPServer) -> list[str]:
         if zone_report and not acknowledge_unmodeled_zone_risk:
             return _incomplete(
                 f"board has {zone_report['filled_zone_count']} pre-existing filled copper "
-                f"zone(s) -- refusing to route (archived backlog P4-06). Neither the "
-                f"kicad_routing_tools backend nor the freerouting/DSN backend treats filled "
-                f"zone copper as a routing obstacle for a different net (confirmed by reading "
-                f"KRT's code and reproducing a real 0.0mm-clearance short; KiCad's DSN exporter "
-                f"sends a zone's outline as a plane, not its stored fill); routing "
+                f"zone(s) -- refusing to route (archived backlog P4-06). The "
+                f"kicad_routing_tools backend does not treat filled zone copper as a routing "
+                f"obstacle for a different net (confirmed by reading KRT's code and reproducing "
+                f"a real 0.0mm-clearance short). For the freerouting backend KiCad's DSN "
+                f"exporter sends a zone's outline as a plane, not its stored fill, and whether "
+                f"Freerouting keeps clear of it is not measured; routing "
                 f"this board as-is risks the same failure that produced 12 real shorts on "
                 f"a real board, including a power rail shorted directly to another. Pass "
                 f"acknowledge_unmodeled_zone_risk=True only once you've verified out of band "
@@ -3049,7 +3005,8 @@ def build(mcp: MCPServer) -> list[str]:
         # the time the result is read.
         zone_obstacle_warning = None
         if zone_report:
-            zone_names = ", ".join(f"{z['net']}/{z['layer']}" for z in zone_report["filled_zones"])
+            zone_names = ", ".join(f"{z['net']}/{'+'.join(z.get('layers') or [z['layer']])}"
+                                   for z in zone_report["filled_zones"])
             zone_obstacle_warning = (
                 f"acknowledge_unmodeled_zone_risk=True was passed with {zone_report['filled_zone_count']} "
                 f"pre-existing filled copper zone(s) on the board ({zone_names}). Neither backend can be "
@@ -4059,84 +4016,6 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    def propose_staged_freerouting(
-        pcb_path: str,
-        stages: list[list[str] | dict],
-        max_passes: int = 40,
-        timeout_seconds: int = 300,
-        java_path: str | None = None,
-        lock_nets: list[str] | None = None,
-        lock_all_existing: bool = True,
-        keepout_pours: bool = True,
-        keepout_corridors: list[dict] | None = None,
-        output_dir: str | None = None,
-    ) -> dict:
-        """Dry run: route staged net subsets with pinned Freerouting on a scratch copy."""
-        from boardproof import freerouting_staged as _fr_staged
-
-        return _fr_staged.propose_staged_freerouting(
-            pcb_path,
-            stages,
-            max_passes=max_passes,
-            timeout_seconds=timeout_seconds,
-            java_path=java_path,
-            lock_nets=lock_nets,
-            lock_all_existing=lock_all_existing,
-            keepout_pours=keepout_pours,
-            keepout_corridors=keepout_corridors,
-            output_dir=output_dir,
-        )
-
-    def confirm_staged_freerouting(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_staged_freerouting proposal onto a new board revision."""
-        from boardproof import freerouting_staged as _fr_staged
-
-        result = _fr_staged.confirm_staged_freerouting(pcb_path, revision_token)
-        return _revision_checked(result, pcb_path)
-
-    mcp.add_tool(
-        propose_staged_freerouting,
-        description=(
-            "Dry run of staged Freerouting autorouting; writes nothing to the source board and returns a "
-            "revision_token for confirm_staged_freerouting. Runs each stage's net subset sequentially on a "
-            "scratch copy with existing copper kept fixed (so you can route sense or power nets in an earlier "
-            "stage and lock the resulting copper for later stages; optional stage dict keys: name, role, nets, "
-            "max_passes, lock_after=True), using an explicit max_passes limit (default 40). Carries copper-pour "
-            "keepouts (keepout_pours=True by default) and caller-supplied corridor keepouts (keepout_corridors: "
-            "list of {name?, layers, polygon}) from raw S-expressions into each stage's Specctra DSN "
-            "(structure ...), failing closed on unparseable zones, arcs in outlines, or invalid layer/polygon "
-            "specs. Finds Java with find_java and verifies the external Freerouting jar's SHA-256 against the "
-            "pinned 2.5.0 digest (never bundles or auto-downloads the jar; refuses missing or unverified jars). "
-            "Surfaces dsn_warnings when .kicad_dru custom rules, pair-rule defects, non-default netclasses, or "
-            "isolation classes exist, because Specctra DSN does not reliably carry them over. When a stage "
-            "fails to reduce the open connection count, computes a placement_hint (bottleneck net and densest "
-            "pad cluster from raw S-expression positions). Copper pours/zone refills (propose_add_or_merge_zones, "
-            "propose_zone_refill / confirm_zone_refill), ground SMD pad stitching vias (issue 488: "
-            "propose_pad_stitching_vias / confirm_pad_stitching_vias), cut-off pour stitching vias "
-            "(propose_stitching_vias / confirm_stitching_vias), and testpoint placement on existing routed "
-            "copper (issue 522: propose_testpoint_placement / confirm_testpoint_placement) are separate steps. "
-            "No custom A* rip-up router is provided or invoked. This is not a routed or done claim: only a "
-            "verify_board PASS counts."
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_staged_freerouting,
-        description=(
-            "Apply a propose_staged_freerouting proposal: writes a NEW board revision through checkpoint and "
-            "write_layer (never a hand edit), verifies the written copper matches the proposed delta (refuses "
-            "with write_not_verified and leaves the source untouched on mismatch), enforces drift guard and "
-            "single-use revision_token, and runs kicad-cli DRC on the new revision. Copper pours/zone refills "
-            "(propose_add_or_merge_zones, propose_zone_refill / confirm_zone_refill), ground SMD pad stitching "
-            "vias (issue 488: propose_pad_stitching_vias / confirm_pad_stitching_vias), cut-off pour stitching "
-            "vias (propose_stitching_vias / confirm_stitching_vias), and testpoint placement on existing routed "
-            "copper (issue 522: propose_testpoint_placement / confirm_testpoint_placement) are separate steps; "
-            "no custom A* rip-up router is provided or invoked. This is not a routed or done claim: only a "
-            "verify_board PASS on the new revision may be reported as routed or done. "
-            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
-    )
     return [
         "report_zone_corners",
         "propose_zone_outline_edits",
@@ -4157,8 +4036,6 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_track_end_snaps",
         "propose_jog_straightening",
         "confirm_jog_straightening",
-        "propose_staged_freerouting",
-        "confirm_staged_freerouting",
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",
