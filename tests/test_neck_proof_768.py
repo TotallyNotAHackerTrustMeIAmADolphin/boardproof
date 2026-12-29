@@ -92,7 +92,7 @@ def _edit_project(board, edit):
 
 
 def _rules(board, body):
-    board.with_suffix(".kicad_dru").write_text("(version 1)\n" + body + "\n", encoding="utf-8")
+    board.with_suffix(".kicad_dru").write_text("(version 1)\n" + body + "\n", encoding="utf-8", errors="surrogateescape")
 
 
 SOURCES = {
@@ -108,7 +108,8 @@ SOURCES = {
     "tuning profile": lambda b: _edit_project(b, lambda c: c["Default"].update(tuning_profile="p")),
     "custom clearance rule": lambda b: _rules(b, '(rule "f" (constraint clearance (min 0.05mm)))'),
     "rules not read in full": lambda b: _rules(b, '(rule "f" (constraint no_such_thing (min 0.05mm)))'),
-    "text variable in rules": lambda b: _rules(b, '(rule "f" (constraint track_width (min ${W})))'),
+    "text variable in rules": lambda b: _rules(b, '(rule "${W}" (constraint track_width (min 0.127mm)))'),
+    "rules not utf-8": lambda b: _rules(b, "# \udcff"),
 }
 
 
@@ -117,9 +118,10 @@ def test_a_source_that_can_lower_the_clearance_is_not_proven(board, source):
     SOURCES[source](board)
     root = write_layer.load(board)
     project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
-    assert neck_proof.clearance_unknown(board, root, project, {"+3V3", "GND"}, 0.2)
-    # the other three are also refused where the file is read, so the ladder never gets as far as the proof
-    if source not in ("board file net class", "rules not read in full", "text variable in rules", "tuning profile"):
+    assert neck_proof.clearance_unknown(board, root, project, "+3V3", {"+3V3": 0.2, "GND": 0.2})
+    # the others are also refused where the file is read, so the ladder never gets as far as the proof
+    if source not in ("board file net class", "rules not read in full", "text variable in rules", "rules not utf-8",
+                      "tuning profile"):
         assert _reasons(board) == {"not_proven_forced"}
 
 
@@ -156,6 +158,8 @@ def test_a_search_that_does_not_end_is_no_proof(board, monkeypatch):
 
 _CUSTOM = ('(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy -0.6 -0.3) (xy 0.6 -0.3) '
            '(xy 0.1 0.4)) (width 0.1) (fill yes)))')
+_ARM = ('(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0.3 -0.1) (xy 1 -0.1) '
+        '(xy 1 0.1) (xy 0.3 0.1)) (width 0) (fill yes)))')
 SHAPES = {
     "rect": ("rect", "(size 1.2 0.6)"),
     "rounded": ("roundrect", "(size 1.2 0.6) (roundrect_rratio 0.25)"),
@@ -166,13 +170,16 @@ SHAPES = {
     "circle": ("circle", "(size 0.8 0.8)"),
     "custom": ("custom", "(size 0.3 0.3) " + _CUSTOM),
     "custom unfilled": ("custom", "(size 0.2 0.2) " + _CUSTOM.replace("(fill yes)", "(fill no)")),
+    # the anchor sticks out of the polygon, so a wrong anchor shape claims copper that is not there
+    "custom circle anchor": ("custom", "(size 1 1) " + _ARM),
+    "custom rect anchor": ("custom", "(size 1 0.6) " + _ARM.replace("(anchor circle)", "(anchor rect)")),
 }
 
 
 @pytest.mark.parametrize("name", SHAPES)
 def test_the_obstacle_shape_is_inside_kicads_copper_and_the_target_box_is_round_it(tmp_path, name):
     """Point-like pads of another net (KiCad renames a via that touches a pad, a pad keeps its net): one at the
-    rim of the obstacle shape must short with the pad; one just outside the target box must not."""
+    rim of the obstacle shape or anywhere in it must short with the pad; one just outside the target box must not."""
     shape, body = SHAPES[name]
     pcb, _pro = _copy_base(tmp_path)
     root = write_layer.load(pcb)
@@ -186,7 +193,8 @@ def test_the_obstacle_shape_is_inside_kicads_copper_and_the_target_box_is_round_
     grid = [(i / 50, j / 50) for i in range(-60, 61) for j in range(-60, 61)]
     inside = [(i, j) for i, j in grid if solid.distance(i, j) <= 0
               and any(solid.distance(i + a, j + b) > 0 for a, b in ((0.02, 0), (-0.02, 0), (0, 0.02), (0, -0.02)))]
-    inside = inside[:: max(1, len(inside) // 40)]
+    deep = [(i, j) for i, j in grid if solid.distance(i, j) <= 0]
+    inside = inside[:: max(1, len(inside) // 40)] + deep[:: max(1, len(deep) // 40)]
     assert inside
     outside = [(x0 + (x1 - x0) * k / 6, y) for k in range(7) for y in (y0 - 0.012, y1 + 0.012)]
     outside += [(x, y0 + (y1 - y0) * k / 6) for k in range(7) for x in (x0 - 0.012, x1 + 0.012)]
@@ -260,3 +268,61 @@ def test_a_neighbour_kicad_does_not_test_the_track_against_is_no_wall(tmp_path, 
     contact = next(p for p in pads if p.number == "1")
     project = rung_backends._project_rules(pcb)
     assert rung_backends._not_proven(pcb, root, project, contact, pads, ["F.Cu", "B.Cu"])
+
+
+_WALL = '(pad "{n}" thru_hole rect (at {x} 0) (size 0.2 1.4) (drill 0.02) (layers "*.Cu") {token} (net "GND"))'
+_CUT_AWAY = {
+    "backdrill": '(backdrill (size 0.04) (layers "F.Cu" "B.Cu"))',
+    "tertiary drill": '(tertiary_drill (size 0.04) (layers "F.Cu" "B.Cu"))',
+    "countersink": "(front_post_machining countersink (size 0.04) (depth 0.01) (angle 90))",
+    "counterbore": "(front_post_machining counterbore (size 0.04) (depth 0.01))",
+}
+
+
+def _between_walls(tmp_path, token, *, copper=("F.Cu", "B.Cu"), distance=0.46):
+    pcb, pro = _copy_base(tmp_path)
+    _set_default_netclass(pro, track_width=0.4, clearance=0.2)
+    root = write_layer.load(pcb)
+    walls = "".join(_WALL.format(n=n, x=x, token=token) for n, x in ((2, -distance), (3, distance)))
+    root.children.append(parse_string(
+        '(footprint "t:s" (layer "F.Cu") (at 100 100) (property "Reference" "U9") '
+        '(pad "1" smd rect (at 0 0) (size 0.2 0.8) (layers "F.Cu") (net "VCC"))' + walls + ")"))
+    write_layer.save(root, pcb)
+    pads = [p for p in rung_backends._neck_pads(root, ["F.Cu", "B.Cu"]) if p.ref == "U9"]
+    contact = next(p for p in pads if p.number == "1")
+    project = rung_backends._project_rules(pcb)
+    return pcb, rung_backends._not_proven(pcb, root, project, contact, pads, list(copper))
+
+
+def test_two_plain_walls_prove_the_neck(tmp_path):
+    assert _between_walls(tmp_path, "")[1] is None
+
+
+@pytest.mark.parametrize("name", _CUT_AWAY)
+def test_a_pad_with_a_token_that_may_take_copper_away_is_no_wall(tmp_path, name):
+    """KiCad cuts such a pad down to its hole on the layer (``PAD::GetEffectiveShape``): measured, a 0.4 mm track
+    between two of them passes DRC. An unknown token is not known to leave the copper tested either."""
+    assert _between_walls(tmp_path, _CUT_AWAY[name])[1]
+
+
+def test_a_micro_via_is_searched_where_the_board_has_inner_layers(tmp_path):
+    pro_of = lambda pcb: pcb.with_suffix(".kicad_pro")  # noqa: E731
+    pcb, _why_two = _between_walls(tmp_path, "", distance=0.4)
+    data = json.loads(pro_of(pcb).read_text(encoding="utf-8"))
+    data["board"]["design_settings"]["rules"]["min_microvia_diameter"] = 0.1
+    data["net_settings"]["classes"][0]["microvia_diameter"] = 0.1
+    write_layer.save_project(data, pro_of(pcb))
+    root = write_layer.load(pcb)
+    pads = [p for p in rung_backends._neck_pads(root, ["F.Cu", "B.Cu"]) if p.ref == "U9"]
+    contact = next(p for p in pads if p.number == "1")
+    project = rung_backends._project_rules(pcb)
+    two = rung_backends._not_proven(pcb, root, project, contact, pads, ["F.Cu", "B.Cu"])
+    four = rung_backends._not_proven(pcb, root, project, contact, pads, ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    assert two is None and four
+
+
+def test_a_pad_with_a_token_nobody_knows_is_no_wall():
+    """KiCad does not load such a board today; a later KiCad may, so only listed tokens make a wall."""
+    pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") {} (net "G"))'
+    assert neck_proof.inner_solid(parse_string(pad.format(""))).boxes
+    assert neck_proof.inner_solid(parse_string(pad.format("(some_new_token yes)"))) == neck_proof._Solid()

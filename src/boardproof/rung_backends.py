@@ -1196,7 +1196,8 @@ def _not_proven(board: Path, root: Any, project: dict, contact: _NeckPad, pads: 
     own = _requirement(project, net, "clearance", "min_clearance")[0]
     clearances = {other.net: max(own, _requirement(project, other.net, "clearance", "min_clearance")[0]) if other.net
                   else own for other in pads if other.net != net}
-    why = neck_proof.clearance_unknown(board, root, project, {net, *clearances}, max([own, *clearances.values()]))
+    why = neck_proof.clearance_unknown(board, root, project, net,
+                                       {**clearances, net: max([own, *clearances.values()])})
     if why:
         return why
     for layer in sorted(contact.layers):

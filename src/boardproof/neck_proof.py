@@ -20,12 +20,14 @@ refuses each one):
 * ``DRC_ENGINE::IsNetTieExclusion``, which the copper clearance test asks before it reports a collision;
 * net classes written in the board file (old format), which KiCad reads into the project's settings.
 
-Two places do not lower the value but leave copper untested, so ``inner_solid`` takes such a pad for no wall:
+Other places do not lower the value but leave copper untested, so ``inner_solid`` takes a pad for no wall unless
+every token of it is known to leave the whole shape tested (``_tested``):
 
 * ``DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances`` reports nothing between a free pad
   (``PAD::IsFreePad``) and a track that overlaps it;
 * ``testSingleLayerItemAgainstItem`` takes a pad that is not flashed on the layer (``PAD::FlashLayer``: unused
-  layers removed) for its hole alone.
+  layers removed) for its hole alone;
+* ``PAD::GetEffectiveShape`` cuts a backdrilled or post-machined pad down to a circle on the layers concerned.
 
 A local clearance of a track, via or zone only raises (``EvalRules``), and so does the board minimum.
 """
@@ -44,8 +46,9 @@ _RESOLUTION_MM = 0.001  # half side of the smallest square searched; an undecide
 _MAX_SQUARES = 200_000
 
 
-def clearance_unknown(board: Path, root: Any, project: dict, nets: set[str], clearance: float) -> str | None:
-    """Why the clearance between ``nets`` may be below ``clearance`` (the net class value used), or ``None``."""
+def clearance_unknown(board: Path, root: Any, project: dict, own: str, clearances: dict[str, float]) -> str | None:
+    """Why a clearance to the track of net ``own`` may be below the net class value used, or ``None``.
+    ``clearances``: that value per net, ``own`` with the largest."""
     if any(c.name == "net_class" for c in root.children):
         return "the board file carries its own net class"
     for fp in (c for c in root.children if c.name == "footprint"):
@@ -53,12 +56,14 @@ def clearance_unknown(board: Path, root: Any, project: dict, nets: set[str], cle
             return "the board has a net tie footprint"
         if raw_geometry.child(fp, "clearance") is not None or any(raw_geometry.child(p, "clearance") is not None for p in fp.children if p.name == "pad"):
             return "the board has a pad or footprint with its own clearance"
-    for net in sorted(nets):
+    for net, clearance in sorted(clearances.items()):
         if not net:
             continue
         gap = board_rules._net_value(project, net, "diff_pair_gap")[0]
         if gap is not None and gap < clearance:
-            return f"the differential pair gap of net {net!r} is below the clearance"
+            # which nets form a pair is not worked out here, so ``own`` is held against the largest clearance
+            what = "of the net" if net == own else "to net"
+            return f"a differential pair gap {what} {net!r} ({gap:g} mm) is below the clearance {clearance:g} mm"
     settings = project.get("net_settings")
     classes = settings.get("classes") if isinstance(settings, dict) else None
     if not isinstance(classes, list) or any(not isinstance(c, dict) or c.get("tuning_profile") for c in classes):
@@ -120,18 +125,44 @@ def _offset(node: Any) -> tuple[float, float] | None:
     return None if values is None else (values[0], values[1])
 
 
+# The tokens of a ``(pad ...)`` (KiCad 10.0.9, ``PCB_IO_KICAD_SEXPR::format( const PAD* )``) that leave its whole
+# shape as copper a track is tested against. Left out, and so no wall: ``padstack``, ``backdrill``, ``tertiary_drill``,
+# ``front_post_machining`` and ``back_post_machining`` (``PAD::GetEffectiveShape`` cuts the copper to the hole), and
+# every token not listed here.
+_HARMLESS = frozenset({
+    "at", "size", "rect_delta", "drill", "layers", "net", "pinfunction", "pintype", "property", "uuid", "locked",
+    "roundrect_rratio", "chamfer_ratio", "chamfer", "options", "primitives", "die_length", "die_delay", "clearance",
+    "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "zone_connect", "thermal_bridge_width",
+    "thermal_bridge_angle", "thermal_gap", "teardrops", "tenting", "zone_layer_connections", "remove_unused_layers",
+    "keep_end_layers",
+})
+
+
+def _tested(node: Any) -> bool:
+    """Whether KiCad tests a track against the pad's whole shape: every token is in ``_HARMLESS``, unused layers
+    are not removed, and it is not a free pad (``PAD::IsFreePad``)."""
+    if any(not c.is_atom and c.name not in _HARMLESS for c in node.children):
+        return False
+    drill = raw_geometry.child(node, "drill")
+    if drill is not None and any(not c.is_atom and c.name != "offset" for c in drill.children):
+        return False
+    removed = raw_geometry.child(node, "remove_unused_layers")
+    if removed is not None and [str(v) for v in removed.values] != ["no"]:
+        return False
+    pintype, net = raw_geometry.child(node, "pintype"), raw_geometry.child(node, "net")
+    free = pintype is not None and [str(v) for v in pintype.values] == ["free"]
+    return not (free and net is not None and bool(net.values) and "unconnected-(" in str(net.values[-1]))
+
+
 def inner_solid(node: Any) -> _Solid:
     """A shape that lies inside the pad's copper (the pad as an obstacle). A shape, or a part of one, that is
-    not read gives nothing, and so does a pad KiCad does not test a track against on every layer it is on."""
-    pintype, removed = raw_geometry.child(node, "pintype"), raw_geometry.child(node, "remove_unused_layers")
-    if pintype is not None and [str(v) for v in pintype.values] == ["free"]:
-        return _Solid()  # a free pad: a track that overlaps it is not reported
-    if removed is not None and [str(v) for v in removed.values] != ["no"]:
-        return _Solid()  # copper of a layer nothing connects to is taken away, only the hole stays
+    not read gives nothing, and so does a pad that is not proven to be tested against a track (``_tested``)."""
+    if not _tested(node):
+        return _Solid()
     shape = str(node.values[2]) if len(node.values) > 2 else ""
     size = _floats(raw_geometry.child(node, "size"), 2)
     offset = _offset(node)
-    if size is None or offset is None or raw_geometry.child(node, "padstack") is not None:
+    if size is None or offset is None:
         return _Solid()
     (sx, sy), (ox, oy) = size, offset
 
@@ -229,7 +260,7 @@ def find_room(target: Any, obstacles: list[tuple[Any, _Solid, float]], radius: f
             if blocked:
                 continue
             if free and to_target <= radius:
-                return f"room at ({x:.3f}, {y:.3f})"
+                return f"room at ({x:.3f}, {y:.3f}) beside the pads counted as walls"
             if half < _RESOLUTION_MM:
                 return f"room not ruled out at ({x:.3f}, {y:.3f})"
             stack += [(x + i * half / 2, y + j * half / 2, half / 2) for i in (-1, 1) for j in (-1, 1)]
