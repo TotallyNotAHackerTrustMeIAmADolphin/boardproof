@@ -177,7 +177,11 @@ def _nets_and_components(tree: sheet_tree.SheetTree, replace: dict[Path, Any] | 
             if file.suffix == ".kicad_pro":
                 write_layer.save_project(node, target)
             else:
-                sheet_authoring._save(node, target)
+                try:
+                    sheet_authoring._save(node, target)
+                except (write_layer.WriteLayerError, SheetAuthoringError, OSError) as exc:
+                    exc.scratch_copy = True  # the copy could not be written: a caller with a write of its own lets that one answer
+                    raise
         nets = _Nets(se.nets_from(root, capture))
     nets.classes = capture["net_classes"]
     return nets, capture["components"]
@@ -528,6 +532,9 @@ def told_pins(told: se.Told, before: dict, after: dict) -> tuple[dict, dict]:
             shown[told.show(name)] = shown.get(told.show(name), frozenset()) | nodes
         out.append(shown)
     return out[0], out[1]
+
+
+SCRATCH_NOT_WRITTEN = "a scratch copy of the changed sheets could not be written"
 
 
 def staged_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], standalone: str = "") -> tuple[list[dict[str, Any]], dict[str, Any]]:

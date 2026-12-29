@@ -1663,12 +1663,16 @@ def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
     """(refusal, keys of the answer) for a write of symbol fields, which can rename or re-class a net through a text
     variable. A class change is refused before anything is written: nobody asked for a net to change (issue 777). Where the
     classes cannot be compared at all (the project root is not told), the answer says so and nothing is refused."""
-    from boardproof import sheet_authoring, sheet_editing, sheet_rename
+    from boardproof import sheet_authoring, sheet_editing, sheet_rename, write_layer
 
     try:
         tree, standalone = sheet_editing._tree_for(path, None)
         lost, report = sheet_rename.staged_class_changes(tree, changed, standalone)
-    except sheet_authoring.SheetAuthoringError as exc:
+    except (sheet_authoring.SheetAuthoringError, write_layer.WriteLayerError, OSError) as exc:
+        if getattr(exc, "scratch_copy", False):  # the tool's own write and self-check run, and answer
+            return None, sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({exc})")
+        if not isinstance(exc, sheet_authoring.SheetAuthoringError):
+            raise
         return sheet_authoring.refusal(exc), {}
     if lost:
         error = sheet_authoring.SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)

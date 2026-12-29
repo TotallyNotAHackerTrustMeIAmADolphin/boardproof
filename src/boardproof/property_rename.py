@@ -129,7 +129,12 @@ def _class_changes(tree: Any, changed: dict[Path, Any]) -> dict[str, Any]:
     class change is refused, nobody asked for a net to change (issue 777). Returns the keys the answer gets otherwise."""
     from boardproof import sheet_rename
 
-    lost, report = sheet_rename.staged_class_changes(tree, changed)
+    try:
+        lost, report = sheet_rename.staged_class_changes(tree, changed)
+    except (SheetAuthoringError, write_layer.WriteLayerError, OSError) as exc:
+        if not getattr(exc, "scratch_copy", False):
+            raise
+        return sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({exc})")  # the write and its self-check answer
     if lost:
         raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
     return report

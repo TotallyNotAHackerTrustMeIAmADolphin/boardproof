@@ -565,6 +565,42 @@ def test_another_project_alone_does_not_refuse_netlists_that_cannot_be_told_apar
     assert sheet_rename.compare_copies(sheet_tree.walk(root), {}, side, side) == ([], None)
 
 
+def _no_scratch_copy(monkeypatch) -> None:
+    def fail(*_a, **_kw):
+        raise write_layer.WriteLayerError("verify_failed", "stand-in")
+
+    monkeypatch.setattr(sheet_authoring, "_save", fail)  # neither tool under test writes its real sheets through it
+
+
+def _footprints(root, tools):
+    return tools["assign_footprints"](str(root), {"R10": "Device:Nothing"})
+
+
+def _property(root, tools):
+    proposal = tools["propose_rename_property"](str(root), "Code", "Kode")
+    return tools["confirm_rename_property"](str(root), proposal["revision_token"])
+
+
+@pytest.mark.parametrize("call", [_footprints, _property])
+def test_a_scratch_copy_that_cannot_be_written_leaves_the_answer_to_the_tool(root, tools, monkeypatch, call):
+    assert tools["set_properties"](str(_sub(root)), [{"reference": "R10", "set": {"Code": "A"}}])["status"] == "ok"
+    _rules(root, "/SDA")
+    _no_scratch_copy(monkeypatch)
+    result = call(root, tools)
+    assert result["status"] == "ok" and result["net_classes_checked"] is False, result
+    assert "scratch copy" in result["net_class_note"], result
+
+
+@pytest.mark.parametrize("call", [_footprints, _property])
+def test_any_other_failure_of_the_comparison_keeps_its_refusal(root, tools, monkeypatch, call):
+    assert tools["set_properties"](str(_sub(root)), [{"reference": "R10", "set": {"Code": "A"}}])["status"] == "ok"
+    _rules(root, "/SDA")
+    monkeypatch.setattr(sheet_editing, "tell_apart", _unverifiable)
+    before = F.snapshot(root)
+    result = call(root, tools)
+    assert result["ok"] is False and result["code"] == "net_rules_unproven" and F.snapshot(root) == before, result
+
+
 # --------------------------------------------------------------------------- every writing tool
 
 PIPELINE = "sheet_editing._run judges"
