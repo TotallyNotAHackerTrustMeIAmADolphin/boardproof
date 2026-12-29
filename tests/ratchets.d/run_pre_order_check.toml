@@ -1,6 +1,11 @@
 [not_a_file_writer.run_pre_order_check]
-reason = "Issue 518: reads the project and writes gerbers, drill, BOM and CPL through export_manufacturing_package into a new folder outside it. The copytree and write_layer sites are verify_board's scratch copies (its own entry under read_only_tool_writes). The project's files are never written: tests/test_pre_order_check.py::test_a_real_run_through_the_server_bundles_every_item_and_only_reads_the_project compares every file. Issue 792: an answer over the size limit writes the complete one (JSON) to the server's data directory, never into the project; that write (output_detail._write_complete) runs as the tool's finish_answer after the gate field, which this scan of calls does not follow."
+reason = "Issue 518: reads the project and writes gerbers, drill, BOM and CPL through export_manufacturing_package into a new folder outside it. Issue 782: check_project (scratch copy of the sheet tree and its libraries, reduced library tables) and check_vias_in_pads (scratch plot of the openings) copy into temporary folders only. The other copytree and write_layer sites are verify_board's scratch copies (its own entry under read_only_tool_writes). The project's files are never written: tests/test_pre_order_check.py::test_a_real_run_through_the_server_bundles_every_item_and_only_reads_the_project compares every file. Issue 792: an answer over the size limit writes the complete one (JSON) to the server's data directory, never into the project; that write (output_detail._write_complete) runs as the tool's finish_answer after the gate field, which this scan of calls does not follow."
 reaches = [
+    "gerber_openings.py | read_openings | shutil.copyfile",
+    "project_check.py | _copy_libraries | shutil.copyfile",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "sheet_authoring.py | _copy_project | shutil.copyfile",
     "toolsets/manufacturing.py | _bom_from_root | write_text",
     "toolsets/manufacturing.py | _cpl_from_board | write_text",
     "verify_board.py | _copy_project | shutil.copytree",

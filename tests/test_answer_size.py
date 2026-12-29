@@ -368,3 +368,14 @@ def test_nested_reasons_are_not_cut(answers: Path) -> None:
     out = _limited({"status": "findings", "items": {"gate": {"reasons": reasons, "rows": ["x" * 100] * 1000}}})
 
     assert out["items"]["gate"]["reasons"] == reasons and len(out["items"]["gate"]["rows"]) < 1000
+
+
+def test_the_findings_of_holes_in_pads_are_cut_by_default_with_a_flag(answers: Path) -> None:
+    findings = [{"kind": "open_via", "reference": f"U{n}"} for n in range(output_detail.FINDINGS_LIMIT + 7)]
+    complete = {"status": "findings", "items": {"vias_in_pads": {"state": "findings", "reasons": ["57 finding(s)"], "findings": findings}}}
+
+    out = pre_order_check.tool_answer(complete, detail=False, project=NO_PROJECT)
+
+    assert len(out["items"]["vias_in_pads"]["findings"]) == output_detail.FINDINGS_LIMIT
+    assert out["truncated"]["items.vias_in_pads.findings"]["count"] == len(findings)
+    assert out["items"]["vias_in_pads"]["reasons"] == ["57 finding(s)"]
