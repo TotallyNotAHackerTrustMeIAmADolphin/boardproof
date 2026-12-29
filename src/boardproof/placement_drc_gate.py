@@ -7,7 +7,7 @@ board. It is no substitute for the search: KiCad reports nothing where a part ha
   place blocks that part, whether or not a like one stood at its old place;
 - such a finding that names no moved part and was not there before refuses the whole call;
 - warnings naming a moved part are listed, and others that became more are counted by type;
-- every net with an open link after the move has its joined copper compared item by item (``net_groups.split``), so a
+- every net with an open link after the move has its joined copper compared item by item (``net_groups.opened_items``), so a
   link that closed does not make up for one that opened.
 
 A project that hides findings of these kinds from KiCad's report is refused by name, and a run that fails, or a list
@@ -161,7 +161,7 @@ class Gate:
                     for ref in refs:
                         warnings.setdefault(ref, []).append({"type": found["type"], "description": found["description"]})
         nets = after["links"]
-        lost, unknown = _proven("the comparison of the joined copper", lambda: net_groups.split(
+        lost, unknown = _proven("the comparison of the joined copper", lambda: net_groups.opened_items(
             net_groups.groups_of(self.before["root"], {n: self.before["links"].get(n, 0) for n in nets}, refill=self.unmoved),
             net_groups.groups_of(after["root"], nets, refill=pcb)))
         return {

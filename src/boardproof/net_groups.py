@@ -214,7 +214,7 @@ def opened(before: Mapping[str, NetGroups], after: Mapping[str, NetGroups]) -> l
     return out
 
 
-def split(before: Mapping[str, NetGroups], after: Mapping[str, NetGroups]) -> tuple[list[dict], dict[str, str]]:
+def opened_items(before: Mapping[str, NetGroups], after: Mapping[str, NetGroups]) -> tuple[list[dict], dict[str, str]]:
     """``(lost, unknown)`` for every net of ``after`` with an open link: ``lost`` names, item by item and also where the number of links
     rose, what was joined and is not any more (``{net, text}``); ``unknown`` says per net why that cannot be told. ``before`` must hold
     every net of ``after`` with an open link; one that it lacks is unknown."""

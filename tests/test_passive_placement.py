@@ -128,7 +128,7 @@ def test_one_link_closed_does_not_make_up_for_one_opened(tmp_path: Path) -> None
                          fp("TP2", 120, 100, pad("1", 0, 0, "FB")), name=f"at{int(x)}")
         return net_groups.groups_of(write_layer.load(pcb), {"FB": 1})
 
-    lost, unknown = net_groups.split(groups(110.3), groups(120.3))
+    lost, unknown = net_groups.opened_items(groups(110.3), groups(120.3))
     assert not unknown
     assert [row["net"] for row in lost] == ["FB"] and "TP1" in lost[0]["text"]
 
@@ -219,7 +219,7 @@ def test_a_part_whose_move_is_not_modelled_stays(tmp_path: Path) -> None:
 
 def test_a_part_on_a_net_that_cannot_be_compared_stays(tmp_path: Path, monkeypatch) -> None:
     pcb = make_board(tmp_path, U1, R1)
-    monkeypatch.setattr(pp.placement_drc_gate.net_groups, "split", lambda *_a: ([], {"FB": "planted"}))
+    monkeypatch.setattr(pp.placement_drc_gate.net_groups, "opened_items", lambda *_a: ([], {"FB": "planted"}))
     found = propose(pcb)
     assert found["status"] == "nothing_to_do" and "planted" in why(found, "R1") and found["connections"] == "nothing_moves", found
 
