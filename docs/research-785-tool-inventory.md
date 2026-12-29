@@ -34,8 +34,10 @@ loaded by name is not followed.
    `add_traces`. If editing helps: keep or merge, as in the `suggestion` column. If not: remove. That would
    free about 17,700 lines (about 10,600 in modules only these tools reach, about 7,100 in tool functions).
    Many are among the most used tools (`set_properties` 242 calls in the log), so "remove" would need a
-   clear result from 795. Not marked, a judgement: route finishing, the setup steps among the `core` tools and
-   library upkeep, which 795's one small board uses little or not at all.
+   clear result from 795. Not marked, a judgement: route finishing and library upkeep, which 795's one small
+   board uses little or not at all, and the `core` setup steps, `propose_schematic_import` and
+   `confirm_schematic_import` among them: 795's task likely uses that pair, but there is no `kicad-cli`
+   command for the job, so its suggestion does not turn on whether editing tools help.
 2. **The 11 `copilot_*` tools** (live editing in an open KiCad): never seen called in the data, and the
    nightly note found that KiCad 11 needs another client. Suggestion: change nothing now, rebuild or
    drop when KiCad 11 is out.
