@@ -46,6 +46,10 @@ If `run.py` fails before the agent starts (no folder `/srv/kit795r2/out/<G><n>`,
 start`), the run has not happened: post its last lines and start a new session for it. If the 90 minutes end
 before `run.py` does, post `Run <G><n> of round 2: no result, time limit`; it is not repeated.
 
+If `run.py` breaks **after** the agent ended, start nothing again and keep the container: with the manager's
+go-ahead, `python3 evals/kit_795_r2/run.py --evaluate-only --group <G> --n <n> --kit-commit <the run's sha>`
+scores the kept files (no agent is started; `meta.json` says `evaluated_again`).
+
 ## The first run of each group
 
 A1, B1 and C1 go first. They are the pilot and count, whatever they found. One is thrown away only for a kit

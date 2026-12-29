@@ -524,6 +524,8 @@ EVALS_LAUNCHES |= {
 EVALS_RAW_WRITES |= {
     ('kit_795_r2/run.py', 'digest', 'write_text', 'out'):
         (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'evaluate_only', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2/run.py', 'install', 'write_text', "env_dir / 'mcp.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2/run.py', 'install', 'write_text', "plugin / '.claude-plugin' / 'plugin.json'"):
@@ -535,6 +537,8 @@ EVALS_RAW_WRITES |= {
     ('kit_795_r2/run.py', 'main', 'write_text', "out / 'meta.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2/run.py', 'main', 'write_text', "private / 'prompt.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', "private / 'run_dir.txt'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2/run.py', 'main', 'write_text', 'used'):
         (1, "the kit's own record, config or log (no KiCad file)"),
@@ -562,6 +566,10 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2/run.py', 'command', 'shlex.quote'):
         (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'evaluate_only', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'evaluate_only', 'subprocess.run'):
+        (1, 'see EVALS_LAUNCHES'),
     ('kit_795_r2/run.py', 'install', 'shutil.copy'):
         (2, 'see EVALS_COPIES'),
     ('kit_795_r2/run.py', 'install', 'shutil.copytree'):
@@ -590,6 +598,8 @@ EVALS_REFERENCES |= {
 EVALS_COPIES |= {
     ('kit_795_r2/run.py', 'agent_env', 'shutil.copy', 'copy'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'evaluate_only', 'shutil.copy', "out / 'answer.json'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2/run.py', 'install', 'shutil.copy', "env_dir / 'round1_checks_server.py'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2/run.py', 'install', 'shutil.copy', 'script'):
@@ -606,6 +616,8 @@ EVALS_COPIES |= {
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
 }
 EVALS_LAUNCHES |= {
+    ('kit_795_r2/run.py', 'evaluate_only', 'subprocess.run', '<no key: private is bound by a Tuple>'):
+        (1, 'the agent under test, in its own copy of the project'),
     ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
         (1, 'the agent under test, in its own copy of the project'),
     ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: names nested too deep>'):
@@ -761,6 +773,8 @@ EVALS_LAUNCHES |= {
 # Ticket 795, kit_795_r2_key/ (the comparison's kit; not on main): reviewed entries, one for each site.
 EVALS_RAW_WRITES |= {
     ('kit_795_r2_key/examples.py', 'main.run', 'write_text', "final / 'answer.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2_key/examples.py', 'rest', 'open', 'log'):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'rest', 'write_text', "answers / 'answer.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),

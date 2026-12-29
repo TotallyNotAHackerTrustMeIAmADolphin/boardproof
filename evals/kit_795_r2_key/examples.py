@@ -194,6 +194,9 @@ def rest(root: Path, given: Path, run, expect, yes) -> None:
             dict(type="text", text="R11 carries the 10K number.")])),
         dict(type="user", message=dict(content=[
             dict(type="tool_result", tool_use_id="1", content="lcsc_on_different_values: C17902 on R11")])))
+    with open(log, "a", encoding="utf-8") as more:  # an event's message can be a plain string
+        more.write("\n" + json.dumps(dict(type="system", message="a notice")) + "\n"
+                   + json.dumps(dict(type="assistant", message="a string")))
     r = run("seen", None, None, log)
     expect("a shown fault is found in the outputs", r["shown_at_result"]["wrong_number"], 0)
     expect("an unshown one is not", r["shown_at_result"]["neck"], None)
