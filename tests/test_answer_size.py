@@ -459,16 +459,16 @@ def test_a_cut_in_warnings_since_pin_does_not_set_warnings_cut(answers: Path) ->
 
 def test_every_section_the_size_guard_cut_says_so_itself_and_no_other(answers: Path) -> None:
     cut_key = output_detail.CUT_KEY
-    view = {"verdict": "FAIL", "incomplete_reasons": [], "whole": {"rows": [1, 2], "all_listed": True, "returned": 2},
+    view = {"verdict": "FAIL", "incomplete_reasons": [], "whole": {"rows": [1, 2], "all_listed": True, "returned": 2, "truncated": False},
             "capacitors": {"items": [{"ref": f"C{n}", "text": "x" * 200} for n in range(400)], "total": 400,
-                           "all_listed": True, "returned": 400}}
+                           "all_listed": True, "returned": 400, "truncated": False}}
 
     out = _limited(view)
 
     section = out["capacitors"]
     assert next(iter(section)) == cut_key and "before the size limit" in section[cut_key]["note"]
     assert section[cut_key]["cut"] == {"items": {"shown": len(section["items"]), "total": 400}}
-    assert "all_listed" not in section and "returned" not in section and section["total"] == 400
+    assert not {"all_listed", "returned", "truncated"} & set(section) and section["total"] == 400
     assert out["whole"] == view["whole"]  # a section without a cut has no entry and keeps its claims
 
 
