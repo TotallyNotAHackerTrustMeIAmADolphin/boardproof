@@ -581,6 +581,19 @@ def test_guards_cannot_be_combined_with_changed(capsys):
     assert exc.value.code == 2 and "--guards cannot be combined with --changed" in capsys.readouterr().err
 
 
+def test_a_guards_run_names_itself_in_the_lock(monkeypatch):
+    labels = []
+
+    def busy(_root, label, _wait):
+        labels.append(label)
+        raise run_tests.gate.LockBusy("x")
+
+    monkeypatch.setattr(run_tests.gate, "run_lock", busy)
+    monkeypatch.setattr(run_tests.gate, "default_python", lambda _root: sys.executable)
+    monkeypatch.setattr(run_tests.signal, "signal", lambda *_a: None)
+    assert run_tests.main(["--guards", "-x"]) == BUSY and labels == ["run_tests.py --guards -x"]
+
+
 def test_every_quick_guard_check_exists():
     """A renamed file or function would be left out of a FALLBACK run without a word (ticket 756)."""
     gone = []
