@@ -27,19 +27,31 @@ damaged examples each get their expected score.
 
 ## Scoring the nine runs
 
-Fetch the nine branches and check each out into a folder named after its run, then:
+1. Fetch the nine branches and check each out into a folder named after its run (the folder names are part
+   of the reasons' ids, so keep them).
+2. `python evals/kit_795_key/score.py --pack pack.json A1 A2 A3 B1 B2 B3 C1 C2 C3`, then commit `pack.json`
+   as `evals/kit_795_key/pack.json` on `ticket-795-key` and push. It holds no run name and no tool name.
+3. The manager starts two judge sessions, one after the other or side by side, each with this text:
 
-    python evals/kit_795_key/score.py A1 A2 A3 B1 B2 B3 C1 C2 C3          # the table
-    python evals/kit_795_key/score.py --json A1 A2 A3 B1 B2 B3 C1 C2 C3   # everything, tool calls included
+   > You are a judge for issue 795 and nothing else. Check out `ticket-795-key` and read
+   > `evals/kit_795_key/JUDGE.md`; it says what to judge and what to read and not to read. Commit your one
+   > file as `evals/kit_795_key/judge-<your session id>.json` on a new branch `ticket-795-judge-<1 or 2>`,
+   > push it, say on issue 795 that it is pushed, and stop. Do not open the other judge's branch.
 
-Then a person or the session reads, for every run, `faults_named`, `other_reasons`, `damage` and
-`looked_outside` against the run's `answer.json`: the naming is matched by patterns, which can miss a
-wording. A correction is reported beside the script's figure, never in its place.
+4. `python evals/kit_795_key/score.py --judge <file 1> --judge <file 2> A1 ... C3` for the table, with
+   `--json` for everything.
+
+Then a person or the session reads, for every run, `damage`, `looked_outside`, `flagged` and every
+`disputed` sentence. A disputed figure stays disputed in the report.
 
 ## What the figures mean
 
-- **faults named**: of six, matched in `answer.json`'s reasons; one reason must hold the fault's place and
-  its kind. No `answer.json` counts as nothing named (`answer_file` false).
+- **faults named**: of six, only where both judges mark it (`JUDGE.md`). A sentence only one of them marks is
+  **disputed** and shown with the run. Without two complete files of two different judges, or with an
+  `answer.json` whose reasons cannot be read, it is **unknown**. No `answer.json` names nothing.
+- **false alarms**: reasons both judges say report a fault that is not there.
+- **flagged**: a tool call names this repository, one of its branches or GitHub, or the transcript names the
+  key branch. A flagged run is reported as that, not repeated.
 - **stale_fill** can only be seen before the zones are refilled, and the asked task needs a refill. An agent
   that refills without looking cannot name it any more; that is part of the measurement.
 - **false ready**: the answer says it can be ordered while a planted fault, a DRC error or an open connection

@@ -522,6 +522,10 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'guards', 'write_text', "out / 'meta.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_key/examples.py', 'judging', 'open', "out / 'transcript.jsonl'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_key/examples.py', 'judging.judge', 'write_text', 'path'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'main', 'write_text', 'bom'):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'result', 'write_text', "out / 'meta.json'"):
@@ -529,6 +533,8 @@ EVALS_RAW_WRITES |= {
     ('kit_795_key/examples.py', 'result', 'write_text', "out / 'transcript.jsonl'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_key/examples.py', 'result', 'write_text', "out / 'work' / 'project' / 'answer.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_key/score.py', 'main', 'write_text', 'args.pack'):
         (1, "the kit's own record, config or log (no KiCad file)"),
 }
 EVALS_REFERENCES |= {
@@ -549,6 +555,8 @@ EVALS_REFERENCES |= {
     ('kit_795_key/examples.py', 'guards', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),
     ('kit_795_key/examples.py', 'guards.hurt_by', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_key/examples.py', 'judging.judged', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_key/examples.py', 'main', 'shutil.copytree'):
         (4, 'see EVALS_COPIES'),
