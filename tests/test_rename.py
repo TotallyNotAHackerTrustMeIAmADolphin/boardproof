@@ -1205,3 +1205,35 @@ def test_a_custom_rule_condition_is_reported_as_not_checked(root, tools, monkeyp
     assert warning["code"] == "rules_file_not_checked" and warning["conditions"] == [
         {"rule": "hv", "condition": "A.NetName == '/Sub/CL*'"}], result
     assert "not checked" in result["note"] and "/Sub/CL*" in result["note"], result
+
+
+def test_an_assignment_of_a_bus_member_in_the_old_name_is_not_proven(root, tools):
+    for sheet in (root, _sub(root)):  # as KiCad would have saved it: add_labels refuses a bus-like name
+        tree = write_layer.load(sheet)
+        for label in (c for c in tree.children if not c.is_atom and c.name == "global_label"):
+            write_layer.set_string(label, 0, "A{CS}")
+        write_layer.save(tree, sheet)
+    _set_project(root, netclass_assignments={"CS": ["HV"]})
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "A{CS}", "new": "PLAIN"}])
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert "bus group" in result["reason"], result
+
+
+def test_a_custom_rules_assertion_is_reported_as_not_checked(root, tools, monkeypatch):
+    real = sheet_rename._project_rules
+    rules = "(version 1) (rule a (constraint assertion \"A.NetName != '/Other'\"))"
+    monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
+    (warning,) = result["warnings"]
+    assert warning["code"] == "rules_file_not_checked" and warning["conditions"] == [
+        {"rule": "a", "condition": "A.NetName != '/Other'"}], result
+
+
+def test_two_renamed_nets_of_different_assigned_classes_lose_no_entry(root, tools):
+    _set_project(root, netclass_assignments={"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]})
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "Z"}, {"old": "/Sub/LOC", "new": "Z"}],
+                                 merge=True, update_net_rules=True, allow_orphaned_net_rules=True)
+    assert result["ok"] is True and "updated_net_rules" not in result, result
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["net_settings"]["netclass_assignments"] == {"/Sub/CLK": ["HV"], "/Sub/LOC": ["LV"]}

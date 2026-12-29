@@ -716,3 +716,21 @@ def test_list_is_incomplete_when_the_units_of_a_part_override_a_field_differentl
 
     got = av.list_assembly_variants(str(root))
     assert got["status"] == "incomplete" and any("differing field" in r for r in got["incomplete_reasons"]), got
+
+
+def test_a_later_failed_export_leaves_no_state_of_an_earlier_one(root, monkeypatch):
+    tree = W.load(root)
+    for name in ("FabA", "FabB"):
+        _sheet_variant(av._kids(tree, "sheet")[0], name, "yes")
+    W.save(tree, root)
+    real, calls = av._bom, []
+
+    def fail_the_last(*a):
+        calls.append(1)
+        if len(calls) == 4:  # all rows, default, FabA, then FabB
+            raise av.SheetAuthoringError("write_not_verified", "the export failed")
+        return real(*a)
+
+    monkeypatch.setattr(av, "_bom", fail_the_last)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete" and [v["symbols"] for v in got["variants"]] == [[], []], got

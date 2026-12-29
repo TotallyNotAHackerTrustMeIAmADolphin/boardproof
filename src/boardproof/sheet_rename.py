@@ -268,7 +268,9 @@ def _condition_warning(dru_text: str, file_name: str) -> dict[str, Any] | None:
     if not re.search(r"\(\s*(condition\b|constraint\s+assertion\b)", dru_text):
         return None
     rules, _version, problems = dru.parse(dru_text)
-    named = [{"rule": r.name, "condition": r.condition} for r in rules if r.condition and re.search(r"(?i)net|diffpair", r.condition)]
+    texts = [(r.name, r.condition) for r in rules]
+    texts += [(r.name, a) for r in rules for a in re.findall(r'constraint\s+assertion\s+"((?:\\.|[^"\\])*)"', r.text)]
+    named = [{"rule": name, "condition": text} for name, text in texts if text and re.search(r"(?i)net|diffpair", text)]
     out: dict[str, Any] = {"code": "rules_file_not_checked", "conditions": named,
                            "note": f"the conditions and assertions of {file_name} were not checked against the new net names"}
     if problems:
@@ -433,8 +435,8 @@ def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> lis
     """Plan exact-name edits to ``netclass_patterns`` and dict ``netclass_assignments`` in ``.kicad_pro``.
 
     Only a proposal: ``_class_changes`` judges the result. An exact-name pattern is rewritten when the new
-    name is a safe literal; dict assignments are moved in one pass (swaps included), and an entry whose
-    target has another value of its own is kept.
+    name is a safe literal; dict assignments are moved in one pass (swaps included), and none is when two
+    different values would end up on one name.
     """
     pro = session.tree.root.resolve().with_suffix(".kicad_pro")
     if not pro.is_file():
@@ -503,25 +505,23 @@ def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> lis
     raw_assign = settings.get("netclass_assignments")
     if isinstance(raw_assign, dict):
         renamed_keys = {k: mapping[k] for k in raw_assign if k in mapping and mapping[k] != k}
-        if renamed_keys:
+        landing: dict[str, list] = {}  # new name -> the values of every entry that would end up on it
+        for k in raw_assign:
+            landing.setdefault(renamed_keys.get(k, k), []).append(_assigned(orig_data, k))
+        # two different values on one name: no entry is moved or dropped, and the proof reports the nets
+        if renamed_keys and all(v == values[0] for values in landing.values() for v in values):
             new_assign: dict[str, Any] = {}
-            kept: dict[str, Any] = {}
             for k, v in raw_assign.items():
-                if k not in renamed_keys:
-                    new_assign[k] = v
+                new_net = renamed_keys.get(k)
+                if new_net is None:
+                    new_assign.setdefault(k, v)
                     continue
-                new_net = renamed_keys[k]
-                if new_net in raw_assign and new_net not in renamed_keys:
-                    if _assigned(orig_data, k) != _assigned(orig_data, new_net):
-                        kept[k] = v  # another class: never dropped; the proof reports it
-                        continue
-                    updated.append({"rule": "netclass_assignment", "from": k, "to": new_net, "deduplicated": True})
-                else:
-                    new_assign[new_net] = v
-                    updated.append({"rule": "netclass_assignment", "from": k, "to": new_net})
+                entry = {"rule": "netclass_assignment", "from": k, "to": new_net}
+                if new_net in new_assign or (new_net in raw_assign and new_net not in renamed_keys):
+                    entry["deduplicated"] = True
+                updated.append(entry)
+                new_assign.setdefault(new_net, v)
                 changed = True
-            for k, v in kept.items():
-                new_assign.setdefault(k, v)
             settings["netclass_assignments"] = new_assign
 
     if changed:
@@ -689,6 +689,8 @@ def _change_text(change: dict[str, Any]) -> str:
     text = f"{change['net']} -> {change['new_name']}: {change['old_class']} -> {change['new_class']}"
     if "old_assignment" in change:
         text += f", assignment {change['old_assignment']} -> {change['new_assignment']}"
+    if "note" in change:
+        text += f" ({change['note']})"
     if "merged_from" in change:
         text += f", merged from {change['merged_from']}"
     return text
