@@ -110,7 +110,8 @@ def build_server() -> MCPServer:
         many warnings are new since pin_rule_baseline (needs baseline_path); they stand apart in warnings_new (or
         warnings_new_grouped when more than 20; with detail=true first in `warnings`, marked new_since_pin), and warnings_grouped holds the known
         ones with their counts. new_because: it only counts as new, with the reason. matched_by_renamed_net: how many of the
-        known ones name a net that was renamed since the pin (same items and places; the net has the same pads, its old name is gone, the new one is new); never an error. status partly_compared: reasons name what is in doubt;
+        known ones name a net that was renamed since the pin (same items and places; the net has the same pads, its old name is gone, the new one is new); never an error. matched_by_moved_item: how many of the known ones are on one footprint
+        that was moved, turned or flipped (same words and items, each where that puts it); same items that moved otherwise stay new and new_because says so. status partly_compared: reasons name what is in doubt;
         not_compared (a baseline pinned before warnings were stored, no baseline_path): nothing is known about new warnings, so
         never report "no new warnings"; compare_drc_results compares two pcb_run_drc results instead. Never a verdict input.
         net of an unconnected entry: the name in the board file (A{slash}B where KiCad prints A/B), or null with net_uncertain when
