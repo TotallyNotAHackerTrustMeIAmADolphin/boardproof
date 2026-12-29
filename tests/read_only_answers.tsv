@@ -40,11 +40,11 @@ find_floating_connections	none_found or equal	nothing: unreadable or unmatched i
 find_overlaps	no_findings or findings []	nothing: not_measured or skipped	tool text
 find_redundant_copper	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 find_track_detours	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
-find_track_end_misses	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
+find_track_end_misses	none_found or listed	nothing: not_checked, coverage_complete, incomplete_reasons; collinear_joints is listed apart, says when it could not be read, and status does not count it	code
 find_track_jogs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 find_track_width_changes	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 find_zone_fill_pieces	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
-get_manufacturer_design_rules	rules listed	nothing: no verdict word	tool text
+get_manufacturer_design_rules	rules listed, or with pcb_path a class reached	nothing: the class lists not_measured, and a feature that is not read gives incomplete and no class	code
 get_properties	data or a picture	nothing: no verdict word	tool text
 get_symbol_pins	data or a picture	nothing: no verdict word	tool text
 get_unrouted_nets	unrouted_net_count 0	nothing: note says an empty list proves nothing	code
@@ -84,7 +84,7 @@ propose_dangling_copper_removal	proposed or nothing to do	not examined: a propos
 propose_decoupling_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_fab_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_group_lock	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_guided_route	proposed	not examined: a proposal, the confirm writes (follow-up 784)	not read
+propose_guided_route	proposed	a DRC report without ignored_checks counts as none ignored (follow-up 784); else an ignored check is set to warning on a scratch copy, a rule with severity ignore refuses, silk and footprint checks that copper cannot change are exempt	code
 propose_input_preparation	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_jog_straightening	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_keepouts_and_slots	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
@@ -97,6 +97,7 @@ propose_move_group	proposed or nothing to do	not examined: a proposal, the confi
 propose_move_region	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_orphan_footprint_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_pad_stitching_vias	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_passive_placement	proposed or nothing_to_do	an ignored check outside placement_drc_gate.HARD_CHECKS is not named (follow-up 784); else not_moved, coverage_gaps, not_checked, connections incomplete	code
 propose_placement_optimization	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_pour_step	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_reference_text_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
@@ -134,7 +135,7 @@ report_clearance_coverage	listed	nothing: no verdict word	tool text
 report_copper_resistance	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
 report_copper_width	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
 report_critical_nets	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
-report_mask_opening_distances	measured or nothing close	nothing: unread items make it incomplete or are listed	tool text
+report_mask_opening_distances	measured or none_found	nothing: not_checked (pads, copper graphics and texts, footprint zones, mask registration), coverage_complete false when something is not read	code
 report_measured_clearances	status measured or at_least	nothing: an ignored clearance check blocks it	code
 report_mirror_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
 report_sense_pairs	none_found or listed	nothing: coverage_complete, incomplete_reasons or not_read	tool text
