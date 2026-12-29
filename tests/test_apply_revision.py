@@ -9,6 +9,7 @@ single-use token, ``outside_changes`` record) and the ``apply_revision`` hint re
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -270,7 +271,6 @@ def test_confirm_uses_resolved_revision_path_after_chdir(tmp_path: Path, monkeyp
     copy_fixture(GOLDEN_DIR, tmp_path / "proj")
     src = tmp_path / "proj" / GOLDEN_NAME
     rev_a = tmp_path / "rev_a" / GOLDEN_NAME
-    rev_b = tmp_path / "rev_b" / GOLDEN_NAME
     _build(src, tmp_path / "rev_a", lambda pcb: _tweak_board_comment(pcb, "proposed rev A"))
     _build(src, tmp_path / "rev_b", lambda pcb: _tweak_board_comment(pcb, "unproposed rev B"))
     expected_serialised = write_layer.serialise(write_layer.load_file(rev_a))
@@ -382,7 +382,7 @@ def test_a_board_of_another_project_is_refused(tmp_path: Path) -> None:
 def test_another_board_file_in_the_revision_folder_is_refused(tmp_path: Path) -> None:
     src, rev = _make_board_and_revision(tmp_path)
     second = rev.with_name("second.kicad_pcb")
-    second.write_bytes(rev.read_bytes())
+    shutil.copyfile(rev, second)
     _refused(src, second, "holds no record")
 
 
@@ -403,7 +403,7 @@ def test_a_revision_folder_changed_since_it_was_built_is_refused(tmp_path: Path,
     if what == "changed":
         _touch_project_file(rev, "edited in the revision")
     else:
-        rev.with_name("added.kicad_dru").write_bytes(b"(version 1)")
+        write_layer.save_bytes(b"(version 1)", rev.with_name("added.kicad_dru"), verify=lambda _p: None)
     if token is None:
         _refused(src, rev, "revision folder changed")
         return
