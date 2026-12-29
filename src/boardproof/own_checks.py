@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -21,8 +22,10 @@ from typing import Any, Callable
 from boardproof import own_warnings, rule_files, write_layer
 from boardproof.own_warnings import Kind
 
-# After the verdict the worker may go on for the larger of these: seconds, and a share of the time the gate took.
-LIMIT_FLOOR_S = 20.0
+# After the verdict the worker may go on for a share of the time the gate took, between these two (issue 781). No call waits
+# for tidiness alone: it is ended as soon as everything before it is there.
+LIMIT_FLOOR_S = 10.0
+LIMIT_CAP_S = 60.0
 LIMIT_SHARE = 0.5
 _REASON = 300  # characters of one reason
 
@@ -316,15 +319,9 @@ def _kind_row(kind: Kind, pcb: Path, emit: Callable[[dict], None]) -> None:
 
 TIDINESS = "tidiness"
 TIDINESS_TOOL = "report_board_tidiness"
-# cheap first (measured on the video demo), so that a time limit cuts the least
-_TIDY_ORDER = ("mini_diagonals", "part_rows", "part_pairs", "width_changes", "via_lines", "detours", "free_ends",
-               "bundle_spacing", "stubs", "jogs")
-
-
-def _tidy_checks() -> list[str]:
-    from boardproof import board_tidiness
-
-    return sorted(board_tidiness.CHECKS, key=lambda c: _TIDY_ORDER.index(c) if c in _TIDY_ORDER else len(_TIDY_ORDER))
+# The sub-checks run here, under 6 s each on the video demo (5.8 MB); the others took 9 to 62 s there and never start here.
+TIDY_HERE = ("mini_diagonals", "part_rows", "part_pairs", "width_changes", "via_lines", "detours")
+TIDY_NOT_HERE = ("free_ends", "bundle_spacing", "stubs", "jogs")
 
 
 def _tidy_part(check: str, pcb: Path) -> dict:
@@ -347,7 +344,7 @@ def _tidiness_row(parts: list[dict], cut: str | None) -> dict:
     done = {p["tidy"]: p for p in parts}
     counts = {c: p["count"] for c, p in done.items() if "count" in p and (p["count"] or not p["gap"])}
     partly = [c for c, p in done.items() if p["gap"]]
-    missing = [c for c in _tidy_checks() if c not in done]
+    missing = [c for c in TIDY_HERE if c not in done]
     if not done:
         return {"kind": TIDINESS, "status": "not_read", "reason": cut or "no part ran", "tool": TIDINESS_TOOL}
     reason = _gap(f"not or only partly measured: {', '.join(partly)}" if partly else None,
@@ -373,9 +370,15 @@ def work(pcb_path: Path, out: Path, tidiness: bool) -> None:
             _kind_row(kind, pcb, emit)
         # on a copy of its own: it changes the project's severities
         _ignored_rows(gate._copy_project(pcb_path, Path(tmp) / "raised"), emit)  # noqa: SLF001
+        emit({"before_tidiness": "done"})
         if tidiness:
-            for check in _tidy_checks():
+            for check in TIDY_HERE:
                 emit(_tidy_part(check, pcb))
+
+
+def limit_s(gate_s: float) -> float:
+    """Seconds the worker may go on after the verdict, when the gate took ``gate_s``."""
+    return min(LIMIT_CAP_S, max(LIMIT_FLOOR_S, LIMIT_SHARE * gate_s))
 
 
 def _worker_command() -> list[str]:
@@ -390,6 +393,7 @@ class Run:
         self.tidiness = tidiness
         self.child: subprocess.Popen | None = None
         self.failed: str | None = None
+        self.cancelled = threading.Event()
         self.started = time.monotonic()
         self.tmp = tempfile.TemporaryDirectory(prefix="own_checks_", ignore_cleanup_errors=True)
         folder = Path(self.tmp.name)
@@ -403,7 +407,7 @@ class Run:
             with self.errors.open("wb") as errors:
                 self.child = subprocess.Popen(
                     [*_worker_command(), str(Path(pcb_path).resolve()), str(self.out), "1" if tidiness else "0"],
-                    stdin=subprocess.DEVNULL, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
+                    stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         except Exception as exc:  # noqa: BLE001 - said in the section, never at the cost of the verdict
             self.failed = f"{type(exc).__name__}: {exc}"
@@ -415,12 +419,26 @@ class Run:
         self._end()
         self.tmp.cleanup()
 
+    def cancel(self) -> None:
+        """The call was cancelled: the worker ends now, with what it started. May be called from another thread."""
+        self.cancelled.set()
+        self._end()
+
     def _end(self) -> None:
-        if self.child is not None and self.child.poll() is None:
+        if self.child is None:
+            return
+        if self.child.poll() is None:
             from boardproof.routers.kicad_placer_tools import _kill_tree
 
             _kill_tree(self.child)
             self.child.wait()
+        if self.child.stdin is not None:
+            self.child.stdin.close()
+
+    def _lines(self) -> list[dict]:
+        if not self.out.is_file():
+            return []
+        return [json.loads(line) for line in self.out.read_text(encoding="utf-8").split("\n")[:-1]]  # whole lines only
 
     def _collect(self) -> tuple[list[dict], str]:
         """The lines that came back, and why any other did not."""
@@ -428,14 +446,24 @@ class Run:
 
         if self.child is None:
             return [], f"failed: {self.failed}"
-        limit = max(LIMIT_FLOOR_S, LIMIT_SHARE * (time.monotonic() - self.started))
-        late, _cancelled = _cancellable_child.wait_child(self.child, timeout=limit)
-        lines = self.out.read_text(encoding="utf-8").split("\n")[:-1] if self.out.is_file() else []
+        limit = limit_s(time.monotonic() - self.started)
+        stop = threading.Event()
+
+        def only_tidiness_left() -> None:
+            if self.cancelled.is_set() or any("before_tidiness" in line for line in self._lines()):
+                stop.set()
+
+        late, stopped = _cancellable_child.wait_child(self.child, timeout=limit, cancel=stop, on_poll=only_tidiness_left)
+        lines = self._lines()
+        if self.cancelled.is_set():
+            return lines, "failed: the call was cancelled"
         if late:
-            return [json.loads(line) for line in lines], f"cut off by time ({limit:.0f} s after the verdict)"
+            return lines, f"cut off by time ({limit:.0f} s after the verdict)"
+        if stopped:
+            return lines, "cut off by time (no call waits for tidiness alone)"
         tail = self.errors.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
-        return [json.loads(line) for line in lines], (
-            f"failed: the process of the checks ended early (exit code {self.child.returncode}{': ' + tail[0][:200] if tail else ''})")
+        return lines, (f"failed: the process of the checks ended early (exit code {self.child.returncode}"
+                       f"{': ' + tail[0][:200] if tail else ''})")
 
     def finish(self, section: dict[str, Any]) -> dict[str, Any]:
         """``section`` (``boardproof_warnings`` of the library result) with the further kinds and ``not_run``."""
@@ -477,7 +505,9 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> di
     failed = [r["kind"] for r in rows if r["status"] == "not_read" and r["kind"] not in cut]
     if failed:
         not_run["failed"] = failed
-    if not tidiness:
+    if tidiness:
+        not_run["not_started_here"] = {"tool": TIDINESS_TOOL, "sub_checks": list(TIDY_NOT_HERE)}
+    else:
         not_run["switched_off"] = [TIDINESS]
     not_run["not_part_of_this_tool"] = list(NOT_PART)
     states = {"read" if r["status"] in ("read", "nothing_to_check", "in_kicad_lists") else r["status"] for r in rows}
@@ -489,6 +519,9 @@ def combined(section: dict[str, Any], rows: list[dict], *, tidiness: bool) -> di
 
 if __name__ == "__main__":
     # through the imported module, so that there is one NothingToCheck
-    from boardproof import own_checks
+    from boardproof import _resistance_worker, own_checks
 
+    # the parent's end of standard input ends this process and what it started, also when the parent dies
+    threading.Thread(target=_resistance_worker._end_with_parent, args=(_resistance_worker._private_stdin(),),  # noqa: SLF001
+                     daemon=True).start()
     own_checks.work(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] == "1")

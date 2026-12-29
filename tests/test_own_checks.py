@@ -10,6 +10,7 @@ import hashlib
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -178,8 +179,9 @@ def _finish(pcb: Path, result: dict, **kw) -> dict:
 
 
 @real_kicad
-def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Path) -> None:
+def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = vias.board(tmp_path, vias.part("U1", vias.ep(), vias.hole(0, 0)))
+    monkeypatch.setattr(own_checks, "limit_s", lambda _gate_s: 300.0)
     result = _passes(pcb)
     before = _hashes(pcb.parent)
     section = _finish(pcb, result)
@@ -187,36 +189,94 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     rows = {r["kind"]: r for r in section["kinds"]}
     assert set(rows) == {"collinear_joint", "duplicate_track", "tidiness", *own_checks.IGNORED_CHECKS,
                          *(k.name for k in own_checks.FURTHER)}
-    assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1 and "counts" in rows["tidiness"], rows
-    assert set(section["not_run"]) <= {"failed", "not_part_of_this_tool"}, section["not_run"]
+    assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
+    assert set(section["not_run"]) <= {"failed", "cut_off_by_time", "not_started_here", "not_part_of_this_tool"}
     short = own_warnings.shorten(section)
     assert short["kinds"][0]["count"] and "tuning_profile_track_geometries" in short["nothing_to_check"], short
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
     assert any("via_in_pad: pad U1.9" in e and "solder" in e for e in said), said
 
 
-def _child(monkeypatch: pytest.MonkeyPatch, code: str, floor: float = 0.3) -> None:
+def _child(monkeypatch: pytest.MonkeyPatch, code: str, limit: float = 120.0) -> None:
+    """A stand-in for the worker; ``limit``: the seconds after the verdict, so that no test depends on the machine's speed."""
     monkeypatch.setattr(own_checks, "_worker_command", lambda: [sys.executable, "-c", code])
-    monkeypatch.setattr(own_checks, "LIMIT_FLOOR_S", floor)
-    monkeypatch.setattr(own_checks, "LIMIT_SHARE", 0.0)
+    monkeypatch.setattr(own_checks, "limit_s", lambda _gate_s: limit)
 
 
-def test_what_the_time_limit_cuts_stands_in_not_run_and_the_rest_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    lines = [{"kind": "via_in_pad", "status": "read", "count": 0, "places": [], "tool": "check_vias_in_pads"},
-             {"tidy": "jogs", "count": 2, "gap": None}]
-    _child(monkeypatch, f"import sys,time; open(sys.argv[2],'w').write({''.join(json.dumps(x) + chr(10) for x in lines)!r}); "
-                        "sys.stdout.flush(); time.sleep(60)", floor=3.0)
+def _says(*lines: dict, then: str = "time.sleep(600)") -> str:
+    text = "".join(json.dumps(x) + chr(10) for x in lines)
+    return f"import sys,time; open(sys.argv[2],'w').write({text!r}); {then}"
+
+
+def test_the_limit_after_the_verdict() -> None:
+    assert [own_checks.limit_s(g) for g in (2, 35, 479)] == [10.0, 17.5, 60.0]
+
+
+def test_every_tidiness_check_runs_here_or_is_named_as_not_started() -> None:
+    from boardproof import board_tidiness
+
+    assert sorted(own_checks.TIDY_HERE + own_checks.TIDY_NOT_HERE) == sorted(board_tidiness.CHECKS)
+
+
+VIAS = {"kind": "via_in_pad", "status": "read", "count": 0, "places": [], "tool": "check_vias_in_pads"}
+TIDY = {"tidy": "detours", "count": 2, "gap": None}
+
+
+@pytest.mark.parametrize("marker", [False, True])
+def test_what_the_limit_cuts_stands_in_not_run_and_tidiness_alone_is_not_waited_for(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: bool) -> None:
+    lines = [VIAS, TIDY, *([{"before_tidiness": "done"}] if marker else [])]
+    _child(monkeypatch, _says(*lines), limit=300.0 if marker else 5.0)  # with the marker the limit is never reached
     pcb = passive.board(tmp_path)
     section = _finish(pcb, {own_warnings.KEY: own_warnings.read(pcb)})
     cut = section["not_run"]["cut_off_by_time"]
     assert "via_in_pad" not in cut and "passive_distance" in cut and "missing_courtyard" in cut, section
+    assert section["not_run"]["not_started_here"] == {"tool": "report_board_tidiness", "sub_checks": list(own_checks.TIDY_NOT_HERE)}
     [tidy] = [r for r in section["kinds"] if r["kind"] == "tidiness"]
-    assert tidy["status"] == "partly_read" and tidy["counts"] == {"jogs": 2} and "stubs" in tidy["reason"], tidy
+    assert tidy["status"] == "partly_read" and tidy["counts"] == {"detours": 2} and "via_lines" in tidy["reason"], tidy
+    assert ("alone" in tidy["reason"]) is marker, tidy
     assert "count" not in next(r for r in section["kinds"] if r["kind"] == "passive_distance")
 
 
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def _wait_for(done, what: str) -> None:
+    for _ in range(600):
+        if done():
+            return
+        time.sleep(0.05)
+    raise AssertionError(what)
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+@pytest.mark.parametrize("end", ["finish", "error", "cancel"])
+def test_the_worker_and_what_it_started_are_gone_however_the_call_ends(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    pids = tmp_path / "pids"
+    _child(monkeypatch, "import os,subprocess,sys,time; c=subprocess.Popen([sys.executable,'-c','import time; time.sleep(600)']); "
+                        f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{c.pid}} '); time.sleep(600)", limit=0.2)
+    pcb = passive.board(tmp_path)
+    try:
+        with own_checks.Run(pcb) as run:
+            _wait_for(lambda: pids.is_file() and pids.read_text().endswith(" "), "the stand-in did not start")
+            if end == "error":
+                raise KeyError("the gate failed")
+            if end == "cancel":
+                run.cancel()
+            run.finish(own_warnings.read(pcb))
+    except KeyError:
+        pass
+    _wait_for(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), "a process is left over")
+    assert not Path(run.tmp.name).exists()
+
+
 def test_a_worker_that_dies_is_failed_and_tidiness_can_be_switched_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _child(monkeypatch, "raise SystemExit('boom')", floor=20.0)
+    _child(monkeypatch, "raise SystemExit('boom')")
     pcb = passive.board(tmp_path)
     section = _finish(pcb, {own_warnings.KEY: own_warnings.read(pcb)}, tidiness=False)
     assert section["not_run"]["switched_off"] == ["tidiness"] and "tidiness" not in [r["kind"] for r in section["kinds"]]
@@ -253,7 +313,7 @@ def test_the_tools_verdict_is_the_same_with_the_section_on_off_and_failing(tmp_p
         m.setattr(own_checks.Run, "finish", lambda self, section: section)
         off = call()
     with monkeypatch.context() as m:
-        _child(m, "raise SystemExit(1)", floor=20.0)
+        _child(m, "raise SystemExit(1)")
         failing = call()
     for result in (on, off, failing):
         assert result["verdict"] == verdict, result["incomplete_reasons"]
@@ -282,3 +342,38 @@ def test_every_read_only_board_tool_is_a_kind_or_named_as_not_run() -> None:
     assert boards - kinds - said - gate == set(), "a read-only board tool is neither a kind nor in own_checks.NOT_PART"
     assert said <= set(tools) and not said & kinds, sorted(said - set(tools))
     assert {"sch_run_erc", "find_floating_connections"} <= said
+
+
+def test_a_cancelled_tool_call_ends_the_worker_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+
+    from boardproof.server import build_server
+
+    pcb = passive.board(tmp_path)
+    started = tmp_path / "started"
+    _child(monkeypatch, f"import time; open({str(started)!r},'w').close(); time.sleep(600)")
+    seen: list[own_checks.Run] = []
+    real = verify_board.verify_board
+
+    def slow(path, **kw):  # the gate goes on after the cancel; the worker must not
+        _wait_for(started.is_file, "the stand-in did not start")
+        _wait_for(lambda: seen[0].child.poll() is not None, "the worker outlived the cancel")
+        return real(path, drc=_clean, **kw)
+
+    class Seen(own_checks.Run):
+        def __init__(self, *a, **kw) -> None:
+            super().__init__(*a, **kw)
+            seen.append(self)
+
+    monkeypatch.setattr(own_checks, "Run", Seen)
+    monkeypatch.setattr(verify_board, "verify_board", slow)
+    [tool] = [t for t in build_server()._tool_manager.list_tools() if t.name == "verify_board"]
+
+    async def cancelled() -> None:
+        async with anyio.create_task_group() as group:
+            group.start_soon(lambda: tool.fn(str(pcb), "not_applicable", None, parity_reason="board only"))
+            await anyio.to_thread.run_sync(_wait_for, started.is_file, "not started")
+            group.cancel_scope.cancel()
+
+    anyio.run(cancelled)
+    assert seen[0].child.poll() is not None and seen[0].cancelled.is_set()

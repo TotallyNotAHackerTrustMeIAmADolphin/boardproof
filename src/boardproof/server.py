@@ -184,8 +184,11 @@ def build_server() -> MCPServer:
         tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
         words: nothing_to_check (no such item on the board), in_kicad_lists (the project has that KiCad check on). The short
         answer names rows without a finding in without_finding, nothing_to_check and in_kicad_lists; detail=true lists every
-        row. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 20 s)
-        after the verdict. not_run names what did not run: cut_off_by_time, failed, switched_off and
+        row. These checks run beside the gate and are stopped when they are not done half the gate's time (at least 10 s, at
+        most 60 s) after the verdict; no call waits for tidiness alone, which is ended as soon as the rest is there. Of
+        tidiness only mini_diagonals, part_rows, part_pairs, width_changes, via_lines and detours run here. not_run names what
+        did not run: cut_off_by_time, failed, switched_off, not_started_here (the other tidiness checks: call
+        report_board_tidiness) and
         not_part_of_this_tool (read-only board tools, the schematic check sch_run_erc and find_floating_connections among
         them): none of these was run here, so call them yourself.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
@@ -243,21 +246,36 @@ def build_server() -> MCPServer:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)
             sent += 1
 
-        def grade() -> tuple[dict, object, dict]:
+        def grade(further: own_checks.Run) -> tuple[dict, object, dict]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
             outside = outside_changes.project_report(pcb_path)
             by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
-            with own_checks.Run(pcb_path, tidiness) as further:  # beside the gate (issue 781)
-                result = gate.verify_board(
-                    pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
-                    time_limit_s=time_limit_s, **by_path,
-                )
-                result[own_warnings.KEY] = further.finish(result[own_warnings.KEY])  # beside the finished verdict
+            result = gate.verify_board(
+                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
+                time_limit_s=time_limit_s, **by_path,
+            )
+            result[own_warnings.KEY] = further.finish(result[own_warnings.KEY])  # beside the finished verdict
             result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside
 
-        result, snapshot, outside = await anyio.to_thread.run_sync(grade)
+        async def end_on_cancel(further: own_checks.Run) -> None:  # the gate's thread is not stopped, the worker is
+            try:
+                await anyio.sleep_forever()
+            finally:
+                further.cancel()
+
+        failed: Exception | None = None
+        with own_checks.Run(pcb_path, tidiness) as further:  # beside the gate (issue 781)
+            async with anyio.create_task_group() as group:
+                group.start_soon(end_on_cancel, further)
+                try:
+                    result, snapshot, outside = await anyio.to_thread.run_sync(grade, further)
+                except Exception as exc:  # noqa: BLE001 - raised below, not wrapped in a group
+                    failed = exc
+                group.cancel_scope.cancel()
+        if failed is not None:
+            raise failed
         # issue 702: changed_outside is a notice beside the finished verdict
         beside = {"board_sha": snapshot.sha, "project_sha": snapshot.project_sha, outside_changes.KEY: outside}
         return gate.tool_answer(result, beside, detail=detail, project=Path(pcb_path).parent)
