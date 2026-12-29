@@ -1503,13 +1503,15 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
     if not pours:
         return None
     nets = raw_geometry.net_table(root)
-    return {
-        "filled_zone_count": len(pours),
-        "filled_zones": [
-            {"net": raw_geometry.net_name(raw_of[id(zone)], nets), "layer": zone.layer, "priority": getattr(zone, "priority", 0)}
-            for zone in pours
-        ],
-    }
+    def _entry(zone: Any) -> dict:
+        entry = {"net": raw_geometry.net_name(raw_of[id(zone)], nets), "layer": zone.layer,
+                 "priority": getattr(zone, "priority", 0)}
+        many = raw_geometry.child(raw_of[id(zone)], "layers")
+        if many is not None:  # "layer" is only the first of a zone on several layers
+            entry["layers"] = [str(v) for v in many.values]
+        return entry
+
+    return {"filled_zone_count": len(pours), "filled_zones": [_entry(zone) for zone in pours]}
 
 
 def _unrouted_nets_from_status(status: dict) -> list[dict]:
@@ -3027,11 +3029,12 @@ def build(mcp: MCPServer) -> list[str]:
         if zone_report and not acknowledge_unmodeled_zone_risk:
             return _incomplete(
                 f"board has {zone_report['filled_zone_count']} pre-existing filled copper "
-                f"zone(s) -- refusing to route (archived backlog P4-06). Neither the "
-                f"kicad_routing_tools backend nor the freerouting/DSN backend treats filled "
-                f"zone copper as a routing obstacle for a different net (confirmed by reading "
-                f"KRT's code and reproducing a real 0.0mm-clearance short; KiCad's DSN exporter "
-                f"sends a zone's outline as a plane, not its stored fill); routing "
+                f"zone(s) -- refusing to route (archived backlog P4-06). The "
+                f"kicad_routing_tools backend does not treat filled zone copper as a routing "
+                f"obstacle for a different net (confirmed by reading KRT's code and reproducing "
+                f"a real 0.0mm-clearance short). For the freerouting backend KiCad's DSN "
+                f"exporter sends a zone's outline as a plane, not its stored fill, and whether "
+                f"Freerouting keeps clear of it is not measured; routing "
                 f"this board as-is risks the same failure that produced 12 real shorts on "
                 f"a real board, including a power rail shorted directly to another. Pass "
                 f"acknowledge_unmodeled_zone_risk=True only once you've verified out of band "

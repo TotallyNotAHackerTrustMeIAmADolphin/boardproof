@@ -158,6 +158,13 @@ def test_report_detects_keepout_zone_that_also_has_stored_fill():
     assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 0}]
 
 
+def test_report_names_every_layer_of_a_multi_layer_zone_with_stored_fill():
+    board = _FakeBoard(zones=[_FakeZone(net_name="GND", layer="F.Cu", is_filled=False)])
+    root = _root("GND", extras=(f'(layers "F.Cu" "B.Cu") {_STORED_FILL}',))
+    report = routing_toolset._pre_existing_filled_zone_report(board, root)
+    assert report["filled_zones"][0]["layers"] == ["F.Cu", "B.Cu"]
+
+
 def test_report_on_the_real_zone_obstacle_fixture():
     from kicad_tools.schema import PCB
 
@@ -347,3 +354,11 @@ class TestRealZoneObstacleReproduction:
             f"got a clean result -- either KRT has since started respecting zones (great, but "
             f"then this guard's default should be relaxed) or this fixture stopped reproducing it: {result}"
         )
+
+
+def test_the_filled_zone_refusal_claims_nothing_unmeasured_about_freerouting(tmp_path):
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    result = _tools()["propose_route_with_retry"](str(pcb), backend="freerouting")
+    assert result["status"] == "incomplete"
+    assert "whether Freerouting keeps clear of it is not measured" in result["reason"]
+    assert "nor the freerouting/DSN backend treats" not in result["reason"]
