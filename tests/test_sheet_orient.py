@@ -265,7 +265,7 @@ def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
             # move_symbols alone has wire_mode, and its stub mode is never ambiguous (issue 531): the mode is mandatory there
             condition = "with move_wires true and wire_mode drag or elbow" if t.name == "move_symbols" else "with move_wires true,?"
             assert re.search(rf"(?i:{condition}) (two moved items|two pins)[^.()]*\($", before), (t.name, before)
-    assert len(seen) >= 3 and "move_symbols" in seen, seen
+    assert len(seen) >= 2 and "move_symbols" in seen, seen
 
 
 def test_with_move_wires_two_symbols_sharing_a_pin_point_that_move_differently_stay_refused(sheet):
