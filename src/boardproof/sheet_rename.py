@@ -356,6 +356,12 @@ def judge_net_rules(mapping: dict[str, Any], before: _Nets, after: _Nets, data_b
 # --------------------------------------------------------------------------- an edit that is not a rename (issue 777)
 
 
+def _rules_text(tree: sheet_tree.SheetTree) -> str:
+    """The text of the custom rules file beside the root sheet, "" without one."""
+    dru = tree.root.resolve().with_suffix(".kicad_dru")
+    return dru.read_text(encoding="utf-8", errors="replace") if dru.is_file() else ""
+
+
 def may_have_classes(tree: sheet_tree.SheetTree) -> bool:
     """False only when nothing of the project can give a net a class or hold a rule condition: no pattern, assignment or
     net list of a class in the project file, no directive label or Netclass field on a sheet, no condition in the custom
@@ -372,8 +378,7 @@ def may_have_classes(tree: sheet_tree.SheetTree) -> bool:
         classes = settings.get("classes") or []
         if not isinstance(classes, list) or any(not isinstance(c, dict) or c.get("nets") for c in classes):
             return True
-    dru = tree.root.resolve().with_suffix(".kicad_dru")
-    if dru.is_file() and _condition_warning(dru.read_text(encoding="utf-8", errors="replace"), dru.name):
+    if _condition_warning(_rules_text(tree), tree.root.with_suffix(".kicad_dru").name):
         return True
     texts = (file.read_text(encoding="utf-8", errors="replace") for file in tree.files if file.is_file())
     return any("netclass_flag" in text or '"Netclass"' in text for text in texts)
@@ -418,9 +423,7 @@ def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, r
     lost += [{"net": name, "new_name": None, "old_class": before.classes[name], "new_class": None,
               "note": "neither the name nor the pins can be followed into the netlist after the edit"}
              for name in sorted(untraced) if before.classes[name] != "Default" or _assigned(data, name) is not None]
-    dru = tree.root.resolve().with_suffix(".kicad_dru")
-    text = dru.read_text(encoding="utf-8", errors="replace") if renamed and dru.is_file() else ""
-    return lost, _condition_warning(text, dru.name)
+    return lost, _condition_warning(_rules_text(tree) if renamed else "", tree.root.with_suffix(".kicad_dru").name)
 
 
 def class_report(lost: list[dict[str, Any]], condition: dict[str, Any] | None) -> dict[str, Any]:

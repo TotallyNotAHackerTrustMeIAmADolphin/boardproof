@@ -8,12 +8,13 @@ unconnected. Each case was measured with kicad-cli 10.0.9 as an answer ``ok`` wi
 from __future__ import annotations
 
 import json
+import types
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
+from boardproof import board_rules, kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import rename_fixture as F
@@ -65,6 +66,7 @@ def _changes(result: dict) -> set[tuple]:
 
 
 FAST = "Fast,Default"
+RULES = "(version 1) (rule x (condition \"A.NetName == '/SDA'\") (constraint clearance (min 0.3mm)))"
 SDA_TO_GL = {("/SDA", "GL", FAST, "Default")}
 OPEN = "unconnected-(R2-Pad2)"
 
@@ -210,9 +212,9 @@ def test_a_project_without_classes_exports_no_netlist_for_them(root, tools, monk
     assert result["status"] == "ok" and not [k for k in result if k.startswith("net_c") or k.startswith("net_r")], result
 
 
-def test_a_custom_rule_condition_is_named_when_a_net_is_renamed(root, tools):
-    root.with_suffix(".kicad_dru").write_text(
-        '(version 1)\n(rule "r" (condition "A.NetName == \'/SDA\'") (constraint clearance (min 1mm)))\n', encoding="utf-8")
+def test_a_custom_rule_condition_is_named_when_a_net_is_renamed(root, tools, monkeypatch):
+    """The text of the rules file is handed in by a patched reader: a test may not write a .kicad_dru by hand."""
+    monkeypatch.setattr(sheet_rename, "_rules_text", lambda tree: RULES)
     result = _wire_sda_to_gl(root, tools)
     assert result["net_rules_not_checked"]["code"] == "rules_file_not_checked", result
 
@@ -243,8 +245,13 @@ def test_the_add_tools_say_when_classes_cannot_be_compared(root, tools, monkeypa
     assert result["net_classes_checked"] is False, result
 
 
-def test_the_add_tools_refuse_an_unreadable_project_file(root, tools):
-    root.with_suffix(".kicad_pro").write_text("{", encoding="utf-8")
+def _boom(*_a, **_kw):
+    raise ValueError("not json")
+
+
+def test_the_add_tools_refuse_an_unreadable_project_file(root, tools, monkeypatch):
+    _rules(root, "/SDA")
+    monkeypatch.setattr(board_rules, "_read_project", _boom)
     before = F.snapshot(root)
     result = _wire_sda_to_gl(root, tools)
     assert result["status"] != "ok" and F.snapshot(root) == before, result
@@ -295,24 +302,23 @@ def test_a_project_that_may_give_a_class_is_looked_at(root, settings):
     assert sheet_rename.may_have_classes(sheet_tree.walk(root))
 
 
-def test_the_other_sources_of_a_class_are_looked_at(root):
+def test_an_unreadable_project_file_may_give_a_class(root, monkeypatch):
     tree = sheet_tree.walk(root)
     assert not sheet_rename.may_have_classes(tree)
-    pro = root.with_suffix(".kicad_pro")
-    good = pro.read_text(encoding="utf-8")
-    pro.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=_boom))
     assert sheet_rename.may_have_classes(tree)
-    pro.write_text(good, encoding="utf-8")
-    dru = root.with_suffix(".kicad_dru")
-    dru.write_text('(version 1)\n(rule "r" (condition "A.NetClass == \'x\'") (constraint clearance (min 1mm)))\n', encoding="utf-8")
-    assert sheet_rename.may_have_classes(tree)
-    dru.unlink()
-    for marker in ("netclass_flag", '"Netclass"'):
-        sheet = _sub(root)
-        text = sheet.read_bytes()
-        sheet.write_bytes(text + marker.encode())  # only the text is searched; the file is not loaded again
-        assert sheet_rename.may_have_classes(tree)
-        sheet.write_bytes(text)
+
+
+def test_a_custom_rule_condition_may_judge_a_class(root, monkeypatch):
+    monkeypatch.setattr(sheet_rename, "_rules_text", lambda tree: RULES)
+    assert sheet_rename.may_have_classes(sheet_tree.walk(root))
+
+
+@pytest.mark.parametrize("marker", ["netclass_flag", '"Netclass"'])
+def test_a_directive_on_a_sheet_may_give_a_class(root, marker):
+    """Only the text of the sheets is searched, so a stand-in file serves."""
+    sheet = types.SimpleNamespace(is_file=lambda: True, read_text=lambda **_kw: marker)
+    assert sheet_rename.may_have_classes(types.SimpleNamespace(root=root.parent / "none.kicad_sch", files=[sheet]))
 
 
 # --------------------------------------------------------------------------- every writing tool
