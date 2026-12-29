@@ -563,6 +563,7 @@ def _signature(result: dict[str, Any]) -> list[tuple]:
     return sorted((m["uuid"], tuple(m["to"])) for m in result["moved"])
 
 
+@checkpoint.reads_before_issue
 def propose(sch_path: str, selectors: Any = None, stub_mm: Any = DEFAULT_STUB_MM, root_sch: str | None = None) -> dict[str, Any]:
     """See the tool text of ``propose_label_stubs``: the whole fix as a dry run, and a token for ``confirm``."""
     try:

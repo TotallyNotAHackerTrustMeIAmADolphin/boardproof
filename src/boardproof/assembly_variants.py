@@ -501,6 +501,7 @@ def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, 
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
 
 
+@checkpoint.reads_before_issue
 def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None = None) -> dict[str, Any]:
     try:
         spec = _normalise(variants)

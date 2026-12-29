@@ -268,6 +268,7 @@ def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
     return out
 
 
+@checkpoint.reads_before_issue
 def propose_track_cleanup(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: lists each duplicate that would go and each collinear chain that would become one track. Writes nothing."""
     src = Path(pcb_path)

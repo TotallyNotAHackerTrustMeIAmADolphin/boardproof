@@ -179,6 +179,7 @@ def _cut_off(src: Path, plan: dict, drc: Any) -> list[dict]:
         return net_groups.opened(before, net_groups.open_links(_drc(drc, after, refill), after, write_layer.load(after), refill))
 
 
+@checkpoint.reads_before_issue
 def propose_via_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: each edit ``{action, ...}`` adds, removes or moves one via. Writes nothing."""
     src = Path(pcb_path)

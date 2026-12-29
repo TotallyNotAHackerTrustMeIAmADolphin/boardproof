@@ -266,6 +266,7 @@ def _move_public(plan: dict, detail: bool = False) -> dict:
     return {"groups": groups, "refused": plan["refused"], "not_measured": plan["not_measured"], "tracks_left": plan["tracks_left"], **collision}
 
 
+@checkpoint.reads_before_issue
 def propose_move_group(pcb_path: str | Path, groups: list[str], dx: float, dy: float, output_dir: str | Path | None = None, detail: bool = False) -> dict:
     """Dry run: per group the member footprints with their old and new (at x y). Writes nothing."""
     if not isinstance(groups, list) or not groups or not all(isinstance(g, str) and g for g in groups):
@@ -417,6 +418,7 @@ def _create_public(plan: dict) -> dict:
     return {"group": plan["group"] if plan["changes"] else None, "refused": plan["refused"]}
 
 
+@checkpoint.reads_before_issue
 def propose_create_group(pcb_path: str | Path, name: str, members: list[str], output_dir: str | Path | None = None) -> dict:
     """Dry run: the group that would be added. Writes nothing."""
     if not isinstance(name, str):
