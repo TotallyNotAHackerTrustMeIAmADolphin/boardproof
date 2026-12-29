@@ -1911,6 +1911,28 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
 
+    def report_mask_opening_distances(pcb_path: str, min_mm: float | None = None, detail: bool = False) -> dict:
+        """Read-only: how close tracks, vias and zone fills of other nets come to each solder mask opening, on both sides.
+
+        Openings: pads, untented vias, tracks with a mask layer, and mask drawings (graphics, texts, tables, mask zones;
+        a drawing is on no net). One row per opening for the nearest track, arc, via or zone fill of another net, and one
+        for each that lies inside the opening (bare=true: it is exposed), bare rows first, then smallest distance.
+        distance_to_opening_mm and distance_to_copper_mm (to the opening's own copper, null where it has none); with
+        min_mm each row has below_min. One call covers the board. KiCad's solder_mask_bridge DRC gives no distance and
+        does not report a drawing's opening near copper of one net.
+
+        Status: findings (a bare or below_min row), none_found (min_mm given, no row below it), measured (no min_mm, no
+        bare row), incomplete (something was not read, or what was read and KiCad's own plot of the openings differ;
+        unread names it, never read this as none found), error (bad input). Zone copper is the stored fill and what a
+        refill of a scratch copy adds to it (a row says so), so a stale fill of a board zone hides
+        nothing; a zone inside a footprint counts with its stored fill alone.
+        rows holds the first 50 unless detail=true. Pads and copper graphics or texts are not compared (not_checked).
+        Needs kicad-cli. Not a DRC run and not verify_board.
+        """
+        from boardproof import mask_opening_distance
+
+        return mask_opening_distance.report_mask_opening_distances(pcb_path, min_mm=min_mm, detail=detail)
+
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2564,6 +2586,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         check_testpoint_distances,
+        report_mask_opening_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
