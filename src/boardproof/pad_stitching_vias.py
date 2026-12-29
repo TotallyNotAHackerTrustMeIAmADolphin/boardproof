@@ -393,6 +393,7 @@ def _refilled(src: Path, folder: Path, fill: Any) -> Path:
     return pcb
 
 
+@checkpoint.reads_before_issue
 def propose_pad_stitching_vias(
     pcb_path: str | Path,
     nets: list[str] | None = None,

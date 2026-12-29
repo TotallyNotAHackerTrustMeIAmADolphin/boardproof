@@ -652,6 +652,7 @@ def _names(value: Any, what: str) -> str | None:
     return None
 
 
+@checkpoint.reads_before_issue
 def propose_testpoint_placement(
     pcb_path: str | Path,
     testpoints: list[str] | None = None,

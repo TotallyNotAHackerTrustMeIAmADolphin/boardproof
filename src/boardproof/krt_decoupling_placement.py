@@ -175,6 +175,7 @@ NOT_CHECKED = [
 ]
 
 
+@checkpoint.reads_before_issue
 def propose_decoupling_placement(
     pcb_path: str | Path,
     capacitors: list[str] | None = None,

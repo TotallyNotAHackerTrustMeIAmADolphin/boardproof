@@ -310,6 +310,7 @@ def _plan_footprint(base: Path, project: Path, resolver: Any, specs: list[dict])
             written = None
             if spec["path"] is not None:
                 written = _project_model(project, spec["path"])
+                checkpoint.mark_file(project / written.removeprefix(_PREFIXES[0]))  # before it is read
                 state = _state(resolver, written, str(base), embedded)
                 if state["resolves"] is not True:
                     raise _Refuse(f"the new path {written} does not resolve or could not be checked: {state['reason']}")
@@ -368,6 +369,7 @@ def _digest(plan: dict) -> str:
     return hashlib.sha256(repr((texts, plan["report"]["models"], plan["report"]["placed_copies"])).encode()).hexdigest()
 
 
+@checkpoint.reads_before_issue
 def propose_library_model_paths(
     pcb_path: str | Path, models: list[dict], library_name: str = "project_parts", library_dir: str = "lib", output_dir: str | Path | None = None,
 ) -> dict:

@@ -216,6 +216,7 @@ def _plan_rounds(pcb: Path, drc: Any, work_parent: Path) -> dict:
     return first
 
 
+@checkpoint.reads_before_issue
 def propose_dangling_copper_removal(pcb_path: str | Path, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: lists each dangling track and via that would go (net, position, layer, reason) and the
     ones that stay with the reason. Writes nothing."""

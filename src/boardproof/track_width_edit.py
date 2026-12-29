@@ -294,6 +294,7 @@ def _prove(src: Path, plan: dict, rows: list[dict], fill: Any) -> dict:
         return {"cut_fills": cut, "cut_off": net_groups.opened(*links), "necks": _necks(*paths, narrowed), "refill_needed": has_zones}
 
 
+@checkpoint.reads_before_issue
 def propose_track_width_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None, *, fill: Any = None) -> dict:
     """Dry run: each edit ``{width_mm, uuids}`` or ``{width_mm, net, layer, x_min, y_min, x_max, y_max, expected}`` sets a width. Writes nothing."""
     src = Path(pcb_path)
@@ -334,7 +335,7 @@ def _propose(src: Path, edits: Any, output_dir: str | Path | None, fill: Any) ->
         token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan | {"refill_needed": proof["refill_needed"]}})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", **no_token, "reason": str(exc)}
-    if checkpoint.token_project_hash(token) != read:  # the token stands for the board as it is now, the proof for the one read above
+    if checkpoint.composite_hash(src)[0] != read:  # changed while it was proven: no token to hand out
         te._PENDING.spend(token)
         return {"status": "incomplete", **no_token, "reason": "the project changed while it was checked: run it again; nothing was written"}
     warnings = []

@@ -217,6 +217,7 @@ def _rule_names(row: dict) -> list[str]:
     return sorted({c["source"] for c in row.get("candidates") or [] if c["source"].startswith("custom rule")}) or [row.get("reason") or "unknown"]
 
 
+@checkpoint.reads_before_issue
 def propose_track_widening(pcb_path: str | Path, nets: list[str], target_width_mm: float, step_mm: float = 0.05,
                            output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: the width each track segment of ``nets`` (names or fnmatch patterns) would get. Writes nothing."""

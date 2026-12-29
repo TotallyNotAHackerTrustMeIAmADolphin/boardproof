@@ -1980,6 +1980,7 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
     return out
 
 
+@checkpoint.reads_before_issue
 def propose_schematic_import(
     pcb_path: str | Path,
     schematic_path: str | Path | None = None,
@@ -2008,6 +2009,7 @@ def propose_schematic_import(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(sch)
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     if columns < 1 or spacing <= 0:

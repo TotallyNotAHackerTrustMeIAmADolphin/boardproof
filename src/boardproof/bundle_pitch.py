@@ -146,6 +146,7 @@ def _prove(src: Path, plan: dict, drc: Any) -> dict:
     return {"copper": copper, "unconnected_before": net_groups.counts(before), "unconnected_after": net_groups.counts(after), "opened": net_groups.opened(before, after)}
 
 
+@checkpoint.reads_before_issue
 def propose_bundle_pitch(pcb_path: str | Path, bundles: list[dict], output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
     """Dry run: each ``{layer, nets, member, pitch_mm}`` puts that bundle's members on one even pitch. Writes nothing."""
     src = Path(pcb_path)

@@ -1,0 +1,118 @@
+"""A revision token stands for the bytes its plan was made from (issue 772).
+
+``checkpoint.reads_before_issue`` hashes the project before the propose function reads it, and ``Pending.issue``
+refuses without that record. So an edit made while the plan is computed is drift at the confirm.
+"""
+
+from __future__ import annotations
+
+import importlib
+import pkgutil
+from pathlib import Path
+
+import pytest
+
+import boardproof
+from boardproof import checkpoint, pour_step, property_rename, write_layer
+from tests import test_pour_step, test_rename_property
+from tests.test_ratchets import _registered_tools
+
+_template = test_rename_property._template
+project = test_rename_property.project
+tools = test_rename_property.tools
+board = test_pour_step.board
+
+# Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what stands for the drift check.
+OWN_STORE = {
+    "propose_pour_step": "hashes the board before reading it (tested below)",
+    "propose_route_with_freerouting": "no hash at the confirm: it only adds copper",
+    "propose_route_with_retry": "no hash at the confirm: it only adds copper",
+    "propose_autoplacement": "no hash: the confirm measures the poses again against the present board",
+    "propose_placement_optimization": "no hash: the confirm measures the poses again against the present board",
+    "propose_remove_graphic_items": "no hash: the confirm removes the listed uuids",
+    "propose_component_match": "reads no project file",
+    "propose_footprint_moves": "compares the live positions it read with those at the confirm",
+}
+CORE_NAME = {"propose_label_stubs": "boardproof.label_stubs.propose"}
+
+
+def _bound_functions() -> dict[str, object]:
+    found: dict[str, object] = {}
+    for info in pkgutil.iter_modules(boardproof.__path__):
+        if info.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"boardproof.{info.name}")
+        for name, value in vars(module).items():
+            if getattr(value, "reads_before_issue", False) and value.__module__ == module.__name__:
+                found[name] = value
+                found[f"{module.__name__}.{name}"] = value
+    return found
+
+
+def test_every_registered_propose_tool_hashes_before_it_reads_or_is_listed() -> None:
+    registered = {t.name for t in _registered_tools() if t.name.startswith("propose_")}
+    bound = _bound_functions()
+    unbound = {name for name in registered if CORE_NAME.get(name, name) not in bound}
+    assert unbound == set(OWN_STORE), (sorted(unbound - set(OWN_STORE)), sorted(set(OWN_STORE) - unbound))
+
+
+def test_issue_refuses_without_a_hash_taken_before_the_read(tmp_path: Path) -> None:
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("x")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    with pytest.raises(checkpoint.Refused, match="before"):
+        pending.issue(pcb, {})
+    with checkpoint.reading(), pytest.raises(checkpoint.Refused, match="before"):
+        pending.issue(pcb, {})
+
+
+def test_issue_refuses_an_outside_file_without_a_digest_and_binds_the_one_taken_before(tmp_path: Path) -> None:
+    (tmp_path / "proj").mkdir()
+    pcb = tmp_path / "proj" / "b.kicad_pcb"
+    pcb.write_text("x")
+    outside = tmp_path / "model.step"
+    outside.write_text("old")
+    pending = checkpoint.Pending(clock=lambda: 0.0)
+    with checkpoint.reading():
+        checkpoint.mark_read(pcb)
+        with pytest.raises(checkpoint.Refused, match="model.step"):
+            pending.issue(pcb, {}, extra_files=[outside])
+        checkpoint.mark_file(outside)
+        outside.write_text("new")  # changed after the read, before the token
+        token = pending.issue(pcb, {}, extra_files=[outside])
+    assert pending.claim(token, pcb, drift_reason="drift")[1] == {"status": "error", "reason": "drift"}
+
+
+@pytest.mark.parametrize("sheet", [None, "mcu.kicad_sch"], ids=["from_the_root", "from_a_child_sheet"])
+def test_a_sheet_edited_while_a_rename_is_planned_is_drift(project: Path, tools, monkeypatch, sheet) -> None:
+    real = property_rename._plan
+
+    def plan_then_user_edits(*args):
+        result = real(*args)
+        test_rename_property._set(tools, project, "mcu.kicad_sch", "R20", {"Note": "edited meanwhile"})
+        return result
+
+    monkeypatch.setattr(property_rename, "_plan", plan_then_user_edits)
+    given = str(project if sheet is None else project.parent / sheet)
+    proposed = property_rename.propose_rename_property(given, "LCSC", "LCSC Part")
+    assert proposed["ok"] is True, proposed
+    confirmed = property_rename.confirm_rename_property(given, proposed["revision_token"])
+    assert confirmed["ok"] is False and property_rename._DRIFT in confirmed["reason"], confirmed
+
+
+def test_a_board_edited_while_a_pour_is_planned_is_drift(board: Path, tmp_path: Path, monkeypatch) -> None:
+    real = pour_step.krt.board_pour_info
+
+    def info_then_user_edits(src):
+        found = real(src)
+        test_pour_step.add_zone(board)
+        return found
+
+    monkeypatch.setattr(pour_step.krt, "board_pour_info", info_then_user_edits)
+    proposed = pour_step.propose_pour_step(board, pours={"GND": "B.Cu"}, output_dir=tmp_path / "o")
+    assert proposed["status"] == "proposed", proposed
+    monkeypatch.undo()
+    confirmed = pour_step.confirm_pour_step(board, proposed["revision_token"], parity="not_applicable",
+                                            parity_reason="fixture", baseline={})
+    assert confirmed["status"] == "error" and "changed since" in confirmed["reason"], confirmed
+    assert write_layer.load(board).name == "kicad_pcb"

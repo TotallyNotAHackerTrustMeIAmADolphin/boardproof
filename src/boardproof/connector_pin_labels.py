@@ -819,6 +819,7 @@ def _changes(plan: dict) -> bool:
     return bool(plan["removed"]) or any(row["action"] != "kept" for row in plan["labels"])
 
 
+@checkpoint.reads_before_issue
 def propose_connector_pin_labels(
     pcb_path: str | Path,
     refs: list[str],
@@ -837,6 +838,7 @@ def propose_connector_pin_labels(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    checkpoint.mark_file(sch)
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     resolved = src.resolve()

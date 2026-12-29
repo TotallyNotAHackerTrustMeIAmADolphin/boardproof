@@ -1289,6 +1289,7 @@ def _output_dir_problem(src: Path, out_dir: Path) -> str | None:
     return checkpoint.output_dir_problem(src, out_dir, what="the result")
 
 
+@checkpoint.reads_before_issue
 def propose_board_rules(
     pcb_path: str | Path,
     *,
