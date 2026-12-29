@@ -35,8 +35,8 @@ verdicts compare code and docstrings; no tool has been measured on the source bo
 | summary | counts DRC findings by severity and type | `pcb_run_drc`, `compare_drc_results` | a clean DRC is not done; only a `verify_board` PASS is |
 
 The scripts' route library (rip-up, add track, add via, guided single-net route) maps to
-`propose_track_window_clear`, `add_traces`, `propose_via_edits`, `propose_track_width_edits` and `check_changed_copper`; the guided route itself is
-planned, issue 489, after issues 486 to 488.
+`propose_track_window_clear`, `add_traces`, `propose_via_edits`, `propose_track_width_edits` and `check_changed_copper`; the guided route is
+`propose_guided_route` / `confirm_guided_route` (issue 489).
 
 Never port a script as is: each saves through pcbnew over the write layer (hard rule 1), some save over
 their input, all read convenience geometry (hard rule 2) and carry board-specific net names and

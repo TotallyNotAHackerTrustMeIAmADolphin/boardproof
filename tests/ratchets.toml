@@ -3848,6 +3848,44 @@ proof = [
 ]
 note = "Issue 486: applies the plan with track_edit._write and reloads it with track_edit._verify (exactly the planned coordinate tokens hold their targets, everything else unchanged), then check_changed_copper on the moved segments and a kicad-cli DRC of the written copy on its stored fill (no new unconnected pair on any net, no new error-level finding by type) before the copy is moved into place."
 
+[[convenience_read]]
+file = "guided_route.py"
+function = "_write_plan"
+kind = "board_origin"
+count = 1
+path = "cross-checked"
+note = "Issue 489: shifts page-coordinate trace and via specs to board-local for kicad_tools' PCB.add_trace / PCB.add_via (the add_traces write path); _verify_written reloads the saved file and cross-checks every raw (start)/(end)/(at) token against the intended page coordinates."
+
+[read_only_tool_writes.propose_guided_route]
+reason = "Issue 489: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; _write_plan writes the planned copper into the second copy through the add_traces write path and write_layer.save_pcb) to run read-back verification, check_changed_copper, and kicad-cli DRC runs before and after on the stored and, where the board has a zone, the refilled fill; the directory is removed when the call ends and the board's own files are never written (tests/test_guided_route.py::test_simple_single_net_propose_and_confirm checks the original bytes are unchanged)."
+reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "checkpoint.py | copy_project | shutil.copytree",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
+]
+
+[writing_tool.confirm_guided_route]
+self_check = "reload-verify"
+proof = [
+    "tests/test_guided_route.py::test_self_check_fires_on_corrupted_write",
+]
+note = "Issue 489: writes the planned segments and vias through the add_traces write path (board.add_trace / board.add_via + write_layer.save_pcb) into a scratch revision directory, reloads the raw S-expressions with _verify_written, runs check_changed_copper on the new copper and kicad-cli DRC on the stored and the refilled fill (no opened unconnected pair, no new finding of any severity it judges, start/end pad joined) before checkpoint.build_revision moves the revision into place."
+
+[[test_kicad_write]]
+file = "test_guided_route.py"
+function = "make_board"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 489: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) to test unreadable custom rules refusal. The write layer has no .kicad_dru kind."
+
 [[test_kicad_write]]
 file = "test_library_toolset.py"
 function = "test_register_with_a_real_mode_on_the_table_posix"
@@ -4148,4 +4186,11 @@ function = "test_unreadable_project_is_not_checked_never_none_found"
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(pro, lambda _: b'{not valid json')'''
 note = "Issue 743: corrupts a .kicad_pro into invalid JSON to prove under_width reports not_checked instead of none found; write_layer.save_project refuses invalid JSON."
+
+[[test_kicad_fault_call]]
+file = "test_guided_route.py"
+function = "test_unparseable_keepout_refused_incomplete"
+kind = "write_unchecked"
+code = '''write_unchecked(root, pcb)'''
+note = "Issue 489 (4dae097): injects malformed keepout zones to prove propose_guided_route refuses them as incomplete; the unknown copper layer (Inner9.Cu) is refused by write_layer.save's kicad-cli pcb upgrade parse check (exit -11)."
 
