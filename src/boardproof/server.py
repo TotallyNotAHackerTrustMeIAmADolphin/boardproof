@@ -155,7 +155,8 @@ def build_server() -> MCPServer:
         examined) or "not_checked" with reason and items null when the project, net classes or copper cannot be read
         (never read not_checked as none found).
         boardproof_warnings: warnings of Boardproof's own checks, not KiCad's (those are warnings); they never affect the
-        verdict, in neither direction: a board with them and nothing else is PASS. count is the number of all of them. kinds
+        verdict, in neither direction: a board with them and nothing else is PASS. count is the number of places read and
+        proven; with status partly_read it leaves out the unproven ones and the kinds not read. kinds
         holds one row per kind with count, places (net, layer, at; the first 5, detail=true all) and tool, the one that
         repairs it: collinear_joint (a joint that splits a straight track) and duplicate_track; not_merged on a place says
         why propose_track_cleanup leaves it. status read, partly_read (a pad may cover a joint, listed in unproven) or

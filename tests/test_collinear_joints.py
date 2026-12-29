@@ -11,7 +11,7 @@ import pytest
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import own_warnings, raw_geometry, rung_runner, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
+from boardproof import finder_summary, own_warnings, raw_geometry, rung_runner, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
 from boardproof.track_end_misses import find_track_end_misses
 from tests.test_track_end_snaps import board as snap_board
 from tests.test_track_jogs import seg, via
@@ -102,6 +102,10 @@ def test_the_places_are_those_the_cleanup_merges_on_the_demo_boards(kicad_demo, 
     assert len(places) == sum(m["pieces"] - 1 for m in plan["merges"])
     merged = [{m["kept"], *m["removed"]} for m in plan["merges"]]
     assert all(any(set(p["uuids"]) <= group for group in merged) for p in places)
+    ends = {str(n.find("uuid").values[0]): [[float(v) for v in n.find(t).values[:2]] for t in ("start", "end")]
+            for n in root.children if not n.is_atom and n.name == "segment"}
+    assert all(p["at"] in ends[uid] for p in places for uid in p["uuids"])  # the place is an end of both tracks
+    assert len({(p["layer"], *p["at"]) for p in places}) == len(places)
 
 
 def test_removing_a_via_leaves_a_joint_and_it_is_named(demo: Path) -> None:
@@ -184,3 +188,30 @@ def test_a_recorded_ladder_run_does_not_hold_the_warnings(monkeypatch: pytest.Mo
     monkeypatch.setattr(rung_runner, "_validate_gate_result", lambda raw: raw)
     graded = rung_runner._grade(lambda board: {"verdict": "PASS", "boardproof_warnings": {"count": 1}}, Path("b"))
     assert graded == {"verdict": "PASS"}
+
+
+def test_the_finders_short_answer_stays_under_its_cap_with_many_joints(demo: Path) -> None:
+    pcb = _board(demo, *[_seg(n, (n, 1), (n + 1, 1)) for n in range(1, 100)])
+    full = find_track_end_misses(pcb, detail=True)
+    short = finder_summary.view("find_track_end_misses", full, False)
+    assert full["collinear_joints"]["count"] == 98 and finder_summary.size(full) > finder_summary.CAP_BYTES
+    field = short["collinear_joints"]
+    assert finder_summary.size(short) <= finder_summary.CAP_BYTES, finder_summary.size(short)
+    assert field["count"] == 98 and field["places_left_out"] == 98 - len(field["places"]) > 0 and "left_out_note" in short
+
+
+def test_an_unproven_joint_is_never_read_as_none_by_the_warnings(demo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (2, 1)), _seg(2, (2, 1), (3, 1)))
+    monkeypatch.setattr(raw_geometry, "pads_cover", lambda *a: None)
+    section = own_warnings.read(pcb)
+    row = section["kinds"][0]
+    assert section["status"] == "partly_read" and "count" not in section, section
+    assert row["status"] == "partly_read" and "count" not in row and "places" not in row and row["reason"], row
+    assert [p["at"] for p in row["unproven"]] == [[2.0, 1.0]]
+
+
+def test_a_new_joint_with_a_locked_track_is_not_named_by_the_move_tool(demo: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (2, 1), locked=True), _seg(2, (2, 1), (3, 1)), _seg(3, (2, 1), (2, 2)))
+    proposal = te.propose_track_window_clear(pcb, [{"net": NET, "layer": "F.Cu", "x_min": 1.5, "y_min": 0.5, "x_max": 2.5,
+                                                    "y_max": 2.5, "expected": 1}])
+    assert proposal["collinear_joints"] == {"status": "complete", "count": 0, "places": [], "note": te.JOINTS_NOTE}, proposal
