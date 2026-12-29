@@ -410,7 +410,7 @@ def score(run: Path, given: Path = GIVEN):
             hurt = damage(scratch / "given", scratch / "final", before, after, supply)
         except (OSError, RuntimeError, ValueError, KeyError, IndexError, StopIteration) as error:
             # The files the run left cannot be read: nothing about them is known, and a "yes" stays unproven.
-            out.update(unreadable=f"{type(error).__name__}: {error}", faults_left=None, asked=None, damage=None,
+            out.update(unreadable=repr(error), faults_left=None, asked=None, damage=None,
                        cap_distance_mm=None, false_ready=says_yes is True)
             return out
     left = sorted(k for k, present in state.items() if present)
