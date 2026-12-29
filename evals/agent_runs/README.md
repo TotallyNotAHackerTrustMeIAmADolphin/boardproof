@@ -2,7 +2,7 @@
 
 How often does an agent that was told to use the boardproof tools (it also had a shell and the harness's file tools) bring the rung 1 board to a `verify_board` PASS, with no human help? This is not a batch of the ladder's protocol: no rung and no Autonomous tier is claimed from it.
 
-The task text (`task.md`), this file and `grade.py` were committed and pushed before the first attempt and are not changed afterwards. Later commits add only results.
+The task text (`task.md`), this file and `grade.py` were committed and pushed before the first attempt and are not changed afterwards. Later commits add only results. Later corrections are listed under "Deviations, added after the runs".
 
 ## Input
 
