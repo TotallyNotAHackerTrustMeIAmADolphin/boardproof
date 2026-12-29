@@ -235,18 +235,23 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     summary = result["summary"]
     shown = {"threshold_mm": result["threshold_mm"], "summary": summary, "skipped": result["skipped"],
              "not_judged_on_supply_nets": result["classification"]["excluded_by_reference_rule_on_supply_nets"],
-             "unclassified_shared_nets": result["classification"]["unclassified_shared_nets"], "capacitors": result["capacitors"]}
+             "unclassified_shared_nets": result["classification"]["unclassified_shared_nets"],
+             "unrecognised_voltage_nets": result["classification"]["unrecognised_voltage_nets"], "capacitors": result["capacitors"]}
     not_there = sorted(set(named) - set(result["classification"]["capacitors"]))
     if not_there:
         return _item("incomplete", [f"not_decoupling names {', '.join(not_there)}: no capacitor (C<digits>, one footprint of that reference) of this board"], **shown)
     if named:  # their measured rows are added below, when anything was measured
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
-        if declared and not result["skipped"] and not shown["unclassified_shared_nets"]:
+        if declared and not result["skipped"] and not shown["unclassified_shared_nets"] and not shown["unrecognised_voltage_nets"]:
             if shown["not_judged_on_supply_nets"]:
                 return _item("warnings", [f"declared not applicable by the caller ({declared}), but parts on supply nets that are neither U<digits> "
                                           f"nor C<digits> were not judged: {', '.join(shown['not_judged_on_supply_nets'])}"], **shown)
             return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
+        if unrecognised := shown["unrecognised_voltage_nets"]:
+            return _item("incomplete", ["no capacitor on a supply net shared with an IC was found, and these voltage nets are not recognised "
+                                        f"as a supply: {', '.join(unrecognised)}. Name the rails among them in power_nets; a not_applicable "
+                                        "declaration does not cover them"], **shown)
         return _item("incomplete", ["no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or declare "
                                     "decoupling_distance in not_applicable when the board has none"], **shown)
     parts = []

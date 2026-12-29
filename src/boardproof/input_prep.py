@@ -378,6 +378,7 @@ def confirm_input_preparation(
         return {
             "status": "incomplete",
             "reason": f"revision written and verified, but the baseline could not be pinned or graded: {exc}",
+            "apply_revision": built["apply_revision"],
             "output_pcb": str(out_pcb),
             "moved": moved,
             "unhandled": unhandled_after,
@@ -385,6 +386,7 @@ def confirm_input_preparation(
         }
     return {
         "status": "prepared",
+        "apply_revision": built["apply_revision"],
         "output_pcb": str(out_pcb),
         "moved": moved,
         "unhandled": unhandled_after,

@@ -237,6 +237,7 @@ def real_pour(tmp_path_factory):
 def test_real_router_pour_is_graded_then_carried_onto_a_new_revision(real_pour):
     result, out_dir = real_pour["result"], real_pour["out_dir"]
     assert result["status"] == "poured", result
+    assert result["apply_revision"] == checkpoint.POUR_NOT_APPLICABLE
     out_pcb = Path(result["output_pcb"])
     assert out_pcb == out_dir / NAME and out_pcb.is_file()
 
@@ -651,6 +652,7 @@ def test_blocker_a_plane_net_whose_only_pad_waits_for_a_via_needs_the_zone_to_co
     # the same board with a zone that covers the pad is accepted
     again = confirm_fake(board, tmp_path / "again", router=make_fake_router(FULL), out="o2")
     assert again["status"] == "poured", again
+    assert again["apply_revision"] == checkpoint.POUR_NOT_APPLICABLE
 
 
 def test_a_tiny_zone_is_not_a_filled_plane(board, tmp_path):

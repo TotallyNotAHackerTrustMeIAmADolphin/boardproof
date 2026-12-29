@@ -45,6 +45,7 @@ DEFAULT_PATTERNS: dict[str, tuple[str, ...]] = {
     "ground": (decoupling_check.GROUND_NAME_PATTERN, r"(^|_)[ADPCS]?GND(_|\d|$)"),
     "supply": (
         *decoupling_check.POWER_NAME_PATTERNS,
+        decoupling_check.VOLTAGE_NAME_PATTERN,
         r"^\+[A-Z]\w*$",
         r"(^|_)(VCC|VDD|VEE|VBUS|VBAT|VIN|VOUT|VSYS|VPP|VMOT)\d*(_|$)",
         r"(^|_)(PWR|POWER|SUPPLY)\d*$",

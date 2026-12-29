@@ -1467,7 +1467,7 @@ def build(mcp: MCPServer) -> list[str]:
         duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.
         summary has NO pass word: all_checked_within_bound is true only when something was checked and every checked supply pad met
         the bound; coverage_complete is false whenever nothing was checked, anything was skipped, a shared net was left
-        unclassified or any footprint on a supply net was left out by the reference rule
+        unclassified, a voltage net is unrecognised or any footprint on a supply net was left out by the reference rule
         (excluded_footprints_on_supply_nets; test points, connectors and diodes make this common on real boards, by intent:
         true means nothing on a supply net was left unjudged). coverage_gaps says which. Read both, and never report all_checked_within_bound alone.
 
@@ -1481,7 +1481,9 @@ def build(mcp: MCPServer) -> list[str]:
         classification.excluded_by_reference_rule_on_supply_nets lists every other footprint with a pad on a supply net (a Q, a
         J, a REF**, or one you left out), so an exclusion is never silent. A voltage name may carry a single domain letter
         (+3V3A, 3V3D) or an underscore plus a rail-domain suffix (+5V_USB, 3V3_ANA); signals such as 3V3_EN, 5V_PGOOD or 5V_DETECT
-        are not classified as supply nets. Name any unrecognised rail in power_nets (and set use_name_patterns false when that matters).
+        are not classified as supply nets. classification.unrecognised_voltage_nets lists every net on any pad that starts with a
+        voltage and is neither supply nor ground, 3V3_EN too: whether it is a rail is not known, so coverage is incomplete. Where it
+        is a rail, naming it in power_nets settles it (and set use_name_patterns false when a pattern takes a signal for a supply).
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
@@ -1889,33 +1891,6 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
 
-    def report_mask_opening_distances(
-        pcb_path: str,
-        min_mm: float | None = None,
-        side: str | None = None,
-        detail: bool = False,
-    ) -> dict:
-        """Read-only batch report: distance of foreign tracks, vias and zone pours to every solder mask opening.
-
-        For every solder mask opening on a side (pads, untented vias, mask graphics), finds the nearest track
-        (segment or arc), via or stored zone pour of another net on that side, reporting both
-        distance_to_opening_mm and distance_to_copper_mm (when the opening has copper on that side), sorted
-        smallest first. Copper strictly inside an opening of another net gets its own row with bare=true
-        (sorted first). Passing min_mm marks rows below it with below_min=true (and all bare rows).
-
-        KiCad's solder_mask_bridge DRC reports no distances and misses untented vias and mask graphics
-        (measured with kicad-cli 10.0.9). Mask margins use the innermost-wins order (pad, footprint, board
-        setup) from connector_pin_labels.effective_mask_margin. Unreadable openings, copper items, or a
-        sibling .kicad_dru naming solder_mask_expansion set coverage_complete=false and status="incomplete"
-        (never none found).
-
-        Size: counts come first; rows holds the first 50 unless detail=true. Not a verdict on the board
-        and not verify_board.
-        """
-        from boardproof import mask_opening_distance
-
-        return mask_opening_distance.report_mask_opening_distances(pcb_path, min_mm=min_mm, side=side, detail=detail)
-
     def report_track_bundles(
         pcb_path: str,
         max_pitch_mm: float = 1.0,
@@ -2052,7 +2027,8 @@ def build(mcp: MCPServer) -> list[str]:
         reached before this path was measured, or the worker ended early), unknown (one side is not measured:
         not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
         time_limit_s (5 to 3600, default 120) counts for the whole call, the refills included. When it is reached, the paths
-        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
+        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons
+        (reached before the pad pairs are known: paths is empty and incomplete_reasons says so).
         place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
         break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
         copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,
@@ -2470,19 +2446,26 @@ def build(mcp: MCPServer) -> list[str]:
         nets: list[str] | None = None,
         detail: bool = False,
     ) -> dict:
-        """Read-only: compare tracks, arcs, vias, and zone outlines between two revisions of a board.
+        """Read-only: compare two revisions of a board, with rows for tracks, arcs, vias and zones.
 
-        Reads raw S-expressions from both files; stored zone fill (filled_polygon / fill_segments) is ignored because fill
-        changes on every refill. Items sharing a UUID within a file are never matched by guess: they are listed in
-        unmatched with reason shared_uuid and mark coverage incomplete. Remaining items match by unique UUID first, then
-        by exact rounded (position, layer) when unique on both sides (for router-rewritten UUIDs). Reports removed, added,
-        moved, net_changed, layer_changed, width_changed, size_changed, drill_changed, outline_changed, keepout_changed,
-        and modified rows, grouped in by_net with summary counts and sorted tab-separated lines (capped at 50 unless
-        detail=true). Optional nets filters change rows to those net names; unreadable items and shared-UUID items are always
-        reported and mark coverage_complete false. Status: findings (any change or unmatched shared-UUID row; read
-        summary.coverage_complete), none_found (zero findings and coverage_complete true), incomplete (unreadable items with
-        no findings; never none_found), or error (missing file or bad input).
-        Not a DRC run and not verify_board.
+        Rows: removed, added, moved, net_changed, layer_changed, width_changed, size_changed, drill_changed,
+        outline_changed, keepout_changed, other_changed (any other token of the item; changed_tokens names it) and
+        modified (several of these), grouped in by_net, with counts and tab-separated lines (first 50 unless
+        detail=true). Items match by unique uuid (tstamp on older boards), then by place (same layers, within
+        pos_tol_mm and at least 0.001 mm): equal items first, then only neighbours; an item that still has
+        a free neighbour is unmatched (ambiguous_position). Items that share a uuid are listed in unmatched, never matched by guess. A left-over item is listed there too, not
+        called removed or added, when the other side has an unreadable item of its kind or a shared-uuid item on
+        its layers within that distance. Only the two .kicad_pcb files are read, not .kicad_pro or .kicad_dru. nets limits the rows to those net
+        names; a name that neither board has is an error.
+
+        not_compared names kinds of difference without a row: other node kinds (footprint, gr_line, setup, ...),
+        stored zone fill, changed uuids, differences within pos_tol_mm, changes outside the nets filter. The list may leave a kind
+        out; only none_found says that nothing differs.
+
+        Status: findings (rows or unmatched items), incomplete (no rows, but something was unreadable or differs),
+        none_found (the two boards are the same node for node; top-level order, track direction and via layer order
+        aside), error (missing file, a file that is no board, bad input). summary.coverage_complete is true only when
+        nothing was unreadable, unmatched or left to not_compared. Not a DRC run and not verify_board.
         """
         from boardproof import board_diff
 
@@ -2560,7 +2543,6 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         check_testpoint_distances,
-        report_mask_opening_distances,
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,

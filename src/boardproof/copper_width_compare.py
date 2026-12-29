@@ -421,7 +421,8 @@ def calculate(request: dict, done: Callable[[dict], None]) -> dict:
         elif row["change"] == "within_tolerance":
             found_at = [_at_end_pad(reads[side][job[0]], r) for side, r in (("before", old), ("after", new))]
             row["narrowest_at_end_pad"] = True if True in found_at else None if None in found_at else False
-        part = {"path": i, "row": row, "pair_reasons": pair_reasons}
+        unread = [f"{side}: {why}" for side, s in around.items() for why in s.unread]
+        part = {"path": i, "row": row, "pair_reasons": pair_reasons, "unread": unread}
         parts[i] = part
         done(part)
     unread = [f"{side}: {why}" for side, s in around.items() for why in s.unread]
@@ -475,6 +476,7 @@ def _limited(
     jobs: list[tuple[str, str, str]] = []
     unnamed: list[str] = []
     reasons: dict[str, list[str]] = {}
+    unread: list[str] = []
     for line in (parts_file.read_text(encoding="utf-8") if parts_file.is_file() else "").splitlines(keepends=True):
         if not line.endswith("\n"):
             break  # the child was ended while it wrote this one
@@ -488,6 +490,7 @@ def _limited(
             reasons = {k: list(v) for k, v in meta["reasons"].items()}
         elif "path" in part:
             parts[part["path"]] = part
+            unread = part.get("unread", unread)  # all so far, so the last part has them
             for text, side in part.get("pair_reasons", []):
                 sides = reasons.setdefault(text, [])
                 if side not in sides:
@@ -497,7 +500,7 @@ def _limited(
     else:
         tail = errors_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
         missing = f"the calculation ended early (exit code {child.returncode}{': ' + tail[0] if tail else ''})"
-    return _report(jobs, parts, reasons, unnamed, [], request["tolerance_mm"], request["resolution_mm"], request["detail"], missing)
+    return _report(jobs, parts, reasons, unnamed, unread, request["tolerance_mm"], request["resolution_mm"], request["detail"], missing)
 
 
 def width_paths_problem(width_paths: Any) -> str | None:

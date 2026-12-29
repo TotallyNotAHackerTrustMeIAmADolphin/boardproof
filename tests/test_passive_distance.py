@@ -316,7 +316,7 @@ def test_over_the_installed_demo_boards_every_board_reads_and_every_passive_is_a
 # --- ends that disagree about the bound (review of a290cb3, BLOCKS 1) -----------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["+BATT", "+3.3VA", "VEE", "GND-ISO", "Earth"])
+@pytest.mark.parametrize("name", ["+BATT", "+3.3V_ESP", "VEE", "GND-ISO", "Earth"])
 def test_an_unknown_rail_or_ground_name_never_makes_a_far_passive_read_clean(tmp_path: Path, name: str) -> None:
     u2 = fp("U2", 131, 100, pad("1", 0, 0, name))  # next to R1's second pad; R1's FB pad is 30 mm from U1
     report = run(board(tmp_path, U1, u2, two("R1", 130, 100, "FB", name)))
@@ -324,6 +324,13 @@ def test_an_unknown_rail_or_ground_name_never_makes_a_far_passive_read_clean(tmp
     assert report["summary"]["coverage_gaps"] == ["ends_disagree"] and report["summary"]["ends_disagree"] == 1
     assert report["ends_disagree"] == {"count": 1, "references": ["R1"]}
     assert rows(report)["R1"]["farther"] == {"pad": "1", "net": "FB", "pin": "U1.1", "distance_mm": 30.0}
+
+
+def test_a_recognised_suffixed_rail_judges_the_signal_end_and_the_far_passive_is_a_finding(tmp_path: Path) -> None:
+    u2 = fp("U2", 131, 100, pad("1", 0, 0, "+3.3VA"))  # a supply name since issue 727
+    report = run(board(tmp_path, U1, u2, two("R1", 130, 100, "FB", "+3.3VA")))
+    assert report["status"] == "findings" and "+3.3VA" in report["classification"]["power_nets"]
+    assert rows(report)["R1"]["over_threshold"] is True and rows(report)["R1"]["distance_mm"] == 30.0
 
 
 def test_two_near_ends_agree_and_two_far_ends_are_a_finding(tmp_path: Path) -> None:

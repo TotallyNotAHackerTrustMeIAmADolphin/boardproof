@@ -10,7 +10,8 @@ silk, nearest first; a slot over another footprint's courtyard only when no othe
 Free text (a pin label, a polarity mark) means something where it stands, so it is nudged by at most
 ``_NUDGE_MM``. By default only the position changes: size, stroke, angle, layer and visibility stay.
 With ``show_hidden=True``, hidden Reference texts on a silk layer are made visible and placed; with
-``allow_rotate=True``, fields also try the perpendicular (+90 deg) angle when the original angle does not fit.
+``allow_rotate=True``, fields also try the perpendicular (+90 deg) angle when no spot at the original angle is free and
+clear of other courtyards.
 After the greedy pass, a bounded relocation pass tries moving a single blocking label to another free slot
 so that an otherwise unplaced text fits. A text without a free slot is listed in ``not_placed`` with the reason
 and stays where it is.
@@ -80,6 +81,12 @@ class _Refused(Exception):
 
 
 # --- raw readers -------------------------------------------------------------------------------
+
+
+def _differs(a: float, b: float, period: float) -> bool:
+    """Whether two angles differ modulo ``period``; a rounding difference on either side of 0 does not."""
+    d = (a - b) % period
+    return min(d, period - d) > _EPS
 
 
 def _footprints(root: Any) -> list[Any]:
@@ -438,13 +445,13 @@ class _Plan:
         if not (self.allow_rotate and text.field):
             return [text.angle]
         perp = round((text.angle + 90.0) % 180.0, _DIGITS) + 0.0
-        return [text.angle] if abs((perp - text.angle) % 180.0) <= _EPS else [text.angle, perp]
+        return [text.angle] if not _differs(perp, text.angle, 180.0) else [text.angle, perp]
 
     def _is_barred(self, text: _Text, local: tuple[float, float], angle: float) -> bool:
         radius = 0.2 if text.field else 0.05
         for b in self.barred.get(text.uid, []):
             bx, by = b[0], b[1]
-            if len(b) >= 3 and abs((b[2] - angle) % 180.0) > _EPS:
+            if len(b) >= 3 and _differs(b[2], angle, 180.0):
                 continue
             if math.dist(local, (bx, by)) < radius:
                 return True
@@ -524,12 +531,10 @@ _REFINE_PASSES = 2
 
 def _try_relocate(plan: _Plan, text: _Text) -> bool:
     """Try placing ``text`` into a slot blocked only by one other moved text, moving that blocker elsewhere."""
-    checked = 0
     for angle in plan._angles(text):
-        for slot in plan._slots(text, angle):
-            checked += 1
-            if checked > _REFINE_SLOTS * len(plan._angles(text)):
-                return False
+        for checked, slot in enumerate(plan._slots(text, angle)):
+            if checked >= _REFINE_SLOTS:
+                break
             local = _to_local(text.pose[:2], text.pose[2], slot)
             if plan._is_barred(text, local, angle):
                 continue
@@ -697,7 +702,7 @@ def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: fl
 def _why_absent(scene: _Scene, ref: str, show_hidden: bool = False) -> str:
     if show_hidden and (ref in scene.hidden_off_silk or ref in scene.references["not_on_silk_layer"]):
         return "the reference text is not on a silk layer"
-    if ref in scene.references["hidden"]:
+    if ref in scene.references["hidden"] and not show_hidden:
         return "the reference text is hidden"
     if ref in scene.references["not_on_silk_layer"]:
         return "the reference text is not on a silk layer"
@@ -725,9 +730,9 @@ def _search(pcb: Path, refs: list[str] | None, clearance: float, show_hidden: bo
     if refs is None:  # a named text this module cannot measure is reported, never dropped
         seen = {i for key in silk_text_proof.naming(before, unmeasured, excluded=False) for i in key[2]}
         cut_off = set(before.capped) & set(silk_text_proof.SILK_CODES)
-        for _, item, matchable in scene.unmeasured:  # each one, also when two share a uuid or have none KiCad reports
+        for node, item, matchable in scene.unmeasured:  # each one, also when two share a uuid or have none KiCad reports
             uid = item["uuid"]
-            sure = uid in seen or not matchable
+            sure = uid in seen or not matchable or (show_hidden and silk_overlap._hidden(node))
             if sure or cut_off:
                 doubt = "" if sure else "; KiCad's list is cut off, so whether a finding names this text is not known"
                 not_placed.append({"reference": item["reference"], "text": item["item"], "uuid": uid, "reason": f"not measured: {item['reason']}{doubt}"})
@@ -745,7 +750,7 @@ def _search(pcb: Path, refs: list[str] | None, clearance: float, show_hidden: bo
             text = scene.texts[uid]
             angle = plan.angles.get(uid, text.angle)
             entry = {**text.label(), "layer": text.layer, "before": list(text.at), "after": list(local)}
-            if abs((angle - text.angle) % 360.0) > _EPS:
+            if _differs(angle, text.angle, 360.0):
                 entry["angle_before"] = text.angle
                 entry["angle_after"] = angle
             if text.was_hidden:
@@ -929,7 +934,7 @@ def _verify(state: dict, entry: dict) -> dict:
         raise checkpoint.NotVerified("CRITICAL: a moved text is not at its expected (at) after save+reload", [
             checkpoint.mismatch(name, f"{m['text']} of {m['reference']} (at)", m["after"], actual[m["uuid"]]) for m in wrong])
     wrong_angle = [m for m in entry["moved"] if "angle_after" in m and (
-        m["uuid"] not in nodes or abs((raw_geometry.at_of(nodes[m["uuid"]], "text")[2] - m["angle_after"]) % 360.0) > _EPS)]
+        m["uuid"] not in nodes or _differs(raw_geometry.at_of(nodes[m["uuid"]], "text")[2], m["angle_after"], 360.0))]
     if wrong_angle:
         raise checkpoint.NotVerified("CRITICAL: a rotated text is not at its expected angle after save+reload", [
             checkpoint.mismatch(name, f"{m['text']} of {m['reference']} (angle)", m["angle_after"],
@@ -990,5 +995,5 @@ def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) 
         what = "positions and angles"
     elif changed_hide:
         what = "positions and hidden flags"
-    return {"status": "applied", "apply_revision": checkpoint.APPLY_REVISION_HINT, "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
+    return {"status": "applied", "apply_revision": built["apply_revision"], "output_pcb": str(out_dir / src.name), "moved": built["moved"], "drc": built["drc"],
             "note": f"only the moved texts' {what} changed; run verify_board on the revision."}
