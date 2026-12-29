@@ -98,8 +98,8 @@ new core dependency in `pyproject.toml`).
    pre-existing GND pour landed at 0.0mm actual clearance per real
    `kicad-cli` DRC -- the same failure shape as a real board's 12
    shorts. `toolsets/routing.py`'s `propose_route_with_retry` now refuses
-   up front (both backends -- `kicad_tools.export.dsn`'s Freerouting path
-   has the same exposure, see routing.py finding #13) whenever the board
+   up front (both backends -- for Freerouting it is not measured, see
+   routing.py finding #13) whenever the board
    has a pre-existing filled zone; see `_pre_existing_filled_zone_report`
    and routing.py's P4-06 docstring section for the full evidence and the
    guard. Upstream-PR candidate against KRT (treat foreign zone fill the
