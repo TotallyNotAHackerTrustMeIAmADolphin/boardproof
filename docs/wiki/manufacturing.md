@@ -3,14 +3,16 @@
 Toolset: `manufacturing`. Skill: [kicad-manufacture](../../.claude/skills/kicad-manufacture/SKILL.md). Fab rules run
 through `propose_fab_rules`, `confirm_fab_rules` and `check_fab_rules`; the export is
 `export_manufacturing_package`. The board is not done before [Done means PASS](done-means-pass.md). Known facts:
-[docs/ARCHITECTURE.md](../ARCHITECTURE.md).
+[docs/known-facts/geometry-and-kicad-tools.md](../known-facts/geometry-and-kicad-tools.md).
 
 ## Fab export notes (`kicad-cli` 10, field-project lessons)
 
 Practice lessons from one 2-layer KiCad 10.0.7 board, not vendor documentation:
 
+`export_manufacturing_package` already writes the Gerber and drill files and the fab's BOM and CPL columns: never remap or edit them by hand, and give rotations to that call as its rotation corrections.
+
 - **Gerbers and drill:** `F.Cu`, `B.Cu`, `F.Paste`, `B.Paste`, `F.Silkscreen`, `B.Silkscreen`, `F.Mask`, `B.Mask`, `Edge.Cuts`; Excellon drill, mm units, separate plated and non-plated files.
-- **BOM:** fields `Value`, `Reference`, `Footprint`, `LCSC` labelled `Comment`, `Designator`, `Footprint`, `LCSC Part #`. Group by part number **plus footprint** (otherwise equal values in 1206 and 0603 land in one row); exclude DNP. Set testpoints to `in_bom: no`. Net ties and jumpers have no part number: list them separately.
+- **BOM:** fields `Value`, `Reference`, `Footprint`, `LCSC` labelled `Comment`, `Designator`, `Footprint`, `LCSC Part #`. Group by part number **plus footprint** (otherwise equal values in 1206 and 0603 land in one row); exclude DNP. Mark testpoints as not in the BOM (`set_symbol_flags` clears their BOM flag). Net ties and jumpers have no part number: list them separately.
 - **CPL:** position file as CSV, mm, both sides, DNP excluded, remapped to the fab's columns (`designator`, `mid X`, `mid Y`, `layer`, `rotation`).
 - **Rotation:** correct per part number or package with a table. On the field board, typical offsets were `-90` degrees for SOT-23, SOT-223, MSOP/VSSOP, SOIC and LQFP, and `180` degrees for SMA/SMC diodes and some connectors. Always verify in the fab's placement preview; this project ships no rotation table.
 - **Before export:** refill zones, save, run DRC on the saved fill, then rebuild a fresh Gerber zip after every copper change.

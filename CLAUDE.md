@@ -2,7 +2,7 @@
 
 Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start). Project rules: here, or in the file a line names; they win over the playbook and the plugin's agent definitions (`docs/dispatch/dispatching.md`, "Overrides of the playbook").
 
-**Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to "Known facts and gotchas" (search that section for what you touch), `docs/ROADMAP.md`, and of `docs/TESTING.md` the acceptance gate section and the sections your change touches. **In a ticket session** also `docs/WORKFLOW.md`, `docs/dispatch/builder.md` and `docs/dispatch/review-rules.md`.
+**Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to "Known facts and gotchas" (search `docs/known-facts/` by topic), `docs/ROADMAP.md`, and of `docs/TESTING.md` the acceptance gate section and the sections your change touches. **In a ticket session** also `docs/WORKFLOW.md`, `docs/dispatch/builder.md` and `docs/dispatch/review-rules.md`.
 
 ## Project
 
