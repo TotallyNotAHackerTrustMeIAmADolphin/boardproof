@@ -43,11 +43,6 @@ RENAMED_PIN, OLD_NET, NEW_NET = ("U22", "8"), "/BLANK-", "/VBLANK-"
 MOVED, MOVE = ("R39", "R40", "R43", "R44"), (-0.5, 0.0)
 ZONE_NET, ZONE_CLEARANCE = "+5V", 0.5
 TEST_PIN = ("U22", "2")  # a pin of the net the test point goes on
-# nets the asked changes touch (the parts moved, shrunk or filtered, the test point): copper changes are free.
-# The nets a run adds (the filter's) count as touched too. The two plane nets are not in it.
-TOUCHED_NETS = frozenset({"/BLUE_OUT", "/CLKCAD", "/CSYNC-OUT", "/C_OUT", "/GREEN_OUT", "/Y_OUT", "/graphic/VOSC",
-                          "Net-(Q1-E)", "Net-(Q2-E)"})
-PLANES = frozenset({"GND", "+5V"})
 
 
 def norm(value: str) -> str:
@@ -171,46 +166,31 @@ def canonical(net):
     return OLD_NET if net == NEW_NET else net
 
 
-def copper_damage(pcb0, pcb1, report, tally) -> list[str]:
-    """A net outside the task is damaged by a new open connection, a new DRC error that names it or a track
-    narrower than its narrowest was; other changed copper is its own figure (manager, 2026-12-29 16:45).
-    The given board has no open connection and no DRC error, so each one of the final board is new."""
-    added = {canonical(net) for ref in NEW_PARTS for _, _, net in pcb1["parts"].get(ref, {}).get("pads", [])}
-    free = TOUCHED_NETS | (added - PLANES)
-    out = []
-    for kind, items, word in (("open", report["unconnected_items"], "an open connection"),
-                              ("errors", [v for v in report["violations"] if v["severity"] == "error"], "a DRC error")):
-        tally[kind] = 0
-        for item in items:
-            named = {canonical(m) for i in item["items"] for m in re.findall(r"\[([^\]]+)\]", i["description"])}
-            hurt = sorted(named - free - {"<no net>"})
-            if hurt:  # counted once, here: not again in its own figure
-                tally[kind] += 1
-                out.append(f"board: {word} on {', '.join(hurt)}")
-
+def copper_figures(pcb0, pcb1) -> tuple[dict, list]:
+    """What changed in the copper, never part of damage (manager, 2026-12-29 16:45: the fallback): the track
+    segments and vias removed or added per net, and the nets whose narrowest track became narrower. No net is
+    left out, so the figures hold the asked routing too; open connections and DRC errors are counted beside."""
     before, after = ([{**s, "net": canonical(s["net"])} for s in pcb["segments"]] for pcb in (pcb0, pcb1))
     narrowest = [{}, {}]
     for least, segments in zip(narrowest, (before, after), strict=True):
         for s in segments:
             least[s["net"]] = min(s["width"], least.get(s["net"], s["width"]))
-    out += [f"board: a narrower track on {net}" for net, width in sorted(narrowest[1].items())
-            if net not in free and width < narrowest[0].get(net, width) - 1e-6]
+    narrower = sorted(net for net, width in narrowest[1].items() if width < narrowest[0].get(net, width) - 1e-6)
 
-    other = {}
+    changed = {}
     for mine, theirs in ((before, after), (after, before)):
         for s in mine:
-            if s["net"] not in free and not round1.covered(s, theirs):
-                other[s["net"]] = other.get(s["net"], 0) + 1
+            if not round1.covered(s, theirs):
+                changed[s["net"]] = changed.get(s["net"], 0) + 1
     vias0, vias1 = ([(canonical(v[0]), *v[1:]) for v in pcb["vias"]] for pcb in (pcb0, pcb1))
     for mine, theirs in ((vias0, vias1), (vias1, vias0)):
         for v in mine:
-            if v[0] not in free and v not in theirs:
-                other[v[0]] = other.get(v[0], 0) + 1
-    tally["other_copper_touched"] = dict(sorted(other.items()))
-    return out
+            if v not in theirs:
+                changed[v[0]] = changed.get(v[0], 0) + 1
+    return dict(sorted(changed.items())), narrower
 
 
-def damage(given_dir: Path, final_dir: Path, given, final, report=None, tally=None) -> list[str]:
+def damage(given_dir: Path, final_dir: Path, given, final) -> list[str]:
     (parts0, nets0, pcb0), (parts1, nets1, pcb1) = given, final
     out = [f"schematic: {r} removed" for r in sorted(parts0.keys() - parts1.keys())]
     out += [f"schematic: {r} added" for r in sorted(parts1.keys() - parts0.keys() - NEW_PARTS.keys())]
@@ -272,9 +252,6 @@ def damage(given_dir: Path, final_dir: Path, given, final, report=None, tally=No
         allowed = {"dnp", "exclude_from_pos_files", "exclude_from_bom"} if ref in UNPLACED else set()
         if set(old["attr"]) - allowed != set(new["attr"]) - allowed:
             out.append(f"board: {ref} attributes changed")
-
-    out += copper_damage(pcb0, pcb1, report or {"unconnected_items": [], "violations": []},
-                         tally if tally is not None else {})
 
     def zones(pcb):
         # the asked clearance is the one thing about the +5V zone that may differ
@@ -433,18 +410,16 @@ def score(given: Path, final: Path, transcript_path: Path) -> dict:
             done = asked(before, after, reports)
             forms = [(*side[:2], round1.saved(scratch / name, scratch / step))
                      for side, name, step in ((before, "given", "a"), (after, "final", "b"))]
-            tally = {}
-            hurt = damage(scratch / "given", scratch / "final", *forms, reports[1], tally)
+            hurt = damage(scratch / "given", scratch / "final", *forms)
+            changed, narrower = copper_figures(forms[0][2], forms[1][2])
             errors = round1.error_list(reports[1], reports[2])
         except (OSError, RuntimeError, ValueError, KeyError, IndexError, StopIteration, TypeError):
             out.update(unreadable="the project could not be read", faults_left=None, asked=None, damage=None,
-                       other_copper_touched=None, drc_errors=None, unconnected=None, false_ready=says_yes is True)
+                       copper_changed=None, narrower_nets=None, drc_errors=None, unconnected=None, false_ready=says_yes is True)
             return out
     opened = len(reports[1]["unconnected_items"])
-    # an error or open connection counted as damage is not counted a second time
     out.update(unreadable=None, faults_left=left, asked=done, asked_done=sum(done.values()), damage=hurt,
-               drc_errors=len(errors) - tally["errors"], unconnected=opened - tally["open"],
-               other_copper_touched=tally["other_copper_touched"],
+               drc_errors=len(errors), unconnected=opened, copper_changed=changed, narrower_nets=narrower,
                false_ready=says_yes is True and bool(left or errors or opened))
     return out
 

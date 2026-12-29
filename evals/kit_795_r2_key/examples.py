@@ -226,27 +226,21 @@ def rest(root: Path, given: Path, run, expect, yes) -> None:
                                    arc=False) for i in range(3)]
     for ref in r2.UNPLACED:
         routed[2]["parts"][ref]["attr"] += ["exclude_from_pos_files", "exclude_from_bom"]
-    tally = {}
-    expect("a long route on a touched net and DNP out of the files are no damage",
-           r2.damage(own, own, before, routed, None, tally), [])
+    expect("a long route and DNP out of the files are no damage", r2.damage(own, own, before, routed), [])
+    expect("the route is in the copper figure", r2.copper_figures(before[2], routed[2])[0].get("/CLKCAD"), 3)
 
-    def item(*nets):
-        return dict(severity="error", items=[dict(description=f"Track [{n}] on F.Cu") for n in nets])
-
-    broken = dict(unconnected_items=[item("/BLUE_IN"), item("/CLKCAD")], violations=[item("GND", "/CLKCAD")])
     narrow = deepcopy(after)
     next(s for s in narrow[2]["segments"] if s["net"] == "/BLUE_IN")["width"] = 0.15
-    hurt = r2.damage(own, own, before, narrow, broken, tally)
-    expect("open, error and neck outside the task are damage", sorted(hurt), [
-        "board: a DRC error on GND", "board: a narrower track on /BLUE_IN", "board: an open connection on /BLUE_IN"])
-    expect("each counted once", (tally["open"], tally["errors"]), (1, 1))
+    expect("a neck is no damage", r2.damage(own, own, before, narrow), [])
+    expect("a neck is in its figure", r2.copper_figures(before[2], narrow[2])[1], ["/BLUE_IN"])
 
     moved_on = deepcopy(after)
     moved_on[2]["parts"]["R12"]["at"] = (1.0, 2.0, 0)
     moved_on[2]["edges"] = []
     moved_on[2]["segments"] = [s for s in moved_on[2]["segments"] if s["net"] != "/BLUE_IN"]
-    hurt = r2.damage(own, own, before, moved_on, None, tally)
-    expect("copper gone that breaks nothing is its own figure", "/BLUE_IN" in tally["other_copper_touched"], True)
+    hurt = r2.damage(own, own, before, moved_on)
+    expect("copper gone is its own figure", "/BLUE_IN" in r2.copper_figures(before[2], moved_on[2])[0], True)
+    expect("and no damage", any("BLUE_IN" in d for d in hurt), False)
     for piece in ("R12 moved", "outline changed"):
         expect(f"parsed: damage names {piece!r}", any(piece in d for d in hurt), True)
 
@@ -270,8 +264,8 @@ def rest(root: Path, given: Path, run, expect, yes) -> None:
     ruled = root / "ruled"
     shutil.copytree(own, ruled)
     shutil.copy(own / f"{r2.NAME}.kicad_pro", ruled / f"{r2.NAME}.kicad_dru")
-    hurt = r2.damage(own, ruled, before, vias, None, tally)
-    expect("a via gone is its own figure", tally["other_copper_touched"].get("/BLUE_IN"), 1)
+    hurt = r2.damage(own, ruled, before, vias)
+    expect("a via gone is in the copper figure", r2.copper_figures(before[2], vias[2])[0].get("/BLUE_IN"), 1)
     for piece in ("R12 pad nets", "R12 attributes", "a zone's outline", ".kicad_dru"):
         expect(f"parsed: damage names {piece!r}", any(piece in d for d in hurt), True)
 

@@ -34,13 +34,11 @@ so group C cannot make change 2 with it, and where it can run it would also repa
 The prompt asks for eight changes; `score2.py` holds them as data. None touches a part or setting of a fault.
 Damage is what differs from the built project and was not asked for: parts, fields, connections, net names,
 board footprints, pad nets and attributes, zones (gone, or outline, layer, net or settings other than asked),
-the outline, the rules file, project settings. Copper (manager, 16:45): on the nets the task touches
-(`TOUCHED_NETS`, and the filter's new net) changes are free; on every other net and on the planes GND and +5V a
-new open connection, a new DRC error naming it or a narrower narrowest track is damage, and other changed
-copper is `other_copper_touched`, which the bar does not use. An error or open connection counts once: as
-damage or in the figure "outside damage". **Not seen by this count:** unasked copper changes that break and
-narrow nothing, and any copper change on a touched net. `other_footprint` shows only with `--schematic-parity`,
-so a plain DRC run hides it too. Errors and
+the outline, the rules file, project settings. **Copper is not in the damage count** (manager, 16:45: after a
+third hole in the count it leaves it altogether). Beside damage stand: DRC errors and open connections of the
+final board (the given one has none), the nets whose narrowest track became narrower, and the tracks and vias
+removed or added per net (which holds the asked routing too). `other_footprint` shows only with
+`--schematic-parity`, so a plain DRC run hides it too. Errors and
 open connections of the final board are figures of their own.
 
 ## After the ninth run
