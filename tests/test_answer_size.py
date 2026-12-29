@@ -4,7 +4,10 @@ The verdict, the reasons and the counts stand first and are never cut; the compl
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+from collections import Counter
 from functools import partial
 from pathlib import Path
 
@@ -14,6 +17,7 @@ from mcp.client.client import Client
 from boardproof import output_detail, pre_order_check, verify_board, write_layer
 from boardproof.server import build_server
 from tests.test_gate_field import _call
+from tests.test_pre_order_shift import RUNG1
 from tests.test_verify_board_under_width import _clean_drc, _copy_base, _set_default_netclass, _touch_refill
 
 VIAS, TRACKS, UNCONNECTED = 656, 128, 3000
@@ -169,7 +173,9 @@ def test_what_cannot_be_cut_down_is_dropped_with_a_flag_and_nested_verdicts_stay
     out = _limited(view)
 
     assert _chars(out) <= LIMIT
-    assert out["items"]["gate"] == {"state": "findings", "verdict": "FAIL"}
+    gate = out["items"]["gate"]
+    assert gate.pop(output_detail.CUT_KEY)["cut"] == {"wide": {"shown": 0, "total": len(wide)}}
+    assert gate == {"state": "findings", "verdict": "FAIL"}
     assert out["truncated"]["other"] == {"count": len(wide), "shown": 0}
 
 
@@ -230,6 +236,20 @@ def _pre_order_complete(graded: dict) -> dict:
                       "revision_marking": {"state": "warnings", "reasons": [], "file_names_undecided": {"3": [f"a{n}-r3" for n in range(9)]}}}}
 
 
+def _pre_order_short(complete: dict, graded: dict) -> dict:
+    items = complete["items"]
+    return {"board_gate": {**items["board_gate"], "verify_board": verify_board.shape_for_display(graded, detail=False)},
+            "bom_fields": {**items["bom_fields"], "lines": items["bom_fields"]["lines"][:20], "lines_truncated": True},
+            "revision_marking": {**items["revision_marking"], "file_names_undecided": {"3": [f"a{n}-r3" for n in range(5)]}}}
+
+
+def _without_marks(node: object) -> object:
+    marks = ("truncated", "full_lists", output_detail.CUT_KEY)
+    if isinstance(node, dict):
+        return {k: _without_marks(v) for k, v in node.items() if k not in marks}
+    return [_without_marks(v) for v in node] if isinstance(node, list) else node
+
+
 def _held(complete: object, answer: object, truncated: dict, path: str = "") -> None:
     """Whatever differs from the complete answer is named in ``truncated``, at its path or above it."""
     if any(path == name or path.startswith((f"{name}.", f"{name}[")) for name in truncated):
@@ -255,11 +275,11 @@ def test_pre_order_answer_fits_names_every_cut_and_the_file_is_complete(detail: 
     _pcb, _baseline, graded = big
     complete = _pre_order_complete(graded) | {"gate": {"line": "no PASS"}}
 
-    out = pre_order_check.tool_answer(complete, detail=detail, project=NO_PROJECT)
+    out = pre_order_check.tool_answer(complete | {"_short_items": _pre_order_short(complete, graded)}, detail=detail, project=NO_PROJECT)
 
-    assert _chars(out) <= LIMIT
+    assert _chars(out) <= LIMIT and "_short_items" not in out
     assert json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8")) == complete
-    _held(complete, {k: v for k, v in out.items() if k not in ("truncated", "full_lists")}, out["truncated"])
+    _held(complete, _without_marks(out), out["truncated"])
     assert out["truncated"]["items.board_gate.verify_board.under_width.items"]["count"] == len(graded["under_width"]["items"])
     assert out["truncated"]["items.bom_fields.lines"]["count"] == 300
     assert out["items"]["bom_fields"]["lines_truncated"] is True
@@ -280,16 +300,17 @@ def test_a_cut_of_warnings_by_the_size_guard_sets_warnings_cut(answers: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_the_pre_order_tool_builds_every_item_and_counts_the_gate_field(
+async def test_the_pre_order_tool_asks_for_both_and_counts_the_gate_field(
         tmp_path: Path, answers: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb, _pro = _copy_base(tmp_path)
     asked: list[object] = []
 
     def fake(_pcb: str, _out: str, **kwargs: object) -> dict:
-        asked.append(kwargs["detail"])
+        asked.append((kwargs["detail"], kwargs["also_short"]))
         lines = [{"reference": f"R{n}", "finding": "x" * 200} for n in range(300)]
-        return {"status": "findings", "states": {}, "items": {"bom_fields": {"state": "findings", "reasons": [], "lines": lines,
-                                                                             "lines_count": 300}}}
+        item = {"state": "findings", "reasons": [], "lines": lines, "lines_count": 300}
+        return {"status": "findings", "states": {}, "items": {"bom_fields": item},
+                "_short_items": {"bom_fields": {**item, "lines": lines[:20]}}}
 
     monkeypatch.setattr(pre_order_check, "run_pre_order_check", fake)
     async with Client(build_server(), mode="auto") as client:
@@ -297,10 +318,73 @@ async def test_the_pre_order_tool_builds_every_item_and_counts_the_gate_field(
         out = await _call(client, "run_pre_order_check", pcb_path=str(pcb), output_dir=str(tmp_path / "out"),
                           parity="not_applicable", parity_reason="test")
 
-    assert asked == [True]
-    assert "gate" in out and _chars(out) <= LIMIT
+    assert asked == [(True, True)]
+    assert "gate" in out and _chars(out) <= LIMIT and len(out["items"]["bom_fields"]["lines"]) == 20
     whole = json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8"))
     assert len(whole["items"]["bom_fields"]["lines"]) == 300 and "gate" in whole
+
+
+def test_the_default_items_are_the_librarys_and_each_check_runs_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = tmp_path / "board" / "b.kicad_pcb"
+    shutil.copytree(RUNG1.parent, pcb.parent)
+    shutil.copy(RUNG1, pcb)
+    calls: Counter = Counter()
+
+    def counted(name: str, real: object) -> object:
+        def run(*a: object, **k: object) -> object:
+            calls[name] += 1
+            return real(*a, **k)  # type: ignore[operator]
+        return run
+
+    graded = partial(verify_board.verify_board, drc=_clean_drc, refill=_touch_refill)
+    findings = [{"kind": "open_via", "n": n} for n in range(output_detail.FINDINGS_LIMIT + 7)]
+    vias = {"status": "findings", "summary": {"findings": len(findings), "coverage_complete": True}, "findings": findings}
+    for module, name, real in (
+            (verify_board, "verify_board", graded), (pre_order_check.pad_vias, "check_vias_in_pads", lambda *_a, **_k: vias),
+            (pre_order_check.decoupling_check, "check_decoupling_placement", pre_order_check.decoupling_check.check_decoupling_placement),
+            (pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"}),
+            (pre_order_check.bom_lcsc, "check_bom", pre_order_check.bom_lcsc.check_bom),
+            (pre_order_check.copper_edge, "find_copper_outside_edge", pre_order_check.copper_edge.find_copper_outside_edge)):
+        monkeypatch.setattr(module, name, counted(name, real))
+    run = partial(pre_order_check.run_pre_order_check, pcb, parity="not_applicable", parity_reason="test")
+
+    library = run(tmp_path / "out_a")
+    once = dict(calls)
+    calls.clear()
+    both = run(tmp_path / "out_b", detail=True, also_short=True)
+
+    def same(items: dict, out: str) -> str:
+        return json.dumps(items, sort_keys=True, default=str).replace(str(tmp_path / out), "OUT")
+
+    short = both["_short_items"]
+    for name in ("board_gate", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
+                 "revision_marking", "schematic_check"):
+        ours, theirs = short[name], library["items"][name]
+        if name == "board_gate":  # the runs' seconds differ between two runs
+            ours, theirs = ({**d, "verify_board": {**d["verify_board"], "progress": None}} for d in (ours, theirs))
+        assert same(ours, "out_b") == same(theirs, "out_a"), name
+    assert dict(calls) == once and calls["check_decoupling_placement"] == 1 and calls["verify_board"] == 1
+    rows = both["items"]["decoupling_distance"]["capacitors"]["items"]
+    assert rows and all("pairs" in row for row in rows)
+    assert len(both["items"]["vias_in_pads"]["findings"]) == len(findings)
+    assert len(short["vias_in_pads"]["findings"]) == output_detail.FINDINGS_LIMIT
+
+
+def test_the_pin_answer_keeps_its_path_when_whole_sections_go(tmp_path: Path, answers: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wide = {f"k{n}": {f"j{m}": "v" * 90 for m in range(90)} for n in range(90)}
+    pinned = {"rules_digest": "d" * 64, "baseline_path": str(tmp_path / "b.json"), "constraints": wide}
+    monkeypatch.setattr(verify_board, "pin_baseline_file", lambda _pcb: pinned)
+    pcb, _pro = _copy_base(tmp_path)
+
+    out = asyncio.run(_pin(pcb))
+
+    assert out["baseline_path"] == pinned["baseline_path"] and out["rules_digest"] == pinned["rules_digest"]
+    assert "constraints" not in out and _chars(out) <= LIMIT
+
+
+async def _pin(pcb: Path) -> dict:
+    async with Client(build_server(), mode="auto") as client:
+        return await _call(client, "pin_rule_baseline", pcb_path=str(pcb))
 
 
 @pytest.mark.parametrize("where", ["relative", "inside the project"])
@@ -319,19 +403,6 @@ def test_unreadable_stored_fill_has_no_zone_count() -> None:
     result = {"runs": 3, "stored_fill": {"status": "unreadable", "zones": []}}
 
     assert verify_board.answer_counts(result)["stored_fill_zones"] is None
-
-
-def test_pre_order_capacitor_rows_are_complete_with_detail(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[dict] = []
-
-    def fake(_pcb: object, **kwargs: object) -> dict:
-        asked.append(kwargs)
-        return {"status": "error", "reason": "stop here"}
-
-    monkeypatch.setattr(pre_order_check.decoupling_check, "check_decoupling_placement", fake)
-    pre_order_check._decoupling(Path("x"), None, None, None, True)
-
-    assert asked[0]["detail"] is True and asked[0]["limit"] == pre_order_check.decoupling_check.MAX_LIMIT
 
 
 def test_nets_that_were_not_compared_are_counted_as_unknown() -> None:
@@ -370,12 +441,30 @@ def test_nested_reasons_are_not_cut(answers: Path) -> None:
     assert out["items"]["gate"]["reasons"] == reasons and len(out["items"]["gate"]["rows"]) < 1000
 
 
-def test_the_findings_of_holes_in_pads_are_cut_by_default_with_a_flag(answers: Path) -> None:
-    findings = [{"kind": "open_via", "reference": f"U{n}"} for n in range(output_detail.FINDINGS_LIMIT + 7)]
-    complete = {"status": "findings", "items": {"vias_in_pads": {"state": "findings", "reasons": ["57 finding(s)"], "findings": findings}}}
+def test_identical_objects_of_a_grouped_list_are_counted_one_by_one() -> None:
+    same = {"type": "silk", "n": 1}
 
-    out = pre_order_check.tool_answer(complete, detail=False, project=NO_PROJECT)
+    cut = output_detail.differences({"items": [same] * 5}, {"groups": [{"examples": [same] * 3}]})
 
-    assert len(out["items"]["vias_in_pads"]["findings"]) == output_detail.FINDINGS_LIMIT
-    assert out["truncated"]["items.vias_in_pads.findings"]["count"] == len(findings)
-    assert out["items"]["vias_in_pads"]["reasons"] == ["57 finding(s)"]
+    assert cut["items"] == {"count": 5, "shown": 3}
+
+
+def test_a_cut_in_warnings_since_pin_does_not_set_warnings_cut(answers: Path) -> None:
+    out = _limited({"verdict": "FAIL", "warnings_cut": False, "warnings_since_pin": {"rows": ["x" * 100] * 1000}})
+
+    assert out["truncated"]["warnings_since_pin.rows"]["count"] == 1000 and out["warnings_cut"] is False
+
+
+def test_every_section_the_size_guard_cut_says_so_itself_and_no_other(answers: Path) -> None:
+    cut_key = output_detail.CUT_KEY
+    view = {"verdict": "FAIL", "incomplete_reasons": [], "whole": {"rows": [1, 2], "all_listed": True, "returned": 2},
+            "capacitors": {"items": [{"ref": f"C{n}", "text": "x" * 200} for n in range(400)], "total": 400,
+                           "all_listed": True, "returned": 400}}
+
+    out = _limited(view)
+
+    section = out["capacitors"]
+    assert next(iter(section)) == cut_key and "before the size limit" in section[cut_key]["note"]
+    assert section[cut_key]["cut"] == {"items": {"shown": len(section["items"]), "total": 400}}
+    assert "all_listed" not in section and "returned" not in section and section["total"] == 400
+    assert out["whole"] == view["whole"]  # a section without a cut has no entry and keeps its claims

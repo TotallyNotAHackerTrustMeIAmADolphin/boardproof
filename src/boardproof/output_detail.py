@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import time
+from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -60,7 +61,11 @@ def capped(name: str, items: list, detail: bool, kind_key: str | None = "kind") 
 # text result over 50,000 characters to a file (its MCP documentation); 40,000 is under both at 1.6 characters a token or more.
 ANSWER_LIMIT = 40_000
 NEVER_CUT = frozenset({"verdict", "incomplete_reasons", "reasons", "status", "states", "state", "counts", "truncated", "full_lists"})
-_FIRST = ("verdict", "status", "incomplete_reasons", "states", "counts", "truncated", "full_lists")
+CUT_KEY = "cut_by_size_limit"  # in every section the size guard cut: what, and what the rest of the section describes
+CUT_NOTE = "the other counts and flags of this section describe it before the size limit"
+_COMPLETENESS = ("all_listed", "returned")  # they state that a list is complete: absent beside a cut
+_WARNING_LISTS = ("warnings", "warnings_new", "warnings_grouped", "warnings_new_grouped")
+_FIRST = ("verdict", "status", "incomplete_reasons", "states", "counts", "truncated", "full_lists", CUT_KEY)
 _CAPS = (50, 20, 10, 5, 3, 1, 0)  # items kept of every list while the answer is over the limit
 _MAP_KEYS = 100  # a dict with more keys than this is data (one key per net, say) and is cut as a list is
 _TEXT = 2000  # characters kept of a long text while the answer is over the limit
@@ -109,20 +114,20 @@ def _key(node: Any) -> str:
     return json.dumps(node, sort_keys=True, default=str)
 
 
-def _objects(node: Any, found: set[str]) -> set[str]:
-    """Every object that stands in a list of ``node``, at any depth."""
+def _objects(node: Any, found: Counter) -> Counter:
+    """How often each object stands in a list of ``node``, at any depth."""
     if isinstance(node, dict):
         for value in node.values():
             _objects(value, found)
     elif isinstance(node, (list, tuple)):
         for item in node:
             if isinstance(item, dict):
-                found.add(_key(item))
+                found[_key(item)] += 1
             _objects(item, found)
     return found
 
 
-def _compare(complete: Any, answer: Any, path: str, present: set[str], seen: dict[str, list[int]]) -> None:
+def _compare(complete: Any, answer: Any, path: str, present: Counter, seen: dict[str, list[int]]) -> None:
     """Adds to ``seen[path]`` ``[there, shown]`` for what ``answer`` holds of ``complete``. Computed from the two, so that no
     cut depends on a record of whoever made it. An item of a missing list that stands elsewhere in the answer (an example of
     a group) counts as shown."""
@@ -141,7 +146,11 @@ def _compare(complete: Any, answer: Any, path: str, present: set[str], seen: dic
                 _compare(value, answer[k], name, present, seen)
             elif len(complete) <= _MAP_KEYS:
                 if isinstance(value, (list, tuple)):
-                    here = sum(1 for item in value if isinstance(item, dict) and _key(item) in present)
+                    here = 0
+                    for item in value:  # each one that stands elsewhere counts for one, not for all that are like it
+                        if isinstance(item, dict) and present[found := _key(item)]:
+                            present[found] -= 1
+                            here += 1
                     if here < len(value):
                         total = seen.setdefault(name, [0, 0])
                         total[0] += len(value)
@@ -162,7 +171,7 @@ def _compare(complete: Any, answer: Any, path: str, present: set[str], seen: dic
 def differences(complete: dict, answer: dict) -> dict[str, dict[str, int]]:
     """``{path: {"count": n, "shown": k}}`` for everything of ``complete`` that ``answer`` does not hold."""
     seen: dict[str, list[int]] = {}
-    _compare(complete, answer, "", _objects(answer, set()), seen)
+    _compare(complete, answer, "", _objects(answer, Counter()), seen)
     return {name: {"count": there, "shown": shown} for name, (there, shown) in seen.items() if shown < there}
 
 
@@ -174,7 +183,7 @@ def _set_flags(node: Any, path: str, cut: Collection[str]) -> None:
     if isinstance(node, dict):
         here = f"{path}." if path else ""
         if "warnings_cut" in node:
-            node["warnings_cut"] = any(c.startswith(f"{here}warnings") for c in cut)
+            node["warnings_cut"] = any(is_cut(f"{here}{name}") for name in _WARNING_LISTS)
         for k in [k for k in node if f"{k}_count" in node or f"{k}_truncated" in node]:
             if is_cut(f"{here}{k}"):
                 node[f"{k}_truncated"] = True
@@ -198,6 +207,47 @@ def _shrink(node: Any, cap: int) -> Any:
             keys = keys[:cap]
         return {k: node[k] if k in NEVER_CUT else _shrink(node[k], cap) for k in keys}
     return node
+
+
+def _lost(before: Any, after: Any) -> tuple[int, int] | None:
+    """``(shown, total)`` when ``after`` holds less of the list, map or text ``before`` itself, else None."""
+    if isinstance(before, (list, tuple, str)) and len(after) < len(before):
+        return len(after), len(before)
+    if isinstance(before, dict) and len(before) > _MAP_KEYS and len(after) < len(before):
+        return len(after), len(before)
+    return None
+
+
+def _mark_cuts(before: Any, after: Any) -> None:
+    """Puts ``CUT_KEY`` first in every section of ``after`` that holds less than ``before``, and takes its claims of
+    completeness out. Read from the two, so no section needs a list of its keys."""
+    if isinstance(after, list):
+        for there, here in zip(before, after, strict=False):
+            _mark_cuts(there, here)
+    if not isinstance(after, dict) or not isinstance(before, dict):
+        return
+    cut: dict[str, dict[str, int]] = {}
+    for key, there in before.items():
+        if key not in after:
+            # a large map's dropped keys are said once, by the section that holds the map (_lost)
+            if len(before) <= _MAP_KEYS and isinstance(there, (list, tuple, dict, str)) and there:
+                cut[str(key)] = {"shown": 0, "total": len(there)}
+            continue
+        here = after[key]
+        if lost := _lost(there, here):
+            cut[str(key)] = {"shown": lost[0], "total": lost[1]}
+        if isinstance(there, (list, tuple)):  # lists straight inside a list have no section of their own
+            inner = [(len(b), len(a)) for a, b in zip(there, here, strict=False) if isinstance(a, (list, str))]
+            if any(shown < total for shown, total in inner):
+                cut[f"{key}[]"] = {"shown": sum(s for s, _ in inner), "total": sum(t for _, t in inner)}
+        _mark_cuts(there, here)
+    if not cut:
+        return
+    for claim in _COMPLETENESS:
+        after.pop(claim, None)
+    rest = dict(after)
+    after.clear()
+    after.update({CUT_KEY: {"cut": cut, "note": CUT_NOTE}, **rest})
 
 
 def _skeleton(node: Any, keep: Collection[str]) -> Any:
@@ -238,6 +288,7 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
 
     def assemble(body: dict) -> dict:
         body = copy.deepcopy(body)
+        _mark_cuts(view, body)
         truncated = differences(complete, body)
         _set_flags(body, "", truncated)
         return _ordered({**body, "truncated": truncated, "full_lists": full_lists})

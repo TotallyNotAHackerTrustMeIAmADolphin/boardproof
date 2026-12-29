@@ -985,8 +985,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
             rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
             order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
-            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None,
-        )  # every item: answer below makes the short answer from it
+            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
+        )  # every item and the default items, from one run of the checks: answer below picks
 
     def answer(result: dict, arguments: dict) -> dict:
         return pre_order_check.tool_answer(result, detail=arguments.get("detail") is True,
