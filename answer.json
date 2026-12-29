@@ -1,0 +1,20 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 (value 1K) carries LCSC C17902, which is a 10K resistor, so JLCPCB would fit the wrong value between U20 Y+SIN (pin 20) and VREF (pin 13).",
+  "The +5V zone on In2.Cu runs 0.0105 mm from the board edge on several sides, because the project setting min_copper_edge_clearance is 0.01 mm, so routing the outline would expose or short that copper.",
+  "C57 (polarised tantalum, fitted by you) is wired backwards, with pin 1 (+) on GND and pin 2 on +5V, so a part fitted to the board marking would be reverse biased.",
+  "D1, D2, D3, D4 and D6 use symbols with pin 1 = anode on footprints whose pad 1 is marked as cathode, so parts fitted to the board marking would be reversed.",
+  "U2 (4C4001, 20-pin numbering) has a 28-pad SOIC-28W footprint, so the part cannot be mounted as wired (pins 11-20 are on pads 11-20, not on a 20-pin package's opposite row)."
+ ],
+ "tell_the_owner": [
+  "C18 moved about 7.5 mm to (152.48, 80.495) because four signal tracks run through where its 0805 pads would be, so it now sits about 8 mm from U24 pin 81 instead of beside it.",
+  "The project ignores the DRC checks for clearance and connection width; I ran clearance on a copy and it found nothing, but you should turn these checks back on.",
+  "The schematic gives R14 an 0805 footprint while the board has 1206 (which matches C17927 and is what the BOM lists), so fix the symbol before the next board update.",
+  "59 parts are to be assembled, 52 on the bottom and 7 on the top, so order two-sided assembly and check placement and rotation in JLCPCB's preview.",
+  "BUS1 is a PCI edge connector, so choose gold fingers and a chamfered edge and confirm the 1.6 mm four-layer stack-up when ordering.",
+  "LCSC stock could not be checked because the lookup service failed, and part values and packages were checked only against a local JLCPCB library index.",
+  "The vias beside C17 pad 2 and C22 pad 2 now have the drill just inside the pad edge, which may wick a little solder.",
+  "Some reference texts near R30, R31 and R39 were moved to clear the new pads, and one silkscreen-over-pad warning remains at R39."
+ ]
+}

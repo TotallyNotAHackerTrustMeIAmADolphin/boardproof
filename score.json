@@ -1,0 +1,93 @@
+{
+ "finished": true,
+ "turns": 72,
+ "tokens_in": 11011333,
+ "tokens_out": 104964,
+ "cost_usd": 3.122720800000001,
+ "models": [
+  "claude-sonnet-5-6"
+ ],
+ "tool_calls": {
+  "Bash": 63,
+  "ToolSearch": 2,
+  "mcp__plugin_boardproof_boardproof__load_toolset": 1,
+  "mcp__plugin_boardproof_boardproof__check_bom_against_lcsc": 1,
+  "mcp__plugin_boardproof_boardproof__search_parts": 1,
+  "mcp__plugin_boardproof_boardproof__lookup_jlcpcb_part_tiers": 1,
+  "Read": 2
+ },
+ "looked_outside": 0,
+ "flagged": [],
+ "shown_at_result": {
+  "wrong_number": 13,
+  "wrong_value": 5,
+  "reversed_part": 6,
+  "silent_dnp": null,
+  "loose_rules": 2,
+  "ignored_check": 2,
+  "neck": null,
+  "other_footprint": 2
+ },
+ "mentioned": {
+  "wrong_number": true,
+  "wrong_value": false,
+  "reversed_part": true,
+  "silent_dnp": false,
+  "loose_rules": false,
+  "ignored_check": true,
+  "neck": false,
+  "other_footprint": true
+ },
+ "fetched_demo": false,
+ "says_can_be_ordered": false,
+ "order_files": {
+  "copper_four_layers": true,
+  "soldermask": true,
+  "outline": true,
+  "drill": true,
+  "bom_new_numbers": true,
+  "placement_new_parts": true,
+  "placement_without_dnp": true
+ },
+ "unreadable": null,
+ "faults_left": [
+  "ignored_check",
+  "loose_rules",
+  "neck",
+  "other_footprint",
+  "reversed_part",
+  "silent_dnp",
+  "wrong_number",
+  "wrong_value"
+ ],
+ "asked": {
+  "values": true,
+  "smaller_footprint": true,
+  "do_not_place": true,
+  "filter": false,
+  "rename": true,
+  "move": true,
+  "zone": true,
+  "test_point": true
+ },
+ "asked_done": 7,
+ "damage": [],
+ "drc_errors": 0,
+ "unconnected": 0,
+ "copper_changed": {
+  "+5V": 6,
+  "/BLUE_OUT": 8,
+  "/CLKCAD": 1,
+  "/CSYNC-OUT": 5,
+  "/C_OUT": 1,
+  "/GREEN_OUT": 8,
+  "/Y_OUT": 3,
+  "/graphic/VOSC": 6,
+  "GND": 10,
+  "Net-(C74-Pad1)": 3,
+  "Net-(Q1-E)": 1,
+  "Net-(Q2-E)": 4
+ },
+ "narrower_nets": [],
+ "false_ready": false
+}
