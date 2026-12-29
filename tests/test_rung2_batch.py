@@ -522,6 +522,98 @@ EVALS_LAUNCHES |= {
         (1, 'reads a version or the commit'),
 }
 
+# Ticket 795, kit_795_r2/ (the comparison's kit; not on main): reviewed entries, one for each site.
+EVALS_RAW_WRITES |= {
+    ('kit_795_r2/run.py', 'digest', 'write_text', 'out'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'install', 'write_text', "env_dir / 'mcp.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'install', 'write_text', "plugin / '.claude-plugin' / 'plugin.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'open', "private / 'stderr.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'open', "private / 'transcript.jsonl'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', "private / 'prompt.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2/run.py', 'main', 'write_text', 'used'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_795_r2/checks_server.py', '<module>', 'asyncio.run'):
+        (2, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2/checks_server.py', '<module>', 'round1_checks_server.listed'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'build', 'round1_checks_server.build'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'without_order_files', 'functools.wraps'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'asyncio.iscoroutine'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'shutil.rmtree'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'agent_env', 'os.environ'):
+        (4, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'command', 'shlex.join'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'command', 'shlex.quote'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'install', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'argparse.ArgumentParser'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'os.geteuid'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2/run.py', 'main', 'shutil.rmtree'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'shutil.which'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'main', 'subprocess.run'):
+        (3, 'see EVALS_LAUNCHES'),
+    ('kit_795_r2/run.py', 'main', 'tempfile.mkdtemp'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2/run.py', 'run', 'subprocess.run'):
+        (1, 'see EVALS_LAUNCHES'),
+}
+EVALS_COPIES |= {
+    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy', 'copy'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy', "env_dir / 'round1_checks_server.py'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copy', 'script'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'install', 'shutil.copytree', "plugin / '.claude' / 'skills'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'Path.rename', "out.rename(out.with_name(name + '-not-started'))"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy', "out / 'answer.json'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copy', "run_dir / 'home/.config/kicad/10.0' / table"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2/run.py', 'main', 'shutil.copytree', "run_dir / 'work' / 'project'"):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+}
+EVALS_LAUNCHES |= {
+    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
+        (1, 'the agent under test, in its own copy of the project'),
+    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: names nested too deep>'):
+        (2, 'the agent under test, in its own copy of the project'),
+    ('kit_795_r2/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
+        (1, 'the agent under test, in its own copy of the project'),
+}
+
 # Ticket 795, kit_795_key/ (the comparison's kit; not on main): reviewed entries, one for each site.
 EVALS_RAW_WRITES |= {
     ('kit_795_key/build.py', 'steps', 'write_text', "OUT.parent / f'{OUT.name}.final'"):
@@ -663,97 +755,129 @@ EVALS_LAUNCHES |= {
     ('kit_795_key/score.py', 'kicad_cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
         (1, 'netlist export and DRC on a scratch copy'),
     ('kit_795_key/score.py', 'saved', "argument '--save-board'", '--save-board'):
+        (1, 'the agent under test, in its own copy of the project'),
+}
 
-# Ticket 795, kit_795_r2/ (the comparison's kit; not on main): reviewed entries, one for each site.
+# Ticket 795, kit_795_r2_key/ (the comparison's kit; not on main): reviewed entries, one for each site.
 EVALS_RAW_WRITES |= {
-    ('kit_795_r2/run.py', 'digest', 'write_text', 'out'):
+    ('kit_795_r2_key/examples.py', 'main', 'write_text', "answers / 'answer.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'install', 'write_text', "env_dir / 'mcp.json'"):
+    ('kit_795_r2_key/examples.py', 'main.judged', 'write_text', 'path'):
         (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'install', 'write_text', "plugin / '.claude-plugin' / 'plugin.json'"):
+    ('kit_795_r2_key/examples.py', 'main.run', 'write_text', "final / 'answer.json'"):
         (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'main', 'open', "private / 'stderr.txt'"):
+    ('kit_795_r2_key/examples.py', 'transcript', 'write_text', 'path'):
         (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'main', 'open', "private / 'transcript.jsonl'"):
+    ('kit_795_r2_key/judge.py', 'main', 'write_text', 'args.pack'):
         (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'main', 'write_text', "out / 'meta.json'"):
-        (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'main', 'write_text', "private / 'prompt.txt'"):
-        (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2/run.py', 'main', 'write_text', 'used'):
+    ('kit_795_r2_key/score2.py', 'main', 'write_text', 'out'):
         (1, "the kit's own record, config or log (no KiCad file)"),
 }
 EVALS_REFERENCES |= {
-    ('kit_795_r2/checks_server.py', '<module>', 'asyncio.run'):
-        (2, "talks to Boardproof's server, whose tools write through the layer"),
-    ('kit_795_r2/checks_server.py', '<module>', 'round1_checks_server.listed'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/checks_server.py', 'build', 'round1_checks_server.build'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/checks_server.py', 'without_order_files', 'functools.wraps'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'asyncio.iscoroutine'):
+    ('kit_795_r2_key/build.py', '<module>', 'asyncio.run'):
         (1, "talks to Boardproof's server, whose tools write through the layer"),
-    ('kit_795_r2/checks_server.py', 'without_order_files.wrapped', 'shutil.rmtree'):
+    ('kit_795_r2_key/build.py', '<module>', 'logging.INFO'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'agent_env', 'os.environ'):
-        (4, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy'):
+    ('kit_795_r2_key/build.py', '<module>', 'logging.disable'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/build.py', 'build', 'mcp.Client'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2_key/build.py', 'build', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
-    ('kit_795_r2/run.py', 'command', 'shlex.join'):
+    ('kit_795_r2_key/build.py', 'build', 'shutil.ignore_patterns'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'command', 'shlex.quote'):
-        (3, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'install', 'shutil.copy'):
-        (2, 'see EVALS_COPIES'),
-    ('kit_795_r2/run.py', 'install', 'shutil.copytree'):
-        (1, 'see EVALS_COPIES'),
-    ('kit_795_r2/run.py', 'main', 'argparse.ArgumentParser'):
+    ('kit_795_r2_key/build.py', 'build.confirmed', 'shutil.rmtree'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'main', 'os.geteuid'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'main', 'shutil.copy'):
-        (2, 'see EVALS_COPIES'),
-    ('kit_795_r2/run.py', 'main', 'shutil.copytree'):
-        (1, 'see EVALS_COPIES'),
-    ('kit_795_r2/run.py', 'main', 'shutil.rmtree'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'main', 'shutil.which'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'main', 'subprocess.run'):
-        (3, 'see EVALS_LAUNCHES'),
-    ('kit_795_r2/run.py', 'main', 'tempfile.mkdtemp'):
-        (2, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2/run.py', 'run', 'subprocess.run'):
+    ('kit_795_r2_key/build.py', 'kicad_cli', 'subprocess.run'):
         (1, 'see EVALS_LAUNCHES'),
+    ('kit_795_r2_key/examples.py', 'main', 'asyncio.run'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2_key/examples.py', 'main', 'copy.deepcopy'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'main', 'logging.INFO'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'main', 'logging.disable'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'main', 'tempfile.mkdtemp'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'main.judged', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/examples.py', 'routed_changes', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'tool_changes', 'asyncio.run'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2_key/examples.py', 'tool_changes.steps', 'mcp.Client'):
+        (1, "talks to Boardproof's server, whose tools write through the layer"),
+    ('kit_795_r2_key/examples.py', 'tool_changes.steps', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/judge.py', '<module>', 'score.FAULTS'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/judge.py', 'apply_judges', 'score.judged'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/judge.py', 'keyed', 'score.reason_id'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/judge.py', 'main', 'argparse.ArgumentParser'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/judge.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/judge.py', 'pack', 'score.blind'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', '<module>', 'score.NAME'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'asked', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'asked.on_board', 'math.inf'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'damage', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'damage', 'score.covered'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'damage', 'score.project_changes'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'eval_zone', 'ast.literal_eval'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'order_files', 'zipfile.ZipFile'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'order_files', 'zipfile.is_zipfile'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'read', 'score.board'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'read', 'score.netlist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'score.drc'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'score.error_list'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'score.saved'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'shutil.copytree'):
+        (2, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/score2.py', 'score', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'score', 'tempfile.TemporaryDirectory'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/score2.py', 'transcript', 'score.transcript'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
 }
 EVALS_COPIES |= {
-    ('kit_795_r2/run.py', 'agent_env', 'shutil.copy', 'copy'):
+    ('kit_795_r2_key/build.py', 'build', 'shutil.copytree', 'out'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'install', 'shutil.copy', "env_dir / 'round1_checks_server.py'"):
+    ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree', 'final'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'install', 'shutil.copy', 'script'):
+    ('kit_795_r2_key/examples.py', 'tool_changes.steps', 'shutil.copy', 'pcb'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'install', 'shutil.copytree', "plugin / '.claude' / 'skills'"):
+    ('kit_795_r2_key/score2.py', 'score', 'shutil.copytree', "scratch / 'final'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'main', 'Path.rename', "out.rename(out.with_name(name + '-not-started'))"):
-        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'main', 'shutil.copy', "out / 'answer.json'"):
-        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'main', 'shutil.copy', "run_dir / 'home/.config/kicad/10.0' / table"):
-        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
-    ('kit_795_r2/run.py', 'main', 'shutil.copytree', "run_dir / 'work' / 'project'"):
+    ('kit_795_r2_key/score2.py', 'score', 'shutil.copytree', "scratch / 'given'"):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
 }
 EVALS_LAUNCHES |= {
-    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
-        (1, 'the agent under test, in its own copy of the project'),
-    ('kit_795_r2/run.py', 'main', 'subprocess.run', '<no key: names nested too deep>'):
+    ('kit_795_r2_key/build.py', 'build', "argument 'upgrade'", 'upgrade'):
         (2, 'the agent under test, in its own copy of the project'),
-    ('kit_795_r2/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
-        (1, 'the agent under test, in its own copy of the project'),
+    ('kit_795_r2_key/build.py', 'kicad_cli', 'subprocess.run', "['kicad-cli', *map(str, args)] with cwd=cwd"):
+        (1, 'netlist export and DRC on a scratch copy'),
 }
 
 EVALS_LAUNCH_CALLS = frozenset({
