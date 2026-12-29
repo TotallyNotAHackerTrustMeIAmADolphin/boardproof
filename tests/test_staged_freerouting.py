@@ -370,12 +370,12 @@ def test_pads_in_keepouts_reads_a_rule_area_inside_a_footprint_and_ignores_a_par
     write_layer.save_pcb(board, pcb)
     read = {f.reference: f.pads[0].at_mm for f in staged_routing.raw_geometry.read_footprints(write_layer.load(pcb))}
 
-    def area(number: int, at, half: float) -> str:
+    def area(number: int, at, half: float, tracks: str = "not_allowed") -> str:
         x, y = at
         points = " ".join(f"(xy {px} {py})" for px, py in
                           ((x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)))
         return (f'(zone (net 0) (net_name "") (layer "F.Cu") (uuid "77777777-0000-4000-8000-00000000000{number}") '
-                "(hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks not_allowed) "
+                f"(hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks {tracks}) "
                 "(vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) "
                 f"(fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts {points})))")
 
@@ -383,6 +383,8 @@ def test_pads_in_keepouts_reads_a_rule_area_inside_a_footprint_and_ignores_a_par
     footprints = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
     footprints[1].append(parse_string(area(2, read["R2"], 1.5)))  # inside R2's footprint: covers its pad 1
     board._sexp.append(parse_string(area(1, read["R1"], 0.2)))  # over R1's pad 1 only in part
+    # covers R1's pad but allows tracks: a node paired with another zone's outline would name R1 or lose R2
+    board._sexp.append(parse_string(area(3, read["R1"], 1.5, tracks="allowed")))
     write_layer.save_pcb(board, pcb)
 
     (pad,) = staged_routing.pads_in_keepouts(write_layer.load(pcb), {"SIG"})
@@ -399,6 +401,51 @@ def test_an_smd_pad_inside_a_pour_outline_is_reached(tmp_path):
     assert result["status"] == "pending_confirmation", result
     assert "LED_ANODE" not in result["open_after"]["open_by_net"]
     assert result["open_pads_in_keepouts"] == []
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_stage_drc_cannot_judge_is_refused(board, monkeypatch):
+    blind, calls = staged_routing.drc_blind_spots, []
+
+    def blind_after_the_start(pcb, report, drc):
+        reasons, short = blind(pcb, report, drc)
+        calls.append(1)
+        return (["the run for shorts gave no report"], None) if len(calls) > 1 else (reasons, short)
+
+    monkeypatch.setattr(staged_routing, "drc_blind_spots", blind_after_the_start)
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"], result["stage"]) == ("refused", "drc_cannot_see", 1), result
+
+
+@needs_freerouting
+@needs_kicad_python
+@pytest.mark.parametrize("call", [1, 2], ids=["start-board", "stage"])
+def test_a_cut_list_of_the_run_for_shorts_is_incomplete(board, monkeypatch, call):
+    blind, calls = staged_routing.drc_blind_spots, []
+
+    def cut(pcb, report, drc):
+        reasons, short = blind(pcb, report, drc)
+        calls.append(1)
+        if len(calls) == call:
+            entry = {"type": "shorting_items", "severity": "error", "items": []}
+            short = {**short, "violations": [entry] * 199}
+        return reasons, short
+
+    monkeypatch.setattr(staged_routing, "drc_blind_spots", cut)
+    result = propose(board, [["SIGD"]])
+    assert result["status"] == "incomplete" and "shorting_items at 199" in result["reason"], result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_board_reached_through_symlinks_of_another_name_is_not_taken_for_changed(board):
+    alias = board.parent / "alias.kicad_pcb"
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+        alias.with_suffix(suffix).symlink_to(board.with_suffix(suffix).name)
+    result = propose(alias, [["SIGD"]])
+    assert result["status"] == "pending_confirmation", result
+    assert confirm(alias, result).get("code") != "board_changed_since_proposal"
 
 
 @needs_freerouting

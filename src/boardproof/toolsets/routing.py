@@ -2717,7 +2717,7 @@ def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: 
             result.update(dsn_exporter=export["exporter"], pair_rules=export.get("pair_rules"),
                           pair_rules_note=pair_rules_note(export.get("pair_rules")))
 
-    if _board_digest(path) != snapshot["source_sha256"]:
+    if _board_digest(path.resolve()) != snapshot["source_sha256"]:  # the snapshot's name is the link's target
         raise BoardChangedDuringRouting(f"{path} changed while it was being routed: route it again")
 
     named = {n for stage in stages for n in stage}
@@ -3442,7 +3442,7 @@ def build(mcp: MCPServer) -> list[str]:
         source_sha256 = proposal.get("source_sha256")
         if source_sha256:
             try:
-                unchanged = _board_digest(Path(pcb_path)) == source_sha256
+                unchanged = _board_digest(Path(pcb_path).resolve()) == source_sha256
             except OSError:
                 unchanged = False
             if not unchanged:  # the stages' counts and checks were made on other files: the proposal is dropped
