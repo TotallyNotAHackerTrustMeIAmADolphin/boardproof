@@ -615,3 +615,126 @@ def test_the_board_is_only_read(tmp_path):
     before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
     derive_eurocircuits_class(pcb, "18um")
     assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == before
+
+
+# --------------------------------------------------------------------------- review round 2: thin copper beside other copper
+
+
+def _thin(width, gap, x0=108, x1=125, tag="thin2"):
+    y = round(105 + 0.15 + gap + width / 2, 6)
+    return (f'(gr_line (start {x0} {y}) (end {x1} {y}) (stroke (width {width}) (type default)) (layer "F.Cu")'
+            f' (uuid "{_uid(f"{tag}{width}{gap}")}"))')
+
+
+@pytest.mark.parametrize(("width", "gap"), [(0.05, 0.15), (0.05, 0.125), (0.05, 0.1), (0.02, 0.14), (0.05, 0.175)])
+def test_a_thin_line_beside_a_track_is_refused(tmp_path, width, gap):
+    _refused(_derive(tmp_path, _thin(width, gap)), "tighter", "neck")
+
+
+@pytest.mark.parametrize("gap", [0.1, 0.15])
+def test_a_thin_spur_beside_the_track_it_hangs_on_is_refused(tmp_path, gap):
+    root = (f'(gr_line (start 108 105) (end 108 {105 + 0.15 + gap + 0.025}) (stroke (width 0.3) (type default))'
+            f' (layer "F.Cu") (uuid "{_uid(f"root{gap}")}"))')
+    _refused(_derive(tmp_path, _thin(0.05, gap, tag="spur"), root), "tighter", "neck")
+
+
+def test_a_narrow_place_says_what_it_is_narrower_than(tmp_path):
+    items = [_seg((105, 115), (115, 115)), _seg((105, 115.32), (115, 115.32)), _seg((105, 115), (105, 115.32))]
+    found = _derive(tmp_path, *items)  # a 0.02 slot
+    slots = [e for e in found["too_tight"]["first"] if e["kind"] == "slot"]
+    assert slots and all("mm" not in e and e["narrower_than_mm"] == 0.1 for e in slots), found
+
+
+# --------------------------------------------------------------------------- review round 2: every new guard
+
+
+def _area_zone(extra, layers='(layer "F.Cu")', name="g"):
+    return (f'(zone (net "A") {layers} (uuid "{_uid(name)}") (hatch edge 0.5) (connect_pads (clearance 0.3))'
+            f" (min_thickness 0.1) {extra} (polygon (pts (xy 105 118) (xy 115 118) (xy 115 125))))")
+
+
+_FILL = '(filled_polygon (layer "F.Cu") (pts (xy 105 118) (xy 115 118) (xy 115 125)))'
+_DRAWN = f'(gr_line (start 108 120) (end 112 120) (stroke (width 0.3) (type default)) (layer "F.Cu") (uuid "{_uid("gd")}"))'
+
+
+@pytest.mark.parametrize(("item", "needle"), [
+    (_area_zone("", '(layer "In1.Cu")'), "a zone on"),
+    (_area_zone("(filled_areas_thickness yes)"), "filled_areas_thickness"),
+    (_area_zone(f"(keepout (tracks allowed)) {_FILL}"), "rule area with a fill"),
+    (_area_zone(_FILL.replace('(layer "F.Cu")', '(layer "F.SilkS")')), "a filled_polygon on"),
+    (_area_zone(_FILL.replace("(xy 115 125)", "")), "three or more"),
+    (_DRAWN.replace('(layer "F.Cu")', '(layer "F.Cu") (net "A") (net "B")'), "written twice"),
+    (_DRAWN.replace('(layer "F.Cu")', '(layers "*.Cu")'), "it draws on"),
+    (_fp(_pad("thru_hole", "circle", "2 2", drill="(drill oval 0 1)", layers='"*.Cu"')), "not above zero"),
+    (_fp(_pad("thru_hole", "circle", "2 2", drill="(drill oval 1)", layers='"*.Cu"')), "malformed drill"),
+])
+def test_forms_of_zones_drawings_and_drills_are_refused(tmp_path, monkeypatch, item, needle):
+    _refused(_edit(tmp_path, monkeypatch, lambda root: root.append(parse_string(item))), needle)
+
+
+@pytest.mark.parametrize(("extra", "needle"), [
+    ('(image_that_is_new)', "is not read"),
+    (_seg((110, 102), (110, 110), net="B"), "short"),
+])
+def test_what_only_the_refilled_copy_shows_is_refused(tmp_path, monkeypatch, extra, needle):
+    from boardproof.manufacturing_profiles import eurocircuits_class as module
+
+    pcb = _filled(tmp_path, _pour())
+
+    real = module._confirmed_fill
+
+    def with_extra(path, board):
+        root = real(path, board)
+        root.append(parse_string(extra))
+        return root
+
+    monkeypatch.setattr(module, "_confirmed_fill", with_extra)
+    _refused(derive_eurocircuits_class(pcb, "18um"), needle)
+
+
+def test_a_zone_the_comparison_does_not_match_is_refused_even_when_the_summary_matches(tmp_path, monkeypatch):
+    from boardproof import verify_board as gate
+
+    pcb = _filled(tmp_path, _pour())
+    real = gate.stored_fill_comparison
+
+    def lie(path, report, refill):
+        summary = real(path, report, refill)
+        report["zones"][0]["comparison"] = "not_compared"
+        return summary
+
+    monkeypatch.setattr(gate, "stored_fill_comparison", lie)
+    _refused(derive_eurocircuits_class(pcb, "18um"), "not confirmed")
+
+
+@pytest.mark.parametrize("net", ["B", ""])
+def test_the_pour_note_is_only_for_copper_of_the_pours_own_net(tmp_path, net):
+    pcb = _filled(tmp_path, _pour())
+    root = write_layer.load(pcb)
+    root.append(parse_string(_seg((103.8, 112), (103.8, 126), net=net)))  # 0.05 from the pour
+    write_layer.save(root, pcb)
+    found = derive_eurocircuits_class(pcb, "18um")
+    assert found["status"] == "incomplete" and "same net" not in str(found), found
+
+
+def test_copper_in_the_parts_but_not_in_the_whole_plot_is_refused(tmp_path, monkeypatch):
+    from boardproof import gerber_openings
+
+    real = gerber_openings.read_openings
+
+    def more(path, layers):
+        out = real(path, layers)
+        if "drawings0" in str(path):
+            out = {layer: area.buffer(0.1) for layer, area in out.items()}
+        return out
+
+    monkeypatch.setattr(gerber_openings, "read_openings", more)
+    _refused(_derive(tmp_path, _copper_text(0.3)), "differ")
+
+
+def test_a_text_that_shows_a_project_variable_is_plotted_with_the_project(tmp_path):
+    text = (f'(gr_text "${{V}}" (at 110 122 0) (layer "F.Cu") (uuid "{_uid("var")}")'
+            " (effects (font (size 3 3) (thickness 0.3))))")
+    pcb = _board(tmp_path, TRACK, text)
+    write_layer.save_project({"text_variables": {"V": "II"}}, pcb.with_suffix(".kicad_pro"))
+    assert _pattern(derive_eurocircuits_class(pcb, "18um")) == 3

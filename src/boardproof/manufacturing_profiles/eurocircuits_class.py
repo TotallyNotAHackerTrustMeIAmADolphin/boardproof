@@ -2,8 +2,8 @@
 
 A strict allowlist over the raw board tree. Every node has a fixed set of children, each at most once
 (KiCad takes the last of a repeated token); any other node, child or word is named in ``unread`` and the
-board gets no class. The class comes from what is on the board: track widths, the gap between any two
-copper items on a layer that do not touch (whatever their nets), annular rings, holes, thickness.
+board gets no class. The class comes from what is on the board: track widths, the width and spacing of the
+merged copper of each layer, annular rings, holes, thickness.
 Declared rules (``.kicad_pro``, ``.kicad_dru``) put no copper on a board and are not read.
 
 Read as copper: ``segment``, ``arc``, through ``via``, round, rect, oval and roundrect pads, drawings and
@@ -637,20 +637,29 @@ def _merged(board: _Board, copper: str, needed: int, too_tight: list, needs: lis
             cls = next((c for c, limit in _limits("gap", copper) if gap >= limit - geometry.TOL_MM), None)
             (too_tight if cls is None else needs).append(_entry("gap", gap, where(x, y, widest), cls))
         for kind, name, region in (("width", "neck", geometry.merge(inner_shapes)), ("gap", "slot", geometry.free_area(outer))):
-            under, places = None, []
-            for cls, limit in _limits(kind, copper):
-                if cls < needed:
-                    continue  # another value of this board needs a tighter class already
-                found, dropped = geometry.narrow(region, limit)
-                if not found:
-                    for x, y in dropped:
-                        filtered[f"{layer} at ({x:.3f}, {y:.3f})"] = name
-                    if under is not None:
-                        needs += [_entry(name, under, where(x, y, under), cls) for x, y in places]
-                    break
-                under, places = limit, found
-            else:
-                too_tight += [_entry(name, under, where(x, y, under), None) for x, y in places]
+            _narrow_class(copper, kind, name, region, where, needed, too_tight, needs, filtered, layer)
+
+
+def _narrow_class(copper: str, kind: str, name: str, region: Any, where: Any, needed: int, too_tight: list, needs: list,
+                  filtered: dict, layer: str) -> None:
+    """Every limit from the tightest up, so nothing rests on a looser limit finding what a tighter one finds: the
+    first that finds a place excludes its class and every looser one."""
+    limits = _limits(kind, copper)
+    tighter = None  # the loosest class whose limit found nothing
+    for value in sorted({limit for _, limit in limits}):
+        same = [c for c, limit in limits if limit == value]
+        if tighter is not None and tighter <= needed:
+            return  # another value of this board needs a tighter class than any left to try
+        found, dropped = geometry.narrow(region, value)
+        if not found:
+            for x, y in dropped:
+                filtered[f"{layer} at ({x:.3f}, {y:.3f})"] = name
+            tighter = min(same)
+            continue
+        entries = [{"kind": name, "narrower_than_mm": value, "item": where(x, y, value), "class": tighter}
+                   for x, y in found]
+        (too_tight if tighter is None else needs).extend(entries)
+        return
 
 
 def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, Any]:
@@ -718,7 +727,7 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
     if too_tight:
         return incomplete(
             f"{len(too_tight)} value(s) are tighter than any class Eurocircuits makes with {copper} copper",
-            too_tight={"count": len(too_tight), "first": sorted(too_tight, key=lambda e: e["mm"])},  # every place is named
+            too_tight={"count": len(too_tight), "first": sorted(too_tight, key=lambda e: e.get("mm", e.get("narrower_than_mm")))},  # every place is named
         )
     pattern = max((e["class"] for e in needs["pattern"]), default=min(PATTERN))
     drill = max((e["class"] for e in needs["drill"]), default=min(DRILL))

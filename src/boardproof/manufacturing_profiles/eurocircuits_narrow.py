@@ -5,7 +5,8 @@ Two measures, one for width and one for spacing, on shapely geometry:
 * ``part_gaps``: the distance between any two separate parts of the copper, measured directly and without a filter.
 * ``narrow``: the places of a region narrower than ``w`` (necks and spokes of the copper; slots and pockets of the
   free area). The region is eroded by ``w/2`` and dilated back; a lost piece counts when it touches the rest in two
-  or more separate places, or reaches farther from it than a corner of 45 degrees does.
+  or more separate places, or reaches farther from where it is attached than a corner of 45 degrees does, or is
+  larger than such a corner.
 
 Curved copper is drawn on the unsafe side of the measure: grown for spacing, shrunk for width.
 """
@@ -23,6 +24,7 @@ TOL_MM = 0.0005  # a value this little under a class limit still has that class
 CURVE_ERROR_MM = 0.0001
 REACH_FACTOR = 1.7  # a corner of 45 degrees reaches w/2 * (1 / sin(22.5 deg) - 1) = 1.61 * w/2
 RIGHT_ANGLE_REACH = 0.42  # a right-angled corner: sqrt(2) - 1
+CORNER_AREA = 1.5  # times (w/2)^2; a 45 degree corner loses 1.24 times it
 TINY_MM2 = 1e-4
 _QUAD = 16
 
@@ -89,14 +91,6 @@ def narrow(region: Any, w: float) -> tuple[list[tuple[float, float]], list[tuple
     if not lost:
         return [], []
 
-    def reaching(factor: float) -> set[int]:
-        far = parts(region.difference(opened.buffer(r * factor, quad_segs=_QUAD))) if not opened.is_empty else lost
-        if not far:
-            return set()
-        hit, _ = shapely.STRtree(far).query(lost, predicate="intersects")
-        return set(hit.tolist())
-
-    far, beyond = reaching(REACH_FACTOR), reaching(RIGHT_ANGLE_REACH)
     edge = near.boundary
     lines = parts(edge)
     segments = [LineString(p) for line in lines for p in zip(line.coords, line.coords[1:], strict=False)]
@@ -109,8 +103,14 @@ def narrow(region: Any, w: float) -> tuple[list[tuple[float, float]], list[tuple
         touching = [segments[k] for k in tree.query(reach, predicate="intersects").tolist()]
         chains = parts(unary_union(touching).intersection(reach)) if touching else []
         count = len(parts(linemerge(chains))) if len(chains) > 1 else len(chains)
-        if piece.area >= TINY_MM2 and (count >= 2 or index in far):
+        # how far the piece reaches from where IT is attached, never from other copper that merely lies close by
+        if chains:
+            root = unary_union(chains)
+            extent = max(Point(q).distance(root) for q in piece.exterior.coords)
+        else:
+            extent = math.inf
+        if piece.area >= TINY_MM2 and (count >= 2 or extent > REACH_FACTOR * r or piece.area > CORNER_AREA * r * r):
             places.append(place)
-        elif index in beyond:
+        elif extent > RIGHT_ANGLE_REACH * r:
             dropped.append(place)
     return places, dropped
