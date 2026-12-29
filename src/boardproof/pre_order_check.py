@@ -427,17 +427,17 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
     if rule and rule["fab_floor_mm"] is not None:  # issue 803: measured on the file's own copper, whatever the board's rule says
         measured = _once("copper_near", lambda: copper_edge.find_copper_near_edge(pcb, rule["fab_floor_mm"], root=board))
         close = measured["findings"]
-        each = copper_edge.one_per_item(close)  # the reasons count items, not their rows per layer
+        sure, unsure = copper_edge.split_items(close)  # the reasons count items, not their rows per layer
         if measured["status"] != "complete":
             parts.append(("incomplete", str(measured.get("reason"))))
-        if sure := [f for f in each if f["exact"]]:
+        if sure:
             parts.append(("findings", f"{len(sure)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "
                                       f"the closest {sure[0]['distance_mm']} mm (copper_near_edge)"))
-        if unsure := len([f for f in each if not f["exact"]]):
-            parts.append(("incomplete", f"{unsure} pad(s) or via(s) may be closer to the board edge than the fab's "
+        if unsure:
+            parts.append(("incomplete", f"{len(unsure)} pad(s) or via(s) may be closer to the board edge than the fab's "
                                         f"{rule['fab_floor_mm']} mm: their exact outline is not measured (copper_near_edge)"))
     return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail),
-                   **listing("copper_near_edge", close, detail))
+                   **listing("copper_near_edge", [{k: v for k, v in row.items() if k != "physical"} for row in close], detail))
 
 
 # --------------------------------------------------------------------------- the revision

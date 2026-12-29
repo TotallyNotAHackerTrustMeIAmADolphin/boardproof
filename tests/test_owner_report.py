@@ -360,3 +360,20 @@ def test_a_pad_on_two_layers_is_counted_once_and_named_once(tmp_path: Path, shap
     said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
     [entry] = [e for e in said["entries"] if "board edge than" in e]
     assert entry.startswith("1 ") and entry.count("pad of P1") == 1, entry
+
+
+def test_a_pad_with_an_exact_and_an_unread_layer_is_said_as_close_and_not_as_may(tmp_path: Path) -> None:
+    stack = ('(padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 0.9 0.9))'
+             ' (layer "B.Cu" (shape roundrect) (size 2 1)))')
+    pad = f'(pad "1" thru_hole rect (at 0 0 0) (size 2 1) (drill 0.5) (layers "*.Cu") {stack} (uuid "{_uid("P1/1")}"))'
+    pcb = _edge_board(tmp_path, "mixed", [_footprint("P1", pad, 159.95, 87)])
+    rows = copper_edge.find_copper_near_edge(pcb, _LIMIT)["findings"]
+    assert {r["exact"] for r in rows} == {True, False}, rows
+    graded = {"verdict": "PASS", "incomplete_reasons": []}
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
+    assert any(r.startswith("1 copper item(s) lie closer") for r in item["reasons"]), item["reasons"]
+    assert not any("may be closer" in r for r in item["reasons"]), item["reasons"]
+    assert all("physical" not in r for r in item["copper_near_edge"]), item["copper_near_edge"]
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    _one(said, "item(s) lie closer")
+    assert "MAY be closer" not in _text(said)

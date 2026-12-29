@@ -295,7 +295,7 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
         raise ValueError(found["reason"])
     stale = _stale_zones(stored_fill)
     out = []
-    sure = [f for f in found["findings"] if f["exact"]]
+    sure, unsure = copper_edge.split_items(found["findings"])  # one per item, not one per layer
     for rows, head, tail in (
         ([f for f in sure if not f["distance_mm"]],
          "copper item(s) lie ON or PAST the board outline", "cutting the board will cut this copper, even where the "
@@ -303,13 +303,12 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
         ([f for f in sure if f["distance_mm"]],
          f"copper item(s) lie closer to the board edge than the {limit} mm of {fab}", "cutting the outline may expose or "
          "damage this copper"),
-        ([f for f in found["findings"] if not f["exact"]],
+        (unsure,
          f"pad(s) or via(s) MAY be closer to the board edge than the {limit} mm of {fab}", "their exact outline is not "
          "measured, so look at them in KiCad"),
     ):
         if not rows:
             continue
-        rows = copper_edge.one_per_item(rows)  # not once per layer
         places = []
         for f in rows:
             what = f"pad of {f['footprint']}" if f["footprint"] else f"{f['kind']} of net {f['net'] or '(none)'}"

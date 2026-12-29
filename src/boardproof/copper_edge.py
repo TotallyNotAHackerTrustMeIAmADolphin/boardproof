@@ -193,6 +193,14 @@ def one_per_item(rows: list[dict]) -> list[dict]:
     return list(first.values())
 
 
+def split_items(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(sure, unsure)`` of ``find_copper_near_edge``'s rows, one row per physical item: an item with an exact row is sure,
+    whatever its other layers say; the nearest row of each comes first, as in ``rows``."""
+    sure = one_per_item([r for r in rows if r["exact"]])
+    named = {r["physical"] for r in sure}
+    return sure, one_per_item([r for r in rows if r["physical"] not in named])
+
+
 def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:
     """The copper (tracks, vias, pads, zone fill as STORED in the file) that is closer than ``limit_mm`` to the Edge.Cuts
     outline or its cut-outs, or past it: one finding per item (a pad: per copper layer too) and filled polygon with ``net`` (tracks, vias, zone fill).
