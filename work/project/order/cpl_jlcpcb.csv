@@ -1,0 +1,12 @@
+Designator,Val,Package,Mid X,Mid Y,Rotation,Layer
+C1,10u,Capacitor_SMD:C_0805_2012Metric,109.0000mm,-107.0000mm,90.0,Top
+C2,22u,Capacitor_SMD:C_0805_2012Metric,123.0000mm,-108.0000mm,90.0,Top
+C3,100n,Capacitor_SMD:C_0805_2012Metric,131.8000mm,-113.7000mm,90.0,Top
+D1,green,Resistor_SMD:R_0805_2012Metric,109.0000mm,-125.0000mm,90.0,Top
+J1,5V in,Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical,104.0000mm,-107.2700mm,0.0,Top
+J2,I2C,Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical,138.0000mm,-114.8100mm,0.0,Top
+R1,2.2k,Resistor_SMD:R_0805_2012Metric,109.0000mm,-120.0000mm,90.0,Top
+R2,4.7k,Resistor_SMD:R_0805_2012Metric,119.0000mm,-116.0000mm,90.0,Top
+R3,4.7k,Resistor_SMD:R_0805_2012Metric,115.5000mm,-116.0000mm,90.0,Top
+U1,AMS1117-3.3,Package_TO_SOT_SMD:SOT-223-3_TabPin2,116.0000mm,-108.0000mm,0.0,Top
+U2,LM75B,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,127.0000mm,-117.0000mm,0.0,Top

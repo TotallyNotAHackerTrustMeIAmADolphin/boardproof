@@ -1,0 +1,4 @@
+{"can_be_ordered": false, "reasons": [
+"Net /SCL is not fully routed: J2 pin 4 has no copper connection to U2 pin 2 and R3 pin 2, leaving a dangling via next to U2.",
+"U2 pin 5 (address input A2, net unconnected-(U2-A2-Pad5)) is left floating instead of being tied to GND or +3V3, so the sensor's I2C address is undefined (ERC errors)."
+]}
