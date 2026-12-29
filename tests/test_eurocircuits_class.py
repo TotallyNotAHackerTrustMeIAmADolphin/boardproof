@@ -84,7 +84,7 @@ def test_plain_board_gets_the_loosest_class_and_is_proto_eligible(tmp_path):
 def test_a_thin_copper_line_is_not_given_a_class(tmp_path):
     line = ('(gr_line (start 105 120) (end 130 120) (stroke (width 0.05) (type default)) (layer "F.Cu")'
             f' (uuid "{_uid("thin")}"))')
-    _refused(_derive(tmp_path, line), "gr_line", "F.Cu")
+    _refused(_derive(tmp_path, line), "tighter", "neck", "F.Cu")
 
 
 def test_a_via_padstack_is_not_given_a_class(tmp_path):
@@ -123,10 +123,8 @@ _ZONE = (f'(zone (net "A") (layer "F.Cu") (uuid "{_uid("z")}") (hatch edge 0.5) 
 
 @pytest.mark.parametrize(("item", "needle"), [
     (_ZONE, "not confirmed"),
-    (_text("F.Cu"), "F.Cu"),
     (_via((110, 115), extra=' (remove_unused_layers yes) (keep_end_layers no)'), "remove_unused_layers"),
     (_fp(_pad("smd", "custom", extra=' (options (clearance outline) (anchor circle)) (primitives)')), "not read"),
-    (_fp(_pad("thru_hole", "oval", "2 3", drill="(drill oval 1 2)", layers='"*.Cu"')), "oval"),
     (_fp(_pad(), extra=" (clearance 0.05)"), "clearance"),
     (_fp(_pad("np_thru_hole", "circle", "2 2", drill="(drill 1)", layers='"*.Cu"', net="", number="")), "np_thru_hole"),
     (_fp(_pad(), extra=' (net_tie_pad_groups "1,2")'), "net_tie_pad_groups"),
@@ -516,3 +514,97 @@ def test_a_rule_area_is_no_copper(tmp_path):
             " (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill)"
             " (polygon (pts (xy 105 120) (xy 110 120) (xy 110 125))))")
     assert _pattern(_derive(tmp_path, area)) == 3
+
+
+# --------------------------------------------------------------------------- oval drills (slots)
+
+
+def _slot(size, drill, shape="oval", kind="thru_hole", at="0 0"):
+    return _fp(_pad(kind, shape, size, drill=drill, layers='"*.Cu"', at=at,
+                    net="" if kind == "np_thru_hole" else "A", number="" if kind == "np_thru_hole" else "1"))
+
+
+@pytest.mark.parametrize(("item", "cls"), [
+    (_slot("2 3", "(drill oval 1 2)"), 3),
+    (_slot("1 2", "(drill oval 0.7 1.7)"), 8),  # ring 0.15
+    (_slot("2 1", "(drill oval 1.7 0.7)"), 8),
+    (_slot("1.1 3", "(drill oval 0.7 1.7)", "rect"), 4),  # ring 0.2
+    (_slot("1 2", "(drill oval 1 2)", kind="np_thru_hole"), 3),
+])
+def test_a_slot_is_read(tmp_path, item, cls):
+    found = _derive(tmp_path, item)
+    assert _pattern(found) == cls, found
+    assert found["drill_class"] == "A" and "slot" in str(found["not_measured"])
+
+
+def test_a_slot_narrower_than_the_publishers_limit_is_refused(tmp_path):
+    _refused(_derive(tmp_path, _slot("1 2", "(drill oval 0.49 1.5)")), "drill slot")
+
+
+def test_a_slot_that_leaves_its_pad_is_refused(tmp_path):
+    _refused(_derive(tmp_path, _slot("1 1", "(drill oval 0.6 1.5)", "rect")), "ring")
+
+
+def test_holes_are_measured_to_the_slot_not_its_centre(tmp_path):
+    _refused(_derive(tmp_path, _slot("2 4", "(drill oval 1 3)"), _via((120, 111.9))), "holes")
+
+
+# --------------------------------------------------------------------------- copper drawings and texts
+
+
+def _copper_text(thickness, size=3.0, net="", at=(110, 122), layer="F.Cu"):
+    return (f'(gr_text "II" (at {at[0]} {at[1]} 0) (layer "{layer}") (uuid "{_uid(f"ct{thickness}{at}{layer}")}")'
+            f" (effects (font (size {size} {size}) (thickness {thickness}))))")
+
+
+@pytest.mark.parametrize(("thickness", "cls"), [(0.3, 3), (0.15, 6)])
+def test_copper_text_is_measured_from_kicads_plot(tmp_path, thickness, cls):
+    found = _derive(tmp_path, _copper_text(thickness))
+    assert _pattern(found) == cls, found
+
+
+def test_a_copper_rectangle_and_a_footprint_line_are_measured(tmp_path):
+    rect = (f'(gr_rect (start 108 120) (end 112 124) (stroke (width 0.3) (type default)) (fill no) (layer "B.Cu")'
+            f' (uuid "{_uid("cr")}"))')
+    line = f'(fp_line (start 0 0) (end 4 0) (stroke (width 0.15) (type default)) (layer "F.Cu") (uuid "{_uid("fl")}"))'
+    assert _pattern(_derive(tmp_path, rect)) == 3
+    assert _pattern(_derive(tmp_path, rect, _fp(line))) == 6
+
+
+def test_the_gap_to_a_copper_drawing_counts(tmp_path):
+    line = (f'(gr_line (start 105 105.45) (end 130 105.45) (stroke (width 0.3) (type default)) (layer "F.Cu")'
+            f' (uuid "{_uid("gap")}"))')
+    assert _pattern(_derive(tmp_path, line)) == 6
+
+
+def test_a_drawing_with_a_net_on_another_nets_copper_is_a_short(tmp_path):
+    line = (f'(gr_line (start 110 102) (end 110 110) (stroke (width 0.3) (type default)) (layer "F.Cu") (net "B")'
+            f' (uuid "{_uid("short")}"))')
+    _refused(_derive(tmp_path, line), "short")
+
+
+def test_a_plot_that_differs_from_its_parts_is_refused(tmp_path, monkeypatch):
+    from boardproof import gerber_openings
+
+    real = gerber_openings.read_openings
+
+    def lose(path, layers):
+        out = real(path, layers)
+        if "drawings0" in str(path):
+            out = {layer: area.buffer(-0.1) for layer, area in out.items()}
+        return out
+
+    monkeypatch.setattr(gerber_openings, "read_openings", lose)
+    _refused(_derive(tmp_path, _copper_text(0.3)), "differ")
+
+
+# --------------------------------------------------------------------------- slivers against a pour's own net
+
+
+def test_a_sliver_between_a_pour_and_its_own_net_says_so(tmp_path):
+    strip = _seg((103.8, 112), (103.8, 126))  # 0.05 from the pour edge at 104, same net
+    pcb = _filled(tmp_path, _pour())
+    root = write_layer.load(pcb)
+    root.append(parse_string(strip))
+    write_layer.save(root, pcb)
+    _refused(derive_eurocircuits_class(pcb, "18um"), "tighter", "same net (A)", "refill")

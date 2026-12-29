@@ -6,8 +6,8 @@ board gets no class. The class comes from what is on the board: track widths, th
 copper items on a layer that do not touch (whatever their nets), annular rings, holes, thickness.
 Declared rules (``.kicad_pro``, ``.kicad_dru``) put no copper on a board and are not read.
 
-Read as copper: ``segment``, ``arc``, through ``via``, round, rect, oval and roundrect pads, and the stored
-fill of board zones, which ``verify_board``'s comparison must confirm; the refilled fill is measured too and
+Read as copper: ``segment``, ``arc``, through ``via``, round, rect, oval and roundrect pads, drawings and
+texts on copper (KiCad's own plot of them, ``eurocircuits_drawings``), and the stored fill of board zones, which ``verify_board``'s comparison must confirm; the refilled fill is measured too and
 the class holds for both. Width and spacing are measured on the merged copper of each layer
 (``eurocircuits_narrow``). Drill holes are not cut from it: a ring is a value of its own.
 """
@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any
 
 import shapely
+from shapely.geometry import Point
 
 from boardproof import edge_loops, raw_geometry, write_layer
 from boardproof import verify_board as gate
 
-from . import eurocircuits_narrow as geometry
-from .eurocircuits import COPPER_OZ, DRILL, DRILL_MAX_THICKNESS_MM, EUROCIRCUITS_PROFILE, PATTERN
+from . import eurocircuits_drawings, eurocircuits_narrow as geometry
+from .eurocircuits import COPPER_OZ, DRILL, DRILL_MAX_THICKNESS_MM, EUROCIRCUITS_PROFILE, PATTERN, SLOT_MIN_WIDTH_MM
 
 COPPER_LAYERS = ("F.Cu", "B.Cu")
 OLDEST_VERSION = 20240108
@@ -41,6 +42,7 @@ STANDARD_BOARD_MM = (5.0, 580.0, 425.0)  # min side, max long side, max short si
 NOT_MEASURED = [
     "copper to board edge",
     "copper to NPTH hole",
+    "slot length and tolerances; a slot's tool size is taken as a hole's",
     "silkscreen and solder mask",
     "inside one connected piece of copper: dead ends that reach less far than a 45 degree corner does, and "
     "narrow pieces under 0.0001 mm2 (those reaching past a right angle are counted in filtered)",
@@ -149,13 +151,19 @@ def _layers_under(node: Any) -> list[str]:
     return out
 
 
-def _check_drawing(node: Any) -> None:
+def _drawing(board: _Board, node: Any) -> None:
+    """A drawing or text: off the copper it is nothing; on F.Cu or B.Cu it is kept for KiCad's plot."""
     layers = _layers_under(node)
     if not layers:
         raise _Unread("it states no layer")
     for name in layers:
-        if name not in _NON_COPPER:
+        if name not in _NON_COPPER and name not in COPPER_LAYERS:
             raise _Unread(f"it draws on {name}")
+    if any(name in COPPER_LAYERS for name in layers):
+        nets = [c for c in _nodes(node) if c.name == "net"]
+        if len(nets) > 1:
+            raise _Unread("(net ...) is written twice")
+        board.drawings.append((node, board.net_of({"net": nets[0]}) if nets else ""))
 
 
 # --------------------------------------------------------------------------- shapes
@@ -180,6 +188,8 @@ class _Board:
         self.unread: list[str] = []
         self.nets: dict[str, str] = {}
         self.zones = False
+        self.drawings: list[tuple[Any, str]] = []  # (node, net) of the drawings on copper
+        self.drawn: dict[str, list] = {layer: [] for layer in COPPER_LAYERS}  # their plot: (net, geometry)
 
     def value(self, kind: str, mm: float, what: str) -> None:
         self.values.append({"kind": kind, "mm": mm, "what": what})
@@ -307,18 +317,22 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
     every = "*.Cu" in layers or "F&B.Cu" in layers
     on = [c for c in COPPER_LAYERS if every or c in layers]
 
-    drill, offset = None, (0.0, 0.0)
+    drill, slot, offset = None, None, (0.0, 0.0)
     if "drill" in fields:
         node = fields["drill"]
         extra = _fields(node, frozenset(("offset",)))
         sizes = _words(node)
         if not sizes:
             raise _Unread("its drill states no size")
-        if len(sizes) != 1:
-            raise _Unread("an oval or malformed drill is not read")
-        drill = raw_geometry.num(sizes[0], "drill")
-        if drill <= 0:
+        oval = sizes[0] == "oval"
+        if len(sizes) != (3 if oval else 1):
+            raise _Unread("a malformed drill is not read")
+        extents = [raw_geometry.num(v, "drill") for v in sizes[1 if oval else 0:]]
+        if min(extents) <= 0:
             raise _Unread("its drill is not above zero")
+        drill = min(extents)
+        if oval:
+            slot = (extents[0], extents[1])
         if "offset" in extra:
             offset = tuple(_numbers(extra, "offset", 2))
     if (drill is not None) != (kind in ("thru_hole", "np_thru_hole")):
@@ -326,12 +340,22 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
 
     hole_at = raw_geometry.place(origin, turn, (place[0], place[1]))
     what = f"pad {ref}.{number} at ({hole_at[0]:.6g}, {hole_at[1]:.6g})"
+    cos, sin = raw_geometry.angle_cos_sin(angle)
+    ends = [(0.0, 0.0), (0.0, 0.0)]  # the hole's axis in the pad's frame
+    if slot is not None:
+        along = abs(slot[0] - slot[1]) / 2
+        ends = [(-along, 0.0), (along, 0.0)] if slot[0] > slot[1] else [(0.0, -along), (0.0, along)]
+        if drill < SLOT_MIN_WIDTH_MM - EPS:
+            board.value("drill slot", drill, what)
     if drill is not None:
-        board.holes.append({"core": [hole_at, hole_at], "r": drill / 2, "what": what, "box": _box([hole_at], drill / 2)})
+        axis = [(hole_at[0] + x * cos + y * sin, hole_at[1] - x * sin + y * cos) for x, y in ends]
+        board.holes.append({"core": axis, "r": drill / 2, "what": what, "box": _box(axis, drill / 2)})
     if kind == "np_thru_hole":
-        if offset != (0.0, 0.0) or max(w, h) > drill + EPS:
+        extents = slot or (drill, drill)
+        if offset != (0.0, 0.0) or w > extents[0] + EPS or h > extents[1] + EPS:
             raise _Unread("an np_thru_hole pad with copper around its hole is not read")
-        board.value("npth", drill, what)
+        if slot is None:
+            board.value("npth", drill, what)
         return
 
     _rings_kept(fields)
@@ -356,13 +380,16 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
         core = _rect(w / 2 - r, h / 2 - r)
     board.value("width", min(w, h), what)
 
-    cos, sin = raw_geometry.angle_cos_sin(angle)
-
     def turned(p: tuple[float, float]) -> tuple[float, float]:
         x, y = p[0] + offset[0], p[1] + offset[1]
         return (hole_at[0] + x * cos + y * sin, hole_at[1] - x * sin + y * cos)
 
-    if drill is not None:
+    if slot is not None:
+        outline = geometry.shape(core, r, 0.0, False)  # no larger than the pad
+        hole = geometry.shape([(x - offset[0], y - offset[1]) for x, y in ends], drill / 2, 0.0, True)
+        away = outline.boundary.distance(hole)
+        board.value("ring", away + 2 * geometry.CURVE_ERROR_MM if outline.contains(hole) else -away, what)
+    elif drill is not None:
         hole = (-offset[0], -offset[1])  # in the frame of the pad's copper
         ends = [hole, hole]
         inside = len(core) == 4 and abs(hole[0]) <= core[2][0] and abs(hole[1]) <= core[2][1]
@@ -371,6 +398,7 @@ def _pad(board: _Board, pad: Any, origin: tuple[float, float], turn: float, ref:
         else:
             depth = -_segment_distance(ends, core)
         board.value("ring", r + depth - drill / 2, what)
+        board.value("drill", drill, what)
     net = board.net_of(fields)
     for layer in on:
         board.add(layer, [turned(p) for p in core], r, net, what)
@@ -390,7 +418,7 @@ def _footprint(board: _Board, footprint: Any) -> None:
             elif c.name == "property" and _words(c)[:1] == ["ki_fp_filters"] and len(c.children) == 2:
                 continue  # a symbol's footprint filter: two words, never drawn
             elif c.name in _FP_DRAWINGS:
-                _check_drawing(c)
+                _drawing(board, c)
         except (_Unread, raw_geometry.RawGeometryError) as exc:
             board.unread.append(f"footprint {ref}: {_what(c)}: {exc}")
 
@@ -485,7 +513,7 @@ def _walk(board: _Board, root: Any, copper: str) -> float | None:
                 if points is not None and any(p.name != "xy" for p in _nodes(points)):
                     raise _Unread("an outline polygon with arcs is not read")
             elif name in _SHAPES or name in _DRAWINGS:
-                _check_drawing(node)
+                _drawing(board, node)
             else:
                 raise _Unread(f"({name} ...) is not read")
         except (_Unread, raw_geometry.RawGeometryError) as exc:
@@ -524,6 +552,8 @@ def _capped(entries: list) -> dict:
 
 def _limits(kind: str, copper: str) -> list[tuple[Any, float]]:
     """(class, smallest value it allows) for one measured kind, loosest class first."""
+    if kind == "drill slot":
+        return []  # recorded only when under SLOT_MIN_WIDTH_MM, which no class goes below
     if kind in ("drill", "npth"):
         return [(d, DRILL[d][kind == "npth"]) for d in DRILL]
     field = {"width": "min_trace_width_mm", "gap": "min_trace_spacing_mm", "ring": "min_annular_ring_mm"}[kind]
@@ -561,19 +591,36 @@ def _entry(kind: str, mm: float, item: str, cls: Any) -> dict:
     return {"kind": kind, "mm": round(mm, 4), "item": item, "class": cls}
 
 
+def _pour_note(items: list[dict], shapes: list, x: float, y: float, reach: float) -> str:
+    """What to say about a narrow place that lies between a pour and copper of the pour's own net."""
+    place = Point(x, y)
+    near = [item for item, drawn in zip(items, shapes, strict=True) if drawn.distance(place) <= reach]
+    nets = {item["net"] for item in near}
+    if len(nets) != 1 or nets == {""} or not any(item["what"].startswith("zone") for item in near):
+        return ""
+    return (f"; between a pour and copper of the same net ({nets.pop()}): a larger clearance or minimum width "
+            "of that pour, then a refill, removes it")
+
+
 def _merged(board: _Board, copper: str, needed: int, too_tight: list, needs: list, filtered: dict) -> None:
     """Width and spacing of the merged copper of each layer, and no two nets in one connected part."""
     for layer in COPPER_LAYERS:
         items = [i for i in board.copper if i["layer"] == layer]
-        grown = [geometry.shape(i["core"], i["r"], i["sagitta"], True) for i in items]
-        outer = geometry.merge(grown)
+        shapes = [geometry.shape(i["core"], i["r"], i["sagitta"], True) for i in items]
+        inner_shapes = [geometry.shape(i["core"], i["r"], i["sagitta"], False) for i in items]
+        for net, area in board.drawn[layer]:  # KiCad's plot: the same for both measures
+            for part in geometry.parts(area):
+                items.append({"net": net, "what": f"a copper drawing of net {net}" if net else "a copper drawing"})
+                shapes.append(part)
+                inner_shapes.append(part)
+        outer = geometry.merge(shapes)
         connected = geometry.parts(outer)
         if not connected:
             continue
         tree = shapely.STRtree(connected)
         nets: dict[int, dict[str, str]] = {}
-        for item, drawn in zip(items, grown, strict=True):
-            if drawn.is_empty:
+        for item, drawn in zip(items, shapes, strict=True):
+            if drawn.is_empty or (item["what"] == "a copper drawing"):  # a drawing on no net names none
                 continue
             for k in tree.query(drawn.representative_point(), predicate="intersects").tolist():
                 nets.setdefault(k, {}).setdefault(item["net"], item["what"])
@@ -581,13 +628,15 @@ def _merged(board: _Board, copper: str, needed: int, too_tight: list, needs: lis
             if len(found) > 1:
                 (_, a), (_, b) = list(found.items())[:2]
                 board.unread.append(f"short: {a} and {b} on {layer} touch and are on different nets")
-        reach = max(space for _, space, _ in PATTERN.values())
-        for gap, (x, y) in geometry.part_gaps(outer, reach):
+
+        def where(x: float, y: float, reach: float, layer: str = layer, items: list = items, shapes: list = shapes) -> str:
+            return f"{layer} at ({x:.3f}, {y:.3f}){_pour_note(items, shapes, x, y, reach)}"
+
+        widest = max(space for _, space, _ in PATTERN.values())
+        for gap, (x, y) in geometry.part_gaps(outer, widest):
             cls = next((c for c, limit in _limits("gap", copper) if gap >= limit - geometry.TOL_MM), None)
-            entry = _entry("gap", gap, f"{layer} at ({x:.3f}, {y:.3f})", cls)
-            (too_tight if cls is None else needs).append(entry)
-        inner = geometry.merge([geometry.shape(i["core"], i["r"], i["sagitta"], False) for i in items])
-        for kind, name, region in (("width", "neck", inner), ("gap", "slot", geometry.free_area(outer))):
+            (too_tight if cls is None else needs).append(_entry("gap", gap, where(x, y, widest), cls))
+        for kind, name, region in (("width", "neck", geometry.merge(inner_shapes)), ("gap", "slot", geometry.free_area(outer))):
             under, places = None, []
             for cls, limit in _limits(kind, copper):
                 if cls < needed:
@@ -597,11 +646,11 @@ def _merged(board: _Board, copper: str, needed: int, too_tight: list, needs: lis
                     for x, y in dropped:
                         filtered[f"{layer} at ({x:.3f}, {y:.3f})"] = name
                     if under is not None:
-                        needs += [_entry(name, under, f"{layer} at ({x:.3f}, {y:.3f})", cls) for x, y in places]
+                        needs += [_entry(name, under, where(x, y, under), cls) for x, y in places]
                     break
                 under, places = limit, found
             else:
-                too_tight += [_entry(name, under, f"{layer} at ({x:.3f}, {y:.3f})", None) for x, y in places]
+                too_tight += [_entry(name, under, where(x, y, under), None) for x, y in places]
 
 
 def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, Any]:
@@ -621,6 +670,9 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
         thickness = _walk(board, root, copper)
         outline = edge_loops.classify(root)
         boards = [board]
+        if not board.unread and board.drawings:
+            board.drawn, differ = eurocircuits_drawings.plot(path, root, board.drawings)
+            board.unread += differ
         if not board.unread:  # nothing below is worth its time on a board that gets no class anyway
             _holes(board, EUROCIRCUITS_PROFILE.configs[f"2layer_{copper}_pattern3_drillA"].min_via_hole_to_hole_mm)
         if not board.unread and board.zones:
@@ -628,6 +680,7 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
             if refilled is not None:
                 boards.append(_Board())
                 _walk(boards[1], refilled, copper)
+                boards[1].drawn = board.drawn
                 board.unread += [u for u in boards[1].unread if u not in board.unread]
     except Exception as exc:  # noqa: BLE001 - whatever stops the reading, there is no class
         return incomplete(f"{path.name} could not be read: {type(exc).__name__}: {exc}")
@@ -665,7 +718,7 @@ def derive_eurocircuits_class(pcb_path: str | Path, copper: str) -> dict[str, An
     if too_tight:
         return incomplete(
             f"{len(too_tight)} value(s) are tighter than any class Eurocircuits makes with {copper} copper",
-            too_tight=_capped(sorted(too_tight, key=lambda e: e["mm"])),
+            too_tight={"count": len(too_tight), "first": sorted(too_tight, key=lambda e: e["mm"])},  # every place is named
         )
     pattern = max((e["class"] for e in needs["pattern"]), default=min(PATTERN))
     drill = max((e["class"] for e in needs["drill"]), default=min(DRILL))

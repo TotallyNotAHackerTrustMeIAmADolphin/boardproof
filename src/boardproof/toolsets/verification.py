@@ -1131,9 +1131,11 @@ def build(mcp: MCPServer) -> list[str]:
         Zone fills count, measured as stored and as refilled; a fill a
         kicad-cli refill does not confirm is `incomplete`. Width and
         spacing are measured on the merged copper of each layer.
-        Declared DRC rules are not read. Any item not proven read (
-        footprint zones, copper graphics or text, padstacks, custom pads, local clearances,
-        oval drills and others) makes it `incomplete`, names the item and
+        Copper drawings and texts are read from KiCad's own plot. An oval
+        drill is a slot, at least 0.5 mm wide. Declared DRC rules are not
+        read. Any item not proven read (footprint zones, padstacks, custom
+        pads, local clearances, an outline in a footprint and others)
+        makes it `incomplete`, names the item and
         gives no class.
         """
         if pcb_path is not None:
