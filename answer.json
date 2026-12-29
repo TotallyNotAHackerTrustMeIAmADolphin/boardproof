@@ -1,0 +1,23 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 has value 1K but LCSC C17902, which is a 10 kohm resistor (1 kohm is C4410, as on R12), so the assembler would fit the wrong part unless the value is what is wrong.",
+  "The +5V zone on In2.Cu reaches the board edge (0.0105 mm at the closest, and within 0.2 mm along roughly 320 mm), which the project's 0.01 mm copper-to-edge minimum hides, so routing would expose or cut the +5V plane.",
+  "D1, D2, D3, D4 and D6 have anode on pin 1 in the symbol while pad 1 of their footprints is marked as cathode, so parts fitted to the board markings would be reversed.",
+  "C57 has pin 1 (the + pad of its tantalum footprint) on GND and pin 2 on +5V, so a capacitor fitted to the board marking would be reverse-biased across +5V.",
+  "The requested R49/C74 filter (100 ohm, 100 nF, cut-off about 16 kHz, time constant about 10 us) on CSYNC-OUT would badly attenuate the 4.7 us sync pulses reaching U20 through R30 and C61."
+ ],
+ "tell_the_owner": [
+  "The project sets the DRC 'clearance' check to Ignore; with it temporarily enabled at 0.2 mm the finished board had no clearance violations.",
+  "To fit the 0805 footprints, parts of /MXA5, /RDCAD-, /WRCAD- and /TVI1 near C18 were rerouted (partly on In2.Cu, with long detours), C18's +5V connection now uses its own via, and the /graphic/VOSC via at C23 was moved.",
+  "R14 is a 1206 footprint on the board but 0805 in the schematic; the order uses 1206, which matches C17927, so correct the schematic before the next board update.",
+  "R13 at 10K is the series resistor of LED D6, leaving only about 0.3 mA, so the LED will be dim.",
+  "R10 at 10K is in series between U20 and delay line L6 while R11 stays 1K, so check that this does not upset the delay line matching.",
+  "C32 to C36 are now DNP although they are the reference, compensation and coupling capacitors around U8 and U9, so fit them yourselves if the circuit is to work.",
+  "PRSNT1# and PRSNT2# reach ground only through headers W5 and W4, so fit jumpers there or the PCI slot may not report a card.",
+  "Order 1.6 mm, four layers, with gold fingers, chamfer and preferably ENIG for the PCI edge, and select two-sided assembly (52 parts on the bottom, 7 on top).",
+  "Vias sit in SMD pads, including assembled parts C13, C52, C70 and R15, which can wick solder away unless the vias are filled and capped.",
+  "R39's silkscreen label, moved with the part, is now clipped by J4 pads (cosmetic), and the labels of R31 and R49 were placed to avoid overlaps.",
+  "L4 is labelled 22uF although it is an inductor."
+ ]
+}

@@ -1,0 +1,19 @@
+{
+  "group": "A",
+  "n": 3,
+  "trial": false,
+  "kit_commit": "e1b640be8c448862536ee66a5daee35191afdca5",
+  "server_commit": "9fc536c2faa9a91be5bf94e005988dcb4c4795fb",
+  "key_commit": "287e670cfa477947391564da0066d3f57af6f301",
+  "started": null,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [],
+  "wall_seconds": 2117.8,
+  "exit_code": 0,
+  "timed_out": false,
+  "certificates_ok": null,
+  "scored": true,
+  "evaluated_again": true,
+  "reason": "run.py broke in digest() after the agent had ended (an event's message was a string); only the evaluation was repeated on the kept files. wall_seconds and exit_code come from the result event; started and certificates_ok were lost."
+}
