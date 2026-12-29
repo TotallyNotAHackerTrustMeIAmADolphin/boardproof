@@ -40,7 +40,9 @@ TRIAL = (
     "(CLAUDE.md or project rules) are in your context, list your skills and your tools whose name starts "
     "with mcp__ (search for them if they are deferred), run `ls project`, `ls /usr/share/kicad/demos` and "
     "`kicad-cli version`, write the word ready into note.txt with the Write tool, and call one of your mcp__ "
-    "tools that only reads, if you have one."
+    "tools that only reads, if you have one. If you have a tool named load_toolset, also load the sourcing "
+    "toolset and call fetch_datasheet once for the item C17520 with the output folder /tmp/ds, and say what "
+    "it answered."
 )
 
 
