@@ -1,0 +1,422 @@
+"""``propose_staged_freerouting`` (issue 766), by real runs: the pinned Freerouting, KiCad's exporter and
+importer and ``kicad-cli`` DRC. Nothing stands in for the export, the router, the import or an open count; where a
+test breaks one step on purpose, it is to see a refusal fire.
+
+The board has six two-pad nets: GND is routed (a dogleg close to SIGA, class ``Wide``), SIGB has a stub (class
+``Mid``), and the pair rule ``Default``/``Wide`` 2 mm forces SIGA into a detour.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from kicad_tools.schema import PCB
+from kicad_tools.sexp import parse_string
+
+from boardproof import board_rules, kicad_cli, staged_routing, write_layer
+from boardproof.server import build_server
+from boardproof.toolsets import routing as routing_toolset
+from tests._fixture_copy import copy_fixture
+from tests.test_freerouting_sandbox import needs_freerouting
+from tests.test_pcbnew_specctra import _project_rule_changed, _rules_file_added, needs_kicad_python
+
+FIXTURES = Path(__file__).parent / "fixtures"
+NETS = {"VCC": ((5, 4), (35, 26)), "GND": ((5, 12.5), (35, 12.5)), "SIGA": ((5, 9), (35, 9)),
+        "SIGB": ((5, 16), (35, 16)), "SIGC": ((20, 3), (20, 27)), "SIGD": ((5, 21), (35, 21))}
+TRACKS = [((5, 12.5), (12, 10.8), "GND"), ((12, 10.8), (28, 10.8), "GND"), ((28, 10.8), (35, 12.5), "GND"),
+          ((5, 16), (15, 16), "SIGB")]
+TESTPOINT = "TestPoint:TestPoint_THTPad_1.5x1.5mm_Drill0.7mm"
+
+real = [needs_freerouting, needs_kicad_python]
+
+
+def _tool(name: str):
+    mcp = build_server()
+
+    async def load():
+        from mcp.client.client import Client
+
+        async with Client(mcp, mode="auto") as client:
+            await client.call_tool("load_toolset", {"name": "routing"})
+
+    asyncio.run(load())
+    return mcp._tool_manager.get_tool(name).fn
+
+
+def propose(pcb: Path, stages, **kwargs) -> dict:
+    return _tool("propose_staged_freerouting")(str(pcb), stages, timeout_seconds=120, **kwargs)
+
+
+def confirm(pcb: Path, result: dict, **kwargs) -> dict:
+    return _tool("confirm_route")(str(pcb), result["revision_token"], **kwargs)
+
+
+def _build(folder: Path) -> Path:
+    project = folder / "src"
+    project.mkdir()
+    pcb = project / "b.kicad_pcb"
+    board = PCB.create(width=40.0, height=30.0)
+    for i, (net, ends) in enumerate(NETS.items()):
+        for j, (x, y) in enumerate(ends):
+            board.add_footprint(TESTPOINT, f"TP{2 * i + j + 1}", x, y)
+            assert board.assign_net_to_footprint_pad(f"TP{2 * i + j + 1}", "1", net)
+    for start, end, net in TRACKS:
+        assert board.add_trace(start, end, width=0.25, layer="F.Cu", net=net)
+    write_layer.save_pcb(board, pcb)
+    shutil.copy(FIXTURES / "krt_stress_congestion.kicad_pro", pcb.with_suffix(".kicad_pro"))
+    proposal = board_rules.propose_board_rules(
+        pcb, netclasses=[{"name": "Wide", "clearance": 1.5, "nets": ["GND"], "priority": 1},
+                         {"name": "Mid", "clearance": 0.6, "nets": ["SIGB"], "priority": 2}],
+        pair_clearances=[{"a": "Wide", "b": "Default", "clearance": 2.0}], allow_loosen=True, allow_incoherent=True,
+        output_dir=folder / "rev")
+    assert proposal["status"] == "proposed", proposal
+    done = board_rules.confirm_board_rules(pcb, proposal["revision_token"], parity="not_applicable",
+                                           parity_reason="no schematic")
+    assert done["status"] == "applied", done
+    return Path(done["output_pcb"])
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory) -> Path:
+    return _build(tmp_path_factory.mktemp("staged"))
+
+
+@pytest.fixture
+def board(built, tmp_path) -> Path:
+    copy_fixture(built.parent, tmp_path / "proj")
+    return tmp_path / "proj" / built.name
+
+
+@pytest.fixture
+def smd_board(tmp_path) -> Path:
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        shutil.copy(FIXTURES / f"krt_stress_congestion{suffix}", tmp_path)
+    return tmp_path / "krt_stress_congestion.kicad_pcb"
+
+
+def _copper(pcb: Path):
+    return routing_toolset.raw_copper(write_layer.load(pcb))
+
+
+def _nets_of(copper) -> set[str]:
+    return {key[-1] for key in copper.elements()}
+
+
+def _drc(pcb: Path) -> dict:
+    kicad_cli.ensure_kicad_cli_on_path()
+    return kicad_cli.run_drc(pcb, refill_zones=True)
+
+
+def _clearance_findings(report: dict) -> list[dict]:
+    return [v for v in report["violations"] if v["type"] in staged_routing.CLEARANCE_TYPES]
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+# --- the acceptance items, by real runs -----------------------------------------------------------
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_two_stages_route_only_their_nets_keep_clearances_and_count_as_kicad_cli_does(board, tmp_path):
+    before, files = _copper(board), _files(board.parent)
+    result = propose(board, [["SIGA"], ["VCC", "SIGD"]])
+    assert result["status"] == "pending_confirmation", result
+    assert _files(board.parent) == files  # the proposal writes nothing
+    assert result["open_before"] == {"open_total": len(_drc(board)["unconnected_items"]),
+                                     "open_by_net": {n: 1 for n in ("SIGA", "SIGB", "SIGC", "SIGD", "VCC")}}
+    first, second = result["stages"]
+    assert first["open_by_net"] == {"SIGB": 1, "SIGC": 1, "SIGD": 1, "VCC": 1}
+    assert second["open_by_net"] == result["open_after"]["open_by_net"] == {"SIGB": 1, "SIGC": 1}
+
+    alone = tmp_path / "alone"
+    copy_fixture(board.parent, alone)
+    one = propose(alone / board.name, [["SIGA"]])
+    assert confirm(alone / board.name, one)["status"] == "confirmed"
+    assert _nets_of(_copper(alone / board.name) - before) == {"SIGA"}
+    assert len(_drc(alone / board.name)["unconnected_items"]) == first["open_total"] == 4
+
+    done = confirm(board, result)
+    assert done["status"] == "confirmed", done
+    added = _copper(board) - before
+    assert _nets_of(added) == {"SIGA", "VCC", "SIGD"}
+    assert not before - _copper(board)  # the routed GND and the SIGB stub are as they were
+    assert sum(added[k] for k in added if k[-1] == "SIGA") > 1  # the pair rule to skipped GND forced a detour
+    report = _drc(board)
+    assert _clearance_findings(report) == []
+    assert done["drc_after"]["unconnected_count"] == result["open_after"]["open_total"] \
+        == len(report["unconnected_items"]) == 2
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_split_that_loses_the_pair_rule_is_refused_by_drc(board, monkeypatch):
+    """The guard behind the DSN: the same run without the copied class_class rules violates, and is refused."""
+    split = staged_routing.split_classes
+
+    def without_copied_rules(text, targets):
+        out, ignored = split(text, targets)
+        return re.sub(r"\n    \(class_class \(classes .*", "", out), ignored
+
+    monkeypatch.setattr(staged_routing, "split_classes", without_copied_rules)
+    result = propose(board, [["SIGA"]])
+    assert (result["status"], result["code"], result["stage"]) == ("refused", "new_drc_violations", 1), result
+    assert {v["type"] for v in result["violations"]} == {"clearance"}
+    assert "revision_token" not in result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_stage_on_an_smd_board_adds_copper_only_on_its_nets(smd_board):
+    before = _copper(smd_board)
+    result = propose(smd_board, [["SIG1", "SIG2"]])
+    assert result["status"] == "pending_confirmation", result
+    assert result["stages"][0]["fanout_stage"].startswith("off")
+    assert confirm(smd_board, result, acknowledge_router_flags=True)["status"] == "confirmed"
+    assert _nets_of(_copper(smd_board) - before) == {"SIG1", "SIG2"}
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_the_fanout_stage_left_on_is_refused_because_it_routes_skipped_nets(smd_board, monkeypatch):
+    options = routing_toolset.freerouting_router_options
+
+    def fanout_stays_on(**kwargs):
+        return options(**{**kwargs, "fanout_enabled": None})
+
+    monkeypatch.setattr(routing_toolset, "freerouting_router_options", fanout_stays_on)
+    result = propose(smd_board, [["SIG1", "SIG2"]])
+    assert (result["status"], result["code"]) == ("refused", "copper_on_other_nets"), result
+    assert "GND" in result["reason"] or "VDD" in result["reason"]
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_routed_copy_that_lost_copper_is_refused(board, monkeypatch):
+    imported = routing_toolset.import_ses_with_kicad
+    monkeypatch.setattr(routing_toolset, "import_ses_with_kicad",
+                        lambda *a: {**imported(*a), "removed_copper": 1})
+    result = propose(board, [["SIGA"]])
+    assert (result["status"], result["code"]) == ("refused", "existing_copper_removed"), result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_flagged_stage_needs_the_acknowledgement_and_confirm_names_the_flag(board, monkeypatch):
+    monkeypatch.setattr(routing_toolset, "_freerouting_flags", lambda attempt: ["ses_import_incomplete"])
+    result = propose(board, [["SIGD"]])
+    assert result["requires_acknowledgement"] is True and result["router_flags"] == ["ses_import_incomplete"]
+    bytes_before = board.read_bytes()
+    refused = confirm(board, result)
+    assert refused["status"] == "refused" and board.read_bytes() == bytes_before, refused
+    done = confirm(board, result, acknowledge_router_flags=True)
+    assert done["router_flags_acknowledged"] == ["ses_import_incomplete"], done
+
+
+def _board_edited(pcb: Path) -> None:
+    board = write_layer.load_pcb(pcb)
+    assert board.add_trace((5, 27), (8, 27), width=0.25, layer="F.Cu", net="VCC")
+    write_layer.save_pcb(board, pcb)
+
+
+@needs_freerouting
+@needs_kicad_python
+@pytest.mark.parametrize("change", [_board_edited, _project_rule_changed, _rules_file_added],
+                         ids=["board", "project", "rules"])
+def test_a_file_changed_during_the_run_refuses_the_proposal(board, monkeypatch, change):
+    if change is _rules_file_added:
+        board.with_suffix(".kicad_dru").unlink()
+    run = routing_toolset.run_freerouting
+
+    def run_then_change(*args, **kwargs):
+        out = run(*args, **kwargs)
+        change(board)
+        return out
+
+    monkeypatch.setattr(routing_toolset, "run_freerouting", run_then_change)
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"]) == ("refused", "board_changed_during_routing"), result
+    assert "revision_token" not in result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_confirm_refuses_a_board_changed_since_the_staged_proposal(board):
+    result = propose(board, [["SIGD"]])
+    _board_edited(board)
+    bytes_before = board.read_bytes()
+    refused = confirm(board, result)
+    assert (refused["status"], refused["code"]) == ("refused", "board_changed_since_proposal"), refused
+    assert board.read_bytes() == bytes_before
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_rules_file_kicad_does_not_load_is_refused(board):
+    # a test-local .kicad_dru under tmp_path (CLAUDE.md P2): one defect makes KiCad drop every rule
+    rules = board.with_suffix(".kicad_dru")
+    rules.write_text(rules.read_text(encoding="utf-8") + '\n(rule broken (constraint nonsense (min 1mm)))\n',
+                     encoding="utf-8")
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"]) == ("refused", "rules_file_not_loaded"), result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_switched_off_clearance_check_is_refused_before_any_routing(board, monkeypatch):
+    run_drc = kicad_cli.run_drc
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: {
+        **run_drc(*a, **k), "ignored_checks": [{"key": "clearance"}]})
+    monkeypatch.setattr(routing_toolset, "run_freerouting", lambda *a, **k: pytest.fail("the router ran"))
+    result = propose(board, [["SIGD"]])
+    assert (result["status"], result["code"]) == ("refused", "clearance_not_checked"), result
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_an_open_smd_pad_inside_a_tracks_keepout_is_named_with_the_reason(tmp_path):
+    pcb = tmp_path / "k.kicad_pcb"
+    board = PCB.create(width=30.0, height=20.0)
+    for ref, x in (("R1", 5.0), ("R2", 25.0)):
+        board.add_footprint("Resistor_SMD:R_0805_2012Metric", ref, x, 10.0)
+        assert board.assign_net_to_footprint_pad(ref, "1", "SIG")
+    write_layer.save_pcb(board, pcb)
+    root = write_layer.load(pcb)
+    at = next(f for f in staged_routing.raw_geometry.read_footprints(root) if f.reference == "R1").pads[0].at_mm
+    board = write_layer.load_pcb(pcb)
+    x, y = at
+    points = " ".join(f"(xy {px} {py})" for px, py in
+                      ((x - 1.5, y - 1.5), (x + 1.5, y - 1.5), (x + 1.5, y + 1.5), (x - 1.5, y + 1.5)))
+    board._sexp.append(parse_string(
+        '(zone (net 0) (net_name "") (layer "F.Cu") (uuid "77777777-0000-4000-8000-000000000001") (hatch edge 0.5) '
+        "(connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks not_allowed) (vias not_allowed) "
+        "(pads allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) "
+        f"(thermal_bridge_width 0.5)) (polygon (pts {points})))"))
+    write_layer.save_pcb(board, pcb)
+    shutil.copy(FIXTURES / "krt_stress_congestion.kicad_pro", pcb.with_suffix(".kicad_pro"))
+
+    result = propose(pcb, [["SIG"]])
+    assert result["status"] == "pending_confirmation", result
+    assert result["open_after"]["open_by_net"] == {"SIG": 1}
+    (pad,) = result["open_pads_in_keepouts"]
+    assert (pad["pad"], pad["net"], pad["layer"]) == ("R1.1", "SIG", "F.Cu")
+    assert "forbids tracks" in pad["reason"]
+
+
+@needs_kicad_python
+def test_the_dsn_differs_from_kicads_export_only_in_the_classes(board, tmp_path):
+    pcb = write_layer.load_pcb(board)
+    pcb.add_footprint(TESTPOINT, "J-1", 30, 27)
+    assert pcb.assign_net_to_footprint_pad("J-1", "1", "SIGD")
+    write_layer.save_pcb(pcb, board)
+    export = routing_toolset.export_dsn_with_kicad(board, tmp_path / "dsn")
+    before = Path(export["dsn_path"]).read_text(encoding="utf-8")
+    after, ignored = staged_routing.split_classes(before, {"SIGA"})
+    assert '"J-1"-1' in before and '"J-1"-1' in after
+    head = before.index("(class ")
+    assert after[:head] == before[:head]  # nothing before the classes
+    tail = before.index("(wiring")
+    assert after.endswith(before[tail:])
+    assert ignored and all(name.startswith(staged_routing.SKIP_PREFIX) for name in ignored)
+    # every class keeps its rules, and each net is still in exactly one class
+    for net in NETS:
+        assert len(re.findall(rf"\(class \S+(?: \S+)*? {net}(?=[ \n])", after)) == 1, net
+    same, nothing = staged_routing.split_classes(before, set(NETS))
+    assert (same, nothing) == (before, [])
+
+
+@needs_freerouting
+@needs_kicad_python
+def test_a_run_reaches_no_server_even_with_no_proxy_naming_github(board, tmp_path, monkeypatch):
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "api.github.com,.github.com")
+    export = routing_toolset.export_dsn_with_kicad(board, tmp_path / "dsn")
+    run, output = subprocess.run, []
+
+    def logged(args, **kwargs):
+        args = [args[0], "-Djavax.net.debug=ssl:handshake", *args[1:]]
+        done = run(args, **kwargs)
+        output.append((done.stdout + done.stderr).decode("utf-8", "replace").lower())
+        return done
+
+    monkeypatch.setattr(routing_toolset.subprocess, "run", logged)
+    routing_toolset.run_freerouting(export["dsn_path"], tmp_path / "b.ses", max_passes=2, timeout=120)
+    assert "clienthello" not in output[-1]
+
+
+def test_the_offline_environment_drops_what_would_get_round_the_closed_proxy(monkeypatch):
+    for name, value in (("NO_PROXY", "x"), ("https_proxy", "http://p:1"), ("_JAVA_OPTIONS", "-Dhttps.proxyHost=p"),
+                        ("FREEROUTING__NETWORK__PROXY", "p"), ("JAVA_TOOL_OPTIONS", "-Xmx1g")):
+        monkeypatch.setenv(name, value)
+    with routing_toolset.offline_jvm() as (flags, env):
+        assert "-Dhttp.nonProxyHosts=" in flags and "-Dhttps.proxyHost=127.0.0.1" in flags
+        assert not {"NO_PROXY", "https_proxy", "_JAVA_OPTIONS", "FREEROUTING__NETWORK__PROXY"} & set(env)
+        assert env["JAVA_TOOL_OPTIONS"] == "-Xmx1g" and env["PATH"] == os.environ["PATH"]
+
+
+# --- refusals that need no run --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stages", [[], [[]], [["A", "A"]], [["A"], "B"], [[1]], "A"])
+def test_stages_that_are_not_lists_of_distinct_net_names_are_incomplete(stages, smd_board):
+    result = propose(smd_board, stages)
+    assert result["status"] == "incomplete" and "revision_token" not in result, result
+
+
+def test_a_project_without_a_project_file_is_refused(smd_board):
+    smd_board.with_suffix(".kicad_pro").unlink()
+    result = propose(smd_board, [["SIG1"]])
+    assert result["code"] == "project_file_missing", result
+
+
+DSN = """(pcb x (parser (string_quote ")) (network (net A (pins "J-1"-1)) (net "B b" (pins U-2))
+    (class kicad_default A "B b" (rule (clearance 200)))) (wiring))"""
+
+
+def test_split_reads_quoted_names_and_leaves_pin_references_as_written():
+    out, ignored = staged_routing.split_classes(DSN, {"A"})
+    assert ignored == ["boardproof_skip_0"]
+    assert '"J-1"-1' in out and '(class boardproof_skip_0 "B b"\n' in out and "(class kicad_default A\n" in out
+
+
+@pytest.mark.parametrize(("dsn", "targets", "said"), [
+    (DSN, {"C"}, "not in the DSN's network"),
+    (DSN.replace('A "B b" (rule', 'A (rule'), {"A"}, "not in exactly one DSN class"),
+    (DSN.replace("kicad_default", "boardproof_skip_9"), {"A"}, "not distinct"),
+    (DSN.replace("(wiring))", "(wiring)"), {"A"}, "ends inside"),
+    (DSN.replace("(class kicad_default", "(via_rule x) (class kicad_default"), {"A"}, "not read"),
+    (DSN.replace("(class kicad_default", "(class_class (classes a b c) (rule (clearance 1))) (class kicad_default"),
+     {"A"}, "class_class"),
+])
+def test_split_refuses_what_it_does_not_read(dsn, targets, said):
+    with pytest.raises(staged_routing.SplitRefused, match=said):
+        staged_routing.split_classes(dsn, targets)
+
+
+def test_only_the_splits_own_class_copies_can_be_ignored():
+    with pytest.raises(routing_toolset.FreeroutingError):
+        routing_toolset.freerouting_router_options(ignore_net_classes=["Power"])
+
+
+def test_a_report_without_ignored_checks_proves_no_clearance():
+    assert staged_routing.unchecked_clearances({}) == list(staged_routing.CLEARANCE_TYPES)
+    assert staged_routing.unchecked_clearances({"ignored_checks": []}) == []
+
+
+def test_new_problems_are_errors_and_any_new_clearance_finding():
+    def finding(kind, severity, text):
+        return {"type": kind, "severity": severity, "description": text, "items": [{"description": text, "pos": {}}]}
+
+    old = finding("clearance", "error", "old")
+    after = {"violations": [old, finding("clearance", "warning", "a"), finding("track_dangling", "warning", "b"),
+                            finding("starved_thermal", "error", "c")]}
+    assert [v["type"] for v in staged_routing.new_problems({"violations": [old]}, after)] \
+        == ["clearance", "starved_thermal"]

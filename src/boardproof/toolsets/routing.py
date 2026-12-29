@@ -327,6 +327,7 @@ import hashlib
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -341,7 +342,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, staged_routing, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1102,7 +1103,8 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
     (issue 747) sets ``usageAndDiagnosticData.disableAnalytics = true``, disabling analytics
     requests to ``api.freerouting.app`` (verified by JVM TLS handshake logging; SES output is
     unchanged). Freerouting 2.5.0 still runs an unconditional ``VersionChecker`` thread against
-    ``https://api.github.com/repos/freerouting/freerouting/releases/latest``. Both flags are
+    ``https://api.github.com/repos/freerouting/freerouting/releases/latest``; ``offline_jvm`` is what stops
+    that request, and ``run_freerouting`` and the availability probe use it. Both flags are
     fixed here, not levers of ``freerouting_router_options``, and set command-line values
     only: ``freerouting.json`` is never written."""
     return [
@@ -1110,6 +1112,26 @@ def freerouting_command(java: Path, jar: Path, sandbox: Path, *args: str) -> lis
         "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar", str(jar),
         f"--user_data_path={sandbox}", "--gui.enabled=false", "-da", *args,
     ]
+
+
+@contextmanager
+def offline_jvm():
+    """``(java_flags, env)`` under which a Freerouting process reaches no server (issue 766).
+
+    Freerouting 2.5.0 asks ``api.github.com`` for a newer release on every start and has no switch for that. An
+    HTTP proxy on a port that is bound here and never listens refuses the request. Freerouting copies
+    ``NO_PROXY`` over ``http.nonProxyHosts`` whatever the command line says, and ``_JAVA_OPTIONS`` overrides the
+    command line, so the child gets no ``*_PROXY`` variable, no ``_JAVA_OPTIONS`` that names a proxy and no
+    ``FREEROUTING__NETWORK__*`` setting."""
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        flags = [f"-D{scheme}.proxy{key}={value}" for scheme in ("http", "https")
+                 for key, value in (("Host", "127.0.0.1"), ("Port", port))]
+        env = {k: v for k, v in os.environ.items()
+               if not (k.upper().endswith("_PROXY") or k.upper().startswith("FREEROUTING__NETWORK")
+                       or (k.upper() == "_JAVA_OPTIONS" and "proxy" in v.lower()))}
+        yield [*flags, "-Dhttp.nonProxyHosts="], env
 
 
 def decode_jvm_output(data: bytes | None) -> str:
@@ -1124,8 +1146,10 @@ def decode_jvm_output(data: bytes | None) -> str:
 _NECK_WIDTH_UM_MAX = 1000
 
 
-def freerouting_router_options(*, fanout_enabled: Any = None, neck_width_um: Any = None) -> list[str]:
-    """The `--router.*` command-line options for the two protocol-6 levers, from a fixed allow-list.
+def freerouting_router_options(*, fanout_enabled: Any = None, neck_width_um: Any = None,
+                               ignore_net_classes: Any = None, automatic_neckdown: Any = None) -> list[str]:
+    """The `--router.*` command-line options for the two protocol-6 levers and the class copies of a staged
+    run (``staged_routing.split_classes``; only those names), from a fixed allow-list.
     Anything else raises `FreeroutingError` before a process starts."""
     options: list[str] = []
     if fanout_enabled is not None:
@@ -1139,6 +1163,16 @@ def freerouting_router_options(*, fanout_enabled: Any = None, neck_width_um: Any
             raise FreeroutingError(f"neck_width_um must be a whole number of um in 1..{_NECK_WIDTH_UM_MAX}, "
                                    f"not {neck_width_um!r}")
         options.append(f"--router.neck_width_um={neck_width_um}")
+    if ignore_net_classes:
+        own = re.compile(re.escape(staged_routing.SKIP_PREFIX) + r"\d+")
+        if not all(isinstance(n, str) and own.fullmatch(n) for n in ignore_net_classes):
+            raise FreeroutingError(f"ignore_net_classes takes only the split's class copies, not {ignore_net_classes!r}")
+        options.append(f"--router.autorouter.ignore_net_classes={','.join(ignore_net_classes)}")
+    if automatic_neckdown is not None:
+        if automatic_neckdown is not False:
+            raise FreeroutingError(f"automatic_neckdown must be None or False (the router's default is on), "
+                                   f"not {automatic_neckdown!r}")
+        options.append("--router.automatic_neckdown=false")
     return options
 
 
@@ -1172,10 +1206,12 @@ def run_freerouting(
     fanout_enabled: bool | None = None,
     neck_width_um: int | None = None,
     java_path: str | None = None,
+    ignore_net_classes: list[str] | None = None,
+    automatic_neckdown: bool | None = None,
 ) -> dict:
     """Run Freerouting without a window (``--gui.enabled=false``) and with usage analytics
-    disabled (``-da``, see ``freerouting_command``) as a local subprocess. Freerouting 2.5.0
-    still runs an unconditional ``VersionChecker`` against ``api.github.com``.
+    disabled (``-da``, see ``freerouting_command``) as a local subprocess. The version check Freerouting 2.5.0
+    makes against ``api.github.com`` is refused by a closed proxy port (``offline_jvm``).
 
     `-mt 1` is deliberate, not a default: Freerouting 2.3.0 itself warns
     "Multi-threaded route optimization is broken and it is known to
@@ -1197,7 +1233,9 @@ def run_freerouting(
     the protocol-6 levers of build ticket 109. They are built from `freerouting_router_options`,
     a fixed allow-list, into the command line; nothing writes `freerouting.json`.
     """
-    router_options = freerouting_router_options(fanout_enabled=fanout_enabled, neck_width_um=neck_width_um)
+    router_options = freerouting_router_options(fanout_enabled=fanout_enabled, neck_width_um=neck_width_um,
+                                                ignore_net_classes=ignore_net_classes,
+                                                automatic_neckdown=automatic_neckdown)
     java = find_java(java_path) if java_path else find_java()
     jar = find_freerouting_jar()
     dsn_path = Path(dsn_path).resolve()
@@ -1218,10 +1256,11 @@ def run_freerouting(
         options += ["-is", selection_strategy]
     options += router_options
     started = time.monotonic()
-    with freerouting_sandbox() as sandbox:
+    with freerouting_sandbox() as sandbox, offline_jvm() as (offline_flags, env):
         args = freerouting_command(java, jar, sandbox, *options)
+        args[1:1] = offline_flags
         try:
-            proc = subprocess.run(args, capture_output=True, check=False, timeout=timeout, cwd=sandbox)
+            proc = subprocess.run(args, capture_output=True, check=False, timeout=timeout, cwd=sandbox, env=env)
         except subprocess.TimeoutExpired as exc:
             timeout_error = FreeroutingTimeout(f"Freerouting timed out after {timeout}s: {exc}")
             timeout_error.timeout = timeout
@@ -2515,15 +2554,18 @@ def _register_proposal(
     router_flags: list[str] | None = None,
     *,
     expected_copper: list | None = None,
+    source_sha256: str | None = None,
 ) -> str:
     """Park a proposal behind a fresh revision token (shared by every backend).
     `router_flags` makes confirm_route refuse without an explicit acknowledgement;
     `expected_copper` (Freerouting, build ticket 46) is what confirm_route's self-check
-    compares the written board with."""
+    compares the written board with. With `source_sha256` (a staged proposal) confirm_route refuses a board
+    that changed since, and counts open items after a refill, as the stages did."""
     _evict_stale_pending_routes()
     token = checkpoint.register_token(uuid.uuid4().hex, "route", time.time, _PENDING_ROUTE_TTL_SECONDS)
     proposal = {"pcb_path": str(path), "trace_specs": trace_specs, "via_specs": via_specs,
-                "router_flags": list(router_flags or []), "expected_copper": expected_copper}
+                "router_flags": list(router_flags or []), "expected_copper": expected_copper,
+                "source_sha256": source_sha256}
     _PENDING_ROUTES[token] = (proposal, time.time() + _PENDING_ROUTE_TTL_SECONDS)
     return token
 
@@ -2537,6 +2579,8 @@ def _freerouting_attempt(
     optimization_strategy: str | None = None,
     selection_strategy: str | None = None,
     java_path: str | None = None,
+    ignore_net_classes: list[str] | None = None,
+    automatic_neckdown: bool | None = None,
 ) -> dict:
     """One Freerouting run on KiCad's DSN (``export_dsn_with_kicad``'s result), its SES
     imported by KiCad into a copy of the export's snapshot and diffed against it
@@ -2545,7 +2589,11 @@ def _freerouting_attempt(
     ses = attempt_dir / "board.ses"
     log = run_freerouting(export["dsn_path"], ses, max_passes=max_passes, timeout=timeout,
                           optimization_strategy=optimization_strategy, selection_strategy=selection_strategy,
-                          **({"java_path": java_path} if java_path else {}))
+                          **({"java_path": java_path} if java_path else {}),
+                          # the SMD fanout stage ignores the class filter (issue 766), so a split run has none
+                          **({"ignore_net_classes": ignore_net_classes, "fanout_enabled": False}
+                             if ignore_net_classes else {}),
+                          **({} if automatic_neckdown is None else {"automatic_neckdown": automatic_neckdown}))
     imported = import_ses_with_kicad(export, ses, attempt_dir / "routed")
     return {"freerouting_log": log, **imported}
 
@@ -2584,6 +2632,106 @@ def _freerouting_flags(attempt: dict) -> list[str]:
     if _is_count(counts["removed_copper"]) and counts["removed_copper"]:
         flags.append("existing_copper_removed")
     return flags
+
+
+def _stage_problem(stages: Any) -> str | None:
+    if not isinstance(stages, list) or not stages:
+        return "stages is a list of net-name lists, at least one"
+    for stage in stages:
+        if (not isinstance(stage, list) or not stage or not all(isinstance(n, str) and n for n in stage)
+                or len(set(stage)) != len(stage)):
+            return f"each stage is a list of distinct net names, at least one, not {stage!r}"
+    return None
+
+
+def _refused(code: str, reason: str, **extra: Any) -> dict:
+    return {"status": "refused", "ok": False, "code": code, "reason": reason, **extra}
+
+
+def _run_stages(path: Path, stages: list[list[str]], work: Path, *, max_passes: int, timeout: int,
+                java_path: str | None) -> dict:
+    """The stages one after another on a scratch copy of ``path``, each judged by ``kicad-cli`` DRC against the
+    starting board before the next; the proposal, or a refusal that names the stage. ``path`` is only read."""
+    from boardproof import dru
+
+    snapshot = snapshot_board(path, work / "snapshot")
+    scratch = _trial_copy(Path(snapshot["snapshot_pcb"]), work / "scratch")
+    kicad_cli.ensure_kicad_cli_on_path()
+    baseline = kicad_cli.run_drc(scratch, refill_zones=True)
+    if unchecked := staged_routing.unchecked_clearances(baseline):
+        return _refused("clearance_not_checked", f"DRC does not check {unchecked} on this project (or does not say), "
+                        "so kept clearances cannot be shown", stage=None)
+    report = staged_routing.open_counts(baseline, write_layer.load(scratch))
+    result: dict = {"open_before": report, "stages": []}
+    trace_specs: list[dict] = []
+    via_specs: list[dict] = []
+    expected_copper: list = []
+    flags: list[str] = []
+    for number, nets in enumerate(stages, start=1):
+        folder = work / f"stage{number}"
+        export = export_dsn_with_kicad(scratch, folder / "dsn")
+        dsn = Path(export["dsn_path"])
+        text, ignored = staged_routing.split_classes(dsn.read_bytes().decode("utf-8"), set(nets))
+        dsn.write_bytes(text.encode("utf-8"))
+        attempt = _freerouting_attempt(export, folder, max_passes=max_passes, timeout=timeout, java_path=java_path,
+                                       ignore_net_classes=ignored, automatic_neckdown=False)
+        if attempt["removed_copper"]:
+            return _refused("existing_copper_removed", f"stage {number}: the routed copy lost "
+                            f"{attempt['removed_copper']} piece(s) of copper the board already had", stage=number)
+        new = [*attempt["trace_specs"], *attempt["via_specs"]]
+        if other := sorted({str(spec["net"]) for spec in new} - set(nets)):
+            return _refused("copper_on_other_nets", f"stage {number}: the router added copper on net(s) the stage "
+                            f"does not name: {other}", stage=number)
+        _apply_specs(scratch, attempt["trace_specs"], attempt["via_specs"], expected_copper=attempt["expected_copper"])
+        after = kicad_cli.run_drc(scratch, refill_zones=True)
+        if problems := staged_routing.new_problems(baseline, after):
+            return _refused("new_drc_violations", f"stage {number}: kicad-cli DRC finds {len(problems)} violation(s) "
+                            "that the board did not have (errors, and clearance findings of any severity)",
+                            stage=number, violations=problems[:20], violation_count=len(problems))
+        trace_specs += attempt["trace_specs"]
+        via_specs += attempt["via_specs"]
+        expected_copper += attempt["expected_copper"]
+        flags += [f for f in _freerouting_flags(attempt) if f not in flags]
+        report = staged_routing.open_counts(after, write_layer.load(scratch))
+        result["stages"].append({"stage": number, "nets": nets, "trace_count": len(attempt["trace_specs"]),
+                                 "via_count": len(attempt["via_specs"]), **report, "ses_import": attempt["import"],
+                                 "fanout_stage": "off (it routes skipped nets too)" if ignored else "on",
+                                 "freerouting_log": attempt["freerouting_log"]})
+        if number == 1:
+            result.update(dsn_exporter=export["exporter"], pair_rules=export.get("pair_rules"),
+                          pair_rules_note=pair_rules_note(export.get("pair_rules")))
+
+    rules = Path(snapshot["snapshot_pcb"]).with_suffix(dru.DRU_SUFFIX)
+    if rules.is_file():  # one defect makes KiCad drop every rule, and DRC then proves nothing about them
+        probe = dru.load_probe(scratch, rules.read_bytes().decode("utf-8"), kicad_cli.run_drc)
+        if probe["loaded"] is not True:
+            return _refused("rules_file_not_loaded", f"kicad-cli is not shown to load {path.stem}{dru.DRU_SUFFIX} "
+                            f"({probe['reason']}), so its rules were not checked against the new copper", stage=None)
+    if _board_digest(path) != snapshot["source_sha256"]:
+        raise BoardChangedDuringRouting(f"{path} changed while it was being routed: route it again")
+
+    open_nets = {n for stage in stages for n in stage} & set(report["open_by_net"])
+    try:
+        result["open_pads_in_keepouts"] = staged_routing.pads_in_keepouts(write_layer.load(scratch), open_nets)
+    except Exception as exc:  # noqa: BLE001 - the answer says it was not checked, never that there is none
+        result["open_pads_in_keepouts"] = {"not_checked": str(exc)}
+    token = _register_proposal(path, trace_specs, via_specs, flags, expected_copper=expected_copper,
+                               source_sha256=snapshot["source_sha256"])
+    return {
+        "status": "pending_confirmation",
+        "revision_token": token,
+        "trace_count": len(trace_specs),
+        "via_count": len(via_specs),
+        **result,
+        "open_after": report,
+        "router_flags": flags,
+        "requires_acknowledgement": bool(flags),
+        "note": GATE_NOTE,
+        "warning": ("Autorouted output -- review before trusting. The open counts are kicad-cli DRC's unconnected "
+                    "items (zones refilled) of a scratch copy, not a verdict. Call confirm_route with this "
+                    "revision_token to apply it, then run verify_board on the board: only its PASS is a verdict. "
+                    "Zone refills and stitching vias are separate steps."),
+    }
 
 
 # What add_traces takes for a key the spec leaves out. They stay optional (issue 638): a track without a net is
@@ -3157,6 +3305,60 @@ def build(mcp: MCPServer) -> list[str]:
             result["zone_obstacle_warning"] = zone_obstacle_warning
         return result
 
+    def propose_staged_freerouting(pcb_path: str, stages: list[list[str]], max_passes: int = 10,
+                                   timeout_seconds: int = 300, java_path: str | None = None) -> dict:
+        """Route chosen nets with Freerouting in stages and PROPOSE the result; the board file is not
+        modified. `stages` is a list of net-name lists (exact board names), e.g.
+        `[["VCC", "GND"], ["SDA", "SCL"]]`: each stage routes only its own nets on a scratch copy that
+        holds the copper of the stages before it. Apply with confirm_route(pcb_path, revision_token),
+        which refuses if the board, project, rules or library table files changed since the proposal.
+
+        Every net stays in the DSN with its class clearance and the pair clearances of the managed
+        `.kicad_dru` block; the nets a stage does not name go into class copies the router skips, and the
+        SMD fanout stage is then off (it routes skipped nets too). Automatic neck-down is off in every stage
+        (its necks fall below a board's minimum width), so a pad the class width cannot enter stays open. Each stage is judged by kicad-cli DRC
+        with refilled zones: `status: refused` with no proposal if it adds copper on a net the stage does
+        not name, removes copper, or adds a violation the board did not have (any error, or a clearance,
+        short, crossing, hole or edge clearance finding of any severity), if the project switches such a
+        clearance check off, or if kicad-cli is not shown to load the `.kicad_dru`. A DSN form that
+        cannot be split, or a net that is not in the DSN, is `status: incomplete` naming it.
+
+        `open_before`, each stage's `open_total` / `open_by_net` and `open_after` are kicad-cli DRC's
+        unconnected items. `open_pads_in_keepouts` names SMD pads of still open nets that lie wholly
+        inside a rule area forbidding tracks. `pair_rules` names pairs and custom rules the router did
+        not get; each stage's `ses_import` counts what KiCad did not import. Router flags and
+        requirements (jar, Java 25, KiCad Python) are those of propose_route_with_freerouting;
+        `timeout_seconds` and `max_passes` apply to each stage.
+        """
+        path = Path(pcb_path)
+        if not path.is_file():
+            return _incomplete(f"file not found: {pcb_path}")
+        if problem := _stage_problem(stages):
+            return _incomplete(problem)
+        try:
+            board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
+        except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
+            return _incomplete(f"could not load board: {exc}")
+        if refused := rule_files.refusal(path, "autorouting"):
+            return refused
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                return _run_stages(path, stages, Path(tmp_dir), max_passes=max_passes, timeout=timeout_seconds,
+                                   java_path=java_path)
+            except BoardChangedDuringRouting as exc:
+                return _board_changed(exc)
+            except staged_routing.SplitRefused as exc:
+                return _incomplete(f"the stage's DSN could not be prepared: {exc}")
+            except KicadSpecctraError as exc:
+                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}")
+            except FreeroutingError as exc:
+                return _incomplete(f"Freerouting failed: {exc}")
+            except write_layer.WriteLayerError as exc:
+                return _incomplete(f"a stage's copper could not be written to the scratch copy: {exc}")
+            except (kicad_cli.KicadCliError, raw_geometry.RawGeometryError, UnicodeDecodeError, OSError) as exc:
+                return _incomplete(f"a stage could not be judged: {exc}")
+
     def confirm_route(pcb_path: str, revision_token: str, acknowledge_router_flags: bool = False) -> dict:
         """Apply a previously-proposed autoroute result. Consumes the
         token -- a second confirm with the same token fails rather than
@@ -3215,6 +3417,17 @@ def build(mcp: MCPServer) -> list[str]:
                 "router_flags": router_flags,
             }
 
+        source_sha256 = proposal.get("source_sha256")
+        if source_sha256:
+            try:
+                unchanged = _board_digest(Path(pcb_path)) == source_sha256
+            except OSError:
+                unchanged = False
+            if not unchanged:  # the stages' counts and checks were made on other files: the proposal is dropped
+                return {"status": "refused", "ok": False, "code": "board_changed_since_proposal",
+                        "reason": "the board, project, rules or library table files changed since the staged "
+                                  "proposal (or cannot be read): propose again"}
+
         try:
             before: Any = write_layer.load(pcb_path)
         except Exception as exc:  # noqa: BLE001 - kept for the net check, which then reports it unchecked
@@ -3235,7 +3448,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         try:
             kicad_cli.ensure_kicad_cli_on_path()
-            drc_report = kicad_cli.run_drc(pcb_path)
+            drc_report = kicad_cli.run_drc(pcb_path, **({"refill_zones": True} if source_sha256 else {}))
             drc_summary = {
                 "violation_count": len(drc_report.get("violations", [])),
                 "unconnected_count": len(drc_report.get("unconnected_items", [])),
@@ -3313,6 +3526,17 @@ def build(mcp: MCPServer) -> list[str]:
             "so an empty list proves nothing; only a verify_board PASS may be reported as routed or done."
         ),
         annotations=dict(_READ_ONLY_LOCAL),
+    )
+    mcp.add_tool(
+        propose_staged_freerouting,
+        description=(
+            "Route chosen nets with Freerouting in stages (stages = list of net-name lists) and propose the "
+            "result -- does not modify the board; apply with confirm_route. Each stage adds copper only on the "
+            "nets it names; kicad-cli DRC judges each stage and refuses new violations; open counts per stage "
+            "are kicad-cli's unconnected items. Only a verify_board PASS may be reported as routed or done. "
+            + rule_files.SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     )
     mcp.add_tool(
         propose_route_with_freerouting,
