@@ -568,6 +568,32 @@ def _unresolved_line(line: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _not_checked(lines: list[dict[str, Any]], include_stock: bool, index_reason: str | None) -> list[dict[str, str]]:
+    """Issue 799: the lines whose asked-for lookup gave no answer, with the reason. ``include_stock``: every line without a known
+    stock figure, also one without a number. ``index_reason``: why the local index did not answer for a line with a number."""
+    out = []
+    for line in lines:
+        why = []
+        if index_reason and line["lcsc_status"] == "ok":
+            why.append(f"stage and package: {index_reason}")
+        if include_stock and line["stock"]["status"] != "known":
+            why.append(f"stock: {line['stock']['reason']}")
+        if why:
+            out.append({"reference": line["reference"], "reason": "; ".join(why)})
+    return out
+
+
+def _incomplete_top(missed: list[dict[str, str]]) -> dict[str, Any]:
+    """The top of an answer with lines that were not checked (empty: nothing was missed)."""
+    if not missed:
+        return {"status": "ok", "ok": True}
+    counts: dict[str, int] = {}
+    for row in missed:
+        counts[row["reason"]] = counts.get(row["reason"], 0) + 1
+    return {"status": "incomplete", "ok": False, "parts_not_checked": missed,
+            "reason": f"{len(missed)} part(s) not checked: " + "; ".join(f"{why} ({n})" for why, n in counts.items())}
+
+
 def check_bom(
     sch_path: str, references: Any = None, root_sch: str | None = None, pcb_path: str | None = None,
     include_stock: bool = False, max_stock_lookups: int = DEFAULT_MAX_STOCK_LOOKUPS,
@@ -784,8 +810,9 @@ def check_bom(
         def count(sev: str) -> int:
             return sum(1 for ln in out_lines for f in ln["findings"] if f["severity"] == sev)
         info = jlc.index_info(loaded) if loaded is not None else None
+        index_reason = (tiers.get("reason") or "the local JLCPCB index could not be loaded") if index_unavailable else None
         return {
-            "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file),
+            **_incomplete_top(_not_checked(out_lines, include_stock, index_reason)), "written": False, "root": tree.rel(root_file),
             "selected_by": "references" if wanted is not None else "all",
             "placed_symbols": placed, "lines": out_lines, "line_count": len(out_lines),
             "has_errors": bool(errors), "error_count": count("error"), "error_references": errors,

@@ -440,6 +440,9 @@ def build(mcp: MCPServer) -> list[str]:
             # Surfaced, not folded into `status`: an unindexed part is a gap
             # in JLCPCB tier coverage, not a failure of the search itself.
             response["jlcpcb_lookup"] = jlcpcb_report
+            if jlcpcb_report["status"] == "unavailable":  # issue 799: that lookup did not run
+                response["status"] = "incomplete"
+                response["reason"] = f"the JLCPCB tier of {len(page)} part(s) was not looked up: {jlcpcb_report['reason']}"
 
         serialized_len = len(str(response))
         if serialized_len > CHARACTER_LIMIT:
@@ -648,6 +651,12 @@ def build(mcp: MCPServer) -> list[str]:
         often fails; then stock is unknown with provider_errors, not zero, and after 3 failed searches in
         a row the rest are not queried. Without include_stock no network call is made and stock is unknown.
 
+        The top says status incomplete and ok false when a lookup that was asked for gave no answer: with
+        include_stock=true every line without a known stock figure (every provider failed, none registered, over
+        max_stock_lookups, no figure returned, no usable LCSC number), and in any call a line with a number when
+        the local index cannot be read. parts_not_checked names each with its reason, reason counts them; the
+        lines stay. Never report such parts as checked. Otherwise status is ok, which says nothing about findings.
+
         This reports; unknown means no data, and a result with no error line is not a statement that
         the BOM can be built. Refusals: invalid_spec, file_not_found, parent_not_in_tree, root_not_found,
         sheet_tree_incomplete, pcb_unreadable.
@@ -843,6 +852,7 @@ def build(mcp: MCPServer) -> list[str]:
             "(every provider failed or none is registered: zero items says nothing "
             "about whether the part exists). On partial or provider_error the result "
             "names a fallback (lookup_jlcpcb_part_tiers, the local JLCPCB tier index). "
+            "status is incomplete when the local tier index could not be read, so the tier of no item was looked up. "
             "Items are stamped with the JLCPCB tier from that index; jlcpcb_lookup.index "
             "names the index used (commit, date or a note that none is recorded, part count), "
             "the same block lookup_jlcpcb_part_tiers returns."
@@ -1029,6 +1039,9 @@ def build(mcp: MCPServer) -> list[str]:
             "Offline: stage and package fit use only the shipped index; a part that is not in it has "
             "stage unknown (not Extended) and fit unknown. Fit compares package family, pin count and imperial passive size only; "
             "wide, exposed-pad and connector packages come back unknown. It does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match). "
+            "status is incomplete (ok false), with parts_not_checked and reason, when a lookup that was asked for gave no "
+            "answer (with include_stock=true any line without a known stock figure; the local index unreadable): never "
+            "report those parts as checked. "
             "A part number field (MPN, Part and aliases) proven to name another part than the LCSC number is an ERROR line; "
             "a difference that is not proven, or no catalogue part number, is unknown, and a generic Part value is not judged. A lcsc.com "
             "Datasheet link with another C-number, and (with pcb_path) disagreeing alias fields on a board footprint, are "

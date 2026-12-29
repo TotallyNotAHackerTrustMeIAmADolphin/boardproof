@@ -962,3 +962,26 @@ def test_an_unrecognised_voltage_net_is_never_waved_through_as_not_applicable(mo
     item = poc._decoupling(Path("b.kicad_pcb"), None, "no capacitors needed")
     assert item["state"] == "incomplete" and item["unrecognised_voltage_nets"] == ["+5V_ESP"]
     assert "+5V_ESP" in item["reasons"][0] and "power_nets" in item["reasons"][0]
+
+
+@pytest.mark.parametrize("status", ["ok", "partial"])
+def test_the_order_files_item_names_override_numbers_and_parts_in_one_file_only(status):
+    """Issue 799."""
+    export = {"status": status, "lcsc_from_overrides": [{"reference": "R1", "override": "C2", "schematic": ""}],
+              "cpl_not_in_bom": ["D1", ""], "bom_not_in_cpl": ["J1"]}
+    reasons = poc._order_files(export, {"files": {}, "problems": []})["reasons"]
+    for ending in ("(lcsc_from_overrides): R1", "(cpl_not_in_bom): D1, (none)", "(bom_not_in_cpl): J1"):
+        assert any(r.endswith(ending) for r in reasons), (ending, reasons)
+
+
+def test_the_bom_item_is_incomplete_when_the_parts_index_cannot_be_read(tmp_path, monkeypatch):
+    """Issue 799."""
+    from boardproof.sourcing import jlcpcb_basic as jlc
+
+    pcb = _project(tmp_path)
+    root = pcb.with_suffix(".kicad_sch")
+    real = poc.bom_lcsc.check_bom
+    monkeypatch.setattr(poc.bom_lcsc, "check_bom",
+                        lambda *a, **k: {**real(*a, **k), "status": "incomplete", "ok": False, "reason": "1 part(s) not checked: no index"})
+    item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
+    assert item["state"] == "incomplete" and "1 part(s) not checked: no index" in item["reasons"] and "line_count" in item

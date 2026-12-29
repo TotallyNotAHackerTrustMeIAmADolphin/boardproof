@@ -133,8 +133,9 @@ def export_manufacturing_package(
     point of the footprint to place, [x, y] in mm from its origin in the
     footprint editor's frame, in place of KiCad's position or the pad centre
     (issue 705). `subtract_soldermask` is kicad-cli's --subtract-soldermask.
-    Parts without a part number, parts left out, uncorrected rotations and
-    parts not at KiCad's position are listed in the result.
+    Parts without a part number, parts left out, uncorrected rotations,
+    parts not at KiCad's position, numbers taken from `lcsc_overrides` and parts
+    in only one of BOM and CPL are listed in the result.
     """
     from kicad_tools.export import AssemblyConfig, AssemblyPackage
 
@@ -226,9 +227,21 @@ def export_manufacturing_package(
     if formulas:
         response["spreadsheet_formula_values"] = formulas
         response["spreadsheet_formula_note"] = fab_assembly.FORMULA_NOTE
+    if warnings := _export_warnings(response):
+        response["warnings"] = warnings
     if errors:
         response["errors"] = errors
     return response
+
+
+def _export_warnings(response: dict[str, Any]) -> list[str]:
+    """Issue 799: sentences that name what an order from these files would not show by itself."""
+    overridden = [row["reference"] for row in response.get("lcsc_from_overrides", [])]
+    return [f"{len(names)} {what}: {', '.join(n or '(none)' for n in names)}" for names, what in (
+        (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)"),
+        (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM"),
+        (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file"),
+    ) if names]
 
 
 def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_soldermask: bool) -> Path:
@@ -368,6 +381,7 @@ def _bom_from_root(
         pass
 
     replaced: list[dict[str, str]] = []
+    in_schematic = {i.reference: i.lcsc for i in items}
     for item in items:
         number = overrides.get(item.reference)
         if number:
@@ -375,6 +389,9 @@ def _bom_from_root(
                 replaced.append({"reference": item.reference, "schematic": item.lcsc, "override": number})
             item.lcsc = number
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
+    # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
+    from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
+                     for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
     groups = fab_assembly.part_groups(listed)
     try:
         text, added = fab_assembly.bom_csv(groups, fab_family)
@@ -396,6 +413,7 @@ def _bom_from_root(
     for key, value in (
         ("lcsc_overrides_unmatched", unmatched),
         ("lcsc_overrides_replaced", replaced),
+        ("lcsc_from_overrides", from_override),
         ("bom_columns_added", added),
         ("part_number_conflicts", fab_assembly.part_number_conflicts(groups)),
     ):
@@ -885,7 +903,9 @@ def build(mcp: MCPServer) -> list[str]:
             "targeting a manufacturer's expected format (default 'jlcpcb', which produces "
             "JLCPCB's BOM/CPL CSV columns, with MPN and Manufacturer columns added when a part has an MPN). Pass 'lcsc_overrides' (ref -> LCSC "
             "part number, from this project's own sourcing pipeline) to populate the BOM's LCSC "
-            "column. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
+            "column; lcsc_from_overrides names every part whose BOM number is not the schematic's. warnings names those "
+            "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
+            "can be meant); report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
             "its own row and is listed. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "

@@ -343,7 +343,7 @@ def test_every_provider_failing_is_unknown_stock_not_zero_and_the_search_stops(p
     assert sum(s["status"] == "not_queried" for s in stocks) == 2
     assert all(s["provider_errors"] == boom for s in stocks if s["status"] == "unknown")
     assert not any(f["code"] == "out_of_stock" for r in rows.values() for f in r["findings"])
-    assert result["ok"] is True and result["has_errors"] is False
+    assert (result["status"], result["ok"], result["has_errors"]) == ("incomplete", False, False)
 
 
 def test_a_success_resets_the_failure_stop(project, tools) -> None:
@@ -381,7 +381,8 @@ def test_a_missing_index_makes_every_stage_unknown_and_says_why(project, tools, 
     monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
     result = bom_lcsc.check_bom(str(project), references=["R10"])
     line = result["lines"][0]
-    assert result["ok"] is True and line["stage"] == "unknown" and line["stage_reason"] and "index" in line["stage_reason"].lower()
+    assert result["status"] == "incomplete" and "index is missing or unreadable" in result["reason"]
+    assert line["stage"] == "unknown" and line["stage_reason"] and "index" in line["stage_reason"].lower()
     assert "could not be loaded" in result["data"]["stage_and_package"] and result["data"]["index"] is None
 
 
@@ -766,3 +767,32 @@ def test_the_same_bad_value_on_every_unit_is_one_warning_not_one_per_unit(projec
     line = _units_with(project, tools, monkeypatch, [both, both])
     ignored = _ignored(line)
     assert len(ignored) == 1 and ignored[0]["message"].count("LCSC Part=C12x") == 1
+
+
+# ---------------------------------------------------------------------------- issue 799: a lookup without an answer is not ok
+
+
+_DOWN = [{"provider": "other", "error": "code=500"}]
+
+
+@pytest.mark.parametrize("answer,status", [
+    (lambda q: ([], _DOWN * 2), "incomplete"),  # no provider answers
+    (lambda q: ([], _DOWN), "incomplete"),  # one of two answers, without the part
+    (lambda q: ([_part(q, 7)], _DOWN), "ok"),  # one of two answers, with the stock
+    (lambda q: ([_part(q, 7)], []), "ok"),  # all answer
+], ids=["none", "one_without_the_part", "one_with_the_part", "all"])
+def test_a_stock_lookup_without_an_answer_makes_the_top_incomplete(project, tools, answer, status) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    result = bom_lcsc.check_bom(str(project), references=["R10"], include_stock=True, registry=_Registry(answer, providers=2))
+    assert (result["status"], result["ok"]) == (status, status == "ok"), result
+    missed = [] if status == "ok" else ["R10"]
+    assert [p["reference"] for p in result.get("parts_not_checked", [])] == missed
+    if missed:
+        assert result["reason"].startswith("1 part(s) not checked") and result["parts_not_checked"][0]["reason"] in result["reason"]
+
+
+def test_a_part_without_a_number_is_not_checked_only_when_stock_is_asked(project, tools) -> None:
+    reg = _Registry(lambda q: ([_part(q, 7)], []))
+    asked = bom_lcsc.check_bom(str(project), references=["R32"], include_stock=True, registry=reg)
+    assert asked["status"] == "incomplete" and "no usable LCSC number" in asked["reason"]
+    assert bom_lcsc.check_bom(str(project), references=["R32"])["status"] == "ok"
