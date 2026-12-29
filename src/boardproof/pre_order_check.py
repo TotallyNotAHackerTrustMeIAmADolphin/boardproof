@@ -41,7 +41,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
@@ -114,7 +114,9 @@ def _with(item: dict[str, Any], parts: list[tuple[str, str]]) -> dict[str, Any]:
 
 def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     verdict = result.get("verdict")
-    shown = {"verdict": verdict, "verify_board": gate.shape_for_display(result, detail=detail)}
+    # tell_the_owner stands once, at the top of the answer
+    listed = {k: v for k, v in result.items() if k != owner_report.KEY}
+    shown = {"verdict": verdict, "verify_board": gate.shape_for_display(listed, detail=detail)}
     if verdict == "PASS":
         parts = []
         if result.get("warnings"):
@@ -412,6 +414,7 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         parts.append(("incomplete", "the verify_board run is missing or has incomplete_reasons: that it lists no copper_edge_clearance finding shows nothing"))
     layers, copper, config = choice()
     compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board)
+    close: list[dict] = []
     row = next((f for f in compared.get("findings") or [] if f["rule"] == "edge_clearance_mm"), None)
     rule = {k: row[k] for k in ("verdict", "board_value_mm", "board_value_source", "fab_floor_mm", "fab_floor_source")} if row else None
     if rule is None:
@@ -423,7 +426,16 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         parts.append(("incomplete", f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}"))
     elif compared["board_rules_status"] != "complete":
         parts.append(("incomplete", f"not all of the board's own rules are known: {'; '.join(compared['board_rules_warnings'])}"))
-    return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail))
+    if rule and rule["fab_floor_mm"] is not None:  # issue 803: measured on the file's own copper, whatever the board's rule says
+        measured = _once("copper_near", lambda: copper_edge.find_copper_near_edge(pcb, rule["fab_floor_mm"], root=board))
+        close = measured["findings"]
+        if measured["status"] != "complete":
+            parts.append(("incomplete", str(measured.get("reason"))))
+        elif close:
+            parts.append(("findings", f"{len(close)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "
+                                      f"the closest {close[0]['distance_mm']} mm (copper_near_edge)"))
+    return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail),
+                   **listing("copper_near_edge", close, detail))
 
 
 # --------------------------------------------------------------------------- the revision
@@ -1089,6 +1101,7 @@ def run_pre_order_check(
     states = {name: item["state"] for name, item in items.items()}
     result: dict[str, Any] = {
         "status": worst(list(states.values())),
+        owner_report.KEY: _guarded_owner(graded, items, pcb, manufacturer, layer_count, copper_weight_oz, config_id),
         "states": states,
         "note": NOTE,
         "output_dir": str(out),
@@ -1100,6 +1113,16 @@ def run_pre_order_check(
     if unchanged and graded.get("verdict"):  # popped by gate_state.attach_gate_field, which records the run
         result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": before[0][0], "project_sha": before[0][1]}
     return result
+
+
+def _guarded_owner(graded: dict, items: dict, pcb: Path, manufacturer: str, layer_count: int | None,
+                   copper_weight_oz: float | None, config_id: str | None) -> dict[str, Any]:
+    try:
+        return owner_report.for_pre_order(
+            graded, items, pcb, manufacturer, lambda root: _fab_choice(root, layer_count, copper_weight_oz, config_id))
+    except Exception as exc:  # noqa: BLE001 - said, never at the cost of the items
+        return owner_report.section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}: "
+                                     f"{exc}): read the items before the board is ordered."])
 
 
 def tool_answer(complete: dict[str, Any], *, detail: bool, project: Path) -> dict[str, Any]:

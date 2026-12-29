@@ -8,7 +8,7 @@ cannot be read is said as ``not_read`` or ``partly_read``, never as an empty lis
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from boardproof import write_layer
 
@@ -51,13 +51,20 @@ def _duplicate_tracks(board: _Board) -> tuple[list[dict], list[dict]]:
              **({"not_merged": d["not_merged"]} if "not_merged" in d else {})} for d in rows], []
 
 
-KINDS: tuple[tuple[str, str, Callable[[_Board], tuple[list[dict], list[dict]]]], ...] = (
-    ("collinear_joint", "propose_track_cleanup", _collinear_joints),
-    ("duplicate_track", "propose_track_cleanup", _duplicate_tracks),
+class Kind(NamedTuple):
+    name: str
+    tool: str
+    reader: Callable[[_Board], tuple[list[dict], list[dict]]]
+    consequence: str | None  # for the owner, before ordering (``owner_report``); None: only cosmetic
+
+
+KINDS: tuple[Kind, ...] = (
+    Kind("collinear_joint", "propose_track_cleanup", _collinear_joints, None),
+    Kind("duplicate_track", "propose_track_cleanup", _duplicate_tracks, None),
 )
 
 
-def _row(board: _Board, kind: str, tool: str, reader: Callable) -> dict:
+def _row(board: _Board, kind: str, tool: str, reader: Callable, _consequence: str | None) -> dict:
     try:
         places, unproven = reader(board)
     except Exception as exc:  # noqa: BLE001 - said as not read, never as none and never at the cost of the verdict

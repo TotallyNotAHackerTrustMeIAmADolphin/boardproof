@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from shapely import LineString, Point, Polygon
-from shapely.ops import polygonize_full, unary_union
+from shapely.ops import nearest_points, polygonize_full, unary_union
+from shapely.prepared import prep
 
 from boardproof import footprint_silk, placement_anchor, raw_geometry, silk_overlap, write_layer
 
@@ -49,6 +50,7 @@ def _pt(node: Any, what: str) -> tuple[float, float]:
 
 def _copper(root: Any) -> list[dict]:
     items = []
+    table = raw_geometry.net_table(root)
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
@@ -65,7 +67,8 @@ def _copper(root: Any) -> list[dict]:
                 pts = footprint_silk._three_point_arc(pts[0], _pt(node.find("mid"), what), pts[1])
             w = raw_geometry.num(node.find("width").values[0], f"{what} width")
             geom, layers = LineString(pts).buffer(w / 2), [str(node.find("layer").values[0])]
-        items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom})
+        items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom, "node": node,
+                      "table": table})
     namesakes = placement_anchor.namesakes(root)
     for node, fp in zip(raw_geometry._children(root, "footprint"), raw_geometry.read_footprints(root), strict=True):
         which = {"which": [namesakes[id(node)]]} if id(node) in namesakes else {}
@@ -94,7 +97,7 @@ def _copper(root: Any) -> list[dict]:
             for c in contour.items:
                 pts += footprint_silk._three_point_arc(c.start, c.mid, c.end) if isinstance(c, raw_geometry.Arc) else [c]
             items.append({"kind": "zone_fill", "item": uid, "layer": str(fill.find("layer").values[0]),
-                          "footprint": None, "geom": Polygon(pts).buffer(0)})
+                          "footprint": None, "geom": Polygon(pts).buffer(0), "node": zone, "table": table})
     return items
 
 
@@ -123,3 +126,46 @@ def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
                          "position_mm": [round(p.x, 6), round(p.y, 6)], **it.get("which", {})})
     findings.sort(key=lambda f: (f["kind"], f["footprint"] or "", f["item"]))
     return {"status": "complete", "finding_count": len(findings), "findings": findings}
+
+
+def _unmeasured_copper(root: Any) -> list[str]:
+    """The copper drawings and texts, which this module does not measure."""
+    found = []
+    for holder in [root, *raw_geometry._children(root, "footprint")]:
+        for node in holder.children:
+            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension")):
+                continue
+            layers = [v for name in ("layer", "layers") if (c := raw_geometry.child(node, name)) is not None for v in c.values]
+            hidden = (h := raw_geometry.child(node, "hide")) is not None and h.values[:1] != ["no"]
+            if not hidden and any(str(v).endswith(".Cu") for v in layers):
+                found.append(node.name)
+    return found
+
+
+def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:
+    """The copper (tracks, vias, pads, zone fill as STORED in the file) that is closer than ``limit_mm`` to the Edge.Cuts
+    outline or its cut-outs, or past it: one finding per item and filled polygon with ``distance_mm`` (0 when it reaches
+    the outline) and ``net`` (tracks, vias, zone fill). ``status`` incomplete: nothing could be read. ``not_measured``:
+    copper drawings and texts, which are not measured."""
+    try:
+        root = write_layer.load(pcb_path) if root is None else root
+        area = _board_area(root)
+        items = _copper(root)
+        far = prep(area.buffer(-(limit_mm - _SLACK)))  # copper wholly in here is at least the limit away
+        outline = area.boundary
+        findings = []
+        for it in items:
+            if it["geom"].is_empty or far.contains(it["geom"]):
+                continue
+            distance = it["geom"].distance(outline) if area.contains(it["geom"]) else 0.0
+            if distance >= limit_mm - _SLACK:
+                continue
+            p = nearest_points(it["geom"], outline)[0]
+            findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
+                             "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
+                             "distance_mm": round(distance, 4), "position_mm": [round(p.x, 4), round(p.y, 4)]})
+        findings.sort(key=lambda f: (f["distance_mm"], f["kind"], f["item"]))
+        unmeasured = _unmeasured_copper(root)
+    except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
+        return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
+    return {"status": "complete", "finding_count": len(findings), "findings": findings, "not_measured": len(unmeasured)}

@@ -518,6 +518,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         description=(
             "The checks before a board is ordered, in one call; no design file of the project is written, the fresh order files go to "
             "output_dir (a new or empty folder outside the project). " + kicad_cli.PRL_SENTENCE + " "
+            "tell_the_owner, near the top, is what the owner has to be told before the board is ordered, one sentence per entry: "
+            "pass on every entry; an empty or short list never means ready to order. "
             "Items: board_gate (a full verify_board run with your "
             "parity, parity_reason, baseline_path from pin_rule_baseline, and time_limit_s; only its PASS counts for the board), "
             "schematic_check (check_project: connectivity and ERC of the sheet tree; an ERC check that reports errors and is switched off makes it incomplete), "
@@ -527,7 +529,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "texts below the manufacturer's text height or stroke), decoupling_distance (check_decoupling_placement; name "
             "further supply nets in power_nets; not_decoupling ({capacitor: what it belongs to}, for example the input capacitors of a "
             "half bridge) lists those capacitors as left out instead of judging them, and then every IC supply pin on their nets must "
-            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), copper_to_edge (copper past the outline, KiCad's edge clearance findings, the "
+            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), copper_to_edge (copper past the outline, stored copper closer to it than the fab's figure, KiCad's edge clearance findings, the "
             "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
             "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
             "Gerber zip with drill files, BOM, CPL; lcsc_overrides, rotation_corrections, position_offsets and subtract_soldermask as there), order_files_match "

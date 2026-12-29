@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, own_warnings, raw_geometry, rule_files, rule_loosening,
+    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, owner_report, own_warnings, raw_geometry, rule_files, rule_loosening,
     schematic_parity, write_layer,
 )
 from boardproof.drc_limits import truncated_codes as _truncated_codes
@@ -1922,7 +1922,7 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
     cut: the verdict was decided on the complete lists. Without ``detail`` the under-width items are grouped too
     (``_group_under_width``). Errors and unconnected are not shortened here; the size limit of the whole answer is
     ``tool_answer``'s."""
-    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin", own_warnings.KEY) if k in result}
+    head = {k: result[k] for k in ("verdict", owner_report.KEY, "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin", own_warnings.KEY) if k in result}
     if not detail and own_warnings.KEY in head:
         head[own_warnings.KEY] = own_warnings.shorten(head[own_warnings.KEY])
     rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
@@ -2020,7 +2020,17 @@ def verify_board(
     with ThreadPoolExecutor(max_workers=1) as side:
         own = side.submit(own_warnings.read, pcb_path)
         result = _graded(pcb_path, parity, parity_reason, baseline, drc, refill, progress, time_limit_s, baseline_path)
-    return result | {own_warnings.KEY: own.result()}
+    result |= {own_warnings.KEY: own.result()}
+    return result | {owner_report.KEY: _owner_section(result, pcb_path)}
+
+
+def _owner_section(result: dict[str, Any], pcb_path: str | Path) -> dict[str, Any]:
+    """``owner_report.for_gate``: after the verdict, and never an input of it (issue 803)."""
+    try:
+        return owner_report.for_gate(result, pcb_path)
+    except Exception as exc:  # noqa: BLE001 - said, never at the cost of the verdict
+        return owner_report.section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}: "
+                                     f"{exc}): read the whole answer before the board is ordered."])
 
 
 def _graded(

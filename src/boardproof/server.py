@@ -94,6 +94,10 @@ def build_server() -> MCPServer:
         error or open item only that run shows carries stored_fill_only and makes the verdict FAIL) and returns PASS, FAIL or INCOMPLETE with the per-net unconnected list
         and the violation list. Only a PASS may be reported as routed or done.
 
+        tell_the_owner, near the top, is what the owner has to be told before the board is ordered, one sentence per entry: pass
+        on every entry. It changes no verdict, and an empty or short list never means ready to order. It compares with JLCPCB's
+        limits, also measuring the copper stored in the file against the fab's copper to edge figure.
+
         Size: the answer stays under 40,000 characters of indented JSON. counts holds the number of items of each list (null
         where nothing was read, never "none"). When anything is left out, truncated names each cut list with its count and
         full_lists.path names a JSON file, outside the project, with the COMPLETE answer as detail=true gives it (the newest 20

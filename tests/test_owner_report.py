@@ -1,0 +1,208 @@
+"""Issue 803: ``tell_the_owner``, what the owner has to be told before a board is ordered, and copper near the board edge.
+
+The board with every kind of finding is the ``verify_pass_base`` fixture, changed through the write layer and graded by the
+real ``kicad-cli``. Only the tests of how many findings are put into sentences build the result by hand.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from kicad_tools.sexp import parse_string
+
+from boardproof import copper_edge, output_detail, own_warnings, owner_report, verify_board, write_layer
+from boardproof import pre_order_check as poc
+from tests.test_pre_order_check import _baseline, _project, _set_project
+from tests.test_silk_overlap import _board, _uid
+
+
+def _text(section: dict) -> str:
+    assert section["count"] == len(section["entries"]) and section["note"] == owner_report.NOTE
+    return "\n".join(section["entries"])
+
+
+def _one(section: dict, *words: str) -> str:
+    found = [e for e in section["entries"] if all(w in e for w in words)]
+    assert len(found) == 1, f"{words}: {_text(section)}"
+    return found[0]
+
+
+# --------------------------------------------------------------------------- the copper near the edge
+
+
+def _zone(x: float, layer: str = "F.Cu", name: str = "z1") -> str:
+    """A zone of net +5V whose stored fill reaches ``x``; the outline of ``_board`` ends at x = 161."""
+    pts = f"(pts (xy 155 80) (xy {x} 80) (xy {x} 84) (xy 155 84))"
+    return (f'(zone (net "+5V") (layer "{layer}") (uuid "{_uid(name)}") (hatch edge 0.5) (connect_pads (clearance 0.5))'
+            f' (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon {pts})'
+            f' (filled_polygon (layer "{layer}") {pts}))')
+
+
+def _edge_board(tmp_path: Path, name: str, items: list[str]) -> Path:
+    pcb = _board(tmp_path, name, [])
+    root = write_layer.load(pcb)
+    for text in items:
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+    return pcb
+
+
+def test_a_zone_fill_close_to_the_edge_is_found_with_its_net_and_distance_and_a_far_one_is_not(tmp_path: Path) -> None:
+    near = copper_edge.find_copper_near_edge(_edge_board(tmp_path, "near", [_zone(160.99)]), 0.2)
+    [found] = near["findings"]
+    assert near["status"] == "complete" and (found["kind"], found["net"], found["layer"]) == ("zone_fill", "+5V", "F.Cu")
+    assert found["distance_mm"] == 0.01 and found["position_mm"][0] == 160.99
+    assert copper_edge.find_copper_near_edge(_edge_board(tmp_path, "far", [_zone(160.8)]), 0.2)["findings"] == []
+    [out] = copper_edge.find_copper_near_edge(_edge_board(tmp_path, "out", [_zone(162)]), 0.2)["findings"]
+    assert out["distance_mm"] == 0.0
+
+
+def test_an_outline_that_cannot_be_read_is_never_no_copper_near_the_edge(tmp_path: Path) -> None:
+    pcb = _edge_board(tmp_path, "open", [_zone(160.99)])
+    root = write_layer.load(pcb)
+    for node in [c for c in root.children if not c.is_atom and c.name.startswith("gr_")]:
+        root.remove(node)
+    write_layer.save(root, pcb)
+    assert copper_edge.find_copper_near_edge(pcb, 0.2)["status"] == "incomplete"
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    _one(said, "Could not be checked: copper near the board edge")
+
+
+def test_the_list_and_the_pre_order_item_name_the_fill_that_the_boards_own_rule_lets_pass(tmp_path: Path) -> None:
+    pcb = _edge_board(tmp_path, "rule", [_zone(160.99)])
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    entry = _one(said, "closer to the board edge")
+    assert "JLCPCB's 0.2 mm" in entry and "zone_fill of net +5V on F.Cu" in entry and "0.01 mm" in entry
+    graded = {"verdict": "PASS", "violations": [], "incomplete_reasons": []}
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
+    assert item["state"] == "findings" and item["copper_near_edge_count"] == 1, item
+    assert any("closest 0.01 mm" in r for r in item["reasons"]), item["reasons"]
+
+
+# --------------------------------------------------------------------------- a board with every kind
+
+
+def _faulty(tmp_path: Path) -> Path:
+    pcb = _project(tmp_path)
+
+    def change(data: dict) -> None:
+        design = data["board"]["design_settings"]
+        design.setdefault("rule_severities", {})["clearance"] = "ignore"  # a check switched off
+        design["rules"].update(min_clearance=0.05, min_copper_edge_clearance=0.01)  # looser than the fab
+        data["net_settings"]["classes"][0]["track_width"] = 1.0  # every track is now narrower than its class
+
+    _set_project(pcb, change)
+    root = write_layer.load(pcb)
+    footprint = next(c for c in root.children if not c.is_atom and c.name == "footprint")
+    for field in [c for c in footprint.children if not c.is_atom and c.name == "property"]:
+        if field.values[0] == "Value":  # schematic and board differ
+            field.set_atom(1, "47k")
+    write_layer.save(root, pcb)
+    return pcb
+
+
+def test_every_listed_kind_is_one_sentence_of_the_list_of_verify_board(tmp_path: Path) -> None:
+    pcb = _faulty(tmp_path)
+    result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
+    said = result["tell_the_owner"]
+    assert "clearance" in _one(said, "switched off in the project settings")
+    looser = _one(said, "looser than JLCPCB's limits")
+    assert "clearance_mm 0.05 mm" in looser and "edge_clearance_mm 0.01 mm" in looser
+    assert " mm instead of 1.0 mm" in _one(said, "narrower than their net class")
+    _one(said, "did not run the schematic check (ERC)", "part number")
+
+
+def test_the_pre_order_check_says_the_list_once_and_adds_what_it_alone_checks(tmp_path: Path) -> None:
+    pcb = _faulty(tmp_path)
+    result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required",
+                                     not_applicable={"decoupling_distance": "no IC on the board"})
+    said = result["tell_the_owner"]
+    _one(said, "switched off in the project settings", "clearance")
+    _one(said, "narrower than their net class")
+    _one(said, "Parts list", "part number means")
+    _one(said, "Order files compared with the board could not be completed")
+    _one(said, "Decoupling capacitors did not run", "no IC on the board")
+    assert "did not run the schematic check" not in _text(said)
+    assert json.dumps(result).count('"tell_the_owner"') == 1
+
+
+def test_a_board_without_findings_has_no_finding_sentence_and_still_says_what_did_not_run(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(
+        min_copper_edge_clearance=0.5, min_via_annular_width=0.2, min_hole_to_hole=0.5))
+    result = verify_board.verify_board(pcb, parity="required", baseline_path=_baseline(pcb, tmp_path))
+    said = _text(result["tell_the_owner"])
+    assert result["verdict"] == "PASS", result
+    for absent in ("switched off", "looser", "narrower", "closer to the board edge", "could not certify", "missing"):
+        assert absent not in said, said
+    assert "did not run the schematic check (ERC)" in said and "never means the board is ready" in owner_report.NOTE
+
+
+def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -> None:
+    item = {"description": "Footprint R1", "pos": {"x": 1.0, "y": 2.0}}
+    result = {"runs": 1, "lowered_checks": [], "parity": {"status": "required", "renamed_nets": []},
+              "under_width": {"status": "checked", "items": []}, "rule_loosening": {"status": "none_found"},
+              "warnings": [{"type": "footprint_symbol_field_mismatch", "items": [item]},
+                           {"type": "footprint_symbol_mismatch", "items": [item]}, {"type": "silk_overlap", "items": [item]}],
+              own_warnings.KEY: {"kinds": []}}
+    said = owner_report.section(owner_report.gate_entries(result))
+    assert said["count"] == 2, said
+    assert "Footprint R1 at (1, 2)" in _one(said, "part number", "wrong part may be bought")
+    _one(said, "footprint on the board is not the one the schematic names")
+    renamed = result | {"parity": {"status": "required", "renamed_nets": ["A to B"]},
+                        "warnings": [{"type": "net_conflict", "items": [item]}]}
+    assert "the wiring is the same" in _one(owner_report.section(owner_report.gate_entries(renamed)), "Schematic and board")
+
+
+def test_very_many_findings_are_counted_and_the_size_limit_cuts_nothing_of_the_list(tmp_path: Path) -> None:
+    item = {"description": "Track [N] on F.Cu " + "x" * 200, "pos": {"x": 1.0, "y": 2.0}}
+    result = {"runs": 1, "parity": {"status": "required"}, "rule_loosening": {"status": "none_found"},
+              "violations": [{"type": f"kind_{n % 30}", "description": "d" * 300, "items": [item]} for n in range(3000)],
+              "warnings": [{"type": f"warn_{n}", "items": [item]} for n in range(200)],
+              "unconnected": [{"net": f"/net{n}"} for n in range(500)],
+              "lowered_checks": [{"check": f"check_{n}", "severity": "ignore"} for n in range(60)],
+              "under_width": {"status": "checked", "items": [
+                  {"net": "N", "layer": "F.Cu", "start": [0, 0], "delivered_mm": 0.1, "required_mm": 0.2}] * 5000},
+              "incomplete_reasons": [f"reason {n} " + "y" * 400 for n in range(50)], own_warnings.KEY: {"kinds": []}}
+    said = owner_report.section(owner_report.gate_entries(result))
+    assert said["count"] < 20 and all(len(e) <= owner_report.MAX_SENTENCE for e in said["entries"]), said["count"]
+    assert "500 connection(s)" in _text(said) and "and 497 more (in unconnected)" in _text(said)
+    assert "22 further kind(s)" in _text(said) and "5000 track or via item(s)" in _text(said)
+    complete = {"verdict": "FAIL", "tell_the_owner": said, "violations": result["violations"]}
+    answer = output_detail.limited(complete, project=tmp_path)
+    assert answer["tell_the_owner"] == said and output_detail.size(answer) <= output_detail.ANSWER_LIMIT
+    assert list(answer)[:2] == ["verdict", "tell_the_owner"]
+
+
+def test_a_new_kind_of_the_table_reaches_the_list_and_a_cosmetic_one_does_not(monkeypatch) -> None:
+    kinds = (own_warnings.Kind("open_hole", "check_vias_in_pads", None, "solder runs into the hole"),
+             own_warnings.Kind("tidy", "propose_track_cleanup", None, None))
+    monkeypatch.setattr(own_warnings, "KINDS", kinds)
+    rows = [{"kind": k.name, "status": "read", "count": 2, "places": [{"net": "N", "layer": "F.Cu", "at": [1, 2]}], "tool": k.tool}
+            for k in kinds]
+    result = {"runs": 1, "parity": {"status": "required"}, "lowered_checks": [], "rule_loosening": {"status": "none_found"},
+              "under_width": {"status": "checked", "items": []}, own_warnings.KEY: {"kinds": rows}}
+    said = owner_report.section(owner_report.gate_entries(result))
+    assert said["count"] == 1 and "open_hole" in _one(said, "solder runs into the hole", "net N on F.Cu")
+    rows[1] = {"kind": "tidy", "status": "not_read", "reason": "boom", "tool": "t"}
+    _one(owner_report.section(owner_report.gate_entries(result)), "tidy", "did not run", "boom")
+
+
+def test_a_part_that_fails_is_said_and_the_verdict_stays(tmp_path: Path, monkeypatch) -> None:
+    pcb = _project(tmp_path)
+    baseline = _baseline(pcb, tmp_path)
+    with monkeypatch.context() as broken:
+        broken.setattr(owner_report, "_under_width", lambda result: 1 / 0)
+        one = verify_board.verify_board(pcb, parity="required", baseline_path=baseline)
+    with monkeypatch.context() as broken:
+        broken.setattr(owner_report, "for_gate", lambda result, path: 1 / 0)
+        all_gone = verify_board.verify_board(pcb, parity="required", baseline_path=baseline)
+    assert one["verdict"] == all_gone["verdict"] == "PASS"
+    _one(one["tell_the_owner"], "Could not be checked: track widths", "ZeroDivisionError")
+    _one(all_gone["tell_the_owner"], "could not be made")
+
+
+def test_a_board_that_could_not_be_graded_says_that_nothing_is_known(tmp_path: Path) -> None:
+    result = verify_board.verify_board(tmp_path / "gone.kicad_pcb", parity="not_applicable", parity_reason="x")
+    _one(result["tell_the_owner"], "could not grade the board")
