@@ -173,18 +173,18 @@ def _passives(pcb: Path) -> tuple[list[dict], list, str | None]:
     return places, [], gap
 
 
+# A consequence (a sentence in tell_the_owner) only where a finding is not usual: a kind with findings on more than half of
+# the KiCad demo boards where it had something to check is a warning only (15 boards up to 6 MB, 2026-12-29); vias in pads
+# keep their sentence whatever the count.
 FURTHER: tuple[Kind, ...] = (
     Kind("via_in_pad", "check_vias_in_pads", _vias_in_pads,
          "solder can run into a hole under the paste and the joint fails"),
-    Kind("ground_copper_path", "check_ground_copper_paths", _ground_paths,
-         "a part's ground is joined only the long way round or not at all (the bound is Boardproof's own, not a datasheet's)"),
+    Kind("ground_copper_path", "check_ground_copper_paths", _ground_paths, None),
     Kind("cut_off_zone_area", "find_cut_off_zone_areas", _cut_off, None),
-    Kind("default_class_power_net", "find_default_class_power_nets", _default_class,
-         "a net that looks like power gets the default track width, and DRC says nothing about it"),
+    Kind("default_class_power_net", "find_default_class_power_nets", _default_class, None),
     Kind("testpoint_distance", "check_testpoint_distances", _testpoints,
          "a slipping probe can short the test point to another net"),
-    Kind("decoupling_distance", "check_decoupling_placement", _decoupling,
-         "a capacitor far from its supply pin filters badly (a screening bound, not a datasheet rule)"),
+    Kind("decoupling_distance", "check_decoupling_placement", _decoupling, None),
     Kind("passive_distance", "check_passive_distance", _passives, None),
 )
 
@@ -193,8 +193,8 @@ FURTHER: tuple[Kind, ...] = (
 KICAD_OFF = "verify_board(detail=true)"  # no other tool runs a check the project has off
 IGNORED_CHECKS: dict[str, str | None] = {  # check: consequence for the owner (None: only a warning)
     "track_not_centered_on_via": None,
-    "missing_courtyard": "overlaps of that part with others cannot be found",
-    "footprint_type_mismatch": "the placement file may treat the part wrongly (surface mount against through hole)",
+    "missing_courtyard": None,
+    "footprint_type_mismatch": None,
     "footprint_filters_mismatch": None,
     "tuning_profile_track_geometries": "a controlled-impedance track may not have the impedance of its profile",
 }

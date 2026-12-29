@@ -69,6 +69,11 @@ BOARDS = {
 }
 
 
+def test_only_the_kinds_that_are_not_usual_on_good_boards_have_a_sentence() -> None:
+    said = {k.name for k in own_checks.FURTHER if k.consequence} | {c for c, why in own_checks.IGNORED_CHECKS.items() if why}
+    assert said == {"via_in_pad", "testpoint_distance", "tuning_profile_track_geometries"}
+
+
 def test_every_further_kind_has_a_board() -> None:
     assert set(BOARDS) == {k.name for k in own_checks.FURTHER}
 
