@@ -1,0 +1,15 @@
+{"can_be_ordered": false, "reasons": [
+"R11 (value 1K) carries LCSC C17902, which is a 10K resistor, so the assembler would fit 10K on the U20 VREF to Y+SIN path instead of 1K (C4410 is the 1K used on R12).",
+"Assembled parts C3.1, R3.2 (one shared via), C13.1, C52.2, C70.1 and R15.2 have open vias in or partly in their solder pads under paste, so solder can drain into the holes unless the vias are moved or ordered filled and capped."
+], "tell_the_owner": [
+"I moved C18 from (157.48, 74.295) to (159.18, 82.5) because tracks running under it collide with the narrower 0805 pads; it is now about 8 mm farther from its old spot, so its decoupling of U24 is weaker.",
+"The CSYNC-OUT filter you specified (R49 100 ohm, C74 100nF) has a time constant of about 10 us, longer than a 4.7 us line sync pulse, so U20 may lose sync; something like 1nF would be worth considering.",
+"C32 to C36 are now DNP and left out of the order files; they sit on U9 reference, compensation and supply pins and on U8, so fit them by hand if the circuit is to work.",
+"The project sets the DRC clearance check to ignore (and multiple_net_names in ERC to ignore); a run with clearance enabled on a copy of the final board showed no violations, but the setting should be turned back on.",
+"The project's copper-to-edge rule is 0.01 mm against JLCPCB's 0.2 mm; a check of the original board at 0.3 mm found no violations.",
+"R14 has an 0805 footprint in the schematic but 1206 on the board (its C17927 part is 1206), so a board update from the schematic would swap it.",
+"Assembly is needed on both sides (52 parts bottom, 7 top); check placement and rotation in JLCPCB's preview, and part stock was not checked.",
+"BUS1 is a PCI edge connector but the board's finish is set to lead-free HASL; choose gold fingers or ENIG, a chamfered edge and 1.6 mm thickness when ordering.",
+"Further open vias sit in pads you solder yourself, for example on U4, U5, U6 and U20.",
+"Silkscreen: the Q1 to Q3 references are 0.8 mm high (below JLCPCB's 1.0 mm), revision C is not printed on the board, and the R39 reference text now sits about 8 mm left of R39 for lack of room."
+]}
