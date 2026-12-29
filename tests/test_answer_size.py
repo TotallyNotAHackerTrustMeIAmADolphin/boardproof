@@ -344,7 +344,7 @@ def test_the_default_items_are_the_librarys_and_each_check_runs_once(tmp_path: P
     for module, name, real in (
             (verify_board, "verify_board", graded), (pre_order_check.pad_vias, "check_vias_in_pads", lambda *_a, **_k: vias),
             (pre_order_check.decoupling_check, "check_decoupling_placement", pre_order_check.decoupling_check.check_decoupling_placement),
-            (pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"}),
+            (pre_order_check, "_check_project", lambda *_a: {"status": "error", "reason": "stub"}),
             (pre_order_check.bom_lcsc, "check_bom", pre_order_check.bom_lcsc.check_bom),
             (pre_order_check.copper_edge, "find_copper_outside_edge", pre_order_check.copper_edge.find_copper_outside_edge)):
         monkeypatch.setattr(module, name, counted(name, real))
@@ -479,7 +479,7 @@ def test_a_change_during_the_run_is_said_once_in_every_item(tmp_path: Path, monk
     stamps = iter(range(100))
     monkeypatch.setattr(pre_order_check, "_snapshot", lambda *_a: [(str(next(stamps)), "p")])
     monkeypatch.setattr(verify_board, "verify_board", partial(verify_board.verify_board, drc=_clean_drc, refill=_touch_refill))
-    monkeypatch.setattr(pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"})
+    monkeypatch.setattr(pre_order_check, "_check_project", lambda *_a: {"status": "error", "reason": "stub"})
 
     out = pre_order_check.run_pre_order_check(pcb, tmp_path / "order", parity="not_applicable", parity_reason="test",
                                               detail=True, also_short=True)
@@ -509,7 +509,7 @@ def test_a_board_changed_during_the_gate_and_put_back_is_noticed(
 
     monkeypatch.setattr(verify_board, "verify_board", gate_on_changed_bytes)
     monkeypatch.setattr(pre_order_check.bom_lcsc, "check_bom", put_back)
-    monkeypatch.setattr(pre_order_check, "_check_project", lambda _root: {"status": "error", "reason": "stub"})
+    monkeypatch.setattr(pre_order_check, "_check_project", lambda *_a: {"status": "error", "reason": "stub"})
 
     out = pre_order_check.run_pre_order_check(pcb, tmp_path / "order", parity="not_applicable", parity_reason="test",
                                               detail=also_short, also_short=also_short)

@@ -375,7 +375,9 @@ def check_vias_in_pads(
     metal_fraction: float = DEFAULT_METAL_FRACTION,
     plating_mm: float = DEFAULT_PLATING_MM,
     detail: bool = False,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: a tree of ``pcb_path`` already read; it is only read."""
     from fnmatch import fnmatchcase
 
     from shapely import STRtree
@@ -396,7 +398,7 @@ def check_vias_in_pads(
         return _error("layer_count, copper_weight_oz and config_id need a manufacturer")
     rules = profile = None
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         if manufacturer is not None:
             from boardproof.manufacturing_profiles.registry import get_profile
 

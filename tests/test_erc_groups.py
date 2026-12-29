@@ -383,12 +383,25 @@ def test_real_run_groups_what_kicad_reports_and_keeps_the_list(real_tools, tmp_p
     assert all(0 <= i < len(violations) for i in g["ungrouped_indexes"])
 
 
+# issue 782: the answer also says what a setting kept from ERC; a project with KiCad's defaults, these four off by default
+SETTINGS_FIELDS = {
+    "excluded_count": 0,
+    "lowered_checks": [],
+    "off_by_default": [
+        {"check": "footprint_filter", "description": "Assigned footprint doesn't match footprint filters"},
+        {"check": "four_way_junction", "description": "Four connection points are joined together"},
+        {"check": "simulation_model_issue", "description": "SPICE model issue"},
+        {"check": "single_global_label", "description": "Global label only appears once in the schematic"},
+    ],
+}
+
+
 def test_the_flat_fields_are_the_same_as_before(real_tools):
     out = real_tools["sch_run_erc"](str(SCH_FIXTURE))
     from kicad_tools.schema import Schematic
 
     plain = verification._to_jsonable(Schematic.load(SCH_FIXTURE).run_erc())
-    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check")} == plain
+    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check")} == {**plain, **SETTINGS_FIELDS}
 
 
 # ---------------------------------------------------------------------------- guards on the text
