@@ -282,7 +282,7 @@ def test_requirements_are_resolved_once_per_net(tmp_path: Path, monkeypatch) -> 
 
 
 def test_the_list_is_made_while_kicad_runs(tmp_path: Path, monkeypatch) -> None:
-    """Issue 755: the list beside the verdict must not add its time to the gate."""
+    """Issue 755: the list is made beside the kicad-cli runs."""
     import threading
 
     pcb, _pro = _copy_base(tmp_path)
