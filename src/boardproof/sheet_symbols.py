@@ -527,14 +527,15 @@ def _check_listed(tree: sheet_tree.SheetTree, before: dict[str, str], after: dic
     return [(in_net(was[path]), in_net(now[path])) for path in was]
 
 
+def _by_path(net: str, paths: list[tuple[str, str]]) -> set[str]:
+    """The names the change of the sheet paths alone would give ``net``; several when two sheets have one name."""
+    hit = max((old for old, _new in paths if net.startswith(old)), key=len, default=None)
+    return {net} if hit is None else {new + net[len(hit):] for old, new in paths if old == hit}
+
+
 def _net_names(before: dict[str, frozenset], after: dict[str, frozenset], paths: list[tuple[str, str]]) -> list[dict[str, Any]]:
     """The nets that have another name now, read from the two netlists by their pins. ``paths``: the old and the new path of
     every sheet use, as it stands in a net name."""
-    def mapped(net: str) -> set[str]:
-        """The names the change of the sheet paths alone would give; several when two sheets have one name."""
-        hit = max((old for old, _new in paths if net.startswith(old)), key=len, default=None)
-        return {net} if hit is None else {new + net[len(hit):] for old, new in paths if old == hit}
-
     def by_pins(nets: dict[str, frozenset]) -> dict[frozenset, set[str]]:
         out: dict[frozenset, set[str]] = {}
         for name, nodes in nets.items():
@@ -550,12 +551,12 @@ def _net_names(before: dict[str, frozenset], after: dict[str, frozenset], paths:
         else:
             # no annotated pin, or one reference on several nets (two uses of a sheet): the pins name no single net, so
             # only the expected names can prove the pairs
-            pairs = [(name, new) for name in names for new in mapped(name)]
+            pairs = [(name, new) for name in names for new in _by_path(name, paths)]
             if len(pairs) != len(names) or {new for _old, new in pairs} != found:
                 raise SheetAuthoringError(
                     "write_not_verified", f"check nets_found: the nets {sorted(names)[:5]} cannot be told apart in kicad-cli's netlist of the result (they have no annotated pin, "
                     "or share their references); annotate the symbols first. Nothing was written", check="nets_found")
-        rows += [{"net": name, "now": new, "pins": sorted(f"{r}.{p}" for r, p in nodes)[:MAX_LISTED], "cause": "path" if new in mapped(name) else "other_driver"}
+        rows += [{"net": name, "now": new, "pins": sorted(f"{r}.{p}" for r, p in nodes)[:MAX_LISTED], "cause": "path" if new in _by_path(name, paths) else "other_driver"}
                  for name, new in pairs if new != name]
     return sorted(rows, key=lambda r: r["net"])
 
@@ -583,29 +584,21 @@ def _assigned(tree: sheet_tree.SheetTree) -> dict[str, set[str]]:
     return out
 
 
-def _rule_warnings(tree: sheet_tree.SheetTree, rows: list[dict], names: list[str], allow: bool) -> list[dict[str, Any]]:
-    """What the net rules beside the root sheet lose or gain by the new names; refuses an orphaned one unless allowed."""
-    assigned = _assigned(tree)  # first: it refuses what the other reader would pass over
-    _names, patterns, dru = sheet_rename._project_rules(tree)
-    found: dict[str, list] = {"net_rule_orphaned": [], "net_rule_gained": [], "net_rule_uncertain": []}
-    for row in rows:
-        was_in, now_in = assigned.get(row["net"], set()), assigned.get(row["now"], set())
-        for code, classes in (("net_rule_orphaned", was_in - now_in), ("net_rule_gained", now_in - was_in)):
-            found[code] += [{"rule": "netclass_assignment", "netclass": klass, "net": row["net"], "now": row["now"]} for klass in sorted(classes)]
-        for pattern, klass in patterns:
-            was, will = sheet_rename._wildcard(pattern, row["net"]), sheet_rename._wildcard(pattern, row["now"])
-            code = "net_rule_uncertain" if None in (was, will) else "net_rule_orphaned" if was and not will else "net_rule_gained" if will and not was else None
-            if code:
-                found[code].append({"rule": "netclass_pattern", "pattern": pattern, "netclass": klass, "net": row["net"], "now": row["now"]})
-    orphaned = found["net_rule_orphaned"]
-    if orphaned and not allow:
-        raise SheetAuthoringError(
-            "net_rule_orphaned", f"the project file has {len(orphaned)} net-class rule(s) that match a net only under its old name: {orphaned[0]}; this tool does not edit the net rules of the "
-            "project file. Change the rule first, or repeat with allow_orphaned_net_rules true. Nothing was written", orphaned_rules=orphaned[:MAX_LISTED])
-    notes = {"net_rule_orphaned": "these rules no longer match; fix them in KiCad's board setup",
-             "net_rule_gained": "these rules match the new net name, so the net joins their class; check that this is meant",
-             "net_rule_uncertain": "whether these patterns match the old or new name is unknown; check them in KiCad's board setup"}
-    out = [{"code": code, "rules": rules[:MAX_LISTED], "note": notes[code]} for code, rules in found.items() if rules]
+def _rule_warnings(tree: sheet_tree.SheetTree, rows: list[dict], names: list[str], allow: bool, *, parent: Path | None = None,
+                   root: SExp | None = None, paths: list[tuple[str, str]] | None = None) -> list[dict[str, Any]]:
+    """Proves that every net keeps its class under the new names (``sheet_rename.judge_net_rules``), with ``root`` in the place
+    of ``parent``; refuses a change unless allowed. ``rows`` are the nets whose name changes, ``paths`` the sheet paths."""
+    _assigned(tree)  # first: it refuses a project file whose rules do not have the shape KiCad writes
+    _names, _patterns, dru = sheet_rename._project_rules(tree)
+    before, after = sheet_rename._nets_and_components(tree, None)[0], sheet_rename._nets_and_components(tree, {parent: root})[0]
+    # only names the netlist after holds: a net with none of them stays under its own name, or the proof refuses it
+    mapping = {net: ({row["now"] for row in rows if row["net"] == net} or _by_path(net, paths or [])) & set(after) for net in before}
+    data = sheet_rename._project_data(tree)
+    out = []
+    if lost := sheet_rename.judge_net_rules(mapping, before, after, data, data, refuse=not allow, hint=sheet_rename.OVERRIDE_HINT):
+        out.append(lost)
+    if condition := sheet_rename._condition_warning(dru, tree.root.with_suffix(".kicad_dru").name):
+        out.append(condition)
     mentioned = [n for n in names if n in dru]
     if mentioned:
         out.append({"code": "rules_file_mentions_sheet", "names": mentioned, "note": "the custom rules file holds the old sheet name; check its conditions after the rename"})
@@ -710,7 +703,8 @@ def _rename_sheet(parent_sch: str, renames: Any, root_sch: str | None, allow_orp
             in_nets = _check_listed(sheet.tree, was_listed, now_listed, renamed)
             paths.extend({"path": a, "now": b} for a, b in sorted({(name, now_listed[p]) for p, name in was_listed.items() if now_listed.get(p) != name}))
             nets.extend(_net_names(before, after, in_nets))
-            warnings.extend(_rule_warnings(sheet.tree, nets, [r["old"] for r in rows if not r.get("unchanged")], allow_orphaned_net_rules))
+            warnings.extend(_rule_warnings(sheet.tree, nets, [r["old"] for r in rows if not r.get("unchanged")], allow_orphaned_net_rules,
+                                           parent=parent, root=root, paths=in_nets))
             erc.update(_new_violations(sheet, root))
             _refuse_violations(erc)
             plan_list(sheet, rows)
@@ -730,6 +724,10 @@ def _rename_sheet(parent_sch: str, renames: Any, root_sch: str | None, allow_orp
             result["project_file"] = dict(listed[0].report)
             if dry_run and listed[0].data is not None:
                 result["project_file"]["sheet_list"] = "would_update"
+        notes = [sheet_rename._condition_note(w) if w["code"] == "rules_file_not_checked" else f"{w['count']} net(s) change their net class (warnings, net_rule_orphaned)"
+                 for w in result["warnings"] if w["code"] in ("rules_file_not_checked", "net_rule_orphaned")]
+        if notes:
+            result["note"] = "; ".join(filter(None, [result.get("note"), *notes]))
         result["nets_renamed_count"] = len(result["nets_renamed"])
         result["nets_renamed_truncated"] = len(result["nets_renamed"]) > MAX_LISTED
         result["nets_renamed"] = result["nets_renamed"][:MAX_LISTED]

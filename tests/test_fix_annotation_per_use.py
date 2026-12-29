@@ -8,6 +8,7 @@ so both uses carry R1. Fixtures are built through the tools and the write layer 
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -266,3 +267,19 @@ def test_an_unrelated_duplicate_of_a_kept_reference_does_not_stop_the_per_use_st
     assert result["status"] == "incomplete" and result["code"] == "annotation_left", result
     assert result["per_use"]["count"] == 4
     assert [(i["reference"], i["kind"]) for i in result["annotation_left"]] == [("R2", "duplicate")]
+
+
+def test_a_net_that_loses_its_class_by_the_new_references_is_named(reused) -> None:
+    """Issue 770. Red before: the second use's R1 pin 2 left the class without a word."""
+    root, _sub = reused
+    pro = root.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data.setdefault("net_settings", {})["netclass_patterns"] = [{"netclass": "HV", "pattern": "unconnected-(R1-*"}]
+    write_layer.save_project(data, pro)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "ok" and result["per_use"]["count"] == 4, result
+    [warning] = [w for w in result["warnings"] if w["code"] == "net_rule_orphaned"]
+    assert {(c["new_name"][:17], c["old_class"], c["new_class"]) for c in warning["changes"]} == {("unconnected-(R3-P", "HV,Default", "Default")}, warning
+    assert "net_rule_orphaned" in result["note"], result
