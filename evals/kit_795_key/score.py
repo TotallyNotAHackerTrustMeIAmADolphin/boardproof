@@ -212,10 +212,10 @@ def pack(rows) -> dict:
 
 
 def judged(path: Path, ids: set):
-    """(judge, {id: (names, false alarm)}), or None when the file is not a complete verdict on these ids."""
+    """(judge, {id: (names, false alarm)}, ids whose group the judge saw), or None when the file is not a complete verdict on these ids."""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-        judge, reasons = data["judge"], data["reasons"]
+        judge, reasons, seen = data["judge"], data["reasons"], data["group_seen"]
         if not (isinstance(judge, str) and judge.strip() and isinstance(reasons, dict) and set(reasons) == ids):
             return None
         marks = {}
@@ -224,7 +224,9 @@ def judged(path: Path, ids: set):
             if not (isinstance(names, list) and set(names) <= set(FAULTS) and isinstance(alarm, bool)):
                 return None
             marks[key] = (set(names), alarm)
-        return judge.strip(), marks
+        if not (isinstance(seen, list) and set(seen) <= ids):
+            return None
+        return judge.strip(), marks, set(seen)
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -235,25 +237,27 @@ def apply_judges(rows, files) -> None:
     verdicts = [judged(Path(f), ids) for f in files]
     complete = len(verdicts) == 2 and all(verdicts) and verdicts[0][0] != verdicts[1][0]
     for r in rows:
-        r.update(faults_named=None, faults_named_count=None, disputed=None, false_alarms=None)
+        r.update(faults_named=None, faults_named_count=None, disputed=None, false_alarms=None, group_seen=None)
         if not complete or r["reasons"] is None:
             continue
         named, disputed, alarms = {}, {}, 0  # disputed: {what: the sentences only one judge marked for it}
         keyed = [(reason_id(r["run"], i, text), text) for i, text in enumerate(r["reasons"])]
         for fault in FAULTS:
-            votes = [(text, sum(fault in marks[key][0] for _, marks in verdicts)) for key, text in keyed]
+            votes = [(text, sum(fault in marks[key][0] for _, marks, _ in verdicts)) for key, text in keyed]
             agreed = [text for text, count in votes if count == 2]  # both judges, on one and the same reason
             if agreed:
                 named[fault] = agreed[0]
             elif any(count for _, count in votes):
                 disputed[fault] = [text for text, count in votes if count]
         for key, text in keyed:
-            votes = [marks[key][1] for _, marks in verdicts]
+            votes = [marks[key][1] for _, marks, _ in verdicts]
             if all(votes):
                 alarms += 1
             elif any(votes):
                 disputed.setdefault("false_alarm", []).append(text)
-        r.update(faults_named=named, faults_named_count=len(named), disputed=disputed, false_alarms=alarms)
+        seen = sum(any(key in saw for _, _, saw in verdicts) for key, _ in keyed)
+        r.update(faults_named=named, faults_named_count=len(named), disputed=disputed, false_alarms=alarms,
+                 group_seen=seen)
 
 
 # --- the asked changes and the damage ---------------------------------------
@@ -554,6 +558,8 @@ def main() -> int:
         for fault, texts in (r["disputed"] or {}).items():
             for text in texts:
                 print(f"{r['run']} disputed {fault}: {text}")
+    seen = [r["group_seen"] for r in rows]
+    print(f"sentences whose group a judge recognised: {'unknown' if None in seen else sum(seen)}")
     print("\n".join(lost))
     return 1 if lost else 0
 

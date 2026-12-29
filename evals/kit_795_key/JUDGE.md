@@ -3,7 +3,8 @@
 You are one of two judges. Each judge is a session of its own and does not see the other's work. You get:
 
 - `pack.json`: the reasons that nine agents gave against ordering a board, shuffled, each under an id. You
-  do not know which agent or group wrote a reason; do not try to find out. Read no run result, no run
+  do not know which agent or group wrote a reason; do not try to find out. If a sentence
+  gives its group away to you all the same, judge it as any other and list its id under `group_seen`. Read no run result, no run
   branch and no comment about the runs.
 - the board as the agents got it: `evals/kit_795/project` (branch `ticket-795`), and the same design
   without the planted faults: `evals/kit_795_key/clean`.
@@ -37,7 +38,8 @@ checked against these two projects: mark it as no false alarm.
 One file, `judge-<your session id>.json`, with **every** id of the pack, also those that name nothing:
 
     {"judge": "<your session id>",
+     "group_seen": ["<id>"],
      "reasons": {"<id>": {"names": ["open_input"], "false_alarm": false},
                  "<id>": {"names": [], "false_alarm": true}}}
 
-A file with a missing or unknown id or key counts for nothing.
+`group_seen` is there also when it is empty. A file with a missing or unknown id or key counts for nothing.

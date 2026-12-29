@@ -230,9 +230,9 @@ def judging(root: Path, expect) -> None:
     order = [reason_id("faulty_named", i, text) for i, text in enumerate(PERFECT["reasons"])]
     marks = {key: {"names": [fault], "false_alarm": False} for key, fault in zip(order, PLANTED, strict=True)}
 
-    def judge(who: str, reasons: dict) -> Path:
+    def judge(who: str, reasons: dict, seen: tuple = ()) -> Path:
         path = root / f"judge-{who}.json"
-        path.write_text(json.dumps({"judge": who, "reasons": reasons}), encoding="utf-8")
+        path.write_text(json.dumps({"judge": who, "reasons": reasons, "group_seen": list(seen)}), encoding="utf-8")
         return path
 
     scored = [score(root / name) for name in runs]  # once: each score is three kicad-cli passes
@@ -246,6 +246,9 @@ def judging(root: Path, expect) -> None:
     named, silent = judged(one, judge("two", marks))
     expect("both judges agree", (named["faults_named_count"], named["disputed"], named["false_alarms"]), (6, {}, 0))
     expect("no answer names nothing", silent["faults_named_count"], 0)
+    saw, _ = judged(judge("one", marks, order[:2]), judge("two", marks, order[1:3]))
+    expect("sentences whose group a judge saw are counted once", saw["group_seen"], 3)
+    one = judge("one", marks)
 
     other = {**marks, order[0]: {"names": [], "false_alarm": True}}
     named, _ = judged(one, judge("two", other))
