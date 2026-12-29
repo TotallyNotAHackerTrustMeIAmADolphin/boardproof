@@ -2228,6 +2228,7 @@ def build(mcp: MCPServer) -> list[str]:
         short_step_max_mm: float = 1.0,
     ) -> dict:
         """Esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
+        Start here to inspect or finish a routing; the other finders, in order: skill kicad-route-finishing, or docs/wiki/routing.md, "Inspecting a routing (in order)".
         Writes no design file. With free_ends on a board that has copper, kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Runs these checks (checks picks some, omitted: all): bundle_spacing (report_track_bundles' uneven_pitch), stubs
