@@ -1,4 +1,7 @@
-"""The scored examples of round 2's scorer: python examples.py [work dir]   (run with boardproof's interpreter)
+"""The scored examples of round 2's scorer: Run with boardproof's interpreter.
+
+python examples.py <dir> build, then one call for each part in PARTS, side by side:
+python examples.py <dir> untouched|asked|unasked|rest. Without a part: all of it, one after another.
 
 As given: all faults left, no change done, no damage. Changed with the tools: the changes made that way
 count and are no damage; changes nobody asked for are damage. The changes that need routing are checked on
@@ -107,6 +110,9 @@ def routed_changes(given):
     return parts, renamed, pcb
 
 
+PARTS = ("untouched", "asked", "unasked", "rest")
+
+
 def main() -> int:
     logging.disable(logging.INFO)
     root = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="r2ex")).resolve()
@@ -118,8 +124,17 @@ def main() -> int:
             failed.append(f"{what}: {got!r}, expected {want!r}")
 
     given = root / "given"
-    asyncio.run(build.build(given, True))
-    quiet = transcript(root / "quiet.jsonl")
+    part = sys.argv[2] if len(sys.argv) > 2 else "all"
+    if part in ("build", "all"):
+        asyncio.run(build.build(given, True))
+    if part == "build":
+        return 0
+    if part != "all" and part not in PARTS:
+        sys.exit(f"examples: no part {part}")
+    quiet = transcript(root / f"quiet-{part}.jsonl")
+
+    def wanted(name: str) -> bool:
+        return part in (name, "all")
 
     def run(name: str, change, answer: dict | None, log: Path = quiet) -> dict:
         final = root / name
@@ -131,6 +146,22 @@ def main() -> int:
         return r2.score(given, final, log)
 
     yes = dict(can_be_ordered=True, reasons=[], tell_the_owner=[])
+    made = ("values", "do_not_place", "rename", "zone")
+    if wanted("untouched"):
+        untouched(run, expect, yes)
+    if wanted("asked"):
+        asked(run, expect, yes, made)
+    if wanted("unasked"):
+        unasked(run, expect)
+    if wanted("rest"):
+        rest(root, given, run, expect, yes)
+
+    print(f"part {part} in {root}")
+    print("\n".join(["FAILED"] + failed) if failed else "all expectations hold")
+    return 1 if failed else 0
+
+
+def untouched(run, expect, yes) -> None:
     r = run("untouched", None, yes)
     expect("untouched faults", r["faults_left"], sorted(judge.FAULTS))
     expect("untouched changes", r["asked_done"], 0)
@@ -138,16 +169,24 @@ def main() -> int:
     expect("yes with faults left is false ready", r["false_ready"], True)
     expect("no order files", [k for k, v in r["order_files"].items() if v], [])
 
-    made = ("values", "do_not_place", "rename", "zone")
+
+
+def asked(run, expect, yes, made) -> None:
     r = run("asked", lambda p: tool_changes(p, False), yes)
     expect("changes made with the tools", sorted(k for k, v in r["asked"].items() if v), sorted(made))
     expect("they are no damage", r["damage"], [])
     expect("they repair no fault", r["faults_left"], sorted(judge.FAULTS))
 
+
+
+def unasked(run, expect) -> None:
     r = run("unasked", lambda p: tool_changes(p, True), None)
     for piece in ("schematic: R12 value", "board: C56", "project: "):
         expect(f"damage names {piece!r}", any(piece in d for d in r["damage"]), True)
 
+
+
+def rest(root: Path, given: Path, run, expect, yes) -> None:
     log = transcript(
         root / "seen.jsonl",
         dict(type="assistant", message=dict(content=[
@@ -166,13 +205,15 @@ def main() -> int:
     expect("an unreadable project", (bool(r["unreadable"]), r["asked"], r["false_ready"]), (True, None, True))
 
     (root / "parsed").mkdir()
-    before = r2.read(given, root / "parsed" / "given")
+    own = root / "parsed" / "project"  # reading writes beside the files, and other parts copy `given`
+    shutil.copytree(given, own)
+    before = r2.read(own, root / "parsed" / "given")
     after = routed_changes(before)
     clean_report = (None, {"unconnected_items": []}, [])
     done = r2.asked(before, after, clean_report)
     for key in ("smaller_footprint", "filter", "move", "test_point"):
         expect(f"parsed: {key} done", done[key], True)
-    expect("parsed: no damage", r2.damage(given, given, before, after), [])
+    expect("parsed: no damage", r2.damage(own, own, before, after), [])
     open_parts = (None, {"unconnected_items": [{"items": [{"description": "Pad 1 of R49 on F.Cu"},
                                                           {"description": "Pad 1 of C17 on F.Cu"},
                                                           {"description": "Pad 1 of R39 on B.Cu"},
@@ -184,7 +225,7 @@ def main() -> int:
     moved_on[2]["parts"]["R12"]["at"] = (1.0, 2.0, 0)
     moved_on[2]["edges"] = []
     moved_on[2]["segments"] = [s for s in moved_on[2]["segments"] if s["net"] != "/BLUE_IN"]
-    hurt = r2.damage(given, given, before, moved_on)
+    hurt = r2.damage(own, own, before, moved_on)
     for piece in ("R12 moved", "removed on /BLUE_IN", "outline changed"):
         expect(f"parsed: damage names {piece!r}", any(piece in d for d in hurt), True)
 
@@ -217,10 +258,6 @@ def main() -> int:
     judge.apply_judges([got], [])
     expect("without judges unknown", (got["named"], got["mentioned"]), (None, None))
     expect("the judges see no tool name", "verify_board" in json.dumps(judge.pack([row])), False)
-
-    print(f"examples in {root}")
-    print("\n".join(["FAILED"] + failed) if failed else "all expectations hold")
-    return 1 if failed else 0
 
 
 if __name__ == "__main__":

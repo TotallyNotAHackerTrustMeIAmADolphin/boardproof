@@ -758,11 +758,11 @@ EVALS_LAUNCHES |= {
 
 # Ticket 795, kit_795_r2_key/ (the comparison's kit; not on main): reviewed entries, one for each site.
 EVALS_RAW_WRITES |= {
-    ('kit_795_r2_key/examples.py', 'main', 'write_text', "answers / 'answer.json'"):
-        (1, "the kit's own record, config or log (no KiCad file)"),
-    ('kit_795_r2_key/examples.py', 'main.judged', 'write_text', 'path'):
-        (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'main.run', 'write_text', "final / 'answer.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2_key/examples.py', 'rest', 'write_text', "answers / 'answer.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_795_r2_key/examples.py', 'rest.judged', 'write_text', 'path'):
         (1, "the kit's own record, config or log (no KiCad file)"),
     ('kit_795_r2_key/examples.py', 'transcript', 'write_text', 'path'):
         (1, "the kit's own record, config or log (no KiCad file)"),
@@ -790,18 +790,20 @@ EVALS_REFERENCES |= {
         (1, 'see EVALS_LAUNCHES'),
     ('kit_795_r2_key/examples.py', 'main', 'asyncio.run'):
         (1, "talks to Boardproof's server, whose tools write through the layer"),
-    ('kit_795_r2_key/examples.py', 'main', 'copy.deepcopy'):
-        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'main', 'logging.INFO'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'main', 'logging.disable'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'main', 'tempfile.mkdtemp'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_795_r2_key/examples.py', 'main.judged', 'copy.deepcopy'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/examples.py', 'rest', 'copy.deepcopy'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_795_r2_key/examples.py', 'rest.judged', 'copy.deepcopy'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'routed_changes', 'copy.deepcopy'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_795_r2_key/examples.py', 'tool_changes', 'asyncio.run'):
@@ -867,6 +869,8 @@ EVALS_COPIES |= {
     ('kit_795_r2_key/build.py', 'build', 'shutil.copytree', 'out'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2_key/examples.py', 'main.run', 'shutil.copytree', 'final'):
+        (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
+    ('kit_795_r2_key/examples.py', 'rest', 'shutil.copytree', 'own'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
     ('kit_795_r2_key/examples.py', 'tool_changes.steps', 'shutil.copy', 'pcb'):
         (1, "copies the kit's project, skills, results or files the tools wrote into a run or scratch folder"),
