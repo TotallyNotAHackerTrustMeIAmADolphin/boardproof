@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import raw_geometry, track_edit as te, track_end_snaps, track_merge as tm, via_edit, write_layer
+from kicad_tools.sexp import parse_string
+
+from boardproof import own_warnings, raw_geometry, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
 from boardproof.track_end_misses import find_track_end_misses
 from tests.test_track_end_snaps import board as snap_board
 from tests.test_track_jogs import seg, via
@@ -117,3 +119,62 @@ def test_a_snap_names_the_joint_it_leaves(tmp_path: Path) -> None:
     assert [p["at"] for p in proposal["collinear_joints"]["places"]] == [[145.0, 80.0]], proposal
     done = track_end_snaps.confirm_track_end_snaps(pcb, proposal["revision_token"])
     assert done["collinear_joints"] == proposal["collinear_joints"], done
+
+
+@pytest.mark.parametrize("why", ["a locked track", "a group member"])
+def test_a_joint_the_cleanup_leaves_is_named_with_the_reason_by_the_report_side(demo: Path, why: str) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (2, 1), locked=why == "a locked track"), _seg(2, (2, 1), (3, 1)),
+                 _seg(3, (1, 5), (2, 5)))
+    if why == "a group member":
+        root = write_layer.load(pcb)
+        root.append(parse_string(f'(group "g" (uuid "{U.format(9)}") (members "{U.format(1)}"))'))
+        write_layer.save(root, pcb)
+    assert tm._plan(write_layer.load(pcb))["merges"] == []
+    assert find_track_end_misses(pcb)["collinear_joints"]["places"][0]["not_merged"] == why
+    row = own_warnings.read(pcb)["kinds"][0]
+    assert row["count"] == 1 and row["places"][0]["not_merged"] == why
+    assert _move(pcb, (2, 5), (3, 5))["collinear_joints"]["places"] == []
+
+
+def test_duplicate_tracks_are_a_kind_and_a_locked_copy_says_why(demo: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (2, 1)), _seg(2, (1, 1), (2, 1)), _seg(3, (1, 1), (2, 1), locked=True))
+    row = own_warnings.read(pcb)["kinds"][1]
+    assert row["count"] == 2 and [p.get("not_merged") for p in row["places"]] == [None, "a locked track"], row
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCOMPLETE"])
+@pytest.mark.parametrize("section", ["found", "none", "failing"])
+def test_the_verdict_is_the_same_with_and_without_the_warnings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               verdict: str, section: str) -> None:
+    second = seg(145, 80, 147, 80 if section != "none" else 81)
+    pcb = snap_board(tmp_path, seg(140, 80, 145, 80), second)
+    errors = [{"type": "clearance", "severity": "error", "description": "x", "items": []}] if verdict == "FAIL" else []
+
+    def drc(board, **kw):
+        return {"violations": errors, "unconnected_items": [], "ignored_checks": []}
+
+    baseline = None if verdict == "INCOMPLETE" else verify_board.snapshot_rules(pcb, drc=drc)
+    if section == "failing":
+        def boom(*a):
+            raise RecursionError("too deep")
+        monkeypatch.setattr(tm, "_plan", boom)
+    result = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="board only", baseline=baseline, drc=drc)
+    with monkeypatch.context() as off:
+        off.setattr(own_warnings, "KINDS", ())
+        without = verify_board.verify_board(pcb, parity="not_applicable", parity_reason="board only", baseline=baseline, drc=drc)
+    assert result["verdict"] == without["verdict"] == verdict, result["incomplete_reasons"]
+    assert result["incomplete_reasons"] == without["incomplete_reasons"] and result["warnings"] == without["warnings"]
+    own = result["boardproof_warnings"]
+    if section == "failing":
+        assert own["status"] == "not_read" and "count" not in own and all("places" not in r for r in own["kinds"]), own
+    else:
+        assert own["count"] == (1 if section == "found" else 0), own
+        assert [p["at"] for p in own["kinds"][0]["places"]] == ([[145.0, 80.0]] if section == "found" else [])
+
+
+def test_the_short_answer_keeps_the_number_and_the_first_places(demo: Path) -> None:
+    pcb = _board(demo, *[_seg(n, (n, 1), (n + 1, 1)) for n in range(1, 10)])
+    full = {"verdict": "PASS", "warnings": [], "boardproof_warnings": own_warnings.read(pcb)}
+    short = verify_board.shape_for_display(full, detail=False)["boardproof_warnings"]
+    assert short["count"] == 8 and len(short["kinds"][0]["places"]) == 5 and short["kinds"][0]["places_left_out"] == 3
+    assert len(verify_board.shape_for_display(full, detail=True)["boardproof_warnings"]["kinds"][0]["places"]) == 8

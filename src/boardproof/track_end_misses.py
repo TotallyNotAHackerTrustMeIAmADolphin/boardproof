@@ -38,7 +38,7 @@ MIN_MISS_MM = 5e-7  # KiCad stores whole nanometres: anything closer is the same
 ROUNDING_MM = 0.001
 
 _JOINTS_NOTE = ("All such joints of the board, whatever nets says. They are no misses: status and findings do not count them. "
-                "propose_track_cleanup merges them.")
+                "propose_track_cleanup merges them, except those with not_merged.")
 
 NOT_CHECKED = [
     "Arcs are not analysed: their ends are neither checked nor targets, and a board with an arc is incomplete.",

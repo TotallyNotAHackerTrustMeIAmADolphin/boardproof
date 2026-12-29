@@ -57,8 +57,8 @@ JOINTS_NOTE = ("Only the joints this edit leaves, not those the board had (find_
                "here: propose_track_cleanup on the new revision does that.")
 
 
-JOINTS_CLAUSE = ("collinear_joints (also in the confirm answer) lists the joints this edit leaves in a straight track and the board "
-                 "did not have; nothing merges them here (propose_track_cleanup does). " + track_merge.JOINTS_SENTENCE + " ")
+JOINTS_CLAUSE = ("collinear_joints (also in the confirm answer) lists the joints this edit leaves in a straight track, that the board "
+                 "did not have and that propose_track_cleanup would merge; nothing merges them here. " + track_merge.JOINTS_SENTENCE + " ")
 
 
 def joints_left(src: Path, plan: dict) -> dict:
@@ -67,7 +67,7 @@ def joints_left(src: Path, plan: dict) -> dict:
         root = write_layer.load(src)
         before = track_merge.joints(root)
         _apply(root, plan)
-        new = {k: j for k, j in track_merge.joints(root).items() if k not in before}
+        new = {k: j for k, j in track_merge.joints(root).items() if k not in before and "not_merged" not in j}
     except Exception as exc:  # noqa: BLE001 - what cannot be read is incomplete, never "no joint"
         return track_merge.joint_field(None, "", f"the joints of the edited board could not be read: {exc}")
     return track_merge.joint_field(new, JOINTS_NOTE)
