@@ -175,12 +175,14 @@ def _read_pads(root: Any, board_layers: list[str]) -> dict[tuple[str, str], dict
                     copper_by_layer[layer] = core.buffer(radius) if radius > 0 else core
             key = (ref, str(pad.number))
             if key in pads:
+                pads[key]["nets"].add(net)
                 pads[key]["ambiguous"] = True  # which pad is meant cannot be told; refused only when a route names it
                 continue
             pads[key] = {
                 "ambiguous": False,
                 "ref_pad": f"{ref}.{pad.number}",
                 "net": net,
+                "nets": {net},
                 "at": (float(pad.at_mm[0]), float(pad.at_mm[1])),
                 "layers": layers,
                 "copper": copper_by_layer,
@@ -327,6 +329,7 @@ class _LayerObstacles:
         self.board_layers = list(board_layers) if board_layers is not None else list(layers)
         self.half_w = width_mm / 2.0
         self.via_r = via_size_mm / 2.0
+        self.via_spacing = via_drill_mm + hole_to_hole_mm + _HOLE_MARGIN_MM  # between two vias of the path being searched
         probe_track = changed_copper._Item("", "track", net)
         probe_via = changed_copper._Item("", "via", net)
 
@@ -484,6 +487,7 @@ def _route_leg(
     via_cost: float,
     max_nodes: int,
     start_direction: tuple[int, int] | None = None,
+    drilled: tuple[tuple[float, float], ...] = (),
 ) -> tuple[list[tuple[tuple[float, float], str]], dict[str, Any] | None]:
     """A* on a 45-degree grid anchored at ``origin``.
 
@@ -543,6 +547,7 @@ def _route_leg(
     open_heap: list[tuple[float, float, int, int, int, int, int]] = []
     g_score: dict[tuple[int, int, int, int], float] = {}
     came_from: dict[tuple[int, int, int, int], tuple[int, int, int, int]] = {}
+    vias_to: dict[tuple[int, int, int, int], tuple[tuple[float, float], ...]] = {}  # the vias of the best path to a state
     pt_ok_cache: dict[tuple[int, int, int], bool] = {}
     seg_ok_cache: dict[tuple[int, int, int, int, int], bool] = {}
     via_ok_cache: dict[tuple[int, int, int, int], bool] = {}
@@ -570,6 +575,7 @@ def _route_leg(
         li = layer_idx[la]
         st = (sx_i, sy_i, li, -1)
         g_score[st] = 0.0
+        vias_to[st] = drilled
         h = _octile(to_world(sx_i, sy_i), target_world)
         heapq.heappush(open_heap, (h, 0.0, counter, sx_i, sy_i, li, -1))
         counter += 1
@@ -613,6 +619,7 @@ def _route_leg(
             if ng + 1e-12 < g_score.get(nstate, math.inf):
                 g_score[nstate] = ng
                 came_from[nstate] = state
+                vias_to[nstate] = vias_to[state]
                 h = _octile(to_world(nx, ny), target_world)
                 heapq.heappush(open_heap, (ng + h, ng, counter, nx, ny, li, ndi))
                 counter += 1
@@ -626,11 +633,14 @@ def _route_leg(
                     continue
                 if not via_ok(ix, iy, li, lj):
                     continue
+                if any(math.dist(cur_pt, via) < obstacles.via_spacing for via in vias_to[state]):
+                    continue
                 ng = g + via_cost
                 nstate = (ix, iy, lj, di)
                 if ng + 1e-12 < g_score.get(nstate, math.inf):
                     g_score[nstate] = ng
                     came_from[nstate] = state
+                    vias_to[nstate] = (*vias_to[state], cur_pt)
                     h = _octile(cur_pt, target_world)
                     heapq.heappush(open_heap, (ng + h, ng, counter, ix, iy, lj, di))
                     counter += 1
@@ -875,31 +885,42 @@ def _ignored(report: dict) -> list[str]:
     return sorted(k for k in keys if k not in _FOOTPRINT_CHECKS)
 
 
-def _measure(pcb: Path, drc: Any) -> dict[str, Any]:
-    """kicad-cli DRC of a scratch copy of ``pcb``. A check the project ignores proves nothing, so the copy's project (never the
-    user's) sets it to warning; a check that is ignored all the same refuses by name."""
+def _measure(pcb: Path, drc: Any) -> dict[str, dict[str, Any]]:
+    """kicad-cli DRC of a scratch copy of ``pcb``, per state of the zone fill: ``stored`` is the fill in the file (what a plot
+    reads), ``refilled`` what KiCad fills anew (run only where the board has a zone). A stale stored fill can hide a split pour.
+    A check the project ignores proves nothing, so the copy's project (never the user's) sets it to warning; a check that is
+    ignored all the same refuses by name."""
+    measured: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="guided_route_drc_") as tmp:
         copy = checkpoint.copy_project(pcb, Path(tmp) / "judged", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
-        report = _drc(drc, copy, False)
-        if muted := _ignored(report):
-            project = copy.with_suffix(".kicad_pro")
-            data = json.loads(project.read_text(encoding="utf-8"))
-            settings = data.setdefault("board", {}).setdefault("design_settings", {})
-            settings.setdefault("rule_severities", {}).update(dict.fromkeys(muted, "warning"))
-            write_layer.save_project(data, project)
-            report = _drc(drc, copy, False)
-            if left := _ignored(report):
-                raise checkpoint.Failed("incomplete", f"KiCad still ignores the check(s) {', '.join(left)}, so the copper cannot be proven")
         root = write_layer.load(copy)
-        run = drc_compare.judged_run(report, copy, root, warnings=True, exempt=_UNCHANGED_BY_COPPER)
-        unconnected = net_groups.open_links(report, copy, root)
-    return {"run": run, "unconnected": unconnected, "report": report}
+        zones = any(not n.is_atom and n.name == "zone" for n in root.children)
+        for state, refill in (("stored", False), ("refilled", True)):
+            if refill and not zones:
+                continue
+            report = _drc(drc, copy, refill)
+            if muted := _ignored(report):
+                project = copy.with_suffix(".kicad_pro")
+                data = json.loads(project.read_text(encoding="utf-8"))
+                settings = data.setdefault("board", {}).setdefault("design_settings", {})
+                settings.setdefault("rule_severities", {}).update(dict.fromkeys(muted, "warning"))
+                write_layer.save_project(data, project)
+                report = _drc(drc, copy, refill)
+                if left := _ignored(report):
+                    raise checkpoint.Failed(
+                        "incomplete", f"KiCad still ignores the check(s) {', '.join(left)}, so the copper cannot be proven"
+                    )
+            measured[state] = {
+                "run": drc_compare.judged_run(report, copy, root, warnings=True, exempt=_UNCHANGED_BY_COPPER),
+                "unconnected": net_groups.open_links(report, copy, root, refill),
+            }
+    return measured
 
 
-def _shown(m: dict[str, Any]) -> dict[str, Any]:
+def _shown(measured: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return {
-        "findings": len(m["run"]["violations"]),
-        "unconnected": sum(ng.links for ng in m["unconnected"].values()),
+        state: {"findings": len(m["run"]["violations"]), "unconnected": sum(ng.links for ng in m["unconnected"].values())}
+        for state, m in measured.items()
     }
 
 
@@ -915,8 +936,9 @@ def _pads_connected_on_board(pcb: Path, net: str, start_ref_pad: str, end_ref_pa
     e_key = _parse_ref_pad(end_ref_pad, "end")
     if s_key not in pads or e_key not in pads:
         return False
-    # net_groups' grouping of the net's joined copper (the one the open links are compared by), keyed by uuid.
-    group_of = net_groups._groups(root, {net: 0})[net].group_of
+    # net_groups' grouping of the net's joined copper (the one the open links are compared by), keyed by uuid; a pour joins
+    # by its refilled copper, never by a stale stored fill.
+    group_of = net_groups.groups_of(root, {net: 0}, refill=pcb)[net].group_of
     found = [group_of.get(drc_compare._as_one(pads[key]["uuid"])) for key in (s_key, e_key)]
     return found[0] is not None and found[0] == found[1]
 
@@ -948,8 +970,10 @@ def _proof_problems(
         copper = {"status": "complete", "summary": {"violations": 0, "rule_dependent": 0}, "violations": [], "rule_dependent": [], "incomplete_reasons": []}
 
     after = _measure(after_pcb, drc)
-    problems += net_groups.mismatches(net_groups.opened(before["unconnected"], after["unconnected"]), name)
-    problems += drc_compare.new_finding_mismatches(drc_compare.new_findings(before["run"], after["run"], name), name)
+    for state, now in after.items():  # the same states before and after: a route adds and removes no zone
+        was = before[state]
+        problems += net_groups.mismatches(net_groups.opened(was["unconnected"], now["unconnected"]), name)
+        problems += drc_compare.new_finding_mismatches(drc_compare.new_findings(was["run"], now["run"], name), name)
 
     # Confirm each routed net's start and end pad share the same connected copper component (exact, handles 3+ pad nets).
     for info in routed_info:
@@ -963,7 +987,7 @@ def _proof_problems(
         "clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
         "drc_before": _shown(before),
         "drc_after": _shown(after),
-        "note": "kicad-cli DRC counts (findings of every severity except the footprint-library ones) on the stored zone fill before and after guided routing; not a verdict on the board and not verify_board.",
+        "note": "kicad-cli DRC counts (findings of every severity except the footprint-library ones) on the stored and, where the board has a zone, the refilled zone fill before and after guided routing; not a verdict on the board and not verify_board.",
     }
     return problems, shown
 
@@ -1030,7 +1054,7 @@ def _validate_and_plan(
     keepouts = _read_keepouts(root, board_layers)
     pads = _read_pads(root, board_layers)
     # KiCad 10 writes no top-level net table: the names then stand on the items only.
-    known_nets = {p["net"] for p in pads.values()} | set(raw_geometry.net_table(root).values())
+    known_nets = {n for p in pads.values() for n in p["nets"]} | {i.net for i in items.values()} | set(raw_geometry.net_table(root).values())
     known_nets.discard("")
 
     edge_clearance = board_rules._constraint_before(clearances.data, "min_copper_edge_clearance")[0]
@@ -1212,6 +1236,7 @@ def _validate_and_plan(
                 via_cost=via_cost,
                 max_nodes=max_nodes,
                 start_direction=leg_dir,
+                drilled=tuple(a for (a, la), (_b, lb) in zip(full_path, full_path[1:], strict=False) if la != lb),
             )
             if failure is not None:
                 failed_leg = failure

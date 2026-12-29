@@ -4055,11 +4055,11 @@ def build(mcp: MCPServer) -> list[str]:
             "0.1, at most 2.0) anchored at each net's start pad centre, with bend_cost and via_cost. Obstacles are read "
             "from raw tokens with the board's own .kicad_pro and .kicad_dru clearances (no hard-coded per-class values), "
             "including foreign copper, stored foreign zones, keepout zones (tracks/vias not_allowed) and the Edge.Cuts "
-            "outline with cutouts; a via also keeps min_hole_to_hole from every drilled hole, those of its own net too. A missing or unapplied .kicad_pro or unreadable .kicad_dru refuses the call. An "
+            "outline with cutouts; a via also keeps min_hole_to_hole from every drilled hole, those of its own net and the other vias of its path too (so a path that needs two vias close together may be reported no_path). A missing or unapplied .kicad_pro or unreadable .kicad_dru refuses the call. An "
             "unreachable net is listed in no_path with its blocking_window and is never partly written. Before issuing a "
             "token, the proposed copper is written to a scratch copy through the add_traces write path and refused unless "
             "reloaded raw segments and vias match, check_changed_copper returns neither status error nor status incomplete, "
-            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened unconnected "
+            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill and again on refilled zones shows no opened unconnected "
             "pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity (footprint-library findings aside; a check the project sets to ignore is judged "
             "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). A clean proposal is not routed or "
             "done: only a verify_board PASS counts. " + _track_edit.FRAME_SENTENCE
@@ -4072,7 +4072,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_guided_route proposal: writes a NEW board revision through the add_traces write path "
             "(never a pcbnew save), reloaded from disk and refused (ok false, nothing written) unless every listed "
             "segment and via landed, check_changed_copper on the new copper returns neither status error nor status incomplete, "
-            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened "
+            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill and again on refilled zones shows no opened "
             "unconnected pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity since the proposal (footprint-library findings aside; a check the project sets to ignore is judged "
             "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). "
             "A board changed since the proposal is refused. The revision_token is single use. This is not a routing or "
@@ -4081,77 +4081,6 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    mcp.add_tool(
-        propose_guided_route,
-        description=(
-            "Dry run of a steerable A* single-net router; writes nothing and returns a revision_token for "
-            "confirm_guided_route. Each entry of routes specifies net, start (REF.PAD), end (REF.PAD), and optionally "
-            "waypoints (list of [x_mm, y_mm]), layers (allowed copper layers), width_mm (default: net class track_width) "
-            "and start_direction (compass name in KiCad screen axes where +x is E, +y is S, -y is N, or [dx, dy], snapped to the nearest 45 degrees). Searches sequentially on a 45-degree grid (grid_mm, default "
-            "0.1, at most 2.0) anchored at each net's start pad centre, with bend_cost and via_cost. Obstacles are read "
-            "from raw tokens with the board's own .kicad_pro and .kicad_dru clearances (no hard-coded per-class values), "
-            "including foreign copper, stored foreign zones, keepout zones (tracks/vias not_allowed) and the Edge.Cuts "
-            "outline with cutouts; a via also keeps min_hole_to_hole from every drilled hole, those of its own net too. A missing or unapplied .kicad_pro or unreadable .kicad_dru refuses the call. An "
-            "unreachable net is listed in no_path with its blocking_window and is never partly written. Before issuing a "
-            "token, the proposed copper is written to a scratch copy through the add_traces write path and refused unless "
-            "reloaded raw segments and vias match, check_changed_copper returns neither status error nor status incomplete, "
-            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened unconnected "
-            "pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity (footprint-library findings aside; a check the project sets to ignore is judged "
-            "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). A clean proposal is not routed or "
-            "done: only a verify_board PASS counts. " + _track_edit.FRAME_SENTENCE
-        ),
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-    )
-    mcp.add_tool(
-        confirm_guided_route,
-        description=(
-            "Apply a propose_guided_route proposal: writes a NEW board revision through the add_traces write path "
-            "(never a pcbnew save), reloaded from disk and refused (ok false, nothing written) unless every listed "
-            "segment and via landed, check_changed_copper on the new copper returns neither status error nor status incomplete, "
-            "no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no opened "
-            "unconnected pair (" + _net_groups.OPENED_CLAUSE + ") and no new finding of any severity since the proposal (footprint-library findings aside; a check the project sets to ignore is judged "
-            "as a warning on a scratch copy, and one that cannot be, or a custom rule with severity ignore, refuses). "
-            "A board changed since the proposal is refused. The revision_token is single use. This is not a routing or "
-            "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
-            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
-        ),
-        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
-    )
-    def propose_staged_freerouting(
-        pcb_path: str,
-        stages: list[list[str] | dict],
-        max_passes: int = 40,
-        timeout_seconds: int = 300,
-        java_path: str | None = None,
-        lock_nets: list[str] | None = None,
-        lock_all_existing: bool = True,
-        keepout_pours: bool = True,
-        keepout_corridors: list[dict] | None = None,
-        output_dir: str | None = None,
-    ) -> dict:
-        """Dry run: route staged net subsets with pinned Freerouting on a scratch copy."""
-        from boardproof import freerouting_staged as _fr_staged
-
-        return _fr_staged.propose_staged_freerouting(
-            pcb_path,
-            stages,
-            max_passes=max_passes,
-            timeout_seconds=timeout_seconds,
-            java_path=java_path,
-            lock_nets=lock_nets,
-            lock_all_existing=lock_all_existing,
-            keepout_pours=keepout_pours,
-            keepout_corridors=keepout_corridors,
-            output_dir=output_dir,
-        )
-
-    def confirm_staged_freerouting(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_staged_freerouting proposal onto a new board revision."""
-        from boardproof import freerouting_staged as _fr_staged
-
-        result = _fr_staged.confirm_staged_freerouting(pcb_path, revision_token)
-        return _revision_checked(result, pcb_path)
-
     return [
         "report_zone_corners",
         "propose_zone_outline_edits",

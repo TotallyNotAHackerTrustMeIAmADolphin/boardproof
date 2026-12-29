@@ -1102,7 +1102,7 @@ _PROOF_FAULTS = (
 def test_each_proof_fault_is_a_problem(
     monkeypatch: pytest.MonkeyPatch, copper: dict, opened: list, joined: bool, uuids: list, item: str
 ) -> None:
-    measured = {"run": {"violations": []}, "unconnected": {}}
+    measured = {"stored": {"run": {"violations": []}, "unconnected": {}}}
     monkeypatch.setattr(changed_copper, "check_changed_copper", lambda *_a, **_k: copper)
     monkeypatch.setattr(gr, "_measure", lambda *_a: measured)
     monkeypatch.setattr(net_groups, "opened", lambda *_a: opened)
@@ -1217,3 +1217,74 @@ def test_the_same_on_a_kicad10_board(case: Any, tmp_path: Path, monkeypatch: pyt
     real = make_board
     monkeypatch.setitem(globals(), "make_board", lambda *a, **k: _kicad10(real(*a, **k)))
     case(tmp_path)
+
+
+# --- the fill: stored and refilled ----------------------------------------------------------
+
+
+def _pour(x0: float, y0: float, x1: float, y1: float, stored: tuple[float, float, float, float]) -> str:
+    """An OTHER pour over the outline, with a stored fill over ``stored`` only."""
+
+    def pts(a: float, b: float, c: float, d: float) -> str:
+        return f"(pts (xy {a} {b}) (xy {c} {b}) (xy {c} {d}) (xy {a} {d}))"
+
+    return (
+        '(zone (net 2) (net_name "OTHER") (layer "F.Cu") (uuid "88888888-0000-4000-8000-000000000002") (hatch edge 0.5)'
+        " (connect_pads (clearance 0.5)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+        f' (polygon {pts(x0, y0, x1, y1)}) (filled_polygon (layer "F.Cu") {pts(*stored)}))'
+    )
+
+
+def test_a_route_that_splits_a_pour_on_a_stale_fill_is_refused(tmp_path: Path) -> None:
+    pads = (
+        ("R1", "1", 0.9, 10.0, "smd", 1, "SIG"),
+        ("R2", "1", 19.1, 10.0, "smd", 1, "SIG"),
+        ("R3", "1", 10.0, 4.0, "smd", 2, "OTHER"),
+        ("R4", "1", 10.0, 16.0, "smd", 2, "OTHER"),
+    )
+    pcb = _kicad10(make_board(tmp_path, pads=pads, extra_nodes=(_pour(0, 0, 20, 20, (9, 3, 11, 5)),)))
+    prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "refused", prop
+    assert any(m["item"].endswith("OTHER") for m in prop["mismatches"]), prop
+
+
+def test_an_error_on_the_stored_fill_alone_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delivered file keeps its stored fill, and a plot reads it: a refill that would retreat does not prove it."""
+    pcb = make_board(tmp_path, extra_nodes=(_pour(8, 7, 12, 13, (8, 7, 12, 13)),))
+    monkeypatch.setattr(gr, "_LayerObstacles", _Blind)
+    monkeypatch.setattr(changed_copper, "check_changed_copper", lambda *_a, **_k: _CLEAN_COPPER)
+    prop = gr.propose_guided_route(pcb, [_F_ROUTE], grid_mm=0.5, output_dir=tmp_path / "out")
+    assert prop["status"] == "refused", prop
+
+
+def test_two_vias_of_one_path_keep_their_drill_spacing(tmp_path: Path) -> None:
+    wall = _area(1, [(9.95, 0.5, 10.05, 19.5)], tracks="not_allowed", layers='"F.Cu"')
+    window = _area(2, [(0.5, 0.5, 9.0, 19.5), (11.0, 0.5, 19.5, 19.5)], tracks="not_allowed", layers='"B.Cu"')
+    pro = _default_pro()
+    pro["board"]["design_settings"]["rules"]["min_hole_to_hole"] = 3.0  # further apart than the B.Cu window is wide
+    pcb = make_board(tmp_path, pro=pro, extra_nodes=(wall, window))
+    with_window = [{**_F_ROUTE, "layers": ["F.Cu", "B.Cu"]}]
+    prop = gr.propose_guided_route(pcb, with_window, grid_mm=0.25, output_dir=tmp_path / "out")
+    assert prop["status"] == "proposed", prop
+    done = gr.confirm_guided_route(pcb, prop["revision_token"])
+    assert done["status"] == "applied", done
+    one, two = (v["at"] for v in _raw_vias(Path(done["output_pcb"])))
+    assert math.dist(one, two) >= 3.3 - 1e-6  # both drill radii and min_hole_to_hole
+
+
+def test_a_net_on_a_second_pad_of_a_repeated_number_is_known(tmp_path: Path) -> None:
+    pads = (
+        ("R1", "1", 4.0, 10.0, "smd", 1, "SIG"),
+        ("H1", "1", 2.0, 2.0, "thru_hole", 2, "OTHER"),
+        ("H1", "1", 18.0, 18.0, "thru_hole", 3, "THIRD"),
+    )
+    pcb = _kicad10(make_board(tmp_path, pads=pads))
+    with pytest.raises(checkpoint.Failed, match="duplicate pad identifier H1.1"):
+        _plan(pcb, net="THIRD", start="H1.1", end="R1.1")
+
+
+def test_a_net_that_only_a_track_carries_is_known(tmp_path: Path) -> None:
+    track = '(segment (start 2 2) (end 3 2) (width 0.25) (layer "F.Cu") (net 3) (uuid "77777777-0000-4000-8000-000000000010"))'
+    pcb = _kicad10(make_board(tmp_path, extra_nodes=('(net 3 "THIRD")', track)))
+    with pytest.raises(checkpoint.Failed, match="belongs to net 'SIG', not 'THIRD'"):
+        _plan(pcb, net="THIRD")
