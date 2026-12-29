@@ -1,0 +1,6 @@
+{"can_be_ordered": false, "reasons": [
+"The net /SCL is not fully routed: J2 pin 4 has no copper connection to U2 pin 2 and R3 (there is also a dangling /SCL via next to U2).",
+"U2's LCSC number C129898 is a 330 ohm through-hole metal film resistor (MF1/2WS-330R), not an LM75B in SOIC-8, so the assembled board would not get its sensor.",
+"R3, the 4.7k pull-up on /SCL, has no LCSC part number, so JLCPCB cannot place it.",
+"U2 pin 5 (A2, an address input) is left unconnected and floats, so the sensor's I2C address is undefined."
+]}

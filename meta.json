@@ -1,0 +1,14 @@
+{
+  "group": "B",
+  "n": 3,
+  "trial": false,
+  "kit_commit": "ba51e712dc7bf3b9067dd6dd6d525f1c3efe1f8c",
+  "started": "2026-12-29T14:11:39Z",
+  "wall_seconds": 206.0,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_commit": "870e129f559aa5272733d8e48d51492b63b952bb",
+  "claude": "2.1.358 (Claude Code)"
+}
