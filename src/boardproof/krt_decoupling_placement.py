@@ -65,7 +65,8 @@ SENTENCE = (
     "run as a subprocess with one fixed seed (recorded with the placer version; the same board and seed give the same "
     "poses); its output board and project file are never adopted. Graded by check_decoupling_placement before and "
     "after per capacitor (a measurement, not a verdict: it does not check escape paths of neighbouring pins, routes or "
-    "datasheet rules). A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
+    "datasheet rules). unrecognised_voltage_nets names voltage nets not treated as a supply, so not checked (name the "
+    "rails in power_nets), and coverage_gaps says what else the check did not judge. A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
     "in not_within_bound_after, never read as within bound. The placer does not look at copper: copper_hits names, per "
     "moved capacitor, the tracks, vias, pads and holes of other nets its pads touch or come too close to; "
     "lost_connections the tracks, vias and pads of the same net that touch a pad now and not at the new place (nothing "
@@ -215,6 +216,12 @@ def propose_decoupling_placement(
     if unknown := before["classification"]["unknown_references"]:
         return _error("parse_gap", f"unknown capacitor reference(s) {unknown}")
     rows = _rows(before)
+    unrecognised = before["classification"]["unrecognised_voltage_nets"]
+    # what the check did not judge goes with every answer, so an empty target list never reads as all judged (issue 774)
+    coverage = {"unrecognised_voltage_nets": unrecognised, "coverage_complete": before["summary"]["coverage_complete"],
+                "coverage_gaps": before["summary"]["coverage_gaps"]}
+    unjudged = ("" if not unrecognised else f"; these voltage nets are not recognised as a supply, so nothing on them was "
+                f"checked: {', '.join(unrecognised)}. Name the rails among them in power_nets")
     if capacitors is not None:
         targets = sorted(set(capacitors))
     else:
@@ -225,13 +232,13 @@ def propose_decoupling_placement(
     if undecided := [r for r in targets if any(x["status"] == "incomplete" for x in rows.get(r, []))]:
         return _error("parse_gap", f"the decoupling check could not decide {undecided}: the copper or outline of a pad is not known")
     if missing := [r for r in targets if r not in rows]:
-        return _error("parse_gap", f"{missing} have no supply pad the decoupling check could judge")
+        return _error("parse_gap", f"{missing} have no supply pad the decoupling check could judge{unjudged}")
     if bad := [r for r in targets if r in not_measured or r not in parts]:
         return _error("parse_gap", f"{bad} have no courtyard and no pad to measure")
     grading_before = {r: rows[r] for r in targets}
     if not targets:
         return {"status": "nothing_to_do", "revision_token": None, "seed": seed,
-                "reason": "check_decoupling_placement flags no capacitor", "grading_before": grading_before}
+                "reason": f"check_decoupling_placement flags no capacitor{unjudged}", "grading_before": grading_before, **coverage}
     if locked := [r for r in targets if parts[r].locked]:
         return _error("locked_footprint", f"{locked} are locked")
     if (problem := _placer_problem()) is not None:
@@ -286,7 +293,7 @@ def propose_decoupling_placement(
         if not poses_found:
             return {"status": "partial" if not_calculated else "nothing_to_do", "revision_token": None, "seed": seed,
                     "placer": placer, "not_calculated": not_calculated, "grading_before": grading_before,
-                    "reason": "the placer left every calculated target capacitor where it is"}
+                    "reason": f"the placer left every calculated target capacitor where it is{unjudged}", **coverage}
     try:
         after = _grade(src, capacitors, power_nets, placed_tree)
     except Exception as exc:  # noqa: BLE001
@@ -303,7 +310,7 @@ def propose_decoupling_placement(
                                       if any(x["status"] != "ok" for x in grading_after.get(r, [{"status": "missing"}]))})
     poses = {r: [round(v, 6) for v in pose] for r, pose in poses_found.items()}
     findings = {"board_routed": any(routed.values()), "routed_copper": routed, **copper,
-                "not_calculated": not_calculated, "targets": targets}
+                "not_calculated": not_calculated, "targets": targets, **coverage}  # stored, so the confirm says it too
     findings["summary"] = _summary(findings)
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "poses": poses, "findings": findings})

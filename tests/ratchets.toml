@@ -1815,6 +1815,14 @@ use = "fixture"
 note = "Writes a minimal user .kicad_prl (viewer state JSON, not one of the six hand-edit types; no write-layer saver exists for it) on a tmp_path copy, so the test proves the variant read-back restores it byte for byte (issue 421, review F10)."
 
 [[test_kicad_write]]
+file = "test_neck_proof_768.py"
+function = "_rules"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "A test-local .kicad_dru under tmp_path (the one exception of CLAUDE.md P2; there is no write layer for a hand-written rules file): the proof must refuse a clearance rule, an unread rule and a text variable (ticket 768)."
+
+[[test_kicad_write]]
 file = "_kicad_faults.py"
 function = "drift"
 kind = "open"
