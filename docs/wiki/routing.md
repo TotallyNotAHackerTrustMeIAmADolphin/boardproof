@@ -49,7 +49,7 @@ Post-routing field scripts and the tools that replace them: [From a field script
 
 ## Staged Freerouting (field-project notes, issue 525)
 
-Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts to mutate boards; these describe what a staged routing tool must do:
+Practice lessons from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. Under hard rule 1 of [CLAUDE.md](../../CLAUDE.md), do not run raw `pcbnew` scripts to mutate boards; these describe what a staged routing tool must do (no tool does this yet: issue 766):
 
 - **Per stage:** lock every existing track (protects hand routing in Freerouting); export Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run full DRC (`pcb_run_drc`).
 - **Zones and pours:** do not go through Freerouting; refill after every import.
