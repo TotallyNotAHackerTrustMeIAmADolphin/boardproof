@@ -5338,7 +5338,7 @@ def build(mcp: MCPServer) -> list[str]:
     @_read_only
     def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict:
         """List the KiCad 10 assembly variants of a project: each variant's name and description from the
-        .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that
+        .kicad_pro (schematic.variants) and every variant name on a symbol or a sheet symbol, in_project_file, and symbols: one entry per reference that differs in that
         variant (including parts whose DNP differs because of a sheet symbol's variant), with dnp (KiCad's effective
         DNP from symbol, sheet symbols and variant, read from kicad-cli sch export bom --exclude-dnp on a scratch
         copy, or null when it cannot be told) and fields (the field values the variant overrides). Every sheet of the

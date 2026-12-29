@@ -663,3 +663,38 @@ def test_list_reports_incomplete_when_multi_unit_field_overrides_differ(root):
     assert any("U9" in r and "FabA" in r for r in got["incomplete_reasons"]), got
 
 
+
+
+def test_list_names_a_variant_that_only_a_sheet_symbol_has(root):
+    """Issue 764: kicad-cli applies such a variant to every part on the sheet; the list left it out."""
+    tree = W.load(root)
+    _sheet_variant(av._kids(tree, "sheet")[0], "OnlySheet", "yes")
+    W.save(tree, root)
+
+    got = av.list_assembly_variants(str(root))
+    variant = next((v for v in got["variants"] if v["name"] == "OnlySheet"), None)
+    assert variant is not None and variant["in_project_file"] is False, got
+    assert {r["reference"]: r["dnp"] for r in variant["symbols"]} == {"R3": True, "R10": True}, got
+
+    clash = av.propose_assembly_variants(str(root), [{"name": "onlysheet", "symbols": [{"reference": "R1", "dnp": True}]}])
+    assert clash["ok"] is False and clash["code"] == "variant_name_case", clash
+
+
+def test_list_is_incomplete_when_the_scratch_copy_cannot_be_written(root, monkeypatch):
+    def refuse(*_a):
+        raise W.WriteLayerError("parse_check_failed", "the copy was refused")
+
+    monkeypatch.setattr(av, "_bom_copy", refuse)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "incomplete" and any("refused" in r for r in got["incomplete_reasons"]), got
+    assert "R1" in {u["reference"] for u in got["dnp_unknown"]}, got
+
+
+def test_a_stale_reference_property_is_not_reported_as_a_part(root):
+    """The instance entry names the part (R3); the property text of the symbol is only shown."""
+    def stale(sym):
+        W.set_string(next(p for p in av._kids(sym, "property") if p.get_string(0) == "Reference"), 1, "R99")
+
+    _edit_symbol(root.parent / "sub.kicad_sch", "R3", stale)
+    got = av.list_assembly_variants(str(root))
+    assert got["ok"] is True and got["dnp_unknown"] == [] and got["status"] != "incomplete", got

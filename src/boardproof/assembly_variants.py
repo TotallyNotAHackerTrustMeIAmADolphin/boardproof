@@ -246,6 +246,14 @@ def _scan(tree: Any, root_file: Path) -> dict[str, list[tuple[Path, SExp, SExp, 
     return out
 
 
+def _sheet_variant_names(tree: Any, root_file: Path) -> set[str]:
+    """The variant names on the instances of the sheet symbols: kicad-cli applies them to every part on the sheet,
+    also when no symbol and no project entry has the name (issue 764)."""
+    root_uuid = sheet_editing._uuid(write_layer.load(root_file))
+    return {name for path in tree.files for sheet in _kids(write_layer.load(path), "sheet")
+            for p in _instances(sheet, root_uuid) for name in _variant_rows(p)}
+
+
 def _resolve(sch_path: str, root_sch: str | None) -> tuple[Path, Any, Path]:
     root_file, tree = field_check._resolve(sch_path, root_sch)
     return root_file, tree, _project_file(root_file)
@@ -255,7 +263,7 @@ def _resolve_dnp(
     root_file: Path,
     scan: dict[str, list[tuple[Path, SExp, SExp, SExp]]],
     variants: list[str],
-    tree: Any = None,
+    tree: Any,
 ) -> tuple[dict[str | None, dict[str, bool]], list[dict[str, Any]], list[str]]:
     """Effective DNP (symbol, sheet symbols and variants) for the default (None) and every variant in ``variants``,
     read from ``kicad-cli sch export bom --exclude-dnp`` on ``_bom_copy`` (issue 697's read-back, no second rule).
@@ -264,12 +272,14 @@ def _resolve_dnp(
     units agree and were all aliased; ``unknown`` lists every part/variant whose DNP could not be told; ``reasons``
     holds project-level reasons when the copy or kicad-cli failed."""
     non_power_set = {ref for ref in scan if not ref.startswith("#")}
-    if tree is not None:
-        for path in tree.files:
-            for sym in _kids(write_layer.load(path), "symbol"):
-                ref = next((v for n, v, _ in map(sheet_tree.property_parts, _kids(sym, "property")) if n == "Reference"), "")
-                if ref and not ref.startswith("#"):
-                    non_power_set.add(ref)
+    root_uuid = sheet_editing._uuid(write_layer.load(root_file))
+    for path in tree.files:  # a symbol without an instance entry is only named by its property text
+        for sym in _kids(write_layer.load(path), "symbol"):
+            if _instances(sym, root_uuid):
+                continue
+            ref = next((v for n, v, _ in map(sheet_tree.property_parts, _kids(sym, "property")) if n == "Reference"), "")
+            if ref and not ref.startswith("#"):
+                non_power_set.add(ref)
     non_power = sorted(non_power_set)
     resolved: dict[str | None, dict[str, bool]] = {None: {}, **{name: {} for name in variants}}
     unknown: list[dict[str, Any]] = []
@@ -300,8 +310,9 @@ def _resolve_dnp(
                                             "problem": "placed units disagree on DNP (some fitted, some DNP)"})
                         else:
                             resolved[name][ref] = next(iter(states))
-    except (SheetAuthoringError, kicad_cli.KicadCliError) as exc:
+    except (SheetAuthoringError, kicad_cli.KicadCliError, write_layer.WriteLayerError) as exc:
         reasons.append(str(exc))
+        resolved = {None: {}, **{name: {} for name in variants}}  # one failed export leaves no state proven
         for name in (None, *variants):
             for ref in non_power:
                 unknown.append({"variant": name, "reference": ref, "problem": str(exc)})
@@ -325,7 +336,8 @@ def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict[s
                         note = f"variant {name!r} has differing field overrides across placed units of {ref}"
                         if note not in field_conflicts:
                             field_conflicts.append(note)
-        names = [e.get("name", "") for e in registry] + sorted(set(found) - {e.get("name", "") for e in registry})
+        registered = [e.get("name", "") for e in registry]
+        names = registered + sorted((set(found) | _sheet_variant_names(tree, root_file)) - set(registered))
         resolved, dnp_unknown, incomplete_reasons = _resolve_dnp(root_file, scan, names, tree=tree)
         incomplete_reasons.extend(field_conflicts)
         sch_base = resolved[None]
@@ -483,7 +495,7 @@ def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, 
     root_file, tree, pro = _resolve(sch_path, root_sch)
     registry = _registry(pro)
     scan = _scan(tree, root_file)
-    found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)}
+    found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)} | _sheet_variant_names(tree, root_file)
     _check_names(spec, registry, found)
     changed, plan = _apply(scan, spec)
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
