@@ -61,7 +61,8 @@ EXTRA_TOOLS = '''
 
 class Client:
     def __init__(self, src: Path, *args: str, modern: bool = True, **variables: str):
-        env = {**os.environ, "PYTHONPATH": str(src), "BOARDPROOF_USAGE_LOG": "off", **variables}
+        by_hand = {"PYTHONUTF8": "1"} if "--worker" in args else {}  # the supervisor sets it, a hand-started worker ends without it
+        env = {**os.environ, "PYTHONPATH": str(src), "BOARDPROOF_USAGE_LOG": "off", **by_hand, **variables}
         self.proc = subprocess.Popen([sys.executable, "-m", "boardproof.server", *args], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.modern, self.next_id, self.other = modern, 0, []

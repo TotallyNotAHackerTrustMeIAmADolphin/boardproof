@@ -291,7 +291,7 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
     if problems:
         return {"status": "refused", "revision_token": None, **shown, **proof, "mismatches": problems,
                 "reason": "the snapped copy fails the proof: " + "; ".join(f"{p}" for p in problems) + "; nothing was written"}
-    shown["collinear_joints"] = te.joints_left(src, plan)
+    shown["collinear_joints"] = te.joints_left(src, plan, found["root"])
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan, "before": before, "joints": shown["collinear_joints"]})
     except checkpoint.Refused as exc:

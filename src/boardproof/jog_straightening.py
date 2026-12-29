@@ -433,8 +433,9 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
         raise checkpoint.Failed("error", found["reason"])
     jogs = [{**f, "uuid": f["uuids"][0]} for f in found["findings"] if f["kind"] == "jog"]
     shown.update(straightened=[], not_straightened=_undecided(jogs))  # what stays when the board cannot be read
-    planner = _Planner(src, write_layer.load(src) if root is None else root, protect or [])
-    del root  # the proof below reads the copies it writes
+    if root is None:
+        root = write_layer.load(src)
+    planner = _Planner(src, root, protect or [])
     picks: list[dict] = []
     left: list[dict] = []
     used: set[str] = set()
@@ -461,7 +462,7 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
     if not picks:
         reason = "no jog can be straightened (see not_straightened)" if jogs else "find_track_jogs lists no jog"
         return {"status": "nothing_to_do", "revision_token": None, "reason": reason}
-    joints = te.joints_left(src, _edit(picks))
+    joints = te.joints_left(src, _edit(picks), root)
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": _edit(picks), "before": before, "joints": joints})
     except checkpoint.Refused as exc:

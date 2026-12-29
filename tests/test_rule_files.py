@@ -307,6 +307,7 @@ def test_the_comparison_only_refills_are_the_frozen_list() -> None:
     found = sorted((name, *site) for name, tree in _sources().items() for site in _compare_only_sites(tree))
     assert found == [
         ("copper_width.py", "_refill_board", "True"),
+        ("manufacturing_profiles/eurocircuits_class.py", "_confirmed_fill.refill", "True"),
         ("mask_opening_distance.py", "_refilled", "True"),
         ("net_groups.py", "groups_of", "True"),
         ("net_propagation.py", "check_written", "True"),
@@ -315,9 +316,9 @@ def test_the_comparison_only_refills_are_the_frozen_list() -> None:
         ("toolsets/manufacturing.py", "_refill_board", "True"),
         ("track_width_edit.py", "_prove", "True"),
         ("track_width_edit.py", "_prove", "True"),
+        ("verify_board.py", "_graded", "True"),
         ("verify_board.py", "_verify_board", "True"),
         ("verify_board.py", "kicad_refill_in_place", "compare_only"),
-        ("verify_board.py", "verify_board", "True"),
     ]
 
 
