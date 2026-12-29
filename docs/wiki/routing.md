@@ -32,7 +32,6 @@ already serves as the single-call summary over the main tidiness finders):
    - `find_copper_shorts`: tracks, arcs, or vias touching or closer than required clearance to another net (tracks/pads/vias; not zones).
    - `report_critical_nets`: length, via count, same-layer neighbour nets, and opposite-layer copper under named nets.
    - `report_sense_pairs`: side-by-side/broadside pairing, length difference, and foreign tracks between named pairs.
-   - `report_mask_opening_distances`: distance of other nets' tracks, vias and pours to every solder mask opening.
    - `report_clearance_coverage`: custom rules loading check and net pairs no rule covers.
    - `report_measured_clearances`: smallest copper distance KiCad DRC measures per net-class pair.
    - `report_copper_width`: narrowest copper width between pads over tracks, vias, pads, and stored zone fill.

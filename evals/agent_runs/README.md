@@ -1,6 +1,6 @@
 # Agent runs on the rung 1 board (ticket 741)
 
-How often does an agent that has only the boardproof tools bring the rung 1 board to a `verify_board` PASS, with no human help? This is not a batch of the ladder's protocol: no rung and no Autonomous tier is claimed from it.
+How often does an agent that was told to use the boardproof tools (it also had a shell and the harness's file tools) bring the rung 1 board to a `verify_board` PASS, with no human help? This is not a batch of the ladder's protocol: no rung and no Autonomous tier is claimed from it.
 
 The task text (`task.md`), this file and `grade.py` were committed and pushed before the first attempt and are not changed afterwards. Later commits add only results.
 
@@ -40,5 +40,5 @@ The text above is the plan as committed before the first attempt. What differs:
 - Attempts 4 and 5 are void: the harness had replayed messages of the ticket session's chat into their context. Attempts 6 and 7 replace them and were not sub-agents but separate headless `claude -p` processes, each with a boardproof server of its own.
 - Attempts 2 and 3 got one replayed line without content about the board; they are counted.
 - `transcript.py` was changed after attempt 5: the minutes start at the task message, not at the first entry. The watcher of attempts 1 to 5 used the first entry; no attempt came near a limit.
-- Besides results, later commits changed `transcript.py`, its tests and `docs/TESTING.md`, and added `versions.json`. `task.md`, `grade.py` and the text above are unchanged.
+- Besides results, later commits changed `transcript.py`, its tests and `docs/TESTING.md`, and added `versions.json`. `task.md`, `grade.py` and the text above are unchanged, except for one correction of 2026-12-29: the first sentence said the agent had only the boardproof tools, which the tool call logs contradict.
 - `results.json` and the logs hold a description of each replayed chat message, not its words.
