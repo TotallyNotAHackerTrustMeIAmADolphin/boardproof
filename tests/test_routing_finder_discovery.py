@@ -75,6 +75,12 @@ def _registered_tools() -> dict[str, set[str]]:
     return by_toolset
 
 
+def verification_description(name: str) -> str:
+    mcp = MCPServer("test-description")
+    verification.build(mcp)
+    return mcp._tool_manager.get_tool(name).description
+
+
 def _routing_finders(tools: dict[str, set[str]]) -> set[str]:
     found = {
         name
@@ -139,6 +145,12 @@ def test_every_tool_cited_in_wiki_and_pcb_skill_3b_exists() -> None:
     assert pcb_cited, "expected tool names in kicad-pcb SKILL.md 3b"
     unknown_pcb = sorted(t for t in pcb_cited if t not in all_tools)
     assert not unknown_pcb, f"unknown tool(s) cited in {PCB_SKILL} 3b: {unknown_pcb}"
+
+
+def test_the_tidiness_summary_names_the_finder_order_in_its_first_lines() -> None:
+    first = " ".join(verification_description("report_board_tidiness").split("\n\n")[0].split())
+    assert "Start here to inspect or finish a routing" in first
+    assert "kicad-route-finishing" in first and "docs/wiki/routing.md" in first
 
 
 def test_kicad_pcb_skill_points_to_route_finishing_and_wiki() -> None:

@@ -44,7 +44,7 @@ Judge each step against **an image as well as the counters**. Counters alone mis
 | `find_cut_off_zone_areas` (verification) | pour areas dropped because tracks enclose them, with a proposed stitching via | missing copper is not a violation |
 | `report_copper_width` (verification) | the narrowest copper width of each path between pads over tracks, vias, pads, and stored fill (and parallel total width where solved) | a narrow neck above `min_track_width` breaks no rule |
 | `compare_copper_width` (verification) | the narrowest copper of each path between pads on two states of a board: narrower, wider, lost, joined or unknown, with the place | a narrower path breaks no rule |
-| `report_mask_opening_distances` (verification) | the distance of tracks, vias and zone pours of other nets to every solder mask opening; with `min_mm`, the rows below it | KiCad's `solder_mask_bridge` reports no distance and misses untented vias and mask graphics |
+| `report_mask_opening_distances` (verification) | the distance of tracks, vias and zone pours of other nets to every solder mask opening; `min_mm` marks the rows below it (`below_min`) and removes none | KiCad's `solder_mask_bridge` reports no distance and misses untented vias and mask graphics |
 | `check_ground_copper_paths` (verification) | the copper path (stored fill, tracks, vias, pads, on a grid) between the ground pads of each IC, and from a decoupling capacitor's ground pad to its IC, against the pad-edge gap: rows `long_path` and `no_copper_path`; no power path is checked | DRC counts a ground pad as joined when any copper reaches it, however long the way round |
 | `check_decoupling_placement` (verification) | the gap from each capacitor's supply pad edge to the IC supply pad edge, `too_far` or `different_side` | placement distance is not a DRC rule |
 | `pcb_check_manufacturability` (verification) | board rules, the smallest placed track and via, and the PTH pad drill and ring below the fab's published floor | DRC proves only the board's own rules |
@@ -157,7 +157,7 @@ The finders were matched to the downstream stage scripts by their descriptions o
 
 ## Staged headless Freerouting (field-project notes)
 
-Experience from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. The field project ran `pcbnew` scripts; no script may change a board or its project files, so every step below is what a **tool** must do. No boardproof tool runs such stages.
+Experience from one 2-layer KiCad 10.0.7 board (~1150 track segments), not vendor documentation. The field project ran `pcbnew` scripts; no script may change a board or its project files, so every step below is what a **tool** must do.
 
 - **Per stage:** lock every existing track so Freerouting treats hand routing as fixed; export the Specctra DSN; edit the DSN text (keep only the stage's nets in `network`, drop other net names from `class` blocks, give power nets their own class with a wide track and via, set large isolation clearances to the normal value for routing only); run Freerouting 2.5.0 headless (DSN in, SES out, pass limit); import the SES into the locked copy; refill zones (`propose_zone_refill` / `confirm_zone_refill`); run DRC (`pcb_run_drc`: one run, no zone refill and no schematic parity; `verify_board` checks both).
 - **Zones do not go through Freerouting:** refill after every import.

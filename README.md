@@ -133,7 +133,7 @@ Or inside a Claude Code session:
 /plugin install boardproof --marketplace TotallyNotAHackerTrustMeIAmADolphin/boardproof
 ```
 
-*(Manifests and skill paths are checked by the test suite; `claude plugin validate` and a clean install on Linux and Windows have not been run yet.)*
+*(On Linux with Claude Code 2.1.358, `claude plugin validate` passes with warnings and an install from a local clone lists the skills and the server. Starting the server from the published archive, and Windows, have not been run yet.)*
 
 **Or server only (no skills), in one line.** For Claude Code:
 
