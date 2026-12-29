@@ -11,7 +11,7 @@ import pytest
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import own_warnings, raw_geometry, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
+from boardproof import own_warnings, raw_geometry, rung_runner, track_edit as te, track_end_snaps, track_merge as tm, verify_board, via_edit, write_layer
 from boardproof.track_end_misses import find_track_end_misses
 from tests.test_track_end_snaps import board as snap_board
 from tests.test_track_jogs import seg, via
@@ -178,3 +178,9 @@ def test_the_short_answer_keeps_the_number_and_the_first_places(demo: Path) -> N
     short = verify_board.shape_for_display(full, detail=False)["boardproof_warnings"]
     assert short["count"] == 8 and len(short["kinds"][0]["places"]) == 5 and short["kinds"][0]["places_left_out"] == 3
     assert len(verify_board.shape_for_display(full, detail=True)["boardproof_warnings"]["kinds"][0]["places"]) == 8
+
+
+def test_a_recorded_ladder_run_does_not_hold_the_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rung_runner, "_validate_gate_result", lambda raw: raw)
+    graded = rung_runner._grade(lambda board: {"verdict": "PASS", "boardproof_warnings": {"count": 1}}, Path("b"))
+    assert graded == {"verdict": "PASS"}
