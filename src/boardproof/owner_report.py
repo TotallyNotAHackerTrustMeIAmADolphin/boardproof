@@ -309,13 +309,13 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
     ):
         if not rows:
             continue
+        rows = copper_edge.one_per_item(rows)  # not once per layer
         places = []
         for f in rows:
             what = f"pad of {f['footprint']}" if f["footprint"] else f"{f['kind']} of net {f['net'] or '(none)'}"
             apart = f", {f['distance_mm']:g} mm" if f["exact"] else ""
             places.append(f"{what} on {f['layer']} at ({f['position_mm'][0]:g}, {f['position_mm'][1]:g}){apart}")
-        count = len({(f["kind"], f["item"], f["layer"] if f["kind"] == "zone_fill" else "") for f in rows})  # not per layer
-        text = f"{count} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
+        text = f"{len(rows)} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
         if any(f["kind"] == "zone_fill" for f in rows):
             text += ". Measured on the pour stored in the file, which is what the Gerbers get"
             if any(f["item"] in stale for f in rows):

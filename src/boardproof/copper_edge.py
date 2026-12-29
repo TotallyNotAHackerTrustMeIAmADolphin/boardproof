@@ -99,6 +99,7 @@ def _copper(root: Any) -> list[dict]:
         for pad in fp.pads:
             if not pad.carries_copper:  # an NPTH no larger than its hole: KiCad's PAD::FlashLayer gives it no copper
                 continue
+            physical = f"pad {len(items)}"  # one for all its layers
             # flashed as if every layer were kept: a remove_unused_layers pad then says more, never less
             stack = replace(pad.whole(), remove_unused_layers=False)
             for layer in sorted(stack._on_copper(f"pad {pad.number} of {fp.reference}")):
@@ -111,7 +112,7 @@ def _copper(root: Any) -> list[dict]:
                 drawn = raw_geometry.pad_drawing(pad, cu, fp.reference) if _exact_pad(pad, cu) else None
                 exact = drawn is not None and drawn.exact
                 items.append({"kind": "pad", "item": pad.uuid or f"{fp.reference}:{pad.number}", "layer": layer,
-                              "footprint": fp.reference, "geom": geom, "which": which, "exact": exact,
+                              "footprint": fp.reference, "geom": geom, "which": which, "exact": exact, "physical": physical,
                               "cores": [(_core(piece), piece.radius) for piece in drawn.sure] if exact else [(geom, 0.0)]})
     zones = raw_geometry._children(root, "zone")
     for fp in raw_geometry._children(root, "footprint"):
@@ -183,9 +184,18 @@ def _gap(core: Any, radius: float, area: Any, outline: Any) -> tuple[float, Any]
     return away - radius, Point(near.x + (edge.x - near.x) * share, near.y + (edge.y - near.y) * share)
 
 
+def one_per_item(rows: list[dict]) -> list[dict]:
+    """The first row of each physical item of ``find_copper_near_edge``'s rows: a pad has a row per copper layer, a zone
+    one per filled polygon (kept once per layer)."""
+    first: dict = {}
+    for row in rows:
+        first.setdefault(row["physical"], row)
+    return list(first.values())
+
+
 def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:
     """The copper (tracks, vias, pads, zone fill as STORED in the file) that is closer than ``limit_mm`` to the Edge.Cuts
-    outline or its cut-outs, or past it: one finding per item and filled polygon with ``net`` (tracks, vias, zone fill).
+    outline or its cut-outs, or past it: one finding per item (a pad: per copper layer too) and filled polygon with ``net`` (tracks, vias, zone fill).
     ``exact`` true: the outline of the copper is read, and ``distance_mm`` is its distance (0 when it reaches the outline).
     ``exact`` false (``_exact_pad``, a via with removed rings): only a box round it is known, so the copper MAY be that
     close; ``at_least_mm`` is the box's distance. ``status`` incomplete: nothing could be read. ``not_measured``: copper
@@ -197,7 +207,8 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
         far = prep(area.buffer(-(limit_mm - _SLACK)))  # copper wholly in here is at least the limit away
         outline = area.boundary
         findings = []
-        for it in items:
+        for n, it in enumerate(items):
+            physical = it.get("physical") or (f"{it['kind']} {it['item']} {it['layer']}" if it["kind"] == "zone_fill" else f"item {n}")
             gaps = []
             for core, radius in it["cores"]:
                 if core.is_empty:
@@ -211,7 +222,7 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
             if distance >= limit_mm - _SLACK:
                 continue
             findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
-                             "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
+                             "physical": physical, "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
                              "exact": it["exact"], ("distance_mm" if it["exact"] else "at_least_mm"): round(distance, 4),
                              "position_mm": [round(p.x, 4), round(p.y, 4)]})
         findings.sort(key=lambda f: (f.get("distance_mm", f.get("at_least_mm")), f["kind"], f["item"]))

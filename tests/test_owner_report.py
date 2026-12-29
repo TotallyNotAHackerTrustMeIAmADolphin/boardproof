@@ -345,3 +345,18 @@ def test_the_size_guard_that_cuts_other_lists_to_a_few_leaves_the_whole_list(tmp
     complete = {"verdict": "FAIL", "tell_the_owner": said, **{k: ["x" * 2000] * 50 for k in "abc"}}
     answer = output_detail.limited(complete, project=tmp_path)
     assert len(answer["a"]) < 14 and answer["tell_the_owner"] == said
+
+
+@pytest.mark.parametrize(("shape", "extra", "word"), [
+    ("rect", "", "1 copper item(s) lie closer"), ("trapezoid", " (rect_delta 0 0.2)", "1 pad(s) or via(s) may be closer"),
+])
+def test_a_pad_on_two_layers_is_counted_once_and_named_once(tmp_path: Path, shape: str, extra: str, word: str) -> None:
+    pad = (f'(pad "1" thru_hole {shape} (at 0 0 0) (size 2 1) (drill 0.5) (layers "*.Cu"){extra} (uuid "{_uid("P1/1")}"))')
+    pcb = _edge_board(tmp_path, "tht", [_footprint("P1", pad, 159.95, 87)])
+    assert len(copper_edge.find_copper_near_edge(pcb, _LIMIT)["findings"]) == 2  # a row per copper layer
+    graded = {"verdict": "PASS", "incomplete_reasons": []}
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
+    assert any(r.startswith(word) for r in item["reasons"]), item["reasons"]
+    said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    [entry] = [e for e in said["entries"] if "board edge than" in e]
+    assert entry.startswith("1 ") and entry.count("pad of P1") == 1, entry
