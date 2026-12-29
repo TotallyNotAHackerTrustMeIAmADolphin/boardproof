@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_rules, kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_editing, sheet_rename, sheet_tree, write_layer
 from boardproof.toolsets import schematic as schematic_toolset, sourcing
 from tests import rename_fixture as F
 
