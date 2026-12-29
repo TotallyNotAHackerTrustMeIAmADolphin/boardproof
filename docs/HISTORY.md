@@ -296,3 +296,11 @@ Removed: `export_spice_netlist` and `run_spice_simulation` (with the toolset `si
 Why: audit step 4 (issue 786), from the inventory of issue 785. They were never seen called in the usage data, were outside the direction (a daily helper with the weight on checking) or were covered by something else: `pcb_run_drc` and `verify_board` give KiCad's own unconnected list, KiKit panelizes on its own, and the confirmed component match was kept in memory only. `select_component` still gives the candidates of an ambiguous match, now without a token. The ngspice and KiKit code, tests and skip entries went with them.
 
 The last commit that has all of it (GREEN in full run 14): `73c3de383e8a7acda4b0a5a5a82b2e53231e76db`.
+
+## Sixteen editing tools removed (issue 802, 2026-12-29)
+
+Removed: `align_footprints`, `distribute_footprints`, `pack_footprints_densely`, `place_footprints_at_edge`, `snap_footprints_to_grid`, `propose_create_group` / `confirm_create_group`, `propose_group_lock` / `confirm_group_lock`, `propose_move_group` / `confirm_move_group`, `propose_remove_graphic_items` / `confirm_remove_graphic_items` (toolset `placement`), `align_items`, `distribute_items` and `snap_to_grid` (toolset `schematic`), with the code only they reached.
+
+Why: audit step 4 (issue 786). After the second round of the comparison (issue 795) the runs with the editing tools were not better than the runs with the checks only, so the editing tools go in steps, the least used first. These were older than three weeks, had no call in the usage data (`docs/research-785-tools.csv`) and no other project of the owner named them. `place_footprints` and `move_symbols` take coordinates that the caller works out.
+
+The last commit that has all of it (GREEN in full run 15): `9fc536c2faa9a91be5bf94e005988dcb4c4795fb`.

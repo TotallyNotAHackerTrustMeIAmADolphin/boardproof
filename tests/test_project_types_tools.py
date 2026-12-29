@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 from kicad_tools.schema import PCB
-from mcp.server.mcpserver import MCPServer
 
 from boardproof import (
     board_rules,
@@ -28,7 +27,7 @@ from boardproof import (
     track_widening,
     write_layer,
 )
-from boardproof.toolsets import placement, routing, verification
+from boardproof.toolsets import routing, verification
 from tests import _pair_fixture as fx
 from tests._fixture_copy import copy_fixture
 from tests.test_project_types_readers import _broken, _index, _project
@@ -92,24 +91,6 @@ def _default_class(pcb: Path) -> str:
     return reason
 
 
-def _pack(pcb: Path) -> dict:
-    server = MCPServer("pack")
-    placement.build(server)
-    return server._tool_manager.get_tool("pack_footprints_densely").fn(str(pcb), [f.reference for f in PCB.load(pcb).footprints][:2])
-
-
-def _packing(pcb: Path) -> str:
-    refused = _pack(pcb)
-    assert refused["status"] == "incomplete" and "nothing was moved" in refused["reason"] and "moved" not in refused
-    model = PCB.load(pcb)
-    refs = [f.reference for f in model.footprints][:2]
-    # refused when asked to pack anyway too: the class clearances are not known, so they could not hold (issue 656)
-    why = _raises(lambda: placement._pack_pairs(pcb, model, refs, 0.1, True), placement._RulesUnreadable)
-    assert verification._footprint_nets(model, pcb) == {}  # so a conditioned rule counts as one that may apply
-    assert why in refused["reason"]
-    return why
-
-
 def _rules(pcb: Path) -> str:
     result = board_rules.propose_board_rules(pcb, netclasses=[{"name": "Mains", "clearance": 0.7}])
     assert result["status"] == "incomplete" and "revision_token" not in result and "changes" not in result
@@ -136,7 +117,6 @@ TOOLS: dict[str, Callable[[Path], str]] = {
     "propose_jog_straightening": _straightening,
     "propose_track_widening": _widening,
     "find_default_class_power_nets": _default_class,
-    "pack_footprints_densely": _packing,
     "propose_testpoint_placement": _testpoints,
     "propose_pad_stitching_vias": _stitching,
     "propose_board_rules": _rules,
@@ -201,6 +181,13 @@ def test_a_request_kicad_would_not_apply_is_not_proposed(board: Path, request_: 
     assert "revision_token" not in result
 
 
+def test_the_footprint_nets_of_a_project_that_is_not_applied_are_not_known(board: Path) -> None:
+    data = _project(board)
+    data["net_settings"].update(netclass_patterns=[{"netclass": "Mains", "pattern": 5}])
+    write_layer.save_project(data, board.with_suffix(".kicad_pro"))
+    assert verification._footprint_nets(PCB.load(board), board) == {}  # so a conditioned rule counts as one that may apply
+
+
 def test_a_sound_project_keeps_its_answers(board: Path) -> None:
     found = changed_copper.check_changed_copper(board, uuids=TRACKS)
     assert found["status"] == "complete" and [v["required_mm"] for v in found["violations"]] == [0.6]
@@ -209,8 +196,5 @@ def test_a_sound_project_keeps_its_answers(board: Path) -> None:
     assert rung_backends._project_rules(board) == board_rules._read_project(board.with_suffix(".kicad_pro"))
     assert rung_backends.krt_run_via_flags(board) == {"--via-size": "0.6", "--via-drill": "0.3"}
     assert pad_stitching_vias._via_size(testpoint_placement._Board(board, write_layer.load(board)), "VCC") == (0.6, 0.3)
-    model = PCB.load(board)
-    [pair] = placement._pack_pairs(board, model, [f.reference for f in model.footprints][:2], 0.1)
-    assert pair["checked"] is True and pair["clearance_mm"] == 0.6
     proposal = board_rules.propose_board_rules(board, netclasses=[{"name": "Mains", "clearance": 0.7}])
     assert proposal["status"] == "proposed" and proposal["revision_token"]

@@ -7,13 +7,35 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import board_groups, group_edit, group_lock, raw_geometry, write_layer, zone_outline_edit
+from boardproof import board_groups, raw_geometry, write_layer, zone_outline_edit
 from tests import _kicad_oracle
 from tests import test_board_groups
 from tests.test_board_groups import SEG1, TXT, _fp_uuids, _group
-from tests.test_group_edit_zones import _add, _zone
 
 board = test_board_groups.board  # the fixture
+
+ZONE = "eeeeeeee-0000-4000-8000-000000000001"
+OUTLINE = [(10.0, 10.0), (12.0, 10.0), (12.0, 12.5)]
+
+
+def _pts(points) -> SExp:
+    return SExp.list("pts", *[SExp.list("xy", write_layer.number(x), write_layer.number(y)) for x, y in points])
+
+
+def _zone(uid: str = ZONE, filled: bool = True) -> SExp:
+    kids = [SExp.list("net", write_layer.number(0)), SExp.list("net_name", write_layer.string("")),
+            SExp.list("layer", write_layer.string("F.Cu")), SExp.list("uuid", write_layer.string(uid)), SExp.list("polygon", _pts(OUTLINE))]
+    if filled:
+        kids.append(SExp.list("filled_polygon", SExp.list("layer", write_layer.string("F.Cu")), _pts(OUTLINE)))
+    return SExp.list("zone", *kids)
+
+
+def _add(pcb: Path, *nodes: SExp) -> None:
+    root = write_layer.load(pcb)
+    for n in nodes:
+        root.append(n)
+    write_layer.save(root, pcb)
+
 
 A, B = ("bbbbbbbb-0000-4000-8000-00000000000a", "bbbbbbbb-0000-4000-8000-00000000000b")
 
@@ -60,35 +82,15 @@ def test_the_list_agrees_with_kicad(board: Path) -> None:
     assert {g["name"]: g["footprints"] for g in board_groups.list_groups(pcb)["groups"]} == want
 
 
-def test_group_lock_and_move_of_the_first_group_leave_the_other_groups_footprint(board: Path, tmp_path: Path) -> None:
-    pcb = _two_groups(board)
-    lock = group_lock.propose_group_lock(pcb, ["A"], True, tmp_path / "l")
-    [row] = lock["groups"]
-    assert row["footprints"] == ["D1"] and [h.get("reference") for h in row["held_by_other_group"]][0] == "R1"
-    move = group_edit.propose_move_group(pcb, ["A"], 1.0, 1.0, tmp_path / "m")
-    [row] = move["groups"]
-    assert [f["reference"] for f in row["footprints"]] == ["D1"] and row["held_by_other_group"][0]["reference"] == "R1"
-    done = group_edit.confirm_move_group(pcb, move["revision_token"])
-    assert done["status"] == "moved", done
-
-    def at(path, ref):
-        root = write_layer.load(path)
-        return next(raw_geometry.at_of(f, ref)[:2] for f in root.children
-                    if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == ref)
-
-    out = Path(done["output_pcb"])
-    assert at(out, "R1") == at(pcb, "R1") and at(out, "D1") != at(pcb, "D1")
-
-
-def test_a_group_left_without_a_footprint_says_who_has_it(board: Path, tmp_path: Path) -> None:
+def test_a_group_left_without_a_footprint_says_who_has_it(board: Path) -> None:
     ids = _fp_uuids(board)
     root = write_layer.load(board)
     root.children[:] = [c for c in root.children if c.is_atom or c.name != "group"]
     root.append(_group("A", A, [ids["R1"]]))
     root.append(_group("B", B, [ids["R1"]]))
     write_layer.save(root, board)
-    [row] = group_edit.propose_move_group(board, ["A"], 1.0, 1.0, tmp_path / "m")["refused"]
-    assert row["reason"] == "the group has no footprint member" and row["held_by_other_group"][0]["group"] == "B"
+    first = board_groups.list_groups(board)["groups"][0]
+    assert first["footprints"] == [] and first["held_by_other_group"][0]["group"] == "B"
 
 
 def test_groups_with_one_uuid_give_their_members_to_the_later_one(board: Path) -> None:
@@ -128,11 +130,8 @@ D = "bbbbbbbb-0000-4000-8000-00000000000d"
 
 
 @pytest.mark.parametrize("inner", [[("C", B, ["D1", B, SEG1])], [("C", B, ["D1", D]), ("D", D, [B, SEG1])]])
-def test_a_group_on_a_cycle_stays_with_every_group_that_lists_it(board: Path, tmp_path: Path, inner) -> None:
+def test_a_group_on_a_cycle_stays_with_every_group_that_lists_it(board: Path, inner) -> None:
     pcb = _regroup(board, ("P", A, [B, "R1"], True), *[(n, u, m, False) for n, u, m in inner])
-    [row] = group_edit.propose_move_group(pcb, ["P"], 1.0, 1.0, tmp_path / "m")["refused"]
-    assert "nested group" in row["reason"]
-    assert "nested group" in group_lock.propose_group_lock(pcb, ["P"], False, tmp_path / "l")["refused"][0]["reason"]
     assert _zone_locked(pcb, SEG1)
 
 
@@ -163,22 +162,20 @@ def test_groups_with_one_unreadable_uuid_stay_apart(board: Path) -> None:
     assert _zone_locked(pcb, SEG1)
 
 
-def test_one_group_listing_a_footprint_in_two_spellings_has_it_once(board: Path, tmp_path: Path) -> None:
+def test_one_group_listing_a_footprint_in_two_spellings_has_it_once(board: Path) -> None:
     ids = _fp_uuids(board)
     pcb = _regroup(board, ("A", A, ["R1", ids["R1"].upper(), "D1"], False))
     [group] = board_groups.list_groups(pcb)["groups"]
     assert group["footprints"] == ["D1", "R1"] and group["members"] == 2 and _kicad_members(pcb) == {"A": ["D1", "R1"]}
-    [row] = group_lock.propose_group_lock(pcb, ["A"], True, tmp_path / "l")["groups"]
-    assert row["footprints"] == ["D1", "R1"]
 
 
-def test_a_refused_lock_and_a_shadowed_group_say_who_has_the_member(board: Path, tmp_path: Path) -> None:
+def test_a_shadowed_group_and_one_with_an_unknown_member_say_who_has_the_member(board: Path) -> None:
     pcb = _regroup(board, ("A", A, ["R1"], False), ("B", A, ["R1"], False))
     first, second = board_groups.list_groups(pcb)["groups"]
     assert first["held_by_other_group"][0]["group"] == "B" and second["footprints"] == ["R1"]
     pcb = _regroup(board, ("A", A, ["R1", "bbbbbbbb-0000-4000-8000-0000000000ff"], False), ("B", B, ["R1"], False))
-    [row] = group_lock.propose_group_lock(pcb, ["A"], True, tmp_path / "l")["refused"]
-    assert row["held_by_other_group"][0]["group"] == "B"
+    first = board_groups.list_groups(pcb)["groups"][0]
+    assert first["unresolved"] == ["bbbbbbbb-0000-4000-8000-0000000000ff"] and first["held_by_other_group"][0]["group"] == "B"
 
 
 def _renamed(pcb: Path, uid: str) -> Path:

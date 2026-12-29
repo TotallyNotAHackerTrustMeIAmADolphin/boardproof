@@ -11,13 +11,13 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_groups, board_outline, group_edit, group_lock, placement_anchor, write_layer
+from boardproof import board_groups, board_outline, placement_anchor, write_layer
 from boardproof.ipc import adapter
 from boardproof.toolsets import copilot, verification
 from tests import test_testpoint_placement as tps
 from tests.test_board_groups import _group
 from tests.test_ipc_kicad11 import _FakeBoard
-from tests.test_shared_references import _nodes, _uuid, _with_uuids
+from tests.test_shared_references import _uuid, _with_uuids
 from tests.test_collision_sides import _chip
 from tests.two_sided_board import board, courtyard, fp, smd
 
@@ -131,182 +131,30 @@ def _groups(tmp_path: Path, refs, uuids, *members: int, extra=()) -> Path:
     return path
 
 
-def _group_calls(path: Path, tmp_path: Path) -> dict[str, dict]:
-    return {"move": group_edit.propose_move_group(path, ["G"], 1.0, 1.0, tmp_path / "out"),
-            "lock": group_lock.propose_group_lock(path, ["G"], True, tmp_path / "out")}
-
-
-@pytest.mark.parametrize("refs", [("R1", "R2", "Q1"), ("R1", "R1", "Q1")])
-def test_a_group_member_uuid_that_two_footprints_have_is_refused(tmp_path: Path, refs) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, refs, (1, 1, 3), 1, 3)
-    before = path.read_bytes()
-    for what, result in _group_calls(path, tmp_path).items():
-        [row] = result["refused"]
-        assert result["revision_token"] is None and row["code"] == "ambiguous_reference" and _uuid(1) in row["reason"], (what, result)
-        assert [w["at_page_mm"] for w in row["which"]] == [[130.0, 30.0], [145.0, 30.0]], (what, row)
-    assert path.read_bytes() == before
-
-
 HEX, CAPS = "abcdef00-0000-4000-8000-0000000000a1", "ABCDEF00-0000-4000-8000-0000000000A1"
 
 
-UNREADABLE = ["hello", "not-a-uuid", HEX[:-1], "abcdef0012", HEX + " "]  # KiCad gives the item a new uuid
 READABLE = [HEX, CAPS, "{" + HEX + "}", "1", "12345", "abcdef00", "ABCDEF0", "00000000-0000-0000-0000-000000000000"]  # and keeps the member (measured, 10.0.9)
 
 
-def _second_holder(tmp_path: Path, how: str, *, grouped: bool = True) -> Path:
-    """R1 has the uuid HEX (or the text ``how``), and in one of the forms KiCad reads something else has it too, or R1 has a second one of its own."""
-    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 3) if grouped else Path(
-        _with_uuids(board(tmp_path / "p" / "b.kicad_pcb", _chip("R1", 130), _chip("R2", 145)), _uuid(1), _uuid(2)))
+def _member_board(tmp_path: Path, text: str) -> Path:
+    """R1 has the uuid ``text``, and the group G lists R1 by that text, beside R3 (``_uuid(3)``)."""
+    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 3)
     root = write_layer.load(path)
-    r1, r2 = [n for n in root.children if not n.is_atom and n.name == "footprint"][:2]
-
-    def own(node, text: str, keep: bool = False) -> None:
-        for old in [] if keep else [c for c in node.children if not c.is_atom and c.name == "uuid"]:
-            node.children.remove(old)
-        node.children.append(parse_string(text))
-    mine = how if how in (*UNREADABLE, *READABLE) else HEX
-    own(r1, f'(uuid "{mine}")')
-    if how == "group id":
-        root.append(parse_string(f'(group "H" (id "{HEX}") (members "{_uuid(2)}"))'))
-    if how == "capitals":
-        own(r2, f'(uuid "{CAPS}")')
-    elif how == "tstamp":
-        own(r2, f'(tstamp "{HEX}")')
-    elif how == "second":
-        own(r2, f'(uuid "{HEX}")', keep=True)
-    elif how in ("pad", "property"):
-        own(next(c for c in r2.children if not c.is_atom and c.name == how), f'(uuid "{HEX}")')
-    elif how == "two of its own":
-        own(r1, f'(uuid "{_uuid(7)}")', keep=True)
-    if grouped:
-        members = next(n for n in root.children if not n.is_atom and n.name == "group").find("members")
-        members.children.append(write_layer.string(mine))
+    r1 = next(n for n in root.children if not n.is_atom and n.name == "footprint")
+    for old in [c for c in r1.children if not c.is_atom and c.name == "uuid"]:
+        r1.children.remove(old)
+    r1.children.append(parse_string(f'(uuid "{text}")'))
+    next(n for n in root.children if not n.is_atom and n.name == "group").find("members").children.append(write_layer.string(text))
     write_layer.save(root, path)
     return path
-
-
-@pytest.mark.parametrize("how", ["capitals", "tstamp", "second", "pad", "property", "two of its own", "group id", *UNREADABLE])
-def test_a_member_whose_uuid_does_not_name_one_item_is_refused_in_every_form(tmp_path: Path, how: str) -> None:
-    for name in ("a", "b"):
-        (tmp_path / name / "p").mkdir(parents=True)
-    path = _second_holder(tmp_path / "a", how)
-    rows = {what: result for what, result in _group_calls(path, tmp_path / "a").items()}
-    rows["new"] = group_edit.propose_create_group(_second_holder(tmp_path / "b", how, grouped=False), "new", ["R1"], tmp_path / "b" / "out")
-    for what, result in rows.items():
-        assert result["revision_token"] is None and [r.get("code") for r in result["refused"]] == ["ambiguous_reference"], (what, result)
-        assert [w["reference"] for w in result["refused"][0]["which"]] == (
-            ["R1"] if how in ("two of its own", "group id", *UNREADABLE) else ["R1", "R2"]), (what, result)
 
 
 @pytest.mark.parametrize("how", READABLE)
 def test_a_member_whose_uuid_names_one_item_is_taken(tmp_path: Path, how: str) -> None:
     (tmp_path / "p").mkdir()
-    path = _second_holder(tmp_path, how)
-    assert all(r["revision_token"] for r in _group_calls(path, tmp_path).values())
-    assert "shared_member_uuids" not in board_groups.list_groups(path)["groups"][0]
-
-
-def test_uuids_that_are_read_as_one_number_do_not_name_a_member(tmp_path: Path) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 3)
-    root = write_layer.load(path)
-    texts = iter(("5E1234", "6E2345"))
-    for node in [n for n in root.children if not n.is_atom and n.name == "footprint"][:2]:
-        node.children.remove(next(c for c in node.children if not c.is_atom and c.name == "uuid"))
-        node.children.append(parse_string(f"(uuid {next(texts)})"))
-    next(n for n in root.children if not n.is_atom and n.name == "group").find("members").children.append(parse_string("(m 5E1234)").children[0])
-    write_layer.save(root, path)
-    for what, result in _group_calls(path, tmp_path).items():
-        assert result["revision_token"] is None and result["refused"], (what, result)
-
-
-@pytest.mark.parametrize(("texts", "member"), [(('"10"', "1_0"), '"10"'), (("1_0", '"10"'), '"10"'), (('"10"', f'"{_uuid(2)}"'), "1_0"), (("1_0", '"10"'), r'"a\"b"'),
-                                               (('"1e3"', "1E3"), '"1e3"'), (("1E3", '"1e3"'), '"1e3"'), (('"12"', f'"{_uuid(2)}"'), "0012")])
-def test_a_uuid_that_reads_as_another_number_is_refused(tmp_path: Path, texts, member: str) -> None:
-    """An unquoted 1_0 is parsed as the number 10, 1E3 as 1000.0; KiCad gives the first a new uuid and reads the other as it is
-    written (measured, 10.0.9)."""
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 3)
-    root = write_layer.load(path)
-    for node, text in zip([n for n in root.children if not n.is_atom and n.name == "footprint"], texts, strict=False):
-        node.children.remove(next(c for c in node.children if not c.is_atom and c.name == "uuid"))
-        node.children.append(parse_string(f"(uuid {text})"))
-    next(n for n in root.children if not n.is_atom and n.name == "group").find("members").children.append(parse_string(f"(m {member})").children[0])
-    write_layer.save(root, path)
-    assert any(f" {text})" in path.read_text(encoding="utf-8") for text in ("1_0", "1E3", "0012"))
-    for what, result in _group_calls(path, tmp_path).items():
-        assert result["revision_token"] is None and result["refused"][0]["code"] == "ambiguous_reference", (what, result)
-        assert member in ('"10"', '"1e3"') or "another value than their text" in result["refused"][0]["reason"], (what, result)
-
-
-def test_the_reason_says_why_a_group_is_not_known_by_what_was_given(tmp_path: Path) -> None:
-    for name in ("a", "b"):
-        (tmp_path / name / "p").mkdir(parents=True)
-    path = _groups(tmp_path / "a", ("R1", "R2", "Q1"), (1, 2, 3), 1, extra=[_group("G", _uuid(91), [_uuid(2)])])
-    for result in _group_calls(path, tmp_path / "a").values():
-        assert "use a uuid" in result["refused"][0]["reason"], result
-    path = _groups(tmp_path / "b", ("R1", "R2", "Q1"), (1, 2, 3), 1)
-    root = write_layer.load(path)
-    next(n for n in root.children if not n.is_atom and n.name == "group").children.append(parse_string(f'(uuid "{_uuid(92)}")'))
-    write_layer.save(root, path)
-    for result in _group_calls(path, tmp_path / "b").values():
-        assert result["revision_token"] is None and "several" in result["refused"][0]["reason"], result
-
-
-def test_a_group_whose_member_has_no_reference_is_not_moved(tmp_path: Path) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("", "R2", "Q1"), (1, 2, 3), 1)
-    result = group_edit.propose_move_group(path, ["G"], 1.0, 1.0, tmp_path / "out")
-    assert result["revision_token"] is None and "empty reference" in result["refused"][0]["reason"], result
-
-
-def test_a_group_lock_says_which_namesake_it_locks(tmp_path: Path) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("R1", "R1", "Q1"), (1, 2, 3), 2, 3)
-    found = group_lock.propose_group_lock(path, ["G"], True, tmp_path / "out")
-    [row] = found["groups"]
-    assert row["footprints"] == ["Q1", "R1"] and row["which"] == [_one("R1", 2, (145.0, 30.0), _uuid(2))], found
-    done = group_lock.confirm_group_lock(path, found["revision_token"])
-    assert done["status"] == "locked", done
-    assert [placement_anchor.is_locked(n) for n in _nodes(done["output_pcb"])] == [False, True, True]
-
-
-def test_a_group_move_of_a_shared_reference_says_which(tmp_path: Path) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("R1", "R1", "Q1"), (1, 2, 3), 2, 3)
-    [row] = group_edit.propose_move_group(path, ["G"], 1.0, 1.0, tmp_path / "out")["refused"]
-    assert row["code"] == "ambiguous_reference" and row["which"] == [_one("R1", 2, (145.0, 30.0), _uuid(2))], row
-
-
-def test_a_member_zone_that_shares_its_uuid_is_not_moved(tmp_path: Path) -> None:
-    (tmp_path / "p").mkdir()
-    zones = [parse_string(tps.pour("GND", layer).replace(tps.uid(f"zoneGND{layer}"), _uuid(50))) for layer in ("F.Cu", "B.Cu")]
-    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 1, 50, extra=zones)
-    [row] = group_edit.propose_move_group(path, ["G"], 1.0, 1.0, tmp_path / "out")["refused"]
-    assert row["code"] == "ambiguous_reference" and "zone, zone" in row["reason"] and row["which"] == [], row
-
-
-@pytest.mark.parametrize(("uids", "token"), [((GROUP, GROUP), "uuid"), ((HEX, CAPS), "uuid"), ((GROUP, GROUP), "id")])
-def test_two_groups_with_one_uuid_are_refused(tmp_path: Path, uids, token: str) -> None:
-    (tmp_path / "p").mkdir()
-    path = _groups(tmp_path, ("R1", "R2", "Q1"), (1, 2, 3), 1, extra=[parse_string(f'(group "H" ({token} "{uids[1]}") (members "{_uuid(2)}"))')])
-    root = write_layer.load(path)
-    next(n for n in root.children if not n.is_atom and n.name == "group").find("uuid").children[0] = write_layer.string(uids[0])
-    write_layer.save(root, path)
-    for what, result in _group_calls(path, tmp_path).items():
-        assert result["revision_token"] is None and "uuid" in result["refused"][0]["reason"], (what, result)
-
-
-@pytest.mark.parametrize(("refs", "uuids"), [(("R1", "R2"), (1, 1)), (("R1", "R1"), (1, 2))])
-def test_a_new_group_does_not_take_a_footprint_that_cannot_be_told_apart(tmp_path: Path, refs, uuids) -> None:
-    (tmp_path / "p").mkdir()
-    path = _with_uuids(board(tmp_path / "p" / "b.kicad_pcb", _chip(refs[0], 130), _chip(refs[1], 145)), *map(_uuid, uuids))
-    result = group_edit.propose_create_group(path, "new", ["R1"], tmp_path / "out")
-    [row] = result["refused"]
-    assert result["revision_token"] is None and row["code"] == "ambiguous_reference", result
-    assert [w["at_page_mm"] for w in row["which"]] == [[130.0, 30.0], [145.0, 30.0]]
+    [row] = board_groups.list_groups(_member_board(tmp_path, how))["groups"]
+    assert row["footprints"] == ["Q1", "R1"] and row["unresolved"] == [] and "shared_member_uuids" not in row, row
 
 
 def test_the_group_list_tells_namesakes_apart(tmp_path: Path) -> None:

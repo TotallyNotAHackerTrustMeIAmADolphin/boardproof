@@ -235,11 +235,10 @@ def test_a_slot_does_not_break_the_rectangular_outline_checks_and_parts_are_kept
     mcp = MCPServer("t")
     placement_toolset.build(mcp)
     tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    # R1 to the right edge at the height of the SQUARE slot: the courtyard would overlap the slot
-    refused = tools["place_footprints_at_edge"](str(revision), [{"reference": "R1", "edge": "right", "offset_mm": 4.5, "along_mm": 25.0}])
+    # R1 onto the SQUARE slot: the courtyard would overlap it
+    refused = tools["place_footprints"](str(revision), [{"reference": "R1", "x": 45.5, "y": 20.0}])
     assert refused["status"] == "error" and refused["code"] == "in_cutout", refused
-    ok = tools["place_footprints_at_edge"](str(revision), [{"reference": "R1", "edge": "right", "offset_mm": 1.0, "along_mm": 5.0}])
-    assert ok["status"] != "error" or ok.get("code") != "outline_not_rectangular", ok
+    ok = tools["place_footprints"](str(revision), [{"reference": "R1", "x": 45.0, "y": 5.0}])
     assert ok["status"] == "ok", ok
 
 

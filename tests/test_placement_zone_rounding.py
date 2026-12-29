@@ -98,34 +98,6 @@ def test_place_footprints_moves_zone_at_whole_nanometres(ecc83):
     assert set(_check(ecc83, before)) == {"C1"}
 
 
-def test_snap_footprints_to_grid_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["snap_footprints_to_grid"](str(ecc83), list(REFS), 0.1)
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_align_footprints_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["align_footprints"](str(ecc83), ["P5", "P6", "R1", "R2"], "x", "min")
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_distribute_footprints_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["distribute_footprints"](str(ecc83), ["P5", "R1", "R2", "P6"], "x")
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_pack_footprints_densely_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["pack_footprints_densely"](str(ecc83), ["P5", "R1", "R2", "P6", "C1"], 0.2)
-    assert result["status"] in ("ok", "partial"), result
-    _check(ecc83, before)
-
-
 def _check_c1(pcb, before, delta_deg: float = 0.0) -> None:
     """Every raw zone point of C1 kept its old offset from the anchor, turned by ``delta_deg``
     the way KiCad's RotatePoint does (Y-down), to 1.5 nm and with no float noise."""
@@ -149,7 +121,7 @@ def test_filled_polygon_points_move_at_whole_nanometres(ecc83_bare):
     _add_zones(ecc83_bare, ("C1",), extra=lambda x, y: f'(filled_polygon (layer "F.Cu") (pts {_pts(x, y, OFFSETS[::-1])}))')
     before = _raw(ecc83_bare)
     assert len(before["C1"][1]) == 8
-    result = _tools()["snap_footprints_to_grid"](str(ecc83_bare), ["C1"], 0.1)
+    result = _tools()["place_footprints"](str(ecc83_bare), [{"reference": "C1", "x": 0.1, "y": 16.3}])
     assert result["status"] == "ok", result
     _check_c1(ecc83_bare, before)
 
@@ -166,7 +138,7 @@ def test_arc_points_of_a_zone_outline_move_at_whole_nanometres(ecc83_bare):
     _add_zones(ecc83_bare, ("C1",), outline=_arc_outline)
     before = _raw(ecc83_bare)
     assert len(before["C1"][1]) == 4
-    result = _tools()["snap_footprints_to_grid"](str(ecc83_bare), ["C1"], 0.1)
+    result = _tools()["place_footprints"](str(ecc83_bare), [{"reference": "C1", "x": 0.1, "y": 16.3}])
     assert result["status"] == "ok", result
     _check_c1(ecc83_bare, before)
 

@@ -347,10 +347,10 @@ def test_the_grading_copy_leaves_lock_files_behind(project):
 WRITING_TOOLS = frozenset({
     "confirm_input_preparation", "confirm_pour_step", "confirm_schematic_import", "confirm_board_rules",
     "confirm_board_outline", "confirm_silkscreen_minimums", "confirm_adopt_parts", "confirm_autoplacement",
-    "confirm_placement_optimization", "confirm_remove_graphic_items", "confirm_route",
+    "confirm_placement_optimization", "confirm_route",
     "project_create", "generate_footprint", "register_library_asset", "fetch_part_assets",
-    "place_footprints", "move_reference_designators_to_layer", "align_footprints", "distribute_footprints",
-    "snap_footprints_to_grid", "pack_footprints_densely", "add_traces",
+    "place_footprints", "move_reference_designators_to_layer",
+    "add_traces",
 })
 # A new tool does not edit this list: it adds tests/tool_cases/<tool>.py (issue 147, tests/_tool_registry.py).
 TOOL_CASES = _tool_registry.load_cases()
@@ -375,7 +375,7 @@ NOT_WRITING_TOOLS = {
     "render_schematic_diagnostic": "writes an image", "render_board_region": "writes region PNGs from a kicad-cli export of a scratch copy (issue 381)", "check_project_portability": "read-only",
     "validate_klc": "read-only", "check_footprint_silk": "read-only", "list_adopted_courtyard_errors": "read-only", "propose_adopt_parts": "dry run on scratch copies",
     "propose_autoplacement": "dry run", "propose_placement_optimization": "trial copies in scratch",
-    "propose_remove_graphic_items": "dry run", "export_manufacturing_package": "writes fab outputs, no design file",
+    "export_manufacturing_package": "writes fab outputs, no design file",
     "diagnose_placement_congestion": "read-only",
     "propose_route_with_freerouting": "trial copies in scratch", "propose_route_with_retry": "trial copies in scratch",
     "copilot_status": "IPC read", "copilot_connect": "IPC", "copilot_disconnect": "IPC",

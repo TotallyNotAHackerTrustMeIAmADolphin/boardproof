@@ -135,13 +135,12 @@ FROZEN_WITHOUT_PROVEN_SELF_CHECK = frozenset(
         # none (8; the four schematic builders became reload-verify with proofs, build ticket 38;
         # register_library_asset, build ticket 76)
         "place_footprints",
-        "align_footprints", "distribute_footprints", "snap_footprints_to_grid",
         "add_traces", "project_create",
         "generate_footprint",
         # return-value (2)
         "move_reference_designators_to_layer", "fetch_part_assets",
         # reload-observe (3; confirm_route became reload-verify with a proof, build ticket 46)
-        "fix_annotation", "pack_footprints_densely",
+        "fix_annotation",
     }
 )
 

@@ -142,7 +142,6 @@ def _refused(case: Case, types: list[str], tool: str, *args, **kwargs) -> dict:
     ("delete_labels", lambda c: ([{"uuids": [c.label(50.8)]}],), ONE_PIN_LEAVES),
     ("move_labels", lambda c: ([{"uuids": [c.label(50.8)], "offset": [-12.7, 0]}],), ONE_PIN_LEAVES),
     ("move_symbols", lambda c: ([{"uuids": [c.a], "offset": [12.7, 0]}],), ["merged", *ONE_PIN_LEAVES]),
-    ("align_items", lambda c: ([{"kind": "symbol", "uuids": [c.r5, c.a], "edge": "hcenter", "reference": 101.6}],), ["merged", "orphaned", "renamed", "split"]),
     ("rotate_items", lambda c: ([{"uuids": [c.a], "by": 90}],), ONE_PIN_LEAVES),
     ("mirror_items", lambda c: ([{"uuids": [c.a], "axis": "x"}],), ["merged", "split"]),
 ])
@@ -170,12 +169,6 @@ def test_a_deleted_junction_takes_one_namesake_off_the_net(case):
     _done(case("add_wires", [{"p1": [50.8, 40.64], "p2": [50.8, 38.1], "route": "direct"}]))
     _done(case("add_junctions", [[50.8, 38.1]]))
     _refused(case, ONE_PIN_LEAVES, "delete_junctions", [{"points": [[50.8, 38.1]]}])
-
-
-def test_a_snap_that_tears_one_namesake_off_is_refused(case):
-    moved = case("move_symbols", [{"uuids": [case.a], "offset": [0.3, 0]}], snap=False)
-    assert moved["ok"] is True, moved  # the wires follow
-    _refused(case, ONE_PIN_LEAVES, "snap_to_grid", ["symbol"])
 
 
 def test_one_namesake_off_the_board_is_refused(case):

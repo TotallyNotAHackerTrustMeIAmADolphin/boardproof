@@ -38,7 +38,7 @@ A KiCad file is text, so an agent can simply edit it. That goes wrong quietly. O
 
 So boardproof follows one rule: **what an agent had to do by hand becomes a tool.** The tools are shaped for the way a language model works:
 
-- **Say what you want, not where every point goes.** "Snap these ends", "straighten these steps", "move this group".
+- **Say what you want, not where every point goes.** "Snap these ends", "straighten these steps", "bundle these tracks".
 - **One call for the whole job.** Not forty small edits that drift apart.
 - **Look first, then write.** Bigger changes come back as a proposal. Nothing is written until it is confirmed.
 - **No guessing.** A tool that cannot be sure refuses, and says why.
@@ -48,7 +48,7 @@ So boardproof follows one rule: **what an agent had to do by hand becomes a tool
 - `schematic`: place and wire symbols, assign footprints, find open pins.
 - `sourcing`: search parts, read datasheets, fetch symbols and footprints, check the BOM against LCSC.
 - `library`: keep a project's own symbols, footprints and 3D models in order.
-- `placement`: place, align, group and pack parts, put decoupling capacitors where they belong, label connectors.
+- `placement`: place and lock parts, put decoupling capacitors where they belong, label connectors.
 - `routing`: autoroute, lay tracks by coordinates, tidy up, edit vias and zones.
 - `verification`: DRC and ERC, clearances, ground paths, copper width, resistance and current density.
 - `manufacturing`: Gerbers, drill files, BOM and placement files, fab rules.

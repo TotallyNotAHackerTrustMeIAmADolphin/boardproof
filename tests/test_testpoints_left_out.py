@@ -59,27 +59,7 @@ def left_out(result: dict) -> list[str]:
     return field["references"]
 
 
-ARRANGE = [("align_footprints", {"axis": "y", "edge": "min"}), ("distribute_footprints", {"axis": "x"}),
-           ("snap_footprints_to_grid", {"grid_mm": 7.0}), ("pack_footprints_densely", {"acknowledge_unreadable_rules": True})]
-
-
-@pytest.mark.parametrize(("name", "kw"), ARRANGE)
-def test_an_arranging_tool_moves_the_parts_and_leaves_the_named_test_points(tmp_path, name, kw):
-    path = board(tmp_path)
-    before = poses(path)
-    result = tools()[name](path, ["TP1", "R1", "R2", "X1", "TPX1"], **kw)
-    assert left_out(result) == POINTS, result
-    after = poses(path)
-    assert [after[r] for r in POINTS] == [before[r] for r in POINTS], result
-    moved = {m["reference"] for m in result["moved"]}
-    assert moved == {"R1", "R2", "TPX1"}, result
-
-
 @pytest.mark.parametrize(("name", "kw", "refs"), [
-    ("align_footprints", {"axis": "y", "edge": "min"}, ["TP1", "R1"]),
-    ("distribute_footprints", {"axis": "x"}, ["R1", "TP1", "R2"]),
-    ("snap_footprints_to_grid", {"grid_mm": 7.0}, ["TP1", "X1"]),
-    ("pack_footprints_densely", {}, ["TP1", "R1"]),
     ("propose_autoplacement", {}, ["TP1", "X1"]),
 ])
 def test_a_call_that_has_too_few_parts_besides_test_points_says_why(tmp_path, name, kw, refs):
@@ -91,16 +71,9 @@ def test_a_call_that_has_too_few_parts_besides_test_points_says_why(tmp_path, na
     assert Path(path).read_bytes() == before
 
 
-def test_snapping_a_part_onto_a_test_point_lists_the_collision(tmp_path):
-    path = board(tmp_path, two("R1", 111, 111, "A", "B"), tp("TP1", 110, 110))
-    result = tools()["snap_footprints_to_grid"](path, ["R1"], grid_mm=10.0, anchor="absolute")
-    assert poses(path)["R1"][0] == (110, 110)
-    assert [c["between"] for c in result["collisions"]] == [["R1", "TP1"]], result
-
-
 def test_a_reference_shared_by_a_test_point_and_a_part_is_not_left_out(tmp_path):
     path = board(tmp_path, two("R1", 110, 110, "A", "B"), tp("X1", 130, 130, library="TestPoint:TestPoint_Pad"), two("X1", 150, 140, "B", "C"))
-    result = tools()["align_footprints"](path, ["R1", "X1"], axis="y", edge="min")
+    result = tools()["propose_autoplacement"](path, ["R1", "X1"])
     assert result["code"] == "ambiguous_reference" and "test_points_left_out" not in result, result
 
 
@@ -180,20 +153,6 @@ def test_the_collision_check_still_counts_a_test_point(tmp_path):
 LIB = "TestPoint:TestPoint_Pad"
 
 
-def test_snap_refuses_a_shared_reference_whose_first_footprint_is_a_test_point(tmp_path):
-    path = board(tmp_path, tp("X1", 133, 133, library=LIB), two("X1", 150, 140, "B", "C"))
-    before = Path(path).read_bytes()
-    result = tools()["snap_footprints_to_grid"](path, ["X1"], grid_mm=7.0)
-    assert result["status"] == "error" and result["code"] == "ambiguous_reference" and "test point" in result["reason"], result
-    assert Path(path).read_bytes() == before
-
-
-def test_snap_moves_the_first_footprint_when_that_is_the_part(tmp_path):
-    path = board(tmp_path, two("X1", 150, 140, "B", "C"), tp("X1", 133, 133, library=LIB))
-    result = tools()["snap_footprints_to_grid"](path, ["X1"], grid_mm=7.0)
-    assert result["status"] == "ok" and [m["reference"] for m in result["moved"]] == ["X1"], result
-
-
 def test_the_placer_holds_and_names_a_test_point_without_a_reference(tmp_path, monkeypatch):
     path = board(tmp_path, two("R1", 110, 110, "A", "B"), tp("", 140, 130, library=LIB))
 
@@ -235,7 +194,6 @@ def test_the_rotation_score_names_a_shared_test_point_reference_by_uuid(tmp_path
 
 
 @pytest.mark.parametrize(("name", "kw", "code"), [
-    ("pack_footprints_densely", {}, "locked_footprint"),
     ("propose_autoplacement", {}, "all_locked"),
     ("propose_autoplacement", {"edge_clearance_mm": 0.0, "spacing_mm": 500.0}, "does_not_fit"),
 ])

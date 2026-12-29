@@ -192,15 +192,6 @@ def _confirm_placement_optimization(tmp_path):
     return Scenario(pcb, lambda: _tools(placement_toolset)["confirm_placement_optimization"](token))
 
 
-def _confirm_remove_graphic_items(tmp_path):
-    pcb = tmp_path / "board.kicad_pcb"
-    shutil.copy(FIXTURES / "graphics_removal_board.kicad_pcb", pcb)
-    tools = _tools(placement_toolset)
-    proposal = tools["propose_remove_graphic_items"](str(pcb), [{"shape": "gr_circle", "layer": "B.Cu"}])
-    assert proposal["status"] in ("pending_confirmation", "proposed"), proposal
-    return Scenario(pcb, lambda: tools["confirm_remove_graphic_items"](str(pcb), proposal["revision_token"]))
-
-
 def _confirm_route(tmp_path):
     pcb = _led(tmp_path)
     token = routing_toolset._register_proposal(
@@ -306,20 +297,6 @@ def _editing(tool: str, args: Callable[[Path], tuple]) -> Callable[[Path], Scena
     return make
 
 
-def _align_scenario(tool: str, groups: list[dict]) -> Callable[[Path], Scenario]:
-    """align_items / distribute_items (issue 90): R2 and R3 beside R1, then the tool over them."""
-    def make(tmp_path):
-        project = _schematic_project(tmp_path)
-        tools = _tools(schematic_toolset)
-        r1 = tools["get_symbol_pins"](str(project["sch"]), ["R1"])["symbols"][0]
-        x, y = r1["at"][0], r1["at"][1]
-        assert tools["add_symbols"](str(project["sch"]), [
-            {"lib_id": "Device:R", "x": x + 25.4, "y": y + 5.08, "ref": "R2", "value": "1k"},
-            {"lib_id": "Device:R", "x": x + 63.5, "y": y + 10.16, "ref": "R3", "value": "1k"}])["status"] == "ok"
-        return Scenario(project["sch"], lambda: tools[tool](str(project["sch"]), groups))
-    return make
-
-
 def _connect_pins(tmp_path):
     """connect_pins (issue 86): a second resistor beside R1, and a U-shaped wire between their first pins."""
     project = _schematic_project(tmp_path)
@@ -362,7 +339,6 @@ SCENARIOS: dict[str, Callable[[Path], Scenario]] = {
     "confirm_adopt_parts": _confirm_adopt_parts,
     "confirm_autoplacement": _confirm_autoplacement,
     "confirm_placement_optimization": _confirm_placement_optimization,
-    "confirm_remove_graphic_items": _confirm_remove_graphic_items,
     "confirm_route": _confirm_route,
     "project_create": _project_create,
     "generate_footprint": _generate_footprint,
@@ -370,10 +346,6 @@ SCENARIOS: dict[str, Callable[[Path], Scenario]] = {
     "fetch_part_assets": _fetch_part_assets,
     "place_footprints": _pcb_tool("place_footprints", [{"reference": "R1", "x": 3.0, "y": 4.0}]),
     "move_reference_designators_to_layer": _pcb_tool("move_reference_designators_to_layer", ["R1"], "F.Fab"),
-    "align_footprints": _pcb_tool("align_footprints", ["R1", "D1"], "x", "min"),
-    "distribute_footprints": _pcb_tool("distribute_footprints", ["R1", "D1", "J1"], "x"),
-    "snap_footprints_to_grid": _pcb_tool("snap_footprints_to_grid", ["R1", "D1"], 1.0),
-    "pack_footprints_densely": _pcb_tool("pack_footprints_densely", ["R1", "D1"]),
     "add_traces": _add_traces,
 }
 

@@ -526,7 +526,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
             if readability._overlaps(first.box, second.box, BODY_MM):
                 px, py = readability._penetration(first.box, second.box)
                 add("symbol_symbol", (max(first.box[0], second.box[0]), max(first.box[1], second.box[1])), [first.item(), second.item()],
-                    "move one of the two symbols (move_symbols, or align_items and distribute_items for a group)", False,
+                    "move one of the two symbols (move_symbols)", False,
                     overlap=[se._r(px), se._r(py)])
     for i, first in enumerate(texts):
         for second in texts[i + 1:]:

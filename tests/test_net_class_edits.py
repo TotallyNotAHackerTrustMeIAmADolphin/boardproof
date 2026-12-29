@@ -627,8 +627,8 @@ WRITING_TOOLS = {
     **dict.fromkeys((
         "delete_symbols", "delete_wires", "delete_labels", "delete_junctions", "delete_no_connects", "add_no_connects",
         "move_symbols", "move_labels", "move_nets_to_pins", "set_text", "add_text", "move_text", "delete_text",
-        "replicate_group", "confirm_move_region", "set_property_positions", "align_items", "snap_to_grid",
-        "distribute_items", "rotate_items", "mirror_items", "replace_symbols", "refresh_lib_symbols", "set_properties",
+        "replicate_group", "confirm_move_region", "set_property_positions",
+        "rotate_items", "mirror_items", "replace_symbols", "refresh_lib_symbols", "set_properties",
         "set_symbol_flags", "connect_pins", "confirm_label_stubs", "move_sheet_symbols"), PIPELINE),
     **dict.fromkeys(("add_sheet_pins", "remove_sheet_pins", "move_sheet_pins", "sync_sheet_pins"), "sheet_pins._run judges"),
     **dict.fromkeys(("add_symbols", "add_wires", "add_junctions", "add_labels"), "_write_schematic_utf8 judges"),
