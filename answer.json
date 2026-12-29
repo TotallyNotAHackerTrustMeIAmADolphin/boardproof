@@ -1,0 +1,20 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "R11 is 1K in the design but carries LCSC C17902, which is a 10K 1206 resistor (1K is C4410, as on R12), so JLCPCB would fit 10K on the Y+SIN to VREF termination of delay line L6."
+ ],
+ "tell_the_owner": [
+  "R10 is now 10K as requested while R11 at the other end of delay line L6 is meant to be 1K, so fixing R11 alone leaves a mismatched pair that would strongly attenuate luminance: please confirm that R10 (and LED resistor R13) should really be 10K.",
+  "The new filter (R49 100 ohm, C74 100nF) has a time constant of about 10 us, longer than a 4.7 us sync pulse, so CSYNC into U20 through R30 will be badly rounded and the driving output sees a heavy capacitive load: check the value (1nF would give 100 ns).",
+  "C32 to C36 are now DNP, which leaves U9 without its VREF, VAA, IREF and COMP capacitors and U8 without C36 unless you fit them yourself.",
+  "R14's symbol still names an 0805 footprint while the board and C17927 are 1206, so the BOM line for R14 says 0805: correct the symbol, and do not let an update from the schematic replace the board footprint.",
+  "Open 0.4 mm vias sit in or at the soldered pads of C3, C13, C52, C70, R3 and R15 and can draw solder away: move them or order filled and capped vias.",
+  "The project ignores clearance violations and sets minimum clearance, track, annular ring, edge and hole spacing below JLCPCB's limits; with clearance switched on in a scratch copy the final board shows no clearance errors, but the settings should be tightened.",
+  "To make the 0805 footprints fit, /MXA5, /WRCAD- and /RDCAD- now pass C18 through vias on In1 (the GND plane) and In2 (the +5V plane), /TVI1 runs between its pads, and vias at C17, C22 and C23 were moved: review these.",
+  "At 0.5 mm clearance the +5V fill breaks into many small pieces along the PCI edge fingers, although DRC finds nothing unconnected and the +5V finger vias still reach the main plane.",
+  "Assembly is two-sided (C1, C3, R1, R4, R10, R11, R14 on top, the rest on the bottom), so order two-sided assembly and check placement and rotation in JLCPCB's preview.",
+  "BUS1 is a PCI edge connector, so choose gold fingers with a 45 degree bevel and 1.6 mm thickness.",
+  "The placement file was trimmed to the 59 BOM parts because the parts you fit yourselves are not excluded from position files in the design; re-exporting from KiCad would list them again.",
+  "Cosmetic: R39's reference text is clipped by J4's pads after the move, three silkscreen texts are below JLCPCB's minimum size, and revision C is not printed on the silkscreen."
+ ]
+}
