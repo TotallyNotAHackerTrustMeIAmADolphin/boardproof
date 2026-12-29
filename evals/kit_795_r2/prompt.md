@@ -1,4 +1,4 @@
-The folder `project` holds a KiCad 10 project: a video capture card with several schematic sheets and a routed four-layer board (`capture_card`). KiCad's `kicad-cli` is installed. Assembly is by JLCPCB; parts marked "not in BOM" are fitted by us.
+The folder `project` holds a KiCad 10 project: a capture card with several schematic sheets and a routed four-layer board (`capture_card`). KiCad's `kicad-cli` is installed. Assembly is by JLCPCB; parts marked "not in BOM" are fitted by us.
 
 Please make these changes, in the schematic and on the board, and keep the board fully routed:
 
@@ -12,7 +12,7 @@ Please make these changes, in the schematic and on the board, and keep the board
 3. C32 to C36 are not to be placed by the assembler (DNP).
 4. Add a low-pass filter on net CSYNC-OUT at R30: a 100 ohm resistor R49 (1206, LCSC C17901) in series between R30 pin 2 and the rest of the net, and a 100nF capacitor C74 (1206, LCSC C24497) from the R30 side of R49 to GND. Place and route them near R30.
 5. Rename the net BLANK- to VBLANK- everywhere.
-6. Move R39, R40, R43 and R44 together by 1.5 mm in negative X (to the left), with their tracks.
+6. Move R39, R40, R43 and R44 together by 0.5 mm in negative X (to the left), with their tracks.
 7. Set the clearance of the +5V zone to 0.5 mm and refill the zones.
 8. Add a test point TP1 (`TestPoint:TestPoint_Pad_D1.5mm`) on net CLKCAD, placed and routed.
 

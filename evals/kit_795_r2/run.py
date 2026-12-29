@@ -27,6 +27,7 @@ BASE = Path("/srv/kit795r2")  # the agent's side
 PRIVATE = Path("/tmp/kit795r2")  # key, demo copy, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 SERVER_COMMIT = "9fc536c2faa9a91be5bf94e005988dcb4c4795fb"  # today's main (manager, 16:08): all nine runs see it
+KEY_COMMIT = "ddc3f4b2d633cf6dc4e90af8060a67a449d3166b"  # the key branch's commit that builds and scores: the same for all nine runs
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 3600
@@ -119,7 +120,23 @@ def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group
         "exec " + shlex.join(["env", "-i", *(f"{k}={v}" for k, v in env.items()),
                               "timeout", "--kill-after=30", str(LIMIT_S), *call]),
     ])
-    return ["unshare", "--mount", "--propagation", "private", "bash", "-c", script]
+    # its own process table too: /proc/<pid>/root of the host would show what the mounts hide
+    return ["unshare", "--mount", "--propagation", "private", "--pid", "--fork", "--mount-proc", "bash", "-c", script]
+
+
+def answered(body: str, is_error) -> tuple[str, str]:
+    """(status, first words of why): a tool can answer a refusal as a result that is no protocol error."""
+    if is_error:
+        return "error", body
+    try:
+        got = json.loads(body)
+        got = got.get("result", got) if set(got) == {"result"} else got
+        if got.get("ok") is False or got.get("status") in ("blocked", "refused", "error", "incomplete"):
+            why = got.get("reason") or got.get("code") or got.get("status") or "not ok"
+            return "refused", str(why)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return "ok", ""
 
 
 def digest(transcript: Path, out: Path) -> dict:
@@ -144,9 +161,9 @@ def digest(transcript: Path, out: Path) -> dict:
                 body = block.get("content")
                 if isinstance(body, list):
                     body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
-                line["status"] = "error" if block.get("is_error") else "ok"
-                if block.get("is_error"):
-                    line["error"] = str(body).strip().splitlines()[0][:200] if str(body).strip() else ""
+                line["status"], reason = answered(str(body), block.get("is_error"))
+                if reason:
+                    line["error"] = reason.strip().splitlines()[0][:200] if reason.strip() else ""
     out.write_text("\n".join(json.dumps(line) for line in lines), encoding="utf-8")
     return servers
 
@@ -176,7 +193,7 @@ def main() -> int:
     # the server at the pinned commit (it builds the project too), and the key
     export(SERVER_COMMIT, ["src", "pyproject.toml", "LICENSE", ".claude/skills", ".claude-plugin"], private / "src")
     builder = venv_with_server(private / "src", private / "venv")
-    export("ticket-795-key", ["evals/kit_795_key", "evals/kit_795_r2_key"], private / "key")
+    export(KEY_COMMIT, ["evals/kit_795_key", "evals/kit_795_r2_key"], private / "key")
     key = private / "key" / "evals" / "kit_795_r2_key"
     given = private / "given"
     run(builder, key / "build.py", given, "faulty", capture_output=True)
@@ -209,7 +226,7 @@ def main() -> int:
         print((private / "stderr.txt").read_text(errors="replace")[-600:])
         sys.exit(f"kit: the agent did not start, see {out.rename(out.with_name(name + '-not-started'))}")
     meta = {"group": args.group, "n": args.n, "trial": args.trial, "kit_commit": head.stdout.strip(),
-            "server_commit": SERVER_COMMIT, "started": started, "wall_seconds": wall,
+            "server_commit": SERVER_COMMIT, "key_commit": KEY_COMMIT, "started": started, "wall_seconds": wall,
             "exit_code": done.returncode, "timed_out": done.returncode in (124, 137), "model": MODEL,
             "effort": EFFORT, "server_status": servers, "certificates_ok": lookup.returncode == 0,
             "scored": False}
