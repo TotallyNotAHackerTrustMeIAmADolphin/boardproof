@@ -148,18 +148,12 @@ def build_server() -> MCPServer:
         "(direction unknown: it can loosen)") that a removed, added, moved or re-conditioned rule can loosen or tighten: never read null as harmless.
         under_width: every track, arc and via narrower than its net class (or board minimum, where larger; custom .kicad_dru
         rules are not read for that value, and a padstack via counts with its narrowest layer), read from the
-        raw board against its .kicad_pro (reusing the ladder's under_width_items and classify_necks). Listed beside the
-        verdict and never changes PASS (list-only). Always complete, never shortened or grouped. Each item holds net,
-        netclass, kind, layer, dimension, start/end (tracks and arcs) or at (vias), delivered_mm, required_mm,
-        required_from, forced (true for a proven forced neck at a pad entry within the protocol length bound; false means not shown
-        forced (an arc, or copper reached through an arc, is not judged); null means not proven, never count it as
-        forced: a neck judged forced on a board with a .kicad_dru or with a footprint or pad clearance),
-        neck_verdict and neck_reason (plus neck_pad, neck_pad_limit_mm, neck_distance_mm, neck_bound_mm and length_mm when
-        forced). status is "checked" (checked counts copper items examined; forced_count, unforced_count and
-        forced_unproven_count summarise the complete items list) or "not_checked" with reason and items null when the project, net classes or copper
-        cannot be read (never read not_checked as none found). When only the neck judgement cannot run (e.g. a pad it
-        does not read), the list stays and every item has forced, neck_verdict and neck_reason null. forced_not_judged
-        says why anything is null.
+        raw board against its .kicad_pro. Listed beside the verdict and never changes PASS (list-only). Always complete,
+        never shortened or grouped. Each item holds net, netclass, kind, layer, dimension, start/end (tracks and arcs) or
+        at (vias), delivered_mm, required_mm and required_from. The list does not judge whether a narrow place could have
+        been avoided (a neck at a pad is listed like any other). status is "checked" (checked counts copper items
+        examined) or "not_checked" with reason and items null when the project, net classes or copper cannot be read
+        (never read not_checked as none found).
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS

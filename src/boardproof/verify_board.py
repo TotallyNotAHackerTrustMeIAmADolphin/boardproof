@@ -13,7 +13,6 @@ import functools
 import hashlib
 import json
 import math
-import os
 import re
 import shutil
 import tempfile
@@ -1812,39 +1811,17 @@ def _stored_fill_verdict(stored_fill: dict[str, Any] | None) -> tuple[list[str],
 
 
 def _under_width_not_checked(reason: str) -> dict[str, Any]:
-    return {
-        "status": "not_checked",
-        "reason": reason,
-        "forced_not_judged": None,
-        "forced_unproven_count": None,
-        "checked": None,
-        "items": None,
-        "forced_count": None,
-        "unforced_count": None,
-    }
-
-
-def _forced_not_provable(board: Path, root: Any) -> str | None:
-    """Why no neck can be proven forced (issue 755), or None. The judgement reads net class clearances only, and a
-    ``.kicad_dru`` or a clearance of a footprint or pad can let the full width fit. Neither is evaluated: any is enough."""
-    if os.path.lexists(board.with_suffix(".kicad_dru")):
-        return f"the board has a .kicad_dru ({board.stem}.kicad_dru): its rules may lower a clearance"
-    for footprint in (c for c in root.children if c.name == "footprint"):
-        for node in (footprint, *(c for c in footprint.children if c.name == "pad")):
-            if any(c.name == "clearance" for c in node.children):
-                return "a footprint or pad has its own clearance, which may be lower than the net class clearance"
-    return None
+    return {"status": "not_checked", "reason": reason, "checked": None, "items": None}
 
 
 def _under_width(pcb_path: str | Path) -> dict[str, Any]:
     """List every track, arc and via narrower than its net class (issue 743).
 
-    Reuses ``rung_backends._project_rules``, ``under_width_items`` and ``classify_necks``.
-    Reporting only: listed beside the verdict and never changes ``PASS``. An unreadable project,
-    net class or copper node returns ``status: "not_checked"`` with ``items: None`` (never an
-    empty list). ``forced`` is ``None`` (not proven), with the reason in ``forced_not_judged``, for
-    every item when the neck judgement cannot run (a pad it does not read), and for a neck it
-    judged forced when ``_forced_not_provable`` (issue 755).
+    Reuses ``rung_backends._project_rules`` and ``under_width_items``. Reporting only: listed
+    beside the verdict and never changes ``PASS``. It does not judge whether a narrow place could
+    have been avoided: a "forced" mark was taken out because nothing here proves that no full-width
+    route fits (issue 755). An unreadable project, net class or copper node returns
+    ``status: "not_checked"`` with ``items: None`` (never an empty list).
     """
     from collections import Counter
 
@@ -1857,27 +1834,7 @@ def _under_width(pcb_path: str | Path) -> dict[str, Any]:
         items, checked = rung_backends.under_width_items(board, Counter(), project, root)
     except Exception as exc:  # noqa: BLE001 - report not_checked, never fail open
         return _under_width_not_checked(f"{type(exc).__name__}: {exc}"[:500])
-    unknown = {"neck_verdict": None, "neck_reason": None, "forced": None}
-    try:
-        classified = rung_backends.classify_necks(board, items, project) if items else []  # it parses the board
-        not_judged = _forced_not_provable(board, root)
-    except Exception as exc:  # noqa: BLE001 - the list is proven, the mark is not
-        not_judged = f"{type(exc).__name__}: {exc}"[:500]
-        out = [{**item, **unknown} for item in items]
-    else:
-        out = [{**item, "forced": item["neck_verdict"] == "necked"} for item in classified]
-        if not_judged:  # the neck facts were computed with the class clearance, so they go too
-            out = [{**item, **unknown} if was["forced"] else was for item, was in zip(items, out, strict=True)]
-    return {
-        "status": "checked",
-        "reason": None,
-        "forced_not_judged": not_judged,
-        "checked": checked,
-        "items": out,
-        "forced_count": sum(item["forced"] is True for item in out),
-        "unforced_count": sum(item["forced"] is False for item in out),
-        "forced_unproven_count": sum(item["forced"] is None for item in out),
-    }
+    return {"status": "checked", "reason": None, "checked": checked, "items": items}
 
 
 def _incomplete_result(

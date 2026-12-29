@@ -6,8 +6,6 @@ import json
 from collections import Counter
 from pathlib import Path
 
-import pytest
-
 from boardproof import verify_board, write_layer
 from boardproof.server import build_server
 from boardproof.verify_board import shape_for_display, snapshot_rules
@@ -102,8 +100,6 @@ def test_clean_board_has_checked_empty_under_width(tmp_path: Path) -> None:
     assert uw["status"] == "checked"
     assert uw["reason"] is None
     assert uw["items"] == []
-    assert uw["forced_count"] == 0
-    assert uw["unforced_count"] == 0
     assert uw["checked"] == 6
 
 
@@ -116,37 +112,27 @@ def test_unforced_undercut_is_listed_beside_pass(tmp_path: Path) -> None:
     assert result["verdict"] == "PASS"
     uw = result["under_width"]
     assert uw["status"] == "checked"
-    assert uw["unforced_count"] == 6
-    assert uw["forced_count"] == 0
     assert len(uw["items"]) == 6
     item = next(i for i in uw["items"] if i["net"] == "VCC")
     assert item["layer"] == "F.Cu"
     assert item["start"] and item["end"]
     assert item["delivered_mm"] == 0.25
     assert item["required_mm"] == 0.4
-    assert item["forced"] is False
-    assert item["neck_verdict"] == "fail"
-    assert item["neck_reason"] == "not_forced_by_pad_geometry"
 
 
-def test_forced_neck_is_listed_and_marked_forced(tmp_path: Path) -> None:
+def test_a_neck_at_a_pad_is_listed_without_any_judgement(tmp_path: Path) -> None:
+    """Issue 755: nothing proves that no full-width route fits, so the list marks nothing as forced."""
     pcb = _add_forced_neck_fixture(tmp_path)
 
     result = _grade(pcb)
 
     assert result["verdict"] == "PASS"
     uw = result["under_width"]
-    assert uw["status"] == "checked"
+    assert set(uw) == {"status", "reason", "checked", "items"}
     neck = next(i for i in uw["items"] if i["net"] == "VCC" and i["delivered_mm"] == 0.2)
-    assert neck["layer"] == "F.Cu"
-    assert neck["start"] == [100.0, 100.0]
-    assert neck["end"] == [100.0, 99.1]
-    assert neck["required_mm"] == 0.4
-    assert neck["forced"] is True
-    assert neck["neck_verdict"] == "necked"
-    assert neck["neck_reason"] == "forced_neck"
-    assert neck["neck_pad"]
-    assert uw["forced_count"] >= 1
+    assert set(neck) == {"net", "netclass", "kind", "layer", "dimension", "delivered_mm", "required_mm",
+                         "required_from", "start", "end"}
+    assert (neck["start"], neck["end"], neck["required_mm"]) == ([100.0, 100.0], [100.0, 99.1], 0.4)
 
 
 def test_under_width_via_is_listed_with_position(tmp_path: Path) -> None:
@@ -176,10 +162,8 @@ def test_under_width_via_is_listed_with_position(tmp_path: Path) -> None:
     assert dims["diameter"]["at"] == [145.0, 88.77]
     assert dims["diameter"]["delivered_mm"] == 0.45
     assert dims["diameter"]["required_mm"] == 0.6
-    assert dims["diameter"]["forced"] is False
     assert dims["drill"]["delivered_mm"] == 0.2
     assert dims["drill"]["required_mm"] == 0.3
-    assert dims["drill"]["forced"] is False
 
 
 def test_missing_project_is_not_checked_never_none_found(tmp_path: Path) -> None:
@@ -248,31 +232,13 @@ def test_tool_description_and_docs_mention_under_width() -> None:
     tools = {t.name: t for t in mcp._tool_manager.list_tools()}
     desc = tools["verify_board"].description
     assert "under_width" in desc
-    assert "forced" in desc
+    assert "could have been avoided" in " ".join(desc.split())
     assert "not_checked" in desc
     assert "PASS" in desc
 
     testing_doc = (Path(__file__).parent.parent / "docs/TESTING.md").read_text(encoding="utf-8")
     assert "under_width" in testing_doc
-    assert "forced" in testing_doc
-
-
-def test_unreadable_neighbour_keeps_the_list_and_leaves_forced_unknown(tmp_path: Path) -> None:
-    """Issue 755: a pad the neck judgement cannot read must not throw away the counted list."""
-    pcb = _add_forced_neck_fixture(tmp_path)
-    root = write_layer.load(pcb)
-    pad = [c for c in root.children if c.name == "footprint"][-1].find_all("pad")[1]
-    pad.set_value(2, "trapezoid")
-    write_layer.save(root, pcb)
-
-    uw = verify_board._under_width(pcb)
-
-    assert uw["status"] == "checked"
-    neck = next(i for i in uw["items"] if i["net"] == "VCC" and i["delivered_mm"] == 0.2)
-    assert neck["forced"] is None and neck["neck_verdict"] is None and neck["neck_reason"] is None
-    assert "U9.2" in uw["forced_not_judged"]
-    assert uw["forced_count"] == 0 and uw["unforced_count"] == 0
-    assert uw["forced_unproven_count"] == len(uw["items"])
+    assert "could have been avoided" in testing_doc
 
 
 def test_padstack_via_is_judged_by_its_narrowest_layer(tmp_path: Path) -> None:
@@ -293,9 +259,7 @@ def test_padstack_via_is_judged_by_its_narrowest_layer(tmp_path: Path) -> None:
     assert [(i["dimension"], i["delivered_mm"], i["required_mm"]) for i in uw["items"]] == [("diameter", 0.4, 0.6)]
 
 
-def test_requirements_are_resolved_once_per_net_and_nothing_to_classify_is_not_judged(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_requirements_are_resolved_once_per_net(tmp_path: Path, monkeypatch) -> None:
     """Issue 755: one deepcopy of the design settings per copper item added 90 s on a large board."""
     from boardproof import rung_backends
 
@@ -315,40 +279,6 @@ def test_requirements_are_resolved_once_per_net_and_nothing_to_classify_is_not_j
     items, checked = rung_backends.under_width_items(pcb, Counter(), project)
     assert items == [] and checked == 9
     assert len(asked) == len(set(asked))
-
-    def no_judgement(*_a, **_k):
-        raise AssertionError("the necks were judged with nothing to classify")
-
-    monkeypatch.setattr(rung_backends, "classify_necks", no_judgement)
-    assert verify_board._under_width(pcb)["forced_not_judged"] is None
-
-
-@pytest.mark.parametrize("override", ["pad", "footprint", "rules_file"])
-def test_forced_is_unknown_where_a_lower_clearance_may_apply(tmp_path: Path, override: str) -> None:
-    """Issue 755: with each of these KiCad's DRC passes the full class width, so no neck is proven forced."""
-    from kicad_tools.sexp import parse_string
-
-    pcb = _add_forced_neck_fixture(tmp_path)
-    root = write_layer.load(pcb)
-    footprint = [c for c in root.children if c.name == "footprint"][-1]
-    if override == "pad":
-        footprint.find_all("pad")[1].children.append(parse_string("(clearance 0.05)"))
-    elif override == "footprint":
-        footprint.children.append(parse_string("(clearance 0.05)"))
-    write_layer.save(root, pcb)
-    if override == "rules_file":
-        rules = b'(version 1)\n(rule "fine" (constraint clearance (min 0.05mm)))\n'
-        write_layer.save_bytes(rules, pcb.with_suffix(".kicad_dru"), verify=lambda _path: None)
-
-    uw = verify_board._under_width(pcb)
-
-    neck = next(i for i in uw["items"] if i["net"] == "VCC" and i["delivered_mm"] == 0.2)
-    assert neck["forced"] is None and neck["neck_verdict"] is None and neck["neck_reason"] is None
-    assert not any(k in neck for k in ("neck_pad", "neck_pad_limit_mm", "neck_bound_mm", "length_mm"))
-    assert {"pad": "clearance", "footprint": "clearance", "rules_file": ".kicad_dru"}[override] in uw["forced_not_judged"]
-    unproven = sum(i["forced"] is None for i in uw["items"])
-    assert uw["forced_count"] == 0 and uw["forced_unproven_count"] == unproven >= 1
-    assert uw["unforced_count"] == len(uw["items"]) - unproven
 
 
 def test_the_list_is_made_while_kicad_runs(tmp_path: Path, monkeypatch) -> None:
