@@ -16,6 +16,7 @@ from mcp.client.client import Client
 
 from boardproof import output_detail, pre_order_check, verify_board, write_layer
 from boardproof.server import build_server
+from tests._fixture_copy import copy_fixture
 from tests.test_gate_field import _call
 from tests.test_pre_order_shift import RUNG1
 from tests.test_verify_board_under_width import _clean_drc, _copy_base, _set_default_netclass, _touch_refill
@@ -326,7 +327,7 @@ async def test_the_pre_order_tool_asks_for_both_and_counts_the_gate_field(
 
 def test_the_default_items_are_the_librarys_and_each_check_runs_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = tmp_path / "board" / "b.kicad_pcb"
-    shutil.copytree(RUNG1.parent, pcb.parent)
+    copy_fixture(RUNG1.parent, pcb.parent)
     shutil.copy(RUNG1, pcb)
     calls: Counter = Counter()
 

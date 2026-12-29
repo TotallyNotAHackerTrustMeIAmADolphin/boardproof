@@ -1057,8 +1057,8 @@ def run_pre_order_check(
         }
 
     try:
-        items = build_items(detail, board_gate)
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
+        items = build_items(detail, board_gate)
     finally:
         _RAN.reset(record)
     after = _snapshot(pcb, root)
