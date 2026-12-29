@@ -242,7 +242,7 @@ def test_erc_sheets_without_a_match_and_sheet_uses_without_a_report_are_flagged(
     real = kicad_cli.run_erc(project)
     root_entry = real["sheets"][0]
     odd = {"path": "/Ghost/", "uuid_path": "/nope/nope", "violations": [{"type": "pin_not_connected", "severity": "error", "description": "x", "items": []}]}
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [root_entry, odd]})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [root_entry, odd]})
     res = project_check.check_project(str(project), None, ["erc"], _fake_conn())
     assert res["status"] == "incomplete" and res["no_findings"] is False
     assert [u["path"] for u in res["erc_unmapped"]] == ["/Ghost/"]
@@ -253,7 +253,7 @@ def test_erc_sheets_without_a_match_and_sheet_uses_without_a_report_are_flagged(
 
 def test_a_clean_complete_project_reports_no_findings(project, monkeypatch) -> None:
     t = _base._tools()
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [
         {"path": "/", "uuid_path": p, "violations": []} for p in [path for _f, path in project_check.sheet_tree.walk(project).uses]]})
     res = project_check.check_project(str(project), None, None, _fake_conn())
     assert res["status"] == "ok" and res["no_findings"] is True and res["totals"]["erc_violations"] == 0
@@ -287,14 +287,14 @@ def _all_uses_reported(project) -> list[dict]:
 
 def test_an_unmatched_erc_sheet_alone_makes_the_result_incomplete(project, monkeypatch) -> None:
     odd = {"path": "/Ghost/", "uuid_path": "/nope/nope", "violations": []}
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [*_all_uses_reported(project), odd]})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [*_all_uses_reported(project), odd]})
     res = project_check.check_project(str(project), None, ["erc"], _fake_conn())
     assert res["erc_unreported_paths"] == [] and len(res["erc_unmapped"]) == 1
     assert res["status"] == "incomplete" and res["ok"] is False and res["no_findings"] is False and "Ghost" not in res["reason"] and "erc_unmapped" in res["reason"]
 
 
 def test_an_unreported_sheet_use_alone_makes_the_result_incomplete(project, monkeypatch) -> None:
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": _all_uses_reported(project)[:-1]})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": _all_uses_reported(project)[:-1]})
     res = project_check.check_project(str(project), None, ["erc"], _fake_conn())
     assert res["erc_unmapped"] == [] and len(res["erc_unreported_paths"]) == 1
     assert res["status"] == "incomplete" and res["no_findings"] is False and _sheet(res, "clean.kicad_sch")["erc"]["reported"] is False
@@ -306,7 +306,7 @@ def test_a_broken_tree_alone_makes_the_result_incomplete_and_never_runs_connecti
     (copy / "mcu.kicad_sch").unlink()
     root = copy / "demo.kicad_sch"
     uses = project_check.sheet_tree.walk(root).uses
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [{"path": "/", "uuid_path": p, "violations": []} for _f, p in uses]})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [{"path": "/", "uuid_path": p, "violations": []} for _f, p in uses]})
     called = []
     res = project_check.check_project(str(root), None, ["erc"], lambda p: called.append(p) or {"status": "ok"})
     assert res["status"] == "incomplete" and res["covered"] is False and res["no_findings"] is False and "mcu.kicad_sch" in res["reason"]
@@ -378,7 +378,7 @@ def test_a_sheet_file_used_twice_counts_the_violations_of_every_use(project, tmp
 
 def test_an_erc_only_finding_with_clean_connectivity_is_not_no_findings(project, monkeypatch) -> None:
     one = {"type": "hier_label_mismatch", "severity": "error", "description": "x", "items": []}
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [
         {"path": "/", "uuid_path": p, "violations": [one] if i == 1 else []} for i, (_f, p) in enumerate(project_check.sheet_tree.walk(project).uses)]})
     res = project_check.check_project(str(project), None, None, _fake_conn())
     assert res["status"] == "ok" and res["totals"]["erc_violations"] == 1 and res["totals"]["unconnected_pins"] == 0
@@ -386,7 +386,7 @@ def test_an_erc_only_finding_with_clean_connectivity_is_not_no_findings(project,
 
 
 def test_no_findings_needs_both_checks(project, monkeypatch) -> None:
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": _all_uses_reported(project)})
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": _all_uses_reported(project)})
     assert project_check.check_project(str(project), None, None, _fake_conn())["no_findings"] is True
     assert project_check.check_project(str(project), None, ["erc"], _fake_conn())["no_findings"] is False
     assert project_check.check_project(str(project), None, ["connectivity"], _fake_conn())["no_findings"] is False
@@ -409,7 +409,7 @@ def test_every_use_of_a_shared_file_with_findings_is_counted_and_tagged(project,
         return [{"type": "pin_not_connected", "severity": "error", "description": "d", "items": []} for _ in range(n)]
 
     mcu_a, mcu_b = paths["mcu.kicad_sch"]
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"ignored_checks": [], "sheets": [
         {"path": "/MCU/", "uuid_path": mcu_a, "violations": one(2)}, {"path": "/MCU2/", "uuid_path": mcu_b, "violations": one(3)},
         *({"path": "/", "uuid_path": p, "violations": []} for n, ps in paths.items() if n != "mcu.kicad_sch" for p in ps)]})
     res = project_check.check_project(str(root), None, ["erc"], _fake_conn())

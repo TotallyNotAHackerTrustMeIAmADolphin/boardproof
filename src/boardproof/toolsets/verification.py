@@ -612,6 +612,13 @@ def build(mcp: MCPServer) -> list[str]:
         DRC run one progress notification states the board size and what the
         expected duration is based on; the same line is progress.plan.
 
+        Settings: `lowered_checks` names every check the project or its .kicad_dru puts below KiCad's default
+        (KiCad lists no finding of an ignored one), `off_by_default` the checks KiCad leaves off itself,
+        `shorts_not_ruled_out` a clearance that can hide a short (only verify_board looks past it). A report or
+        settings that cannot be read make status incomplete, with `incomplete_reasons`. `excluded_count` counts the
+        findings the user excluded, which are listed and marked excluded; with severity_all=false KiCad leaves
+        them out and `excluded_not_listed` is the number of exclusions the project holds (null: not readable).
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(pcb_path)
@@ -629,13 +636,17 @@ def build(mcp: MCPServer) -> list[str]:
         if copper_weight_oz is None and config_id is None:
             copper_weight_oz = 1.0
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz, config_id)
-        from boardproof import drc_compare, drc_labels
+        from boardproof import drc_compare, drc_labels, muted_checks
 
+        settings = muted_checks.drc_settings(path, report, path.read_text(encoding="utf-8", errors="replace"))
+        excluded = muted_checks.excluded_findings(path, "pcb", report, severity_all)
         labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
         result = {
-            "status": "complete",
+            "status": "incomplete" if "incomplete_reasons" in settings else "complete",
+            **settings,
+            **excluded,
             "severity_all": severity_all,
             "all_track_errors": all_track_errors,
             "kicad_version": report.get("kicad_version"),
@@ -826,6 +837,11 @@ def build(mcp: MCPServer) -> list[str]:
         `sheet_note`; `sheet_check` gives status and the counts (unavailable with a reason when it could not run). The groups
         use the corrected sheet.
 
+        Settings: `lowered_checks` names every ERC check the project puts below KiCad's default, the pin conflict
+        map's weakened cells included (KiCad lists no finding of an ignored one), `off_by_default` the checks KiCad
+        leaves off itself. A report or project file that cannot be read makes status incomplete, with
+        `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
@@ -838,7 +854,11 @@ def build(mcp: MCPServer) -> list[str]:
             report = parse_json_report(json.dumps(raw))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"ERC could not complete: {exc}")
-        out = {"status": "complete", **_to_jsonable(report)}
+        from boardproof import muted_checks
+
+        settings = muted_checks.erc_settings(path, raw)
+        out = {"status": "incomplete" if "incomplete_reasons" in settings else "complete", **_to_jsonable(report), **settings,
+               **muted_checks.excluded_findings(path, "sch", raw, True)}
         check, resolution = _erc_sheet_check(path, raw, out["violations"])
         corrected = None
         if resolution is not None:
@@ -2482,11 +2502,18 @@ def build(mcp: MCPServer) -> list[str]:
         finding was read), incomplete (a violations or unconnected_items list missing, or nothing new but: a run has another
         status than the DRC tool's success status, a run names no project file, its design rules were read only partly or it
         has no rules_digest, a run states no all_track_errors, the digests, severity_all or all_track_errors differ, or an entry was unreadable: never none_found). Runs no DRC
-        and reads no file. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
+        and reads no file. lowered_checks names the checks either run states as below KiCad's default: none_found says nothing about
+        their findings. A run that does not state it gives lowered_checks null and is incomplete. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
         """
         from boardproof import drc_compare
 
-        return drc_compare.compare_drc_results(baseline, current)
+        result = drc_compare.compare_drc_results(baseline, current)
+        if result.get("lowered_checks", []) is None:  # which checks were off is not known, so "nothing new" proves nothing
+            result["incomplete_reasons"] = [*result["incomplete_reasons"], "a run does not state its lowered_checks: take both results from the DRC tool again"]
+            result["summary"]["coverage_complete"] = False
+            if result["status"] == "none_found":
+                result["status"] = "incomplete"
+        return result
 
     def compare_custom_rules(
         dru_path: str,

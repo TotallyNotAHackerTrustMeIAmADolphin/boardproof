@@ -2128,6 +2128,70 @@ def _nets_shown(nets: dict, detail: bool) -> dict:
     return out
 
 
+def _connectivity_of(sch_path: str) -> dict:
+    """``check_connectivity``'s engine, also for ``run_pre_order_check`` (through ``project_check``)."""
+    path = Path(sch_path)
+    if not path.is_file():
+        return _incomplete(f"file not found: {sch_path}")
+    try:
+        from kicad_tools.cli.sch_find_unconnected import analyze_schematic
+        from kicad_tools.schema import Schematic
+
+        # analyze_schematic's netlist-export cross-check shells out to
+        # kicad-cli internally (same Windows-discovery gap as run_erc and
+        # run_fix_annotation -- this is the fifth site in this project).
+        # Without this the cross-check silently degrades. Found 2026-09-04
+        # while tracking down why a full test run kept rewriting
+        # tests/fixtures/*-netlist.kicad_net: that export is this call's
+        # side effect, written next to the *input* schematic.
+        ensure_kicad_cli_on_path()
+        from kicad_tools.cli.sch_set_footprint import _collect_schematic_files
+
+        from boardproof import sheet_tree
+
+        tree = sheet_tree.walk(path)
+        if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
+            return refused
+        schematic = write_layer.load_model(Schematic, path)
+        unconnected, issues, missing_from_netlist = analyze_schematic(schematic, root_path=path)
+        # kicad_tools walks the tree itself but follows only "Sheetfile": a sheet reached
+        # through KiCad 6's "Sheet file" is analysed here, sheet by sheet (build ticket 26).
+        walked = {p.resolve() for p in _collect_schematic_files(path)}
+        if walked - set(tree.files):
+            return _incomplete(
+                "kicad_tools read a sheet the root does not reference: "
+                + ", ".join(sorted(str(p) for p in walked - set(tree.files))),
+                **tree.report(),
+            )
+        analysed = [tree.rel(f) for f in tree.files if f in walked]
+        own: tuple[list, list] = ([], [])
+        for sheet in tree.files:
+            if sheet in walked:
+                continue
+            analysed.append(tree.rel(sheet))
+            sub_unconnected, sub_issues, _ = analyze_schematic(write_layer.load_model(Schematic, sheet), root_path=None)
+            own[0].extend(dataclasses.replace(u, sheet=tree.rel(sheet)) for u in sub_unconnected)
+            own[1].extend(dataclasses.replace(i, sheet=tree.rel(sheet)) if hasattr(i, "sheet") else i for i in sub_issues)
+        # kicad_tools' wire graph knows nothing of no-connect markers, direct pin-to-pin touches,
+        # wire ends on pins and project-library power symbols (issue 109): re-read each sheet raw.
+        unconnected, no_connect_pins, issues, missing_from_netlist = _refine_connectivity(
+            tree, path, unconnected, issues, missing_from_netlist, own
+        )
+    except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
+        return _incomplete(f"connectivity check could not complete: {exc}")
+    return {
+        **tree.report(),
+        "analysed_sheets": analysed,
+        "status": "ok",
+        "unconnected_pins": _to_jsonable(unconnected),
+        "unconnected_count": len(unconnected),
+        "no_connect_pins": no_connect_pins,
+        "no_connect_count": len(no_connect_pins),
+        "connection_issues": _to_jsonable(issues),
+        "missing_from_netlist": _to_jsonable(missing_from_netlist),
+    }
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the schematic toolset. See toolsets/registry.py for the contract."""
 
@@ -5710,66 +5774,7 @@ def build(mcp: MCPServer) -> list[str]:
         matter (a missing_from_netlist entry, an issue other than possible_floating_wire, or a pin of a symbol whose
         library symbol is not embedded) the status is incomplete and the reason names the base name.
         """
-        path = Path(sch_path)
-        if not path.is_file():
-            return _incomplete(f"file not found: {sch_path}")
-        try:
-            from kicad_tools.cli.sch_find_unconnected import analyze_schematic
-            from kicad_tools.schema import Schematic
-
-            # analyze_schematic's netlist-export cross-check shells out to
-            # kicad-cli internally (same Windows-discovery gap as run_erc and
-            # run_fix_annotation -- this is the fifth site in this project).
-            # Without this the cross-check silently degrades. Found 2026-09-04
-            # while tracking down why a full test run kept rewriting
-            # tests/fixtures/*-netlist.kicad_net: that export is this call's
-            # side effect, written next to the *input* schematic.
-            ensure_kicad_cli_on_path()
-            from kicad_tools.cli.sch_set_footprint import _collect_schematic_files
-
-            from boardproof import sheet_tree
-
-            tree = sheet_tree.walk(path)
-            if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
-                return refused
-            schematic = write_layer.load_model(Schematic, path)
-            unconnected, issues, missing_from_netlist = analyze_schematic(schematic, root_path=path)
-            # kicad_tools walks the tree itself but follows only "Sheetfile": a sheet reached
-            # through KiCad 6's "Sheet file" is analysed here, sheet by sheet (build ticket 26).
-            walked = {p.resolve() for p in _collect_schematic_files(path)}
-            if walked - set(tree.files):
-                return _incomplete(
-                    "kicad_tools read a sheet the root does not reference: "
-                    + ", ".join(sorted(str(p) for p in walked - set(tree.files))),
-                    **tree.report(),
-                )
-            analysed = [tree.rel(f) for f in tree.files if f in walked]
-            own: tuple[list, list] = ([], [])
-            for sheet in tree.files:
-                if sheet in walked:
-                    continue
-                analysed.append(tree.rel(sheet))
-                sub_unconnected, sub_issues, _ = analyze_schematic(write_layer.load_model(Schematic, sheet), root_path=None)
-                own[0].extend(dataclasses.replace(u, sheet=tree.rel(sheet)) for u in sub_unconnected)
-                own[1].extend(dataclasses.replace(i, sheet=tree.rel(sheet)) if hasattr(i, "sheet") else i for i in sub_issues)
-            # kicad_tools' wire graph knows nothing of no-connect markers, direct pin-to-pin touches,
-            # wire ends on pins and project-library power symbols (issue 109): re-read each sheet raw.
-            unconnected, no_connect_pins, issues, missing_from_netlist = _refine_connectivity(
-                tree, path, unconnected, issues, missing_from_netlist, own
-            )
-        except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
-            return _incomplete(f"connectivity check could not complete: {exc}")
-        return {
-            **tree.report(),
-            "analysed_sheets": analysed,
-            "status": "ok",
-            "unconnected_pins": _to_jsonable(unconnected),
-            "unconnected_count": len(unconnected),
-            "no_connect_pins": no_connect_pins,
-            "no_connect_count": len(no_connect_pins),
-            "connection_issues": _to_jsonable(issues),
-            "missing_from_netlist": _to_jsonable(missing_from_netlist),
-        }
+        return _connectivity_of(sch_path)
 
     @_read_only
     def check_project(sch_path: str, root_sch: str | None = None, checks: list[str] | None = None, detail: bool = False) -> dict:
@@ -5828,6 +5833,11 @@ def build(mcp: MCPServer) -> list[str]:
         Label count (issue 523, same shape): label_on_pin, the labels on a pin or under 1.27 mm of wire from one; propose_label_stubs moves them.
         Pin-on-pin count (issue 265): pin_on_pin {severity warning, count} per sheet and in totals, listed by find_overlaps with
         kinds ["pin_on_pin"]; a count above 0 makes no_findings false.
+
+        ERC settings (when checks has erc): lowered_checks names every ERC check the project puts below KiCad's default, the
+        weakened cells of the pin conflict map included, and makes no_findings false; off_by_default names the checks KiCad
+        leaves off itself and leaves no_findings as it is. A report or project file that cannot be read makes status incomplete.
+        totals.excluded_count counts the findings the user excluded; they are listed, marked excluded.
 
         3D model paths (issue 648, whatever checks asks for, when a .kicad_pcb lies beside the root sheet under its name; without one there
         is no model_paths): model_paths lists the (model ..) paths of the board that KiCad does not find, each path in one list with its
