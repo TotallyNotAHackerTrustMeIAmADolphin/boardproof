@@ -1362,7 +1362,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
             changes = [*changes, *class_changes(captured["net_classes"], capture["net_classes"])]
         lost, report = [], {}
         if not outcome.classes_judged:
-            lost, report = _judge_classes(tree, outcome, told, (before, captured["net_classes"]), (after, capture["net_classes"]))
+            lost, report = _judge_classes(tree, outcome, told, (before, captured.get("net_classes", {})), (after, capture.get("net_classes", {})))
             result.update(report)
         result["connectivity"] = {"nets_before": len(before), "nets_after": len(after), "changed": bool(changes),
                                   "changes": _bounded(changes)}
