@@ -78,6 +78,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
         {"pcb_path": PCB, "items": [{"action": "add", "text": "REV A", "x": 105, "y": 65, "like": "x"}]},
         {"pcb_path": PCB, "items": [{"action": "change", "uuid": "x", "text": "REV B"}, {"action": "move", "uuid": "x", "x": 105, "y": 65, "rotation_deg": 0},
                                     {"action": "delete", "uuid": "x"}]}],
+    "propose_connector_pin_labels": [{"pcb_path": PCB, "pin_map": [{"reference": "J1", "pin": "1", "label": "A", "net": "GND", "through": "R1"}]}],
     "propose_board_title_block": [
         {"pcb_path": PCB, "fields": {"title": "T", "date": "d", "rev": "1", "company": "c", "comments": {"1": "x"}}}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
