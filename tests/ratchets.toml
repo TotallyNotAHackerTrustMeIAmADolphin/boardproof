@@ -817,6 +817,13 @@ code = "shutil.copyfile(src.with_suffix('.kicad_pro'), alone.with_suffix('.kicad
 note = "Issue 641: copies the .kicad_pro into a TemporaryDirectory beside the scratch copy of the board that holds only graphics and texts, because a text can show a project variable; the source folder is only read (tests/test_testpoint_distance.py::test_the_reported_case compares its bytes)."
 
 [[commit]]
+file = "mask_opening_distance.py"
+function = "_plot"
+kind = "shutil.copyfile"
+code = "shutil.copyfile(src.with_suffix('.kicad_pro'), board.with_suffix('.kicad_pro'))"
+note = "Issue 740: copies the .kicad_pro into a TemporaryDirectory beside each trimmed scratch board that is plotted, because a text can show a project variable; the source folder is only read (tests/test_mask_opening_distance.py::test_margins_and_the_board_is_only_read compares its bytes)."
+
+[[commit]]
 file = "board_region.py"
 function = "render_board_region"
 kind = "shutil.copyfile"
