@@ -152,3 +152,5 @@ The server keeps a small log of which of its own tools get called, so that unuse
 ## Record of written KiCad files (local, off with one variable)
 
 Boardproof remembers the hash and the time of each KiCad file it writes, so that `verify_board` and the writing tools can say when a file was changed outside Boardproof since. That is a notice only; a normal save in KiCad looks the same. The record is the folder `written` beside `usage.jsonl`, never in your project; an entry holds the file's path. `BOARDPROOF_WRITE_RECORD=off` turns it off and a folder path moves it. If you go back to a folder you used before, delete what is in it first: its old entries can name files that Boardproof wrote meanwhile. Deleting the folder is safe. To keep an AI agent from editing KiCad files as text, see [docs/wiki/protect-board-files.md](wiki/protect-board-files.md).
+
+When the answer of `verify_board`, `run_pre_order_check` or `pin_rule_baseline` would be too large for a client, it is cut and the complete answer is written to the folder `answers` beside `usage.jsonl` (the newest 20 are kept; deleting them is safe). `BOARDPROOF_ANSWER_DIR` names another folder.

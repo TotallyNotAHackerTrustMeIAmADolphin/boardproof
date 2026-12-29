@@ -77,6 +77,16 @@ def test_the_items_of_the_pre_order_check_share_one_tree_and_only_read_it(ordere
     assert json.dumps(alone["items"]).replace("o2", "o1") == json.dumps(shared["items"])
 
 
+def test_the_items_formatted_twice_for_the_tool_still_share_one_tree(ordered, tmp_path, monkeypatch):
+    """Issue 792: the MCP tool formats every item with and without detail; neither reads the board again."""
+    text = ordered.read_text(encoding="utf-8")
+    texts = _count(monkeypatch)
+    out = poc.run_pre_order_check(ordered, tmp_path / "o", parity="required", not_decoupling={"C2": "half bridge"},
+                                  detail=True, also_short=True)
+
+    assert texts[text] == 1 and set(out["_short_items"]) == set(out["items"])
+
+
 @pytest.mark.parametrize("when", ["before the shared read", "after the shared read"])
 def test_a_board_that_changes_during_the_call_leaves_no_item_clear(when, ordered, tmp_path, monkeypatch):
     """The hash of the file is taken before the first item. The gate runs between it and the shared read."""

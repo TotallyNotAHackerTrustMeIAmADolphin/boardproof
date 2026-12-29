@@ -242,8 +242,10 @@ def check_decoupling_placement(
     limit: int = DEFAULT_LIMIT,
     detail: bool = False,
     board_root: Any = None,
+    every: dict | None = None,
 ) -> dict:
-    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read. ``every``, when given,
+    also gets the report with ``detail=True`` and every row, from the same run (issue 792)."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -430,9 +432,7 @@ def check_decoupling_placement(
                 "reasons": reasons,
                 "nearest": nearest,
                 "pairs_total": len(pairs),
-                "pairs_cut": not detail and len(pairs) > 1,
-                # issue 282: the list of pairs only on request; nearest is the default view
-                **({"pairs": pairs} if detail else {}),
+                "pairs": pairs,
             })
 
     rows.sort(key=lambda r: (r["status"] == "ok", -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
@@ -450,51 +450,59 @@ def check_decoupling_placement(
         gaps.append("incomplete_rows")
     if excluded:
         gaps.append("excluded_footprints_on_supply_nets")
-    page = rows[offset: offset + limit] if detail else rows[:FINDINGS_CAP]
-    end = offset + len(page)
-    pairs_cut = any(r["pairs_cut"] for r in page)
-    return {
-        "status": "ok" if rows else "nothing_checked",
-        "threshold_mm": max_pad_gap_mm,
-        "measure": "gap between the capacitor's supply pad edge and the IC supply pad edge, raw pad tokens",
-        "verdict_is_layout_quality": False,
-        "summary": {
-            "checked": len(rows),
-            "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "ok")},
-            "flagged": flagged,
-            "ok": len(rows) - flagged,
-            "skipped": len(skipped),
-            # true only when something was checked and every checked supply pad met the bound and the side rule; it
-            # says nothing about what was skipped or not classified: read coverage_complete beside it
-            "all_checked_within_bound": bool(rows) and flagged == 0,
-            # false whenever nothing was checked, something was skipped, a shared net was not classified, a voltage net is
-            # unrecognised, or a footprint on a supply net was left out by the reference rule (nothing there may stay unjudged)
-            "coverage_complete": not gaps,
-            "coverage_gaps": gaps,
-        },
-        "classification": {
-            "power_nets": [{"net": n, "basis": b} for n, b in sorted(power.items())],
-            "ground_nets": ground,
-            "unclassified_shared_nets": unclassified,
-            "unrecognised_voltage_nets": unrecognised,
-            "capacitors": sorted(cap_refs),
-            "ics": sorted(ic_refs),
-            "unknown_references": unknown,
-            "excluded_by_reference_rule_on_supply_nets": excluded,
-            "supply_pin_rule": "any pad of an IC footprint on a supply net (the board file carries no pin type)",
-            "use_name_patterns": use_name_patterns,
-            "name_patterns": list(POWER_NAME_PATTERNS) if use_name_patterns else [],
-        },
-        "skipped": skipped,
-        "capacitors": {
-            "total": len(rows),
-            **({"offset": offset, "returned": len(page), "all_listed": end >= len(rows), "next_offset": end if end < len(rows) else None}
-               if detail else {"listed_count": len(page), "truncated": len(page) < len(rows)}),
-            "pairs_cut": pairs_cut,
-            **({"pairs_note": "rows carry only nearest, not the list of pairs (pairs_total counts them); detail=true adds pairs to every row"}
-               if pairs_cut else {}),
-            # issue 355: by default only the worst rows; detail=true lists every row (paged by offset, limit) with its pairs
-            ("items" if detail else "worst"): page,
-        },
-        "not_checked": NOT_CHECKED,
-    }
+    def report(detail: bool, offset: int, limit: int) -> dict:
+        page = rows[offset: offset + limit] if detail else rows[:FINDINGS_CAP]
+        # issue 282: the list of pairs only on request; nearest is the default view
+        page = [{**{k: v for k, v in r.items() if k != "pairs"}, "pairs_cut": not detail and r["pairs_total"] > 1,
+                 **({"pairs": r["pairs"]} if detail else {})} for r in page]
+        end = offset + len(page)
+        pairs_cut = any(r["pairs_cut"] for r in page)
+        return {
+            "status": "ok" if rows else "nothing_checked",
+            "threshold_mm": max_pad_gap_mm,
+            "measure": "gap between the capacitor's supply pad edge and the IC supply pad edge, raw pad tokens",
+            "verdict_is_layout_quality": False,
+            "summary": {
+                "checked": len(rows),
+                "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "ok")},
+                "flagged": flagged,
+                "ok": len(rows) - flagged,
+                "skipped": len(skipped),
+                # true only when something was checked and every checked supply pad met the bound and the side rule; it
+                # says nothing about what was skipped or not classified: read coverage_complete beside it
+                "all_checked_within_bound": bool(rows) and flagged == 0,
+                # false whenever nothing was checked, something was skipped, a shared net was not classified, a voltage net is
+                # unrecognised, or a footprint on a supply net was left out by the reference rule (nothing there may stay unjudged)
+                "coverage_complete": not gaps,
+                "coverage_gaps": gaps,
+            },
+            "classification": {
+                "power_nets": [{"net": n, "basis": b} for n, b in sorted(power.items())],
+                "ground_nets": ground,
+                "unclassified_shared_nets": unclassified,
+                "unrecognised_voltage_nets": unrecognised,
+                "capacitors": sorted(cap_refs),
+                "ics": sorted(ic_refs),
+                "unknown_references": unknown,
+                "excluded_by_reference_rule_on_supply_nets": excluded,
+                "supply_pin_rule": "any pad of an IC footprint on a supply net (the board file carries no pin type)",
+                "use_name_patterns": use_name_patterns,
+                "name_patterns": list(POWER_NAME_PATTERNS) if use_name_patterns else [],
+            },
+            "skipped": skipped,
+            "capacitors": {
+                "total": len(rows),
+                **({"offset": offset, "returned": len(page), "all_listed": end >= len(rows), "next_offset": end if end < len(rows) else None}
+                   if detail else {"listed_count": len(page), "truncated": len(page) < len(rows)}),
+                "pairs_cut": pairs_cut,
+                **({"pairs_note": "rows carry only nearest, not the list of pairs (pairs_total counts them); detail=true adds pairs to every row"}
+                   if pairs_cut else {}),
+                # issue 355: by default only the worst rows; detail=true lists every row (paged by offset, limit) with its pairs
+                ("items" if detail else "worst"): page,
+            },
+            "not_checked": NOT_CHECKED,
+        }
+
+    if every is not None:
+        every.update(report(True, 0, MAX_LIMIT))
+    return report(detail, offset, limit)
