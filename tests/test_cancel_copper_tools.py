@@ -16,7 +16,7 @@ import anyio
 import pytest
 
 import boardproof
-from boardproof import _cancellable_child
+from boardproof import _cancellable_child, copper_width
 from tests import test_copper_width as w
 from tests.test_copper_width import seg, smd, via
 from tests._fixture_copy import copy_fixture
@@ -336,3 +336,54 @@ def test_run_cancellable_ignores_progress_callback_error() -> None:
         )
 
     assert anyio.run(exercise) == "ok"
+
+
+def test_wait_child_kills_the_child_on_cancel() -> None:
+    cancel = threading.Event()
+    cancel.set()
+    # no stdin pipe, so nothing but the kill ends it; its own group, as the tools start their workers
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=os.name != "nt")
+    try:
+        assert _cancellable_child.wait_child(child, cancel=cancel) == (False, True)
+        assert child.poll() is not None
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_cancel_is_answered_only_after_the_calculation_has_ended() -> None:
+    ended = threading.Event()
+
+    def calculate(cancel: threading.Event, _progress: object) -> None:
+        cancel.wait(10)
+        time.sleep(0.5)  # killing and reaping the child
+        ended.set()
+
+    async def exercise() -> bool:
+        with anyio.move_on_after(0.2):
+            await _cancellable_child.run_cancellable(calculate)
+        return ended.is_set()
+
+    assert anyio.run(exercise) is True
+
+
+def test_parts_progress_reports_each_path_once_and_waits_for_the_whole_line(tmp_path: Path) -> None:
+    parts, seen = tmp_path / "parts.jsonl", []
+    check = _cancellable_child.parts_progress(parts, "t", seen.append)
+    assert check is not None
+    check()
+    parts.write_text('{"parameters": {}}\n{"path": 0}\n{"path": 1', encoding="utf-8")
+    check()
+    assert seen == ["t: finished path 1"]
+    parts.write_text('{"parameters": {}}\n{"path": 0}\n{"path": 1}\n{"path": 1}\n', encoding="utf-8")
+    check()
+    assert seen == ["t: finished path 1", "t: finished path 2"]
+
+
+def test_the_width_worker_gives_the_same_report_as_the_call_in_this_process(tmp_path: Path) -> None:
+    pcb = w.board(tmp_path, smd("J1", 100, 80), smd("J2", 120, 80), smd("J3", 110, 90),
+                  seg((100, 80), (120, 80), width=2.0), seg((110, 80), (110, 90), width=1.0))
+    args = (["VCC"], ["J1.1", "J2.1"], 0.05, True, [{"net": "VCC", "source": ["J1.1"], "sink": ["J2.1"]}])
+    here = copper_width.report_copper_width(pcb, *args)
+    there = copper_width.report_copper_width(pcb, *args, cancel=threading.Event())
+    assert json.loads(json.dumps(here)) == there and there["cuts"]

@@ -19,6 +19,7 @@ import pytest
 
 from boardproof import decoupling_check as dc
 from boardproof import raw_geometry, write_layer
+from tests import test_copper_width as w
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
@@ -594,10 +595,44 @@ def test_voltage_with_rail_suffix_is_a_supply(net: str) -> None:
     "5V_RESET", "3V3_RST", "5V_SENSE", "3V3_STAT", "5V_FAULT", "3V3_INT", "5V_ALERT",
     "12V_BOOT", "12V_FB", "12V_MODE1", "12V_PHASE", "12V_SW", "3V3_FB", "3V3_SW",
     "3V3_SCL", "3V3_SDA", "5V_CTRL", "3V3_SHDN", "5V_VALID", "3V3_READY",
-    "5VPG", "3V3EN", "/DCDC/12V_FB", "/DCDC/20V_EN", "3V3_CUSTOM_RAIL",
+    "5VPG", "3V3EN", "/DCDC/12V_FB", "/DCDC/20V_EN", "3V3_CUSTOM_RAIL", "12V_ADC", "5V_DAC", "3V3_ADC1",
 ])
 def test_voltage_signal_or_unknown_suffix_is_not_a_supply(net: str) -> None:
     assert dc.classify_net(net, set(), True) == ("other", "")
+
+
+def _two_pad(ref: str, x: float, one: str, two: str) -> str:
+    return (f'(footprint "t:c" (layer "F.Cu") {w.uid()} (at {x} 80) (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS") {w.uid()}) '
+            f'(pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu") (net 2 "{one}") {w.uid()}) '
+            f'(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net 3 "{two}") {w.uid()}))')
+
+
+@pytest.mark.parametrize("ref,one,two,net", [
+    ("C2", "+5V_ESP", "GND", "+5V_ESP"),
+    ("C2", "VCC", "+5V_ESP", "+5V_ESP"),  # beside a recognised supply pad
+    ("J9", "+5V_ESP", "GND", "+5V_ESP"),  # no capacitor at all
+    ("C2", "/pwr/3V3_CUSTOM", "GND", "/pwr/3V3_CUSTOM"),
+    ("R1", "3V3_EN", "GND", "3V3_EN"),  # the accepted cost: a signal that starts with a voltage is named too
+    ("J9", "+3V3-ESP", "GND", "+3V3-ESP"),
+    ("J9", "3V3EN", "GND", "3V3EN"),
+])
+def test_every_unrecognised_voltage_net_is_named_and_coverage_is_incomplete(tmp_path: Path, ref: str, one: str, two: str, net: str) -> None:
+    """Issue 760, decision A: one rule for every pad of every footprint."""
+    pcb = w.board(tmp_path, w.smd("U1", 100, 90), _two_pad("C1", 100, "VCC", "GND"), _two_pad(ref, 110, one, two))
+    report = dc.check_decoupling_placement(pcb)
+    assert report["classification"]["unrecognised_voltage_nets"] == [net]
+    assert report["summary"]["coverage_complete"] is False
+    assert "unrecognised_voltage_nets" in report["summary"]["coverage_gaps"]
+    named = dc.check_decoupling_placement(pcb, power_nets=[net])
+    assert named["classification"]["unrecognised_voltage_nets"] == []
+    assert "unrecognised_voltage_nets" not in named["summary"]["coverage_gaps"]
+
+
+def test_without_name_patterns_a_voltage_net_the_caller_did_not_name_is_unrecognised(tmp_path: Path) -> None:
+    pcb = w.board(tmp_path, w.smd("U1", 100, 90), _two_pad("C1", 100, "+3V3", "GND"))
+    assert dc.check_decoupling_placement(pcb)["classification"]["unrecognised_voltage_nets"] == []
+    off = dc.check_decoupling_placement(pcb, use_name_patterns=False)
+    assert off["classification"]["unrecognised_voltage_nets"] == ["+3V3"]
 
 
 def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:

@@ -947,3 +947,15 @@ def test_no_word_of_the_answer_says_routed_or_done(tmp_path, stubbed):
     result = _run(_project(tmp_path), tmp_path / "order")
     said = [s for s in _strings(result) if _STATUS_CLAIM.search(s) or "ready" in s.lower()]
     assert not said, said
+
+
+def test_an_unrecognised_voltage_net_is_never_waved_through_as_not_applicable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 760: a declaration must not cover a rail the decoupling check does not recognise."""
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": [], "capacitors": {},
+              "summary": {"coverage_complete": False, "coverage_gaps": ["unrecognised_voltage_nets"]},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [],
+                                 "capacitors": [], "unrecognised_voltage_nets": ["+5V_ESP"]}}
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *a, **k: answer)
+    item = poc._decoupling(Path("b.kicad_pcb"), None, "no capacitors needed")
+    assert item["state"] == "incomplete" and item["unrecognised_voltage_nets"] == ["+5V_ESP"]
+    assert "+5V_ESP" in item["reasons"][0] and "power_nets" in item["reasons"][0]

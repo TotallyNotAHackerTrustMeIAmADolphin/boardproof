@@ -1467,7 +1467,7 @@ def build(mcp: MCPServer) -> list[str]:
         duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.
         summary has NO pass word: all_checked_within_bound is true only when something was checked and every checked supply pad met
         the bound; coverage_complete is false whenever nothing was checked, anything was skipped, a shared net was left
-        unclassified or any footprint on a supply net was left out by the reference rule
+        unclassified, a voltage net is unrecognised or any footprint on a supply net was left out by the reference rule
         (excluded_footprints_on_supply_nets; test points, connectors and diodes make this common on real boards, by intent:
         true means nothing on a supply net was left unjudged). coverage_gaps says which. Read both, and never report all_checked_within_bound alone.
 
@@ -1481,7 +1481,9 @@ def build(mcp: MCPServer) -> list[str]:
         classification.excluded_by_reference_rule_on_supply_nets lists every other footprint with a pad on a supply net (a Q, a
         J, a REF**, or one you left out), so an exclusion is never silent. A voltage name may carry a single domain letter
         (+3V3A, 3V3D) or an underscore plus a rail-domain suffix (+5V_USB, 3V3_ANA); signals such as 3V3_EN, 5V_PGOOD or 5V_DETECT
-        are not classified as supply nets. Name any unrecognised rail in power_nets (and set use_name_patterns false when that matters).
+        are not classified as supply nets. classification.unrecognised_voltage_nets lists every net on any pad that starts with a
+        voltage and is neither supply nor ground, 3V3_EN too: whether it is a rail is not known, so coverage is incomplete. Where it
+        is a rail, naming it in power_nets settles it (and set use_name_patterns false when a pattern takes a signal for a supply).
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
@@ -2025,7 +2027,8 @@ def build(mcp: MCPServer) -> list[str]:
         reached before this path was measured, or the worker ended early), unknown (one side is not measured:
         not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
         time_limit_s (5 to 3600, default 120) counts for the whole call, the refills included. When it is reached, the paths
-        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons.
+        measured so far are returned and every other one has change not_calculated with null widths and is named in incomplete_reasons
+        (reached before the pad pairs are known: paths is empty and incomplete_reasons says so).
         place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
         break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
         copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,

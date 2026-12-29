@@ -453,3 +453,9 @@ def test_a_chip_select_enable_is_not_a_sense_pair(tmp_path: Path, nets: tuple) -
 @pytest.mark.parametrize("p,n", [("/CSP_U", "/CSN_F"), ("/a/CSP", "/b/CSN"), ("Net-(U1-CSP)", "Net-(U2-CSN)")])
 def test_csn_needs_the_csp_of_the_same_suffix_and_the_same_place(tmp_path: Path, p: str, n: str) -> None:
     assert list(by_net(find(board(tmp_path, passive("R1", p, n))))) == [p]
+
+
+@pytest.mark.parametrize("net", ["+5V_ESP", "+12V_FAN", "+3.3V_FPGA", "-12V_AFE"])
+def test_a_voltage_name_with_any_suffix_is_still_listed_as_supply(net: str) -> None:
+    """Issue 760: the narrower supply allowlist of issue 727 must not drop a net from this finder."""
+    assert default_class_nets._name_role(net, default_class_nets._compile(None))[0] == "supply"
