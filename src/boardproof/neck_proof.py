@@ -20,6 +20,13 @@ refuses each one):
 * ``DRC_ENGINE::IsNetTieExclusion``, which the copper clearance test asks before it reports a collision;
 * net classes written in the board file (old format), which KiCad reads into the project's settings.
 
+Two places do not lower the value but leave copper untested, so ``inner_solid`` takes such a pad for no wall:
+
+* ``DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances`` reports nothing between a free pad
+  (``PAD::IsFreePad``) and a track that overlaps it;
+* ``testSingleLayerItemAgainstItem`` takes a pad that is not flashed on the layer (``PAD::FlashLayer``: unused
+  layers removed) for its hole alone.
+
 A local clearance of a track, via or zone only raises (``EvalRules``), and so does the board minimum.
 """
 
@@ -115,7 +122,12 @@ def _offset(node: Any) -> tuple[float, float] | None:
 
 def inner_solid(node: Any) -> _Solid:
     """A shape that lies inside the pad's copper (the pad as an obstacle). A shape, or a part of one, that is
-    not read gives nothing."""
+    not read gives nothing, and so does a pad KiCad does not test a track against on every layer it is on."""
+    pintype, removed = raw_geometry.child(node, "pintype"), raw_geometry.child(node, "remove_unused_layers")
+    if pintype is not None and [str(v) for v in pintype.values] == ["free"]:
+        return _Solid()  # a free pad: a track that overlaps it is not reported
+    if removed is not None and [str(v) for v in removed.values] != ["no"]:
+        return _Solid()  # copper of a layer nothing connects to is taken away, only the hole stays
     shape = str(node.values[2]) if len(node.values) > 2 else ""
     size = _floats(raw_geometry.child(node, "size"), 2)
     offset = _offset(node)

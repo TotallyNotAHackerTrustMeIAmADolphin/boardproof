@@ -18,7 +18,7 @@ from kicad_tools.sexp import parse_string
 from boardproof import kicad_cli, neck_proof, rung_backends, write_layer
 from tests.test_neck_pad_entry_protocol6 import BOARD_NAME, PASS_BOARD_3V3, RUNG1, _add, _classify
 from tests._fixture_copy import copy_fixture
-from tests.test_verify_board_under_width import _add_forced_neck_fixture, _copy_base
+from tests.test_verify_board_under_width import _add_forced_neck_fixture, _copy_base, _set_default_netclass
 
 
 @pytest.fixture
@@ -225,3 +225,38 @@ def test_a_pad_with_room_on_another_of_its_layers_is_not_proven(tmp_path):
 
 def test_the_disc_distance_of_a_square_pad_is_exact():
     assert neck_proof._Solid(((-1.0, -1.0, 1.0, 1.0, 0.0),)).distance(2.0, 2.0) == pytest.approx(math.sqrt(2))
+
+
+# --- copper KiCad does not test a track against (DRC_TEST_PROVIDER_COPPER_CLEARANCE) ----------------
+
+_SKIPPED = {
+    "a free pad": (0.25, '(pad "{n}" smd rect (at {x} 0) (size 0.2 0.8) (layers "F.Cu") '
+                         '(net "unconnected-(U9-Pad{n})") (pintype "free"))'),
+    "an unused layer removed": (0.46, '(pad "{n}" thru_hole rect (at {x} 0) (size 0.2 1.4) (drill 0.02) '
+                                      '(layers "*.Cu") (remove_unused_layers yes) (net "GND"))'),
+}
+
+
+@pytest.mark.parametrize("name", _SKIPPED)
+def test_a_neighbour_kicad_does_not_test_the_track_against_is_no_wall(tmp_path, name):
+    """A 0.4 mm track between the two neighbours passes DRC, so the neck there is not forced."""
+    distance, neighbour = _SKIPPED[name]
+    pcb, pro = _copy_base(tmp_path)
+    _set_default_netclass(pro, track_width=0.4, clearance=0.2)
+    root = write_layer.load(pcb)
+    walls = "".join(neighbour.format(n=n, x=x) for n, x in ((2, -distance), (3, distance)))
+    root.children.append(parse_string(
+        '(footprint "t:s" (layer "F.Cu") (at 100 100) (property "Reference" "U9") '
+        '(pad "1" smd rect (at 0 0) (size 0.2 0.8) (layers "F.Cu") (net "VCC"))' + walls + ")"))
+    root.children.append(parse_string('(segment (start 100 100) (end 100 99.1) (width 0.4) (layer "F.Cu") '
+                                      '(net "VCC") (uuid "00000000-0000-0000-0000-000000007680"))'))
+    write_layer.save(root, pcb)
+    report = kicad_cli.run_drc(pcb, refill_zones=False, schematic_parity=False)
+    assert [v["type"] for v in report["violations"] if v["severity"] == "error"
+            and any(i["uuid"].endswith("7680") for i in v["items"])] == []
+
+    root = write_layer.load(pcb)
+    pads = [p for p in rung_backends._neck_pads(root, ["F.Cu", "B.Cu"]) if p.ref == "U9"]
+    contact = next(p for p in pads if p.number == "1")
+    project = rung_backends._project_rules(pcb)
+    assert rung_backends._not_proven(pcb, root, project, contact, pads, ["F.Cu", "B.Cu"])
