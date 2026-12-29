@@ -148,7 +148,7 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
         if declared:
             return _item("not_applicable", [f"declared by the caller: {declared}"])
         return _item("incomplete", [f"no schematic at {root}: name it in schematic_path, or declare schematic_check in not_applicable"])
-    result = _check_project(root) if shared is None else _check_project(root, shared)
+    result = _check_project(root, shared)
     if "totals" not in result:
         return _item("incomplete", [f"check_project did not run: {result.get('reason') or result.get('status')}"])
     parts: list[tuple[str, str]] = []
