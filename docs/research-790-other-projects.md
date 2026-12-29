@@ -14,10 +14,11 @@ schematics, boards and order files. No, as one more general KiCad MCP server tha
 **What speaks for it**
 
 - **The check has been measured against the nearest other one** (`kicad-mcp-pro` 4.37.1, round 2). On the
-  shared boards the two verdicts agreed on all but the clean one. On boards where something in the project
+  shared boards the two verdicts agreed on all but the clean board with library warnings. On boards where something in the project
   files hides a fault, `verify_board` gave no plain PASS where the files show that something is wrong
   (two boards, C04 and C06, passed both gates when no rules had been pinned); the other gate also passed
-  C02, C03, C05, C07, C08 and C15, and C14 and C16 after a waiver it did not name. **That set favours Boardproof** (most
+  C02, C03, C05, C07, C08 and C15, and C14 and C16 after a waiver it did not name (C16 passed both;
+  only `verify_board` named the ignored check). **That set favours Boardproof** (most
   faults had once misled Boardproof), and only that one gate was run; 4.44.0 was not measured.
 - The stated direction (daily helper; checks and order files first) is where that difference lies.
 - It is MIT, works on the files with KiCad closed, and was shaped by your own use.
@@ -56,7 +57,7 @@ about other projects rest on search results, package pages and their own texts. 
 ## 1. Who else is there
 
 Listed: the KiCad agent servers and tools with many stars that the searches showed and that do daily
-schematic or board work, plus the closest verifiers. Left out although starred: a simulator, a breadboard
+schematic or board work, plus the closest verifiers. Left out although starred, for example: a simulator, a breadboard
 tool, a Blender system, tools mainly for Altium (`salitronic/eda-agent`, 546), skill packs
 (`hminhphi/kicad-pcb-workflow`, 200) and the sibling editor `tangency-labs/pcbcraft-gpl` (182).
 Stars, last push and licence from GitHub's repository search (`gh api search/repositories`, query
@@ -133,11 +134,12 @@ running it, so **no quality statement follows from the other rows**. "Not found"
 
 | Boards | `verify_board` | the other gate |
 |---|---|---|
-| shared fault boards | same verdict as the other except the clean one (it blocks on library warnings) | |
+| shared boards, clean and faulty | same pass or fail on all but the clean board with library warnings: PASS | on that board FAIL: it blocks on warnings |
 | C01, `unconnected_items` ignored | INCOMPLETE | BLOCKED: it names the ignored check |
 | C02 four other copper checks ignored, C03 rule with severity ignore, C05 broken rules file, C07 clearance stored as text, C08 no project file | INCOMPLETE | PASS |
 | C04 clearance lowered, C06 rule lost in a comment | PASS from the files alone; INCOMPLETE with the original rules pinned | PASS; no pin input |
 | C13 to C15, exclusions and a zero clearance | FAIL | PASS |
+| C16, a part-outline check ignored | PASS, with a note naming the check | PASS, the check not named |
 
 The limits stated there apply: that set favours Boardproof and the counts are no rate. Not measured: its
 other tools, and newer releases.
@@ -227,11 +229,10 @@ What people write (forum and one archive; single voices, not a survey):
 
 Complaints in other projects' GitHub issues (titles from issue search, not opened):
 
-- [a move to KiCad 11 is needed](https://github.com/mixelpixx/KiCAD-MCP-Server/issues/681);
-- [updating the board copies no part-number fields](https://github.com/mixelpixx/Konnect/issues/788);
-- [a clearance check that measured between footprint origins](https://github.com/mixelpixx/Konnect/issues/410);
+- [a clearance check that measured between footprint origins](https://github.com/mixelpixx/Konnect/issues/410)
+  (closed);
 - [decoupling checks that return nothing without saying so](https://github.com/aklofas/kicad-happy/issues/72);
-- [own libraries not resolved](https://github.com/mixelpixx/Konnect/issues/105).
+- [own libraries not resolved](https://github.com/mixelpixx/Konnect/issues/105) (closed).
 
 No demand for "a verdict" by that name was found.
 
