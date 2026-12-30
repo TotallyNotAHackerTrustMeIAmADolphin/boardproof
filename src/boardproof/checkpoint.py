@@ -252,10 +252,9 @@ def binding_refusal(pcb_path: str | Path, state: dict[str, str]) -> dict | None:
             "reason": f"{what}; nothing was written. Propose again."}
 
 
-def _linked(pcb_path: str | Path) -> dict:
-    return {"status": "error", "ok": False, "code": "linked_board",
-            "reason": f"{pcb_path} is a symbolic link, which a write would turn into a file and which may belong to another "
-                      "project: give the path of the file it links to, in that file's own project; nothing was written"}
+def _linked(path: str | Path) -> dict:
+    refused = write_layer.LinkedFileError(path, path)
+    return {"status": "error", "ok": False, "code": refused.code, "reason": str(refused)}
 
 
 def token_project_hash(token: str) -> str | None:
@@ -338,7 +337,8 @@ def mark_tree(folder: str | Path) -> None:
 
 def reads_before_issue(propose: Callable[..., Any]) -> Callable[..., Any]:
     """For every propose function of a ``Pending`` pair: its first argument, the path of the
-    project, is hashed before the function reads anything. A token for another path (a root sheet
+    project, is refused if it is a symbolic link (issue 811: nobody confirms what cannot be
+    written) and else hashed before the function reads anything. A token for another path (a root sheet
     found by reading) needs its own ``mark_read`` before that project is read."""
     signature = inspect.signature(propose)
     first = next(iter(signature.parameters))
@@ -347,6 +347,8 @@ def reads_before_issue(propose: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         with reading():
             path = signature.bind_partial(*args, **kwargs).arguments.get(first)
+            if isinstance(path, (str, Path)) and os.path.islink(path):
+                return {**_linked(path), "revision_token": None}
             if isinstance(path, (str, Path)) and os.path.isfile(path):
                 mark_read(path)
             return propose(*args, **kwargs)

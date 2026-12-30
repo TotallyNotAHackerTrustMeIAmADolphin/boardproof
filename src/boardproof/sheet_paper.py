@@ -252,6 +252,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dr
     if not edited:
         result["note"] += " Every sheet already had the asked paper; nothing was written."
         return result
+    write_layer.check_not_linked(*edited)  # before the staged checks, which would fail on a link without naming it (issue 811)
     with tempfile.TemporaryDirectory(prefix="boardproof-paper-") as tmp:
         scratch_before, scratch_after = Path(tmp) / "before", Path(tmp) / "after"
         scratch_before.mkdir()

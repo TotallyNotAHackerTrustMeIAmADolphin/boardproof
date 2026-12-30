@@ -170,20 +170,45 @@ def test_a_linked_child_sheet_refuses_the_propose_and_nothing_is_written(project
     before = _sheets(project), target.read_bytes()
     tools = _tools(schematic_toolset)
     result = tools["propose_rename_property"](str(project), "LCSC", "LCSC Part")
-    assert result.get("code") == "linked_file" and not result.get("revision_token"), result
-    assert str(link) in result["reason"], result
+    # a sheet behind a link that leaves the project folder is already outside the project for the tree walk
+    expected = "linked_file" if where == "inside" else "sheet_tree_incomplete"
+    assert result.get("code") == expected and not result.get("revision_token"), result
+    assert "connectors.kicad_sch" in result["reason"], result
     assert (_sheets(project), target.read_bytes()) == before
 
 
-def test_a_link_made_after_the_proposal_refuses_the_confirm_and_leaves_every_sheet(project):
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_one_linked_sheet_of_two_leaves_both_unwritten(project, dry_run):
+    target = _move_behind_a_link(project.parent / "connectors.kicad_sch", project.parent / "shared")
+    before = _sheets(project), target.read_bytes()
+    result = _tools(schematic_toolset)["set_title_block"](
+        str(project), [{"title": "new"}, {"sheet": "connectors.kicad_sch", "title": "new"}], dry_run=dry_run)
+    assert (_sheets(project), target.read_bytes()) == before
+    assert result["ok"] is False and result.get("code") == "linked_file", result
+
+
+def test_a_link_made_after_the_proposal_leaves_every_sheet(project):
     tools = _tools(schematic_toolset)
     proposal = tools["propose_rename_property"](str(project), "LCSC", "LCSC Part")
     assert proposal["ok"] is True, proposal
     target = _move_behind_a_link(project.parent / "connectors.kicad_sch", project.parent / "shared")
     before = _sheets(project), target.read_bytes()
     result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
-    assert result["ok"] is False and result.get("code") == "linked_file", result
+    assert result["ok"] is False, result  # as drift of the project, or by the link
     assert (_sheets(project), target.read_bytes()) == before
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("set_properties", [[{"reference": "R10", "set": {"LCSC": "C9"}}]]),
+    ("add_labels", [[{"kind": "label", "text": "NET9", "x": 50.8, "y": 50.8}]]),
+])
+def test_a_writer_of_the_linked_sheet_names_the_link(project, tool, args):
+    link = project.parent / "connectors.kicad_sch"
+    target = _move_behind_a_link(link, project.parent / "shared")
+    before = target.read_bytes()
+    result = _tools(schematic_toolset)[tool](str(link), *args)
+    assert result.get("code") == "linked_file" and str(link) in result["reason"], result
+    assert link.is_symlink() and target.read_bytes() == before
 
 
 @pytest.mark.parametrize("linked", ["demo.kicad_pcb", "demo.kicad_sch"])
@@ -252,7 +277,7 @@ async def test_the_real_file_can_be_written_in_its_own_project_in_the_next_call(
     (tmp_path / "proj").mkdir()
     link = tmp_path / "proj" / "demo.kicad_sch"
     _link(link, sheet)
-    spec = {"specs": [{"name": "NET1", "x": 50.8, "y": 50.8}]}
+    spec = {"specs": [{"kind": "label", "text": "NET1", "x": 50.8, "y": 50.8}]}
     async with Client(build_server()) as client:
         await client.call_tool("load_toolset", {"name": "schematic"})
         refused = await client.call_tool("add_labels", {"sch_path": str(link), **spec})
