@@ -260,7 +260,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
            '.counts li{border:1px solid #999;padding:.4em .9em}.counts b{font-size:1.5em;margin-right:.4em}'
            'h3{margin:1em 0 0;font-size:1.05em}p{margin:.3em 0}details{color:#444;font-size:.92em}summary{cursor:pointer}'
            'img{width:100%;height:auto;border:1px solid #999}td,th{text-align:left;padding:.2em .6em;vertical-align:top}'
-           'code{word-break:break-all}</style>',
+           'code{word-break:break-all}.plainlist li::first-letter{text-transform:uppercase}</style>',
            '</head>', '<body>']
     first = content.first or (NOTHING_CHECKED if not checked else "Read every point below before you order this board.")
     out.append(f'<p class="first">{e(first)}</p>')
@@ -292,7 +292,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
     if problems:
         out.append('<h2>Problems while the order files were made</h2>')
         out += [point(p, p) for p in problems]
-    out.append('<h2>What was not checked</h2><ul>')
+    out.append('<h2>What was not checked</h2><ul class="plainlist">')
     missing = content.not_checked if checked else ["Everything: no check of the board was run."]
     out += [f'<li>{e(t)}</li>' for t in missing]
     out.append('</ul><h2>Pictures</h2>')
