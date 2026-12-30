@@ -366,6 +366,7 @@ def _text_size(run: _Run, sheet: _Sheet) -> None:
 OVERLAP_KINDS = ("symbol_symbol", "text_text", "text_symbol", "text_wire", "label_over_own_symbol", "text_over_pin_text",
                  "text_over_own_graphics", "pin_on_pin")
 _SKIPPED = {"no_geometry": "a symbol whose library symbol draws nothing, so its box is unknown",
+            "no_library_data": "a symbol whose library symbol is not in the sheet file, so its box and pins are unknown",
             "paper_unreadable": "the paper token is missing or is not one KiCad reads",
             "frame_unknown": "the project names its own drawing sheet or its project file cannot be read, so the frame is unknown (pass frame_margin_mm)"}
 _BOXED_BY_OVERLAPS = ("symbol", "sheet", "text", *_LABELS)

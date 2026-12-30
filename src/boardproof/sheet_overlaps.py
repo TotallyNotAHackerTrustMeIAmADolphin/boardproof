@@ -120,6 +120,20 @@ BODY_MM = readability.OVERLAP_MM  # boxes must overlap by more than this in both
 TEXT_MM = readability.TEXT_OVERLAP_MM  # the same for the (estimated) text boxes
 TEXT_INSET_MM = 0.25
 TEXT_WIRE_MM = 0.5
+# issue 809: the length of a symbol's own lines inside its own text's shrunk box that counts. The box of one line of text is 0.77 mm
+# high, so with TEXT_WIRE_MM a line ending in the middle of the text (0.39 mm, a power symbol's name over its own stem) never counted.
+OWN_LINE_MM = 0.1
+# the kinds about how a pin is wired; they are counted apart from what a reader sees as one thing drawn over another
+WIRING_KINDS = ("pin_on_wire", "short_stub_to_power", "pin_on_pin", "label_on_pin")
+# the kinds that compare texts, so a text the finder does not read leaves them unjudged
+_TEXT_KINDS = ("text_text", "text_symbol", "text_wire", "text_hidden_behind_symbol", "text_over_pin_text", "text_over_own_graphics",
+               "outside_page")
+# root nodes of a sheet that the finder reads, or that draw nothing
+_READ_OR_UNDRAWN = frozenset((
+    "version", "generator", "generator_version", "uuid", "paper", "title_block", "lib_symbols", "symbol", "sheet", "label",
+    "global_label", "hierarchical_label", "text", "wire", "junction", "sheet_instances", "symbol_instances", "embedded_fonts",
+    "embedded_files", "bus_alias", "group"))
+_UNREAD_LINES = frozenset(("polyline", "rectangle", "circle", "arc", "bezier", "rule_area", "image", "bus", "bus_entry", "no_connect"))
 MAX_MAX = 5000
 
 Box = tuple[float, float, float, float]
@@ -354,7 +368,8 @@ def _read(root: Any) -> tuple[list[_Body], list[_Text], list[tuple[Any, tuple, t
         power = _is_power(root, node)
         box = sheet_align.symbol_box(root, node)
         if box is None:
-            skipped.append({"reference": ref, "uuid": se._uuid(node), "reason": "no_geometry"})
+            reason = "no_library_data" if se._lib_symbol(root, node) is None else "no_geometry"
+            skipped.append({"reference": ref, "uuid": se._uuid(node), "reason": reason})
         else:
             pins = [(p["x"], p["y"]) for p in se.pin_positions(root, node, with_hidden=True) if not p["hidden"]]
             bodies.append(_Body("symbol", node, ref, box, pins, power))
@@ -572,7 +587,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
         if id(text.owner) not in strokes:
             strokes[id(text.owner)] = _own_strokes(root, text.owner)
         inside = sum(_length_inside(a, b, inner) for a, b in strokes[id(text.owner)])
-        if inside > TEXT_WIRE_MM:
+        if inside > OWN_LINE_MM:
             body = next(b for b in bodies if b.node is text.owner)  # lines exist only where symbol_box gave a box
             add("text_over_own_graphics", text.at, [text.item(), body.item()],
                 "move the text clear of the symbol's own lines (set_property_positions; its arrange skips power symbols)", True,
@@ -665,6 +680,60 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
     return found, skipped
 
 
+def _unread(root: Any) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """(what is drawn on the sheet and compared with nothing, by name and number; the texts that could not be judged)."""
+    not_compared: dict[str, int] = {}
+    unjudged: list[dict[str, Any]] = []
+    texts: dict[str, int] = {}
+
+    def count(into: dict[str, int], name: str, number: int = 1) -> None:
+        if number:
+            into[name] = into.get(name, 0) + number
+
+    for node in root.children:
+        if node.is_atom or node.name in _READ_OR_UNDRAWN:
+            continue
+        if node.name in _UNREAD_LINES:
+            count(not_compared, node.name)
+        else:  # a text box, table or directive label, and whatever this finder does not know
+            count(texts, node.name)
+    unjudged += [{"reason": "item_not_read", "item": name, "count": number} for name, number in sorted(texts.items())]
+    for node in se._kids(root, "sheet"):
+        count(not_compared, "sheet_pin_name", len(se._kids(node, "pin")))
+    for node in se._kids(root, "symbol"):
+        lib = se._lib_symbol(root, node)
+        if lib is not None:
+            count(not_compared, "library_symbol_text",
+                  sum(len(se._kids(sub, kind)) for sub in [lib, *se._kids(lib, "symbol")] for kind in ("text", "text_box")))
+    # a text read here but not as KiCad draws it, and a visible property that is not read at all
+    for node in se._kids(root, "symbol") + se._kids(root, "sheet"):
+        for prop in se._kids(node, "property"):
+            name, text = prop.get_string(0) or "", _text_of(prop)
+            if name.startswith("ki_") or not text.strip() or not readability._prop_visible(prop):
+                continue
+            if node.name == "symbol" and name in readability._QUIET_PROPERTIES:
+                reason = "property_not_read"
+            elif "${" in text or readability._yes(prop, "show_name"):
+                reason = "drawn_text_unknown"
+            else:
+                continue
+            unjudged.append({"reason": reason, "property": name, "uuid": se._uuid(node), "reference": se._ref(node)})
+    for node in se._kids(root, "text") + se._kids(root, "label") + se._kids(root, "global_label") + se._kids(root, "hierarchical_label"):
+        if "${" in (node.get_string(0) or ""):
+            unjudged.append({"reason": "drawn_text_unknown", "uuid": se._uuid(node)})
+    return not_compared, unjudged
+
+
+def _affected(entry: dict[str, Any]) -> tuple[str, ...]:
+    """The kinds a ``skipped`` entry leaves unjudged."""
+    reason = entry["reason"]
+    if reason == "no_library_data":
+        return KINDS
+    if reason in ("paper_unreadable", "frame_unknown"):
+        return ("outside_page",)
+    return () if reason == "no_geometry" else _TEXT_KINDS
+
+
 def _shared_out(findings: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     """At most ``limit`` of ``findings``, in their order: the places go round the kinds, one finding of each in turn, so a
     frequent kind (issue 512: 766 of 920 findings were two kinds) cannot push a rare one out of a cut list."""
@@ -692,20 +761,35 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
         margin = _frame_margin(root_file) if page_check else None
         everything: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
+        not_compared: list[dict[str, Any]] = []
         for path in tree.files:
             rel = tree.rel(path)
-            found, skip = _findings(rel, sheet_tree.parsed_sheet(tree, path), margin, page_check)
+            root = sheet_tree.parsed_sheet(tree, path)
+            found, skip = _findings(rel, root, margin, page_check)
             everything += [f for f in found if f["kind"] in chosen]
-            skipped += [{**s, "sheet": rel} for s in skip]
+            left, unjudged = _unread(root)
+            skipped += [{**s, "sheet": rel} for s in skip + [u for u in unjudged if chosen.intersection(_affected(u))]]
+            not_compared += [{"sheet": rel, "item": name, "count": number} for name, number in sorted(left.items())]
         order = {k: i for i, k in enumerate(KINDS)}
-        everything.sort(key=lambda f: (f["sheet"], order[f["kind"]], f["at"], [i["uuid"] for i in f["items"]]))
+        everything.sort(key=lambda f: (f["kind"] in WIRING_KINDS, f["sheet"], order[f["kind"]], f["at"], [i["uuid"] for i in f["items"]]))
         counts = {k: sum(1 for f in everything if f["kind"] == k) for k in KINDS if k in chosen}
+        seen = {k: n for k, n in counts.items() if k not in WIRING_KINDS}
+        wiring = {k: n for k, n in counts.items() if k in WIRING_KINDS}
         limit = max_findings if max_findings is not None else len(everything) if detail else output_detail.FINDINGS_LIMIT
-        shown = _shared_out(everything, limit)
+        overlaps = [f for f in everything if f["kind"] not in WIRING_KINDS]
+        shown = _shared_out(overlaps, limit)  # the wiring kinds only get the places the overlaps leave
+        shown = shown + _shared_out(everything[len(overlaps):], limit - len(shown))
         cut = len(shown) < len(everything)
+        unjudged_kinds = [k for k in KINDS if k in chosen and any(k in _affected(s) for s in skipped)]
         return {
-            "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file), "kinds": [k for k in KINDS if k in chosen],
-            "sheets_read": len(tree.files), "found": len(everything), "counts": counts,
+            "status": "incomplete" if unjudged_kinds else "ok", "ok": not unjudged_kinds,
+            **({"reason": f"not every item could be judged (see skipped), so these kinds may miss findings: {', '.join(unjudged_kinds)}"}
+               if unjudged_kinds else {}),
+            "written": False, "root": tree.rel(root_file), "kinds": [k for k in KINDS if k in chosen],
+            "kinds_not_run": [k for k in KINDS if k not in chosen],
+            "sheets_read": len(tree.files), "found": len(everything),
+            "found_overlaps": len(overlaps), "found_wiring": len(everything) - len(overlaps),
+            "counts": seen, "wiring_counts": wiring,
             "truncated": cut,
             **({"listed_by_kind": {k: sum(1 for f in shown if f["kind"] == k) for k in counts},
                 "detail_note": f"findings is cut: {len(shown)} of {len(everything)} are listed (counts has the full number of each kind, "
@@ -713,6 +797,7 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
                                "best with kinds set to the ones wanted."} if cut else {}),
             "findings": shown,
             "skipped": skipped,
+            "not_compared": not_compared,
             "note": "a layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
                     "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
             **{k: v for k, v in tree.report().items() if k != "sheets"},

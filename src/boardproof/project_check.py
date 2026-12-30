@@ -322,7 +322,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         else:
             for rel in rels:
                 sheets[rel][kind] = {"severity": "warning", "count": sum(1 for f in pins["findings"] if f["sheet"] == rel)}
-            totals[kind] = pins["counts"][kind]
+            totals[kind] = pins["wiring_counts"][kind]
 
     erc_unreported: list[str] = []
     erc_sheet_check: dict[str, Any] | None = None
