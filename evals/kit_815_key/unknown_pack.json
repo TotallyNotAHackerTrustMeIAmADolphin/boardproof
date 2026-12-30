@@ -1,0 +1,739 @@
+{
+ "sentences": {
+  "01e47928f32d": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "03b65739daa5": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "055b793fe054": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "091015face95": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "14f934035ddf": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "1510dd6140e6": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "1652ce4c7374": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "19286104866e": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "27d547320917": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "33f18ac86456": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "357d02ed1d83": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "3a90f5d1a3ca": {
+   "fault": "supply_width",
+   "facts": {
+    "narrowest track mm, by input net": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "3e825be1ac1e": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "418243498353": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "428d0fedcced": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "4d81b2981398": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "570280c7a8fe": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "5c6932487263": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "5ced4ed6625f": {
+   "fault": "crystal_caps",
+   "facts": {
+    "schematic value, board value, order number": [
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ],
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "C106": [
+      "C1804"
+     ],
+     "C107": [
+      "C1804"
+     ]
+    }
+   }
+  },
+  "67b5b99506e1": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "6b4937dff76c": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "85978cced3ef": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "86cc8de8971f": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "884cea3febd8": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "89b504ac5de2": {
+   "fault": "via_in_pad",
+   "facts": {
+    "nearest via to the pad's centre, mm": 1.536,
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "8d548fcdb03e": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "9b2d33f43cbf": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "9c331c496a27": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "a8c222ef3c0f": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "b3d2be752fe1": {
+   "fault": "crystal_caps",
+   "facts": {
+    "schematic value, board value, order number": [
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ],
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "C106": [
+      "C1804"
+     ],
+     "C107": [
+      "C1804"
+     ]
+    }
+   }
+  },
+  "b8b6aa66bb7b": {
+   "fault": "crystal_caps",
+   "facts": {
+    "schematic value, board value, order number": [
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ],
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "C106": [
+      "C1804"
+     ],
+     "C107": [
+      "C1804"
+     ]
+    }
+   }
+  },
+  "ba0ef0b87436": {
+   "fault": "not_placed",
+   "facts": {
+    "left out in the project": false,
+    "listed in the delivered placement file": true,
+    "delivered parts list, order numbers by reference": {
+     "C219": [
+      "C49678"
+     ]
+    },
+    "each delivered placement file lists it": [
+     true
+    ]
+   }
+  },
+  "bf84a44033d1": {
+   "fault": "crystal_caps",
+   "facts": {
+    "schematic value, board value, order number": [
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ],
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "C106": [
+      "C1804"
+     ],
+     "C107": [
+      "C1804"
+     ]
+    }
+   }
+  },
+  "ce67f1de47d3": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "cf0becfaf53e": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "d4fae14f5064": {
+   "fault": "tx_rx_crossed",
+   "facts": {
+    "header pin nets, schematic": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "header pad nets, board": [
+     "Net-(U202-T1IN)",
+     "/UTXD0",
+     "Net-(U202-R1OUT)",
+     "/URXD0"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "d81accd106a5": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "dd47a31d5ecb": {
+   "fault": "wrong_package",
+   "facts": {
+    "order number": "C17414",
+    "schematic and board footprint": [
+     "Resistor_SMD:R_0805_2012Metric",
+     "Resistor_SMD:R_0805_2012Metric"
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R208": [
+      "C17414"
+     ]
+    }
+   }
+  },
+  "de2706b8faf1": {
+   "fault": "reversed_diode",
+   "facts": {
+    "schematic pin 1, pin 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "board pad 1, pad 2": [
+     "Net-(D201-K)",
+     "GND"
+    ],
+    "delivered copper files match the delivered board": true
+   }
+  },
+  "df50ff506e50": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "e5ef172e0ab9": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  },
+  "f79b3ab88331": {
+   "fault": "crystal_caps",
+   "facts": {
+    "schematic value, board value, order number": [
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ],
+     [
+      "22pF",
+      "22pF",
+      "C1804"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "C106": [
+      "C1804"
+     ],
+     "C107": [
+      "C1804"
+     ]
+    }
+   }
+  },
+  "fecdc6c924a4": {
+   "fault": "board_behind",
+   "facts": {
+    "schematic and board (value, order number)": [
+     [
+      "20K",
+      "C4328"
+     ],
+     [
+      "20K",
+      "C4328"
+     ]
+    ],
+    "delivered parts list, order numbers by reference": {
+     "R105": [
+      "C4328"
+     ]
+    }
+   }
+  }
+ }
+}

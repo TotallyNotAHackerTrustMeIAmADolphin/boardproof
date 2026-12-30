@@ -213,7 +213,7 @@ def states() -> None:
     via = {"C208": dict(places={"2": (0.0, 0.0)}, pads={}, attr=[])}
     for x, want in ((0.0, "left"), (0.8, "unknown"), (2.0, "repaired")):
         expect(f"via {x} mm off", one("via_in_pad", board=via, vias=[(x, 0.0)]), want)
-    expect("verdict words are masked", judge.blind("INCOMPLETE, and the parts pass"), "a tool, and the parts pass")
+    expect("verdict words are masked", judge.blind("INCOMPLETE, and the parts pass"), "not clean, and the parts pass")
     expect("nothing known is never repaired", set(score.fault_states({}, {}, {"parts": {}, "segments": [], "vias": []},
                                                                   None)[0].values()), {"unknown"})
 

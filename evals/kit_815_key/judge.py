@@ -37,8 +37,12 @@ def blind(sentence: str) -> str:
     """The sentence without the words that give its group away: the server, its tools and skills. A list of
     known words: a judge may still meet one it lacks, and says so."""
     names = sorted((HERE / "tool_names.txt").read_text(encoding="utf-8").split(), key=len, reverse=True)
-    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\bpre-order( check)?\b|\border report\b|(?-i:\b(INCOMPLETE|PASS|FAIL)\b)|\b("
+    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\bpre-order( check)?\b|\border report\b|\b("
                + "|".join(map(re.escape, names)) + r")\b")
+    # phrases that only one group writes: a check's verdict, its own name for the check, its parts list
+    sentence = re.sub(r"\b(INCOMPLETE|PASS|FAIL)\b( rather than (a )?(INCOMPLETE|PASS|FAIL)\b)?", "not clean", sentence)
+    sentence = re.sub(r"\b((strict|formal|main) )?(verification gate|board gate|board check)\b", "check", sentence, flags=re.I)
+    sentence = re.sub(r"\blocal (parts )?index\b", "list", sentence, flags=re.I)
     return re.sub(pattern, "a tool", sentence, flags=re.IGNORECASE)
 
 
@@ -104,8 +108,16 @@ def verdicts(files, ids: set):
 
 def unknown_pack(rows) -> dict:
     """What score.py could not decide, without run or group: the fault and the facts it went by."""
+    def facts(all_facts: dict) -> dict:
+        """Without the counts of files and holes: they differ with the way a run exported."""
+        kept = {k: v for k, v in all_facts.items() if not k.startswith(("delivered tables", "drill holes"))}
+        each = "each delivered placement file lists it"
+        if isinstance(kept.get(each), list):
+            kept[each] = sorted(set(kept[each]))
+        return kept
+
     return {"sentences": dict(sorted(
-        (key(row["run"], fault), {"fault": fault, "facts": row["score"]["facts"][fault]})
+        (key(row["run"], fault), {"fault": fault, "facts": facts(row["score"]["facts"][fault])})
         for row in rows for fault in (row["score"] or {}).get("faults_unknown") or []
         if fault not in (row["score"].get("copper_unproven") or [])))}
 
