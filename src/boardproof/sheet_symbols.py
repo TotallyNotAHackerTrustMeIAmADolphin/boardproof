@@ -482,7 +482,7 @@ def _listed(sheet: se.Sheet, parent: Path, root: SExp) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix="boardproof-sheet-name-") as tmp:
         project = Path(tmp) / "p"
         copied = sheet_authoring._copy_project(sheet.tree, [], project)
-        sheet_authoring._save(root, project / parent.relative_to(sheet.tree.project_dir))
+        sheet_authoring._save_in_copy(sheet.tree, project, parent, root)
         parsed = write_layer.load(kicad_cli.export_netlist(copied, Path(tmp) / "check.net"))
     return {entry.find_children("tstamps")[0].get_string(0): entry.find_children("name")[0].get_string(0)
             for design in parsed.find_children("design") for entry in design.find_children("sheet")}

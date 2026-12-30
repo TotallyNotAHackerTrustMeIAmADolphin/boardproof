@@ -59,6 +59,11 @@ class SheetTree:
     # resolved file -> the symbolic link the tree reaches it through (issue 811); for a linked root also the
     # project and rules file beside the file behind it, which the same link leads to
     links: dict[Path, Path] = dataclass_field(default_factory=dict, compare=False)
+    # resolved sheet -> every name the project reaches it by, relative to the root's folder, for a sheet that one of them reaches
+    # through a link to another place (a file or folder link; issue 818). A sheet not listed has one name: its resolved one.
+    names: dict[Path, tuple[str, ...]] = dataclass_field(default_factory=dict, compare=False)
+    # Of those names, the ones under which the project's content cannot be copied, each with the reason
+    unfollowed: tuple[str, ...] = ()
 
     def named(self, path: str | Path) -> Path:
         """``path`` as the project names it: the link, where the tree reaches it through one, else ``path``
@@ -70,11 +75,18 @@ class SheetTree:
         return self.root.resolve().parent
 
     def rel(self, path: Path) -> str:
-        """``path`` relative to the root's directory (POSIX), or as given when outside it."""
+        """``path`` relative to the root's directory (POSIX), or as given when outside it. A sheet reached through a link has
+        the name the project uses (``names``)."""
+        if names := self.names.get(_real(path)):
+            return names[0]
         try:
             return Path(path).resolve().relative_to(self.project_dir).as_posix()
         except ValueError:
             return Path(path).as_posix()
+
+    def copy_names(self, path: Path) -> tuple[str, ...]:
+        """Where a copy of the project holds ``path`` (issue 818): under every name the project uses for it."""
+        return self.names.get(_real(path)) or (Path(path).relative_to(self.project_dir).as_posix(),)
 
     def report(self) -> dict[str, Any]:
         """The fields every reader adds to its output."""
@@ -83,6 +95,11 @@ class SheetTree:
             "unreferenced_sheets": list(self.unreferenced),
             "sheet_problems": list(self.problems),
         }
+
+
+def _real(path: str | Path) -> Path:
+    """``Path.resolve`` that does not raise on a link loop (Python 3.11 and 3.12 do)."""
+    return Path(os.path.realpath(path))
 
 
 def _atom(node: Any, index: int = 0) -> str:
@@ -166,6 +183,27 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
     fileless: list[tuple[str, str, str, str]] = []
     parsed_files: dict[Path, Any] = {}  # None: missing or unparseable (already reported)
     links: dict[Path, Path] = {}
+    spelled_names: dict[Path, dict[str, None]] = {}
+    linked: set[Path] = set()
+    unfollowed: list[str] = []
+
+    def record(sheet: Path, key: Path) -> None:
+        """Note the name ``sheet`` is reached by. Under a linked root nothing is noted: its folder is not the project's."""
+        if root.is_symlink():
+            name = label(sheet)
+        else:
+            spelled = os.path.abspath(sheet)  # collapses '..' as text, as KiCad does
+            name = Path(os.path.relpath(spelled, os.path.abspath(root.parent))).as_posix()
+            resolved = Path(os.path.relpath(key, project_dir)).as_posix()
+            spelled_names.setdefault(key, {})[name] = None
+            if os.path.normcase(name) != os.path.normcase(resolved) or os.path.islink(sheet):
+                linked.add(key)
+                if _real(spelled) != key or name.startswith("../"):
+                    unfollowed.append(f"{name}: it climbs out of a folder link with '..', so KiCad may read another file")
+                    return
+        if not sheet.is_file() and (os.path.islink(sheet) or key != Path(os.path.abspath(sheet))):
+            unfollowed.append(f"{name}: the link leads to no file (it is dead, a loop or no regular file)")
+
     if root.is_symlink():
         for suffix in (".kicad_pro", ".kicad_dru"):
             links[root.resolve().with_suffix(suffix)] = root
@@ -199,7 +237,8 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
         return parsed
 
     def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None) -> None:
-        key = sheet.resolve()
+        key = _real(sheet)
+        record(sheet, key)
         if sheet.is_symlink():
             links[key] = sheet
         if key in ancestors:
@@ -222,7 +261,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
             normalized = name.replace("\\", "/")
             target = sheet.parent / normalized
             if not anywhere and (normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":") or not _inside(
-                target.resolve(), project_dir
+                _real(target), project_dir
             )):
                 problems.append(f"sheet file outside the project: {name} (in {label(sheet)})")
                 continue
@@ -239,7 +278,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
             for name in names:
                 if not name.endswith(".kicad_sch"):
                     continue
-                path = (Path(current) / name).resolve()
+                path = _real(Path(current) / name)
                 if path not in reached:
                     unreferenced.append(label(path))
     return SheetTree(
@@ -252,6 +291,8 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
         parsed=memo,
         fileless=tuple(dict.fromkeys(fileless)),
         links=links,
+        names={key: tuple(spelled_names[key]) for key in spelled_names if key in linked},
+        unfollowed=tuple(dict.fromkeys(unfollowed)),
     )
 
 
@@ -299,6 +340,8 @@ def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = No
     given, real = Path(os.path.abspath(sheet)), Path(sheet).resolve()
     top = given if given.resolve() == real else real
     tree = walk(top, {real: _parse(replacement)} if replacement is not None else None, anywhere=True)
+    if tree.unfollowed:
+        raise SheetsNotWhole("; ".join(tree.unfollowed))
     without_file = {f[0] for f in tree.fileless}
     if unread := [p for p in tree.problems if p not in without_file]:
         raise SheetsNotWhole("; ".join(unread))

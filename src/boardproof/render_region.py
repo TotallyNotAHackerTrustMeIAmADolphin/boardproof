@@ -81,6 +81,8 @@ def render_region(sch_path: str, x1: Any, y1: Any, x2: Any, y2: Any, output_dir:
         try:
             root = sheet_authoring._copy_project(tree, [], Path(tmp) / "p")  # kicad-cli writes beside its input
             pdf = kicad_cli.export_sch_pdf(root, Path(tmp) / "sheet.pdf")
+        except SheetAuthoringError as exc:
+            return {**sheet_authoring.refusal(exc), "authoritative": False}
         except kicad_cli.KicadCliError as exc:
             return {"status": "incomplete", "ok": False, "authoritative": False, "reason": str(exc)}
         page = _page_size_mm(pdf)

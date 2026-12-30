@@ -595,13 +595,13 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
         before_root = sheet_authoring._copy_project(tree, [], before_dir)
         staged_root = sheet_authoring._copy_project(tree, [], staged_dir)
         for file, child in plan.children.items():
-            sheet_authoring._save(child, staged_dir / file.relative_to(base))
-        sheet_authoring._save(plan.parent, staged_dir / parent_key.relative_to(base))
+            sheet_authoring._save_in_copy(tree, staged_dir, file, child)
+        sheet_authoring._save_in_copy(tree, staged_dir, parent_key, plan.parent)
         staged_tree = sheet_tree.walk(staged_root)
         if staged_tree.problems or staged_tree.unreferenced:
             raise SheetAuthoringError("write_not_verified", "the sheet tree is not whole after the change: "
                                       + "; ".join(staged_tree.problems or [f"{r} is unreferenced" for r in staged_tree.unreferenced]), **staged_tree.report())
-        parent_rel = parent_key.relative_to(base)
+        parent_rel = Path(tree.rel(parent_key))
         before_mismatch = _mismatches(before_dir, parent_rel)
         after_mismatch = _mismatches(staged_dir, parent_rel)
         fresh = [m for m in after_mismatch if m not in before_mismatch]

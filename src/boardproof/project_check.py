@@ -149,7 +149,10 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
     # Both engines write beside the schematic they are given (the connectivity engine a netlist, kicad-cli ERC a
     # .kicad_prl), so both run on a scratch copy of the tree and the project folder is never touched (issue 129 review).
     with tempfile.TemporaryDirectory(prefix="boardproof-check-project-") as scratch:
-        scratch_root = sheet_authoring._copy_project(tree, [], Path(scratch))
+        try:
+            scratch_root = sheet_authoring._copy_project(tree, [], Path(scratch))
+        except SheetAuthoringError as exc:
+            return sheet_authoring.refusal(exc)
         library_problems = _copy_project_libraries(tree.project_dir, Path(scratch))
         return _check_tree(wanted, root_file, scratch_root, tree, connectivity, library_problems, detail, board)
 
@@ -232,6 +235,10 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
             source = (base / rest).resolve()
             if not _inside(source, base):
                 problems.append(f"{table}: {uri} leaves the project folder; not copied")
+                continue
+            spelled = Path(os.path.normpath(base / rest))
+            if any(_is_link(p) for p in (spelled, *spelled.parents) if base in p.parents):
+                problems.append(f"{table}: {uri} is or passes through a link; not copied")  # under the target's name it is not found (issue 818)
                 continue
             if not source.exists():
                 continue  # the real folder lacks it too: ERC reports the same on the copy

@@ -551,16 +551,32 @@ def add_sheet_symbols(parent_sch: str, specs: list[dict], root_sch: str | None =
 def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) -> Path:
     """Copy the sheets of ``tree`` (and ``extra``), the project file and the library tables into
     ``scratch`` keeping their layout; returns the copy of the root. kicad-cli writes beside the
-    root it is given, so every check runs on such a copy."""
+    root it is given, so every check runs on such a copy.
+
+    A sheet reached through a link is held under every name the project uses for it, as a plain file with the content the
+    link leads to: kicad-cli leaves out a sheet it does not find and exits 0 (issue 818). A link that leads to no file, a
+    sheet's or one beside the root, refuses the copy by name, so that no reader sees half a project."""
     base = tree.project_dir
+    siblings = (*base.glob("*.kicad_pro"), base / "sym-lib-table", base / "fp-lib-table")
+    broken = [*tree.unfollowed, *(f"{s.name}: the link leads to no file" for s in siblings if os.path.islink(s) and not s.is_file())]
+    if broken:
+        raise SheetAuthoringError("sheet_tree_incomplete", "the project cannot be copied for a check, because of a symbolic link: "
+                                  + "; ".join(broken) + "; nothing was written", **tree.report())
     for source in {*(f.resolve() for f in tree.files), *(e.resolve() for e in extra)}:
-        dest = scratch / source.relative_to(base)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
-    for sibling in (*base.glob("*.kicad_pro"), base / "sym-lib-table", base / "fp-lib-table"):
+        for name in tree.copy_names(source):
+            dest = scratch / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+    for sibling in siblings:
         if sibling.is_file():
             shutil.copyfile(sibling, scratch / sibling.name)
-    return scratch / tree.root.resolve().relative_to(base)
+    return scratch / tree.rel(tree.root)
+
+
+def _save_in_copy(tree: sheet_tree.SheetTree, scratch: Path, file: Path, node: SExp) -> None:
+    """Save ``node`` as ``file`` into the copy ``scratch`` of ``tree``, under every name the copy holds it by."""
+    for name in tree.copy_names(file):
+        _save(node, scratch / name)
 
 
 def erc_census(root: Path) -> Counter:
@@ -811,11 +827,11 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             sheet_tree.walk(before_root), [c["ref"] for c in sheet_tree.netlist_components(before_root)])
         staged_root = _copy_project(tree, extra, staged_dir)
         for file, child in child_roots.items():
-            _save(child, staged_dir / file.relative_to(base))
-        _save(parent_root, staged_dir / parent_key.relative_to(base))
-        staged_parent = write_layer.load(staged_dir / parent_key.relative_to(base))
+            _save_in_copy(tree, staged_dir, file, child)
+        _save_in_copy(tree, staged_dir, parent_key, parent_root)
+        staged_parent = write_layer.load(staged_dir / tree.rel(parent_key))
         mismatches = [m for p in plans for m in interface_mismatches(
-            staged_parent, write_layer.load(staged_dir / p["file"].relative_to(base)), _sheet_file_text(p["file"], parent_key.parent))]
+            staged_parent, write_layer.load(staged_dir / tree.rel(p["file"])), _sheet_file_text(p["file"], parent_key.parent))]
         if mismatches:
             raise SheetAuthoringError("write_not_verified", "sheet pins and hierarchical labels disagree after the insert: " + "; ".join(mismatches))
         # the ERC counts each sheet pin once per use of the parent, but a child label once: the uses share one screen (issue 183)
