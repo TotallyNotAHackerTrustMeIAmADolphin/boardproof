@@ -417,6 +417,61 @@ def test_the_confirm_checks_the_project_again(board, tmp_path):
     assert not (board.parent.parent / "proj_imported_orphans_removed").exists()
 
 
+def _renumber(sheet_file: Path, old: str, new: str) -> None:
+    sheet = write_layer.load(sheet_file)
+    for symbol in sheet.find_children("symbol"):
+        prop = symbol.find_children("property")[0]
+        if prop.get_string(1) == old:
+            write_layer.set_string(prop, 1, new)
+            entry = symbol.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+            write_layer.set_string(entry.find_children("reference")[0], 0, new)
+    write_layer.save(sheet, sheet_file)
+
+
+@pytest.mark.parametrize("sheet, old", [("demo.kicad_sch", "R800"), ("top2.kicad_sch", "R900")])
+def test_a_renumbered_part_is_no_orphan(board, sheet, old):
+    """The board still says ``old``; the footprint's path names the symbol, which KiCad's update would rename."""
+    _renumber(board.parent / sheet, old, "R850")
+    proposal = orphans.propose_orphan_footprint_removal(board)
+    assert proposal["status"] == "proposed" and proposal["orphans_removed"] == ["R999"] and not proposal["orphans_kept"], proposal
+    assert proposal["renumbered"] == {old: f"{old} is R850 in the schematic: update the board from the schematic"}, proposal
+    assert "judged_by_reference_alone" not in proposal and "warning" not in proposal
+    done = orphans.confirm_orphan_footprint_removal(board, proposal["revision_token"])
+    assert done["status"] == "removed", done
+    assert set(_sheet_values(Path(done["output_pcb"]))) == {"R800", "R900", "J9"}
+
+
+def _footprint(root, ref: str):
+    return next(f for f in root.find_children("footprint") if si._reference_of(f) == ref)
+
+
+def test_a_copy_of_a_live_footprint_is_said_to_be_one(board):
+    root = write_layer.load(board)
+    write_layer.set_string(_footprint(root, "R999").find("path"), 0, _footprint(root, "R800").find("path").get_string(0))
+    write_layer.save(root, board)
+    result = orphans.propose_orphan_footprint_removal(board)
+    assert result["status"] == "nothing_to_do" and "R800, which has a footprint of its own" in result["renumbered"]["R999"], result
+
+
+def test_a_footprint_without_a_path_is_judged_by_its_reference(board):
+    root = write_layer.load(board)
+    stray = _footprint(root, "R999")
+    stray.remove(stray.find("path"))
+    write_layer.save(root, board)
+    proposal = orphans.propose_orphan_footprint_removal(board)
+    assert proposal["orphans_removed"] == ["R999"] and proposal["judged_by_reference_alone"] == 1, proposal
+    assert "renumbered" not in proposal
+
+
+def test_a_part_drawn_again_under_its_number_is_not_offered(board):
+    """The reference exists, the path names no symbol."""
+    root = write_layer.load(board)
+    write_layer.set_string(_footprint(root, "R800").find("path"), 0, "/00000000-0000-4000-9000-0000000000bb")
+    write_layer.save(root, board)
+    proposal = orphans.propose_orphan_footprint_removal(board)
+    assert proposal["orphans_removed"] == ["R999"] and "renumbered" not in proposal, proposal
+
+
 def test_most_footprints_without_a_symbol_are_said_first(tmp_path):
     tools = make_tools()
     sch = _new(tmp_path / "proj", "demo")

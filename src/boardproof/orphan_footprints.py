@@ -28,7 +28,7 @@ from boardproof import checkpoint, whole_sheets, write_layer
 from boardproof import schematic_import as si
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
-from boardproof.sheet_tree import _is_link
+from boardproof.sheet_tree import _is_link, path_key
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -49,7 +49,9 @@ ORPHAN_SENTENCE = (
     "footprint that is not a group member and none of whose pad nets carries a track, via or zone, "
     "also one inside another footprint (and that holds no zone of its own) is removed; every other orphan stays, listed with its reason. Net declarations are not "
     "touched: the schematic import drops unused ones. warning, first in the answer, says that more than half of the "
-    "footprints have no symbol. " + PROJECT_SENTENCE
+    "footprints have no symbol. A footprint whose path names a symbol of the netlist is no orphan whatever its reference: "
+    "renumbered lists it (update the board from the schematic). A footprint without a path is judged by its reference alone; "
+    "judged_by_reference_alone counts those. " + PROJECT_SENTENCE
 )
 
 
@@ -82,6 +84,20 @@ def _own_schematic(pcb: Path, given: str | Path | None) -> Path:
     return root
 
 
+def _symbol_paths(tree: Any, raw: list[dict]) -> dict[tuple[str, ...], str]:
+    """``{path: reference}`` of every symbol of the netlist, as a footprint's ``(path ...)`` names it: the sheets' uuids
+    (no top-level sheet's) and the symbol's, for every unit."""
+    found: dict[tuple[str, ...], str] = {}
+    for part in raw:
+        for uuid in part["uuids"]:
+            found[path_key(f"{part['sheet_tstamps']}/{uuid}")] = part["reference"]
+    refs = {part["reference"] for part in raw}
+    for rec in si._schematic_records(tree):  # a unit on another sheet than the one the netlist gives its part
+        if rec["reference"] in refs:
+            found[path_key("/".join(["", *rec["path"].split("/")[2:], rec["uuid"]]))] = rec["reference"]
+    return found
+
+
 def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     netlist, raw, nodes = si._load_netlist(sch, netlist_exporter)
     tree = si._check_schematic(sch, netlist, raw, nodes)  # every top-level sheet of the project, or blocked by name
@@ -91,6 +107,7 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     root = write_layer.load(pcb)  # a full parse: the locked token and the copper must all be there
     components = {c.reference for c in netlist.components}
     fps = _footprints(root)
+    present = {si._reference_of(f) for f in fps}
     count = Counter(si._reference_of(f) for f in fps)
     # every copper node anywhere in the tree: a zone inside another footprint carries a net too
     carriers: list[Any] = []
@@ -110,12 +127,26 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     removable: list[str] = []
     kept: dict[str, list[str]] = {}
     unknown = 0  # footprints the schematic should have a symbol for and has none
+    symbols = _symbol_paths(tree, raw)
+    renumbered: dict[str, str] = {}
+    by_reference = 0
     for fp in fps:
         ref = si._reference_of(fp)
         if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
+        links = [c for c in fp.children if c.name == "path"]
+        link = (links[0].get_string(0) or "") if links else ""
+        now = symbols.get(path_key(link)) if link else None
+        if now is not None:  # KiCad's update matches by path and renames it: a part in use
+            renumbered[ref or "(no reference)"] = (
+                f"{ref} has the symbol link of {now}, which has a footprint of its own: not offered" if now in present
+                else f"{ref} is {now} in the schematic: update the board from the schematic")
+            continue
         unknown += 1
+        by_reference += not link
         why: list[str] = []
+        if link and path_key(link) is None:
+            why.append(f"its path {link!r} cannot be read, so it may name a symbol")
         if not ref:
             why.append("it has no readable reference")
         if count[ref] > 1:
@@ -137,7 +168,9 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
             removable.append(ref)
     removable.sort(key=si._natural_key)
     listed = sum(not si._is_board_only(f) for f in fps)
-    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components),
+    apart = {**({"renumbered": renumbered} if renumbered else {}),
+             **({"judged_by_reference_alone": by_reference} if by_reference else {})}
+    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components), "apart": apart,
             "doubt": f"{unknown} of {listed} footprints have no symbol in the project's schematic: is this the schematic of "
             "this board?" if 2 * unknown > listed else ""}
 
@@ -172,7 +205,7 @@ def propose_orphan_footprint_removal(
         return {"status": "blocked", "revision_token": None, "reason": f"the net names on the board cannot be read: {exc}"}
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the removal: {exc}"}
-    base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"]}
+    base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"], **plan["apart"]}
     warning = {"warning": plan["doubt"]} if plan["doubt"] else {}  # first: it is to be read before the lists
     if not plan["removable"]:
         return {**warning, "status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
