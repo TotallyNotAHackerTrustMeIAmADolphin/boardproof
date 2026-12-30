@@ -54,7 +54,10 @@ class KicadCliError(RuntimeError):
 
 
 class SheetsNotWholeError(KicadCliError):
-    """A sheet of the project is missing or cannot be read, so kicad-cli was not run (issue 821)."""
+    """A sheet of the project is missing or cannot be read, so kicad-cli was not run (issue 821). ``no_answer``: it is not
+    known, because the check itself got none."""
+
+    no_answer = False
 
 
 _ASKED_BY_THE_CALLER = contextvars.ContextVar("boardproof_sheets_asked", default=False)
@@ -90,6 +93,10 @@ def require_whole_sheets(sch_path: str | Path, parsed: dict | None = None) -> No
     from boardproof import whole_sheets  # it uses modules that import this one
 
     why = whole_sheets.problem(sch_path, parsed=parsed)
+    if isinstance(why, whole_sheets.NoAnswer):  # not a finding about a sheet (issue 829)
+        error = SheetsNotWholeError(f"sheets not checked: kicad-cli was not run, because the check of the sheets got no answer: {why}")
+        error.no_answer = True
+        raise error
     if why:
         raise SheetsNotWholeError(
             f"sheets not whole: kicad-cli was not run, because it leaves out a sheet it cannot read without saying so: {why}"

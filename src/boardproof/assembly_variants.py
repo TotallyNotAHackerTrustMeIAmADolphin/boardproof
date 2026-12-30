@@ -493,12 +493,53 @@ def _new_registry(registry: list[dict], spec: list[dict]) -> list[dict]:
 
 def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, Any, Path, dict, dict[int, set[str]], list[dict], list[dict]]:
     root_file, tree, pro = _resolve(sch_path, root_sch)
+    sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
     registry = _registry(pro)
     scan = _scan(tree, root_file)
     found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)} | _sheet_variant_names(tree, root_file)
     _check_names(spec, registry, found)
+    _refuse_unread_top_sheets(root_file, tree, scan, spec)
     changed, plan = _apply(scan, spec)
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
+
+
+def _out_of_bom(node: SExp, use: SExp | None, variant: str) -> bool:
+    """Whether the symbol or sheet symbol ``node`` may keep its parts out of the BOM of ``variant``. An ``in_bom`` of that
+    variant in ``use`` (the instance path) counts whatever it says: its meaning depends on the file version."""
+    rows = [] if use is None else [v for v in _kids(use, "variant") if any(n.get_string(0) == variant for n in _kids(v, "name"))]
+    return any(_kids(v, "in_bom") for v in rows) or any(n.get_string(0) == "no" for n in _kids(node, "in_bom"))
+
+
+def _refuse_unread_top_sheets(root_file: Path, tree: Any, scan: dict, spec: list[dict]) -> None:
+    """The read-back takes DNP, and the values of a part kept out of the BOM, from the copy of ``_bom_copy``, which holds no
+    further top-level sheet: what would be refused after the write is refused before it (issue 829)."""
+    if any("dnp" in s for v in spec for s in v["symbols"]):
+        _further_tops_refused(root_file)
+        return
+    sheets = {sheet_editing._uuid(node): node for f in tree.files for node in _kids(sheet_tree.parsed_sheet(tree, f), "sheet")}
+    for v in spec:
+        for s in v["symbols"]:
+            for _file, _root, symbol, path in scan.get(s["reference"], []):
+                chain = [(symbol, path)]
+                steps = (path.get_string(0) or "").split("/")  # "", the root's uuid, then one per sheet symbol
+                for i in range(2, len(steps)):
+                    if (sheet := sheets.get(steps[i])) is not None:
+                        above = "/".join(steps[:i])
+                        uses = [p for i_ in _kids(sheet, "instances") for pr in _kids(i_, "project") for p in _kids(pr, "path")]
+                        chain.append((sheet, next((p for p in uses if p.get_string(0) == above), None)))
+                if any(_out_of_bom(node, use, v["name"]) for node, use in chain):
+                    _further_tops_refused(root_file)
+                    return
+
+
+def _further_tops_refused(root_file: Path) -> None:
+    try:
+        tops = whole_sheets.further_top_sheets(root_file)
+    except ValueError as exc:
+        raise SheetAuthoringError("sheet_tree_incomplete", str(exc)) from exc
+    if tops:  # the copy of ``_bom_copy`` holds the root's tree only (issue 821)
+        raise SheetAuthoringError("sheet_tree_incomplete", "DNP and parts kept out of the BOM are not checked: the project file names further "
+                                  f"top-level sheets ({', '.join(t.name for t in tops)}), which the copy for kicad-cli's BOM does not hold")
 
 
 @checkpoint.reads_before_issue
@@ -533,6 +574,8 @@ def _bom(root_file: Path, variant: str | None, fields: list[str], scratch: Path,
         with kicad_cli.whole_sheets_first(root_file):
             proc = kicad_cli._run(args, timeout=300)
     except kicad_cli.KicadCliError as exc:  # a refusal, not an unexpected error (issue 821)
+        if isinstance(exc, kicad_cli.SheetsNotWholeError) and not exc.no_answer:  # its own code and text (issue 829)
+            raise SheetAuthoringError("sheet_tree_incomplete", f"DNP and parts kept out of the BOM are not checked: {exc}") from exc
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} did not run, so DNP and parts "
                                   f"kept out of the BOM are not checked: {exc}") from exc
     if proc.returncode != 0 or not out.is_file():
@@ -566,13 +609,7 @@ def _bom_copy(root_file: Path, scratch: Path) -> tuple[Path, dict[str, str]]:
     a part out of the BOM there, and every placed symbol instance has a reference of its own: KiCad makes one row of all units of a
     reference, and ``--exclude-dnp`` keeps that row while any of them is fitted. The project is not written."""
     folder = scratch / "as-read"
-    try:
-        tops = whole_sheets.further_top_sheets(root_file)
-    except ValueError as exc:
-        raise SheetAuthoringError("sheet_tree_incomplete", str(exc)) from exc
-    if tops:  # the copy below holds the root's tree only (issue 821)
-        raise SheetAuthoringError("sheet_tree_incomplete", "DNP and parts kept out of the BOM are not checked: the project file names further "
-                                  f"top-level sheets ({', '.join(t.name for t in tops)}), which the copy for kicad-cli's BOM does not hold")
+    _further_tops_refused(root_file)
     try:
         copy_root, _tree = sheet_tree.copy_as_kicad_reads(root_file, folder)
     except sheet_tree.SheetsNotWhole as exc:

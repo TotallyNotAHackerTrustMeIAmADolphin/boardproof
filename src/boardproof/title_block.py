@@ -430,6 +430,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], wa
         result["note"] += " Every field already had the asked text; nothing was written."
         return result
     write_layer.check_not_linked(*map(tree.named, edited))  # before the staged checks, which would fail on a link without naming it (issue 811)
+    sheet_authoring.require_checkable(tree)  # before anything is saved into a copy (issue 829)
     with tempfile.TemporaryDirectory(prefix="boardproof-title-") as tmp:
         scratch_before = Path(tmp) / "before"
         scratch_after = Path(tmp) / "after"

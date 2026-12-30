@@ -254,6 +254,7 @@ def _make_plan(path: Any, new_name: Any) -> _Plan:
     _refuse_shared_sheets(tree, project, _search_root(folder))
     write_layer.check_writable(*plan.touched, *plan.results)
     write_layer.check_not_read_only(*plan.touched)
+    sheet_authoring.require_checkable(tree)  # before anything is saved into a copy (issue 829)
     return plan
 
 
@@ -612,6 +613,9 @@ def _answer(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     except SheetAuthoringError as exc:
         return {"written": False, **sheet_authoring.refusal(exc)}
     except kicad_cli.KicadCliError as exc:
+        if isinstance(exc, kicad_cli.SheetsNotWholeError) and not exc.no_answer:  # its own code and text (issue 829)
+            return {"status": "incomplete", "ok": False, "written": False, "code": "sheet_tree_incomplete",
+                    "reason": f"the rename is not proven and nothing was written: {exc}. Repair that sheet or put it back, then call again"}
         return {"status": "incomplete", "ok": False, "written": False, "code": "kicad_cli_failed",
                 "reason": f"kicad-cli failed, so the rename is not proven and nothing was written: {exc}"}
     except write_layer.WriteLayerError as exc:
