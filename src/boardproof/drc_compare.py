@@ -109,7 +109,14 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
     for entry in settings["lowered_checks"]:
         check, severity, default = entry["check"], entry["severity"], entry["kicad_default"]
         if entry["set_by"] != "project":
-            if (rules is None or check in rules) and (severity == "ignore" or errors_only or lowered):
+            if rules is None:  # ``check`` is the rule's constraint; one whose checks are not known is named
+                hidden = _FAB_CHECKS.get(check)
+                wanted = (severity == "ignore" or errors_only) if not hidden else any(
+                    c not in unaffected and (severity == "ignore" or (errors_only and c not in judged))
+                    and (warnings or c in judged or muted_checks.KICAD_DEFAULTS[c] == "error") for c in hidden)
+            else:
+                wanted = check in rules and (severity == "ignore" or errors_only or lowered)
+            if wanted:
                 out.append(f"{check} ({severity}, {entry['set_by']} of the .kicad_dru)")
             continue
         if check in unaffected:

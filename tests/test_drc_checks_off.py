@@ -10,15 +10,16 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import board_outline, checkpoint, drc_compare, guided_route, placement_drc_gate, project_rename, track_widening
+from boardproof import board_outline, checkpoint, drc_compare, guided_route, placement_drc_gate, project_rename, track_edit, track_widening
 from boardproof import fab_rules, write_layer
 from boardproof.manufacturing_profiles.compare import compare_to_profile
 from tests import test_board_outline as _outline
 from tests.test_track_merge import CLEAN, NET, _board, _seg
+from tests import test_track_width_edit as _width
 from tests import test_track_widening as _widening
 from tests.test_zone_outline_edit import A, TAB, _two
 
-board, demo = _outline.board, _widening.demo  # fixtures
+board, demo, narrow = _outline.board, _widening.demo, _width.board  # fixtures
 
 
 def _project(tmp_path: Path, severities: dict, *, rules: str = "", clearance: float | None = None) -> Path:
@@ -194,3 +195,49 @@ def test_the_fab_comparisons_name_an_ignored_or_lowered_check_of_a_compared_valu
     assert fab_rules.check_fab_rules(pcb, "jlcpcb")["checks_off"] == expected  # its rules hold no silk value
     assert compare_to_profile(pcb, "jlcpcb")["checks_off"] == expected
     assert drc_compare.fab_checks_off(pcb, ["a_new_value_mm"]) == ["not known: which DRC check judges a_new_value"]
+
+
+def test_the_confirm_of_a_width_edit_says_the_same_as_its_proposal(narrow: Path) -> None:
+    _off(narrow, {"solder_mask_bridge": "ignore"})
+    proposal = _width._propose(narrow, _width._by_uuid(0.5, 1))
+    done = track_edit.confirm_track_edit(narrow, proposal["revision_token"])
+    assert (done["status"], done["checks_off"]) == ("edited", proposal["checks_off"]) == ("edited", ["solder_mask_bridge"]), done
+
+
+@pytest.mark.parametrize("rules", ["(version 1)\n(rule x (constraint clearance (min ${MIN})))", "(version 1)\n(rule x"])
+def test_a_rules_file_that_cannot_be_read_does_not_refuse_the_outline(board: Path, tmp_path: Path, rules: str) -> None:
+    write_layer.save_bytes(rules.encode(), board.with_suffix(".kicad_dru"), verify=lambda _p: None)
+    proposal = board_outline.propose_board_outline(board, {"x": 100, "y": 100, "width": 60, "height": 50}, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+
+
+def test_an_unreadable_project_refuses_the_outline_with_that_reason(board: Path, tmp_path: Path) -> None:
+    write_layer.save_project({"board": 1}, board.with_suffix(".kicad_pro"))
+    proposal = board_outline.propose_board_outline(board, {"x": 100, "y": 100, "width": 60, "height": 50}, output_dir=tmp_path / "out")
+    assert proposal["status"] == "refused" and "could not be read" in proposal["reason"], proposal
+
+
+def test_the_checks_are_read_before_the_call_which_may_rename_the_files(tmp_path: Path) -> None:
+    pcb = _project(tmp_path, {"clearance": "ignore"})
+
+    @drc_compare.names_checks_off()
+    def confirm(path: Path) -> dict:
+        path.rename(path.with_name("renamed.kicad_pcb"))
+        return {"status": "ok"}
+
+    assert confirm(pcb) == {"status": "ok", "checks_off": ["clearance"]}
+
+
+@pytest.mark.parametrize(("constraint", "severity", "judges", "named"), [
+    ("silk_clearance", "ignore", {}, False),
+    ("silk_clearance", "ignore", {"warnings": True}, True),
+    ("hole_to_hole", "ignore", {}, False),
+    ("clearance", "warning", {}, True),
+    ("clearance", "warning", {"judged": ("clearance",)}, False),
+    ("clearance", "ignore", {"judged": ("clearance",)}, True),
+    ("track_width", "ignore", {"unaffected": ("track_width",), "warnings": True}, False),
+    ("a_later_constraint", "ignore", {}, True),
+])
+def test_a_rule_is_named_only_for_a_kind_the_tool_judges(tmp_path: Path, constraint: str, severity: str, judges: dict, named: bool) -> None:
+    pcb = _project(tmp_path, {}, rules=f'(version 1)\n(rule "r" (severity {severity}) (constraint {constraint} (min 0.5mm)))')
+    assert bool([e for e in drc_compare.checks_off(pcb, shorts=False, **judges) if constraint in e]) is named

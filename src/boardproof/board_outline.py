@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, input_prep, output_detail, raw_geometry, _self_check, spec_check, write_layer
+from boardproof import checkpoint, input_prep, muted_checks, output_detail, raw_geometry, _self_check, spec_check, write_layer
 from boardproof import verify_board as gate
 
 for _name in ("_top_level", "_parse"):
@@ -1122,12 +1122,18 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
 
 def _outline_unprovable(src: Path) -> str | None:
     """Why KiCad's DRC cannot say whether an outline of this project is valid, or None. The check of the revision rests on
-    ``invalid_outline`` alone, so with it switched off the tool refuses (issue 784)."""
-    off = drc_compare.checks_off(src, ("invalid_outline",), rules=())
-    if not off:
+    ``invalid_outline`` alone, which only the project file switches off (no .kicad_dru constraint does), so with it off the
+    tool refuses (issue 784)."""
+    project = src.with_suffix(".kicad_pro")
+    try:
+        data = muted_checks._project_json(project)
+        severity = muted_checks._section(data, "board", "design_settings", "rule_severities").get("invalid_outline")
+    except (OSError, ValueError) as exc:
+        return f"{project.name} could not be read, so it is not known whether KiCad checks the outline ({exc}); nothing was written"
+    if severity != "ignore":
         return None
-    return (f"KiCad's DRC cannot check an outline of this project ({', '.join(off)}): set invalid_outline to error or warning first; "
-            "nothing was written")
+    return ("KiCad's DRC cannot check an outline of this project, which sets invalid_outline to ignore: set it to error or "
+            "warning first; nothing was written")
 
 
 def _outline_drc(pcb: Path, drc: Any) -> dict:

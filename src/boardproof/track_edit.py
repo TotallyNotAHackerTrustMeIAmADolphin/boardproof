@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, raw_geometry, spec_check, track_merge, write_layer
+from boardproof import checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -432,6 +432,11 @@ def _confirm(src: Path, revision_token: str) -> dict:
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
     if problem:
         return {"status": "error", "reason": problem}
+    off: list[str] = []
+    if entry["plan"].get("widths"):  # its proposal names them (issue 784); the other proposals judge no DRC findings
+        from boardproof.track_width_edit import propose_track_width_edits  # which imports this module
+
+        off = drc_compare.checks_off(src, **propose_track_width_edits.judges)
     built = checkpoint.build_revision(
         out_dir,
         source_pcb=src,
@@ -452,4 +457,4 @@ def _confirm(src: Path, revision_token: str) -> dict:
             built["refill_needed"] = entry["plan"]["refill_needed"]
             if built["refill_needed"]:
                 built["note"] = f"{REFILL_NOTE} {built['note']}"
-    return built
+    return {**built, "checks_off": off} if off else built
