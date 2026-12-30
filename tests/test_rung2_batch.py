@@ -462,6 +462,16 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/pictures.py', 'render', 'write_text', 'page'):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/pour.py', 'drawn', 'open', 'Image'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/pour.py', 'enlarged', 'open', 'Image'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/pour.py', 'kicad', 'write_text', 'job'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/pour.py', 'main', 'write_text', 'new'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/pour_fill.py', '<module>', 'open', 'sys.argv[2]'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/run.py', 'digest', 'write_text', 'out'):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/run.py', 'evaluate', 'write_text', "out / 'tidiness.json'"):
@@ -556,6 +566,144 @@ EVALS_REFERENCES |= {
         (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/pictures.py', 'render', 'tempfile.TemporaryDirectory'):
         (1, 'makes or removes scratch and run folders'),
+    ('kit_812/pour.py', '<module>', 'PIL.Image.Image'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', '<module>', 'numpy.array'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', '<module>', 'numpy.ndarray'):
+        (14, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.arange'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.array'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.cos'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.hypot'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.radians'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.sin'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.stack'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'numpy.zeros'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'candidates', 'scipy.ndimage.map_coordinates'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'coverage', 'numpy.asarray'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'coverage', 'numpy.clip'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'disk', 'math.hypot'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'disk', 'numpy.arange'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'disk', 'numpy.array'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'disk', 'numpy.zeros'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'PIL.Image.BOX'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'PIL.Image.fromarray'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'PIL.Image.new'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'PIL.Image.open'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'PIL.ImageDraw.Draw'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'numpy.asarray'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'numpy.rint'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'drawn', 'numpy.uint8'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'encoded', 'base64.b64encode'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'encoded', 'io.BytesIO'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'enlarged', 'PIL.Image.BILINEAR'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'enlarged', 'PIL.Image.open'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'extent', 'numpy.array'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'index', 'numpy.stack'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'kicad', 'subprocess.run'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+    ('kit_812/pour.py', 'kicad', 'tempfile.TemporaryDirectory'):
+        (1, 'makes or removes scratch and run folders'),
+    ('kit_812/pour.py', 'labels_at', 'numpy.unique'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'labels_at', 'scipy.ndimage.map_coordinates'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'nets_of_copper', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'nets_of_copper', 'numpy.array'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'nets_of_copper', 'scipy.ndimage.binary_fill_holes'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'nets_of_copper', 'scipy.ndimage.find_objects'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'nets_of_copper', 'scipy.ndimage.label'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'placed.overlaps', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'raster', 'PIL.Image.BOX'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'raster', 'PIL.Image.new'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'raster', 'PIL.ImageDraw.Draw'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'raster', 'numpy.asarray'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'reconstruct', 'numpy.isin'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'reconstruct', 'scipy.ndimage.binary_dilation'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'reconstruct', 'scipy.ndimage.label'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'reconstruct', 'scipy.ndimage.map_coordinates'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'rects', 'numpy.flatnonzero'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour.py', 'rects', 'numpy.zeros'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', '<module>', 'pcbnew.FromMM'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.B_Cu'):
+        (8, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.ERROR_INSIDE'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.F_Cu'):
+        (3, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.LoadBoard'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.PAD_ATTRIB_NPTH'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.PCB_SHAPE'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.SHAPE_POLY_SET'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.SHAPE_T_POLY'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.ToMM'):
+        (4, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.VECTOR2I'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'main', 'pcbnew.ZONE_FILLER'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'outline', 'pcbnew.ToMM'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'pad_area', 'pcbnew.B_Cu'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'pad_area', 'pcbnew.ERROR_OUTSIDE'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'pad_area', 'pcbnew.SHAPE_POLY_SET'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/pour_fill.py', 'rect_set', 'pcbnew.SHAPE_POLY_SET'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/run.py', 'agent_env', 'os.environ'):
         (4, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/run.py', 'agent_env', 'shutil.copy'):
@@ -672,6 +820,8 @@ EVALS_LAUNCHES |= {
         (1, 'kicad-cli plots a scratch copy; shot.js writes the PNGs'),
     ('kit_812/pictures.py', 'render', 'subprocess.run', '<no key: tmp is bound by a withitem>'):
         (1, 'kicad-cli plots a scratch copy; shot.js writes the PNGs'),
+    ('kit_812/pour.py', 'kicad', 'subprocess.run', '<no key: job is bound by a Tuple>'):
+        (1, 'runs pour_fill.py with the system python on a job file in a temporary folder'),
     ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: folder is bound 2 times>'):
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
     ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: name is bound 2 times>'):
@@ -682,6 +832,10 @@ EVALS_LAUNCHES |= {
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
     ('kit_812/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
+}
+EVALS_HIGH_LEVEL_SAVES |= {
+    ('kit_812/pour.py', 'encoded', 'save', "image.save(buffer, 'PNG', optimize=True)"):
+        (1, 'a PIL picture written into memory, no KiCad file'),
 }
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",

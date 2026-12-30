@@ -57,6 +57,7 @@ PAGE = """<!doctype html>
 <h1>Which board is nicer?</h1>
 <p>Sixteen pairs. For each, say which routing looks nicer. Front above, back below. Tap a picture to enlarge it, tap again to close.
 Two places close up, and the board both started from, are under the pictures. Board: KiCad demo <i>pic_programmer</i>, CC BY-SA 4.0.</p>
+__NOTE__<p id="saved"></p>
 <div id="pairs"></div>
 <section><h2>Your choices</h2><p id="count"></p><textarea id="out" readonly></textarea>
 <p><button id="copy">Copy the choices</button> <span id="copied"></span></p></section>
@@ -64,6 +65,19 @@ Two places close up, and the board both started from, are under the pictures. Bo
 const DATA = __DATA__;
 const WORDS = {left: "left is nicer", right: "right is nicer", same: "no difference"};
 const chosen = {};
+// kept over a reload where the browser allows it; a page with other pairs keeps its own
+const STORE = "choices:" + JSON.stringify(DATA.pairs);
+let store = null, kept = {};
+try {
+  window.localStorage.setItem(STORE + ":try", "1");
+  window.localStorage.removeItem(STORE + ":try");
+  store = window.localStorage;
+} catch (e) { store = null; }
+try { kept = (store && JSON.parse(store.getItem(STORE))) || {}; } catch (e) { kept = {}; }
+const save = () => { try { if (store) store.setItem(STORE, JSON.stringify(chosen)); } catch (e) { store = null; say(); } };
+const say = () => { document.getElementById("saved").textContent = store
+  ? "Your choices are kept in this browser if you reload the page."
+  : "This browser does not keep your choices: copy them before you reload or close the page."; };
 const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const img = (name, key) => {
   const src = DATA.pictures[name] && DATA.pictures[name][key];
@@ -102,7 +116,8 @@ DATA.pairs.forEach(([left, right], i) => {
   const vote = el("div", {className: "vote"});
   for (const [value, words] of Object.entries(WORDS)) {
     const radio = el("input", {type: "radio", name: `pair${i}`});
-    radio.onchange = () => { chosen[i] = value; show(); };
+    radio.onchange = () => { chosen[i] = value; save(); show(); };
+    if (kept[i] === value) { radio.checked = true; chosen[i] = value; }
     vote.append(el("label", {}, radio, " " + words));
   }
   s.append(vote);
@@ -115,6 +130,7 @@ document.getElementById("copy").onclick = async () => {
   catch (e) { box.select(); done = document.execCommand("copy"); }
   document.getElementById("copied").textContent = done ? "Copied." : "Not copied: select the text and copy it.";
 };
+say();
 show();
 </script>
 """
@@ -173,7 +189,7 @@ def build(out: Path, folders: list[Path], trial: bool = False) -> None:
     data = {"titles": PICTURES, "pairs": pairs, "broken": {n: runs[names[n]]["broken"] for n in shown},
             "pictures": {"before": before} | {n: encoded(runs[names[n]]["folder"] / "pictures") for n in shown}}
     out.mkdir(parents=True, exist_ok=True)
-    (out / "page.html").write_text(PAGE.replace("__DATA__", json.dumps(data)), encoding="utf-8")
+    (out / "page.html").write_text(PAGE.replace("__NOTE__", "").replace("__DATA__", json.dumps(data)), encoding="utf-8")
     key = {"pairs": pairs, "runs": {n: {"group": w[0], "n": w[1], **{k: runs[w][k] for k in ("broken", "check", "meta", "tidiness")}}
                                     for n, w in names.items()}}
     (out / "key.json").write_text(json.dumps(key, indent=2), encoding="utf-8")

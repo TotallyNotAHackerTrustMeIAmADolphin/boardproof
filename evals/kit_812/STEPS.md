@@ -60,6 +60,14 @@ done
 python3 evals/kit_812/page.py build /tmp/p812-out /tmp/p812/*
 ```
 
+`pictures.py` leaves the GND pour out, so a board that joins GND by it looks unrouted. `pour.py` draws it into the
+built page, the same for every board and for the board before, and marks the GND pads (it says how, how far it is
+from the real pour is only measured where the board is at hand, and it refuses what it cannot tell):
+
+`.venv/bin/python evals/kit_812/pour.py <a folder build.py wrote> <folder of the run folders> <page.html> <new page.html>`
+
+The new `page.html`, not the one without the pour, goes to the owner.
+
 `page.html` goes on the orphan branch `ticket-812-pictures`, `key.json` on the orphan branch `ticket-812-key`.
 The comment on issue 812 names branch and path and says nothing about which group looks better. The owner saves
 `page.html`, opens it, judges the sixteen pairs and pastes the copied lines.

@@ -22,6 +22,17 @@ const { chromium } = require('playwright');
     return all.filter((i) => !i.naturalWidth).length;
   });
   const broken = await page.evaluate(() => [...document.querySelectorAll('.broken')].filter((e) => e.textContent).length);
-  console.log(JSON.stringify({ text: await page.locator('#out').inputValue(), errors, unloaded, broken }));
+  const text = await page.locator('#out').inputValue();
+  // kept over a reload, and said so; a browser that refuses storage says that instead and still judges
+  await page.reload();
+  const reloaded = await page.locator('#out').inputValue();
+  const said = await page.locator('#saved').textContent();
+  const locked = await browser.newPage();
+  locked.on('pageerror', (e) => errors.push(String(e)));
+  await locked.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('refused'); } }));
+  await locked.goto('file://' + process.argv[2]);
+  await locked.locator('input[name=pair0]').first().check();
+  const without = { lines: (await locked.locator('#out').inputValue()).split('\n').length, said: await locked.locator('#saved').textContent() };
+  console.log(JSON.stringify({ text, errors, unloaded, broken, reloaded, said, without }));
   await browser.close();
 })().catch((error) => { console.error(error); process.exit(1); });

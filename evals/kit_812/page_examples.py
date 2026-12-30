@@ -65,6 +65,8 @@ def main(folder: Path, pictures: Path) -> int:
         expect(done.returncode == 0, f"page_click.js: {done.stderr[-500:]}")
         got = json.loads(done.stdout or "{}")
         expect(got.get("errors") == [] and got.get("broken") == 4 and got.get("unloaded") == 0, f"page: {got}")
+        expect(got.get("reloaded") == got.get("text") and "are kept" in got.get("said", ""), "choices lost on reload")
+        expect(got.get("without", {}).get("lines") == 1 and "does not keep" in got["without"]["said"], f"no storage: {got.get('without')}")
         return got.get("text", "")
 
     def side(group):
