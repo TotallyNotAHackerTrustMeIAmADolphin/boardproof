@@ -11,8 +11,9 @@ import shutil
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_string
 
-from boardproof import checkpoint, kicad_lock, placement_anchor
+from boardproof import checkpoint, kicad_lock, placement_anchor, raw_geometry, write_layer
 from boardproof import krt_decoupling_placement as kdp
 from boardproof.routers import kicad_placer_tools
 from tests import _kicad_faults as faults
@@ -276,11 +277,70 @@ def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, p
         assert "unrecognised_voltage_nets" in done["coverage_gaps"]
 
 
-def test_a_placer_pose_in_a_cut_away_corner_is_refused(board, placer, monkeypatch):
-    """Issue 839: the box of a rounded board holds its corners; the cut-outs say what is not board."""
-    cut = (RULE_C3[0] - 0.1, RULE_C3[1] - 0.1, RULE_C3[0] + 0.1, RULE_C3[1] + 0.1)
-    outline = placement_anchor.Outline((0.0, 0.0, 1000.0, 1000.0), (cut,))
-    monkeypatch.setattr(placement_anchor, "outline_rect", lambda root: (outline, None))
+def _redraw(board: Path, edges) -> tuple[float, float, float, float]:
+    """``board`` with the Edge.Cuts that ``edges(x0, y0, x1, y1)`` gives round its own outline box."""
+    root = write_layer.load(board)
+    box = raw_geometry.read_board_outline(root).bbox_mm
+    for node in [c for c in root.children if not c.is_atom and c.find("layer") is not None
+                 and c.find("layer").values[:1] == ["Edge.Cuts"]]:
+        root.remove(node)
+    for node in [c for c in root.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == "H1"]:
+        root.remove(node)  # a mounting hole stands in the top left corner, where the poses below go
+    for n, text in enumerate(edges(*box)):
+        root.append(parse_string(f'{text[:-1]} (stroke (width 0.05) (type solid)) (layer "Edge.Cuts")'
+                                 f' (uuid "00000000-0000-0000-0000-{n + 1:012d}"))'))
+    write_layer.save(root, board)
+    return box
+
+
+def _rect(radius: str = ""):
+    return lambda x0, y0, x1, y1: [f"(gr_rect (start {x0} {y0}) (end {x1} {y1}) {radius} (fill no))"]
+
+
+def _l_shape(x0, y0, x1, y1):
+    """The box without the 4 mm square at its top left."""
+    pts = [(x0 + 4, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0 + 4), (x0 + 4, y0 + 4)]
+    return [f"(gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}))" for a, b in zip(pts, pts[1:] + pts[:1], strict=True)]
+
+
+def _corner_pose(box) -> tuple[float, float, float]:
+    return (box[0] + 2.0, box[1] + 2.0, 0.0)
+
+
+@pytest.mark.parametrize(("edges", "code"), [(_rect(), None), (_rect("(radius 6)"), "placer_result_illegal"),
+                                             (_l_shape, "placer_result_illegal")], ids=["sharp", "round", "l_shape"])
+def test_a_placer_pose_is_judged_against_the_real_board(board, placer, edges, code):
+    """Issue 839: the box of a rounded or L-shaped board holds places that are not board."""
+    placer({"C3": _corner_pose(_redraw(board, edges))})
+    found = _propose(board)
+    assert found.get("code") == code, found
+    if code:
+        assert "C3 lies outside the outline" in found["reason"]
+    else:
+        assert found["status"] == "proposed" and "board_edge" not in found
+
+
+def test_a_pose_inside_an_l_shaped_board_is_proposed(board, placer):
+    _redraw(board, _l_shape)
+    placer({"C3": RULE_C3})
+    assert _propose(board)["status"] == "proposed"
+
+
+@pytest.mark.parametrize("edges", [
+    _rect("(radius 3) (radius 8)"),
+    lambda x0, y0, x1, y1: [f"(gr_rect (start {x0} {y0}) (end {x1} {y0}) (fill no))"],
+    lambda x0, y0, x1, y1: [f"(gr_line (start {x0} {y0}) (end {x1} {y0}))"],
+], ids=["two_radius", "zero_height", "open"])
+def test_a_board_edge_that_cannot_be_read_proposes_nothing(board, placer, edges):
+    _redraw(board, edges)
+    placer({"C3": (500.0, 500.0, 0.0)})
+    found = _propose(board)
+    assert found["code"] == "parse_gap" and "board edge" in found["reason"], found
+
+
+def test_without_an_edge_the_answer_says_it_was_not_looked_at(board, placer):
+    _redraw(board, lambda *box: [])
     placer({"C3": RULE_C3})
     found = _propose(board)
-    assert found["code"] == "placer_result_illegal" and "C3 overlaps a cut-out" in found["reason"]
+    assert found["status"] == "proposed" and "no Edge.Cuts" in found["board_edge"]
+    assert "no Edge.Cuts" in found["summary"]

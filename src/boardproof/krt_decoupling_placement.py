@@ -36,7 +36,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, decoupling_check, decoupling_copper, placement_anchor, raw_geometry, write_layer
+from shapely import box as rectangle
+
+from boardproof import checkpoint, decoupling_check, decoupling_copper, placement_anchor, placement_edge, raw_geometry, write_layer
 from boardproof.routers import kicad_placer_tools
 
 _clock = time.time  # replaced in tests
@@ -48,6 +50,7 @@ _DRIFT = "drift_detected: the project changed since the proposal; propose again"
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _FLAGGED = ("too_far", "different_side", "incomplete")  # incomplete: not shown to be near, so never clean
+_NO_EDGE = "The board has no Edge.Cuts, so the new places were not judged against a board edge."
 
 
 def _placer_problem() -> str | None:
@@ -129,16 +132,18 @@ def _place(src: Path, trial: Path, run_dir: Path, refs: list[str], batch: list[s
         return {}, run, None
     try:
         root_after = placement_anchor.posed_tree(src, {**poses, **delta})
-        outline, outline_problem = placement_anchor.outline_rect(root_after)
         after_parts = placement_anchor.read_parts(root_after, unmeasured=[])
         boxes = {p.reference: p.box for p in after_parts if p.reference in delta}
         problems = [f"{placement_anchor.pair_text(c)} overlap" for c in placement_anchor.collisions(boxes, after_parts, src)]
     except Exception as exc:  # noqa: BLE001
         raise _RunFailed("placer_result_unreadable", f"the placer's poses could not be applied to the board: {exc}", run=run) from exc
-    if outline is not None and outline_problem is None:
-        problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not placement_anchor.inside(b, outline.box)]
-        problems += [f"{r} overlaps a cut-out of the outline" for r, b in boxes.items()
-                     if any(placement_anchor.overlap(b, cut) for cut in outline.cutouts)]
+    try:  # the real area (issue 839): its corners and cut-outs, whatever the shape
+        outline = raw_geometry.read_board_outline(root_after)
+        area = placement_edge._board_area(root_after).buffer(placement_anchor._EPS) if outline.items or outline.problems else None
+    except Exception as exc:  # noqa: BLE001 - unknown means not accepted
+        raise _RunFailed("parse_gap", f"the board edge cannot be read: {exc}", run=run) from exc
+    if area is not None:
+        problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not area.covers(rectangle(*b))]
     if problems:
         raise _RunFailed("placer_result_illegal", "; ".join(problems[:8]), problems=problems, run=run)
     return delta, run, root_after
@@ -315,6 +320,10 @@ def propose_decoupling_placement(
     findings = {"board_routed": any(routed.values()), "routed_copper": routed, **copper,
                 "not_calculated": not_calculated, "targets": targets, **coverage}  # stored, so the confirm says it too
     findings["summary"] = _summary(findings)
+    edge = raw_geometry.read_board_outline(root)
+    if not edge.items and not edge.problems:
+        findings["board_edge"] = _NO_EDGE
+        findings["summary"] += " " + _NO_EDGE
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "poses": poses, "findings": findings})
     except checkpoint.Refused as exc:
