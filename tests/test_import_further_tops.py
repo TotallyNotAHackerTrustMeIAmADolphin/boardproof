@@ -144,11 +144,8 @@ def _netlist_values(sch: Path, tmp_path: Path) -> dict[str, tuple[str, str, str]
     return found
 
 
-def _parity(pcb: Path, tmp_path: Path) -> list:
-    report = tmp_path / "parity.json"
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "pcb", "drc", "--schematic-parity", "--format", "json", "-o", str(report), str(pcb)],
-                   check=True, capture_output=True, timeout=200)
-    return json.loads(report.read_text(encoding="utf-8"))["schematic_parity"]
+def _parity(pcb: Path) -> list:
+    return kicad_cli.run_drc(pcb, schematic_parity=True)["schematic_parity"]
 
 
 @pytest.mark.parametrize("shape, refs", [("two", {"R800", "R900", "J9"}), ("shared", {"R1", "R2"})])
@@ -158,7 +155,7 @@ def test_the_import_links_each_footprint_as_kicads_netlist_does(templates, tmp_p
     values = _sheet_values(out)
     assert set(values) == refs and values == _netlist_values(sch, tmp_path)
     assert len({path for path, _, _ in values.values()}) == len(refs)
-    assert _parity(out, tmp_path) == []
+    assert _parity(out) == []
     again = si.propose_schematic_import(out, out.with_suffix(".kicad_sch"))
     assert again["status"] == "proposed" and again["sheet_changes_count"] == 0, again
 
@@ -183,7 +180,7 @@ def test_a_part_with_units_on_two_top_sheets_is_imported(tmp_path):
     shutil.copyfile(other, root.parent / "top2.kicad_sch")
     _name_tops(root, "demo.kicad_sch", "top2.kicad_sch")
     out = _import(root)
-    assert _sheet_values(out) == _netlist_values(root, tmp_path) and _parity(out, tmp_path) == []
+    assert _sheet_values(out) == _netlist_values(root, tmp_path) and _parity(out) == []
 
 
 def test_the_orphan_removal_takes_the_orphan_and_no_part_of_a_further_top(two, tmp_path):
@@ -310,6 +307,40 @@ def test_a_further_top_given_as_the_schematic_is_refused(two, own_project):
                    cpl.propose_connector_pin_labels(out, refs=["J9"], schematic_path=top)):
         assert result["status"] == "blocked" and not result.get("revision_token") and "demo.kicad_pro" in result["reason"], result
         assert "give demo.kicad_sch" in result["reason"], result
+
+
+def _unreadable(project: Path) -> None:
+    project.write_bytes(b"{")
+
+
+def _listed_as(name: str):
+    def rewrite(project: Path) -> None:
+        data = json.loads(project.read_text(encoding="utf-8"))
+        data["schematic"]["top_level_sheets"][1]["filename"] = name
+        write_layer.save_project(data, project)
+
+    return rewrite
+
+
+@pytest.mark.parametrize("change", [_unreadable, _listed_as("./top2.kicad_sch"), _listed_as("sub\\top2.kicad_sch"),
+                                    _listed_as("TOP2.kicad_sch")])
+def test_no_other_spelling_and_no_unreadable_file_lets_a_further_top_pass(two, change):
+    out = _import(two)
+    top = out.parent / "top2.kicad_sch"
+    write_layer.save_project({"meta": {"version": 1}}, top.with_suffix(".kicad_pro"))
+    change(out.parent / "demo.kicad_pro")
+    result = orphans.propose_orphan_footprint_removal(out, top)
+    assert result["status"] == "blocked" and "demo.kicad_pro" in result["reason"] and "top2.kicad_pro" in result["reason"], result
+
+
+def test_a_schematic_of_another_board_is_said_first(two, tmp_path):
+    """No list names the file, so it is read; most footprints having no symbol is said before anything else."""
+    out = _import(two)
+    other = _new(tmp_path / "elsewhere", "other")
+    _add(make_tools(), other, "R800")
+    result = orphans.propose_orphan_footprint_removal(out, other)
+    assert next(iter(result)) == "warning" and result["warning"].startswith("2 of 3 footprints have no symbol in other.kicad_sch"), result
+    assert "warning" not in orphans.propose_orphan_footprint_removal(out)
 
 
 def test_a_copied_project_file_beside_the_root_changes_nothing(two):

@@ -962,27 +962,29 @@ def _listed_tops(project: Path) -> list[str]:
 
 def _other_projects_sheet(sch_path: Path) -> str | None:
     """Why ``sch_path`` is not to be read as a project of its own (issue 840): another project file of its folder names it
-    as one of several top-level sheets, and its own does not. Alone it reads as complete, and every part of the other sheets
-    would be an orphan."""
-    own = sch_path.with_suffix(".kicad_pro")
-    try:
-        names = _listed_tops(own) if own.is_file() else []
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        names = []  # an own project file that does not read says nothing; ``read_project`` refuses it below
-    if len(names) > 1 and sch_path.name in names:
-        return None
-    for project in sorted(sch_path.parent.glob("*.kicad_pro")):
-        if project == own:
-            continue
+    as one of several top-level sheets, or cannot be read, and its own list does not. Alone it reads as complete, and every
+    part of the other sheets would be an orphan. Names are compared without case: in doubt it is the same file."""
+    unreadable = (OSError, ValueError, KeyError, TypeError, AttributeError)
+    for sheet in dict.fromkeys((Path(os.path.abspath(sch_path)), sch_path.resolve())):  # a link: both folders
+        own = sheet.with_suffix(".kicad_pro")
         try:
-            names = _listed_tops(project)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            if own.is_file():
-                continue  # a broken file beside a project with its own
-            return f"{project.name} cannot be read as a project file, so it is not known whether {sch_path.name} is one of its sheets"
-        if len(names) > 1 and sch_path.name in names:
-            return (f"{project.name} names {sch_path.name} as one of several top-level sheets, so it is not the whole project: "
-                    f"give {project.stem}.kicad_sch as the schematic")
+            names = _listed_tops(own) if own.is_file() else []
+        except unreadable:
+            names = []
+        if len(names) > 1 and sheet.name in names:
+            continue  # its own list makes it one of the sheets of its own project
+        beside = f", which has its own {own.name}," if own.is_file() else ""
+        for project in sorted(sheet.parent.glob("*.kicad_pro")):
+            if project == own:
+                continue
+            try:
+                names = _listed_tops(project)
+            except unreadable:
+                return (f"{project.name} cannot be read as a project file, so it is not known whether {sheet.name}{beside} is one "
+                        "of its sheets")
+            if len(names) > 1 and sheet.name.casefold() in (name.casefold() for name in names):
+                return (f"{project.name} names {sheet.name}{beside} as one of several top-level sheets, so it is not known to be "
+                        f"a whole project: give {project.stem}.kicad_sch as the schematic")
     return None
 
 

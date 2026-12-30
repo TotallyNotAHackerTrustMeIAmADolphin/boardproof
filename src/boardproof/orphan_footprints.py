@@ -71,10 +71,12 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     pads = si._pad_nets(root)  # raises RawGeometryError on a net form it does not know
     removable: list[str] = []
     kept: dict[str, list[str]] = {}
+    unknown = 0  # footprints the schematic should have a symbol for and has none
     for fp in fps:
         ref = si._reference_of(fp)
         if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
+        unknown += 1
         why: list[str] = []
         if not ref:
             why.append("it has no readable reference")
@@ -96,7 +98,10 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
         else:
             removable.append(ref)
     removable.sort(key=si._natural_key)
-    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components)}
+    listed = sum(not si._is_board_only(f) for f in fps)
+    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components),
+            "doubt": f"{unknown} of {listed} footprints have no symbol in {sch.name}: is this the schematic of this board?"
+            if 2 * unknown > listed else ""}
 
 
 @checkpoint.reads_before_issue
@@ -128,7 +133,8 @@ def propose_orphan_footprint_removal(
         return {"status": "blocked", "revision_token": None, "reason": f"the net names on the board cannot be read: {exc}"}
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the removal: {exc}"}
-    base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"]}
+    base = {**({"warning": plan["doubt"]} if plan["doubt"] else {}),
+            "orphans_removed": plan["removable"], "orphans_kept": plan["kept"]}
     if not plan["removable"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
     payload = {"sch": si._norm(sch), "out_dir": str(out_dir), "removable": plan["removable"]}
@@ -137,6 +143,7 @@ def propose_orphan_footprint_removal(
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
+        **({"warning": plan["doubt"]} if plan["doubt"] else {}),  # first: it is to be read before the list
         "status": "proposed",
         "revision_token": token,
         "output_pcb": str(out_dir / src.name),
