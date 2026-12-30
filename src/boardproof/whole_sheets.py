@@ -56,11 +56,19 @@ def further_top_sheets(sheet: Path) -> list[Path]:
         return []
     try:
         tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
-        names = [str(entry["filename"]).replace("\\", "/") for entry in tops]
+        names = [str(entry["filename"]) for entry in tops]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"{project.name} cannot be read, so its top-level sheets are not known ({type(exc).__name__})") from exc
     if odd := [n for n in names if not sheet_tree._read_as_written(n)]:  # noqa: SLF001 - the tree's own rule
         raise ValueError(f"{project.name} names a top-level sheet KiCad may read as another file: {odd[0]!r}")
+    # Measured: for a name with a folder in it, kicad-cli reads the file of that base name in the project folder.
+    if in_folder := [n for n in names if "/" in n or "\\" in n]:
+        raise ValueError(f"{project.name} names the top-level sheet {in_folder[0]!r} with a folder, and KiCad may read another file "
+                         "for it: only a plain file name in the project folder is accepted")
     own = os.path.abspath(sheet)
     paths = [os.path.normpath(os.path.join(os.path.dirname(own), name)) for name in names]
-    return [Path(p) for p in dict.fromkeys(paths) if p != own]
+    further = [Path(p) for p in dict.fromkeys(paths) if p != own]
+    if other := [p for p in further if os.path.lexists(p) and (os.path.islink(p) or not os.path.isfile(p))]:
+        raise ValueError(f"{project.name} names the top-level sheet {other[0].name}, which is a link or not a file, so it is not "
+                         "known what KiCad reads for it")
+    return further

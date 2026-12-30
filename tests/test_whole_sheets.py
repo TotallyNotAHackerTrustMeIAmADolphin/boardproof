@@ -352,3 +352,20 @@ def test_the_bom_copy_of_the_variants_says_it_does_not_hold_a_further_top_level_
 def test_the_refusal_of_a_writer_does_not_say_kicad_cli_failed():
     result = sheet_authoring.kicad_cli_refusal(kicad_cli.SheetsNotWholeError("sheets not whole: x"), "a.kicad_sch")
     assert result["code"] == "sheet_tree_incomplete" and "failed" not in result["reason"], result
+
+
+@pytest.mark.parametrize("listed", ["sub/other.kicad_sch", "sub\\other.kicad_sch", "../{folder}/other.kicad_sch", "link"])
+def test_a_top_level_sheet_kicad_may_read_as_another_file_is_refused(root, tmp_path, listed):
+    """For a name with a folder, kicad-cli reads the base name in the project folder, and here there is none."""
+    (root.parent / "sub").mkdir()
+    shutil.copyfile(root.parent / CHILD, root.parent / "sub" / "other.kicad_sch")
+    if listed == "link":
+        listed = "other.kicad_sch"
+        os.symlink("sub/other.kicad_sch", root.parent / listed)
+    name = listed.format(folder=root.parent.name)
+    _top_sheets(root, root.name, name)
+    result = _tools(verification)["sch_run_erc"](str(root))
+    assert result["status"] == "incomplete" and "other.kicad_sch" in result["reason"], result
+    assert "missing" not in result["reason"], result
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="other.kicad_sch"):
+        _copy(root, tmp_path / "copy")

@@ -320,10 +320,9 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         from boardproof import kicad_cli, whole_sheets
 
         try:
-            # Where the only problems of the tree are sheets without a file, sheet_problems names them, the answer is
-            # incomplete already and ERC still runs on the rest, if nothing else is missing or unloadable.
-            only_without_file = bool(tree.problems) and set(tree.problems) <= {f[0] for f in tree.fileless}
-            if only_without_file and not whole_sheets.problem(root_file, without_file_is_whole=True):
+            # A sheet without a file is in sheet_problems, so the answer is incomplete already and ERC still runs on
+            # the rest, if nothing else is missing or unloadable.
+            if tree.problems and not whole_sheets.problem(root_file, without_file_is_whole=True):
                 with kicad_cli.sheets_asked_by_the_caller():
                     report = kicad_cli.run_erc(scratch_root)
             else:
