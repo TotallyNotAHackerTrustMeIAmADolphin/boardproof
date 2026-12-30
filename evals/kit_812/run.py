@@ -292,8 +292,11 @@ def finish(private: Path, run_dir: Path, meta: dict) -> int:
     else:
         answer = None
         meta["picture_errors"] = evaluate(private / "venv" / "bin" / "python", private / "given", run_dir / "work" / "project", out)
+    # a run stopped at the limit reports no cost or tokens: they stay unknown; its minutes are the clock's
+    unknown = {"minutes": None if "wall_seconds" not in meta else round(meta["wall_seconds"] / 60, 1),
+               "cost_usd": None, "tokens_in": None, "tokens_out": None}
     meta |= {"server_status": seen["server_status"], "flagged": seen["flagged"], "calls": seen["calls"],
-             **(seen["result"] or {"minutes": None, "cost_usd": None, "tokens_in": None, "tokens_out": None})}
+             **(seen["result"] or unknown)}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     shutil.move(run_dir, private / "agent")  # out of the next trial's sight
     print(json.dumps(meta))

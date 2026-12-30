@@ -5,8 +5,8 @@ mere save differs in nothing), from the raw tokens. Each condition is checked on
 read or decided is reported as broken ("not proven"), never as held. The DRC judges the final board under the
 given project's rules, with refilled zones.
 
-Parts, pours and the rest of the board are compared whole, except a named list of what cannot change what
-the board does (shape_of, pours, other_items); anything else that differs is broken.
+Parts (shape_of) and every other item of the board (compared) are compared whole, except a named list of what
+cannot change what the board does; anything else that differs is broken.
 """
 
 from __future__ import annotations
@@ -148,43 +148,41 @@ def is_teardrop(zone) -> bool:
                                   (max(x for x, _ in xy), max(y for _, y in xy))) <= TEARDROP_LIMIT_MM
 
 
-def pours(root) -> Counter:
-    """Every zone but rule areas and teardrops, whole except its filled polygons and whether it is filled."""
-    out = Counter()
+# THE ONE LIST of top-level items of a board that are not compared (STEPS.md says the same). Anything else is,
+# a kind nobody knows too.
+TRACKS = ("segment", "arc", "via")  # the run's work
+COMPARED_APART = ("footprint", "layers")  # whole and by place; the copper layers as their own condition
+HEADER = ("version", "generator", "generator_version", "paper", "title_block", "group", "embedded_fonts")
+DRAWINGS = ("gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve", "gr_text", "gr_text_box", "dimension")
+HARMLESS_LAYERS = (".SilkS", ".Fab", ".CrtYd", ".User")  # and User.1 and so on
+
+
+def compared(root) -> dict[str, Counter]:
+    """One walk over every top-level item, into the condition it belongs to. Left out: TRACKS, COMPARED_APART,
+    HEADER, a teardrop zone (is_teardrop), a drawing on harmless layers only, and the plot settings. A zone, a
+    rule area too, is compared whole except its filled polygons and whether it is filled."""
+    out = {"outline": Counter(), "pours": Counter(), "other items": Counter()}
     for node in root.children:
-        if node.name == "zone" and node.find("keepout") is None and not is_teardrop(node):
+        if node.name in (None, *TRACKS, *COMPARED_APART, *HEADER):
+            continue
+        layers = layers_of(node)
+        if node.name == "zone":
+            if is_teardrop(node):
+                continue
             parts = []
             for child in node.children:
                 if child.name == "fill":
                     parts += [text(c) for c in child.children if c.name is not None]
                 elif child.name not in (None, "uuid", "filled_polygon"):
                     parts.append(text(child))
-            out[tuple(parts)] += 1
-    return out
-
-
-def outline(root) -> Counter:
-    return Counter(text(n) for n in root.children if n.name != "footprint" and "Edge.Cuts" in layers_of(n))
-
-
-def other_items(root) -> Counter:
-    """Every top-level item that is not compared elsewhere and not on the named list of what cannot change
-    what the board does: tracks and vias (the run's work), groups, the file's header and title, and drawings on
-    silkscreen, fabrication, courtyard and user layers. An item of an unknown kind is compared."""
-    elsewhere = ("segment", "arc", "via", "footprint", "zone", "layers")
-    harmless = ("version", "generator", "generator_version", "paper", "title_block", "group", "embedded_fonts")
-    out = Counter()
-    for node in root.children:
-        if node.name in (None, *elsewhere, *harmless):
-            continue
-        layers = layers_of(node)
-        if "Edge.Cuts" in layers or (layers and all(
-                x.endswith((".SilkS", ".Fab", ".CrtYd", ".User")) or x.startswith("User.") for x in layers)):
-            continue
-        if node.name == "setup":
-            out[str([text(c) for c in node.children if c.name not in (None, "pcbplotparams")])] += 1
-        else:
-            out[text(node)] += 1
+            out["pours"][tuple(parts)] += 1
+        elif "Edge.Cuts" in layers:
+            out["outline"][text(node)] += 1
+        elif node.name == "setup":
+            out["other items"][str([text(c) for c in node.children if c.name not in (None, "pcbplotparams")])] += 1
+        elif not (node.name in DRAWINGS and layers
+                  and all(x.endswith(HARMLESS_LAYERS) or x.startswith("User.") for x in layers)):
+            out["other items"][text(node)] += 1
     return out
 
 
@@ -270,10 +268,10 @@ def check(given: Path, final: Path) -> dict:
         condition("nets", nets)
         condition("parts", parts)
         condition("copper layers", copper_layers)
-        condition("outline", lambda: None if outline(before) == outline(after) else "the outline changed")
-        condition("pours", lambda: None if pours(before) == pours(after) else "a pour was added, removed or changed")
-        condition("other items", lambda: None if other_items(before) == other_items(after)
-                  else "something that is no track, via, pour, part or silkscreen drawing was added, removed or changed")
+        for name, said in (("outline", "the outline changed"),
+                           ("pours", "a pour or rule area was added, removed or changed"),
+                           ("other items", "something that is no track, via, part, zone or silkscreen drawing differs")):
+            condition(name, lambda name=name, said=said: None if compared(before)[name] == compared(after)[name] else said)
         condition("track width", widths)
     return {"broken": broken, "figures": figures}
 

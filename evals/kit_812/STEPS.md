@@ -15,8 +15,10 @@ What leaves the container holds no KiCad file: `meta.json`, `check.json`, `tidin
 
 ## One run
 
-New session, `source_revision` `ticket-812`, `outcome_branch` `ticket-812-run-<G><n>`; send this text with `<G>`,
-`<n>` and `<sha>` filled in:
+The manager picks a new random word `<word>` for each run (`openssl rand -hex 4`) and writes nowhere on the issue
+which word, session or branch belongs to which group: the owner, who judges, reads it. New session,
+`source_revision` `ticket-812`, `outcome_branch` `ticket-812-run-<word>`; send this text with `<G>`, `<n>`,
+`<word>` and `<sha>` filled in:
 
 > You only host one run; do not solve or judge its task, change no file of the repository, do not open the
 > pictures and do not read anything under `/tmp/kit812` other than what these steps name.
@@ -25,15 +27,18 @@ New session, `source_revision` `ticket-812`, `outcome_branch` `ticket-812-run-<G
 > 2. In the background with a time limit of 100 minutes, and nothing else beside it:
 >    `python3 evals/kit_812/run.py --group <G> --n <n>`
 > 3. When it has ended: `python3 scripts/check_publishable.py /tmp/kit812/<G><n>/out`. If it reports a hit, push
->    nothing and post a comment on issue 812 that starts with `QUESTION` and names the run.
-> 4. Otherwise:
->    `git worktree add --detach /tmp/kit812/publish HEAD && cd /tmp/kit812/publish`
->    `git switch --orphan ticket-812-run-<G><n> && cp -r /tmp/kit812/<G><n>/out/. .`
+>    nothing and post a comment on issue 812 that starts with `QUESTION` and names `<word>`, not the group.
+> 4. Otherwise two branches, the pictures on one, what says the group on the other:
 >    `git config user.name TotallyNotAHackerTrustMeIAmADolphin`
 >    `git config user.email 60357333+TotallyNotAHackerTrustMeIAmADolphin@users.noreply.github.com`
->    `git add -A -f . && git commit -m "Run <G><n> of issue 812" && git push -u origin ticket-812-run-<G><n>`
-> 5. Post one comment on issue 812: `Run <G><n> pushed` and the commit sha. Nothing else. Then you are done.
->    Never start the run a second time.
+>    `git worktree add --detach /tmp/kit812/publish HEAD && cd /tmp/kit812/publish`
+>    `git switch --orphan ticket-812-run-<word> && cp -r /tmp/kit812/<G><n>/out/before /tmp/kit812/<G><n>/out/pictures /tmp/kit812/<G><n>/out/check.json .`
+>    `git add -A -f . && git commit -m "A run of issue 812" && git push -u origin ticket-812-run-<word>`
+>    `git switch --orphan ticket-812-key-<word> && cp /tmp/kit812/<G><n>/out/meta.json /tmp/kit812/<G><n>/out/digest.jsonl /tmp/kit812/<G><n>/out/tidiness.json .`
+>    `git add -A -f . && git commit -m "A run of issue 812" && git push -u origin ticket-812-key-<word>`
+>    (If `pictures` or `before` is missing, copy what there is.)
+> 5. Post one comment on issue 812: `A run is pushed: <word>`. Nothing else. Then you are done. Never start the
+>    run a second time.
 
 If `run.py` ends with `the agent did not start` or fails before the agent starts, the run has not happened: post
 its last lines and start a new session. If it breaks after the agent ended, keep the container:
@@ -48,15 +53,16 @@ limit (`timed_out`) counts with the board it left.
 The session of the kit:
 
 ```
-mkdir -p /tmp/p812 && for r in A1 A2 A3 A4 B1 B2 B3 B4; do
-  git fetch origin ticket-812-run-$r && mkdir /tmp/p812/$r && git archive FETCH_HEAD | tar -x -C /tmp/p812/$r
+for w in <the eight words>; do
+  mkdir -p /tmp/p812/$w
+  for b in run key; do git fetch origin ticket-812-$b-$w && git archive FETCH_HEAD | tar -x -C /tmp/p812/$w; done
 done
-python3 evals/kit_812/page.py build /tmp/p812/out /tmp/p812/[AB][1-4]
+python3 evals/kit_812/page.py build /tmp/p812-out /tmp/p812/*
 ```
 
-`out/page.html` goes on the orphan branch `ticket-812-pictures`, `out/key.json` on the orphan branch
-`ticket-812-key`. The comment on issue 812 names branch and path and says nothing about which group looks better.
-The owner is told to open no run branch and no commit of one (their names say the group). The owner saves `page.html`, opens it, judges the sixteen pairs and pastes the copied lines.
+`page.html` goes on the orphan branch `ticket-812-pictures`, `key.json` on the orphan branch `ticket-812-key`.
+The comment on issue 812 names branch and path and says nothing about which group looks better. The owner saves
+`page.html`, opens it, judges the sixteen pairs and pastes the copied lines.
 
 ## The count
 
@@ -70,12 +76,17 @@ consistently, one named group reaches 13 wins in 7 of the 70 ways to split them,
 
 ## Hard conditions (`check.py`)
 
-Against the given board, under the given project's rules: no DRC error, nothing unconnected, pad nets equal, no
-part added, removed, changed, flipped or moved more than 5 mm (the middle of its pads), connectors and mounting
-holes (refs `J*`, `P*`) not moved or turned, copper layers, outline, pours and every other item unchanged, no
-net's narrowest track narrower. What cannot be read counts as broken. How far parts moved is in `check.json`.
-Not compared: where a part's texts stand, locks, groups, the title block, drawings on silkscreen, fabrication,
-courtyard and user layers, plot settings, and whether a wide track was made narrower above the net's narrowest width.
+Against the given board, the DRC under the given project's rules (the run's project and rules files do not count):
+no DRC error, nothing unconnected, pad nets equal, no part added, removed, changed, flipped or moved more than
+5 mm (the middle of its pads), connectors and mounting holes (refs `J*`, `P*`) not moved or turned, copper layers
+and outline unchanged, no net's narrowest track narrower, and every other item of the board equal, the zones (pours
+and rule areas, not their filled polygons) and the board's setup rules included. What cannot be read counts as
+broken. How far parts moved is in `check.json`.
+
+Not compared, and nothing else: tracks, arcs and vias (the run's work, seen by the DRC and the widths); teardrop
+zones at most 10 mm across (allowed to both groups); where a part's texts stand and its locks; the file header,
+title block and groups; drawings on silkscreen, fabrication, courtyard and user layers only; plot settings. Not
+seen either: a wide track made narrower that stays above the net's narrowest width.
 
 ## Trials
 

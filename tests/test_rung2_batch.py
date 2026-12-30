@@ -440,6 +440,10 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
 EVALS_RAW_WRITES |= {
     ('kit_812/check.py', '<module>', 'write_text', 'Path(sys.argv[3])'):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/examples.py', 'loosened', 'write_text', 'final / check.PROJECT'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/examples.py', 'loosened', 'write_text', 'final / check.RULES'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/make_routes.py', 'main', 'write_text', "build.KIT / 'routes.txt'"):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/page.py', 'build', 'write_text', "out / 'key.json'"):
@@ -515,9 +519,11 @@ EVALS_REFERENCES |= {
     ('kit_812/examples.py', 'into', 'kicad_tools.sexp.parse_string'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/examples.py', 'main', 'shutil.copytree'):
-        (2, 'see EVALS_COPIES'),
+        (3, 'see EVALS_COPIES'),
     ('kit_812/examples.py', 'main', 'subprocess.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+    ('kit_812/examples.py', 'rule_area', 'kicad_tools.sexp.parse_string'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/make_routes.py', '<module>', 'asyncio.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/make_routes.py', 'main', 'mcp.Client'):
@@ -605,6 +611,8 @@ EVALS_COPIES |= {
     ('kit_812/check.py', 'resaved', 'shutil.copytree', 'into'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/examples.py', 'main', 'shutil.copytree', 'final'):
+        (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
+    ('kit_812/examples.py', 'main', 'shutil.copytree', 'loose'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/examples.py', 'main', 'shutil.copytree', 'saved'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),

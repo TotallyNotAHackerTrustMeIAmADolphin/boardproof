@@ -6,6 +6,7 @@ check.py to name exactly that condition; the given board and a mere KiCad save o
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,18 @@ def drawing(layer: str):
 GRAPHIC = ('(gr_line (start 90 45) (end 100 45) (stroke (width 0.5) (type solid)) (layer "F.Cu") '
            '(uuid "11111111-1111-4111-8111-111111111111"))')
 
+def rule_area(root):
+    root.children.append(parse_string(
+        '(zone (net "") (layer "F.Cu") (uuid "33333333-3333-4333-8333-333333333333") (hatch edge 0.5) '
+        '(connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks allowed) (vias allowed) (pads allowed) '
+        '(copperpour not_allowed) (footprints allowed)) (placement (enabled no) (sheetname "")) '
+        '(fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 90 45) (xy 100 45) (xy 100 50))))'))
+
+
+def mask_setting(root):
+    write_layer.set_symbol(root.find("setup").find("allow_soldermask_bridges_in_footprints"), 0, "yes")
+
+
 CASES = {  # name: (change, the conditions that must be named, one that may be named too)
     "given": (None, set(), set()),
     "small move": (shift("R7", 0.2), set(), {"DRC"}),
@@ -129,7 +142,23 @@ CASES = {  # name: (change, the conditions that must be named, one that may be n
     "a clearance on a part": (into("R1", "(clearance 0.01)"), {"parts"}, {"DRC"}),
     "a pour setting": (pour_setting, {"pours"}, {"DRC"}),
     "inner layers": (inner_layers, {"copper layers"}, {"DRC"}),
+    "a rule area added": (rule_area, {"pours"}, set()),
+    "a board setup rule": (mask_setting, {"other items"}, {"DRC"}),
 }
+
+# a short across two nets, and the run's own project and rules files that would let it pass
+SHORT = ('(segment (start 87.63 118.11) (end 97.79 114.554) (width 0.5) (layer "F.Cu") '
+         '(uuid "44444444-4444-4444-8444-444444444444") (net "GND"))')
+
+
+def loosened(final: Path) -> None:
+    project = json.loads((final / check.PROJECT).read_text(encoding="utf-8"))
+    severities = project["board"]["design_settings"]["rule_severities"]
+    for name in severities:
+        severities[name] = "ignore"
+    project["board"]["design_settings"]["rules"]["min_clearance"] = 0.0
+    (final / check.PROJECT).write_text(json.dumps(project), encoding="utf-8")
+    (final / check.RULES).write_text("(version 1)\n(rule none (constraint clearance (min 0mm)))\n", encoding="utf-8")
 
 
 def main(folder: Path) -> int:
@@ -145,6 +174,14 @@ def main(folder: Path) -> int:
         got = {reason.split(":")[0] for reason in check.check(folder / "given", final)["broken"]}
         if not (must <= got <= must | may):
             failed.append(f"{name}: expected {sorted(must)}, got {sorted(got)}")
+    loose = folder / "loose" / "final"
+    shutil.copytree(folder / "given", loose)
+    root = write_layer.load(loose / check.BOARD)
+    add(SHORT)(root)
+    write_layer.save(root, loose / check.BOARD)
+    loosened(loose)
+    if "DRC" not in {r.split(":")[0] for r in check.check(folder / "given", loose)["broken"]}:
+        failed.append("a run's own rules let a short pass")
     saved = folder / "saved" / "final"
     shutil.copytree(folder / "given", saved)
     subprocess.run(["kicad-cli", "pcb", "upgrade", "--force", str(saved / check.BOARD)], check=True, capture_output=True)
@@ -153,7 +190,7 @@ def main(folder: Path) -> int:
     (saved / check.BOARD).unlink()
     if not check.check(folder / "given", saved)["broken"]:
         failed.append("a missing board held every condition")
-    print("\n".join(failed) or f"all {len(CASES) + 2} expectations hold")
+    print("\n".join(failed) or f"all {len(CASES) + 3} expectations hold")
     return 1 if failed else 0
 
 
