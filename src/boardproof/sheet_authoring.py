@@ -810,7 +810,6 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         tail = [i for i, c in enumerate(parent_root.children) if not c.is_atom and c.name in ("sheet_instances", "embedded_fonts", "symbol_instances")]
         parent_root.children.insert(tail[0] if tail else len(parent_root.children), node)
 
-    base = tree.project_dir
     extra = [p["file"] for p in plans]
     before_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-before-"))
     staged_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-staged-"))

@@ -588,7 +588,6 @@ def _is_label(text: str) -> bool:
 
 def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> dict[str, Any]:
     """Save the changed files into a scratch copy and measure it against a scratch copy of the original."""
-    base = tree.project_dir
     before_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-pins-before-"))
     staged_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-pins-staged-"))
     try:
