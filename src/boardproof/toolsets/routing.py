@@ -2146,6 +2146,7 @@ def suggest_placement_fixes_for_congestion(
         return _incomplete(f"could not read the board's pad nets: {exc}")
 
     suggestions: list[dict] = []
+    unplaced = sorted(net for net in blocking_by_net if not positions_by_net.get(net))  # skipped below (issue 836)
     for failing_net, blockers in blocking_by_net.items():
         failing_positions = positions_by_net.get(failing_net, [])
         if not failing_positions:
@@ -2194,6 +2195,7 @@ def suggest_placement_fixes_for_congestion(
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
+        **({"failing_nets_without_footprint": unplaced} if unplaced else {}),
         "note": (
             "Diagnostic only -- does not move anything itself. Apply via place_footprints "
             "(pass the target's real current rotation explicitly, see archived backlog P3-08) and "

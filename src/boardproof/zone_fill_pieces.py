@@ -60,6 +60,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
     reasons: list[str] = []
     polys: dict[tuple[str, str], list] = {}
     zone_nets: set[str] = set()
+    netless = sum(not geo.keepout and not geo.net for _node, geo in zones) if nets is None else 0  # named below (issue 836)
     for node, geo in zones:
         if geo.keepout or not geo.net:
             continue
@@ -163,7 +164,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         reasons.append(f"pads whose copper there is not known exactly (an outline, a second drill) may touch a piece: {sorted(unclear)}")
 
     status = ("incomplete" if reasons else "nothing_checked") if not pieces else ("incomplete" if reasons else "listed")
-    return {
+    result = {
         "status": status,
         **output_detail.capped("pieces", pieces, detail, "island"),
         "totals": totals,
@@ -171,7 +172,10 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
         "summary": {"pieces": len(pieces), "islands": sum(1 for p in pieces if p["island"]),
-                    "coverage_complete": not reasons and bool(pieces)},
+                    "coverage_complete": not reasons and bool(pieces) and not netless},
         "not_checked": NOT_CHECKED,
         "note": "Read-only; the figures are as of the last fill (stored filled_polygon). Not a verdict on the board and not verify_board.",
     }
+    if netless:
+        result["zones_without_net_not_listed"] = netless
+    return result

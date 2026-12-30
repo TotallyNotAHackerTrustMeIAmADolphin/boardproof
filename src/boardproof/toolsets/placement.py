@@ -1271,7 +1271,9 @@ def build(mcp: MCPServer) -> list[str]:
         target_refs = list(dict.fromkeys(refs)) if refs is not None else [p.reference for p in parts if p.reference]
         # without refs the footprints with no reference go in too, so that a test point among them is named
         target_refs, left = _split_test_points(root, target_refs if refs is not None else [p.reference for p in parts])
+        unreferenced = 0  # footprints without a reference cannot be asked for, so they are counted (issue 836)
         if refs is None:
+            unreferenced = sum(not r for r in target_refs)
             target_refs = [r for r in dict.fromkeys(target_refs) if r]
         if left and not target_refs:
             return {**frame, **_too_few(left, "there is no footprint to place")}
@@ -1344,6 +1346,7 @@ def build(mcp: MCPServer) -> list[str]:
             "proposed_positions": {ref: {"x": x, "y": y, "rotation": r} for ref, (x, y, r) in proposed.items()},
             "locked_skipped": locked_skipped,
             **left,
+            **({"without_reference_not_placed": unreferenced} if unreferenced else {}),
             "not_measured": sorted(not_measured),
             "inside_outline": outline is not None,
             "region_mm": [round(v, 6) for v in region] if outline is not None else None,
