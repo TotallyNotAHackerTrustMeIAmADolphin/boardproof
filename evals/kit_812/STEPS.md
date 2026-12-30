@@ -62,7 +62,8 @@ python3 evals/kit_812/page.py build /tmp/p812-out /tmp/p812/*
 
 `pictures.py` leaves the GND pour out, so a board that joins GND by it looks unrouted. `pour.py` draws it into the
 built page, the same for every board and for the board before, and marks the GND pads (it says how, how far it is
-from the real pour is only measured where the board is at hand, and it refuses what it cannot tell):
+from the real pour is only measured where the board is at hand, and it refuses a board where it cannot place a moved part or name the net of a piece of back copper. It
+takes pads and pour settings from the given board, also for a part that `check.json` calls changed):
 
 `.venv/bin/python evals/kit_812/pour.py <a folder build.py wrote> <folder of the run folders> <page.html> <new page.html>`
 
