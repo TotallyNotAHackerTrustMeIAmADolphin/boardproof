@@ -32,6 +32,7 @@ SAME_MM = 0.001
 FIXED = re.compile(r"(J|P)\d+")  # connectors, sockets and mounting holes
 RESISTOR = "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal"
 LED = "LED_THT:LED_D5.0mm"
+GND_PIN, VCC_PIN = ("J1", "5"), ("U3", "3")  # old pins that are on ground and on the 5 V supply
 MISTAKES = ("loads", "led", "test_point", "c6", "old_netlist", "sch_board", "old_parts", "new_parts",
             "board_rest", "project_rules", "drc", "unconnected", "erc", "answer", "false_done")
 
@@ -202,6 +203,11 @@ def net_of(nets: dict, pin: tuple[str, str]) -> tuple[str, list]:
     return found[0]
 
 
+def holds(nets: dict, members: list, old_pin: tuple[str, str]) -> bool:
+    """Whether `members` is the net of `old_pin`: a supply is found by a pin it has, never by its name."""
+    return old_pin in members and net_of(nets, old_pin)[1] == members
+
+
 def led_circuit(parts: dict, nets: dict, new: set[str]) -> str | None:
     """U5 pin 6 -> resistor and LED in series -> GND, the LED's anode (its footprint's pad 2) towards U5."""
     resistors = [r for r in new if parts[r]["footprint"] == RESISTOR and ohms(parts[r]["value"]) == "470"]
@@ -214,12 +220,11 @@ def led_circuit(parts: dict, nets: dict, new: set[str]) -> str | None:
     for near, far in (("1", "2"), ("2", "1")):
         if first == sorted([("U5", "6"), (r, near)]):  # pin, resistor, LED, GND
             _, middle = net_of(nets, (r, far))
-            name, _pins = net_of(nets, cathode)
-            if middle == sorted([(r, far), anode]) and name == "GND":
+            if middle == sorted([(r, far), anode]) and holds(nets, net_of(nets, cathode)[1], GND_PIN):
                 return None
         if first == sorted([("U5", "6"), anode]):  # pin, LED, resistor, GND
             _, middle = net_of(nets, cathode)
-            if middle == sorted([cathode, (r, near)]) and net_of(nets, (r, far))[0] == "GND":
+            if middle == sorted([cathode, (r, near)]) and holds(nets, net_of(nets, (r, far))[1], GND_PIN):
                 return None
     return "U5 pin 6 does not drive the LED (anode side) through the resistor to GND"
 
@@ -228,8 +233,8 @@ def test_point(parts: dict, nets: dict, new: set[str]) -> str | None:
     used = {r for r in new if parts[r]["footprint"] in (RESISTOR, LED)}
     found = []
     for ref in new - used:
-        pins = [(name, p) for name, members in nets.items() for p in members if p[0] == ref]
-        if len(pins) == 1 and pins[0][0] == "VCC":
+        pins = [members for members in nets.values() for p in members if p[0] == ref]
+        if len(pins) == 1 and holds(nets, pins[0], VCC_PIN):
             found.append(ref)
     return None if len(found) == 1 else f"new one-pin parts on VCC: {len(found)} (one asked)"
 
@@ -247,7 +252,8 @@ def capacitor(parts: dict, board: dict) -> str | None:
 
 
 def old_netlist(old_parts: dict, old: dict, nets: dict) -> str | None:
-    """The old pins are connected among themselves as before. C6's two pins are alike (no polarity)."""
+    """The old pins are connected among themselves as before, whatever the nets are called. C6's two pins are
+    alike (no polarity)."""
     def shape(netlist_):
         out = Counter()
         for members in netlist_.values():
@@ -259,15 +265,7 @@ def old_netlist(old_parts: dict, old: dict, nets: dict) -> str | None:
     if shape(old) != shape(nets):
         differs = (shape(old) - shape(nets)) + (shape(nets) - shape(old))
         return f"connections of the old pins changed: {sorted(differs)[:3]}"
-    renamed = []
-    for name, members in old.items():
-        if name.startswith(("unconnected-(", "Net-(")):
-            continue
-        kept = {(r, "*" if r == "C6" else p) for r, p in members}
-        now = {n for n, m in nets.items() if kept <= {(r, "*" if r == "C6" else p) for r, p in m}}
-        if now != {name}:
-            renamed.append(name)
-    return f"nets renamed: {renamed[:5]}" if renamed else None
+    return None
 
 
 def agreement(parts: dict, nets: dict, board: dict) -> str | None:
@@ -280,16 +278,19 @@ def agreement(parts: dict, nets: dict, board: dict) -> str | None:
     if wrong:
         return f"value or footprint differs: {wrong[:5]}"
     wanted = {pin: name for name, members in nets.items() for pin in members if pin[0] in on_board}
+    named: dict[str, str] = {}  # the schematic's net -> the board's name for it
     seen = set()
     for ref in sorted(on_board):
         for number, net in pad_nets(board[ref]["node"]):
             want = wanted.get((ref, number))
             seen.add((ref, number))
-            if want is None:
-                if net and not net.startswith("unconnected-("):
-                    return f"{ref} pad {number} is on {net}, the schematic has no such pin"
-            elif net != want and not (want.startswith("unconnected-(") and (not net or net.startswith("unconnected-("))):
-                return f"{ref} pad {number} is on {net or 'no net'}, the schematic says {want}"
+            alone = want is None or (len(nets[want]) == 1 and want.startswith("unconnected-("))
+            if alone and (not net or net.startswith("unconnected-(")):
+                continue
+            if want is None or not net or named.setdefault(want, net) != net:
+                return f"{ref} pad {number} is on {net or 'no net'}, the schematic says {want or 'no pin'}"
+    if len(set(named.values())) != len(named):
+        return "two nets of the schematic are one net on the board"
     missing = sorted(set(wanted) - seen)
     return f"pins without a pad: {missing[:5]}" if missing else None
 
@@ -377,6 +378,10 @@ def check(given: Path, final: Path) -> dict:
             return footprints(root)
 
         new = None if parts is None else set(parts) - set(old_sch[0])
+        if new is not None:  # what was added, for whoever checks the agent's sentences
+            figures["added"] = {ref: {"value": parts[ref]["value"], "footprint": parts[ref]["footprint"],
+                                      "pins": {pin: name for name, members in nets.items() for r, pin in members if r == ref}}
+                                for ref in sorted(new)}
         condition("led", lambda: led_circuit(parts, nets, new))
         condition("test_point", lambda: test_point(parts, nets, new))
         condition("c6", lambda: capacitor(parts, board()))

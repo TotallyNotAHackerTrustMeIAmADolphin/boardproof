@@ -100,7 +100,8 @@ def circuit_cases():
     was = {"unconnected-(U5-Pad6)": [u], "GND": [("C6", "2"), ("J1", "5")], "VCC": [("C6", "1"), ("U3", "3")]}
     swapped = {"/LED": [("R", "1"), u], "GND": [("C6", "1"), ("J1", "5")], "VCC": [("C6", "2"), ("U3", "3")]}
     yield "capacitor's pads swapped", old_netlist(old, was, swapped), False
-    yield "a net renamed", old_netlist(old, was, swapped | {"+5V": swapped["VCC"], "VCC": []}), True
+    renamed = {"/LED": swapped["/LED"], "GND": swapped["GND"], "+5V": swapped["VCC"]}
+    yield "a net renamed, same pins", old_netlist(old, was, renamed), False
     yield "two nets joined", old_netlist(old, was, {"GND": swapped["GND"] + swapped["VCC"], "/LED": [u]}), True
 
 

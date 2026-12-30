@@ -35,7 +35,7 @@ PRIVATE = Path("/tmp/kit814")  # given project, transcript, results: /tmp is emp
 DEMOS = "/usr/share/kicad/demos"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
-LIMIT_S = 3600
+LIMIT_S = 3600  # the trials' limit; before the counted runs: the longer finished trial plus half, 5400 at most
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
 SERVER_TOOLS = {"A": "", "B": ",mcp__plugin_boardproof_boardproof"}
 PASSED_ON = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
@@ -275,7 +275,7 @@ def main() -> int:
     prompt = PROBE if args.probe else (KIT / "prompt.md").read_text(encoding="utf-8")
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
     meta = {"group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
-            "server_commit": SERVER_COMMIT, "model": MODEL, "effort": EFFORT, "given_sha256": fingerprint(given),
+            "server_commit": SERVER_COMMIT, "model": MODEL, "limit_s": LIMIT_S, "effort": EFFORT, "given_sha256": fingerprint(given),
             "certificates_ok": lookup.returncode == 0,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     (private / "prompt.txt").write_text(prompt, encoding="utf-8")
