@@ -399,6 +399,3 @@ def test_add_wires_without_specs_in_dry_run_says_it_would_add_nothing(work):
     result = _tools()["add_wires"](str(sheet), [], dry_run=True)
     assert result["status"] == "ok" and result["written"] is False and result["would_add"] == {"wires": 0, "segments": 0}
     assert "nets" not in result and _snapshot(folder) == before
-
-
-# ---------------------------------------------------------------- unknown or unproven means "sheet" (delta review N1)
