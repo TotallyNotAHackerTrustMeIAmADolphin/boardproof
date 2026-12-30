@@ -386,7 +386,7 @@ def test_more_dots_than_folders_refuse_the_write(mid, tools):
 def test_the_stub_proof_reads_the_same_copy(mid, tools, monkeypatch):
     calls: list[Path] = []
     real = sheet_tree.copy_as_kicad_reads
-    monkeypatch.setattr(sheet_tree, "copy_as_kicad_reads", lambda sheet, *rest: calls.append(Path(sheet)) or real(sheet, *rest))
+    monkeypatch.setattr(sheet_tree, "copy_as_kicad_reads", lambda sheet, *rest, **named: calls.append(Path(sheet)) or real(sheet, *rest, **named))
     x, y = _pins(tools, mid, "R3")[0]
     result = _ok(tools["add_labels"](str(mid), [{"kind": "label", "text": "SIG", "x": x, "y": y, "snap": False}]))
     assert len(result["stubs"]) == 1

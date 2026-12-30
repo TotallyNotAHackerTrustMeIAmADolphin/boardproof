@@ -4325,3 +4325,17 @@ function = "test_a_sheet_that_changed_after_it_was_read_is_not_remembered_as_rea
 kind = "write_unchecked"
 code = '''_kicad_faults.write_unchecked(saved, root)'''
 note = "Issue 821: an editor's save that names a sheet file that is not there; our save refuses a missing sub-sheet."
+
+[[commit]]
+file = "toolsets/schematic.py"
+function = "_netlist_census"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(sheet.with_suffix('.kicad_pro'), root.with_suffix('.kicad_pro'))'''
+note = "Issue 824: copies the .kicad_pro INTO a TemporaryDirectory beside the sheet copies of sheet_tree.copy_as_kicad_reads, so kicad-cli reads the further top-level sheets there; the project is only read."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "_top_unloadable"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(top, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
+note = "Issue 824: a further top-level sheet our parser reads and KiCad does not load; a save refuses to write it."
