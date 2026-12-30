@@ -439,10 +439,13 @@ def test_a_sync_on_a_linked_parent_sheet_reads_the_copy_by_its_project_name(_tem
             "pins": [{"name": "A", "direction": "input"}]}
     assert _tools()["add_sheet_symbols"](str(child), [spec], root_sch=str(project))["status"] == "ok"
     shutil.copyfile(project.parent / "leaf.kicad_sch", tmp_path / "leaf.kept")
+    label = [{"kind": "hier", "text": "B", "shape": "input", "x": 50.8, "y": 50.8}]
+    assert _tools()["add_labels"](str(project.parent / "leaf.kicad_sch"), label)["status"] == "ok"
+    shutil.copyfile(project.parent / "leaf.kicad_sch", tmp_path / "leaf.kept")
     _folder_link(project)
     shutil.copyfile(tmp_path / "leaf.kept", project.parent / "sub" / "leaf.kicad_sch")  # the child's sheets lie beside its name
     done = _tools()["sync_sheet_pins"](str(project.parent / "sub" / CHILD), root_sch=str(project), dry_run=True)
-    assert done.get("status") == "ok", done
+    assert done.get("status") == "ok" and done["added"], done
 
 
 def test_the_renamed_copy_that_tells_shared_references_apart_reads_a_linked_project(linked):
