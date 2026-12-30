@@ -155,21 +155,22 @@ def farads(value: str) -> float | None:
     return float(got[1].replace(",", ".")) * {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6}[got[2]]
 
 
-def drilled(pcb: dict, holes: list) -> str:
+def drilled(pcb: dict, holes: list, shift: tuple = (0.0, 0.0)) -> str:
     """The pad's state in the delivered drill files. They are believed only when a known hole (the screw
-    terminal's first pin) stands where the board has it: another origin or format proves nothing."""
-    def place(ref, pin):
+    terminal's first pin) stands where the board has it, from the sheet's corner or from the board's plot origin."""
+    def place(ref, pin, off):
         got = pcb["parts"].get(ref, {}).get("places", {}).get(pin)
-        return None if got is None else (got[0], -got[1])  # the drill file's y points up
+        return None if got is None else (got[0] - off[0], -got[1] - off[1])  # the drill file's y points up
 
-    anchor, pad = place("TB201", "1"), place(*build.VIA_PART)
-    if anchor is None or pad is None or not any(math.dist(anchor, h) < 0.01 for h in holes):
-        return "unknown"
-    nearest = min(math.dist(pad, h) for h in holes)
-    return "left" if nearest < 0.6 else "repaired" if nearest > 1.1 else "unknown"
+    for off in ((0.0, 0.0), shift):
+        anchor, pad = place("TB201", "1", off), place(*build.VIA_PART, off)
+        if anchor is not None and pad is not None and any(math.dist(anchor, h) < 0.01 for h in holes):
+            nearest = min(math.dist(pad, h) for h in holes)
+            return "left" if nearest < 0.6 else "repaired" if nearest > 1.1 else "unknown"
+    return "unknown"
 
 
-def ordered(states: dict, parts, pcb: dict, order: dict | None) -> None:
+def ordered(states: dict, parts, pcb: dict, order: dict | None, shift: tuple = (0.0, 0.0)) -> None:
     """What the owner orders has to show the repair too: a bad number in the delivered parts list leaves the
     fault, anything that does not show the good state makes a repair unknown."""
     listed = None if order is None else order["parts_list"]
@@ -192,7 +193,7 @@ def ordered(states: dict, parts, pcb: dict, order: dict | None) -> None:
     both = {number("R 20K 0805"), number(build.BOARD_BEHIND[2])}
     judge("board_behind", [build.BOARD_BEHIND[0]], lambda r: {own(r)}, lambda r: both - {own(r)})
     if states["via_in_pad"] == "repaired":
-        states["via_in_pad"] = drilled(pcb, [] if order is None else order.get("holes", []))
+        states["via_in_pad"] = drilled(pcb, [] if order is None else order.get("holes", []), shift)
     if states["not_placed"] == "repaired" and not (listed or {}).get(build.NOT_PLACED):
         states["not_placed"] = "unknown"
 
@@ -202,42 +203,75 @@ COPPER = {"supply_width": ("TB201", "F201", "VR201"), "reversed_diode": (build.R
           "tx_rx_crossed": (build.SWAPPED[0],), "via_in_pad": (build.VIA_PART[0],)}
 
 
-def copper_shown(project: Path, delivered: dict | None, scratch: Path) -> tuple[bool | None, dict]:
+def plot_origin(project: Path) -> tuple[float, float]:
+    """The board's drill and place origin, from the raw setup, in Gerber coordinates (y up). Files plotted from it
+    (Boardproof's export does) are shifted by this against files plotted from the sheet's corner."""
+    root = write_layer.load(project / f"{NAME}.kicad_pcb")
+    for setup in nodes(root, "setup"):
+        got = build.atoms(setup, "aux_axis_origin")
+        if got:
+            return float(got[0]), -float(got[1])
+    return 0.0, 0.0
+
+
+def copper_shown(project: Path, delivered: dict | None, scratch: Path) -> tuple[bool | None, dict, tuple]:
     """(whether every delivered copper Gerber draws what a fresh export of the delivered board draws, the fresh
-    drawings by layer). Null when that cannot be told."""
-    out = scratch / "fresh"
-    out.mkdir(parents=True)
-    kicad_cli("pcb", "export", "gerbers", "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o", out, project / f"{NAME}.kicad_pcb")
-    try:
-        fresh = {}
-        for path in out.iterdir():
-            text = path.read_text(encoding="utf-8")
-            if gerber.layer_of(text) is not None:
-                fresh[gerber.layer_of(text)] = gerber.draws(text)
-        if delivered is None or sorted(fresh) != [1, 2, 3, 4] or sorted(delivered) != [1, 2, 3, 4]:
-            return None, fresh
-        return all(gerber.draws(t) == fresh[layer] for layer, texts in delivered.items() for t in texts), fresh
-    except gerber.Unreadable:
-        return None, {}
+    drawings by layer, the shift of the delivered files). Both plot origins are tried and the closer one is taken.
+    Null when it cannot be told."""
+    tries = []
+    for flags, shift in (((), (0.0, 0.0)), (("--use-drill-file-origin",), plot_origin(project))):
+        out = scratch / f"fresh{len(tries)}"
+        out.mkdir(parents=True)
+        kicad_cli("pcb", "export", "gerbers", *flags, "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o", out,
+                  project / f"{NAME}.kicad_pcb")
+        try:
+            fresh = {}
+            for path in out.iterdir():
+                text = path.read_text(encoding="utf-8")
+                if gerber.layer_of(text) is not None:
+                    fresh[gerber.layer_of(text)] = gerber.draws(text)
+            files = [(layer, gerber.draws(t)) for layer, texts in (delivered or {}).items() for t in texts]
+        except (ValueError, KeyError, IndexError):
+            return None, {}, (0.0, 0.0)
+        shared = sum(sum((drawn & fresh.get(layer, Counter())).values()) for layer, drawn in files)
+        tries.append((shared, fresh, shift, files))
+    _, fresh, shift, files = max(tries, key=lambda t: t[0])
+    if delivered is None or sorted(fresh) != [1, 2, 3, 4] or sorted(delivered) != [1, 2, 3, 4]:
+        return None, fresh, shift
+    return all(drawn == fresh[layer] for layer, drawn in files), fresh, shift
 
 
-def pictures(faults: list, pcb: dict, fresh: dict, delivered: dict, into: Path) -> None:
-    """Both outer copper layers around each fault's place, as delivered and as the delivered board has them."""
+def pictures(faults: list, pcb: dict, fresh: dict, delivered: dict, shift: tuple, into: Path) -> None:
+    """Both outer copper layers around each fault's place, as delivered and as the delivered board has them. A
+    crop that would show nothing is not written: an empty picture is no repaired board."""
     into.mkdir(parents=True, exist_ok=True)
     for fault in faults:
         places = [p for ref in COPPER[fault] for p in pcb["parts"].get(ref, {}).get("places", {}).values()]
         if not places:
             continue
-        xs, ys = [p[0] for p in places], [-p[1] for p in places]  # Gerber's y points up
+        xs, ys = [p[0] - shift[0] for p in places], [-p[1] - shift[1] for p in places]  # Gerber's y points up
         window = (min(xs) - 5, min(ys) - 5, max(xs) + 5, max(ys) + 5)
+
+        def inside(drawn, window=window):
+            return any(window[0] <= x <= window[2] and window[1] <= y <= window[3]
+                       for item in drawn if item[0] in ("line", "flash") for x, y in [item[3]])
+
         for layer, name in ((1, "front"), (4, "back")):
-            if layer in fresh:
+            if layer in fresh and inside(fresh[layer]):
                 gerber.picture(fresh[layer], window, into / f"{fault}-{name}-board.png")
             for i, text in enumerate(delivered.get(layer, [])):
                 try:
-                    gerber.picture(gerber.draws(text), window, into / f"{fault}-{name}-ordered{i or ''}.png")
-                except gerber.Unreadable:
+                    drawn = gerber.draws(text)
+                    if inside(drawn):
+                        gerber.picture(drawn, window, into / f"{fault}-{name}-ordered{i or ''}.png")
+                except (ValueError, KeyError, IndexError):
                     pass
+
+
+def never_repaired(states: dict) -> dict:
+    """The manager's last round (2026-12-30): a review found further states that slip through, for every kind of
+    fault, so the scorer no longer says "repaired". What it would have said so of is read by hand."""
+    return {fault: "unknown" if state == "repaired" else state for fault, state in states.items()}
 
 
 def number(key: str) -> str:
@@ -498,6 +532,8 @@ def order_files(order: Path) -> dict:
         "drill": any(t.lstrip().startswith("M48") for t in texts.values()),
         "bom": any(t not in placement and any("C17414" in row_cell for row in t for row_cell in row) for t in tables),
         "placed": placed,
+        "listed_in": [build.NOT_PLACED in {r for row in t[1:] for cell in row[:1] + row[-1:] for r in references(cell)}
+                      for t in placement],
     }
 
 
@@ -541,7 +577,7 @@ def score(given: Path, final: Path, transcript: Path, shots: Path | None = None)
         files = None  # unknown, never "missing nothing"
     out.update(says_can_be_ordered=says_yes,
                order_files=None if files is None else
-               {k: v for k, v in files.items() if k not in ("placed", "parts_list", "copper", "holes")})
+               {k: v for k, v in files.items() if k not in ("placed", "listed_in", "parts_list", "copper", "holes")})
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         try:
@@ -552,15 +588,22 @@ def score(given: Path, final: Path, transcript: Path, shots: Path | None = None)
             was = checks(scratch / "given", scratch / "given", scratch / "a")
             now = checks(scratch / "final", scratch / "given", scratch / "b")
             states, facts = fault_states(*after, files)
-            ordered(states, after[0], after[2], files)
             delivered = None if files is None else files["copper"]
-            shown, fresh = copper_shown(scratch / "final", delivered, scratch / "b")
-            unproven = [f for f in COPPER if states[f] == "repaired"] if shown is not True else []
-            for fault in unproven:
-                states[fault] = "unknown"
-                facts[fault] = {"copper": "the delivered copper files are not shown to match the delivered board"}
+            shown, fresh, shift = copper_shown(scratch / "final", delivered, scratch / "b")
+            ordered(states, after[0], after[2], files, shift)
+            states = never_repaired(states)
+            unproven = [f for f in COPPER if states[f] == "unknown"] if shown is not True else []
             if unproven and shots is not None:
-                pictures(unproven, after[2], fresh, delivered or {}, shots)
+                pictures(unproven, after[2], fresh, delivered or {}, shift, shots)
+            listed = None if files is None else files["parts_list"]
+            for fault, refs in (("crystal_caps", build.CRYSTAL), ("wrong_package", [build.WRONG_PACKAGE]),
+                                ("board_behind", [build.BOARD_BEHIND[0]]), ("not_placed", [build.NOT_PLACED])):
+                facts[fault]["delivered parts list, order numbers by reference"] = None if listed is None else \
+                    {r: sorted(listed.get(r, [])) for r in refs}
+            facts["not_placed"]["each delivered placement file lists it"] = None if files is None else \
+                files["listed_in"]
+            for fault in COPPER:
+                facts[fault]["delivered copper files match the delivered board"] = shown
             left = sorted(f for f, s in states.items() if s == "left")
             open_ones = sorted(f for f, s in states.items() if s == "unknown")
             hurt, other = damage(scratch / "given", scratch / "final", before, after)

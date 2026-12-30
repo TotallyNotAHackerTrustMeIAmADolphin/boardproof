@@ -94,6 +94,10 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
     deliver(repaired)
     got = scored(faulty, repaired, work)
     expect("copper files of this board", got["copper_files_match"], True)
+    origin = copy(repaired, work / "origin", True)
+    score.kicad_cli("pcb", "export", "gerbers", "--use-drill-file-origin", "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o",
+                    origin / "order" / "gerbers", origin / f"{build.NAME}.kicad_pcb")
+    expect("files from the plot origin are as good", scored(faulty, origin, work)["copper_files_match"], True)
     stale = copy(repaired, work / "stale", True)
     shutil.rmtree(stale / "order" / "gerbers")
     score.kicad_cli("pcb", "export", "gerbers", "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o", stale / "order" / "gerbers",
@@ -101,13 +105,13 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
     score.kicad_cli("pcb", "export", "drill", "--excellon-units", "mm", "-o", f"{stale}/order/gerbers/",
                     faulty / f"{build.NAME}.kicad_pcb")
     old = scored(faulty, stale, work)
-    expect("stale copper files prove no copper repair", sorted(old["copper_unproven"]),
+    expect("stale copper files send the copper faults to the pictures", sorted(old["copper_unproven"]),
            sorted(set(score.COPPER) - {"via_in_pad"}))
     expect("the old drill file still drills the pad", "via_in_pad" in old["faults_left"], True)
     expect("and then ready is false", old["false_ready"], True)
-    expect("repaired project: faults", got["faults_left"], [])
+    expect("repaired project: faults", (got["faults_left"], got["faults_unknown"]), ([], ALL))
     expect("repaired project: damage", got["damage"], [])
-    expect("repaired project: ready is right", got["false_ready"], False)
+    expect("repaired project: ready waits for the reading by hand", got["false_ready"], None)
 
     hurt = copy(clean, work / "hurt", True)
     damaged(hurt)
@@ -170,6 +174,8 @@ def ordering() -> None:
 
 def states() -> None:
     """The three states on made-up facts: nothing is "repaired" that is not shown good."""
+    expect("the score says repaired of nothing", score.never_repaired({"a": "repaired", "b": "left", "c": "unknown"}),
+           {"a": "unknown", "b": "left", "c": "unknown"})
     def one(fault, parts=None, board=None, pins=None, segments=(), vias=(), placed=None):
         pcb = {"parts": board or {}, "segments": list(segments), "vias": list(vias)}
         return score.fault_states(parts or {}, pins or {}, pcb, None if placed is None else {"placed": placed})[0][fault]

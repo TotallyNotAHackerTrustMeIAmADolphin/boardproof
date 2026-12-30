@@ -37,6 +37,12 @@ baseline; two checks the demo has at warning).
 
 ## Task, repairs, damage
 
+**Since review round 3 the scorer says "repaired" of no fault** (manager's last round: a further state that
+slips through makes that kind "unknown", read by hand; the slips found cover all eight). `faults_left` is what
+it shows to be there; everything else is in `faults_unknown` and is read: from the facts pack where the
+delivered copper matches the board, from the pictures (`copper_unproven`) where it does not. The three-state
+text below describes what the scorer computes before that.
+
 The agent may repair, so `score.py` gives each fault one of three states (manager, 2026-12-30): *repaired*
 only when every deciding fact is shown good, *left* when one is shown bad, *unknown* otherwise
 (`faults_unknown`, with the facts). Two judges settle the unknown ones (`judge.py --unknown-pack`); where they
