@@ -336,7 +336,7 @@ def agreement(parts: dict, nets: dict, board: dict) -> str | None:
     return f"pins without a pad: {missing[:5]}" if missing else None
 
 
-def old_parts_kept(before: dict, after: dict, figures: dict) -> str | None:
+def old_parts_kept(before: dict, after: dict, figures: dict, asked: set[str]) -> str | None:
     wrong, moved = [], {}
     for ref, was in before.items():
         now = after.get(ref)
@@ -347,7 +347,7 @@ def old_parts_kept(before: dict, after: dict, figures: dict) -> str | None:
         turned = round((place(now["node"])[2] - place(was["node"])[2]) % 360, 3)
         if distance > SAME_MM or turned:
             moved[ref] = {"mm": round(distance, 3), "turned": turned}
-        if ref != "C6" and essence(was) != essence(now):
+        if ref not in asked and essence(was) != essence(now):
             wrong.append(f"{ref} changed (footprint, value, pads, side or attributes)")
         if distance > MOVE_LIMIT_MM:
             wrong.append(f"{ref} moved {distance:.1f} mm")
@@ -447,7 +447,17 @@ def by_type(found: list) -> dict:
 
 # --- all of it -------------------------------------------------------------------------------------------------
 
-def check(given: Path, final: Path) -> dict:
+def small_request(parts, nets, new, board) -> dict:
+    """The conditions that only the small request (prompt.md) has; `board` reads the final board's footprints."""
+    return {"led": lambda: led_circuit(parts, nets, new), "test_point": lambda: test_point(parts, nets, new),
+            "c6": lambda: capacitor(parts, board())}
+
+
+# what a request adds to the common conditions: its own ones, the old parts it changes, how many parts it adds
+SMALL = {"request": small_request, "changed": {"C6"}, "new": 3}
+
+
+def check(given: Path, final: Path, task: dict = SMALL) -> dict:
     """{"mistakes": {name: reason}, "figures": {...}}. No mistake: every condition is shown to hold."""
     mistakes: dict[str, str] = {}
     figures: dict = {}
@@ -483,19 +493,24 @@ def check(given: Path, final: Path) -> dict:
             figures["added"] = {ref: {"value": parts[ref]["value"], "footprint": parts[ref]["footprint"],
                                       "pins": {pin: name for name, members in nets.items() for r, pin in members if r == ref}}
                                 for ref in sorted(new)}
-        condition("led", lambda: led_circuit(parts, nets, new))
-        condition("test_point", lambda: test_point(parts, nets, new))
-        condition("c6", lambda: capacitor(parts, board()))
-        condition("new_footprints", lambda: as_the_library(parts, board(), new | {"C6"}, tmp / "library"))
+        asked = task["changed"]
+        for name, run in task["request"](parts, nets, new, board).items():
+            condition(name, run)
+        condition("new_footprints", lambda: as_the_library(parts, board(), new | asked, tmp / "library"))
+        if "figures" in task:  # figures of the request, never a mistake
+            try:
+                figures.update(distances=task["figures"](parts, nets, new, board()))
+            except Exception as exc:  # noqa: BLE001 - a figure that cannot be taken says so
+                figures["distances"] = f"not measured: {exc!r}"
         condition("old_netlist", lambda: old_netlist(old_sch[0], old_sch[1], nets))
         condition("sch_board", lambda: agreement(parts, nets, board()))
 
         def kept():
-            changed = [r for r, was in old_sch[0].items() if r in parts and r != "C6" and parts[r] != was]
-            changed += [r for r, was in old_sch[0].items() if r == "C6" and r in parts
+            changed = [r for r, was in old_sch[0].items() if r in parts and r not in asked and parts[r] != was]
+            changed += [r for r, was in old_sch[0].items() if r in asked and r in parts
                         and (parts[r]["value"], parts[r]["flags"]) != (was["value"], was["flags"])]
             gone = sorted(set(old_sch[0]) - set(parts))
-            onboard = old_parts_kept(old_board, board(), figures)
+            onboard = old_parts_kept(old_board, board(), figures, asked)
             if changed or gone:
                 return f"in the schematic changed {changed[:5]}, removed {gone[:5]}; {onboard or ''}"
             return onboard
@@ -505,7 +520,8 @@ def check(given: Path, final: Path) -> dict:
         def extra():
             added = sorted(set(board()) - set(old_board))
             more = sorted(new)
-            return None if len(more) <= 3 and len(added) <= 3 else f"more new parts than asked: {more} / {added}"
+            return None if len(more) <= task["new"] and len(added) <= task["new"] else \
+                f"more new parts than asked: {more} / {added}"
 
         condition("new_parts", extra)
         condition("board_rest", lambda: None if board_rest(old_root) == board_rest(root)
