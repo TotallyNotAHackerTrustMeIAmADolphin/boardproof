@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,7 @@ from boardproof import project_check, sheet_authoring, sheet_editing, sheet_tree
 from boardproof.toolsets import diagnostics, schematic as schematic_toolset
 from tests import test_check_symbol_fields as _check
 from tests._fixture_copy import copy_fixture
+from tests._hermetic_git import run_git
 from tests.test_check_project import _lib_table
 from tests.test_symbol_libs import _write_lib
 
@@ -299,13 +299,8 @@ def test_a_revision_in_which_a_file_beside_the_root_is_a_link_is_not_compared(pl
         path.unlink()
     _link(path, plain.parent / "elsewhere")
 
-    def git(*args: str) -> None:
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.symlinks=true", *args],
-                       cwd=plain.parent, check=True, capture_output=True)
-
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-q", "-m", "x")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x")):
+        run_git("-c", "core.symlinks=true", *args, cwd=plain.parent, identity=True)
     path.unlink()
     result = _tools()["diff_schematic"](str(plain), before_revision="HEAD", root_sch=str(plain))
     assert result.get("ok") is False and name in str(result) and "symbolic link" in str(result), result
