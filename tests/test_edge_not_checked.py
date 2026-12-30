@@ -93,6 +93,16 @@ def test_a_failing_area_reader_is_not_a_check(tmp_path, monkeypatch):
     _assert_not_checked(pcb, "boom")
 
 
+def test_a_corner_radius_inside_a_footprint_is_not_passed(tmp_path):
+    pcb = _board(tmp_path, _loop(A, B, C, D))
+    root = write_layer.load(pcb)
+    footprint = next(c for c in root.children if not c.is_atom and c.name == "footprint")
+    footprint.append(parse_string('(fp_rect (start -1 -1) (end 1 1) (radius 0.8) (stroke (width 0.05) (type solid))'
+                                  ' (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000098"))'))
+    write_layer.save(root, pcb)
+    _assert_not_checked(pcb, "corner radius")
+
+
 def test_the_other_checks_keep_their_results(tmp_path):
     """Two footprints on top of each other are still reported on a board without an outline."""
     pcb = _board(tmp_path, [])
@@ -138,6 +148,20 @@ def test_a_connector_deep_inside_a_shaped_board_is_listed(tmp_path):
     out = _tool("pcb_validate_proposed_placements")(
         _board(tmp_path, SHAPES["l_shape"][0]), {"J1": [8.0, 9.0, 0.0]})
     assert ("J1", "edge_connector_placement") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+
+
+def test_an_overhang_and_a_near_edge_on_a_shaped_board(tmp_path):
+    """R1 (an 0805, courtyard 3.36 x 1.9 mm) by the L's notch, whose edges are x = 14 and y = 9.5 (board-local)."""
+    check = _tool("pcb_validate_proposed_placements")
+    pcb = _board(tmp_path, SHAPES["l_shape"][0])
+
+    def edge_rows(x, y):
+        return {(c["violation_type"], c["message"]) for c in check(pcb, {"R1": [x, y, 0.0]})["collisions"]
+                if c["ref1"] == "R1" and c["violation_type"] in EDGE_RULES}
+
+    assert edge_rows(12.4, 15.0) == {("off_board", "courtyard overhangs the board edge but all pads are on the board")}  # courtyard over the notch, pads on the board
+    assert edge_rows(13.5, 15.0) == {("off_board", "courtyard partially outside the board")}  # a pad over the notch
+    assert edge_rows(12.2, 15.0) == {("edge_clearance", "board edge clearance 0.050mm (min 0.300mm)")}
 
 
 def test_validate_uses_the_boards_own_edge_and_hole_values(tmp_path):
