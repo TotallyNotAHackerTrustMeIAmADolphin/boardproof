@@ -1,0 +1,30 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "U202, U203 and U204 (MAX202) and U205 (PCA82C251) are 5 V parts powered from +3.3V; fit 3.3 V pin-compatible parts (for example MAX3232 and SN65HVD230) and check their datasheets, or serial and CAN are out of specification.",
+  "J201 pad numbering assumes a standard barrel jack (rear pin = centre, middle = sleeve, side = switch) and a centre-positive 9 V supply; check this against the jack you will fit.",
+  "C106 and C107 are now 22 pF; confirm this against the load capacitance of the 8 MHz crystal Y101 you fit.",
+  "R105 was 2K in the schematic but 20K on the board; I kept 20K because 2K gives only about 2.2 V at U101's input from the abort switch.",
+  "VR201 is labelled only LT1129_QPACK; fit the 3.3 V version (LT1129-3.3), since its sense pin is tied straight to the output.",
+  "R209 is 62 ohm in series with CAN_TERM201 across CANH and CANL, while a CAN end termination is normally 120 ohm; RCAN201 and RCAN202 have no value and should stay unfitted unless you want bias resistors.",
+  "Choose a rating for fuse F201: D201 shorts a reverse-connected supply to ground and relies on the fuse to blow.",
+  "Much of the 9 V input path is 0.2 mm track, and 107 tracks or vias on +3.3V, GND or GNDA are narrower than the POWER net class asks; I widened only the segments I redrew.",
+  "C208 pad 2 has an open via under its paste opening, which can draw solder away, so inspect that joint or order filled and capped vias (U204 pin 14 also has a via close by with thin mask).",
+  "Many decoupling capacitors sit far from, or on the other side from, the supply pins they serve (24 of 35 checked).",
+  "Project rules are looser than JLCPCB limits (edge clearance 0.01 mm, hole to hole 0.25 mm, annular ring 0.05 mm), solder mask bridge and starved thermal are only warnings, and the board check is therefore INCOMPLETE rather than PASS, although it lists no errors and no unconnected items.",
+  "26 silkscreen texts are below JLCPCB's 1.0 mm height and may print poorly, and revision B is not marked on the silkscreen.",
+  "Check part rotations (especially C108 and the LEDs) in JLCPCB's placement preview, and check stock at upload because it could not be queried; the value of LED part C434442 (yellow-green 1206) cannot be compared with the schematic value 'LED'.",
+  "Order it as a 4-layer board; the placement file holds only the parts JLCPCB fits."
+ ],
+ "changed": [
+  "D201 was turned end for end (schematic symbol and footprint, same holes) because it was forward biased across the 9 V input and would have shorted it.",
+  "Pad numbers 1 and 3 of the J201 footprint (library and board) were swapped and the nearby input tracks rerouted, because the supply was on the switch contact while the centre pin and sleeve were both grounded.",
+  "UART_EN201 pins 2 and 4 were swapped (schematic labels and two short tracks) because UTXD0 and URXD0 were crossed relative to U202 and the other two UARTs.",
+  "C106 and C107 were changed from 10 nF (C1710) to 22 pF (C1804) because 10 nF crystal load capacitors would stop Y101 from oscillating.",
+  "R208's LCSC number was changed from C25804 (a 0603 part) to C17414 (10K 0805) to match its footprint.",
+  "R105 in the schematic was changed from 2K (C17604) to 20K (C4328) to match the board.",
+  "C219's exclude-from-position-files flag on the board was cleared, because it was in the BOM and would not have been placed.",
+  "The net on D201's ungrounded side is now named Net-(D201-K), and the copper zones were refilled after these edits."
+ ]
+}
