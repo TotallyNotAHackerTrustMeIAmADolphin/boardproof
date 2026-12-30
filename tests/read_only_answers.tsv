@@ -36,7 +36,7 @@ find_copper_shorts	none_found or listed	nothing: not_checked names zones, pads a
 find_cut_off_zone_areas	none_found or listed	nothing: coverage_gaps, unknown_nets; zones on no net have no net to be cut off from	code
 find_default_class_power_nets	none_found or equal	nothing: incomplete_reasons, unmeasured, ignored and unmatched names	code
 find_floating_connections	none_found or equal	nothing: incomplete by reason; parts_not_in_netlist names the parts KiCad's netlist leaves out (kept off the board), further top-level sheets too (836)	measured
-find_overlaps	no_findings or findings []	nothing: not_measured or skipped; reads the further top-level sheets, one not read makes it incomplete	measured
+find_overlaps	no_findings or findings []	nothing: not_compared or skipped; reads the further top-level sheets, one not read makes it incomplete	measured
 find_redundant_copper	none_found or listed	nothing: incomplete rows and reasons; tracks_without_net_not_checked counts tracks on no net (836)	measured
 find_track_detours	none_found or listed	nothing: not_measured by net and reason, unreadable, unknown_nets; a track on no net joins no pads	code
 find_track_end_misses	none_found or listed	nothing: not_checked, coverage_complete, incomplete_reasons; collinear_joints is listed apart, says when it could not be read, and status does not count it	code
