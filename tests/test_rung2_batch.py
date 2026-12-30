@@ -436,6 +436,100 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
     ("agent_runs/user_series.py", "run", "tempfile.mkdtemp"): (1, "a new folder for the run, outside the repository"),
     ("agent_runs/user_series.py", "run", "uuid.uuid4"): (1, "a random session id"),
 }
+# Ticket 815, kit_815/ (the second comparison's kit; not on main): reviewed entries, one for each site.
+EVALS_RAW_WRITES |= {
+    ('kit_815/hiding.py', 'main', 'write_text', 'stand_in'):
+        (1, 'the shell script that stands in for the agent, in a temporary folder'),
+    ('kit_815/run.py', 'digest', 'write_text', 'out'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'evaluate', 'write_text', "out / 'report.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'evaluate_only', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'install', 'write_text', "plugin / '.claude-plugin' / 'plugin.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'open', "private / 'stderr.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'open', "private / 'transcript.jsonl'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'write_text', "out / 'meta.json'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'write_text', "private / 'prompt.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'write_text', "private / 'run_dir.txt'"):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+    ('kit_815/run.py', 'main', 'write_text', 'used'):
+        (1, "the kit's own record, config or log (no KiCad file)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_815/hiding.py', 'main', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/hiding.py', 'main', 'tempfile.TemporaryDirectory'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'agent_env', 'os.environ'):
+        (4, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'agent_env', 'shutil.copy'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'command', 'shlex.join'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'command', 'shlex.quote'):
+        (3, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'evaluate', 'shutil.copy'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'evaluate', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'install', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'argparse.ArgumentParser'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'os.geteuid'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'shutil.copy'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'shutil.rmtree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'shutil.which'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'subprocess.run'):
+        (2, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'main', 'tempfile.mkdtemp'):
+        (2, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'report_points', 'html.unescape'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815/run.py', 'run', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+}
+EVALS_COPIES |= {
+    ('kit_815/run.py', 'agent_env', 'shutil.copy', 'copy'):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+    ('kit_815/run.py', 'evaluate', 'shutil.copy', "out / 'answer.json'"):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+    ('kit_815/run.py', 'install', 'shutil.copytree', "plugin / '.claude' / 'skills'"):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+    ('kit_815/run.py', 'main', 'Path.rename', "out.rename(out.with_name(name + '-not-started'))"):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+    ('kit_815/run.py', 'main', 'shutil.copy', "run_dir / 'home/.config/kicad/10.0' / table"):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+    ('kit_815/run.py', 'main', 'shutil.copytree', "run_dir / 'work' / 'project'"):
+        (1, "copies the kit's skills, results, library tables or the tools' project into a run folder"),
+}
+EVALS_LAUNCHES |= {
+    ('kit_815/hiding.py', 'main', 'subprocess.run', '<no key: tmp is bound by a withitem>'):
+        (1, "run.py's hiding around a shell stand-in that only lists folders"),
+    ('kit_815/run.py', 'evaluate', 'subprocess.run', '<no key: meta is bound 2 times>'):
+        (1, "the key's score.py: reads copies of both projects and writes its figures as JSON"),
+    ('kit_815/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
+        (1, "one web request from the agent's environment, to see that certificates work"),
+    ('kit_815/run.py', 'main', 'subprocess.run', '<no key: names nested too deep>'):
+        (1, "the agent under test, in its own copy of the project: what it writes is the agent's work"),
+    ('kit_815/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
+        (1, "git, tar, venv, pip and the key's build.py (which writes through Boardproof), into the run's own folders"),
+}
+
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
