@@ -6,6 +6,7 @@ stubs have nothing to move there: their proposal still refuses a project it cann
 """
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -287,3 +288,51 @@ def test_whatever_is_not_an_answer_of_kicad_is_not_told_as_a_sheet(root, tools, 
     result = PROPOSALS["rename_property"](tools, root)
     assert (result["ok"], result["code"]) == (False, "kicad_cli_failed"), result
     assert "no answer" in result["reason"] and "put it back" not in result["reason"], result
+
+
+def _out_in_variant(node, path: str | None = None) -> None:
+    """``(in_bom no)`` for the variant V1 on the instance path of a symbol or sheet symbol."""
+    uses = node.find_children("instances")[0].find_children("project")[0].find_children("path")
+    use = next(u for u in uses if path is None or u.get_string(0) == path)
+    use.children.append(SExp.list("variant", SExp.list("name", write_layer.string("V1")), SExp.list("in_bom", write_layer.symbol("no"))))
+
+
+def test_a_part_kept_out_by_its_variant_is_refused(root, tools):
+    tree = write_layer.load(root)
+    symbol = next(s for s in tree.find_children("symbol")
+                  if any(p.get_string(0) == "Reference" and p.get_string(1) == REF for p in s.find_children("property")))
+    _out_in_variant(symbol)
+    write_layer.save(tree, root)
+    ws._other_top_sheet(root)
+    result = PROPOSALS["variants_field"](tools, root)
+    assert result["ok"] is False and "other.kicad_sch" in result["reason"], result
+
+
+def test_a_part_below_a_sheet_kept_out_by_its_variant_is_refused(root, tools):
+    child = write_layer.load(root.parent / ws.CHILD)
+    symbol = next(s for s in child.find_children("symbol") if any(
+        p.get_string(0) == "Reference" and p.get_string(1).startswith("R") for p in s.find_children("property")))
+    use = symbol.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+    ref = use.find_children("reference")[0].get_string(0)
+    above, _, sheet_uuid = use.get_string(0).rpartition("/")
+    tree = write_layer.load(root)
+    sheet = next(s for s in tree.find_children("sheet") if s.find_children("uuid")[0].get_string(0) == sheet_uuid)
+    _out_in_variant(sheet, above)
+    write_layer.save(tree, root)
+    ws._other_top_sheet(root)
+    value = next(p.get_string(1) for p in symbol.find_children("property") if p.get_string(0) == "Value")
+    result = tools["propose_assembly_variants"](str(root), [{"name": "V1", "symbols": [{"reference": ref, "fields": {"Value": value + "x"}}]}])
+    assert result["ok"] is False and "other.kicad_sch" in result["reason"], result
+
+
+def test_a_property_rename_that_compares_nothing_needs_no_copy(root, tools):
+    """No source of a net class: the confirm makes no scratch copy, so what only such a copy refuses is no refusal."""
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_text(encoding="utf-8"))
+    data["net_settings"] = {"classes": [c for c in data["net_settings"]["classes"] if c["name"] == "Default"]}
+    write_layer.save_project(data, project)
+    root.with_suffix(".kicad_dru").unlink(missing_ok=True)
+    _leaving_and_back(root)
+    result = PROPOSALS["rename_property"](tools, root)
+    assert result["ok"], result
+    assert tools["confirm_rename_property"](str(root), result["revision_token"])["written"]
