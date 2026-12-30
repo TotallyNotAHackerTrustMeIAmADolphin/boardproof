@@ -5,22 +5,24 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import parse_string
 
 from boardproof import board_outline, checkpoint, drc_compare, guided_route, placement_drc_gate, project_rename, track_widening
 from boardproof import write_layer
-from tests.test_board_outline import board  # noqa: F401
+from tests import test_board_outline as _outline
 from tests.test_track_merge import CLEAN, NET, _board, _seg
-from tests.test_track_widening import demo  # noqa: F401
+from tests import test_track_widening as _widening
 from tests.test_zone_outline_edit import A, TAB, _two
+
+board, demo = _outline.board, _widening.demo  # fixtures
 
 
 def _project(tmp_path: Path, severities: dict, *, rules: str = "", clearance: float | None = None) -> Path:
     pcb = tmp_path / "p.kicad_pcb"
-    write_layer.save(parse_string("(kicad_pcb)"), pcb)  # never loaded as a board
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb", pcb)
     data: dict = {"board": {"design_settings": {"rule_severities": severities}}}
     if clearance is not None:
         data["net_settings"] = {"classes": [{"name": "Default", "clearance": clearance}]}
@@ -131,7 +133,7 @@ def test_a_module_that_compares_two_drc_runs_declares_its_checks() -> None:
     assert comparing - _NOTHING_TO_NAME - {"known_warnings"} <= set(_DECORATED), "add names_checks_off"
 
 
-def test_track_widening_and_its_confirm_name_the_check_that_is_off(demo: Path, tmp_path: Path) -> None:  # noqa: F811
+def test_track_widening_and_its_confirm_name_the_check_that_is_off(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (10, 50), (15, 50), width=0.25, net=NET))
     answers = []
     for off in ({}, {"clearance": "ignore"}):
@@ -152,7 +154,7 @@ def test_a_zone_edit_names_the_check_that_is_off(tmp_path: Path) -> None:
     assert (proposal["status"], proposal["checks_off"]) == ("proposed", ["clearance"]), proposal
 
 
-def test_the_outline_is_refused_with_invalid_outline_off(board: Path, tmp_path: Path) -> None:  # noqa: F811
+def test_the_outline_is_refused_with_invalid_outline_off(board: Path, tmp_path: Path) -> None:
     outline = {"x": 100, "y": 100, "width": 60, "height": 50}
     proposal = board_outline.propose_board_outline(board, outline, output_dir=tmp_path / "out")
     assert proposal["status"] == "proposed", proposal
