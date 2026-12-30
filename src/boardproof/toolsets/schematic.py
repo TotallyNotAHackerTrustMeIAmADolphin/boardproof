@@ -5451,7 +5451,7 @@ def build(mcp: MCPServer) -> list[str]:
         project; every sheet file of the tree is read once, starting at the root sheet (root_sch, optional
         when sch_path is the root or the only .kicad_pro of its folder names it). By default 50 findings are
         listed; detail=true lists every one, and max_findings (1 to 5000) sets another limit, also with detail=true.
-        No limit touches found or counts, which are the full numbers. In a cut list (truncated true) the places are shared between the kinds, one finding of each
+        No limit touches found, counts or wiring_counts, which are the full numbers. In a cut list (truncated true) the places are shared between the kinds, one finding of each
         kind in turn, so the listed findings are not the first of the project: listed_by_kind says how many
         of each kind are listed, detail_note how to get the rest (detail=true, best with kinds set to the ones wanted; a project
         with hundreds of findings gives a very long answer). skipped is never cut.
@@ -5464,8 +5464,8 @@ def build(mcp: MCPServer) -> list[str]:
         touch are not an overlap.
         text_text, text_symbol, text_wire: a visible text (Reference, Value and other visible properties of
         symbols, power symbols included, labels, free text) over another text, over the box of a symbol it does
-        not belong to, or crossed by a wire (a text over its own symbol is text_over_own_graphics below). The Description, Footprint and Datasheet properties and the ki_* library fields are
-        not read as texts, so an overlap they cause is NOT found (a gap in this check, not a clear sheet). The box of a text is an ESTIMATE (the font's extent is not in the file; the width
+        not belong to, or crossed by a wire (a text over its own symbol is text_over_own_graphics below). Every visible field of a symbol is compared, Footprint, Datasheet,
+        Description and ki_* included (issue 809). The box of a text is an ESTIMATE (the font's extent is not in the file; the width
         is the sum of a per-character advance measured with kicad-cli svg (issue 225: a digit 0.95 of the font size, a capital 0.76 to 1.14 (I only 0.48), a
         small letter 0.48 to 1.33 (i j l narrow, m wide), . , : ; ' 0.48) after KiCad's markup is resolved: the escapes it stores such as {slash} are drawn as the
         character, ~{x} (overbar) as x, ^{x} and _{x} as x at 0.8 of the size; on the strings measured at font sizes 1.27 and 2.54 the estimate is within 0.3 mm or 3
@@ -5546,12 +5546,11 @@ def build(mcp: MCPServer) -> list[str]:
         the estimate (see text_text). Not measured: which
         unit copy of a multi-unit symbol KiCad draws (each unit node is read as stored).
         text_over_own_graphics (issue 511): the visible Reference, Value or other property text of a symbol, power
-        symbols included, crossed by the lines of that same symbol: more than 0.5 mm of them (summed) inside its estimated
-        box shrunk by 0.25 mm on every side. The lines are the polylines, rectangle edges, circles, arcs, bezier control
+        symbols included, crossed by the lines of that same symbol: more than 0.1 mm of them (summed) inside its estimated
+        box shrunk by 0.25 mm on every side (issue 809). The lines are the polylines, rectangle edges, circles, arcs, bezier control
         polygons and visible pin lines of the placed unit and body style in the sheet file, turned and mirrored with the
         symbol. Lines, not the body box: a text inside the body that no line crosses is not reported (also one wholly
-        inside a solid filled shape, which it may not be readable on). A graze is not reported either (for example a
-        power symbol's Value centred on the symbol's anchor, where the stem enters only one half of the text). Items: the text and its symbol; length_inside in
+        inside a solid filled shape, which it may not be readable on). A graze is not reported either: a line that only enters the outer 0.25 mm of the box, or has 0.1 mm or less inside the shrunk one. Items: the text and its symbol; length_inside in
         mm. Sheet symbols are not read. Measured with kicad-cli svg 10.0.9 (the glyph strokes against the drawn lines)
         on a FET (also mirrored), a resistor, +3V3 and GND.
         text_over_pin_text (issue 225): a label, free text or visible property text (also a part's own Reference
@@ -5569,11 +5568,20 @@ def build(mcp: MCPServer) -> list[str]:
         body) are not checked (not measured); pin text sizes other than 1.27 mm and the number gap for them are not measured; only
         the placed unit's pins are read, and which unit copy KiCad draws is not measured; boxes, not the ink, are compared.
 
-        Returns found, counts (per kind, the full numbers), findings (each: kind, sheet, at, items with
+        What a reader sees as one thing over another comes first; the wiring kinds (pin_on_wire, short_stub_to_power, pin_on_pin,
+        label_on_pin) come after and are counted apart in wiring_counts. In a cut list each kind still gets its turn, the wiring kinds
+        after the others in each round. status incomplete (ok false, findings and counts still given, reason names the kinds that may miss findings) when
+        something should have been compared and could not: a symbol whose library symbol is not in the sheet file (no_library_data, every kind), an
+        unreadable paper or unknown frame (outside_page), and for the kinds that compare texts an unknown sheet item
+        (item_not_read), a visible field with no measured place, such as a label's own field (field_not_placed), and a text
+        with a variable or a shown field name (drawn_text_unknown). compared gives, for each kind asked for, the two things it looks at. The search reads the usual visible items only; an empty
+        result is no proof that nothing overlaps, so look at a picture of the sheet (render_schematic_diagnostic). not_compared counts such items per sheet. kinds_not_run names the kinds you did not ask for.
+
+        Returns found, found_overlaps, found_wiring, counts (per kind, the full numbers, without the wiring kinds), wiring_counts, findings (each: kind, sheet, at, items with
         their uuid and box or points or text, estimated, fix, and the numbers behind it: overlap in mm,
         length_inside, pin, page_mm, frame_margin_mm, over_frame_mm, over_paper_mm, covered_fraction, dnp), truncated, listed_by_kind and detail_note (cut list only), skipped
-        (symbols whose library geometry is not in the sheet file, and outside_page gaps with a reason)
-        and sheets_read. Refuses with invalid_spec, file_not_found, parent_not_in_tree, root_not_found or a
+        (what could not be compared or judged, each with a reason; no_geometry, a library symbol that draws nothing, does not make
+        the answer incomplete) and sheets_read. Refuses with invalid_spec, file_not_found, parent_not_in_tree, root_not_found or a
         missing, unparseable or cyclic sheet (sheet_tree_incomplete). unreferenced_sheets leaves out sheet files inside
         folders whose name starts with a dot (editor backups such as .history); the other tools still list them.
         """

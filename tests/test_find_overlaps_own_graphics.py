@@ -269,12 +269,19 @@ def test_the_strokes_of_every_library_shape_are_placed_with_the_symbol():
     assert not covered(13, 1) and not covered(8, -1) and not covered(2.5, 0.5)  # hidden pin, the other half of the arc, an interior
 
 
-def test_the_stated_limit_a_graze_is_not_reported(tmp_path):
-    """The stem of +3V3 enters the lower half of a Value centred on the anchor: ink crosses, 0.39 mm lies in the shrunk box.
-    A lower limit was measured (issue 511, 200 turns, mirrors and offsets) to report texts whose ink no line crosses."""
+def test_a_stem_ending_in_the_middle_of_the_name_is_reported(tmp_path):
+    """Issue 809: the stem of +3V3 enters the lower half of a Value centred on the anchor, 0.39 mm lies in the shrunk box. Issue 511
+    had left this out with the 0.5 mm limit."""
     tools, sch = _sheet(tmp_path, [{"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
     _place(tools, sch, "#PWR1", "Value", [0, 0])
     assert _inked(sch, tmp_path / "svg", "+3V3", (150, 60))
+    assert _own(tools, sch) == {("#PWR1", "+3V3")}
+
+
+def test_the_stated_limit_a_line_in_the_outer_band_of_the_box_is_not_reported(tmp_path):
+    """The stem enters 0.2 mm into the estimated box, less than the 0.25 mm it is shrunk by."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "#PWR1", "Value", [0, 0.44])
     assert _own(tools, sch) == set()
 
 
@@ -330,7 +337,7 @@ def test_a_symbol_whose_library_symbol_is_not_in_the_sheet_has_no_lines():
     root = _parsed('(kicad_sch (lib_symbols) (symbol (lib_id "x:S") (at 100 50 0) (unit 1) (property "Value" "v" (at 100 50 0))))')
     assert sheet_overlaps._own_strokes(root, _placed(root)[0]) == []
     found, skipped = sheet_overlaps._findings("a.kicad_sch", root, None, False)
-    assert found == [] and [s["reason"] for s in skipped] == ["no_geometry"]
+    assert found == [] and [s["reason"] for s in skipped] == ["no_library_data"]
 
 
 def test_incomplete_shapes_are_passed_over_and_a_straight_arc_is_its_chords():

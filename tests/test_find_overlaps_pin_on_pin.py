@@ -148,8 +148,8 @@ def test_two_pins_of_one_part_on_one_point_count_the_part_once(tmp_path, tools, 
 
     real = sheet_overlaps._read
 
-    def doubled(root):
-        out = real(root)
+    def doubled(root, every_field=False):
+        out = real(root, every_field)
         for b in out[0]:
             if sheet_overlaps.se._ref(b.node) == "R1":
                 b.pins = [*b.pins, *b.pins]
