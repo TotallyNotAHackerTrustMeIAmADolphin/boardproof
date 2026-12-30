@@ -32,15 +32,12 @@ NOT_FOLLOWED = {"boardproof.whole_sheets.problem", "boardproof.whole_sheets._bel
 # Each entry was measured or read in issue 837. A reason says where the further sheets' content comes from, or how the
 # tool says that it does not have it.
 _GATE = "its verdict is verify_board's, whose netlist guard sees parts the root tree does not place and answers INCOMPLETE"
-_IMPORT = "compares kicad-cli's netlist, which holds the further sheets, with the root's tree and blocks by the reference"
 _ONE_SHEET = "writes or renders the one sheet it is given; a write's netlist comparison reads the further sheets (824, 831)"
 _REFUSES = "refuses a project with further top-level sheets by name"
 EXEMPT = {
     "verify_board": "the gate: its netlist count guard answers INCOMPLETE for parts of further sheets, never PASS",
     **dict.fromkeys(("pin_rule_baseline",), "pins rules; the netlist behind its warnings is kicad-cli's"),
     **dict.fromkeys(("confirm_board_rules", "confirm_input_preparation", "confirm_pour_step", "propose_via_reduction"), _GATE),
-    **dict.fromkeys(("propose_schematic_import", "confirm_schematic_import", "propose_orphan_footprint_removal",
-                     "confirm_orphan_footprint_removal", "propose_connector_pin_labels", "confirm_connector_pin_labels"), _IMPORT),
     "export_manufacturing_package": "no BOM for such a project (the netlist holds parts the tree does not place), and says so",
     "sch_run_erc": "kicad-cli's ERC, which loads the further sheets",
     **dict.fromkeys(("compare_spice_netlist", "check_net_voltage_limits", "propose_rename_project", "confirm_rename_project"), _REFUSES),

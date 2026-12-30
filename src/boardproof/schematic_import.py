@@ -63,6 +63,7 @@ from boardproof import (
     output_detail,
     placement_anchor,
     raw_geometry,
+    whole_sheets,
     write_layer,
 )
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
@@ -136,7 +137,7 @@ FIELDS_SENTENCE = (
 )
 # Issues 700 and 711: written on every import, as KiCad's update does.
 SHEETS_SENTENCE = (
-    "The confirm also sets the sheet name (the sheet path, / for the root), sheet file and path (the link to the symbol: the uuids "
+    "The confirm also sets the sheet name (the sheet path, / for the root; /<top sheet's file>/... where the project has several top-level sheets), sheet file and path (the link to the symbol: the uuids "
     "of its sheets and of the symbol) of every footprint that has a symbol, matched by reference, "
     "without an option, as KiCad's Update PCB from Schematic does: sheet_changes_count says how many values differ on footprints "
     "already on the board (above 0: the board is not up to date), sheet_changes gives each field, old value (board) and new value "
@@ -866,13 +867,12 @@ def _netlist_mismatches(
         sheets_of.setdefault(comp["reference"], set()).add(sheet)
         for uuid in comp["uuids"]:
             named[(sheet, uuid)] = comp["reference"]
-    root_path = tree.uses[0][1] if tree.uses else ""
     problems = []
     for rec in records:
         if rec["reference"].startswith("#") or not rec["on_board"]:
             continue
         ref = rec["reference"]
-        sheet = rec["path"][len(root_path) :] + "/"
+        sheet = "/".join(["", *rec["path"].split("/")[2:], ""])  # without the top-level sheet's uuid, as the netlist has it
         listed = named.get((sheet, rec["uuid"]))
         if listed is None and sheets_of.get(ref, set()) - {sheet}:
             # a unit on another sheet use than kicad-cli's component of its part
@@ -953,12 +953,43 @@ def _silent_position_flag(tree: Any) -> set[str]:
     return {ref for ref, values in by_ref.items() if None in values or len(values) > 1}
 
 
+def _other_projects_sheet(sch_path: Path) -> str | None:
+    """Why ``sch_path`` is not to be read as a project of its own (issue 840): another project file of its folder names it
+    as one of several top-level sheets. Alone it reads as complete, and every part of the other sheets would be an orphan."""
+    if sch_path.with_suffix(".kicad_pro").is_file():
+        return None
+    for project in sorted(sch_path.parent.glob("*.kicad_pro")):
+        try:
+            tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
+            names = [str(entry["filename"]) for entry in tops]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return f"{project.name} cannot be read as a project file, so it is not known whether {sch_path.name} is one of its sheets"
+        if len(names) > 1 and sch_path.name in (re.split(r"[/\\]", name)[-1] for name in names):
+            return (f"{project.name} names {sch_path.name} as one of several top-level sheets, so it is not the whole project: "
+                    "give the schematic that has the project's name")
+    return None
+
+
+def _shared_paths(raw: list[dict]) -> list[str]:
+    """The netlist's parts whose footprint path is the same: it holds no top-level sheet's uuid, so sheets copied from one
+    another can give one path to two parts."""
+    found: dict[Any, list[str]] = {}
+    for comp in raw:
+        path = _sheet_link(comp)["path"]
+        found.setdefault(path_key(path) or path, []).append(comp["reference"])
+    return [f"{' and '.join(sorted(refs, key=_natural_key))} ({_sheet_link(next(c for c in raw if c['reference'] == refs[0]))['path']})"
+            for refs in found.values() if len(refs) > 1]
+
+
 def _check_schematic(
     sch_path: Path, netlist: Any, raw: list[dict], nodes: set[tuple[str, str]], parsed: dict[Path, Any] | None = None
 ) -> Any:
     """Fail closed (raise ``_Blocked``) on anything that would make a silently partial or
     ambiguous import: unannotated or duplicate references, missing sub-sheets, empty netlist.
-    Returns the walked sheet tree, so the caller does not walk (and parse) the sheets again."""
+    Returns the walked sheet tree, the further top-level sheets of the project joined to it
+    (issue 840), so the caller does not walk (and parse) the sheets again."""
+    if other := _other_projects_sheet(sch_path):
+        raise _Blocked(other)
     refs = [c.reference for c in netlist.components]
     unannotated = sorted(r for r in refs if "?" in r)
     # this call's parsed sheets, shared by the question before the export, the annotation check and the walk
@@ -970,7 +1001,10 @@ def _check_schematic(
         raise _Blocked("schematic is not provably complete and annotated: " + "; ".join(problems))
     if not refs:
         raise _Blocked("the schematic exports no components: refusing an empty import")
-    tree = walk_sheet_tree(sch_path, memo)
+    project = whole_sheets.read_project(walk_sheet_tree(sch_path, memo))
+    if project.not_read:
+        raise _Blocked(project.unread_reason)
+    tree = project.tree  # the walk's own for a project with one root
     placed = placed_instances(tree)  # one pass over the sheets, shared with the disagreement check below
     records = _schematic_records(tree, placed=placed)  # read once: every check below works on these
     stale_only = _stale_only_entries(records)
@@ -1002,6 +1036,9 @@ def _check_schematic(
         raise _Blocked("the sheets and kicad-cli's netlist disagree on the placed parts: " + "; ".join(disagreement))
     if not raw:  # an exporter that wrote no netlist file: nothing to compare symbol by symbol
         raise _Blocked("kicad-cli's netlist file could not be read: the parts cannot be matched symbol by symbol")
+    if project.read and (shared := _shared_paths(raw)):
+        raise _Blocked("two parts would get the same footprint path (the link to the symbol), so KiCad could not tell them "
+                       "apart: " + "; ".join(shared))
     mismatches = _netlist_mismatches(tree, records, raw, nodes)
     if mismatches:
         raise _Blocked("the sheets and kicad-cli's netlist name a symbol differently: " + "; ".join(mismatches))
