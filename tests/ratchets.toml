@@ -435,6 +435,14 @@ note = "Build ticket 12: replaces 4 in-place Schematic.write calls (add_symbols,
 
 # Mutation paths, named properties (ticket 07: placement.py, 6 lines).
 [[convenience_read]]
+file = "toolsets/verification.py"
+function = "_edge_doubt"
+kind = "board_origin"
+count = 1
+path = "cross-checked"
+note = "Issue 838: the origin kicad_tools applies, added back to its outline and compared with the box read from the raw tokens; a difference makes the edge rules not checked, so nothing rests on the property."
+
+[[convenience_read]]
 file = "board_routing_view.py"
 function = "_outline_points"
 kind = "start"

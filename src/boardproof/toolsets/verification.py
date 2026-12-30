@@ -112,13 +112,12 @@ def _edge_doubt(board: Any) -> str | None:
         if not (x1 > x0 and y1 > y0):
             return "the Edge.Cuts rectangle has no area"
         for node in board._sexp.children:
-            layer = None if node.is_atom else node.find("layer")
-            if layer is None or layer.values[:1] != ["Edge.Cuts"] or not (node.name or "").startswith("gr_"):
+            if node.is_atom or not (node.name or "").startswith("gr_") or not raw_geometry._on_edge_cuts(node):
                 continue
             if more := sorted({str(c.name) for c in node.children if not c.is_atom} - _PLAIN_EDGE_TOKENS):
                 return f"an Edge.Cuts {node.name} carries {', '.join(more)}, so it may not be the rectangle its ends span"
         points = board.get_board_outline()
-        ox, oy = board._board_origin
+        ox, oy = board.board_origin
         used = [f([p[i] for p in points]) + o for f in (min, max) for i, o in enumerate((ox, oy))] if points else []
         if not used or any(abs(a - b) > 1e-3 for a, b in zip(used, outline.box, strict=True)):
             return "kicad_tools reads another outline than the Edge.Cuts rectangle"
