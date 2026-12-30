@@ -94,6 +94,9 @@ def agent_env(run_dir: Path, claude: str) -> dict:
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin:" + str(Path(claude).parent),
            "HOME": str(run_dir / "home"), "CLAUDE_CONFIG_DIR": str(run_dir / "config"), "LANG": "C.UTF-8"}
     env |= {name: os.environ[name] for name in PASSED_ON if name in os.environ}
+    if "KICAD_PYTHON_PATH" not in os.environ:  # both groups get it (manager); a run without it would differ
+        sys.exit("kit: KICAD_PYTHON_PATH is not set in this environment")
+    env["KICAD_PYTHON_PATH"] = os.environ["KICAD_PYTHON_PATH"]
     bundles = {os.environ[name] for name in CA_VARS if name in os.environ}
     if bundles:  # the bundle lies under /root, which is empty for the agent
         copy = run_dir / "ca-bundle.crt"

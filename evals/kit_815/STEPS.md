@@ -80,6 +80,8 @@ not part of the bar: told only in the order report, not told at all, repaired an
 
 ## Limits of the kit
 
+- No router is installed in either group (no Freerouting jar, no KiCadRoutingTools checkout). Both groups get
+  `KICAD_PYTHON_PATH`, the interpreter with KiCad's Python module.
 - The agent is root and has network access. The hiding is against reading what is around; a fetch of the demo,
   of this repository or of its key branch is flagged in `score.json`, not prevented.
 - The board keeps the demo's library and symbol names, so an agent can recognise it.
