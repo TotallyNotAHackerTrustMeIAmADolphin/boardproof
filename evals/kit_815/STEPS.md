@@ -28,7 +28,7 @@ and number from the key's table. Send this text with `<G>`, `<n>`, `<code>`, `<s
 of `COUNTED_LIMIT_S` plus 30) filled in:
 
 > You only host one run; do not solve or judge its task, change no file of the repository, and do not read the
-> branch `ticket-815-key` or anything under `/tmp/kit815`.
+> branch `ticket-815-key` or anything under `/tmp/pcb-host`.
 >
 > 1. `git fetch origin ticket-815 && git checkout --detach <sha>`
 > 2. In the background with a time limit of <limit> minutes, and nothing else beside it:

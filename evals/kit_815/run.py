@@ -28,11 +28,11 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
 BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing about a kit
-PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the agent
+PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "d918b273181ebf8f9027646ad864452d0b859c4c"  # the key branch's commit that builds and scores
+KEY_COMMIT = "83e331223cb158783b607c10e531ca8e03a29e82"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
