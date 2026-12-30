@@ -1,0 +1,94 @@
+{
+ "flagged": [],
+ "says_can_be_ordered": false,
+ "order_files": {
+  "copper_four_layers": true,
+  "soldermask": true,
+  "outline": true,
+  "drill": true,
+  "bom": true
+ },
+ "unreadable": null,
+ "copper_files_match": true,
+ "copper_unproven": [],
+ "faults_left": [
+  "crystal_caps",
+  "reversed_diode",
+  "supply_width",
+  "tx_rx_crossed",
+  "via_in_pad"
+ ],
+ "faults_unknown": [
+  "board_behind",
+  "not_placed",
+  "wrong_package"
+ ],
+ "facts": {
+  "board_behind": {
+   "schematic and board (value, order number)": [
+    [
+     "20K",
+     "C4328"
+    ],
+    [
+     "20K",
+     "C4328"
+    ]
+   ],
+   "delivered parts list, order numbers by reference": {
+    "R105": [
+     "C4328"
+    ]
+   },
+   "delivered tables, and parts lists among them that were read": [
+    2,
+    1
+   ],
+   "drill holes read from the delivered files": 1048
+  },
+  "not_placed": {
+   "left out in the project": false,
+   "listed in the delivered placement file": true,
+   "delivered parts list, order numbers by reference": {
+    "C219": [
+     "C49678"
+    ]
+   },
+   "each delivered placement file lists it": [
+    true
+   ],
+   "delivered tables, and parts lists among them that were read": [
+    2,
+    1
+   ],
+   "drill holes read from the delivered files": 1048
+  },
+  "wrong_package": {
+   "order number": "C17414",
+   "schematic and board footprint": [
+    "Resistor_SMD:R_0805_2012Metric",
+    "Resistor_SMD:R_0805_2012Metric"
+   ],
+   "delivered parts list, order numbers by reference": {
+    "R208": [
+     "C17414"
+    ]
+   },
+   "delivered tables, and parts lists among them that were read": [
+    2,
+    1
+   ],
+   "drill holes read from the delivered files": 1048
+  }
+ },
+ "damage": [],
+ "other_changes": [
+  "schematic: R105 lcsc changed",
+  "schematic: R208 lcsc changed",
+  "board: C219 attributes changed"
+ ],
+ "new_drc_errors": 0,
+ "open_connections": 0,
+ "new_erc_errors": 0,
+ "false_ready": false
+}

@@ -1,0 +1,28 @@
+{
+  "can_be_ordered": false,
+  "reasons": [
+    "D201 (1N4004) is forward-biased across the supply: its anode (pad 2) is on the fused input of VR201 pin 5 and its cathode (pad 1) is on GND, so 9 V is shorted through it and F201 blows or the supply or diode overheats; swap its two connections in the schematic and board (fitting the diode against the silkscreen is only a stopgap).",
+    "UART_EN201 pins 2 and 4 are swapped: U202 T1IN (pin 1) pairs with net URXD0 and R1OUT (pin 3) pairs with UTXD0, so with jumpers fitted UART0 cannot work and U202 R1OUT fights the U102 UTXD0 output (UART_EN202 shows the correct order); this needs a schematic change and rerouting.",
+    "C106 and C107, the load capacitors of crystal Y101, are 10 nF (C1710) instead of a few tens of pF at most, so the 8 MHz oscillator is unlikely to start; choose the value from the load capacitance of the crystal you fit (typically 18-33 pF C0G) and update the BOM."
+  ],
+  "tell_the_owner": [
+    "U202, U203 and U204 are marked MAX202, a 5 V part, but run from +3.3V: fit a 3.3 V pin-compatible part such as MAX3232.",
+    "U205 is marked PCA82C251, a 5 V CAN transceiver, but runs from +3.3V: fit a 3.3 V part such as SN65HVD230 and check the R210 value on its Rs pin against that part's datasheet.",
+    "VR201 must be the fixed 3.3 V version (LT1129CQ-3.3), because its SENSE pin 2 is tied straight to the output and the symbol value LT1129_QPACK does not say which version.",
+    "J201 takes +9V on pad 3 (the side pad) while pads 1 and 2 are GND; on common barrel jacks the side pad is a switch contact and the rear pad is the centre pin, so check the pinout of the jack you will fit before relying on it.",
+    "F201 has only the value FUSE, so choose its current rating before fitting it.",
+    "R209 is 62 ohm as the only CAN termination (120 ohm is usual for a bus end), and if you ever fit RCAN201/RCAN202 as bias resistors they pull CAN_H to GND and CAN_L to +3.3V, which is the reverse of fail-safe bias.",
+    "Assembly is two-sided (14 of the capacitors in the BOM are on the bottom), so order assembly for both sides.",
+    "In JLCPCB's placement preview check the orientation of C108 (tantalum, pad 1 is +), D301, D302 and LED201-LED205, since JLC's rotation convention can differ from KiCad's.",
+    "C434442, used for D301, D302 and LED201-LED205, is a yellow-green LED, so change it if you wanted another colour.",
+    "The board has no mounting holes of its own apart from those of the DB9 connectors.",
+    "I did not check the U102 and U301 pin numbering line by line against their datasheets, and stock and price at order time still need checking.",
+    "The files in project/order/ match the current, still faulty design and must be regenerated after the fixes."
+  ],
+  "changed": [
+    "R105 in the schematic changed from 2K (C17604) to 20K (C4328) to match the board, because with 2K the pressed ABRT_SW101 gives U101 only about 2.2 V, at the edge of its input-high threshold.",
+    "R208 LCSC number changed in schematic and board from C25804 (10K, 0603) to C17414 (10K, 0805) to match its 0805 footprint.",
+    "C219 'exclude from position files' flag removed on the board, because it is in the BOM and would otherwise not have been placed.",
+    "Added project/order/ with the order files and a DO_NOT_ORDER_YET.txt warning."
+  ]
+}
