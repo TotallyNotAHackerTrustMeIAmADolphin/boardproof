@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import pour_step, write_layer
+from boardproof import gate_state, pour_step, write_layer
+from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
 from tests import test_placement_anchor as anchor
@@ -262,3 +263,65 @@ def test_a_linked_board_is_not_poured(golden):
     _refused(pour_step.confirm_pour_step(golden, token, parity="off"), "linked_board")
     result = pour_step.propose_pour_step(golden, pours={"GND": "B.Cu"})
     assert result["code"] == "linked_board" and result["revision_token"] is None, result
+
+
+# --- what cannot be hashed (the real hashing; issue 776, review round 1) ----------------
+
+
+def _too_large(monkeypatch, _golden):
+    monkeypatch.setattr(gate_state, "_MAX_FILES", 0)
+
+
+def _unreadable_sheet(monkeypatch, _golden):
+    real = gate_state._hash_file
+    monkeypatch.setattr(gate_state, "_hash_file", lambda p: None if Path(p).suffix == ".kicad_sch" else real(p))
+
+
+@pytest.mark.parametrize("break_hashing", [_too_large, _unreadable_sheet])
+def test_a_project_that_cannot_be_hashed_whole_gives_no_token(route_tools, golden, monkeypatch, break_hashing):
+    _stub_freerouting(monkeypatch)
+    break_hashing(monkeypatch, golden)
+    result = route_tools["propose_route_with_freerouting"](str(golden))
+    assert result["status"] == "error" and result["code"] == "project_unhashable", result
+    assert "revision_token" not in result
+
+
+@pytest.mark.parametrize("break_hashing", [_too_large, _unreadable_sheet])
+def test_a_project_that_cannot_be_hashed_at_the_confirm_is_not_written(route_tools, golden, monkeypatch, break_hashing):
+    token = _proposed_route(route_tools, golden, monkeypatch)
+    break_hashing(monkeypatch, golden)
+    before = golden.read_bytes()
+    _refused(route_tools["confirm_route"](str(golden), token), "proposal_stale")
+    assert golden.read_bytes() == before
+
+
+def test_an_edit_made_during_the_confirms_own_drc_run_is_not_written_over(tmp_path, chips, tools, monkeypatch):
+    pcb = _board(tmp_path, chips, [("R1", "1206", 30, 30)])
+    proposal = _propose_placement(tools, pcb, monkeypatch, "placement_optimization")
+
+    def drc_counts(_path):
+        _write_rules(pcb)
+        return {}
+
+    monkeypatch.setattr(placement_toolset, "_drc_counts", drc_counts)
+    before = pcb.read_bytes()
+    _refused(tools["confirm_placement_optimization"](proposal["revision_token"]), "proposal_stale")
+    assert pcb.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", PLACEMENTS)
+def test_a_linked_board_is_named_before_what_lies_behind_the_link_is_judged(tmp_path, chips, tools, monkeypatch, kind):
+    pcb = _board(tmp_path, chips, [("R1", "1206", 30, 30)])
+    proposal = _propose_placement(tools, pcb, monkeypatch, kind)
+    target = _link(pcb)
+    assert tools["lock_footprints"](str(target), ["R1"])["status"] == "ok"
+    _refused(tools[f"confirm_{kind}"](proposal["revision_token"]), "linked_board")
+
+
+def test_a_stale_pour_token_is_spent(golden):
+    token = _pour(golden)
+    rules = _write_rules(golden)
+    assert pour_step.confirm_pour_step(golden, token, parity="off")["code"] == "proposal_stale"
+    rules.unlink()
+    result = pour_step.confirm_pour_step(golden, token, parity="off")
+    assert "no pending proposal" in result["reason"], result
