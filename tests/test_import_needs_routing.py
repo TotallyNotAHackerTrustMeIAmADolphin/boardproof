@@ -105,8 +105,9 @@ def test_a_connection_lost_between_untouched_pads_is_refused_unless_the_part_is_
 
 
 def test_pads_whose_joined_copper_cannot_be_told_refuse(tmp_path: Path, monkeypatch) -> None:
+    pcb = _routed(tmp_path, bridge=False)  # before the patch: building the board imports too
     monkeypatch.setattr(net_groups, "split_pads", lambda old, new, changed: ([], "not measured here"))
-    refused = _swap(_routed(tmp_path, bridge=False), tmp_path / "out2", accept_broken_by=["R1"])
+    refused = _swap(pcb, tmp_path / "out2", accept_broken_by=["R1"])
     assert refused["status"] == "error", refused
     assert "cannot be told: not measured here" in refused["reason"]
 
