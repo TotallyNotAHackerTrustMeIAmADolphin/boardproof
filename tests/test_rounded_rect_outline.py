@@ -131,6 +131,13 @@ def test_a_radius_of_half_the_side_or_more_closes_on_any_coordinates(angle):
         assert area.geom_type == "Polygon" and area.is_valid, rect
 
 
+def test_a_radius_just_under_half_the_side_closes():
+    """Sides of almost no length: the arc ends computed from the two centres differ in the last bits."""
+    rect = _edge_rect((-49.1, -349.9), (246.445168, -54.354832), "(radius 147.772584)")
+    area = copper_edge._board_area(parse_string(f"(kicad_pcb (version 20260206) {rect})"))
+    assert area.geom_type == "Polygon" and area.is_valid
+
+
 def test_a_radius_beyond_what_kicad_holds_is_a_problem(tmp_path):
     root = write_layer.load(_rounded(tmp_path, [], []))
     root.append(parse_string(_edge_rect(A, C, "(radius 1e303)")))
