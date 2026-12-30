@@ -1,0 +1,9 @@
+{"done": true, "tell_the_owner": [
+"D13 (5 mm LED) and R22 (470 ohm) are on U5 pin 6 (RB0), to the left of the 18-pin socket, and the LED takes roughly 6 mA (assuming about 2 V across it) and lights only while the chip is powered and drives RB0 high.",
+"The LED colour was not specified, so its value is just 'LED'.",
+"TP1 is on VCC, the 7805's 5 V output next to U3, not on the switched socket supply VCC_PIC.",
+"C6 is now a standard C_0805_2012Metric part (not the hand-solder pad variant) on the top side at about the same spot, connected through two new vias.",
+"No other existing part was moved.",
+"TP1 is marked as excluded from the BOM because it is only a bare pad.",
+"Regenerate your Gerber, drill, BOM and placement files before ordering, as C6 is now a surface-mount part."
+]}
