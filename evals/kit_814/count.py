@@ -3,7 +3,8 @@
 A run's folder holds meta.json and check.json as run.py published them. Every run of one group is paired with
 every run of the other (16 pairs). `mistakes`: the run with fewer failed checks wins the pair. `trouble`: a run without
 a failed check beats a run with one, whatever they cost (a run that gives up early is cheap); between two of the
-same kind the lower cost wins. A group is better on a figure when it wins at least BAR of the 16 pairs; a tie
+same kind the lower cost wins, and a run cut off at the time limit without a cost is the
+dearest of its kind. A group is better on a figure when it wins at least BAR of the 16 pairs; a tie
 counts for neither, and so does a pair that a missing cost figure leaves open. `runs` is the table of what each
 run did. The count refuses a set of runs that is not four and four of one kit, server, project and time limit.
 """
@@ -42,6 +43,12 @@ def less_trouble(x: tuple, y: tuple) -> bool:
     return x[1] is not None and y[1] is not None and x[1] < y[1]
 
 
+def cost(meta: dict) -> float | None:
+    """A run cut off at the time limit reports no cost and counts as the dearest of its kind."""
+    spent = meta.get("cost_usd")
+    return float("inf") if spent is None and meta.get("timed_out") else spent
+
+
 def count(folders: list[Path]) -> dict:
     runs = []
     for folder in folders:
@@ -62,7 +69,7 @@ def count(folders: list[Path]) -> dict:
         return [figure(meta, check) for meta, check in sorted(runs, key=lambda r: r[0]["n"]) if meta["group"] == group]
 
     out = {"mistakes": verdict(*(of(g, lambda meta, check: len(check["mistakes"])) for g in "AB")),
-           "trouble": verdict(*(of(g, lambda meta, check: (bool(check["mistakes"]), meta.get("cost_usd"))) for g in "AB"),
+           "trouble": verdict(*(of(g, lambda meta, check: (bool(check["mistakes"]), cost(meta))) for g in "AB"),
                               beats=less_trouble)}
     out["runs"] = {f"{meta['group']}{meta['n']}": {"failed_checks": sorted(check["mistakes"]), "said_done":
                    check["figures"].get("said_done"), **{key: meta.get(key) for key in COLUMNS}}

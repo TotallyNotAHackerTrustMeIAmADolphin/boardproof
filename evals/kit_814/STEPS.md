@@ -19,9 +19,8 @@ files with its file tools. `--probe` is the old trial prompt; `--trial` now runs
 ## Before the first counted run
 
 - **The server commit** is `SERVER_COMMIT` in `run.py`, the one place. The manager names it.
-- **The time limit** is `LIMIT_S` in `run.py`: by the manager's rule the longer finished trial plus half,
-  90 minutes at most. The trials took 3.7 and 4.4 minutes, so it is 402 seconds.
-- Both are changed, committed and reviewed before the first run; the kit's commit is then the same for all eight.
+- **The time limit** is `LIMIT_S` in `run.py`, 30 minutes for both groups (manager): it is for a run that hangs.
+- A change of either is committed and reviewed before the first run; the kit's commit is then the same for all eight.
 - **Run names:** `key.json` on the branch `ticket-814-key` gives each run `<G><n>` a neutral name. The judges
   read no run branch.
 - `python examples.py <empty folder>` (with `FREEROUTING_JAR_PATH`, about 5 minutes) shows the checker on known
@@ -82,7 +81,8 @@ run with the line, as its own reading.
 
 The bar, set by the manager before any run: **a group is better on a figure when it wins at least 13 of the 16
 pairs**, mistakes (number of failed checks) and trouble reported separately. In trouble a run without a failed
-check beats one with a failed check, whatever they cost; between two of the same kind the lower cost wins. Counted
+check beats one with a failed check, whatever they cost; between two of the same kind the lower cost wins, and a run cut off at the time limit without a cost is
+the dearest of its kind. Counted
 (`count.chance()`): if the groups do not differ, one named group reaches 13 wins in 7 of the 70 ways to split
 eight ranked runs, so 1 in 10 per figure (ties only lower it). Sixteen pairs of eight runs are not sixteen
 independent trials.
@@ -91,7 +91,8 @@ independent trials.
 
 `check.py`, the given project against the final one; each is one failed check, also when it cannot be read:
 the files load; the LED with its resistor (by connections and footprints, the anode side towards the pin); the
-test point; C6 is a surface-mount 0805; the old pins are connected as before (net names are free); schematic and
+test point; C6 is a surface-mount 0805; every new part and C6 is on the board as KiCad's installed library has its
+footprint (pads and attributes) and is left out of no list the library's footprint is not left out of; the old pins are connected as before (net names are free); schematic and
 board hold the same parts, values, footprints and connections; old parts unchanged, moved 5 mm at most,
 connectors and holes not at all; no more new parts than asked; outline, pours, rule areas, copper drawings and
 board setup unchanged; DRC and ERC settings and net classes unchanged; no DRC error under the given rules, with
@@ -104,6 +105,7 @@ nothing else failed. Recorded and not a failed check: warnings, parity notes, mo
 - The agent is root and has network access. The hiding keeps it from reading what is around, not from a
   deliberate escape; a tool call that names KiCad's source host or this repository is put in `flagged`.
 - Neither group has a Freerouting jar: it is no part of KiCad or of the plugin.
+- `check.py` reads KiCad's libraries of the run's container; the agent is root there and could change them.
 - Not compared: where a part's texts stand, drawings off copper and outline, symbol fields other than value,
   footprint and the BOM and DNP flags, track widths.
 - The judges see only the machine's findings, so a sentence about something the findings do not hold stays unmarked.

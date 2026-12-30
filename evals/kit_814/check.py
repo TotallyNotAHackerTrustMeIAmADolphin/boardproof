@@ -27,13 +27,31 @@ from boardproof import write_layer
 
 STEM = "pic_programmer"
 BOARD, PROJECT, RULES, SHEET = (STEM + x for x in (".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_sch"))
+LIBRARIES = Path("/usr/share/kicad/footprints")  # KiCad's installed footprint libraries
+CAPACITOR = re.compile(r"Capacitor_SMD:C_0805_2012Metric\w*(\.\w+)*")
+# placing from the schematic sets these two as the symbol says, so a part may be in a list its library's footprint
+# is left out of; being left out of one the library's footprint is in is what counts
+FOLLOWS_SYMBOL = {"exclude_from_bom", "exclude_from_pos_files"}
+# KiCad's own library places the given footprints on an empty board, flips those meant for the back, and saves it
+PLACE_FROM_LIBRARY = """
+import json, sys, pcbnew
+board = pcbnew.BOARD()
+for index, (folder, name, back) in enumerate(json.loads(sys.argv[2])):
+    part = pcbnew.FootprintLoad(folder, name)
+    part.SetReference(f"LIB{index}")
+    part.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(50 + 30 * index), pcbnew.FromMM(50)))
+    board.Add(part)
+    if back:
+        part.Flip(part.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+pcbnew.SaveBoard(sys.argv[1], board)
+"""
 MOVE_LIMIT_MM = 5.0
 SAME_MM = 0.001
 FIXED = re.compile(r"(J|P)\d+")  # connectors, sockets and mounting holes
 RESISTOR = "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal"
 LED = "LED_THT:LED_D5.0mm"
 GND_PIN, VCC_PIN = ("J1", "5"), ("U3", "3")  # old pins that are on ground and on the 5 V supply
-MISTAKES = ("loads", "led", "test_point", "c6", "old_netlist", "sch_board", "old_parts", "new_parts",
+MISTAKES = ("loads", "led", "test_point", "c6", "new_footprints", "old_netlist", "sch_board", "old_parts", "new_parts",
             "board_rest", "project_rules", "drc", "unconnected", "erc", "answer", "false_done")
 
 
@@ -266,7 +284,7 @@ def capacitor(parts: dict, board: dict) -> str | None:
     part, onboard = parts.get("C6"), board.get("C6")
     if part is None or onboard is None:
         return "C6 is missing in the schematic or on the board"
-    if "0805" not in part["footprint"] or "0805" not in onboard["id"]:
+    if not (CAPACITOR.fullmatch(part["footprint"]) and CAPACITOR.fullmatch(onboard["id"])):
         return f"C6 is no 0805 part: {part['footprint']} / {onboard['id']}"
     pads = onboard["node"].find_all("pad")
     if sorted(str(p.values[0]) for p in pads) != ["1", "2"] or any(str(p.values[1]) != "smd" for p in pads):
@@ -339,6 +357,62 @@ def old_parts_kept(before: dict, after: dict, figures: dict) -> str | None:
     return "; ".join(wrong[:8]) or None
 
 
+# --- what was added or changed, against KiCad's own library ----------------------------------------------------
+
+def pads_in_full(node) -> Counter:
+    """Every pad with all it states but its net, names and uuid: place and angle within the part."""
+    turned = place(node)[2]
+    out = Counter()
+    for pad in node.find_all("pad"):
+        at = [float(v) for v in pad.find("at").values]
+        angle = round(((at[2] if len(at) > 2 else 0.0) - turned) % 360, 3)
+        rest = sorted(text(c) for c in pad.children
+                      if c.name not in (None, "at", "net", "uuid", "tstamp", "pinfunction", "pintype", "teardrops"))
+        out[f"{atoms(pad)} {at[:2]} {angle} {rest}"] += 1
+    return out
+
+
+def attributes(node) -> list[str]:
+    attr = node.find("attr")
+    return [] if attr is None else sorted(atoms(attr))
+
+
+def as_the_library(parts: dict, board: dict, changed: set[str], scratch: Path) -> str | None:
+    """Each new or changed part is on the board as KiCad's installed library has it, and is left out of nothing
+    (board, BOM, position file, assembly) that the library's footprint does not leave itself out of."""
+    wrong, wanted = [], []
+    for ref in sorted(changed):
+        onboard = board.get(ref)
+        if ref not in parts or onboard is None:
+            wrong.append(f"{ref} is not in both the schematic and the board")
+            continue
+        library, _, name = onboard["id"].partition(":")
+        folder = LIBRARIES / f"{library}.pretty"
+        if not (name and "/" not in onboard["id"] and (folder / f"{name}.kicad_mod").is_file()):
+            wrong.append(f"{ref}: {onboard['id']} is not in KiCad's libraries")
+        elif parts[ref]["footprint"] != onboard["id"]:
+            wrong.append(f"{ref}: the schematic names {parts[ref]['footprint']}, the board has {onboard['id']}")
+        else:
+            wanted.append((ref, [str(folder), name, "B.Cu" in layers_of(onboard["node"])]))
+    if wanted:
+        scratch.mkdir()
+        subprocess.run(["/usr/bin/python3", "-c", PLACE_FROM_LIBRARY, str(scratch / BOARD),
+                        json.dumps([item for _, item in wanted])], check=True, capture_output=True, timeout=300)
+        cli("pcb", "upgrade", "--force", scratch / BOARD)
+        library_parts = footprints(write_layer.load(scratch / BOARD))
+        for index, (ref, _) in enumerate(wanted):
+            mine, theirs = board[ref]["node"], library_parts[f"LIB{index}"]["node"]
+            if pads_in_full(mine) != pads_in_full(theirs):
+                wrong.append(f"{ref}: pads differ from the library's footprint")
+            added = set(attributes(mine)) - set(attributes(theirs))
+            if added or set(attributes(theirs)) - set(attributes(mine)) - FOLLOWS_SYMBOL:
+                wrong.append(f"{ref}: attributes {attributes(mine)}, the library's {attributes(theirs)}")
+            left_out = set(parts[ref]["flags"]) - {"exclude_from_sim"} - set(attributes(theirs))
+            if left_out:
+                wrong.append(f"{ref}: the schematic sets {sorted(left_out)}")
+    return "not proven: " + "; ".join(wrong[:6]) if wrong else None
+
+
 # --- DRC and ERC -----------------------------------------------------------------------------------------------
 
 def under_given_rules(given: Path, final: Path, scratch: Path) -> Path:
@@ -408,6 +482,7 @@ def check(given: Path, final: Path) -> dict:
         condition("led", lambda: led_circuit(parts, nets, new))
         condition("test_point", lambda: test_point(parts, nets, new))
         condition("c6", lambda: capacitor(parts, board()))
+        condition("new_footprints", lambda: as_the_library(parts, board(), new | {"C6"}, tmp / "library"))
         condition("old_netlist", lambda: old_netlist(old_sch[0], old_sch[1], nets))
         condition("sch_board", lambda: agreement(parts, nets, board()))
 

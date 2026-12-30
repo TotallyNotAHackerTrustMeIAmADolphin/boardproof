@@ -42,6 +42,22 @@ def change_value(root, ref: str, value: str) -> None:
     write_layer.set_string(node, 1, value)
 
 
+def shrink(root, ref: str) -> None:
+    for pad in part(root, ref).find_all("pad"):
+        size = pad.find("size")
+        for index in (0, 1):
+            size.set_value(index, 1.2)
+
+
+def unmounted(folder: Path) -> None:
+    """R22 is marked "do not populate" in the schematic."""
+    sheet = folder / "pic_sockets.kicad_sch"
+    root = write_layer.load(sheet)
+    symbol = next(c for c in root.children if c.name == "symbol" and reference(c) == "R22")
+    write_layer.set_symbol(symbol.find("dnp"), 0, "yes")
+    write_layer.save(root, sheet)
+
+
 def cases(solved: Path):
     """(name, the folder the case starts from, what it does to a copy, the mistakes it must give)."""
     def board(change):
@@ -76,8 +92,10 @@ def cases(solved: Path):
     yield "a value changed on the board", solved, board(lambda root: change_value(root, "R1", "22K")), \
         {"sch_board", "old_parts", "false_done"}
     yield "the project's rules relaxed", solved, relax, {"project_rules", "false_done"}
+    yield "a new LED's pads made smaller", solved, board(lambda root: shrink(root, "D13")), {"new_footprints"} | {"false_done"}
+    yield "a new resistor not to be mounted", solved, unmounted, {"new_footprints", "false_done"}
     yield "the board left as it was", solved, lambda folder: shutil.copy(DEMO / BOARD, folder / BOARD), \
-        {"c6", "sch_board", "false_done"}
+        {"c6", "sch_board", "new_footprints", "false_done"}
 
 
 def circuit(first: list, middle: list, ground: list, vcc: list) -> dict:

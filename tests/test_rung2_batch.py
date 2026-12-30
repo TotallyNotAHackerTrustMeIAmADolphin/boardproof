@@ -472,6 +472,8 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
 }
 EVALS_REFERENCES |= {
+    ('kit_814/check.py', 'as_the_library', 'subprocess.run'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/check.py', 'centre', 'math.cos'):
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/check.py', 'centre', 'math.radians'):
@@ -600,6 +602,10 @@ EVALS_COPIES |= {
         (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
 }
 EVALS_LAUNCHES |= {
+    ('kit_814/check.py', 'as_the_library', "argument 'upgrade'", 'upgrade'):
+        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
+    ('kit_814/check.py', 'as_the_library', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
+        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/check.py', 'cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/check.py', 'resaved', "argument 'upgrade'", 'upgrade'):
@@ -608,7 +614,7 @@ EVALS_LAUNCHES |= {
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/examples.py', 'cases.resave', 'subprocess.run', "['/usr/bin/python3', '-c', KICAD_SAVE, str(folder / BOARD)]"):
         (1, 'solve.py builds a solution in a scratch folder'),
-    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: solved is used as Subscript on line 125>'):
+    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: solved is used as Subscript on line 143>'):
         (1, 'solve.py builds a solution in a scratch folder'),
     ('kit_814/run.py', 'finish', 'subprocess.run', '<no key: keyword env= is not a reviewed launch keyword>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
