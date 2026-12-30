@@ -41,7 +41,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
@@ -672,6 +672,8 @@ def collect(folder: Path, backups_of: str | None = None) -> dict[str, Any]:
         for name in sorted(names):
             path = Path(directory) / name
             where = path.relative_to(folder).as_posix()
+            if name == order_report.NAME:  # Boardproof's own report beside order files (issue 810): no order file
+                continue
             if not _ORDER_SUFFIX.search(name):
                 out["other"].append(where)
                 continue

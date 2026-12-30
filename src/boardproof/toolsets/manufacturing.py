@@ -44,6 +44,7 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -51,7 +52,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, kicad_cli, rule_files, write_layer
+from boardproof import fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -114,6 +115,8 @@ def export_manufacturing_package(
     if refusal:
         return refusal
 
+    if reason := order_report.remove_older(output_dir):  # issue 810: no older report beside newer order files
+        return {"status": "refused", "reason": reason}
     output_dir.mkdir(parents=True, exist_ok=True)
     # AssemblyConfig has no create_zip field (that only exists on the
     # higher-level PCB.export_manufacturing()/export_gerbers_zip() wrappers
@@ -182,6 +185,62 @@ def export_manufacturing_package(
     if errors:
         response["errors"] = errors
     return response
+
+
+def export_with_report(
+    pcb_path: str | Path,
+    output_dir: str | Path,
+    *,
+    schematic_path: str | Path | None = None,
+    manufacturer: str = "jlcpcb",
+    lcsc_overrides: dict[str, str] | None = None,
+    rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
+    position_offsets: dict[str, _Offset] | None = None,
+    subtract_soldermask: Annotated[bool, Field(strict=True)] = False,
+    check_report: Annotated[bool, Field(strict=True)] = False,
+) -> dict[str, Any]:
+    """The MCP tool ``export_manufacturing_package``: the export, then the owner's report beside the files, which says that
+    nothing was checked (issue 810). ``check_report``: write nothing, compare the report that is there with the files."""
+    given = {"schematic_path": schematic_path, "lcsc_overrides": lcsc_overrides, "rotation_corrections": rotation_corrections,
+             "position_offsets": position_offsets, "subtract_soldermask": subtract_soldermask or None,
+             "manufacturer": None if manufacturer == "jlcpcb" else manufacturer}
+    if check_report:
+        if extra := sorted(k for k, v in given.items() if v is not None):
+            return {"status": "refused", "reason": f"check_report writes no file, so it takes no {', '.join(extra)}"}
+        return order_report.check(pcb_path, output_dir)
+    board_sha = _board_sha(pcb_path)  # before the export reads the board
+    result = export_manufacturing_package(
+        pcb_path, output_dir, schematic_path=schematic_path, manufacturer=manufacturer, lcsc_overrides=lcsc_overrides,
+        rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask)
+    if "gerbers" not in result:  # refused or failed: there are no order files to describe
+        return {**result, "report": None, "report_note": "No report was written."}
+    content = order_report.Content(problems=[*result.get("errors", []), *result.get("warnings", [])])
+    files = [result[key] for key in ("gerbers", "bom", "placement") if result.get(key)]
+    written = _report(pcb_path, output_dir, board_sha, files, content, [schematic_path])
+    if written["report"] is None:
+        return {**result, **written, "status": "partial", "errors": [*result.get("errors", []), written["report_note"]]}
+    return {**result, **written}
+
+
+def _board_sha(pcb_path: str | Path) -> str | None:
+    try:
+        return order_report.sha256(Path(pcb_path))
+    except OSError:
+        return None
+
+
+def _report(pcb_path: str | Path, output_dir: str | Path, board_sha: str | None, files: list, content: order_report.Content,
+            folders: list) -> dict[str, Any]:
+    """Write the report; the two keys of the answer that name it, or say that there is none."""
+    try:
+        content.entries = None if content.entries is None else [owner_report.plain(e) for e in content.entries]
+        content.problems = [owner_report.plain(p) for p in content.problems]
+        path = order_report.write(pcb_path, output_dir, board_sha=board_sha, files=files, content=content,
+                                  folders=[Path(f).parent for f in folders if f])
+    except Exception as exc:  # noqa: BLE001 - said, never at the cost of the files and findings
+        return {"report": None, "report_note": f"The report for the owner could not be written ({type(exc).__name__}: {exc}), "
+                                              "so none stands beside these order files: tell the owner."}
+    return {"report": str(path), "report_note": order_report.NOTE}
 
 
 def _export_warnings(response: dict[str, Any]) -> list[str]:
@@ -420,7 +479,7 @@ def _cpl_from_board(
 
 def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
-        export_manufacturing_package,
+        export_with_report,
         name="export_manufacturing_package",
         description=(
             "Export the manufacturing files (gerbers, drill, BOM, CPL) for a PCB in one call, "
@@ -440,6 +499,10 @@ def build(mcp: MCPServer) -> list[str]:
             "position lists every part not at KiCad's position, and unused keys. An ambiguous key of either table writes no CPL. "
             "subtract_soldermask=true cuts the silkscreen where the solder mask is open; the result names the setting. "
             + kicad_cli.PRL_SENTENCE + " "
+            "It writes boardproof_report.html beside the files, a page for the owner: it says that nothing was checked "
+            "(run_pre_order_check writes the report with the findings); report names it: tell the owner to open it. "
+            "check_report=true writes nothing and says whether that page is for this board file and these order files: "
+            "matches, does_not_match or incomplete, by file name; matches is no statement about the board. "
             "Never call this once per output format. It refuses a board whose stored zone "
             "fill a fresh refill does not confirm; it checks nothing else: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
@@ -460,6 +523,12 @@ def build(mcp: MCPServer) -> list[str]:
     _pre_order_tool(mcp)
     return ["export_manufacturing_package", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
             "run_pre_order_check"]
+
+
+def _said_not_checked(text: str) -> str:
+    """An entry of ``not_checked`` without the tool or field it points to (issue 810)."""
+    text = re.sub(r": (?:an item's .*|[a-z]+_[a-z_]+)$", "", text.replace(", no spec_check", ""))
+    return owner_report.plain(text)
 
 
 def _pre_order_tool(mcp: MCPServer) -> None:
@@ -498,14 +567,29 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
             sent += 1
 
-        return pre_order_check.run_pre_order_check(
-            pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
-            manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
-            schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
-            rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
-            order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
-            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
-        )  # every item and the default items, from one run of the checks: answer below picks
+        board_sha = _board_sha(pcb_path)  # before any check reads the board
+        full: list[str] = []
+        token = owner_report.FULL_SINK.set(full)
+        try:
+            result = pre_order_check.run_pre_order_check(
+                pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
+                manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
+                schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
+                rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
+                order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
+                not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
+            )  # every item and the default items, from one run of the checks: answer below picks
+        finally:
+            owner_report.FULL_SINK.reset(token)
+        if "items" not in result:  # a refusal: nothing ran and nothing was written
+            return result
+        out = Path(output_dir)
+        content = order_report.Content(
+            verdict=result["items"]["board_gate"].get("verdict"), entries=result[owner_report.KEY]["entries"], full=full,
+            not_checked=[_said_not_checked(t) for t in result["not_checked"]])
+        files = [p for p in out.rglob("*") if p.is_file() and p.name != order_report.NAME]
+        return {**result, **_report(pcb_path, out, board_sha, files, content,
+                                    [schematic_path, baseline_path, order_files_dir and Path(order_files_dir) / "x"])}
 
     def answer(result: dict, arguments: dict) -> dict:
         return pre_order_check.tool_answer(result, detail=arguments.get("detail") is True,
@@ -518,6 +602,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         description=(
             "The checks before a board is ordered, in one call; no design file of the project is written, the fresh order files go to "
             "output_dir (a new or empty folder outside the project). " + kicad_cli.PRL_SENTENCE + " "
+            "It writes boardproof_report.html into output_dir, a page for the owner with every entry of tell_the_owner, the "
+            "verdict and pictures; report names it: tell the owner to open it with a double click. "
             "tell_the_owner, near the top, is what the owner has to be told before the board is ordered, one sentence per entry: "
             "pass on every entry; an empty or short list is no go-ahead for an order. "
             "Items: board_gate (a full verify_board run with your "

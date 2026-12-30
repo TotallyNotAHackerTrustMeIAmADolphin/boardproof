@@ -9,6 +9,9 @@ of sentences is bounded by the kinds, so the size limit of an answer never cuts 
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -37,20 +40,104 @@ _PARITY = {
 }
 
 
-def _cut(text: str, where: str) -> str:
-    if len(text) <= MAX_SENTENCE:
-        return text
-    return f"{text[:MAX_SENTENCE - len(where) - 40].rstrip()} [cut here; the full text is in {where}]."
+# Issue 810: the report of the order shows each sentence also in full. While ``_FULL`` holds, nothing is shortened.
+_FULL: ContextVar[bool] = ContextVar("boardproof_owner_full", default=False)
+# The sink of the report writer: a list that takes the sentences of ``run_pre_order_check`` in full.
+FULL_SINK: ContextVar[list | None] = ContextVar("boardproof_owner_sink", default=None)
+
+# Words of this project that a person who orders a board does not know, and what stands for them.
+_WORDS = (
+    ("order_files_match", "the comparison with existing order files"),
+    ("order_files_dir", "folder of existing order files"),
+    ("not_applicable", "declared as not applicable"),
+    ("not_decoupling", "the list of capacitors left out"),
+    ("power_nets", "the list of supply nets"),
+    ("schematic_path", "the named schematic"),
+    ("baseline_path", "the pinned rules file"),
+    ("lowered_checks", "the list of lowered checks"),
+    ("under_width", "the list of narrow tracks"),
+    ("incomplete_reasons", "the list of reasons"),
+    ("rule_loosening", "the comparison of the rules"),
+    ("unclassified_shared_nets", "nets that could not be classed"),
+    ("excluded_footprints_on_supply_nets", "parts on supply nets that were left out"),
+    ("parts_without_part_number", "parts without a part number"),
+    ("copper_near_edge", "the list of copper near the edge"),
+    ("nothing_checked", "nothing was checked"),
+    ("excluded_count", "the number of accepted findings"),
+)
+# Sentences of the checks that tell the assistant what to call: the person reads what it means.
+_PHRASES = (
+    (r"rules not pinned: a PASS cannot be certified against unpinned rules; call \w+ before the work and pass its result as "
+     r"baseline \(or its baseline_path\)", "the design rules were not recorded before the work, so no PASS can be given"),
+    (r"name the nets in power_nets, or declare decoupling_distance in not_applicable when the board has none",
+     "the supply nets have to be named, or it has to be said that the board has none"),
+    (r"; the board has no title block: [^.]*? set one", "; the board has no title block"),
+    (r"First store a fresh fill with [^.]*?, then export again", "The copper pour has to be filled again and the files written again"),
+    (r": name their folder in order_files_dir", ": their folder has to be named"),
+    (r": name the folder of the existing order files, or declare order_files_match in not_applicable when there are none",
+     ": it is not known where existing order files are, or whether there are any"),
+    (r": see its totals \(", " (see "),
+)
+
+
+@lru_cache(maxsize=1)
+def tool_names() -> tuple[str, ...]:
+    """Every tool name this server registers, longest first."""
+    from boardproof import server
+    from boardproof.toolsets.registry import ToolsetRegistry
+
+    mcp = server.build_server()
+    registry = ToolsetRegistry(mcp)
+    server._register_all_toolsets(registry)
+    for toolset in registry.list_toolsets():
+        if not toolset.get("unknown"):
+            registry.load_toolset(toolset["name"])
+    names = {t.name for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    return tuple(sorted(names, key=len, reverse=True))
+
+
+def plain(text: str) -> str:
+    """``text`` without tool names and field names (issue 810): the words a person who orders a board reads."""
+    # A pointer to a tool or a field in brackets says nothing to the person: it goes, the rest of the sentence stays.
+    for pattern, said in _PHRASES:
+        text = re.sub(pattern, said, text)
+    text = re.sub(r"\s*\((?:see |in )?(?:items\.[a-z_.]+|parity\.[a-z_]+|[a-z]+ toolset)\)", "", text)
+    names: tuple[str, ...] = ()
+    if re.search(r"[a-z]_[a-z]", text):
+        try:
+            names = tuple(n for n in tool_names() if "_" in n and n in text)
+        except Exception:  # noqa: BLE001 - the sentence stays as it is, which says nothing false
+            pass
+    for name in names:
+        text = re.sub(rf"\s*\((?:see |in )?{name}(?: toolset)?\)", "", text)
+    text = text.replace("verify_board", "the main board check").replace("check_project", "the schematic check")
+    for word, said in _WORDS:
+        text = re.sub(rf"(?<![\w/.-]){word}(?![\w/-])", said, text)
+    for name in names:
+        text = re.sub(rf"(?<![\w/.-]){name}(?![\w/-])", "a Boardproof step", text)
+    text = re.sub(r"a Boardproof step(?:(?: and | or | / |, )a Boardproof step)+", "Boardproof steps", text)
+    return text[:1].upper() + text[1:]
+
+
+@contextmanager
+def _full():
+    token = _FULL.set(True)
+    try:
+        yield
+    finally:
+        _FULL.reset(token)
 
 
 def _short(text: str, limit: int) -> str:
     """``text`` cut at a word, and said to be cut."""
-    return text if len(text) <= limit else f"{text[:limit].rsplit(' ', 1)[0]} [cut]"
+    return text if _FULL.get() or len(text) <= limit else f"{text[:limit].rsplit(' ', 1)[0]} [cut]"
 
 
-def _listed(items: Iterable[str], limit: int, where: str, size: int | None = None) -> str:
+def _listed(items: Iterable[str], limit: int, size: int | None = None) -> str:
     items = [_short(str(i), size or MAX_ITEM) for i in items]
-    more = f" and {len(items) - limit} more (in {where})" if len(items) > limit else ""
+    if _FULL.get():
+        limit = len(items)
+    more = f" and {len(items) - limit} more" if len(items) > limit else ""
     return ", ".join(items[:limit]) + more
 
 
@@ -67,7 +154,7 @@ def _guarded(out: list[str], what: str, make: Callable[[], Iterable[str]]) -> No
     try:
         out.extend(list(make()))
     except Exception as exc:  # noqa: BLE001 - said, never silently left out, and never at the cost of the verdict
-        out.append(_cut(f"Could not be checked: {what} ({type(exc).__name__}: {exc}), so it may hold faults.", "the answer"))
+        out.append(f"Could not be checked: {what} ({type(exc).__name__}: {exc}), so it may hold faults.")
 
 
 def _unconnected(result: dict) -> list[str]:
@@ -75,7 +162,7 @@ def _unconnected(result: dict) -> list[str]:
     if not found:
         return []
     nets = dict.fromkeys(str(u.get("net") or "a net that could not be named") for u in found)
-    return [f"{len(found)} connection(s) are missing, on {_listed(nets, PLACES, 'unconnected')}: the board would not work as "
+    return [f"{len(found)} connection(s) are missing, on {_listed(nets, PLACES)}: the board would not work as "
             "drawn."]
 
 
@@ -90,24 +177,24 @@ def _violations(result: dict) -> list[str]:
     groups = _by_type(v for v in result.get("violations") or []
                       if v.get("type") not in _PARITY and not _COSMETIC.match(str(v.get("type"))))
     count = "at least " if result.get("list_complete") is False else ""  # KiCad stops a kind at its cap
-    out = [f"KiCad reports {count}{len(found)} error(s) of kind {kind}, for example {str(found[0].get('description', '?'))[:MAX_ITEM]}: "
-           f"{_listed(map(_finding_place, found), PLACES, 'violations')}; the board breaks its own design rules there."
+    out = [f"KiCad reports {count}{len(found)} error(s) of kind {kind}, for example {_short(str(found[0].get('description', '?')), MAX_ITEM)}: "
+           f"{_listed(map(_finding_place, found), PLACES)}; the board breaks its own design rules there."
            for kind, found in groups[:MAX_TYPES]]
     if rest := groups[MAX_TYPES:]:
         out.append(f"KiCad reports errors of {len(rest)} further kind(s): "
-                   f"{_listed((f'{k} ({len(v)})' for k, v in rest), MAX_NAMES, 'violations')}.")
+                   f"{_listed((f'{k} ({len(v)})' for k, v in rest), MAX_NAMES)}.")
     return out
 
 
 def _file_state(result: dict) -> list[str]:
     out = []
     if differences := result.get("net_differences"):
-        places = _listed((f"{d.get('kind', 'item')} {d.get('uuid', '?')}" for d in differences), PLACES, "net_differences")
+        places = _listed((f"{d.get('kind', 'item')} {d.get('uuid', '?')}" for d in differences), PLACES)
         out.append(f"{len(differences)} item(s) carry a net in the board file that KiCad does not give that copper ({places}): "
                    "the file's own statement of the circuit is wrong there.")
     if stale := (result.get("stored_fill") or {}).get("findings"):
         out.append(f"The copper pour stored in the board file is missing or out of date in {len(stale)} case(s), for example "
-                   f"{str(stale[0])[:2 * MAX_ITEM]}: order files made from it would carry the wrong copper.")
+                   f"{_short(str(stale[0]), 2 * MAX_ITEM)}: order files made from it would carry the wrong copper.")
     return out
 
 
@@ -118,15 +205,14 @@ def _parity(result: dict) -> list[str]:
     warned = result.get("warnings") or []
     if renamed:  # verify_board proved these have the same pads: KiCad's net_conflict warnings on them are no other wiring
         warned = [w for w in warned if w.get("type") != "net_conflict"]
-        names = _listed((f"{n.get('board_net')} (schematic {n.get('schematic_net')})" for n in renamed), PLACES,
-                        "parity.renamed_nets")
+        names = _listed((f"{n.get('board_net')} (schematic {n.get('schematic_net')})" for n in renamed), PLACES)
         out.append(f"Schematic and board differ in the name of {len(renamed)} net(s), which connect the same pads ({names}): "
                    "the wiring is the same, the board is not up to date.")
     findings = [*(result.get("violations") or []), *warned]
     for kind, found in _by_type(f for f in findings if f.get("type") in _PARITY):
         what, consequence = _PARITY[kind]
         out.append(f"Schematic and board differ ({len(found)} case(s)): {what}: "
-                   f"{_listed(map(_finding_place, found), PLACES, 'warnings and violations')}; {consequence}.")
+                   f"{_listed(map(_finding_place, found), PLACES)}; {consequence}.")
     if parity.get("status") != "required":
         out.append(f"Schematic and board were not compared (parity {parity.get('status')}: {parity.get('reason')}), so a "
                    "difference between them would not show.")
@@ -140,8 +226,7 @@ def _other_warnings(result: dict) -> list[str]:
         return []
     total = sum(len(v) for _, v in groups)
     return [f"KiCad also warns about {total} item(s) on the board, by kind: "
-            f"{_listed((f'{k} ({len(v)})' for k, v in groups), MAX_NAMES, 'warnings')}; each may be a real fault and has its "
-            "place in the warnings of the answer."]
+            f"{_listed((f'{k} ({len(v)})' for k, v in groups), MAX_NAMES)}; each may be a real fault."]
 
 
 def _lowered(result: dict) -> list[str]:
@@ -159,11 +244,11 @@ def _lowered(result: dict) -> list[str]:
          "are turned down in the project settings, so such faults do not count as errors"),
     ):
         if names:
-            out.append(f"{len(names)} KiCad board check(s) {sentence}: {_listed(names, MAX_NAMES, 'lowered_checks')}.")
+            out.append(f"{len(names)} KiCad board check(s) {sentence}: {_listed(names, MAX_NAMES)}.")
     if by_rule:
         rules = (f"{e.get('set_by')} sets {e.get('check')} to {e.get('severity')}" for e in by_rule)
         out.append(f"{len(by_rule)} severity setting(s) of custom rules lower a check for whatever their conditions match, which "
-                   f"was not looked at: {_listed(rules, PLACES, 'lowered_checks')}; faults there may go unreported or count less.")
+                   f"was not looked at: {_listed(rules, PLACES)}; faults there may go unreported or count less.")
     return out
 
 
@@ -171,8 +256,8 @@ def _under_width(result: dict) -> list[str]:
     section = result.get("under_width") or {}
     items = section.get("items")
     if section.get("status") != "checked" or items is None:
-        return [_cut(f"Track widths were not checked against the net classes ({section.get('reason')}), so a track may be too "
-                     "thin for its current.", "under_width")]
+        return [f"Track widths were not checked against the net classes ({section.get('reason')}), so a track may be too "
+                     "thin for its current."]
     if not items:
         return []
     def place(i: dict) -> str:
@@ -181,7 +266,7 @@ def _under_width(result: dict) -> list[str]:
         return f"net {i.get('net')} on {i.get('layer')}{where}, {i['delivered_mm']} mm instead of {i['required_mm']} mm"
 
     places = map(place, sorted(items, key=lambda i: i["delivered_mm"] - i["required_mm"]))
-    return [f"{len(items)} track or via item(s) are narrower than their net class asks: {_listed(places, PLACES, 'under_width')}; "
+    return [f"{len(items)} track or via item(s) are narrower than their net class asks: {_listed(places, PLACES)}; "
             "they carry less current than designed, or are harder to make."]
 
 
@@ -192,10 +277,9 @@ def _loosened(result: dict) -> list[str]:
         rows = (f"{c.get('area')} {c.get('subject')} {c.get('before')} -> {c.get('after')}" for c in section.get("changes") or [])
         total = sum((section.get("summary") or {}).values())
         return [f"{total} rule setting(s) were loosened, or may have been, since the rules were pinned: "
-                f"{_listed(rows, PLACES, 'rule_loosening')}; the board is judged by weaker rules than at the start."]
+                f"{_listed(rows, PLACES)}; the board is judged by weaker rules than at the start."]
     if status != "none_found":
-        return [_cut(f"Whether the rules were loosened during the work was not compared ({section.get('reason')}).",
-                     "rule_loosening")]
+        return [f"Whether the rules were loosened during the work was not compared ({section.get('reason')})."]
     return []
 
 
@@ -205,8 +289,8 @@ def _not_certified(result: dict) -> list[str]:
     if not reasons:
         return []
     reasons = sorted(reasons, key=lambda r: not re.search("schematic|parity", str(r)))  # an unrun comparison is never "more"
-    return [_cut(f"verify_board could not certify the board for {len(reasons)} reason(s): "
-                 f"{_listed(reasons, PLACES, 'incomplete_reasons', 2 * MAX_ITEM)}.", "incomplete_reasons")]
+    return [f"The main board check could not certify the board for {len(reasons)} reason(s): "
+                 f"{_listed(reasons, PLACES, 2 * MAX_ITEM)}."]
 
 
 def _own(result: dict) -> list[str]:
@@ -222,20 +306,18 @@ def _own(result: dict) -> list[str]:
         kind, consequence = row["kind"], consequences.get(row["kind"])
         if row["status"] in ("partly_read", "not_read"):
             if kind in first:
-                out.append(_cut(f"The check for {kind} did not run or read only part of the board ({row.get('reason')}).",
-                                own_warnings.KEY))
+                out.append(f"The check for {kind.replace('_', ' ')} did not run or read only part of the board ({row.get('reason')}).")
             elif consequence and not row.get("nothing_recognised") or row["status"] == "not_read":
-                gaps.append(f"{kind} ({'did not run' if row['status'] == 'not_read' else 'read only in part'})")
+                gaps.append(f"{kind.replace('_', ' ')} ({'did not run' if row['status'] == 'not_read' else 'read only in part'})")
         told = [p for p in row.get("places", []) if p.get("drains_solder", True)]
         if consequence and told:
             places = (p.get("where") or (f"net {p.get('net')} on {p.get('layer')} at {p.get('at')}" if p.get("net") else str(p))
                       for p in told)
-            lists = row["tool"] if row["tool"].endswith(")") else f"{row['tool']} with detail=true"
-            out.append(_cut(f"{len(told)} finding(s) of kind {kind}: {_listed(places, PLACES, own_warnings.KEY)}; "
-                            f"{consequence} ({lists} lists all).", own_warnings.KEY))
+            out.append(f"{len(told)} finding(s) of kind {kind.replace('_', ' ')}: "
+                            f"{_listed(places, PLACES)}; {consequence}.")
     if gaps:
-        out.append(_cut(f"{len(gaps)} further check(s) of Boardproof did not run or read only part of the board, so faults may "
-                        f"not show: {_listed(gaps, MAX_NAMES, own_warnings.KEY)}.", own_warnings.KEY))
+        out.append(f"{len(gaps)} further check(s) of Boardproof did not run or read only part of the board, so faults may "
+                        f"not show: {_listed(gaps, MAX_NAMES)}.")
     return out
 
 
@@ -243,8 +325,8 @@ def gate_entries(result: dict) -> list[str]:
     """The sentences of a ``verify_board`` library result, without what needs the fab's figures."""
     out: list[str] = []
     if not result.get("runs"):
-        out.append(_cut("verify_board could not grade the board, so nothing is known about missing connections or broken "
-                        f"rules: {'; '.join(map(str, result.get('incomplete_reasons') or []))}.", "incomplete_reasons"))
+        out.append("verify_board could not grade the board, so nothing is known about missing connections or broken "
+                        f"rules: {'; '.join(map(str, result.get('incomplete_reasons') or []))}.")
         return out
     for what, make in (("missing connections", _unconnected), ("rule violations", _violations), ("the board file's nets and "
                        "stored pour", _file_state), ("differences between schematic and board", _parity),
@@ -280,16 +362,16 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
             unknown.append(rule)
     out = []
     if looser:
-        out.append(_cut(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
-                        f"{_listed(looser, MAX_NAMES, 'pcb_check_manufacturability')}; KiCad accepts copper that the fab cannot "
-                        "make or does not guarantee.", "pcb_check_manufacturability"))
+        out.append(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
+                        f"{_listed(looser, MAX_NAMES)}; KiCad accepts copper that the fab cannot "
+                        "make or does not guarantee.")
     if unknown:
         out.append(f"Not proven to be within the limits of {fab}, because the board states no readable rule: "
-                   f"{_listed(unknown, MAX_NAMES, 'pcb_check_manufacturability')} (pcb_check_manufacturability).")
+                   f"{_listed(unknown, MAX_NAMES)}.")
     if compared.get("board_rules_status") != "complete":
         why = "; ".join(map(str, compared.get("board_rules_warnings") or [])) or "no reason given"
-        out.append(_cut(f"Not all of the board's own rules are known ({why}), so the comparison with {fab} may miss a looser "
-                        "one (pcb_check_manufacturability).", "pcb_check_manufacturability"))
+        out.append(f"Not all of the board's own rules are known ({why}), so the comparison with {fab} may miss a looser "
+                        "one.")
     return out, edge
 
 
@@ -325,14 +407,14 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
             what = f"pad of {f['footprint']}" if f["footprint"] else f"{f['kind']} of net {f['net'] or '(none)'}"
             apart = f", {f['distance_mm']:g} mm" if f["exact"] else ""
             places.append(f"{what} on {f['layer']} at ({f['position_mm'][0]:g}, {f['position_mm'][1]:g}){apart}")
-        text = f"{len(rows)} {head}: {_listed(dict.fromkeys(places), PLACES, 'the board file')}; {tail}"
+        text = f"{len(rows)} {head}: {_listed(dict.fromkeys(places), PLACES)}; {tail}"
         if any(f["kind"] == "zone_fill" for f in rows):
             text += ". Measured on the pour stored in the file, which is what the Gerbers get"
             if any(f["item"] in stale for f in rows):
                 text += "; a refill would change it, so a check after a refill may show nothing"
         if any(f["footprint"] for f in rows):
             text += ". Pads of an edge connector belong there"
-        out.append(_cut(text + ".", "the board file"))
+        out.append(text + ".")
     if found["not_measured"]:
         out.append(f"{found['not_measured']} copper drawing(s) or text(s) were not measured against the board edge.")
     return out
@@ -348,8 +430,8 @@ def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *,
         root = write_layer.load(pcb) if board is None else board
         layers, copper, config = choice(root)
     except Exception as exc:  # noqa: BLE001 - said, never silently left out
-        return [_cut(f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
-                     f"checked ({type(exc).__name__}: {exc}).", "the answer")]
+        return [f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
+                     f"checked ({type(exc).__name__}: {exc})."]
     edge: list[float | None] = []
 
     def rules() -> list[str]:
@@ -369,8 +451,14 @@ def own_layers(root: Any) -> tuple:
     return len(raw_geometry.board_copper_layers(root)), 1.0, None
 
 
+def _bounded(text: str) -> str:
+    if len(text) <= MAX_SENTENCE:
+        return text
+    return f"{text[:MAX_SENTENCE - 40].rstrip()} [cut here; see the lists of the answer]."
+
+
 def section(entries: list[str]) -> dict[str, Any]:
-    entries = [_cut(e, "the lists of the answer") for e in entries]
+    entries = [_bounded(plain(e)) for e in entries]
     return {"note": NOTE, "count": len(entries), "entries": entries}
 
 
@@ -379,9 +467,8 @@ def for_gate(result: dict, pcb_path: str | Path) -> dict[str, Any]:
     entries = gate_entries(result)
     if Path(pcb_path).is_file():
         entries += fab_entries(Path(pcb_path), FAB, own_layers, assumed=True, stored_fill=result.get("stored_fill"))
-    entries.append("verify_board did not run the schematic check (ERC) or compare any part number with the supplier's "
-                   "catalogue: a wrong schematic or a wrong part number would not show (run_pre_order_check, "
-                   "check_bom_against_lcsc).")
+    entries.append("The main board check did not run the schematic check (ERC) or compare any part number with the supplier's "
+                   "catalogue: a wrong schematic or a wrong part number would not show.")
     return section(entries)
 
 
@@ -400,23 +487,41 @@ _ITEMS: dict[str, tuple[str, str | None]] = {
 }
 
 
-def _listed_reasons(reasons: list, where: str) -> str:
-    more = f"; and {len(reasons) - PLACES} more (in {where})" if len(reasons) > PLACES else ""
-    return "; ".join(str(r).rstrip(".") for r in reasons[:PLACES]) + more
+def _listed_reasons(reasons: list) -> str:
+    limit = len(reasons) if _FULL.get() else PLACES
+    more = f"; and {len(reasons) - limit} more" if len(reasons) > limit else ""
+    return "; ".join(str(r).rstrip(".") for r in reasons[:limit]) + more
 
 
 def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufacturer: str,
                   choice: Callable[[Any], tuple], board: Any = None) -> dict[str, Any]:
-    """The section of ``run_pre_order_check``: what ``verify_board`` found, against the chosen fab, and every further item."""
+    """The section of ``run_pre_order_check``: what ``verify_board`` found, against the chosen fab, and every further item.
+    With ``FULL_SINK`` set, the same sentences are also made in full for it (issue 810)."""
+
+    def made() -> list[str]:
+        return _pre_order_entries(graded, items, pcb_path, manufacturer, choice, board)
+
+    result = section(made())
+    if (sink := FULL_SINK.get()) is not None:
+        try:
+            with _full():
+                sink[:] = [plain(e) for e in made()]
+        except Exception:  # noqa: BLE001 - the list itself stands; only its long form is missing from the report
+            sink.clear()
+    return result
+
+
+def _pre_order_entries(graded: dict, items: dict[str, dict], pcb_path: Path, manufacturer: str,
+                       choice: Callable[[Any], tuple], board: Any) -> list[str]:
     entries: list[str] = []
     if graded:
         entries += gate_entries(graded)
     else:
-        entries.append(_cut("The board check (verify_board) did not run: "
-                            f"{'; '.join(items['board_gate']['reasons'])}.", "items.board_gate"))
+        entries.append("The main board check did not run: "
+                            f"{'; '.join(items['board_gate']['reasons'])}.")
     entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"), board=board)
     # what only the pre-order check knows about its gate run: a schematic it did not compare
-    entries += [_cut(f"{r}.", "items.board_gate") for r in items["board_gate"]["reasons"]
+    entries += [f"{r}." for r in items["board_gate"]["reasons"]
                 if r.startswith("verify_board did not compare")]
     for name, item in items.items():
         if name == "board_gate":
@@ -424,22 +529,20 @@ def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufact
         state, (title, meaning) = item["state"], _ITEMS.get(name, (f"Item {name}", "see its reasons"))
         did_not_run = state == "incomplete"
         if state == "not_applicable":
-            entries.append(_cut(f"{title} did not run: {_listed_reasons(item['reasons'], f'items.{name}.reasons')}.",
-                                f"items.{name}.reasons"))
+            entries.append(f"{title} did not run: {_listed_reasons(item['reasons'])}.")
             continue
         # copper_to_edge's findings are the two sentences of fab_entries
         if not did_not_run and (state not in ("findings", "warnings") or meaning is None or name == "copper_to_edge"):
             continue
-        where = f"items.{name}.reasons"
-        said = _listed_reasons(item["reasons"], where)
+        said = _listed_reasons(item["reasons"])
         if did_not_run:
             text = f"{title} could not be completed, so it may hide faults: {said}."
         else:
             text = f"{title}, {meaning}: {said}."
         if name == "vias_in_pads" and item.get("findings"):
             pads = dict.fromkeys(f"{f['pad']} ({f['side']})" for f in item["findings"])
-            text = f"{title}, {meaning}: at pads {_listed(pads, PLACES, 'items.vias_in_pads.findings')}; {said}."
-        entries.append(_cut(text, where))
-    entries.append("This call did not compare any part number with the supplier's catalogue (check_bom_against_lcsc); what "
-                   "else it does not check is in not_checked.")
-    return section(entries)
+            text = f"{title}, {meaning}: at pads {_listed(pads, PLACES)}; {said}."
+        entries.append(text)
+    entries.append("No part number was compared with the supplier's catalogue; what else was not checked is listed "
+                   "separately.")
+    return entries
