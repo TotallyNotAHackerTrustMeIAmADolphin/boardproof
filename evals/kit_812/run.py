@@ -119,7 +119,7 @@ def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group
         rf"found=$(find / \( -path /proc -o -path /sys -o -path {own} \) -prune -o \( {left} \) -print 2>/dev/null || true)",
         """if [ -n "$found" ]; then echo "kit: still visible: $found" >&2; exit 3; fi""",
         f"cd {shlex.quote(str(run_dir / 'work'))}",
-        # without CAP_SYS_ADMIN the agent, though root, cannot unmount what hides the demo, or mount anything
+        # without CAP_SYS_ADMIN the agent, though root, cannot unmount what hides the demo
         "exec setpriv --bounding-set=-sys_admin " + shlex.join(["env", "-i", *(f"{k}={v}" for k, v in env.items()),
                               "timeout", "--kill-after=30", str(LIMIT_S), *call]),
     ])

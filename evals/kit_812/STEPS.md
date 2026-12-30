@@ -92,7 +92,8 @@ seen either: a wide track made narrower that stays above the net's narrowest wid
 
 The installed demo still has its original, tidy routing. `run.command` empties KiCad's demo folder for the agent
 of both groups and refuses to start it while any `pic_programmer*` file is left outside its own project folder;
-`hide_example.py` holds this. The agent is started without `CAP_SYS_ADMIN`, so it cannot unmount that. A download of the demo is not prevented, only flagged.
+`hide_example.py` holds this. The agent is started without `CAP_SYS_ADMIN`, so it cannot unmount that. A download of the demo
+is not prevented, and only some forms of it are flagged.
 
 ## Trials
 
@@ -102,7 +103,8 @@ The trials' pictures are shown to nobody who judges.
 ## Limits of the kit
 
 - The agent is root and has network access. The hiding keeps it from reading what is around, not from a
-  deliberate escape; a tool call that names KiCad's source host or this repository is flagged in `meta.json`.
+  deliberate escape; the flags in `meta.json` know a few such
+  forms only (KiCad's source host, this repository, some package commands), so no flag is no proof.
 - The demo's name and title are kept: an agent may know the published demo from training, and its routing is not
   the one of this board.
 - Neither group has a Freerouting jar: it is no part of KiCad or of the plugin.
