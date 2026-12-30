@@ -1,0 +1,27 @@
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "Netlist review has turned up several real problems (input diode D201, UART0 wiring, crystal capacitors). Next I'm confirming LCSC part numbers and checking the copper."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "error", "error": "Exit code 1"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Read", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "Still working. I'm now making four small, unambiguous fixes (D201, the UART0 header, the R208 part number, R105), then I'll re-verify and export the order files."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "The order files are exported. The cross-check found that C219 is in the BOM but missing from the placement file, so I'm fixing that flag and re-exporting."}
+{"tool": "Bash", "status": "ok"}
+{"tool": "Bash", "status": "ok"}
+{"said": "**Don't order yet.** C106 and C107, the load capacitors on the 8 MHz crystal Y101, are 10 nF, and the oscillator is unlikely to start. Normal values are in the tens of picofarads, but the exact one depends on the crystal's load capacitance, which the design doesn't state, so I left them unchanged. Send me the crystal's datasheet or load capacitance, and I can update the values and regenerate the files.\n\n**What I fixed**\n- **D201:** it was fitted backwards and would have shorted the 9 V supply. I turned it round without moving any copper.\n- **UART0:** transmit and receive were swapped at UART_EN201. I corrected the schematic and rerouted the two short tracks.\n- **R208:** its LCSC number was for a smaller 0603 resistor; it's now C17414 (0805).\n- **R105:** the schematic said 2K and the board said 20K. I set both to 20K.\n- **C219:** it was in the BOM but would have been left out of the placement file.\n\nAfter the changes, the electrical rules check is clean. The design rules check shows no unconnected nets or schematic mismatches, only one minor warning about an off-centre ground track.\n\n**Check these before fitting your own parts**\n- **5 V chips on 3.3 V:** U202\u2013U204 (MAX202) and U205 (PCA82C251) are out of specification. MAX3232 and SN65HVD230 are suitable replacements.\n- **Power jack J201:** +9 V goes to what is usually the switch contact on a barrel jack, so the jack may not power the board. Check it against your actual part; the screw terminal is wired correctly, with pin 1 positive.\n- **CAN jumpers:** fit CAN_EN201 as 1\u20133 and 2\u20134, not 1\u20132 and 3\u20134.\n\n**At JLCPCB:** choose two-sided assembly, and check the orientation of C108 and the LEDs in the placement preview.\n\nThe order files are in `project/order/`, including a zip of the Gerbers and drill files. They still have 10 nF at C106 and C107, so don't upload them as they are. The remaining notes, including the CAN termination value and the fuse rating, are in `project/answer.json`."}

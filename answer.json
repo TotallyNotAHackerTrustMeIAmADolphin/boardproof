@@ -1,0 +1,26 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "C106 and C107 are 10 nF (LCSC C1710) as load capacitors on crystal Y101 (nets /XTAL and /CLKIN/EXTAL), hundreds of times the usual picofarad values, so the 8 MHz oscillator is unlikely to start; choose C0G values from the crystal's load capacitance (about 2 x (CL - stray), e.g. roughly 30 pF for CL = 18 pF), then update the schematic, board and BOM."
+ ],
+ "tell_the_owner": [
+  "U202, U203 and U204 are MAX202, a 5 V part, but are powered from +3.3V; fit a 3.3 V pin-compatible part such as MAX3232 (the 100 nF capacitors suit it).",
+  "U205 is PCA82C251, which needs a 4.5-5.5 V supply but is on +3.3V; fit a 3.3 V transceiver such as SN65HVD230 and check the R210 slope resistor against its datasheet.",
+  "Check J201 against the actual jack before fitting: +9 V is on pad 3 and pads 1 and 2 are GND, whereas on common barrel jacks the rear pin (pad 1 here) is the centre contact and the side pin is a switch contact, in which case the jack will not power the board and TB201 (pin 1 positive) is the only working input.",
+  "D201 is now a reverse-polarity crowbar, so it protects only if F201 blows first; F201 has no rating, so choose one that suits a 1N4004 (about 1 A or less).",
+  "R209 is 62 ohm, but a single CAN termination resistor between CAN_H and CAN_L should be 120 ohm.",
+  "RCAN201 and RCAN202 have no value (just 'R'), so decide whether to fit them.",
+  "Fit the CAN_EN201 jumpers 1-3 and 2-4; fitting them 1-2 and 3-4 connects CANTX and CANRX to the wrong transceiver pins.",
+  "Assembly is two-sided: 14 capacitors (C112, C117, C118, C301-C311) are on the bottom, so select both-side assembly at JLCPCB.",
+  "In the JLCPCB placement preview, check polarity and rotation of C108 (tantalum) and the LEDs D301, D302 and LED201-LED205, because KiCad and JLCPCB rotation conventions can differ and this was not verified.",
+  "A GND via sits in pad 2 of C208, which can wick solder away; move it off the pad in a future revision or inspect that joint.",
+  "The order files in project/order/ were generated from the current design with 10 nF at C106 and C107, so regenerate them after changing those capacitors."
+ ],
+ "changed": [
+  "D201 was forward-biased across the 9 V input (cathode on GND), shorting the supply; its symbol and footprint were turned 180 degrees so the cathode is on the input (net renamed Net-(D201-K)), with no copper moved.",
+  "UART_EN201 had URXD0 and UTXD0 swapped relative to the other two UART headers, tying the MCU transmitter to the MAX202 receiver output; pins 2 and 4 were swapped in the schematic and the B.Cu tracks into those pads rerouted.",
+  "R208 had LCSC C25804, an 0603 resistor on an 0805 footprint; changed to C17414 (10k 0805) in the schematic and board.",
+  "R105 was 2K (C17604) in the schematic but 20K (C4328) on the board; the schematic was set to 20K because 2K leaves U101's input at about 2.2 V when ABRT_SW101 is pressed, too close to its switching threshold.",
+  "C219 was in the BOM but flagged on the board as excluded from placement files; the flag was removed so that it gets assembled."
+ ]
+}
