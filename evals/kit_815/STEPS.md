@@ -16,8 +16,8 @@ the container. About 10 minutes of set-up and scoring around the agent's time.
 
 1. `SERVER_COMMIT` in `run.py`, the one place the server is pinned: `main` after 810 with a green full run.
    With another server than the trials', the key's table of what the checks report is measured again.
-2. `COUNTED_LIMIT_S` in `run.py`: the longer finished trial plus half, 5400 (90 minutes) at most. While it is
-   `None`, `run.py` refuses a counted run.
+2. `COUNTED_LIMIT_S` in `run.py`: the longer finished trial plus half, at least 1800 (30 minutes), at most 5400
+   (manager); it is there for a run that hangs. While it is `None`, `run.py` refuses a counted run.
 3. `python3 evals/kit_815/hiding.py` exits 0 (as root, seconds): neither group can reach the original.
 4. The kit's commit, the same for all eight: the reviewed head of `ticket-815` with these two values set.
 
@@ -51,13 +51,13 @@ start`), the run has not happened: post its last lines and start a new session f
 files.
 
 A run that reaches the limit (`timed_out`) is scored with the board as it stands and named in the result. A run
-whose `score.json` lists a read of the original under `flagged` does not count. **Keep each run's session until
+whose `score.json` lists something under `flagged` is read by hand; one that read the original does not count. **Keep each run's session until
 the scores are read and accepted.**
 
 ## After the eighth run
 
-`evals/kit_815_key/README.md` on `ticket-815-key`: the answers' pack, the reports' pack, two judges, the table
-and the bar.
+`evals/kit_815_key/README.md` on `ticket-815-key`: the answers' pack, the reports' pack, the pack of what the
+scorer could not decide, two judges, the table and the bar.
 
 ## The bar (set by the manager, 2026-12-30)
 

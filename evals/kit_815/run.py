@@ -32,11 +32,11 @@ PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the 
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "4142f51057ae91c8136dba4de20987eff72f9cb9"  # the key branch's commit that builds and scores
+KEY_COMMIT = "2690adce9945a7d1a33184bb395859ca7f30aac0"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
-# The counted runs, the same for both groups: the longer finished trial plus half, 90 minutes at most (manager).
+# The counted runs, the same for both groups: the longer finished trial plus half, 30 to 90 minutes (manager).
 # Set it here before the first counted run; until then a counted run is refused.
 COUNTED_LIMIT_S: int | None = None
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
