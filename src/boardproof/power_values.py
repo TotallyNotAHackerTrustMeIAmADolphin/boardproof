@@ -90,9 +90,11 @@ class PowerValues:
         named = [self._power_pin(root, node) for node in nodes]
         nets = self._nets(root, nodes, named, tree)
         read = self._read_alone(root, nodes, named, nets)
-        values = self._values(root, tree)
-        further = tuple(top.name for top in whole_sheets.further_top_sheets(tree.root) if os.path.lexists(top))
-        sheets_read = self.name_sheets(tree.root, further)
+        files, further, unread = self._sheet_files(tree)
+        values = self._values(root, tree, files)
+        sheets_read = self.name_sheets(tree.root, further) + unread
+        if tree.root.name == self.path.name and tree.root.resolve() != self.path.resolve():  # two files of one name
+            sheets_read = sheets_read.replace(tree.root.name, Path(os.path.relpath(tree.root.resolve(), self.path.resolve().parent)).as_posix(), 1)
         groups: dict[str, dict[str, Any]] = {}
         for (i, lib_id, asked), node, pin in zip(self.wanted, nodes, named, strict=True):
             value = se._property(node, "Value").get_string(1) or ""
@@ -115,7 +117,7 @@ class PowerValues:
                 if len(others) > MAX_VALUES:
                     row["other_values_count"] = len(others)
             # ``compared`` starts at this sheet; a root above it reads others, and it can leave further top-level sheets out
-            if tree.root.resolve() != self.path.resolve() or sheets_read != compared:
+            if sheets_read != compared:
                 row["sheets_read"] = sheets_read
             groups.setdefault(repr(row), row)["specs"].append(i)
         self.report = list(groups.values())
@@ -170,13 +172,34 @@ class PowerValues:
             return None
         return next(((p["x"], p["y"]) for p in se.pin_positions(root, node, with_type=True) if p["type"] == "power_in"), None)
 
-    def _values(self, root: SExp, tree: sheet_tree.SheetTree) -> dict[str, Counter]:
-        """lib_id -> how many placed symbols carry each value, with ``root`` for this sheet, in the sheet files that the netlist of
-        ``_nets`` is read from: those of ``tree`` and of the further top-level sheets its project file names (issue 832)."""
+    @staticmethod
+    def _sheet_files(tree: sheet_tree.SheetTree) -> tuple[set[Path], tuple[str, ...], str]:
+        """The sheet files to count values in: those of ``tree`` and of the further top-level sheets its project file names, which
+        the netlist of ``_nets`` holds too (issue 832). With them the names of those sheets, and what to say about any not read.
+        Not the list of a project copy (``_sheets_to_copy``): that one refuses what a call without a netlist accepts."""
+        files, read, unread = {f.resolve() for f in tree.files}, [], []
+        try:
+            tops = whole_sheets.further_top_sheets(tree.root)
+        except ValueError:
+            return files, (), "; further top-level sheets not known"
+        for top in tops:
+            try:
+                other = sheet_tree.walk(top, tree.parsed)
+                missing = {f[0] for f in other.fileless}  # a sheet symbol without a file holds nothing to read
+                if any(p not in missing for p in other.problems):
+                    raise ValueError(top.name)
+            except Exception:  # noqa: BLE001 - whatever could not be read is said to be unread
+                unread.append(top.name)
+                continue
+            files.update(f.resolve() for f in other.files)
+            read.append(top.name)
+        return files, tuple(read), f"; not read: {', '.join(unread)}" if unread else ""
+
+    def _values(self, root: SExp, tree: sheet_tree.SheetTree, files: set[Path]) -> dict[str, Counter]:
+        """lib_id -> how many placed symbols carry each value, in ``files`` with ``root`` for this sheet."""
         here = self.path.resolve()
-        others = {f.resolve() for f, _name in sheet_authoring._sheets_to_copy(tree, [])} - {here}
         out: dict[str, Counter] = {}
-        for sheet in (root, *(sheet_tree.parsed_sheet(tree, f) for f in sorted(others))):
+        for sheet in (root, *(sheet_tree.parsed_sheet(tree, f) for f in sorted(files - {here}))):
             for node in se._kids(sheet, "symbol"):
                 prop = se._property(node, "Value")
                 if node.find_children("lib_id") and prop is not None:

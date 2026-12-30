@@ -266,3 +266,63 @@ def test_a_row_says_its_sheets_where_compared_leaves_a_further_top_level_sheet_o
     assert out["compared"] == "a.kicad_sch as root; not read, pins cannot be told apart: b.kicad_sch", out
     assert (out["power"][0]["other_values"], out["power"][0]["sheets_read"]) == (
         {"VA": 1, "VB": 1}, "a.kicad_sch as root; top-level sheets also read: b.kicad_sch"), out
+
+
+def _flag(sheet: Path, tools: dict) -> dict:
+    out = tools["add_labels"](str(sheet), [_power(101.6, 101.6, text="power:PWR_FLAG")])
+    assert out["status"] == "ok", out.get("reason")
+    return out
+
+
+def _child(sheet: Path, tools: dict, file: str) -> Path:
+    """A sheet symbol on ``sheet`` for a new empty sheet ``file``."""
+    assert tools["create_sheets"](str(sheet), [{"file": file}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sheet), [{"file": file, "name": "S1", "x": 101.6, "y": 50.8, "pins": [{"name": "P", "direction": "input"}]}])["status"] == "ok"
+    return sheet.parent / file
+
+
+def test_the_values_of_a_sheet_below_a_further_top_level_sheet_are_counted(tmp_path, tools):
+    a, b = _two_tops(tmp_path, tools, own_project=True)  # a sheet symbol is added with b as a project of its own
+    below = _child(b, tools, "below.kicad_sch")
+    assert tools["add_labels"](str(below), [_power(50.8, 50.8, value="VBELOW")])["status"] == "ok"
+    assert tools["add_labels"](str(a), [_power(101.6, 101.6)])["power"][0]["other_values"] == {"VA": 1, "VB": 1, "VBELOW": 1}
+
+
+def test_a_flag_is_still_placed_where_a_sheet_path_leaves_and_reenters_the_project_folder(sch, tools):
+    """No netlist is asked for a flag, so a layout no project copy can hold is not refused for it."""
+    _child(sch, tools, "sub.kicad_sch")
+    root = write_layer.load(sch)
+    prop = next(p for p in se._kids(se._kids(root, "sheet")[0], "property") if p.get_string(0) == "Sheetfile")
+    write_layer.set_string(prop, 1, f"../{sch.parent.name}/sub.kicad_sch")
+    write_layer.save(root, sch)
+    assert "sheets_read" not in _flag(sch, tools)["power"][0]
+
+
+def test_a_child_of_the_same_file_name_as_its_root_says_which_sheet_was_read(sch, tools):
+    (sch.parent / "sub").mkdir()
+    child = _child(sch, tools, "sub/demo.kicad_sch")
+    out = _flag(child, tools)
+    assert (out["compared"], out["power"][0]["sheets_read"]) == ("demo.kicad_sch as root", "../demo.kicad_sch as root"), out
+
+
+def test_a_further_top_level_sheet_that_cannot_be_read_is_said_to_be_unread(tmp_path, tools):
+    """On a sheet below the root, whose own comparison does not read the further sheet."""
+    a, b = _two_tops(tmp_path, tools, own_project=False)
+    child = _child(a, tools, "sub.kicad_sch")
+    b.unlink()
+    assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; not read: b.kicad_sch"
+
+
+def test_further_top_level_sheets_that_are_not_known_are_said_to_be_so(tmp_path, tools):
+    a, _b = _two_tops(tmp_path, tools, own_project=False)
+    child = _child(a, tools, "sub.kicad_sch")
+    _name_tops(a, "a.kicad_sch", "folder/b.kicad_sch")
+    assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; further top-level sheets not known"
+
+
+def test_a_missing_sheet_below_a_further_top_level_sheet_leaves_that_sheet_read(tmp_path, tools):
+    a, b = _two_tops(tmp_path, tools, own_project=True)
+    child = _child(a, tools, "sub.kicad_sch")  # before the file goes: a sheet symbol is added to a whole project only
+    _child(b, tools, "below.kicad_sch").unlink()
+    row = _flag(child, tools)["power"][0]
+    assert row["sheets_read"] == "a.kicad_sch as root; top-level sheets also read: b.kicad_sch", row
