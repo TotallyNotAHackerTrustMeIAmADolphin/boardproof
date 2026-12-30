@@ -743,7 +743,8 @@ def compare_nets(before: dict[str, frozenset], after: dict[str, frozenset], remo
     (deleted symbols): ``split`` (pins of one net on several nets), ``merged`` (pins of several
     nets on one), ``orphaned`` (a pin that had company now has none), ``renamed`` (a named net,
     not an automatic ``Net-(..)``, under another name) and ``net_removed`` (a named net with no
-    pin left)."""
+    pin left). A net that lists no pin before (its pins are all unannotated, which ``nets_from`` leaves out) is
+    removed only when its name is gone (issue 831)."""
     where_after = {node: name for name, nodes in after.items() for node in nodes}
     changes: list[dict] = []
     group_of: dict[str, set[str]] = {}
@@ -751,7 +752,7 @@ def compare_nets(before: dict[str, frozenset], after: dict[str, frozenset], remo
         rest = {n for n in nodes if n[0] not in removed_refs}
         pins = sorted(f"{r}.{p}" for r, p in rest)
         if not rest:
-            if not _is_auto(name):
+            if not _is_auto(name) and (nodes or name not in after):
                 changes.append({"type": "net_removed", "net": name, "pins": []})
             continue
         landed = {where_after.get(n) for n in rest}
@@ -1050,8 +1051,9 @@ def _renamed_nets(tree: sheet_tree.SheetTree, changed: dict[Path, SExp], names: 
                             + (f" (missing: parts on {', '.join(absent)})" if absent else "")
                             + (f" (also listed: {', '.join(sorted(got - listed)[:10])})" if got - listed else ""))
     seen = Counter(node for nodes in nets.values() for node in nodes)
-    if any(count > 1 or node[0] not in listed for node, count in seen.items()):
-        raise _CannotRename("a pin is on two nets, or belongs to no component, in the renamed copy")
+    if wrong := [node[0] for node, count in seen.items() if count > 1 or node[0] not in listed]:
+        on = sorted({key[0] for key, new in names.items() if new in wrong})
+        raise _CannotRename("a pin is on two nets, or belongs to no component, in the renamed copy" + (f" (parts on {', '.join(on)})" if on else ""))
     return nets
 
 
@@ -1149,8 +1151,11 @@ def tell_apart(tree: sheet_tree.SheetTree, sides: list[tuple[dict[Path, SExp], d
             listed = {names[(r["sheet"], r["path"], r["uuid"])] for r in side_records
                       if (r["sheet"], r["path"], r["uuid"]) in names and r["on_board"] != "no"}
             nets = _renamed_nets(_joined(side_trees), changed, names, listed)
-            if _shape(nets, real) != _shape(original, {}):
-                raise _CannotRename("the renamed copy does not reproduce the project's netlist")
+            got, wanted = _shape(nets, real), _shape(original, {})
+            if got != wanted:
+                refs = {ref for _name, nodes in (got - wanted) + (wanted - got) for ref, _pin in nodes}
+                on = sorted({key[0] for key, new in names.items() if real[new] in refs})
+                raise _CannotRename("the renamed copy does not reproduce the project's netlist" + (f" (differing parts on {', '.join(on)})" if on else ""))
             told.nets.append(nets)
             told.names.append(names)
             told.real.update(real)

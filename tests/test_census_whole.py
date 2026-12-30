@@ -11,10 +11,11 @@ import shutil
 import string
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults
@@ -658,6 +659,58 @@ def test_a_stub_label_beside_a_shared_reference_is_proven_on_every_top_level_she
     result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
     assert result["stubs"] and result["compared"].endswith("top-level sheets also read: top2.kicad_sch"), result
     assert any(net["pins"].count("R900.1") == 2 for net in result["nets"]["merged"]), result["nets"]
+
+
+def _variable_label(tools: dict, top: Path) -> None:
+    _ok(tools["add_labels"](str(top), [{"kind": "global", "text": "V_${FOO}", "x": 101.6, "y": 101.6, "snap": False, "stub": False}]))
+
+
+def test_a_no_connect_beside_a_further_top_level_sheet_that_cannot_be_proven_reports_no_removed_net(two_tops, tools):
+    _variable_label(tools, two_tops.parent / "top2.kicad_sch")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    result = _ok(tools["add_no_connects"](str(two_tops), [{"references": ["R800"], "pins": ["2"]}]))
+    assert result["connectivity"]["changed"] is False, result
+
+
+def test_a_renamed_copy_that_is_not_whole_refuses(two_tops, tools, monkeypatch):
+    real = sheet_editing.whole_sheets
+    monkeypatch.setattr(sheet_editing, "whole_sheets", SimpleNamespace(further_top_sheets=real.further_top_sheets,
+                                                                       problem=lambda *a, **k: "a sheet is left out"))
+    args = _onto_netx(tools, two_tops, "add_wires")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    result = tools["add_wires"](str(two_tops), args)
+    assert result.get("code") == "connectivity_unverifiable" and "the renamed copy is not whole" in result["reason"], result
+
+
+def test_a_further_top_level_tree_with_an_unreadable_sheet_is_refused_by_name(two_tops):
+    _kicad_faults.rewrite_bytes(_give_top_a_child(two_tops.parent / "top2.kicad_sch"), lambda b: b[:40])
+    with pytest.raises(sheet_editing.Unverifiable, match="top-level sheet top2.kicad_sch"):
+        sheet_editing.project_trees(sheet_tree.walk(two_tops))
+
+
+def test_the_changed_sheets_reach_the_further_top_level_trees(two_tops):
+    top = (two_tops.parent / "top2.kicad_sch").resolve()
+    node = write_layer.load(top)
+    assert sheet_editing.project_trees(sheet_tree.walk(two_tops), {top: node})[1].parsed[top] is node
+
+
+def test_the_pad_check_sees_the_same_reference_on_a_further_top_level_sheet(two_tops, tools):
+    _refer(two_tops.parent / "top2.kicad_sch", "R800")
+    result = _ok(tools["replace_symbols"](str(two_tops), [{"reference": "R800", "lib_id": "Device:C"}]))
+    assert "more than one placed symbol" in json.dumps(result["replaced"]), result
+
+
+def test_a_conflict_beside_an_unannotated_part_on_a_further_top_level_sheet_refuses_the_whole_call(two_tops, tools):
+    top = two_tops.parent / "top2.kicad_sch"
+    _ok(tools["add_symbols"](str(two_tops), [{"lib_id": "Device:R", "x": 76.2, "y": 101.6, "ref": "R801", "value": "1k"}]))
+    _refer(top, "R800")
+    _ok(tools["add_symbols"](str(top), [{"lib_id": "Device:R", "x": 101.6, "y": 101.6, "ref": "R901", "value": "1k"}]))
+    _unannotate(top, "R901")
+    before = two_tops.read_bytes()
+    result = tools["set_properties"](str(two_tops), [{"reference": "R800", "set": {"Value": "2k"}},
+                                                     {"reference": "R801", "set": {"Value": "2k"}}])
+    assert result.get("code") == "part_spans_sheets", result
+    assert two_tops.read_bytes() == before
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
