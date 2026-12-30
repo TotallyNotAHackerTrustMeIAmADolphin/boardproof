@@ -15,9 +15,11 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import pour_step, write_layer
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
-from tests.test_placement_anchor import _board, _propose, _raw_at, chips, tools  # noqa: F401  (fixtures)
+from tests import test_placement_anchor as anchor
+from tests.test_placement_anchor import _board, _propose
 from tests.test_placement_anchor_guards import _fake_optimizer
 
+chips, tools = anchor.chips, anchor.tools  # fixtures
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 
 
