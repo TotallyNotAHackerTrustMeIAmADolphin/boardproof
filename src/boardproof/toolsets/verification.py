@@ -57,8 +57,11 @@ from typing import Any
 import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
+from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
+from kicad_tools.placement.conflict import ConflictType
+
 from boardproof import board_rules, dru, rule_files, write_layer
-from boardproof import passive_distance
+from boardproof import passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -93,50 +96,34 @@ _COLLISION_TYPES = {
     "off_board",
 }
 
-# Issue 838: the library's edge rules, and the tokens of an Edge.Cuts line or rectangle that leave its shape what
-# ``start`` and ``end`` say (KiCad's ``gr_rect`` also takes a corner ``radius``).
-_EDGE_RULES = ("edge_clearance", "off_board", "edge_connector_placement")
-_PLAIN_EDGE_TOKENS = {"start", "end", "stroke", "width", "fill", "layer", "uuid", "tstamp", "locked"}
-
-
-def _edge_doubt(board: Any) -> str | None:
-    """Why the edge rules of the library's check do not count as looked at, or None. It compares footprints with one
-    bounding box, so the outline has to be proven to be that box: anything else is named, never passed."""
-    try:
-        outline, problem = placement_anchor.outline_rect(board._sexp)
-        if outline is None:
-            return problem or "the board has no Edge.Cuts outline"
-        if outline.cutouts:
-            return "the outline has a cut-out or a rounded corner, which a bounding box does not see"
-        x0, y0, x1, y1 = outline.box
-        if not (x1 > x0 and y1 > y0):
-            return "the Edge.Cuts rectangle has no area"
-        for node in board._sexp.children:
-            if node.is_atom or not (node.name or "").startswith("gr_") or not raw_geometry._on_edge_cuts(node):
-                continue
-            if more := sorted({str(c.name) for c in node.children if not c.is_atom} - _PLAIN_EDGE_TOKENS):
-                return f"an Edge.Cuts {node.name} carries {', '.join(more)}, so it may not be the rectangle its ends span"
-        points = board.get_board_outline()
-        ox, oy = board.board_origin
-        used = [f([p[i] for p in points]) + o for f in (min, max) for i, o in enumerate((ox, oy))] if points else []
-        if not used or any(abs(a - b) > 1e-3 for a, b in zip(used, outline.box, strict=True)):
-            return "kicad_tools reads another outline than the Edge.Cuts rectangle"
-    except Exception as exc:  # noqa: BLE001 - unknown means not checked
-        return f"the Edge.Cuts outline could not be read: {exc}"
-    return None
-
-
 def _edge_verdict(doubt: str | None, result: dict) -> dict:
-    """``result`` as it is where the edge was checked; else incomplete, with the one reason. A verdict field
-    (``passed``, ``is_valid``) stays false where the check found something and is null where it found nothing."""
+    """``result`` as it is where the edge was checked; else incomplete, with the one reason (issue 838). A verdict
+    field (``passed``, ``is_valid``) stays false where the other checks found something, null where they did not."""
     if doubt is None:
         return result
     verdicts = {k: None if result[k] else False for k in ("passed", "is_valid") if k in result}
     return {
-        **result, **verdicts, "status": "incomplete", "not_checked": list(_EDGE_RULES),
-        "reason": (f"the board edge was not checked: {doubt}. The other checks ran; an edge finding that is listed "
-                   "was measured against a box that is not proven to be the outline."),
+        **result, **verdicts, "status": "incomplete",
+        "not_checked": [t.value for t in placement_edge.EDGE_TYPES],
+        "reason": f"the board edge was not checked: {doubt}. The results of the other checks stand.",
     }
+
+
+def _run_checks(board: Any, rules: dict) -> tuple[dict, str | None]:
+    """What ``PCB.run_drc`` answers, with the edge rows of ``placement_edge``, and why the edge was not checked."""
+    found, doubt = placement_edge.conflicts(board, DesignRules(
+        min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
+        min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
+    kinds = [c.type for c in found]
+    return {
+        "passed": not found,
+        "violation_count": len(found),
+        "clearance_count": kinds.count(ConflictType.PAD_CLEARANCE),
+        "courtyard_count": kinds.count(ConflictType.COURTYARD_OVERLAP),
+        "edge_clearance_count": kinds.count(ConflictType.EDGE_CLEARANCE),
+        "hole_to_hole_count": kinds.count(ConflictType.HOLE_TO_HOLE),
+        "violations": [_to_jsonable(DRCViolation.from_conflict(c)) for c in found],
+    }, doubt
 
 
 # Issue 354: listed findings and groups per call unless detail=true (one 233-footprint board gave
@@ -759,13 +746,14 @@ def build(mcp: MCPServer) -> list[str]:
         layer; a conditioned custom rule never sets the board-wide limit.
 
         The edge rules (edge_clearance, off_board, edge_connector_placement)
-        compare footprints with one box, so they count as checked only where
-        Edge.Cuts is one plain axis-aligned rectangle (one gr_rect or four
-        closing gr_line) without cut-outs or rounded corners. On any other
-        board (no outline, an open one, another shape) `status` is
-        `incomplete` with `reason` and `not_checked`, and `passed` is never
-        true (false with a finding, else null); the other checks' results
-        stand.
+        are judged against the board's area read from Edge.Cuts (arcs,
+        cut-outs, several pieces), comparing each footprint's courtyard and
+        pad boxes; a footprint with neither is not measured. Where there is
+        no such area (no outline, one that does not close or crosses itself,
+        a bezier curve, a rectangle with a corner radius) `status` is
+        `incomplete` with `reason` and `not_checked`, no edge finding is
+        listed, and `passed` is never true (false with another finding,
+        else null); the other checks' results stand.
 
         Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
@@ -828,16 +816,9 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            doubt = _edge_doubt(board)
-            result = board.run_drc(
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-                edge_clearance=rules["edge_clearance_mm"],
-                hole_to_hole=rules["hole_to_hole_mm"],
-            )
+            found, doubt = _run_checks(board, rules)
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"placement check could not complete: {exc}")
-        found = _to_jsonable(result)
         violations, dependent = _split_rule_dependent(
             found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
         )
@@ -955,8 +936,8 @@ def build(mcp: MCPServer) -> list[str]:
         never a conditioned custom rule > `manufacturer` capability floor >
         built-in default) and reported with their source in `rules_applied`.
         Without `edge_clearance_mm`, the board's `min_copper_edge_clearance`
-        applies. The edge rules count as checked only on a plain rectangular
-        outline, as in `pcb_check_placement`: else `status` is `incomplete`
+        applies. The edge rules are judged as in `pcb_check_placement`: where
+        the board has no area to judge them against, `status` is `incomplete`
         with `reason` and `not_checked`, and a `collision_count` of 0 says
         nothing about the edge.
 
@@ -1054,17 +1035,11 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            doubt = _edge_doubt(board)
-            result = board.run_drc(
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-                edge_clearance=rules["edge_clearance_mm"],
-                hole_to_hole=rules["hole_to_hole_mm"],
-            )
+            found, doubt = _run_checks(board, rules)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"collision check could not complete: {exc}")
 
-        all_violations = _to_jsonable(result)["violations"]
+        all_violations = found["violations"]
         collisions, dependent = _split_rule_dependent(
             [v for v in all_violations if v["type"] in _COLLISION_TYPES],
             lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
@@ -1113,9 +1088,10 @@ def build(mcp: MCPServer) -> list[str]:
         may change is counted in `rule_dependent_count`, not in
         `collision_count`, and listed in `rule_dependent` with the rule names
         in `may_be_overridden_by`, as in `pcb_check_placement`. `is_valid`
-        still counts every collision, rule-dependent ones included. The edge
-        rules count as checked only on a plain rectangular outline, as in
-        `pcb_check_placement`: else `status` is `incomplete` with `reason` and
+        still counts every collision, rule-dependent ones included. Edge
+        clearance and hole-to-hole are the board's own too, and the edge rules
+        are judged as in `pcb_check_placement`: where the board has no area to
+        judge them against, `status` is `incomplete` with `reason` and
         `not_checked`, and `is_valid` is never true (false with a collision,
         else null).
 
@@ -1131,7 +1107,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"file not found: {pcb_path}")
         resolved = _resolve_rules(
             path,
-            {"clearance_mm": clearance_mm, "courtyard_margin_mm": courtyard_margin_mm},
+            {"clearance_mm": clearance_mm, "courtyard_margin_mm": courtyard_margin_mm,
+             "edge_clearance_mm": None, "hole_to_hole_mm": None},
             manufacturer,
             layer_count,
             copper_weight_oz,
@@ -1153,16 +1130,16 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
-            doubt = _edge_doubt(board)
-            typed_placements = {ref: (xyr[0], xyr[1], xyr[2]) for ref, xyr in placements.items()}
-            result = board.validate_placements(
-                typed_placements,
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-            )
+            for ref, (x, y, rotation) in placements.items():  # this copy of the board is only checked
+                footprint = board.get_footprint(ref)
+                footprint.position, footprint.rotation = (x, y), rotation
+            conflicts, doubt = placement_edge.conflicts(board, DesignRules(
+                min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
+                min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"placement validation could not complete: {exc}")
-        found = _to_jsonable(result)
+        found = {"is_valid": not conflicts, "total_placements": len(placements),
+                 "collisions": [_to_jsonable(PlacementCollision.from_conflict(c)) for c in conflicts]}
         collisions, dependent = _split_rule_dependent(
             found.pop("collisions"), lambda c: [c.get("ref1"), c.get("ref2")], resolved["conditioned_rules"], board, path
         )

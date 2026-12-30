@@ -1,7 +1,5 @@
-"""Issue 838: the placement checks do not answer as if a board edge they never looked at had passed.
-
-The edge rules (``edge_clearance``, ``off_board``, ``edge_connector_placement``) are the library's, and it compares
-footprints with one bounding box. They count as looked at only when the outline is proven to be that box.
+"""Issue 838: the placement checks judge the edge rules against the board's real area, and do not answer as if an
+edge they never looked at had passed. ``placement_edge`` holds the rules.
 """
 
 from __future__ import annotations
@@ -10,11 +8,12 @@ import shutil
 from pathlib import Path
 
 import pytest
-from kicad_tools.schema import pcb as kicad_pcb
 from kicad_tools.sexp import parse_string
+from kicad_tools.placement import DesignRules, PlacementAnalyzer
 from mcp.server.mcpserver import MCPServer
+from shapely.affinity import translate
 
-from boardproof import write_layer
+from boardproof import copper_edge, placement_edge, write_layer
 from boardproof.toolsets import verification
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -66,21 +65,32 @@ def _assert_not_checked(pcb: str, why: str) -> None:
         assert out["status"] == "incomplete"
         assert why in out["reason"]
         assert out["not_checked"] == EDGE_RULES
-    assert placement["passed"] is not True
-    assert proposed["is_valid"] is not True
+    assert placement["passed"] is not True and proposed["is_valid"] is not True
+    assert not {c["violation_type"] for c in proposed["collisions"]} & set(EDGE_RULES)
 
 
 @pytest.mark.parametrize(("edges", "why"), [
     ([], "no Edge.Cuts outline"),
-    (_loop(A, B, C, D)[:3], "not one axis-aligned rectangle"),
-    (_loop(A, C, B, D), "not one axis-aligned rectangle"),
-    (_loop(A, B, (161, 87), (150, 87), (150, 97.5), D), "not one axis-aligned rectangle"),
-    ([_rect(A, C, "(radius 5)")], "radius"),
-    ([_rect(A, B)], "no area"),
-    ([_rect(A, C), *_loop((140, 80), (145, 80), (145, 85), (140, 85))], "cut-out"),
-], ids=["empty", "open", "bowtie", "l_shape", "corner_radius", "flat", "slot"])
-def test_an_outline_that_is_not_proven_is_not_passed(tmp_path, edges, why):
+    (_loop(A, B, C, D)[:3], "not closed"),
+    (_loop(A, C, B, D), "crosses, branches or lies on itself"),
+    ([*_loop(A, B, C, D), _line(A, B, 31)], "crosses, branches or lies on itself"),
+    ([_rect(A, C, "(radius 5)")], "corner radius"),
+    ([_rect(A, B)], "not closed"),
+    ([*_loop(A, B, C, D)[:3], '(gr_curve (pts (xy 136 97.5) (xy 135 90) (xy 135 85) (xy 136 77.5))'
+      ' (stroke (width 0.05) (type solid)) (layer "Edge.Cuts"))'], "curve"),
+], ids=["empty", "open", "bowtie", "doubled", "corner_radius", "flat", "bezier"])
+def test_an_outline_without_a_reliable_area_is_not_passed(tmp_path, edges, why):
     _assert_not_checked(_board(tmp_path, edges), why)
+
+
+def test_a_failing_area_reader_is_not_a_check(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, _loop(A, B, C, D))
+
+    def boom(root):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(copper_edge, "_board_area", boom)
+    _assert_not_checked(pcb, "boom")
 
 
 def test_the_other_checks_keep_their_results(tmp_path):
@@ -90,15 +100,69 @@ def test_the_other_checks_keep_their_results(tmp_path):
     assert out["collision_count"] > 0 and out["is_valid"] is False and out["status"] == "incomplete"
 
 
-@pytest.mark.parametrize("edges", [_loop(A, B, C, D), [_rect(A, C)]], ids=["four_lines", "rect"])
-def test_a_proven_rectangle_is_checked(tmp_path, edges):
-    placement, proposed, collisions = _answers(_board(tmp_path, edges))
-    assert [o["status"] for o in (placement, proposed, collisions)] == ["complete"] * 3
-    assert not any("not_checked" in o for o in (placement, proposed, collisions))
-    assert "off_board" in {c["violation_type"] for c in proposed["collisions"]}
+def _arc(start, mid, end, n):
+    return (f'(gr_arc (start {start[0]} {start[1]}) (mid {mid[0]} {mid[1]}) (end {end[0]} {end[1]})'
+            f' (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-{n:012d}"))')
 
 
-def test_a_library_outline_that_differs_is_not_proven(tmp_path, monkeypatch):
+# a 6 mm radius on every corner
+_K = 6 * (1 - 0.5 ** 0.5)
+ROUNDED = [
+    _line((142, 77.5), (155, 77.5), 1), _arc((155, 77.5), (161 - _K, 77.5 + _K), (161, 83.5), 2),
+    _line((161, 83.5), (161, 91.5), 3), _arc((161, 91.5), (161 - _K, 97.5 - _K), (155, 97.5), 4),
+    _line((155, 97.5), (142, 97.5), 5), _arc((142, 97.5), (136 + _K, 97.5 - _K), (136, 91.5), 6),
+    _line((136, 91.5), (136, 83.5), 7), _arc((136, 83.5), (136 + _K, 77.5 + _K), (142, 77.5), 8),
+]
+SHAPES = {
+    # name: (outline, a place (board-local) inside the bounding box and off the board)
+    "l_shape": (_loop(A, B, (161, 87), (150, 87), (150, 97.5), D), (20.0, 15.0)),
+    "rounded": (ROUNDED, (1.5, 1.5)),
+    "slot": ([*_loop(A, B, C, D), *_loop((140, 80), (145, 80), (145, 85), (140, 85), n=20)], (6.5, 5.0)),
+    "two_boards": ([*_loop(A, B, C, D), *_loop((170, 80), (180, 80), (180, 90), (170, 90), n=40)], (29.0, 5.0)),
+}
+
+
+@pytest.mark.parametrize("name", SHAPES)
+def test_a_part_off_the_real_board_inside_the_box_is_found(tmp_path, name):
+    edges, (x, y) = SHAPES[name]
+    check = _tool("pcb_validate_proposed_placements")
+    pcb = _board(tmp_path, edges)
+    out = check(pcb, {"R1": [x, y, 0.0]})
+    assert out["status"] == "complete" and "not_checked" not in out and out["is_valid"] is False
+    assert ("R1", "off_board") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+    clear = check(pcb, {"R1": [12.0, 5.0, 0.0]})
+    assert not [c for c in clear["collisions"] if c["ref1"] == "R1" and c["violation_type"] in EDGE_RULES]
+
+
+def test_a_connector_deep_inside_a_shaped_board_is_listed(tmp_path):
+    out = _tool("pcb_validate_proposed_placements")(
+        _board(tmp_path, SHAPES["l_shape"][0]), {"J1": [8.0, 9.0, 0.0]})
+    assert ("J1", "edge_connector_placement") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+
+
+def test_validate_uses_the_boards_own_edge_and_hole_values(tmp_path):
     pcb = _board(tmp_path, _loop(A, B, C, D))
-    monkeypatch.setattr(kicad_pcb.PCB, "get_board_outline", lambda self: [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)])
-    _assert_not_checked(pcb, "kicad_tools reads another outline")
+    write_layer.save_project({
+        "board": {"design_settings": {"rules": {"min_copper_edge_clearance": 2.0, "min_hole_to_hole": 0.25}}},
+        "net_settings": {"meta": {"version": 4}, "classes": [{"name": "Default", "clearance": 0.2}]},
+    }, Path(pcb).with_suffix(".kicad_pro"))
+    out = _tool("pcb_validate_proposed_placements")(pcb, {"R1": [12.5, 2.0, 0.0]})
+    assert out["rules_applied"]["edge_clearance_mm"]["value_mm"] == 2.0
+    assert out["rules_applied"]["hole_to_hole_mm"]["value_mm"] == 0.25
+    assert ("R1", "edge_clearance") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+
+
+@pytest.mark.parametrize("name", ["ecc83/ecc83-pp.kicad_pcb", "pic_programmer/pic_programmer.kicad_pcb"])
+def test_a_rectangular_demo_gives_the_same_findings_as_the_library(kicad_demos_dir, name):
+    """The library's own rows stay on a plain rectangle, and the measurement used on other shapes agrees with them."""
+    board = write_layer.load_pcb(kicad_demos_dir / name)
+    rules = DesignRules(min_edge_clearance=0.5)
+    library = PlacementAnalyzer()
+    library._load_pcb_from_instance(board, rules.courtyard_margin)
+    expected = library._find_conflicts_internal(rules)
+    found, doubt = placement_edge.conflicts(board, rules)
+    assert doubt is None and [str(c) for c in found] == [str(c) for c in expected]
+    area = translate(placement_edge._board_area(board._sexp), -board.board_origin[0], -board.board_origin[1])
+    own = placement_edge._edge_rows(library.get_components(), area, rules)
+    kinds = {(c.type, c.component1) for c in expected if c.type in placement_edge.EDGE_TYPES}
+    assert kinds and {(c.type, c.component1) for c in own} == kinds
