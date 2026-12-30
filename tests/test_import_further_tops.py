@@ -58,7 +58,7 @@ def _connector(tools: dict, sheet: Path, ref: str) -> None:
     pins = tools["get_symbol_pins"](str(sheet), [ref], compact=True)["pins"]
     _ok(tools["add_labels"](str(sheet), [
         {"kind": "global", "text": text, "x": p["x"], "y": p["y"], "snap": False, "stub": False}
-        for text, p in zip(("SIG", "RET"), sorted(pins, key=lambda p: p["number"]))]))
+        for text, p in zip(("SIG", "RET"), sorted(pins, key=lambda p: p["number"]), strict=True)]))
 
 
 def _two_tops(folder: Path) -> Path:
