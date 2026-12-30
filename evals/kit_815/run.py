@@ -32,7 +32,7 @@ PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for th
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "11c88557b0cf4907d4b20434148153058d838626"  # main with 810 (manager), as in 812 and 814
-KEY_COMMIT = "771f8d10fb8acd6c04a471c95bfce7d15d78264e"  # the key branch's commit that builds and scores
+KEY_COMMIT = "7796f1ce3a534a7fb17bb84273e393b75676b49e"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
