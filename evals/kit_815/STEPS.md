@@ -17,7 +17,7 @@ the container. About 10 minutes of set-up and scoring around the agent's time.
 1. `SERVER_COMMIT` in `run.py`, the one place the server is pinned: `main` after 810 with a green full run.
    With another server than the trials', the key's table of what the checks report is measured again.
 2. `COUNTED_LIMIT_S` in `run.py`: the longer finished trial plus half, at least 1800 (30 minutes), at most 5400
-   (manager); it is there for a run that hangs. While it is `None`, `run.py` refuses a counted run.
+   (manager); it is there for a run that hangs. While it is `None`, `run.py` refuses a counted run. Set to 1800: the trials took 210 and 302 s.
 3. `python3 evals/kit_815/hiding.py` exits 0 (as root, seconds): neither group can reach the original.
 4. The kit's commit, the same for all eight: the reviewed head of `ticket-815` with these two values set.
 
