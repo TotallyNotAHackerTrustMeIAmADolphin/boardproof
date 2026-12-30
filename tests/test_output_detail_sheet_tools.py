@@ -89,10 +89,10 @@ def test_find_overlaps_default_is_short_says_so_and_names_every_kind(tools, vide
     assert video_full["found"] == len(video_full["findings"]) > output_detail.FINDINGS_LIMIT and video_full["truncated"] is False
     assert "detail_note" not in video_full and "listed_by_kind" not in video_full
     assert short["truncated"] is True and len(short["findings"]) == output_detail.FINDINGS_LIMIT
-    assert short["found"] == video_full["found"] and short["counts"] == video_full["counts"]
-    assert short["counts"] == {k: sum(f["kind"] == k for f in video_full["findings"]) for k in sheet_overlaps.KINDS}
+    assert short["found"] == video_full["found"] and short["counts"] == video_full["counts"] and short["wiring_counts"] == video_full["wiring_counts"]
+    assert {**short["counts"], **short["wiring_counts"]} == {k: sum(f["kind"] == k for f in video_full["findings"]) for k in sheet_overlaps.KINDS}
     assert short["listed_by_kind"] == {k: sum(f["kind"] == k for f in short["findings"]) for k in sheet_overlaps.KINDS}
-    assert all(short["listed_by_kind"][k] for k, n in short["counts"].items() if n)   # no kind with findings is left out
+    assert all(short["listed_by_kind"][k] for k, n in {**short["counts"], **short["wiring_counts"]}.items() if n)   # no kind with findings is left out
     assert short["skipped"] == video_full["skipped"]
     assert "detail=true" in short["detail_note"] and "kinds" in short["detail_note"] and str(short["found"]) in short["detail_note"]
     assert len(json.dumps(short)) < 40_000 < len(json.dumps(video_full))
@@ -109,7 +109,7 @@ def test_find_overlaps_lists_a_rare_kind_that_the_first_50_findings_lack(tools, 
     full = tools["find_overlaps"](str(sch), detail=True)["findings"]
     assert "label_on_pin" not in {f["kind"] for f in full[:output_detail.FINDINGS_LIMIT]}   # a plain cut would hide it
     out = tools["find_overlaps"](str(sch))
-    assert out["counts"]["label_on_pin"] == out["listed_by_kind"]["label_on_pin"] == 1 and len(out["findings"]) == output_detail.FINDINGS_LIMIT
+    assert out["wiring_counts"]["label_on_pin"] == out["listed_by_kind"]["label_on_pin"] == 1 and len(out["findings"]) == output_detail.FINDINGS_LIMIT
     assert out["findings"][-1]["kind"] == "label_on_pin"
 
 

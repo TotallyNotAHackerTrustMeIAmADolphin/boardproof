@@ -163,9 +163,25 @@ def test_an_unread_text_makes_the_text_kinds_incomplete_and_leaves_the_pin_kinds
 
 def test_drawn_lines_are_named_as_not_compared_and_leave_the_answer_ok(tmp_path):
     tools, sch = _wired(tmp_path)
-    _add(sch, f'(polyline (pts (xy 150 90) (xy 150 110)) (stroke (width 0) (type default)) (uuid "00000000-0000-0000-0000-000000000902"))')
+    _add(sch, '(polyline (pts (xy 150 90) (xy 150 110)) (stroke (width 0) (type default)) (uuid "00000000-0000-0000-0000-000000000902"))')
     out = _find(tools, sch)
     assert out["status"] == "ok" and {"sheet": "demo.kicad_sch", "item": "polyline", "count": 1} in out["not_compared"]
+
+
+def test_a_visible_footprint_is_one_entry_per_sheet_and_makes_the_text_kinds_incomplete(tmp_path):
+    tools, sch = _wired(tmp_path)
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 127.0, "y": 130.0, "ref": "R2", "value": "1k"}])["status"] == "ok"
+    for ref in ("R1", "R2"):
+        _set_shown(tools, sch, ref)
+    out = _find(tools, sch, ["text_text"])
+    entries = [s for s in out["skipped"] if s["reason"] == "property_not_read"]
+    assert out["status"] == "incomplete" and len(entries) == 1
+    assert entries[0]["property"] == "Footprint" and entries[0]["count"] == 2 and entries[0]["references"] == ["R1", "R2"]
+
+
+def _set_shown(tools: dict, sch: Path, ref: str) -> None:
+    out = tools["set_properties"](str(sch), [{"reference": ref, "set": {"Footprint": {"value": "Resistor_SMD:R_0603_1608Metric", "hidden": False}}}])
+    assert out["ok"], out
 
 
 def test_a_symbol_without_library_data_is_incomplete_for_every_kind(tmp_path, monkeypatch):

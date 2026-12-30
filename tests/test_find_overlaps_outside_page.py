@@ -46,9 +46,9 @@ def _text(tools: dict, sch: Path, x: float, y: float, text: str) -> None:
     assert tools["add_text"](str(sch), [{"x": x, "y": y, "text": text, "justify": "left bottom"}], snap=False)["status"] == "ok"
 
 
-def _find(sch: Path, **kw) -> dict:
+def _find(sch: Path, status: str = "ok", **kw) -> dict:
     out = _tools()["find_overlaps"](str(sch), kinds=K, **kw)
-    assert out["status"] == "ok", out
+    assert out["status"] == status and out["ok"] is (status == "ok"), out
     return out
 
 
@@ -173,7 +173,7 @@ def test_an_unreadable_paper_is_a_named_gap_never_a_clean_sheet(tmp_path, monkey
     from boardproof import sheet_extents
 
     monkeypatch.setattr(sheet_extents, "page_size_mm", lambda paper: None)
-    out = _find(sch)
+    out = _find(sch, "incomplete")
     assert out["found"] == 0
     assert any(s["reason"] == "paper_unreadable" and s["kind"] == "outside_page" for s in out["skipped"])
 
@@ -187,7 +187,7 @@ def test_a_custom_drawing_sheet_makes_the_frame_unknown_and_only_the_paper_edge_
     write_layer.save_project(data, pro)
     _text(tools, sch, 285.0, 100.0, "abcd")                      # over the default frame, inside the paper
     _text(tools, sch, 290.0, 120.0, "a note that leaves the paper")
-    out = _find(sch)
+    out = _find(sch, "incomplete")
     assert out["found"] == 1 and out["findings"][0]["frame_margin_mm"] is None
     assert out["findings"][0]["over_frame_mm"] == {} and "right" in out["findings"][0]["over_paper_mm"]
     assert any(s["reason"] == "frame_unknown" for s in out["skipped"])
@@ -204,7 +204,7 @@ def test_an_unreadable_project_file_makes_the_frame_unknown(tmp_path, how):
     else:
         write_layer.save_project({"meta": {}}, pro)              # JSON, but not a project that says where the drawing sheet is
     _text(tools, sch, 285.0, 100.0, "abcd")
-    out = _find(sch)
+    out = _find(sch, "incomplete")
     assert out["found"] == 0 and any(s["reason"] == "frame_unknown" for s in out["skipped"])
 
 

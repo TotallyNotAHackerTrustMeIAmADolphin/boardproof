@@ -73,7 +73,7 @@ numbers behind it:
     ``paper_unreadable`` entry, never a clean sheet. A sheet symbol is a box on its PARENT sheet.
 
 ``text_over_own_graphics``
-    A property text of a symbol, power symbols included, with more than ``TEXT_WIRE_MM`` of that symbol's OWN drawn
+    A property text of a symbol, power symbols included, with more than ``OWN_LINE_MM`` of that symbol's OWN drawn
     lines inside its box shrunk by ``TEXT_INSET_MM`` (``_own_strokes``; issue 511). A text inside the body that no line
     crosses is not reported.
 
@@ -90,6 +90,9 @@ Text boxes are ESTIMATES, because the stroke font's extent is not in the file: t
 every finding that involves a text says ``estimated: true``. The box of a placed symbol's property text is put where
 KiCad draws it (issue 223, ``sheet_property_arrange.drawn_box``, the rule measured in issue 221): the stored angle is
 relative to the symbol, a turn of 90 or 180 degrees and a mirror swap the justify words as drawn. A near miss is not reported.
+The answer lists the overlaps first and counts the ``WIRING_KINDS`` apart (issue 809). What cannot be judged (``_affected``) makes
+it incomplete; what is drawn and left out on purpose is named in ``not_compared`` (``_unread``).
+
 This is a layout aid: no finding is a verdict on the schematic, and an empty list says nothing about ERC.
 """
 
@@ -705,19 +708,24 @@ def _unread(root: Any) -> tuple[dict[str, int], list[dict[str, Any]]]:
         if lib is not None:
             count(not_compared, "library_symbol_text",
                   sum(len(se._kids(sub, kind)) for sub in [lib, *se._kids(lib, "symbol")] for kind in ("text", "text_box")))
-    # a text read here but not as KiCad draws it, and a visible property that is not read at all
+    # a text read here but not as KiCad draws it, and a visible property that is not read at all (one entry per property name: a
+    # project that shows its footprints has hundreds)
+    unread: dict[str, list[str]] = {}
     for node in se._kids(root, "symbol") + se._kids(root, "sheet"):
         for prop in se._kids(node, "property"):
             name, text = prop.get_string(0) or "", _text_of(prop)
             if name.startswith("ki_") or not text.strip() or not readability._prop_visible(prop):
                 continue
             if node.name == "symbol" and name in readability._QUIET_PROPERTIES:
-                reason = "property_not_read"
+                unread.setdefault(name, []).append(se._ref(node))
+                continue
             elif "${" in text or readability._yes(prop, "show_name"):
                 reason = "drawn_text_unknown"
             else:
                 continue
             unjudged.append({"reason": reason, "property": name, "uuid": se._uuid(node), "reference": se._ref(node)})
+    unjudged += [{"reason": "property_not_read", "property": name, "count": len(refs), "references": refs[:5]}
+                 for name, refs in sorted(unread.items())]
     for node in se._kids(root, "text") + se._kids(root, "label") + se._kids(root, "global_label") + se._kids(root, "hierarchical_label"):
         if "${" in (node.get_string(0) or ""):
             unjudged.append({"reason": "drawn_text_unknown", "uuid": se._uuid(node)})
@@ -743,8 +751,8 @@ def _shared_out(findings: list[dict[str, Any]], limit: int) -> list[dict[str, An
     ranked = []
     for i, finding in enumerate(findings):
         turn[finding["kind"]] = turn.get(finding["kind"], 0) + 1
-        ranked.append((turn[finding["kind"]], KINDS.index(finding["kind"]), i))
-    return [findings[i] for i in sorted(i for _turn, _kind, i in sorted(ranked)[:limit])]
+        ranked.append((turn[finding["kind"]], finding["kind"] in WIRING_KINDS, KINDS.index(finding["kind"]), i))
+    return [findings[i] for i in sorted(i for *_rank, i in sorted(ranked)[:limit])]
 
 
 def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None, max_findings: Any = None, detail: Any = False) -> dict[str, Any]:
@@ -777,8 +785,7 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
         wiring = {k: n for k, n in counts.items() if k in WIRING_KINDS}
         limit = max_findings if max_findings is not None else len(everything) if detail else output_detail.FINDINGS_LIMIT
         overlaps = [f for f in everything if f["kind"] not in WIRING_KINDS]
-        shown = _shared_out(overlaps, limit)  # the wiring kinds only get the places the overlaps leave
-        shown = shown + _shared_out(everything[len(overlaps):], limit - len(shown))
+        shown = _shared_out(everything, limit)
         cut = len(shown) < len(everything)
         unjudged_kinds = [k for k in KINDS if k in chosen and any(k in _affected(s) for s in skipped)]
         return {

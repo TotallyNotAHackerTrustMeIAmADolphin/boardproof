@@ -174,7 +174,7 @@ def test_the_result_is_counted_whole_and_nothing_is_written(sheet, result):
     assert sheet.read_bytes() == before
     assert out["written"] is False and out["truncated"] is True and len(out["findings"]) == 1
     assert out["counts"] == {"symbol_symbol": 1, "wire_through_pin": 1} and out["found"] == 2
-    assert result["found"] == sum(result["counts"].values()) and result["truncated"] is False
+    assert result["found"] == sum(result["counts"].values()) + sum(result["wiring_counts"].values()) and result["truncated"] is False
 
 
 @pytest.mark.parametrize("args", [{"kinds": []}, {"kinds": ["nope"]}, {"kinds": ["text_text", "text_text"]}, {"kinds": "text_text"},
