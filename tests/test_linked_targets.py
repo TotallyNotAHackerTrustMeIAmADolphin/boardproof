@@ -102,7 +102,7 @@ def test_a_linked_folder_above_the_file_is_not_a_linked_target(tmp_path):
 
 def test_a_target_that_becomes_a_link_while_the_checks_run_is_refused_before_the_move(tmp_path):
     path, elsewhere = tmp_path / "r.kicad_dru", tmp_path / "elsewhere"
-    path.write_bytes(OLD)
+    write_layer.save_bytes(OLD, path, verify=_accept)
     elsewhere.write_bytes(OLD)
 
     def swap(temp: Path) -> None:
