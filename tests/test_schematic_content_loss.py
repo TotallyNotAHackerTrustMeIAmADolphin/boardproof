@@ -17,6 +17,7 @@ from __future__ import annotations
 import tempfile
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from kicad_tools.sexp import parse_file
@@ -436,7 +437,9 @@ def _verify_with_netlists(sheet: Path, monkeypatch, before: dict, after: dict, a
 def _fake_census(refs: list[str], nets: list[set[tuple[str, str]]]) -> dict:
     frozen = [frozenset(n) for n in nets]
     # the real census also names every net (GitHub issue 124: the net change preview reads the names)
-    return {"components": len(refs), "refs": refs, "nets": frozen, "named_nets": {f"N{i}": n for i, n in enumerate(frozen)}}
+    return {"components": len(refs), "refs": refs, "nets": frozen, "named_nets": {f"N{i}": n for i, n in enumerate(frozen)},
+            # and the tree it read, whose sheet symbols without a file the check lists, and the further top-level sheets (issue 824)
+            "tree": SimpleNamespace(fileless=()), "further": []}
 
 
 def test_netlist_check_refuses_a_net_that_split(kicad_demo, monkeypatch) -> None:

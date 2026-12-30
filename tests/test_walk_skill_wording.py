@@ -131,8 +131,9 @@ def test_replace_symbols_keeps_the_old_footprint_unless_library_fields_is_true()
 
 
 DRY_RUN_SENTENCE = re.compile(r"((?:`\w+`(?:, | and ))+`\w+`) take `dry_run`: use it first when the result is not obvious; "
-                              r"the first four also return `nets`, the net change they would make, and with `scope` \"sheet\" "
-                              r"\(a sheet a parent uses\) a join through the parent sheet is not seen\.")
+                              r"the first four also return `nets`, the net change they would make; ((?:`\w+`(?:, | and ))+`\w+`) "
+                              r"name in `compared` the sheets their comparison read, and unless it names a project netlist, a join "
+                              r"through any other sheet \(a parent's global label or sheet pin\) is not seen\.")
 
 
 def test_the_dry_run_sentence_names_only_tools_that_take_dry_run_and_the_first_four_return_nets():
@@ -141,13 +142,18 @@ def test_the_dry_run_sentence_names_only_tools_that_take_dry_run_and_the_first_f
     names = re.findall(r"`(\w+)`", match.group(1))
     assert names == ["add_symbols", "add_wires", "add_labels", "connect_pins", "rotate_items", "mirror_items",
                      "replace_symbols", "add_no_connects"]
+    assert re.findall(r"`(\w+)`", match.group(2)) == ["add_symbols", "add_wires", "add_labels", "add_junctions"]
     tools = _tools(schematic_toolset)
     for name in names:
         assert "dry_run" in inspect.signature(tools[name]).parameters, name
-    for name in names[:4]:  # the docstrings say `nets` and the sheet scope (behaviour: tests/test_add_dry_run.py)
-        doc = " ".join((inspect.getdoc(tools[name]) or "").split())
-        assert "`nets.scope` is \"project\"" in doc or "scope \"project\"" in doc, name
-    assert "scope \"sheet\"" in " ".join((inspect.getdoc(tools["add_symbols"]) or "").split())
+    docs = {name: " ".join((inspect.getdoc(tools[name]) or "").split()) for name in (*names[:4], "add_junctions")}
+    for name in names[:3]:  # the docstrings say `nets`, `compared` and what is not seen (behaviour: tests/test_add_dry_run.py)
+        assert "`compared` says which sheets" in docs[name] and "compared names what the net comparison read" in docs[name], name
+        assert "unless it names a project netlist, a join through any other sheet" in docs[name], name
+        assert "`nets.scope`" not in docs[name], name
+    assert "compared names what the net comparison read" in docs["add_junctions"]
+    assert "A join through a sheet it does not name is not seen" in docs["add_junctions"]
+    assert "(scope \"project\")" in docs["connect_pins"]  # it reads the project's netlists and still says so
 
 
 def test_the_hierarchical_item_describes_the_guard_not_an_unsafe_toolset():
