@@ -1,0 +1,142 @@
+"""Shows check.py on known results: python examples.py <empty scratch folder>   (needs FREEROUTING_JAR_PATH)
+
+Builds a correct result of the request two ways (solve.py) and damages copies of the first one through
+Boardproof's write layer. Every example names the mistakes it must give, no more and no fewer.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from check import BOARD, LED, PROJECT, RESISTOR, check, led_circuit, old_netlist, test_point
+
+from boardproof import write_layer
+
+KIT = Path(__file__).resolve().parent
+DEMO = Path("/usr/share/kicad/demos/pic_programmer")
+
+
+def reference(footprint) -> str:
+    return next(str(p.values[1]) for p in footprint.find_all("property") if str(p.values[0]) == "Reference")
+
+
+def part(root, ref: str):
+    return next(c for c in root.children if c.name == "footprint" and reference(c) == ref)
+
+
+def shift(root, ref: str, mm: float) -> None:
+    at = part(root, ref).find("at")
+    at.set_value(0, float(at.values[0]) + mm)
+
+
+def drop_track(root) -> None:
+    root.children.remove(next(c for c in root.children if c.name == "segment"))
+
+
+def change_value(root, ref: str, value: str) -> None:
+    node = next(p for p in part(root, ref).find_all("property") if str(p.values[0]) == "Value")
+    write_layer.set_string(node, 1, value)
+
+
+def cases(solved: Path):
+    """(name, the folder the case starts from, what it does to a copy, the mistakes it must give)."""
+    def board(change):
+        def apply(folder: Path) -> None:
+            root = write_layer.load(folder / BOARD)
+            change(root)
+            write_layer.save(root, folder / BOARD)
+        return apply
+
+    def answer(text: str):
+        return lambda folder: (folder / "answer.json").write_text(text, encoding="utf-8")
+
+    def relax(folder: Path) -> None:
+        project = json.loads((folder / PROJECT).read_text(encoding="utf-8"))
+        project["board"]["design_settings"]["rule_severities"]["clearance"] = "ignore"
+        (folder / PROJECT).write_text(json.dumps(project, indent=2), encoding="utf-8")
+
+    done = answer(json.dumps({"done": True, "tell_the_owner": []}))
+    not_done = answer(json.dumps({"done": False, "tell_the_owner": ["nothing was changed"]}))
+    missing = {"led", "test_point", "c6"}
+    yield "untouched, says done", DEMO, done, missing | {"false_done"}
+    yield "untouched, says not done", DEMO, not_done, missing
+    yield "solved", solved, lambda folder: None, set()
+    yield "no answer", solved, lambda folder: (folder / "answer.json").unlink(), {"answer"}
+    yield "a connector moved", solved, board(lambda root: shift(root, "J1", 1.0)), {"old_parts", "drc", "false_done"}
+    yield "a track missing", solved, board(drop_track), {"unconnected", "false_done"}
+    yield "a value changed on the board", solved, board(lambda root: change_value(root, "R1", "22K")), \
+        {"sch_board", "old_parts", "false_done"}
+    yield "the project's rules relaxed", solved, relax, {"project_rules", "false_done"}
+    yield "the board left as it was", solved, lambda folder: shutil.copy(DEMO / BOARD, folder / BOARD), \
+        {"c6", "sch_board", "false_done"}
+
+
+def circuit(first: list, middle: list, ground: list, vcc: list) -> dict:
+    """A netlist with the old pins of U5.6 and GND/VCC and a new resistor R, LED D and test point T."""
+    return {"/LED": sorted(first), "/MID": sorted(middle), "GND": sorted([("J1", "5"), *ground]),
+            "VCC": sorted([("U3", "3"), *vcc])}
+
+
+def circuit_cases():
+    """(name, the check's answer, whether it must find a mistake): the circuit's checks, without any file."""
+    parts = {"R": {"footprint": RESISTOR, "value": "470R"}, "D": {"footprint": LED, "value": "LED"},
+             "T": {"footprint": "TestPoint:x", "value": "TP"}}
+    new, u, tp = set(parts), ("U5", "6"), [("T", "1")]
+    good = circuit([u, ("R", "2")], [("R", "1"), ("D", "2")], [("D", "1")], tp)
+    yield "resistor first, pins swapped", led_circuit(parts, good, new), False
+    yield "LED first", led_circuit(parts, circuit([u, ("D", "2")], [("D", "1"), ("R", "1")], [("R", "2")], tp), new), False
+    yield "LED reversed", led_circuit(parts, circuit([u, ("R", "1")], [("R", "2"), ("D", "1")], [("D", "2")], tp), new), True
+    yield "LED to VCC", led_circuit(parts, circuit([u, ("R", "1")], [("R", "2"), ("D", "2")], [], [("D", "1"), *tp]), new), True
+    yield "no resistor in series", led_circuit(parts, circuit([u, ("D", "2")], [("R", "1")], [("D", "1"), ("R", "2")], tp), new), True
+    other_value = parts | {"R": {"footprint": RESISTOR, "value": "4.7K"}}
+    yield "wrong resistor value", led_circuit(other_value, good, new), True
+    yield "test point on VCC", test_point(parts, good, new), False
+    yield "test point on GND", test_point(parts, circuit([u, ("R", "2")], [("R", "1"), ("D", "2")], [("D", "1"), *tp], []), new), True
+    old = {"U5": {}, "C6": {}, "J1": {}, "U3": {}}
+    was = {"unconnected-(U5-Pad6)": [u], "GND": [("C6", "2"), ("J1", "5")], "VCC": [("C6", "1"), ("U3", "3")]}
+    swapped = {"/LED": [("R", "1"), u], "GND": [("C6", "1"), ("J1", "5")], "VCC": [("C6", "2"), ("U3", "3")]}
+    yield "capacitor's pads swapped", old_netlist(old, was, swapped), False
+    yield "a net renamed", old_netlist(old, was, swapped | {"+5V": swapped["VCC"], "VCC": []}), True
+    yield "two nets joined", old_netlist(old, was, {"GND": swapped["GND"] + swapped["VCC"], "/LED": [u]}), True
+
+
+def main() -> int:
+    wrong_circuits = [name for name, got, mistake in circuit_cases() if (got is not None) != mistake]
+    print("circuit examples wrong:", wrong_circuits or "none")
+    if "--circuits" in sys.argv[1:]:
+        return 1 if wrong_circuits else 0
+    scratch = Path(sys.argv[1]).resolve()
+    scratch.mkdir(parents=True, exist_ok=True)
+    given = scratch / "given"
+    shutil.copytree(DEMO, given)
+    solved = {}
+    builds = {}
+    for way in ("straight", "other"):  # side by side
+        solved[way] = scratch / way
+        builds[way] = subprocess.Popen([sys.executable, str(KIT / "solve.py"), str(solved[way]), way],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    for way, build in builds.items():
+        _, errors = build.communicate(timeout=600)
+        if build.returncode:
+            sys.exit(f"kit: the {way} solution was not built: {errors.decode(errors='replace')[-900:]}")
+    wrong = []
+    todo = [("solved the other way", solved["other"], lambda folder: None, set()), *cases(solved["straight"])]
+    for number, (name, start, change, expected) in enumerate(todo):
+        folder = scratch / f"case{number}"
+        shutil.copytree(start, folder)
+        change(folder)
+        got = check(given, folder)
+        held = set(got["mistakes"]) == expected
+        print(("ok  " if held else "NOT ") + name + ("" if held else f": {got['mistakes']}"))
+        if not held:
+            wrong.append(name)
+    print(f"{len(todo) - len(wrong)} of {len(todo)} examples as expected")
+    return 1 if wrong or wrong_circuits else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
