@@ -379,3 +379,16 @@ def test_a_top_level_sheet_of_another_ending_that_loads_is_not_called_unloadable
     _unknown_token(other)
     with pytest.raises(kicad_cli.SheetsNotWholeError, match="other.bak"):
         kicad_cli.run_erc(root)
+
+
+def test_no_copy_where_a_linked_root_takes_its_top_level_sheet_beside_the_link(root, tmp_path):
+    """KiCad reads the project file and the top-level sheets beside the link, a folder the copy does not take them from."""
+    project = root.parent
+    (project / "real").mkdir()
+    root.rename(project / "real" / root.name)
+    shutil.copyfile(project / CHILD, project / "real" / CHILD)
+    os.symlink(Path("real") / root.name, root)
+    _other_top_sheet(root)
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="does not lie in the folder of the root sheet's file"):
+        _copy(root, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
