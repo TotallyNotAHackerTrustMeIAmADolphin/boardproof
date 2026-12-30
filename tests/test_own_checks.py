@@ -109,7 +109,7 @@ def test_a_check_that_judged_nothing_is_partly_read_and_never_an_absence(tmp_pat
 def test_no_sentence_for_a_row_where_only_no_such_part_was_recognised() -> None:
     row = {"kind": "testpoint_distance", "status": "partly_read", "reason": "r", "tool": "check_testpoint_distances"}
     assert owner_report._own({own_warnings.KEY: {"kinds": [{**row, "nothing_recognised": True}]}}) == []
-    assert "testpoint_distance" in owner_report._own({own_warnings.KEY: {"kinds": [row]}})[0]
+    assert "testpoint distance" in owner_report._own({own_warnings.KEY: {"kinds": [row]}})[0]
 
 
 @pytest.mark.parametrize(("state", "said"), [("", True), ("(filling yes) (capping yes)", False)])
@@ -237,7 +237,7 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     # with nothing over five places the short answer is the whole section: no file with a "complete" answer is needed
     assert own_warnings.shorten(section) == section
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
-    assert any("via_in_pad: pad U1.9" in e and "solder" in e for e in said), said
+    assert any("via in pad: pad U1.9" in e and "solder" in e for e in said), said
 
 
 def _child(monkeypatch: pytest.MonkeyPatch, code: str, limit: float = 120.0) -> None:
@@ -542,7 +542,7 @@ def test_the_sentence_on_vias_counts_only_the_holes_that_take_solder(monkeypatch
     assert sentence.startswith("1 finding(s)") and "U2.1" in sentence and "U1.9" not in sentence, sentence
     assert owner_report._own({own_warnings.KEY: {"kinds": [{**row, "places": row["places"][1:]}]}}) == []
     partly = {"kind": "via_in_pad", "status": "partly_read", "reason": "r", "tool": "check_vias_in_pads"}
-    assert "via_in_pad (read only in part)" in owner_report._own({own_warnings.KEY: {"kinds": [partly]}})[0]
+    assert "via in pad (read only in part)" in owner_report._own({own_warnings.KEY: {"kinds": [partly]}})[0]
 
 
 def test_a_finder_that_tidiness_ran_is_not_named_as_not_run() -> None:
