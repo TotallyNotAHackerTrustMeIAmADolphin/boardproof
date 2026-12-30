@@ -1561,12 +1561,31 @@ reaches = [
     "footprint_library_diff.py | _load_current | shutil.copyfile",
 ]
 
+[read_only_tool_writes.propose_assembly_variants]
+reason = "Issue 829: asks the sheet question of the confirm (sheet_authoring.require_checkable: a scratch copy of the sheets in a TemporaryDirectory that is thrown away, and KiCad's load check on further scratch copies); the project is only read (tests/test_proposals_sheets.py compares every file of a refused proposal)."
+reaches = [
+    "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
+
+[read_only_tool_writes.propose_rename_property]
+reason = "Issue 829: asks the sheet question of the confirm (sheet_authoring.require_checkable: a scratch copy of the sheets in a TemporaryDirectory that is thrown away, and KiCad's load check on further scratch copies); the project is only read (tests/test_proposals_sheets.py compares every file of a refused proposal)."
+reaches = [
+    "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
+
 [read_only_tool_writes.propose_rename_project]
 reason = "Issue 557: makes the rename on one of two scratch copies of the project (checkpoint.copy_project into a TemporaryDirectory; project_rename._apply through write_layer) and compares both with kicad-cli there; the project is only read (tests/test_rename_project.py::test_the_small_project_is_renamed_as_a_whole compares every byte after the proposal)."
 reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
+    "sheet_authoring.py | _copy_project | shutil.copyfile",
     "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",

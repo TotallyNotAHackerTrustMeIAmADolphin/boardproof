@@ -207,3 +207,14 @@ def _error(raises) -> Exception:
         raises()
     except kicad_cli.KicadCliError as exc:
         return exc
+
+
+@pytest.mark.parametrize("error", [OSError("stand-in"), write_layer.WriteLayerError("verify_failed", "stand-in")])
+def test_a_scratch_copy_that_cannot_be_written_is_a_refusal_not_an_exception(root, tools, monkeypatch, error):
+    def fails(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(sheet_authoring, "_copy_project", fails)
+    result = PROPOSALS["rename_property"](tools, root)
+    assert result["ok"] is False and result["code"] == getattr(error, "code", "copy_failed"), result
+    assert "stand-in" in result["reason"] and not result.get("revision_token"), result

@@ -636,8 +636,12 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
     refuse the same."""
     from boardproof import kicad_cli
 
-    with tempfile.TemporaryDirectory(prefix="boardproof-checkable-") as tmp:
-        _copy_project(tree, [], Path(tmp) / "p")  # thrown away: only its refusal is asked for
+    try:
+        with tempfile.TemporaryDirectory(prefix="boardproof-checkable-") as tmp:
+            _copy_project(tree, [], Path(tmp) / "p")  # thrown away: only its refusal is asked for
+    except (OSError, write_layer.WriteLayerError) as exc:  # a proposal refuses, it does not raise
+        raise SheetAuthoringError(getattr(exc, "code", "copy_failed"),
+                                  f"the project could not be copied for the check ({exc}); nothing was written") from exc
     try:
         kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
     except kicad_cli.SheetsNotWholeError as exc:
