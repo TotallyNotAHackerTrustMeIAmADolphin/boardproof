@@ -4311,3 +4311,10 @@ reaches = [
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | parse_check | shutil.copyfile",
 ]
+
+[[test_kicad_fault_call]]
+file = "test_whole_sheets.py"
+function = "test_what_a_copy_remembers_answers_for_those_bytes_only_and_never_reaches_the_caller"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(changed, copied)'''
+note = "Issue 821: a scratch copy of a sheet changed to name a file that is not there; a save refuses a missing sub-sheet."

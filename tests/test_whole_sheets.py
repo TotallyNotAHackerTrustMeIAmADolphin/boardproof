@@ -24,6 +24,7 @@ from boardproof import (
     sheet_authoring,
     sheet_tree,
     verify_board,
+    whole_sheets,
     write_layer,
 )
 from boardproof.toolsets import diagnostics, schematic, verification
@@ -195,8 +196,6 @@ def test_who_may_say_it_asked_is_frozen():
     )
     assert found == [
         ("project_check.py", "_check_tree"),
-        ("schematic_import.py", "_load_netlist"),
-        ("schematic_import.py", "export_and_parse"),
         ("toolsets/schematic.py", "_netlist_census"),
         ("verify_board.py", "_netlist_count_problems"),
     ]
@@ -394,3 +393,16 @@ def test_no_copy_where_a_linked_root_takes_its_top_level_sheet_beside_the_link(r
     with pytest.raises(sheet_authoring.SheetAuthoringError, match="does not lie in the folder of the root sheet's file"):
         _copy(root, tmp_path / "copy")
     assert not (tmp_path / "copy").exists()
+
+
+def test_what_a_copy_remembers_answers_for_those_bytes_only_and_never_reaches_the_caller(root, tmp_path):
+    copied = _copy(root, tmp_path / "copy")  # remembers both sheets
+    memo: dict = {}
+    assert whole_sheets.problem(copied, parsed=memo) is None
+    assert all(node.find_children("symbol") for node in memo.values()), "a reduced node reached the caller"
+    changed = write_layer.load(copied)
+    for node in changed.find_children("sheet"):
+        prop = next(p for p in node.find_children("property") if p.get_string(0) == "Sheetfile")
+        write_layer.set_string(prop, 1, "gone.kicad_sch")
+    _kicad_faults.write_unchecked(changed, copied)
+    assert "gone.kicad_sch" in str(whole_sheets.problem(copied))

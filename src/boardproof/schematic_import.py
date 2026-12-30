@@ -37,6 +37,7 @@ expose them.
 from __future__ import annotations
 
 import copy
+import contextvars
 import hashlib
 import os
 import re
@@ -69,7 +70,7 @@ from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
 from boardproof.sheet_editing import pin_nodes
-from boardproof.kicad_cli import SheetsNotWholeError, require_whole_sheets, sheets_asked_by_the_caller
+from boardproof.kicad_cli import SheetsNotWholeError, require_whole_sheets
 from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances, property_parts
 from boardproof.sheet_tree import walk as walk_sheet_tree
 
@@ -236,21 +237,25 @@ class _Blocked(Exception):
     """The import cannot be proposed; the message is the reason (no token is issued)."""
 
 
+# the sheets the running import call has read, for the question ``_kicad_cli_export`` asks (issue 821)
+_CALL_SHEETS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("boardproof_import_sheets", default=None)
+
+
 def _kicad_cli_export(sch_path: Path, out_path: Path) -> None:
     """Write the kicadsexpr netlist with kicad-cli only, under a timeout. No Python fallback
     extractor: it mislabels PWR_FLAG and no-connect pins."""
-    from boardproof.kicad_cli import ensure_kicad_cli_on_path, whole_sheets_first
+    from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
     cli = ensure_kicad_cli_on_path()
+    require_whole_sheets(sch_path, _CALL_SHEETS.get())  # this call does not pass kicad_cli._run
     # the real folder: kicad-cli sees the real current directory, and a path through a link gave (sheetfile "../link/x.kicad_sch")
     sch_path, out_path = Path(os.path.realpath(Path(sch_path).parent)) / Path(sch_path).name, Path(os.path.abspath(out_path))
     cmd = [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)]
     try:
-        with whole_sheets_first(sch_path):  # this call does not pass kicad_cli._run
-            # cwd (issue 700, measured with kicad-cli 10.0.9): without a .kicad_pro beside the sheet the Sheetfile of the root's
-            # parts is the path from the current directory, which the import would write to the board
-            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=_EXPORT_TIMEOUT,
-                                  cwd=sch_path.parent)
+        # cwd (issue 700, measured with kicad-cli 10.0.9): without a .kicad_pro beside the sheet the Sheetfile of the root's
+        # parts is the path from the current directory, which the import would write to the board
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=_EXPORT_TIMEOUT,
+                              cwd=sch_path.parent)
     except subprocess.TimeoutExpired as exc:
         raise _Blocked(f"kicad-cli netlist export timed out after {_EXPORT_TIMEOUT:g}s") from exc
     if proc.returncode != 0 or not out_path.is_file():
@@ -377,9 +382,11 @@ def _load_netlist(
                 # export, parse and build the Netlist all inside the timeout, as Netlist.load was
                 from kicad_tools.operations.netlist import Netlist
 
-                require_whole_sheets(sch_path, parsed)  # here: with the call's memo, in this thread
-                with sheets_asked_by_the_caller():
+                token = _CALL_SHEETS.set(parsed)  # set here: the thread of _call_with_timeout takes no context with it
+                try:
                     _kicad_cli_export(sch_path, out)
+                finally:
+                    _CALL_SHEETS.reset(token)
                 if not out.is_file():
                     return Netlist.load(out), [], set()  # raises as the exporter always did
                 tree = _parse(out)
