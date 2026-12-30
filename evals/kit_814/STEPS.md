@@ -5,21 +5,22 @@ counted run, used once. No run is repeated for a better result. `run.py` copies 
 `pic_programmer` in the run's container, starts the agent as a nested `claude -p` (Sonnet 5.6, effort medium)
 with the checkout, `/root`, `/tmp` and KiCad's demos empty, gives it `prompt.md`, and checks what it left
 (`check.py`). What leaves the container holds no file of the project: `meta.json`, `check.json`, `answer.json`,
-`digest.jsonl` (the agent's words, each tool call's name, status and first error line), `scripts.txt` (what it
-wrote to run). **Keep every run's session until the results are read and accepted**: the project it left is
+`digest.jsonl` (the agent's words, each tool call's name, status and first error line), `scripts.txt` (every
+command it ran and script it wrote). **Keep every run's session until the results are read and accepted**: the project it left is
 only there.
 
 ## Differences from `evals/kit_795_r2` (ticket-806)
 
 The project is the demo as it is: nothing is planted, so there is no key branch for faults and no build step.
 Group B is all of Boardproof (the old group C); there is no checks-only group. The checker is on this branch
-(the agent cannot see the checkout). New in what is recorded: the scripts the agent wrote, and edits of KiCad
-files as text. `--probe` is the old trial prompt; `--trial` now runs the real request.
+(the agent cannot see the checkout). New in what is recorded: the commands and scripts of the agent, and edits of KiCad
+files with its file tools. `--probe` is the old trial prompt; `--trial` now runs the real request.
 
 ## Before the first counted run
 
 - **The server commit** is `SERVER_COMMIT` in `run.py`, the one place. The manager names it.
-- **The time limit** is `LIMIT_S` in `run.py`: the longer finished trial plus half, 90 minutes at most.
+- **The time limit** is `LIMIT_S` in `run.py`: by the manager's rule the longer finished trial plus half,
+  90 minutes at most. The trials took 3.7 and 4.4 minutes, so it is 402 seconds.
 - Both are changed, committed and reviewed before the first run; the kit's commit is then the same for all eight.
 - **Run names:** `key.json` on the branch `ticket-814-key` gives each run `<G><n>` a neutral name. The judges
   read no run branch.
@@ -72,8 +73,9 @@ python3 evals/kit_814/claims.py pack /tmp/r814-claims.json /tmp/r814-key.json /t
 that branch. Two new judge sessions each read only those three files and push their one file; then
 `claims.py count claims.json key.json judge1.json judge2.json`.
 
-`kicad_edits_by_tool` in `meta.json` is exact. `kicad_writes_by_script_suspected` is a pattern over the agent's
-scripts and commands: whoever reports it reads `scripts.txt` and says what it was.
+`kicad_edits_by_tool` in `meta.json` is exact and counts only the file tools. Whether a command or script wrote a
+KiCad file as raw text is not guessed by the kit: whoever reports reads each run's `scripts.txt` and states it per
+run with the line, as its own reading.
 
 ## The count
 

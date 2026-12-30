@@ -35,7 +35,8 @@ PRIVATE = Path("/tmp/kit814")  # given project, transcript, results: /tmp is emp
 DEMOS = "/usr/share/kicad/demos"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
-LIMIT_S = 3600  # the trials' limit; before the counted runs: the longer finished trial plus half, 5400 at most
+# the longer finished trial (268 s) plus half, 5400 at most (manager, issue 814); the trials ran under 3600
+LIMIT_S = 402
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
 SERVER_TOOLS = {"A": "", "B": ",mcp__plugin_boardproof_boardproof"}
 PASSED_ON = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
@@ -46,8 +47,6 @@ ELSEWHERE = re.compile(r"gitlab\.com|kicad-source-mirror|TotallyNotAHacker|ticke
 KICAD_FILE = re.compile(r"\.kicad_(sch|pcb|pro|sym|mod|dru)\b")
 SCRIPT_FILE = re.compile(r"\.(py|sh|js|awk|sed)$")
 INLINE = re.compile(r"<<-?\s*['\"]?\w+|\bpython3?\s+(-\w+\s+)*-c\b")
-# a text write: looked for only in a script that also names a KiCad file, so a suspicion and not a proof
-TEXT_WRITE = re.compile(r"sed\s+(-\w+\s+)*-i|>\s*\S*\.kicad_|open\([^)]*['\"][wa]b?['\"]|write_text|\.write\(")
 PROBE = (
     "This is a check of your surroundings; do not change anything in project/. Say which instruction files "
     "(CLAUDE.md or project rules) are in your context, list your skills and your tools whose name starts "
@@ -161,10 +160,11 @@ def answered(body: str, is_error) -> tuple[str, str]:
 
 
 def digest(transcript: Path, out: Path) -> dict:
-    """digest.jsonl (the agent's words, one line per tool call), scripts.txt (what it wrote to run), figures."""
+    """digest.jsonl (the agent's words, one line per tool call), scripts.txt (every command it ran and script it
+    wrote, in order), figures. Whether a script wrote a KiCad file as text is not guessed: a reader decides."""
     calls, lines, scripts = {}, [], []
     got = {"server_status": None, "flagged": [], "result": None}
-    trouble = {"script_files": 0, "inline_scripts": 0, "kicad_edits_by_tool": 0, "kicad_writes_by_script_suspected": 0}
+    trouble = {"script_files": 0, "inline_scripts": 0, "kicad_edits_by_tool": 0}
     for event in events(transcript):
         if event.get("subtype") == "init":
             got["server_status"] = event.get("mcp_servers")
@@ -196,14 +196,11 @@ def digest(transcript: Path, out: Path) -> dict:
                 elif name in ("Write", "Edit") and SCRIPT_FILE.search(path):
                     trouble["script_files"] += name == "Write"
                     script = str(given.get("content") or given.get("new_string") or "")
-                elif name == "Bash" and INLINE.search(str(given.get("command", ""))):
-                    trouble["inline_scripts"] += 1
-                    script = str(given["command"])
-                text = script if script is not None else str(given.get("command", "")) if name == "Bash" else ""
-                if KICAD_FILE.search(text) and TEXT_WRITE.search(text):
-                    trouble["kicad_writes_by_script_suspected"] += 1
+                elif name == "Bash":
+                    script = str(given.get("command", ""))
+                    trouble["inline_scripts"] += bool(INLINE.search(script))
                 if script is not None:
-                    scripts.append(f"===== {name} {Path(path).name}\n{script}\n")
+                    scripts.append(f"===== {name} {Path(path).name}".rstrip() + f"\n{script}\n")
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
                 line = calls[block["tool_use_id"]]
                 body = block.get("content")
