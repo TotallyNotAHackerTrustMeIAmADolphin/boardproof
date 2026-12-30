@@ -1,0 +1,63 @@
+{
+  "group": "B",
+  "n": 1,
+  "trial": false,
+  "probe": false,
+  "kit_commit": "6e2edfa557df2089480a92639616980e7336ba0a",
+  "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+  "model": "claude-sonnet-5-6",
+  "limit_s": 1800,
+  "effort": "medium",
+  "given_sha256": "cd3b65f72f47b30882674d36126b881f16e2a4e9e1f2e47f2a4880724cc0daab",
+  "certificates_ok": true,
+  "started": "2026-12-30T13:11:52Z",
+  "wall_seconds": 337.7,
+  "exit_code": 0,
+  "timed_out": false,
+  "checked": true,
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "flagged": [],
+  "calls": {
+    "ToolSearch": 5,
+    "Bash": 18,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 3,
+    "Skill": 1,
+    "mcp__plugin_boardproof_boardproof__get_symbol_pins": 1,
+    "Read": 7,
+    "mcp__plugin_boardproof_boardproof__delete_no_connects": 1,
+    "mcp__plugin_boardproof_boardproof__add_symbols": 2,
+    "mcp__plugin_boardproof_boardproof__connect_pins": 1,
+    "mcp__plugin_boardproof_boardproof__add_labels": 3,
+    "mcp__plugin_boardproof_boardproof__move_symbols": 1,
+    "mcp__plugin_boardproof_boardproof__add_wires": 1,
+    "mcp__plugin_boardproof_boardproof__assign_footprints": 1,
+    "mcp__plugin_boardproof_boardproof__move_labels": 1,
+    "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+    "mcp__plugin_boardproof_boardproof__propose_schematic_import": 5,
+    "mcp__plugin_boardproof_boardproof__set_symbol_flags": 1,
+    "mcp__plugin_boardproof_boardproof__confirm_schematic_import": 3,
+    "mcp__plugin_boardproof_boardproof__propose_apply_revision": 1,
+    "mcp__plugin_boardproof_boardproof__confirm_apply_revision": 1,
+    "mcp__plugin_boardproof_boardproof__verify_board": 1
+  },
+  "failed_calls": {
+    "refused": 3
+  },
+  "trouble": {
+    "script_files": 0,
+    "inline_scripts": 9,
+    "kicad_edits_by_tool": 0
+  },
+  "minutes": 5.6,
+  "cost_usd": 1.3626489999999998,
+  "turns": 61,
+  "tokens_in": 4175394,
+  "tokens_out": 26188,
+  "is_error": false
+}

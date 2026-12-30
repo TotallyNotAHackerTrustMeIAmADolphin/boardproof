@@ -1,0 +1,12 @@
+{"done": true, "tell_the_owner": [
+"All three changes are made: D13 (5 mm LED) with R22 (470 ohm) from U5 pin 6 to ground, test point TP1 on VCC, and C6 as a 0805 part; ERC and DRC with schematic parity report 0 errors, 0 warnings and 0 unconnected items.",
+"D13 and R22 sit to the right of the 18-pin socket, and the LED only shows RB0 of a PIC in that socket (U5).",
+"TP1 is a 2 mm through-hole pad with a 1 mm drill below D6, on the board's own 5 V (VCC) and not on the switched socket supply VCC_PIC; it is excluded from the BOM and position files.",
+"C6 is now a surface-mount part on the top side, so order a 100 nF 0805 capacitor and allow for soldering it; its connections changed to include two new vias.",
+"No other part was moved.",
+"Before ordering, check the fab's limits: the project's rules (annular ring 0.05 mm, hole to hole 0.25 mm, copper to edge 0.01 mm) are looser than JLCPCB's assumed 0.18, 0.45 and 0.2 mm, which was already so before this change.",
+"11 existing VCC_PIC track pieces are 0.35 or 0.4 mm wide instead of the 0.5 mm of their net class; I left them as they were.",
+"The project settings downgrade the two 'hole inside courtyard' checks to warnings and ignore silkscreen clipped by the board edge, as before.",
+"The extra board check did not measure 19 copper texts or drawings against the board edge, did not run its tidiness check, and no part numbers were checked against a supplier.",
+"Manufacturing files (Gerbers, drill, BOM) were not generated, so export them again from the changed board before ordering."
+]}
