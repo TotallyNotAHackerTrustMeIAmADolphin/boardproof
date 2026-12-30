@@ -6,6 +6,7 @@ The net names are read from kicad-cli's netlist of the written sheet, on the pin
 from __future__ import annotations
 
 import copy
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults as faults
 from tests.rename_fixture import copy_of, nets
+from tests.test_census_whole import _name_tops
 
 
 @pytest.fixture(autouse=True)
@@ -108,6 +110,7 @@ def test_a_symbol_of_its_sheet_only_on_a_sheet_used_twice_and_a_value_on_the_roo
     out = tools["add_labels"](str(sch.parent / "sub.kicad_sch"), [_power(101.6, 50.8, text="mine:LOC")])
     row = out["power"][0]
     assert (row["value"], row["nets"], row["library_value"], row["other_values"]) == ("LOC", ["/S1/LOC", "/S2/LOC"], "LOCV", {"OTHER": 1}), out
+    assert (row["sheets_read"], out["compared"]) == ("demo.kicad_sch as root", "sub.kicad_sch as root"), "the values are read from the project's root"
 
 
 def test_a_value_that_would_not_be_the_net_name_is_refused(sch, tools):
@@ -165,7 +168,7 @@ def test_a_library_symbol_without_a_value_place_keeps_the_text_where_it_was():
     root = write_layer.parse_string(
         '(kicad_sch (lib_symbols (symbol "p:X" (power) (property "Value" "X"))) (symbol (lib_id "p:X") (at 10 10 0) (uuid "u1")'
         ' (property "Value" "X" (at 10 7.46 0) (effects (font (size 1.27 1.27))))))')
-    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", "Y")])
+    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", "Y")], str)
     values.apply(root)
     values.check(write_layer.serialise(root))
     prop = se._property(se._kids(root, "symbol")[0], "Value")
@@ -176,7 +179,7 @@ def test_the_angle_and_the_justification_come_from_the_library_symbol_too():
     root = write_layer.parse_string(
         '(kicad_sch (lib_symbols (symbol "p:X" (power) (property "Value" "X" (at 1 2 90) (effects (font (size 1.27 1.27)) (justify left)))))'
         ' (symbol (lib_id "p:X") (at 10 10 0) (uuid "u1") (property "Value" "X" (at 10 7.46 0) (effects (font (size 1.27 1.27))))))')
-    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", None)])
+    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", None)], str)
     values.apply(root)
     prop = se._property(se._kids(root, "symbol")[0], "Value")
     assert se._at(prop) == (11.0, 8.0, 90.0) and se._raw_justify(prop) == ["left"]
@@ -201,3 +204,128 @@ def test_the_sheet_is_recorded_and_a_change_from_outside_is_named(sch, record):
     out = add(str(sch), [_power(76.2)])
     assert out["status"] == "ok" and [Path(f["file"]).name for f in out[outside_changes.KEY]["files"]] == [sch.name], out
     assert outside_changes.compare(sch)[0] == outside_changes.SAME
+
+
+def _two_tops(folder: Path, tools: dict, *, own_project: bool, shared_reference: bool = False) -> tuple[Path, Path]:
+    """a.kicad_pro names a and b as top-level sheets; a holds a symbol of value VA, b one of value VB. ``own_project``: b keeps
+    a .kicad_pro of its own. ``shared_reference``: both hold an R9, so that their pins cannot be told apart."""
+    made = [Path(project_toolset._project_create(str(folder / f"new-{n}"), n)["schematic_path"]) for n in ("a", "b")]
+    b = made[0].parent / "b.kicad_sch"
+    shutil.copyfile(made[1], b)
+    if own_project:
+        shutil.copyfile(made[1].with_suffix(".kicad_pro"), b.with_suffix(".kicad_pro"))
+    for sheet, value in ((made[0], "VA"), (b, "VB")):
+        assert tools["add_labels"](str(sheet), [_power(50.8, 50.8, value=value)])["status"] == "ok"
+        if shared_reference:
+            assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "ref": "R9", "x": 127.0, "y": 127.0, "value": "1k"}])["status"] == "ok"
+    _name_tops(made[0], "a.kicad_sch", "b.kicad_sch")
+    return made[0], b
+
+
+def _values_on(folder: Path, compared: str) -> list[str]:
+    """The Value of every +3.3VA symbol in the sheet files ``compared`` names, from the files themselves."""
+    names = [part.removesuffix(" as root").removeprefix("top-level sheets also read: ") for part in compared.split("; ")]
+    return [se._property(n, "Value").get_string(1) for name in names for n in se._kids(write_layer.load(folder / name), "symbol")
+            if n.find_children("lib_id")[0].get_string(0) == "power:+3.3VA"]
+
+
+@pytest.mark.parametrize("shape", ["b with its own project", "b without", "the root of both", "a plain project"])
+def test_other_values_are_those_of_the_sheets_compared_names(sch, tmp_path, tools, shape):
+    """Issue 832: a.kicad_pro names b, and nothing about b says so."""
+    if shape == "a plain project":
+        sheet = sch
+        assert tools["add_labels"](str(sheet), [_power(50.8, value="VX")])["status"] == "ok"
+        read, others = "demo.kicad_sch as root", {"VX": 1}
+    else:
+        a, b = _two_tops(tmp_path, tools, own_project=shape != "b without")
+        sheet = a if shape == "the root of both" else b
+        read = "a.kicad_sch as root; top-level sheets also read: b.kicad_sch" if sheet == a else "b.kicad_sch as root"
+        others = {"VA": 1, "VB": 1} if sheet == a else {"VB": 1}
+    for dry in (True, False):
+        out = tools["add_labels"](str(sheet), [_power(101.6, 101.6)], dry_run=dry)
+        row = out["power"][0]
+        assert (out["compared"], row["other_values"]) == (read, others) and "sheets_read" not in row and "scope" not in row, out
+    assert sorted(_values_on(sheet.parent, out["compared"])) == sorted([*others, row["value"]]), out
+
+
+def test_a_flag_on_the_root_counts_the_values_of_the_further_top_level_sheets(tmp_path, tools):
+    """A flag asks for no net, so the values are read without a netlist."""
+    a, _b = _two_tops(tmp_path, tools, own_project=False)
+    flag = _power(101.6, 101.6, text="power:PWR_FLAG")
+    assert tools["add_labels"](str(a), [{**flag, "x": 76.2}])["status"] == "ok"
+    b = a.parent / "b.kicad_sch"
+    assert tools["add_labels"](str(b), [{**flag, "x": 152.4, "value": "FB"}])["status"] == "ok"
+    out = tools["add_labels"](str(a), [flag])
+    row = out["power"][0]
+    assert row["other_values"] == {"FB": 1} and "sheets_read" not in row and "b.kicad_sch" in out["compared"], out
+
+
+def test_a_row_says_its_sheets_where_compared_leaves_a_further_top_level_sheet_out(tmp_path, tools):
+    a, _b = _two_tops(tmp_path, tools, own_project=False, shared_reference=True)
+    out = tools["add_labels"](str(a), [_power(101.6, 101.6)])
+    assert out["compared"] == "a.kicad_sch as root; not read, pins cannot be told apart: b.kicad_sch", out
+    assert (out["power"][0]["other_values"], out["power"][0]["sheets_read"]) == (
+        {"VA": 1, "VB": 1}, "a.kicad_sch as root; top-level sheets also read: b.kicad_sch"), out
+
+
+def _flag(sheet: Path, tools: dict) -> dict:
+    out = tools["add_labels"](str(sheet), [_power(101.6, 101.6, text="power:PWR_FLAG")])
+    assert out["status"] == "ok", out.get("reason")
+    return out
+
+
+def _child(sheet: Path, tools: dict, file: str) -> Path:
+    """A sheet symbol on ``sheet`` for a new empty sheet ``file``."""
+    assert tools["create_sheets"](str(sheet), [{"file": file}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sheet), [{"file": file, "name": "S1", "x": 101.6, "y": 50.8, "pins": [{"name": "P", "direction": "input"}]}])["status"] == "ok"
+    return sheet.parent / file
+
+
+def test_the_values_of_a_sheet_below_a_further_top_level_sheet_are_counted(tmp_path, tools):
+    a, b = _two_tops(tmp_path, tools, own_project=True)  # a sheet symbol is added with b as a project of its own
+    below = _child(b, tools, "below.kicad_sch")
+    assert tools["add_labels"](str(below), [_power(50.8, 50.8, value="VBELOW")])["status"] == "ok"
+    assert tools["add_labels"](str(a), [_power(101.6, 101.6)])["power"][0]["other_values"] == {"VA": 1, "VB": 1, "VBELOW": 1}
+
+
+def test_a_flag_is_still_placed_where_a_sheet_path_leaves_and_reenters_the_project_folder(sch, tools):
+    """No netlist is asked for a flag, so a layout no project copy can hold is not refused for it."""
+    _child(sch, tools, "sub.kicad_sch")
+    root = write_layer.load(sch)
+    prop = next(p for p in se._kids(se._kids(root, "sheet")[0], "property") if p.get_string(0) == "Sheetfile")
+    write_layer.set_string(prop, 1, f"../{sch.parent.name}/sub.kicad_sch")
+    write_layer.save(root, sch)
+    assert "sheets_read" not in _flag(sch, tools)["power"][0]
+
+
+def test_a_child_of_the_same_file_name_as_its_root_says_which_sheet_was_read(sch, tools):
+    (sch.parent / "sub").mkdir()
+    child = _child(sch, tools, "sub/demo.kicad_sch")
+    out = _flag(child, tools)
+    assert (out["compared"], out["power"][0]["sheets_read"]) == ("demo.kicad_sch as root", "../demo.kicad_sch as root"), out
+
+
+def test_a_further_top_level_sheet_that_cannot_be_read_is_said_to_be_unread(tmp_path, tools):
+    """On a sheet below the root, whose own comparison does not read the further sheet."""
+    a, b = _two_tops(tmp_path, tools, own_project=False)
+    child = _child(a, tools, "sub.kicad_sch")
+    b.unlink()
+    assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; not read: b.kicad_sch"
+
+
+def test_further_top_level_sheets_that_are_not_known_are_said_to_be_so(tmp_path, tools):
+    a, _b = _two_tops(tmp_path, tools, own_project=False)
+    child = _child(a, tools, "sub.kicad_sch")
+    _name_tops(a, "a.kicad_sch", "folder/b.kicad_sch")
+    assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; further top-level sheets not known"
+
+
+def test_a_missing_sheet_below_a_further_top_level_sheet_leaves_that_sheet_read(tmp_path, tools):
+    """Only a flag reaches the row there: a power symbol with a reference of its own is refused on such a project."""
+    a, b = _two_tops(tmp_path, tools, own_project=True)
+    below = _child(b, tools, "below.kicad_sch")
+    assert tools["add_labels"](str(b), [_power(152.4, 101.6, text="power:PWR_FLAG", value="FB")])["status"] == "ok"
+    below.unlink()
+    b.with_suffix(".kicad_pro").unlink()  # b had one only so that the sheet symbol could be added
+    row = _flag(a, tools)["power"][0]
+    assert row["other_values"] == {"FB": 1} and "sheets_read" not in row, row
