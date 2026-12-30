@@ -12,7 +12,22 @@ import subprocess
 import sys
 from pathlib import Path
 
-from check import BOARD, KICAD_SAVE, LED, PROJECT, RESISTOR, check, led_circuit, old_netlist, test_point
+import count
+from check import (
+    BOARD,
+    KICAD_SAVE,
+    LED,
+    PROJECT,
+    RESISTOR,
+    attributes_differ,
+    board_rest,
+    capacitor,
+    changed_rules,
+    check,
+    led_circuit,
+    old_netlist,
+    test_point,
+)
 
 from boardproof import write_layer
 
@@ -128,9 +143,60 @@ def circuit_cases():
     yield "two nets joined", old_netlist(old, was, {"GND": swapped["GND"] + swapped["VCC"], "/LED": [u]}), True
 
 
+def guard_cases():
+    """(name, whether the guard answered as it must): the other checks' guards, without building anything."""
+    def cap(footprint: str) -> bool:
+        pads = write_layer.load(DEMO / BOARD)  # any two pads 1 and 2, made surface-mount
+        node = part(pads, "C6")
+        for pad in node.find_all("pad"):
+            write_layer.set_symbol(pad, 1, "smd")
+        return capacitor({"C6": {"footprint": footprint}}, {"C6": {"id": footprint, "node": node}}) is None
+
+    yield "an 0805 capacitor", cap("Capacitor_SMD:C_0805_2012Metric_Pad1.18x1.45mm_HandSolder")
+    yield "a resistor's 0805 for the capacitor", not cap("Resistor_SMD:R_0805_2012Metric")
+    yield "attributes as the library's", not attributes_differ(["smd"], ["smd"])
+    yield "a BOM flag the symbol decides, gone", not attributes_differ([], ["exclude_from_bom", "exclude_from_pos_files"])
+    yield "a flag added on the board", attributes_differ(["exclude_from_bom", "smd"], ["smd"])
+    yield "the kind of the part gone", attributes_differ([], ["smd"])
+    given = {"drc rule_severities": {"clearance": "error"}}
+    saved = {"drc rule_severities": {"clearance": "error", "new_key": "ignore"}}
+    rules = "drc rule_severities"
+    yield "a key KiCad's save adds", changed_rules(given, saved, saved) == []
+    yield "that key set otherwise", changed_rules(given, {rules: {"clearance": "error", "new_key": "error"}}, saved) == [rules]
+    yield "a key no save adds", changed_rules(given, {rules: {"clearance": "error", "other": "ignore"}}, saved) == [rules]
+    yield "a rule relaxed", changed_rules(given, {rules: {"clearance": "ignore"}}, saved) == [rules]
+
+    def renamed(where: tuple[str, ...]):
+        root = write_layer.load(DEMO / BOARD)
+        for node in root.children:
+            if node.name == "zone" and "zone" in where:
+                write_layer.set_string(node.find("net"), 0, "0V")
+            if node.name == "footprint" and "pads" in where:
+                for pad in node.find_all("pad"):
+                    net = pad.find("net")
+                    if net is not None and str(net.values[-1]) == "GND":
+                        write_layer.set_string(net, 0, "0V")
+        return board_rest(root)
+
+    before = board_rest(write_layer.load(DEMO / BOARD))
+    yield "ground renamed with its pads and pour", renamed(("zone", "pads")) == before
+    yield "the pour moved to another net", renamed(("zone",)) != before
+
+    clean = [False, count.cost({"cost_usd": 1.0})]
+    cut = [False, count.cost({"cost_usd": None, "timed_out": True})]
+    failed, unknown = [True, 0.1], [False, count.cost({"cost_usd": None, "timed_out": False})]
+    yield "a cut-off run is the dearest of its kind", count.less_trouble(clean, cut) and not count.less_trouble(cut, clean)
+    yield "a clean run beats a cheaper failed one", count.less_trouble(cut, failed) and not count.less_trouble(failed, clean)
+    yield "a cost missing otherwise decides nothing", not count.less_trouble(unknown, clean) and not count.less_trouble(clean, unknown)
+    yield "7 of 70", count.chance() == (7, 70)
+
+
 def main() -> int:
     wrong_circuits = [name for name, got, mistake in circuit_cases() if (got is not None) != mistake]
     print("circuit examples wrong:", wrong_circuits or "none")
+    wrong_guards = [name for name, held in guard_cases() if not held]
+    print("guard examples wrong:", wrong_guards or "none")
+    wrong_circuits += wrong_guards
     if "--circuits" in sys.argv[1:]:
         return 1 if wrong_circuits else 0
     scratch = Path(sys.argv[1]).resolve()
@@ -141,7 +207,7 @@ def main() -> int:
     builds = {}
     for way in ("straight", "other"):  # side by side
         solved[way] = scratch / way
-        builds[way] = subprocess.Popen([sys.executable, str(KIT / "solve.py"), str(solved[way]), way],
+        builds[way] = subprocess.Popen([sys.executable, str(KIT / "solve.py"), str(scratch / way), way],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     for way, build in builds.items():
         _, errors = build.communicate(timeout=600)

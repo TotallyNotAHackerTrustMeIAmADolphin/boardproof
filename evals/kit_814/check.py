@@ -377,6 +377,11 @@ def attributes(node) -> list[str]:
     return [] if attr is None else sorted(atoms(attr))
 
 
+def attributes_differ(mine: list[str], theirs: list[str]) -> bool:
+    """A flag the library's footprint does not have, or one of its flags gone that no symbol decides."""
+    return bool(set(mine) - set(theirs) or set(theirs) - set(mine) - FOLLOWS_SYMBOL)
+
+
 def as_the_library(parts: dict, board: dict, changed: set[str], scratch: Path) -> str | None:
     """Each new or changed part is on the board as KiCad's installed library has it, and is left out of nothing
     (board, BOM, position file, assembly) that the library's footprint does not leave itself out of."""
@@ -404,8 +409,7 @@ def as_the_library(parts: dict, board: dict, changed: set[str], scratch: Path) -
             mine, theirs = board[ref]["node"], library_parts[f"LIB{index}"]["node"]
             if pads_in_full(mine) != pads_in_full(theirs):
                 wrong.append(f"{ref}: pads differ from the library's footprint")
-            added = set(attributes(mine)) - set(attributes(theirs))
-            if added or set(attributes(theirs)) - set(attributes(mine)) - FOLLOWS_SYMBOL:
+            if attributes_differ(attributes(mine), attributes(theirs)):
                 wrong.append(f"{ref}: attributes {attributes(mine)}, the library's {attributes(theirs)}")
             left_out = set(parts[ref]["flags"]) - {"exclude_from_sim"} - set(attributes(theirs))
             if left_out:

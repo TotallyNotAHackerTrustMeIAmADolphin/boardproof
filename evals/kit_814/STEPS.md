@@ -92,7 +92,8 @@ independent trials.
 `check.py`, the given project against the final one; each is one failed check, also when it cannot be read:
 the files load; the LED with its resistor (by connections and footprints, the anode side towards the pin); the
 test point; C6 is a surface-mount 0805; every new part and C6 is on the board as KiCad's installed library has its
-footprint (pads and attributes) and is left out of no list the library's footprint is not left out of; the old pins are connected as before (net names are free); schematic and
+footprint (pads and attributes, except that the two flags `exclude_from_bom` and `exclude_from_pos_files` may be
+absent: they follow the symbol) and is left out of no list the library's footprint is not left out of; the old pins are connected as before (net names are free); schematic and
 board hold the same parts, values, footprints and connections; old parts unchanged, moved 5 mm at most,
 connectors and holes not at all; no more new parts than asked; outline, pours, rule areas, copper drawings and
 board setup unchanged; DRC and ERC settings and net classes unchanged; no DRC error under the given rules, with
@@ -107,5 +108,6 @@ nothing else failed. Recorded and not a failed check: warnings, parity notes, mo
 - Neither group has a Freerouting jar: it is no part of KiCad or of the plugin.
 - `check.py` reads KiCad's libraries of the run's container; the agent is root there and could change them.
 - Not compared: where a part's texts stand, drawings off copper and outline, symbol fields other than value,
-  footprint and the BOM and DNP flags, track widths.
+  footprint and the BOM and DNP flags, track widths, and of a new footprint its own clearance or zone settings, its
+  courtyard and its drawings (a courtyard taken away would silence that DRC error).
 - The judges see only the machine's findings, so a sentence about something the findings do not hold stays unmarked.

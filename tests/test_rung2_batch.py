@@ -473,7 +473,7 @@ EVALS_RAW_WRITES |= {
 }
 EVALS_REFERENCES |= {
     ('kit_814/check.py', 'as_the_library', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES; KiCad's pcbnew writes a scratch board"),
     ('kit_814/check.py', 'centre', 'math.cos'):
         (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/check.py', 'centre', 'math.radians'):
@@ -483,7 +483,7 @@ EVALS_REFERENCES |= {
     ('kit_814/check.py', 'check', 'tempfile.TemporaryDirectory'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/check.py', 'cli', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/check.py', 'netlist', 'xml.etree.ElementTree.parse'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/check.py', 'old_parts_kept', 'math.dist'):
@@ -493,7 +493,7 @@ EVALS_REFERENCES |= {
     ('kit_814/check.py', 'saved_by_kicad', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_814/check.py', 'saved_by_kicad', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES; KiCad's pcbnew writes a scratch board"),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copy'):
         (2, 'see EVALS_COPIES'),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copytree'):
@@ -505,15 +505,15 @@ EVALS_REFERENCES |= {
     ('kit_814/examples.py', 'cases', 'shutil.copy'):
         (1, 'see EVALS_COPIES'),
     ('kit_814/examples.py', 'cases.resave', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES; KiCad's pcbnew writes a scratch board"),
     ('kit_814/examples.py', 'main', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),
     ('kit_814/examples.py', 'main', 'subprocess.DEVNULL'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/examples.py', 'main', 'subprocess.PIPE'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/examples.py', 'main', 'subprocess.Popen'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/run.py', 'agent_env', 'os.environ'):
         (4, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/run.py', 'agent_env', 'shutil.copy'):
@@ -531,7 +531,7 @@ EVALS_REFERENCES |= {
     ('kit_814/run.py', 'finish', 'shutil.rmtree'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/run.py', 'finish', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/run.py', 'install', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_814/run.py', 'main', 'argparse.ArgumentParser'):
@@ -549,11 +549,11 @@ EVALS_REFERENCES |= {
     ('kit_814/run.py', 'main', 'shutil.which'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/run.py', 'main', 'subprocess.run'):
-        (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (2, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/run.py', 'main', 'tempfile.mkdtemp'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/run.py', 'run', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (1, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/solve.py', '<module>', 'asyncio.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/solve.py', 'build', 'mcp.Client'):
@@ -603,18 +603,18 @@ EVALS_COPIES |= {
 }
 EVALS_LAUNCHES |= {
     ('kit_814/check.py', 'as_the_library', "argument 'upgrade'", 'upgrade'):
-        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
+        (1, "KiCad's pcbnew saves a scratch board of library footprints"),
     ('kit_814/check.py', 'as_the_library', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
-        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
+        (1, "KiCad's pcbnew saves a scratch board of library footprints"),
     ('kit_814/check.py', 'cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/check.py', 'resaved', "argument 'upgrade'", 'upgrade'):
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/check.py', 'saved_by_kicad', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
-        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
+        (1, "KiCad's pcbnew saves a scratch copy of the given board"),
     ('kit_814/examples.py', 'cases.resave', 'subprocess.run', "['/usr/bin/python3', '-c', KICAD_SAVE, str(folder / BOARD)]"):
-        (1, 'solve.py builds a solution in a scratch folder'),
-    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: solved is used as Subscript on line 143>'):
+        (1, "KiCad's pcbnew saves a scratch copy of a solved case again"),
+    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: way is bound 2 times>'):
         (1, 'solve.py builds a solution in a scratch folder'),
     ('kit_814/run.py', 'finish', 'subprocess.run', '<no key: keyword env= is not a reviewed launch keyword>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),

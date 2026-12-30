@@ -69,11 +69,14 @@ def count(folders: list[Path]) -> dict:
         return [figure(meta, check) for meta, check in sorted(runs, key=lambda r: r[0]["n"]) if meta["group"] == group]
 
     out = {"mistakes": verdict(*(of(g, lambda meta, check: len(check["mistakes"])) for g in "AB")),
-           "trouble": verdict(*(of(g, lambda meta, check: (bool(check["mistakes"]), cost(meta))) for g in "AB"),
+           "trouble": verdict(*(of(g, lambda meta, check: [bool(check["mistakes"]), cost(meta)]) for g in "AB"),
                               beats=less_trouble)}
     out["runs"] = {f"{meta['group']}{meta['n']}": {"failed_checks": sorted(check["mistakes"]), "said_done":
                    check["figures"].get("said_done"), **{key: meta.get(key) for key in COLUMNS}}
                    for meta, check in sorted(runs, key=lambda r: (r[0]["group"], r[0]["n"]))}
+    for row in (out["trouble"]["A"] + out["trouble"]["B"]):
+        if row[1] == float("inf"):  # no number of standard JSON
+            row[1] = "cut off"
     out["chance"] = "one named group, no difference: %d of %d" % chance()
     return out
 
