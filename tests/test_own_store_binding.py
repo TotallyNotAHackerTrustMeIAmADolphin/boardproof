@@ -26,6 +26,12 @@ def _refused(result: dict, code: str, *paths: Path) -> None:
     assert "ropose" in result["reason"] or code == "linked_board", result
 
 
+def _write_rules(pcb: Path) -> Path:
+    """An empty rules file beside the board, through the write layer."""
+    data = b"(version 1)\n"
+    return write_layer.save_bytes(data, pcb.with_suffix(".kicad_dru"), verify=lambda temp: write_layer.same_bytes(temp, data))
+
+
 def _move(tools, pcb, ref, x, y):
     assert tools["place_footprints"](str(pcb), [{"reference": ref, "x": x, "y": y}])["status"] == "ok"
 
@@ -58,12 +64,12 @@ def test_a_changed_project_file_refuses_the_confirm_and_view_settings_do_not(tmp
     pcb = _board(tmp_path, chips, [("R1", "1206", 30, 30)])
     proposal = _propose_placement(tools, pcb, monkeypatch, kind)
     rules = pcb.with_suffix(".kicad_dru")
-    rules.write_text("(version 1)\n")
+    _write_rules(pcb)
     before = pcb.read_bytes()
     _refused(tools[f"confirm_{kind}"](proposal["revision_token"]), "proposal_stale")
     assert pcb.read_bytes() == before
     rules.unlink()
-    pcb.with_suffix(".kicad_prl").write_text("{}")  # KiCad writes it on closing: no design content
+    write_layer.save_project({}, pcb.with_suffix(".kicad_prl"))  # KiCad writes it on closing: no design content
     assert tools[f"confirm_{kind}"](proposal["revision_token"])["status"] == "confirmed"
 
 
@@ -76,7 +82,7 @@ def test_an_edit_made_while_the_proposal_was_planned_is_seen(tmp_path, chips, to
     real = placement_anchor.outline_rect
 
     def edit_then_read(root):
-        pcb.with_suffix(".kicad_dru").write_text("(version 1)\n")
+        _write_rules(pcb)
         return real(root)
 
     monkeypatch.setattr(placement_anchor, "outline_rect", edit_then_read)
@@ -230,7 +236,7 @@ def _pour(golden: Path) -> str:
 
 def test_a_changed_project_file_refuses_the_pour(golden):
     token = _pour(golden)
-    golden.with_suffix(".kicad_dru").write_text("(version 1)\n")
+    _write_rules(golden)
     result = pour_step.confirm_pour_step(golden, token, parity="off")
     assert result["status"] == "error" and "propose_pour_step" in result["reason"], result
 
