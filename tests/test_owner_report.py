@@ -77,7 +77,7 @@ def test_the_list_and_the_pre_order_item_name_the_fill_that_the_boards_own_rule_
     pcb = _edge_board(tmp_path, "rule", [_zone(160.99)])
     said = owner_report.section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
     entry = _one(said, "closer to the board edge")
-    assert "the 0.2 mm of JLCPCB" in entry and "stored in the file" in entry and "zone_fill of net +5V on F.Cu" in entry and "0.01 mm" in entry
+    assert "the 0.2 mm of JLCPCB" in entry and "stored in the file" in entry and "copper pour of net +5V on F.Cu" in entry and "0.01 mm" in entry
     graded = {"verdict": "PASS", "violations": [], "incomplete_reasons": []}
     item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
     assert item["state"] == "findings" and item["copper_near_edge_count"] == 1, item
@@ -190,7 +190,7 @@ def test_every_listed_kind_is_one_sentence_of_the_list_of_verify_board(tmp_path:
     said = verify_board.owner_section(result, pcb)
     assert "clearance" in _one(said, "switched off in the project settings")
     looser = _one(said, "looser than the limits of JLCPCB (assumed, with 1 oz copper; another fab may differ)")
-    assert "clearance_mm 0.05 mm" in looser and "edge_clearance_mm 0.01 mm" in looser
+    assert "clearance 0.05 mm" in looser and "edge clearance 0.01 mm" in looser
     assert " mm instead of 1.0 mm" in _one(said, "narrower than their net class")
     _one(said, "did not run the schematic check (ERC)", "part number")
 

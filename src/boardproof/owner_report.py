@@ -63,6 +63,9 @@ _WORDS = (
     ("parts_without_part_number", "parts without a part number"),
     ("copper_near_edge", "the list of copper near the edge"),
     ("nothing_checked", "nothing was checked"),
+    ("lcsc_overrides", "the given part numbers"),
+    ("position_offsets", "the given positions"),
+    ("zone_fill", "copper pour"),
     ("excluded_count", "the number of accepted findings"),
 )
 # Sentences of the checks that tell the assistant what to call: the person reads what it means.
@@ -98,7 +101,9 @@ def plain(text: str) -> str:
     # A pointer to a tool or a field in brackets says nothing to the person: it goes, the rest of the sentence stays.
     for pattern, said in _PHRASES:
         text = re.sub(pattern, said, text)
-    text = re.sub(r"\s*\((?:see |in )?(?:items\.[a-z_.]+|parity\.[a-z_]+|[a-z]+ toolset)\)", "", text)
+    text = re.sub(r"\s*\((?:see |in )?(?:items\.[a-z_.]+|parity\.[a-z_]+|[a-z]+ toolset|cpl_not_in_bom|bom_not_in_cpl|"
+                  r"lcsc_from_overrides|part_number_conflicts|lcsc_overrides_unmatched|spreadsheet_formula_values|"
+                  r"lcsc_overrides|position_offsets|copper_near_edge)\)", "", text)
     names: tuple[str, ...] = ()
     if re.search(r"[a-z]_[a-z]", text):
         try:
@@ -337,6 +342,11 @@ def _fab_name(manufacturer: str, assumed: bool) -> str:
     return f"{manufacturer.upper()} (assumed, with 1 oz copper; another fab may differ)" if assumed else manufacturer.upper()
 
 
+def _rule_name(key: str) -> str:
+    """A profile rule's key as words: "annular_ring_mm" is the annular ring."""
+    return key.removesuffix("_mm").replace("_", " ")
+
+
 def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float | None, config: str | None,
                root: Any, fab: str) -> tuple[list[str], float | None]:
     """The sentences on the board's rules against the fab's limits, and the fab's copper to edge figure."""
@@ -354,9 +364,9 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
             continue
         if row["verdict"] in ("below_fab_floor", "board_rule_zero"):
             value = 0 if row["verdict"] == "board_rule_zero" else row["board_value_mm"]
-            looser.append(f"{rule} {value} mm (fab {row['fab_floor_mm']} mm)")
+            looser.append(f"{_rule_name(rule)} {value} mm (fab {row['fab_floor_mm']} mm)")
         elif row["verdict"] in ("board_rule_unspecified", "board_rule_ambiguous"):
-            unknown.append(rule)
+            unknown.append(_rule_name(rule))
     out = []
     if looser:
         out.append(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
