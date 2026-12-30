@@ -5501,7 +5501,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         kinds: which findings to look for, a non-empty list drawn from symbol_symbol, text_text,
         text_symbol, text_wire, wire_through_pin, outside_page, label_over_own_symbol,
-        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin, label_on_pin and text_over_own_graphics; omitted, all of them. sch_path: any sheet of the
+        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin, label_on_pin,
+        text_over_own_graphics and wire_over_body; omitted, all of them. sch_path: any sheet of the
         project; every sheet file of the tree is read once, starting at the root sheet (root_sch, optional
         when sch_path is the root or the only .kicad_pro of its folder names it). By default 50 findings are
         listed; detail=true lists every one, and max_findings (1 to 5000) sets another limit, also with detail=true.
@@ -5621,6 +5622,15 @@ def build(mcp: MCPServer) -> list[str]:
         max_findings count each finding. Remaining limits: the names of a symbol whose pin_names offset is 0 (drawn outside the
         body) are not checked (not measured); pin text sizes other than 1.27 mm and the number gap for them are not measured; only
         the placed unit's pins are read, and which unit copy KiCad draws is not measured; boxes, not the ink, are compared.
+
+        wire_over_body (issue 813): more than 0.1 mm of one wire inside the body of a symbol or sheet symbol, 0.1 mm in from
+        the body's edge. The body of a symbol is the convex hull of the drawn shapes of its placed unit and body style, turned
+        and mirrored (pins and texts are no part of it): a wire past the corner of a triangle, beside a pin line or along an
+        edge is none; one between the two plates of a capacitor is one. A sheet symbol's body is its rectangle. Power symbols
+        and symbols whose shapes span no area have no body. A wire that comes from outside to the part's own pin inside the body
+        (a test point's pin in the middle of its circle) is none; one that reaches the pin through the body is one. Items: the
+        part and the wire; length_inside in mm. The hull can cover more than the ink of a sparse symbol. A library shape or node
+        that cannot be read makes the answer incomplete (body_not_read).
 
         What a reader sees as one thing over another comes first; the wiring kinds (pin_on_wire, short_stub_to_power, pin_on_pin,
         label_on_pin) come after and are counted apart in wiring_counts. In a cut list each kind still gets its turn, the wiring kinds
