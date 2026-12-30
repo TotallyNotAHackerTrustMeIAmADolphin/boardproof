@@ -185,8 +185,7 @@ class PowerValues:
         for top in tops:
             try:
                 other = sheet_tree.walk(top, tree.parsed)
-                missing = {f[0] for f in other.fileless}  # a sheet symbol without a file holds nothing to read
-                if any(p not in missing for p in other.problems):
+                if other.problems:
                     raise ValueError(top.name)
             except Exception:  # noqa: BLE001 - whatever could not be read is said to be unread
                 unread.append(top.name)

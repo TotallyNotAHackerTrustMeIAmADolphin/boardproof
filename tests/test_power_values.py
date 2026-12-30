@@ -318,11 +318,3 @@ def test_further_top_level_sheets_that_are_not_known_are_said_to_be_so(tmp_path,
     child = _child(a, tools, "sub.kicad_sch")
     _name_tops(a, "a.kicad_sch", "folder/b.kicad_sch")
     assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; further top-level sheets not known"
-
-
-def test_a_missing_sheet_below_a_further_top_level_sheet_leaves_that_sheet_read(tmp_path, tools):
-    a, b = _two_tops(tmp_path, tools, own_project=True)
-    child = _child(a, tools, "sub.kicad_sch")  # before the file goes: a sheet symbol is added to a whole project only
-    _child(b, tools, "below.kicad_sch").unlink()
-    row = _flag(child, tools)["power"][0]
-    assert row["sheets_read"] == "a.kicad_sch as root; top-level sheets also read: b.kicad_sch", row
