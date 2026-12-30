@@ -750,7 +750,7 @@ def build(mcp: MCPServer) -> list[str]:
         cut-outs, several pieces), comparing each footprint's courtyard and
         pad boxes; a footprint with neither is not measured. Where there is
         no such area (no outline, one that does not close or crosses itself,
-        a bezier curve, a rectangle with a corner radius) `status` is
+        a bezier curve) `status` is
         `incomplete` with `reason` and `not_checked`, no edge finding is
         listed, and `passed` is never true (false with another finding,
         else null); the other checks' results stand.
