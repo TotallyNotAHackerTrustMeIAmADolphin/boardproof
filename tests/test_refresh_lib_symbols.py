@@ -687,3 +687,12 @@ def test_a_library_block_not_named_name_unit_style_is_refused_with_the_expected_
     assert out["ok"] is False and out["code"] == "unit_block_name_invalid", out
     assert "Part_<unit>_<style>" in out["reason"] and renamed.strip(chr(34)) in out["reason"], out
     assert _bytes(sheet) == before
+
+
+def test_a_skipped_symbol_of_a_call_that_wrote_does_not_say_that_nothing_was_written(sheet):
+    """Issue 834: one symbol is gone from the library, another one is refreshed in the same call."""
+    _set_library(_project(sheet), _symbol("Other", [[_pin("1", "X", 0, 5.08, 270), _pin("2", "Y", 0, -3.81, 90)]]), DUAL)
+    out = _refresh(sheet, allow_connectivity_change=True)
+    assert out["ok"] is True and out["written"] is True, out
+    reasons = [s["reason"] for s in out["skipped"] if s["library_symbol"] == "parts:Part"]
+    assert len(reasons) == 1 and "parts:Part" in reasons[0] and "nothing was written" not in reasons[0], out

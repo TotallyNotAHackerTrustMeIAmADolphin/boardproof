@@ -2278,10 +2278,10 @@ def _require_unit_block_names(entry: SExp, lib_id: str) -> None:
            if not (n.startswith(base + "_") and len(n.rsplit("_", 2)) == 3 and n[len(base) + 1:].count("_") == 1
                    and all(part.isdigit() for part in n[len(base) + 1:].split("_")))]
     if bad:
-        raise SheetAuthoringError(
+        raise SheetAuthoringError.unwritten(
             "unit_block_name_invalid",
             f"{lib_id} has drawing block(s) named {bad} but KiCad needs each to be named '{base}_<unit>_<style>' "
-            f"(for example '{base}_1_1'; unit 0 is shared by all units); nothing was written",
+            f"(for example '{base}_1_1'; unit 0 is shared by all units)",
             lib_id=lib_id)
 
 
@@ -2306,7 +2306,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
 
     resolution = symbol_libs.resolve_symbol_libraries(sheet_path, [lib_id])
     if resolution.problems:
-        raise SheetAuthoringError("lib_unresolved", f"cannot resolve {lib_id!r}: {resolution.reason}; nothing was written", lib_id=lib_id)
+        raise SheetAuthoringError.unwritten("lib_unresolved", f"cannot resolve {lib_id!r}: {resolution.reason}", lib_id=lib_id)
     nick = lib_id.split(":", 1)[0]
     folders = [resolution.files[nick].parent] if nick in resolution.files else symbol_libs.kicad_symbol_dirs()
     last: Exception | None = None
@@ -2344,7 +2344,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
                     left_out[lib_id] = names
                 return [symbol_version.fit(node, _root_version(embed_in), lib_id) for node in nodes]
             return nodes
-    raise SheetAuthoringError("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}; nothing was written{_hint(sheet_path, lib_id)}", lib_id=lib_id)
+    raise SheetAuthoringError.unwritten("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}", _hint(sheet_path, lib_id), lib_id=lib_id)
 
 
 def _attached(sheet: Sheet, point: tuple[float, float], own: SExp) -> list[str]:

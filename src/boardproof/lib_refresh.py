@@ -66,7 +66,7 @@ from kicad_tools.sexp import SExp
 
 from boardproof import kicad_cli, project_check, sheet_authoring, symbol_derive, symbol_libs, symbol_version, title_block, write_layer
 from boardproof import sheet_editing as se
-from boardproof.sheet_authoring import SheetAuthoringError
+from boardproof.sheet_authoring import SheetAuthoringError, why_of
 from boardproof.sheet_tree import property_parts
 
 MAX_LISTED = se.MAX_LISTED
@@ -250,7 +250,7 @@ def _load(path: Path, lib_id: str, explicit: bool) -> tuple[SExp | None, str | N
     except SheetAuthoringError as exc:
         if explicit:
             raise
-        return None, str(exc)
+        return None, why_of(exc)  # a skipped row of a call that may write (issue 834)
     entry = [n for n in nodes if n.get_string(0) == lib_id]
     if len(entry) != 1 or len(nodes) != 1:
         reason = f"the library holds {len(entry)} symbol(s) named {lib_id!r} and {len(nodes)} to embed"

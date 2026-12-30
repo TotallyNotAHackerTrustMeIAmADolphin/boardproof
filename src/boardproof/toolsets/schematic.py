@@ -1714,7 +1714,7 @@ def _field_class_changes(path: Path, changed: dict) -> tuple[dict | None, dict]:
         lost, report = sheet_rename.staged_class_changes(tree, changed, standalone)
     except (sheet_authoring.SheetAuthoringError, write_layer.WriteLayerError, OSError) as exc:
         if getattr(exc, "scratch_copy", False):  # the tool's own write and self-check run, and answer
-            return None, sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({exc})")
+            return None, sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({sheet_authoring.why_of(exc)})")
         if not isinstance(exc, sheet_authoring.SheetAuthoringError):
             raise
         return sheet_authoring.refusal(exc), {}
@@ -1733,7 +1733,7 @@ def _added_class_changes(path: Path, written: Path) -> dict:
         tree, standalone = sheet_editing._tree_for(path, None)
         return sheet_rename.staged_class_changes(tree, {path.resolve(): write_layer.load(written)}, standalone)[1]
     except sheet_authoring.SheetAuthoringError as exc:
-        return sheet_rename.not_compared(str(exc))
+        return sheet_rename.not_compared(exc)
 
 
 def _per_use_class_scope(path: Path) -> dict:
@@ -1743,7 +1743,7 @@ def _per_use_class_scope(path: Path) -> dict:
     try:
         tree, standalone = sheet_editing._tree_for(path, None)
     except sheet_authoring.SheetAuthoringError as exc:
-        return sheet_rename.not_compared(str(exc))
+        return sheet_rename.not_compared(exc)
     if not standalone and tree.root.resolve() != path.resolve():
         standalone = f"{path.name} is not the root sheet {tree.root.name}"
     scope, why = sheet_rename.class_scope(tree, standalone, edited=tree.files)

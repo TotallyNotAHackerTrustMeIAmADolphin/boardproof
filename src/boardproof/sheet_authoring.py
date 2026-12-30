@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import shutil
 import tempfile
 import unicodedata
@@ -72,10 +73,32 @@ EXPECTED_DANGLING_ERC = frozenset({"pin_not_connected", "label_dangling"})
 class SheetAuthoringError(RuntimeError):
     """A refusal; ``code`` is machine-readable, ``details`` is the evidence."""
 
+    cause: str | None = None  # the message without "nothing was written", where the raise site keeps them apart
+
     def __init__(self, code: str, message: str, **details: Any) -> None:
         super().__init__(message)
         self.code = code
         self.details = details
+
+    @classmethod
+    def unwritten(cls, code: str, cause: str, advice: str = "", **details: Any) -> SheetAuthoringError:
+        """A refusal that reads ``cause; nothing was written``. ``why_of`` gives the cause without that sentence."""
+        made = cls(code, f"{cause}; nothing was written{advice}", **details)
+        made.cause = cause + advice
+        return made
+
+
+_CLAIMS_NO_WRITE = re.compile(r"nothing (?:(?:was|is|has been) )?(?:written|changed|moved|saved)", re.IGNORECASE)
+
+
+def why_of(refused: str | BaseException) -> str:
+    """Why something was refused, for an answer of a call that may have written (issue 834): the cause, else the message.
+    A text that still says that nothing was written is not passed on; only the code of the refusal is."""
+    why = getattr(refused, "cause", None) or str(refused)
+    if not _CLAIMS_NO_WRITE.search(why):
+        return why
+    code = getattr(refused, "code", None)
+    return "the check was refused" + (f" ({code})" if code else "")
 
 
 def refusal(exc: SheetAuthoringError) -> dict[str, Any]:
@@ -212,9 +235,9 @@ def _require_tree(root: Path) -> sheet_tree.SheetTree:
         raise SheetAuthoringError("file_not_found", f"root sheet not found: {root}")
     tree = sheet_tree.walk(root)
     if tree.problems:
-        raise SheetAuthoringError(
+        raise SheetAuthoringError.unwritten(
             "sheet_tree_incomplete",
-            f"the sheet tree from {root.name} is incomplete: " + "; ".join(tree.problems) + "; nothing was written",
+            f"the sheet tree from {root.name} is incomplete: " + "; ".join(tree.problems),
             **tree.report(),
         )
     return tree
@@ -572,8 +595,8 @@ def _sheets_to_copy(tree: sheet_tree.SheetTree, extra: list[Path]) -> set[tuple[
     base = tree.project_dir
 
     def refused(why: str) -> SheetAuthoringError:
-        return SheetAuthoringError("sheet_tree_incomplete", f"the project cannot be copied whole for a check: {why}; nothing was written",
-                                   **tree.report())
+        return SheetAuthoringError.unwritten("sheet_tree_incomplete", f"the project cannot be copied whole for a check: {why}",
+                                             **tree.report())
 
     trees = [tree]
     try:
@@ -618,8 +641,8 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     needed = (base / f"{tree.root.stem}.kicad_pro", *tables)  # another project's file beside them is not this project's
     broken = [*tree.unfollowed, *(f"{s.name}: the link leads to no file" for s in needed if os.path.islink(s) and not s.is_file())]
     if broken:
-        raise SheetAuthoringError("sheet_tree_incomplete", "the project cannot be copied for a check, because of a symbolic link: "
-                                  + "; ".join(broken) + "; nothing was written", **tree.report())
+        raise SheetAuthoringError.unwritten("sheet_tree_incomplete", "the project cannot be copied for a check, because of a symbolic link: "
+                                            + "; ".join(broken), **tree.report())
     for source, name in _sheets_to_copy(tree, extra):
         dest = scratch / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -692,9 +715,9 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
         kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
     except kicad_cli.SheetsNotWholeError as exc:
         if exc.no_answer:
-            raise SheetAuthoringError("kicad_cli_failed", f"{exc}; nothing was written") from exc
-        raise SheetAuthoringError("sheet_tree_incomplete", f"{exc}. Repair that sheet or put it back, then call again; nothing was written",
-                                  **tree.report()) from exc
+            raise SheetAuthoringError.unwritten("kicad_cli_failed", str(exc)) from exc
+        raise SheetAuthoringError.unwritten("sheet_tree_incomplete", f"{exc}. Repair that sheet or put it back, then call again",
+                                            **tree.report()) from exc
 
 
 def require_copyable(tree: sheet_tree.SheetTree) -> None:
@@ -869,7 +892,7 @@ def _attach_class_changes(tree: sheet_tree.SheetTree, changed: dict[Path, Any], 
     except SheetAuthoringError as exc:
         if exc.code != "net_rules_unproven":
             raise
-        return sheet_rename.not_compared(str(exc))
+        return sheet_rename.not_compared(exc)
 
 
 def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, unlocked: set[Path] = frozenset()) -> dict[str, Any]:
