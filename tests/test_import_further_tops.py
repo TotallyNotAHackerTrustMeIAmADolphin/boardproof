@@ -445,6 +445,47 @@ def _footprint(root, ref: str):
     return next(f for f in root.find_children("footprint") if si._reference_of(f) == ref)
 
 
+@pytest.mark.parametrize("unit_of", ["demo.kicad_sch", "top2.kicad_sch"])
+def test_a_renumbered_part_with_units_on_two_tops_is_no_orphan(tmp_path, unit_of):
+    """The netlist lists one unit's uuid only; the footprint may name either (the sheets give the other)."""
+    tools = make_tools()
+    root, other = _new(tmp_path / "proj", "demo"), _new(tmp_path / "other", "other")
+    for sheet, unit in ((root, 1), (other, 2)):
+        _ok(tools["add_symbols"](str(sheet), [{"lib_id": "Amplifier_Operational:LM358", "x": 50.8, "y": 50.8 * unit, "ref": "U1",
+                                               "value": "LM358", "unit": unit, "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"}]))
+    shutil.copyfile(other, root.parent / "top2.kicad_sch")
+    _name_tops(root, "demo.kicad_sch", "top2.kicad_sch")
+    out = _import(root)
+    _with_orphan(out)
+    symbol = write_layer.load(out.parent / unit_of).find_children("symbol")[0].find_children("uuid")[0].get_string(0)
+    pcb = write_layer.load(out)
+    write_layer.set_string(_footprint(pcb, "U1").find("path"), 0, f"/{symbol}")
+    write_layer.save(pcb, out)
+    for name in ("demo.kicad_sch", "top2.kicad_sch"):
+        _renumber(out.parent / name, "U1", "U7")
+    proposal = orphans.propose_orphan_footprint_removal(out)
+    assert proposal["orphans_removed"] == ["R999"] and "U1 is U7" in proposal["renumbered"]["U1"], proposal
+    done = orphans.confirm_orphan_footprint_removal(out, proposal["revision_token"])
+    assert done["status"] == "removed" and set(_sheet_values(Path(done["output_pcb"]))) == {"U1"}, done
+
+
+def test_a_path_that_cannot_be_read_keeps_the_footprint(board):
+    root = write_layer.load(board)
+    write_layer.set_string(_footprint(root, "R999").find("path"), 0, "/abc")
+    write_layer.save(root, board)
+    result = orphans.propose_orphan_footprint_removal(board)
+    assert result["status"] == "nothing_to_do" and "cannot be read" in result["orphans_kept"]["R999"][0], result
+
+
+def test_a_number_given_to_another_symbol_is_still_said(board):
+    """R800 is R850 now and R900 took the number R800: nothing of it is offered, and the renumbering is told."""
+    _renumber(board.parent / "demo.kicad_sch", "R800", "R850")
+    _renumber(board.parent / "top2.kicad_sch", "R900", "R800")
+    result = orphans.propose_orphan_footprint_removal(board)
+    assert result["orphans_removed"] == ["R999"] and set(result["renumbered"]) == {"R800", "R900"}, result
+    assert "R800 is R850" in result["renumbered"]["R800"], result
+
+
 def test_a_copy_of_a_live_footprint_is_said_to_be_one(board):
     root = write_layer.load(board)
     write_layer.set_string(_footprint(root, "R999").find("path"), 0, _footprint(root, "R800").find("path").get_string(0))
@@ -458,8 +499,12 @@ def test_a_footprint_without_a_path_is_judged_by_its_reference(board):
     stray = _footprint(root, "R999")
     stray.remove(stray.find("path"))
     write_layer.save(root, board)
+    root = write_layer.load(board)
+    live = _footprint(root, "R800")
+    live.remove(live.find("path"))  # counted too: its reference alone says it is in use
+    write_layer.save(root, board)
     proposal = orphans.propose_orphan_footprint_removal(board)
-    assert proposal["orphans_removed"] == ["R999"] and proposal["judged_by_reference_alone"] == 1, proposal
+    assert proposal["orphans_removed"] == ["R999"] and proposal["judged_by_reference_alone"] == 2, proposal
     assert "renumbered" not in proposal
 
 

@@ -132,18 +132,19 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     by_reference = 0
     for fp in fps:
         ref = si._reference_of(fp)
-        if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
+        if si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
         links = [c for c in fp.children if c.name == "path"]
         link = (links[0].get_string(0) or "") if links else ""
+        by_reference += not link
         now = symbols.get(path_key(link)) if link else None
-        if now is not None:  # KiCad's update matches by path and renames it: a part in use
+        if now is not None and now != ref:  # KiCad's update matches by path and renames it: a part in use
             renumbered[ref or "(no reference)"] = (
                 f"{ref} has the symbol link of {now}, which has a footprint of its own: not offered" if now in present
                 else f"{ref} is {now} in the schematic: update the board from the schematic")
+        if ref in components or now is not None:
             continue
         unknown += 1
-        by_reference += not link
         why: list[str] = []
         if link and path_key(link) is None:
             why.append(f"its path {link!r} cannot be read, so it may name a symbol")
