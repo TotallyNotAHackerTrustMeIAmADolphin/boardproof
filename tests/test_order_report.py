@@ -311,6 +311,7 @@ def test_a_finding_at_the_board_edge_survives_a_run_that_did_not_finish(tmp_path
                                   {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"}, "the limit was reached")
     assert any("reach past the board outline" in e for e in said.entries)
     assert [row for row in said.told if row[0] == "item:copper_to_edge:findings"]
+    assert "The design rules against the fab's limits were not checked." in said.entries  # nothing against the edge finding
 
 
 def test_why_the_checks_stopped_holds_no_message_of_an_exception(tmp_path, monkeypatch):

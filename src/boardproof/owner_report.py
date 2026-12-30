@@ -505,8 +505,8 @@ def _pre_order_entries(graded: dict, items: dict[str, dict], pcb_path: Path, man
     if fab:
         entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"), board=board)
     else:
-        entries.append(Said("The design rules against the fab's limits and the copper near the board edge were not checked.",
-                            kind="fab_unchecked"))
+        # the board edge has its own item above: here only what no item says
+        entries.append(Said("The design rules against the fab's limits were not checked.", kind="fab_unchecked"))
     # what only the pre-order check knows about its gate run: a schematic it did not compare
     entries += [Said(f"{owner_form(r)}.", kind="parity_not_compared") for r in items["board_gate"]["reasons"]
                 if r.startswith("verify_board did not compare")]
