@@ -5627,10 +5627,12 @@ def build(mcp: MCPServer) -> list[str]:
         the body's edge. The body of a symbol is the convex hull of the drawn shapes of its placed unit and body style, turned
         and mirrored (pins and texts are no part of it): a wire past the corner of a triangle, beside a pin line or along an
         edge is none; one between the two plates of a capacitor is one. A sheet symbol's body is its rectangle. Power symbols
-        and symbols whose shapes span no area have no body. A wire that comes from outside to the part's own pin inside the body
-        (a test point's pin in the middle of its circle) is none; one that reaches the pin through the body is one. Items: the
-        part and the wire; length_inside in mm. The hull can cover more than the ink of a sparse symbol. A library shape or node
-        that cannot be read makes the answer incomplete (body_not_read).
+        and symbols whose shapes span no area have no body. A wire from one pin of a part to another of its pins that touches the
+        body is one, along the hull's edge too (the two pins of a coil). Limits: a wire from outside to the part's own visible pin
+        of length 0 (a test point) is not reported when 1.27 mm or less of it lies in the body, so that much can be hidden; a
+        part whose pins with lines lie inside its own hull (a dual potentiometer) gets a finding also for a wire that in the
+        picture ends there from outside; the hull can cover more than the ink of a sparse symbol. Items: the part and the wire;
+        length_inside in mm. A library shape or node that cannot be read makes the answer incomplete (body_not_read).
 
         What a reader sees as one thing over another comes first; the wiring kinds (pin_on_wire, short_stub_to_power, pin_on_pin,
         label_on_pin) come after and are counted apart in wiring_counts. In a cut list each kind still gets its turn, the wiring kinds

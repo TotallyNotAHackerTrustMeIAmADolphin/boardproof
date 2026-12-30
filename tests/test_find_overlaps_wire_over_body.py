@@ -100,18 +100,11 @@ def test_a_wire_from_any_side_to_a_pin_in_the_middle_of_a_circle_is_none_and_one
     assert _hits(tools, sch) == {("TP3", *across)}
 
 
-@pytest.mark.parametrize(("top", "from_outside"), [(0.93, True), (1.2, False)])
-def test_a_pin_a_little_off_the_middle_still_takes_a_wire_from_the_longer_side(top, from_outside):
-    body = [(-1.0, -top), (1.0, -top), (1.0, 0.76), (-1.0, 0.76)]
-    pins = [{"x": 0.0, "y": 0.0, "exit": [1, 0]}]
-    assert sheet_overlaps._reaches_own_pin((0.0, 0.0), (0.0, -5.0), sheet_overlaps._hull(body), pins) is from_outside
-
-
-def test_only_the_units_of_this_project_are_drawn(tmp_path):
+def test_only_the_units_at_this_sheets_path_are_drawn(tmp_path):
     tools, sch = _sheet(tmp_path, [_spec("U1", 101.6, 101.6, "Amplifier_Operational:LM358", unit=3)])  # the power unit: no shapes
     root = write_layer.load(sch)
     [symbol] = sheet_overlaps.se._kids(root, "symbol")
-    symbol.find_children("instances")[0].append(parse_string('(project "other" (path "/x" (reference "U?") (unit 1)))'))
+    symbol.find_children("instances")[0].append(parse_string('(project "other" (path "/11111111-1111-1111-1111-111111111111" (reference "U?") (unit 1)))'))
     write_layer.save(root, sch)
     _wires(tools, sch, ((90.0, 101.6), (115.0, 101.6)))
     assert _hits(tools, sch) == set()
@@ -190,6 +183,64 @@ def test_an_unknown_sheet_item_leaves_the_kind_unjudged(tmp_path, monkeypatch):
     monkeypatch.setattr(sheet_overlaps, "_READ_OR_UNDRAWN", sheet_overlaps._READ_OR_UNDRAWN - {"symbol"})
     out = tools["find_overlaps"](str(sch), [KIND])
     assert out["status"] == "incomplete" and [s["reason"] for s in out["skipped"]] == ["item_not_read"]
+
+
+def test_across_one_half_of_a_dual_potentiometer_from_its_own_pin_is_one(tmp_path):
+    tools, sch = _sheet(tmp_path, [_spec("RV1", 101.6, 101.6, "Device:R_Potentiometer_Dual_MountingPin")])
+    first = ((91.44, 104.14), (99.06, 104.14))  # pin 1 to pin 3, through the first resistor
+    second = ((104.14, 104.14), (111.76, 104.14))  # pin 4 to pin 6, through the second
+    _wires(tools, sch, first, second)
+    assert _hits(tools, sch) == {("RV1", *first), ("RV1", *second)}
+    outward = ((99.06, 104.14), (119.38, 104.14))  # from pin 3 the way its pin points, across the second resistor
+    _wires(tools, sch, outward)
+    assert ("RV1", *outward) in _hits(tools, sch)
+
+
+def test_a_wire_from_one_end_of_a_coil_to_the_other_along_the_hull_is_one(tmp_path):
+    tools, sch = _sheet(tmp_path, [_spec("L1", 50.8, 50.8, "Device:L")])
+    short = ((50.8, 46.99), (50.8, 54.61))
+    _wires(tools, sch, short)
+    assert _hits(tools, sch) == {("L1", *short)}
+
+
+@pytest.mark.parametrize(("half", "far", "reported"), [(1.0, 5.0, False), (1.27, 5.0, False), (2.54, 5.0, True), (1.0, 0.6, True)])
+def test_a_pin_of_length_0_hides_no_more_than_the_last_1_27_mm_of_a_wire_from_outside(half, far, reported):
+    square = sheet_overlaps._hull([(-half, -half), (half, -half), (half, half), (-half, half)])
+    assert sheet_overlaps._reaches_own_pin((0.0, 0.0), (0.0, -far), square, [(0.0, 0.0)]) is not reported
+    assert not sheet_overlaps._reaches_own_pin((0.0, 0.0), (0.0, -far), square, [])
+
+
+def test_a_pin_outside_the_body_excepts_nothing():
+    square = sheet_overlaps._hull([(1.0, -0.5), (2.0, -0.5), (2.0, 0.5), (1.0, 0.5)])
+    assert not sheet_overlaps._reaches_own_pin((0.0, 0.0), (5.0, 0.0), square, [(0.0, 0.0)])
+
+
+def test_a_corner_clipped_by_less_than_the_threshold_is_none():
+    body = sheet_overlaps._Body("sheet", parse_string('(sheet (uuid "s"))'), "S", (50.8, 50.8, 60.0, 60.0), [], False)
+    for cut, expected in ((101.85, 0), (102.0, 1)):
+        wire = (parse_string('(wire (uuid "w"))'), (cut - 52.0, 52.0), (52.0, cut - 52.0))
+        assert len(sheet_overlaps._wires_over_bodies(None, [body], [wire], ())[0]) == expected
+
+
+_A, _B = "/aaaaaaaa-0000-0000-0000-000000000001", "/bbbbbbbb-0000-0000-0000-000000000002"
+
+
+@pytest.mark.parametrize(("entries", "uses", "units"), [
+    ([("renamed", _A, 2)], [_A], {2}),  # the path decides, not the project's name
+    ([("demo", _B, 1), ("demo", _A, 2)], [_A], {2}),  # an entry of another path (the sheet once opened alone) says nothing
+    ([("demo", _A, 1), ("demo", _B, 2)], [_A, _B], {1, 2}),  # a sheet used twice
+    ([("demo", _B, 2)], [_A], {2, 3}),  # no entry at the path: nothing is proven, so all count
+])
+def test_the_units_drawn_come_from_the_entries_at_the_sheets_paths(entries, uses, units):
+    named = "".join(f'(project "{name}" (path "{path}" (reference "U1") (unit {unit})))' for name, path, unit in entries)
+    node = parse_string(f"(symbol (unit 3) (instances {named}))")
+    assert sheet_overlaps._units(node, tuple(sheet_overlaps.sheet_tree.path_key(u) for u in uses)) == units
+
+
+def test_a_unit_whose_name_cannot_be_read_is_not_trusted():
+    root = parse_string('(kicad_sch (lib_symbols (symbol "L:X" (symbol "X_odd" (rectangle (start 0 0) (end 1 1))))))')
+    node = parse_string('(symbol (lib_id "L:X") (at 0 0 0))')
+    assert sheet_overlaps._bodies(root, node, ())[1] is False
 
 
 # Figures of the finder without this kind, taken at the base commit 70b27d0 with the demos of KiCad 10.0.9:

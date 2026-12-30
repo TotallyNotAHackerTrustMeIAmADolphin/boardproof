@@ -79,8 +79,10 @@ numbers behind it:
 ``wire_over_body``
     A wire with more than ``BODY_MM`` of itself inside the body of a part, ``BODY_MM`` in from the body's edge (issue 813). The
     body of a symbol is the convex hull of the drawn shapes of its placed unit and body style (``_bodies``), so a wire past the
-    corner of a triangle is none; the body of a sheet symbol is its rectangle. Pins and texts are no part of it. A wire that
-    comes from outside to the part's own pin inside the body (``_reaches_own_pin``) is none.
+    corner of a triangle is none; the body of a sheet symbol is its rectangle. Pins and texts are no part of it. A wire from
+    one pin of a part to another of its pins that touches the body is one too, along the hull's edge as well. A wire that comes
+    from outside to the part's own pin of length 0 inside the body, at most ``OWN_PIN_MM`` from its edge, is none
+    (``_reaches_own_pin``): that much of a wire can be hidden.
 
 ``text_over_pin_text``
     A label, free text or visible property text whose box overlaps by more than ``TEXT_MM`` in both axes a
@@ -132,9 +134,8 @@ TEXT_WIRE_MM = 0.5
 # issue 809: the length of a symbol's own lines inside its own text's shrunk box that counts. The box of one line of text is 0.77 mm
 # high, so with TEXT_WIRE_MM a line ending in the middle of the text (0.39 mm, a power symbol's name over its own stem) never counted.
 OWN_LINE_MM = 0.1
-# issue 813: how much longer the way out of a body from a pin inside it may be than the way on the pin's other side and still
-# count as the near side (a connector's pin 1 dot widens the hull by 0.17 mm on one side).
-NEAR_SIDE_MM = 0.25
+# issue 813: the longest way from a zero-length pin out of its own body that is no wire across it (a test point's circle)
+OWN_PIN_MM = 1.27
 # the kinds about how a pin is wired; they are counted apart from what a reader sees as one thing drawn over another
 WIRING_KINDS = ("pin_on_wire", "short_stub_to_power", "pin_on_pin", "label_on_pin")
 # the kinds that compare texts, so a text the finder does not read leaves them unjudged
@@ -166,8 +167,8 @@ COMPARED = {
     "pin_on_pin": "a visible pin of a part against a visible pin of another part",
     "text_over_own_graphics": "a field of a symbol against the drawn lines of that same symbol",
     "label_on_pin": "a label against the visible pins of parts",
-    "wire_over_body": "a wire against the body of a part (the convex hull of its drawn shapes, pins and texts left out; a wire coming "
-                      "from outside to its own pin inside the body excepted; a power symbol and a symbol whose shapes span no area have no body)",
+    "wire_over_body": "a wire against the body of a part (the convex hull of its drawn shapes, pins and texts left out; the last "
+                      "1.27 mm or less of a wire to the part's own pin of length 0 excepted; a power symbol and a symbol whose shapes span no area have no body)",
 }
 MAX_MAX = 5000
 NOT_PROOF = ("The search reads the usual visible items only; an empty result is no proof that nothing overlaps, so look at a picture "
@@ -382,18 +383,27 @@ def _shape_points(shape: Any) -> list[tuple[float, float]] | None:
     return _arc(a, m, b) if a and m and b and None not in a + m + b else None
 
 
-def _units(node: Any, project: str | None) -> set[int]:
-    """The units KiCad may draw for a placed symbol: the ones this project's instances name (a sheet used twice can show two),
-    else the symbol's own. Entries of other projects (a child sheet that was once opened alone) say nothing here."""
-    named = {u.get_int(0) or 1
-             for instances in node.find_children("instances") for entry in instances.find_children("project") if entry.get_string(0) == project
-             for path in entry.find_children("path") for u in path.find_children("unit")}
-    return named or {(node.find_children("unit")[0].get_int(0) if node.find_children("unit") else 1) or 1}
+def _units(node: Any, use_keys: tuple[Any, ...]) -> set[int]:
+    """The units KiCad may draw for a placed symbol on a sheet used under ``use_keys`` (``sheet_tree.path_key``): those of its
+    instance entries at such a path, whatever project name they carry, as kicad-cli reads them. For a use with no entry at its
+    path nothing is proven, so the symbol's own unit and the units of all its entries count."""
+    own = (node.find_children("unit")[0].get_int(0) if node.find_children("unit") else 1) or 1
+    entries = [(sheet_tree.path_key(path.get_string(0) or ""), path.find_children("unit"))
+               for instances in node.find_children("instances") for project in instances.find_children("project")
+               for path in project.find_children("path")]
+    named = [(key, unit[0].get_int(0) or 1) for key, unit in entries if unit]
+    out: set[int] = set()
+    for use in use_keys or (None,):
+        out |= {unit for key, unit in named if use is not None and key == use} or {own, *(unit for _key, unit in named)}
+    return out
 
 
-def _bodies(root: Any, node: Any, project: str | None) -> tuple[list[list[tuple[float, float]]], bool]:
-    """(body polygons of one placed symbol on the sheet, one per unit it may show; False when something in its library symbol
-    cannot be read, so the bodies are not to be trusted)."""
+_Drawn = tuple[list[tuple[float, float]], list[tuple[float, float]], list[tuple[float, float]]]  # hull, pins, zero-length pins
+
+
+def _bodies(root: Any, node: Any, use_keys: tuple[Any, ...]) -> tuple[list[_Drawn], bool]:
+    """(per unit a placed symbol may show: the body polygon on the sheet (empty: no area), its pin points and those of its visible
+    pins of length 0; False when something in its library symbol cannot be read, so the bodies are not to be trusted)."""
     lib = se._lib_symbol(root, node)
     if lib is None:
         return [], True  # listed as no_library_data by _read
@@ -401,10 +411,16 @@ def _bodies(root: Any, node: Any, project: str | None) -> tuple[list[list[tuple[
     mirror = se._mirror(node)
     style_node = node.find_children("body_style") or node.find_children("convert")
     style = (style_node[0].get_int(0) if style_node else 1) or 1
+
+    def on_sheet(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(sx + p[0], sy + p[1]) for p in (se.place(x, y, rot, mirror) for x, y in points)]
+
     readable = True
-    hulls: list[list[tuple[float, float]]] = []
-    for unit in sorted(_units(node, project)):
+    drawn: list[_Drawn] = []
+    for unit in sorted(_units(node, use_keys)):
         points: list[tuple[float, float]] = []
+        pins: list[tuple[float, float]] = []
+        bare: list[tuple[float, float]] = []
         for sub in [lib, *se._kids(lib, "symbol")]:
             if sub is not lib:
                 parts = (sub.get_string(0) or "").rsplit("_", 2)
@@ -424,11 +440,16 @@ def _bodies(root: Any, node: Any, project: str | None) -> tuple[list[list[tuple[
                         readable = False
                     else:
                         points += found
-        placed = [(sx + p[0], sy + p[1]) for p in (se.place(x, y, rot, mirror) for x, y in points)]
-        hull = _hull(placed)
-        if hull and hull not in hulls:
-            hulls.append(hull)
-    return hulls, readable
+                elif child.name == "pin" and child.find_children("at"):
+                    at, length = child.find_children("at")[0], child.find_children("length")
+                    point = (at.get_float(0), at.get_float(1))
+                    pins.append(point)
+                    if length and length[0].get_float(0) == 0 and not se._pin_hidden(child):
+                        bare.append(point)
+        one = (_hull(on_sheet(points)), on_sheet(pins), on_sheet(bare))
+        if one not in drawn:
+            drawn.append(one)
+    return drawn, readable
 
 
 def _inside_polygon(a: tuple[float, float], b: tuple[float, float], hull: list[tuple[float, float]], inset: float) -> tuple[float, float] | None:
@@ -455,49 +476,47 @@ def _inside_polygon(a: tuple[float, float], b: tuple[float, float], hull: list[t
     return t0, t1
 
 
-def _reaches_own_pin(a: tuple[float, float], b: tuple[float, float], hull: list[tuple[float, float]], pins: list[dict[str, Any]]) -> bool:
-    """The wire a-b comes from outside to one of ``pins`` that lies inside the body: it leaves that pin along the pin's outward
-    direction, or its way from the pin out of the body is at most ``NEAR_SIDE_MM`` longer than the way on the other side of the pin (a test point's pin
-    in the middle of its circle: any side; a pin near one edge: from that edge)."""
+def _reaches_own_pin(a: tuple[float, float], b: tuple[float, float], hull: list[tuple[float, float]], bare: list[tuple[float, float]]) -> bool:
+    """The wire a-b comes from outside to one of the part's ``bare`` pins (length 0: no pin line is drawn, so the wire has to
+    enter the outline to reach it) that lies in the body, at most ``OWN_PIN_MM`` from the body's edge along the wire."""
     for start, far in ((a, b), (b, a)):
         length = math.hypot(far[0] - start[0], far[1] - start[1])
-        if not length or not any(se._same(start, (p["x"], p["y"])) for p in pins):
+        if not length or not any(se._same(start, p) for p in bare):
             continue
-        ux, uy = (far[0] - start[0]) / length, (far[1] - start[1]) / length
-        if any(se._same(start, (p["x"], p["y"])) and ux * p["exit"][0] + uy * p["exit"][1] > 0.999 for p in pins):
-            return True
         reach = 1000.0  # longer than any symbol is across
-        ahead = _inside_polygon(start, (start[0] + ux * reach, start[1] + uy * reach), hull, 0.0)
-        behind = _inside_polygon(start, (start[0] - ux * reach, start[1] - uy * reach), hull, 0.0)
-        out = (ahead[1] if ahead else 0.0) * reach
-        if out < length and out <= (behind[1] if behind else 0.0) * reach + NEAR_SIDE_MM:
+        ahead = _inside_polygon(start, (start[0] + (far[0] - start[0]) / length * reach, start[1] + (far[1] - start[1]) / length * reach),
+                                hull, -se.TOL)
+        if ahead and ahead[0] * reach <= se.TOL and ahead[1] * reach < length and ahead[1] * reach <= OWN_PIN_MM + 2 * se.TOL:
             return True
     return False
 
 
-def _wires_over_bodies(root: Any, bodies: list[_Body], wires: list, project: str | None) -> tuple[list[tuple[_Body, Any, float, tuple[float, float]]], list[dict[str, Any]]]:
+def _wires_over_bodies(root: Any, bodies: list[_Body], wires: list, use_keys: tuple[Any, ...]) -> tuple[list[tuple[_Body, Any, float, tuple[float, float]]], list[dict[str, Any]]]:
     """((body, wire, length inside, middle of that part) of every wire across a body, skipped entries)."""
     found, skipped = [], []
     for body in bodies:
         if body.power:
             continue
-        pins: list[dict[str, Any]] = []
         if body.kind == "sheet":
             x0, y0, x1, y1 = body.box
-            hulls = [_hull([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])]
+            drawn: list[_Drawn] = [(_hull([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]), [], [])]
         else:
-            hulls, readable = _bodies(root, body.node, project)
+            drawn, readable = _bodies(root, body.node, use_keys)
             if not readable:
                 skipped.append({"reason": "body_not_read", "reference": body.name, "uuid": body.uuid})
-            pins = se.pin_positions(root, body.node, with_exit=True, with_hidden=True)
         for wire in wires:
             _node, a, b = wire
-            for hull in hulls:
-                span = _inside_polygon(a, b, hull, BODY_MM) if hull else None
+            for hull, pins, bare in drawn:
+                if not hull:
+                    continue
+                # from one pin of the part to another: across the part, also along an edge of the hull where no line is drawn
+                # (the two pins of a coil)
+                joins = not se._same(a, b) and all(any(se._same(end, p) for p in pins) for end in (a, b))
+                span = _inside_polygon(a, b, hull, -se.TOL if joins else BODY_MM)
                 if span is None:
                     continue
                 inside = (span[1] - span[0]) * math.hypot(b[0] - a[0], b[1] - a[1])
-                if inside <= BODY_MM or ((span[0] == 0.0 or span[1] == 1.0) and _reaches_own_pin(a, b, hull, pins)):
+                if inside <= BODY_MM or (not joins and _reaches_own_pin(a, b, hull, bare)):
                     continue
                 t = (span[0] + span[1]) / 2
                 found.append((body, wire, inside, (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))))
@@ -736,7 +755,7 @@ def _outside_page(root: Any, margin: float | None, bodies: list[_Body], texts: l
 
 
 def _findings(sheet: str, root: Any, margin: float | None, page_check: bool,
-              every_field: bool = False, project: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+              every_field: bool = False, use_keys: tuple[Any, ...] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     bodies, texts, wires, skipped, junctions = _read(root, every_field)
     found: list[dict[str, Any]] = []
 
@@ -881,7 +900,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool,
                     add("wire_through_pin", pin, [body.item(), {"kind": "wire", "uuid": se._uuid(node), "points": [se._round_pt(*a), se._round_pt(*b)]}],
                         "split the wire at the pin (delete_wires and add_wires with an end on the pin) or move it clear: "
                         "KiCad joins a pin only to a wire end or a junction", False, pin=se._round_pt(*pin))
-    over, unread = _wires_over_bodies(root, bodies, wires, project)
+    over, unread = _wires_over_bodies(root, bodies, wires, use_keys)
     skipped += unread
     for body, wire, inside, middle in over:
         add("wire_over_body", middle, [body.item(), _wire_item(wire)],
@@ -988,7 +1007,8 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
         for path in tree.files:
             rel = tree.rel(path)
             root = sheet_tree.parsed_sheet(tree, path)
-            found, skip = _findings(rel, root, margin, page_check, every_field=True, project=root_file.stem)
+            found, skip = _findings(rel, root, margin, page_check, every_field=True,
+                                    use_keys=tuple(sheet_tree.path_key(use) for sheet, use in tree.uses if sheet == path))
             everything += [f for f in found if f["kind"] in chosen]
             left, unjudged = _unread(root)
             skipped += [{**s, "sheet": rel} for s in skip + [u for u in unjudged if chosen.intersection(_affected(u))]]
