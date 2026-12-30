@@ -57,7 +57,8 @@ the scores are read and accepted.**
 ## After the eighth run
 
 `evals/kit_815_key/README.md` on `ticket-815-key`: the answers' pack, the reports' pack, the pack of what the
-scorer could not decide, two judges, the table and the bar.
+scorer could not decide, the pictures of unproven copper (one more session that does not see the group), two
+judges, the table and the bar.
 
 ## The bar (set by the manager, 2026-12-30)
 

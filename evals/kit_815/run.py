@@ -31,8 +31,8 @@ BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing abou
 PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
-SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "83e331223cb158783b607c10e531ca8e03a29e82"  # the key branch's commit that builds and scores
+SERVER_COMMIT = "11c88557b0cf4907d4b20434148153058d838626"  # main with 810 (manager), as in 812 and 814
+KEY_COMMIT = "db4e3fb6db4f0fba8ba31f203ced61beef8a60c1"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
