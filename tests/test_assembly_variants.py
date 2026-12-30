@@ -42,7 +42,8 @@ def _bom(root: Path, tmp: Path, variant: str | None) -> dict[str, dict]:
             "--group-by", "", "--output", str(out), str(root)]
     if variant:
         args[3:3] = ["--variant", variant]
-    assert kicad_cli._run(args).returncode == 0
+    with kicad_cli.sheets_asked_by_the_caller():  # kicad-cli as the reference
+        assert kicad_cli._run(args).returncode == 0
     with out.open(encoding="utf-8-sig", newline="") as fh:
         return {r["Reference"]: r for r in csv.DictReader(fh)}
 
@@ -70,7 +71,8 @@ def test_a_variant_shows_its_overrides_and_dnp_in_kicad_cli_and_the_default_is_u
 def test_the_netlist_of_a_variant_carries_the_override(root, tmp_path):
     assert _confirm(root, SPEC)["ok"] is True
     out = tmp_path / "n.net"
-    assert kicad_cli._run(["sch", "export", "netlist", "--variant", "FabA", "--output", str(out), str(root)]).returncode == 0
+    with kicad_cli.sheets_asked_by_the_caller():
+        assert kicad_cli._run(["sch", "export", "netlist", "--variant", "FabA", "--output", str(out), str(root)]).returncode == 0
     assert '"C2222"' in out.read_text(encoding="utf-8")
 
 
@@ -169,8 +171,9 @@ def test_every_unit_of_a_multi_unit_part_gets_the_variant_and_the_bom_lists_it_o
         (p,) = _paths_of(s)
         assert av._variant_rows(p)["FabA"] == {"dnp": True, "fields": {"Value": "LM324DR"}}
     out = tmp_path / "u.csv"
-    assert kicad_cli._run(["sch", "export", "bom", "--variant", "FabA", "--fields", "Reference,Value,${DNP}", "--group-by", "",
-                           "--output", str(out), str(root)]).returncode == 0
+    with kicad_cli.sheets_asked_by_the_caller():
+        assert kicad_cli._run(["sch", "export", "bom", "--variant", "FabA", "--fields", "Reference,Value,${DNP}", "--group-by", "",
+                               "--output", str(out), str(root)]).returncode == 0
     with out.open(encoding="utf-8-sig", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if r["Reference"] == "U9"]
     assert len(rows) == 1 and rows[0]["Value"] == "LM324DR" and rows[0]["DNP"].strip()
