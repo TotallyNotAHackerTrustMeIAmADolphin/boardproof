@@ -328,3 +328,28 @@ def test_a_root_under_another_uuid_than_its_own_is_named(mcp, root):
 def test_find_overlaps_reads_the_further_sheet(mcp, root):
     answer = call(mcp, "find_overlaps", {"sch_path": str(root)})
     assert answer["sheets_read"] == 2 and answer["top_level_sheets_read"] == ["top2.kicad_sch"], answer
+
+
+def _entries(root: Path, change) -> None:
+    data = json.loads(root.with_suffix(".kicad_pro").read_bytes())
+    data["schematic"]["top_level_sheets"] = change(data["schematic"]["top_level_sheets"])
+    write_layer.save_project(data, root.with_suffix(".kicad_pro"))
+
+
+_OTHER = "12345678-1234-1234-1234-123456789012"
+_NIL = "00000000-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize("change", [lambda e: [e[0], {**e[1], "uuid": _OTHER}, e[1]], lambda e: [e[1]]],
+                         ids=["listed_twice", "root_not_listed"])
+def test_a_list_not_in_the_proven_form_has_no_further_sheet_read(mcp, root, change):
+    _entries(root, change)
+    answer = call(mcp, "get_properties", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and "top2.kicad_sch: " in answer["reason"], answer
+    assert "R900" not in json.dumps(answer["sheets"]), answer
+
+
+def test_an_all_zero_uuid_means_the_sheets_own(mcp, root):
+    _entries(root, lambda e: [{**e[0], "uuid": _NIL}, e[1]])
+    answer = call(mcp, "get_properties", {"sch_path": str(root)})
+    assert answer["status"] == "ok" and answer["top_level_sheets_read"] == ["top2.kicad_sch"], answer

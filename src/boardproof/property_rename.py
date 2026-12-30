@@ -76,9 +76,9 @@ def _rename(root: Any, old: str, new: str) -> tuple[list[dict], list[dict]]:
 
 
 def _require_read(project: Any) -> None:
-    """A rename that cannot reach a further top-level sheet of the project would leave the old name there (issue 837)."""
+    """A rename of a project that is not read whole could leave the old name on a sheet of it (issue 837)."""
     if project.not_read:
-        raise SheetAuthoringError("top_level_sheet_not_read", f"{project.unread_reason}; the rename would not reach it, so nothing was written",
+        raise SheetAuthoringError("top_level_sheet_not_read", f"{project.unread_reason}; so the rename could not be complete and nothing was written",
                                   **project.keys())
 
 
