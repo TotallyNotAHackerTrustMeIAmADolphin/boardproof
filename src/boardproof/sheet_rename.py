@@ -1031,7 +1031,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
         write_targets = [*changed_files, session.pro_path] if pro_changed else changed_files
         if not dry_run and write_targets:
             write_layer.check_writable(*write_targets)
-            write_layer.check_not_read_only(*write_targets)
+            write_layer.check_not_read_only(*map(tree.named, write_targets))
         report["verify"](session, changed_files, before_nets, before_components)
         result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, "dry_run": dry_run, **report["result"]}
         scope, why = class_scope(tree, edited=changed_files)

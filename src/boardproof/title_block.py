@@ -429,7 +429,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], wa
     if not edited:
         result["note"] += " Every field already had the asked text; nothing was written."
         return result
-    write_layer.check_not_linked(*edited)  # before the staged checks, which would fail on a link without naming it (issue 811)
+    write_layer.check_not_linked(*map(tree.named, edited))  # before the staged checks, which would fail on a link without naming it (issue 811)
     with tempfile.TemporaryDirectory(prefix="boardproof-title-") as tmp:
         scratch_before = Path(tmp) / "before"
         scratch_after = Path(tmp) / "after"
@@ -455,7 +455,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], wa
     result["erc"] = erc_report(erc_before, erc_after, standalone)
     if dry_run:
         return result
-    write_layer.check_not_read_only(*edited)  # all sheets before the first write
+    write_layer.check_not_read_only(*map(tree.named, edited))  # all sheets before the first write
     written: list[Path] = []
     try:
         for file in edited:

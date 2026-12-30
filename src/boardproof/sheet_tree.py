@@ -56,6 +56,14 @@ class SheetTree:
     parsed: dict[Path, Any] = dataclass_field(default_factory=dict, compare=False, repr=False)
     # Of ``problems``, those of a sheet symbol with no file: (the problem, sheet name, the sheet that holds it, file name or "").
     fileless: tuple[tuple[str, str, str, str], ...] = ()
+    # resolved file -> the symbolic link the tree reaches it through (issue 811); for a linked root also the
+    # project and rules file beside the file behind it, which the same link leads to
+    links: dict[Path, Path] = dataclass_field(default_factory=dict, compare=False)
+
+    def named(self, path: str | Path) -> Path:
+        """``path`` as the project names it: the link, where the tree reaches it through one, else ``path``
+        itself. A writer passes this to ``write_layer`` before its first write, which refuses a link."""
+        return self.links.get(Path(path).resolve(), Path(path))
 
     @property
     def project_dir(self) -> Path:
@@ -157,6 +165,10 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
     uses: list[tuple[Path, str]] = []
     fileless: list[tuple[str, str, str, str]] = []
     parsed_files: dict[Path, Any] = {}  # None: missing or unparseable (already reported)
+    links: dict[Path, Path] = {}
+    if root.is_symlink():
+        for suffix in (".kicad_pro", ".kicad_dru"):
+            links[root.resolve().with_suffix(suffix)] = root
 
     def label(path: Path) -> str:
         try:
@@ -188,6 +200,8 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
 
     def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None) -> None:
         key = sheet.resolve()
+        if sheet.is_symlink():
+            links[key] = sheet
         if key in ancestors:
             problems.append(f"sheet hierarchy cycle through {label(sheet)}")
             return
@@ -237,6 +251,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
         uses=tuple(uses),
         parsed=memo,
         fileless=tuple(dict.fromkeys(fileless)),
+        links=links,
     )
 
 

@@ -253,7 +253,7 @@ def binding_refusal(pcb_path: str | Path, state: dict[str, str]) -> dict | None:
 
 
 def _linked(path: str | Path) -> dict:
-    refused = write_layer.LinkedFileError(path, path)
+    refused = write_layer.LinkedFileError(path)
     return {"status": "error", "ok": False, "code": refused.code, "reason": str(refused)}
 
 

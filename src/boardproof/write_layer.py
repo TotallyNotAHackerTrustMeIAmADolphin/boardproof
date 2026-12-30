@@ -180,21 +180,17 @@ class ReadOnlyFileError(WriteLayerError, PermissionError):
 
 
 class LinkedFileError(WriteLayerError):
-    """The target is a symbolic link, or this call read it through one (issue 811): nothing was written.
-    ``code`` is ``linked_board`` for a board (the name issue 776 gave it) and ``linked_file`` for any
-    other file; ``details`` carries ``file``, ``link`` and ``hint``."""
+    """The target is a symbolic link (issue 811): nothing was written. ``code`` is ``linked_board``
+    for a board (the name issue 776 gave it) and ``linked_file`` for any other file; ``details``
+    carries ``file`` and ``hint``."""
 
-    def __init__(self, path: str | Path, link: str | Path) -> None:
+    def __init__(self, path: str | Path) -> None:
         hint = "Give the path of the file it links to, in that file's own project."
-        if os.fspath(link) == os.fspath(path):
-            what = f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project"
-        else:
-            what = f"{path} was read through the symbolic link {link}, so a write would change a file that was not named"
         super().__init__(
             "linked_board" if os.fspath(path).lower().endswith(".kicad_pcb") else "linked_file",
-            f"{what}: {hint[0].lower()}{hint[1:-1]}; nothing was written",
+            f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project: "
+            f"{hint[0].lower()}{hint[1:-1]}; nothing was written",
             file=str(path),
-            link=str(link),
             hint=hint,
         )
 
@@ -276,35 +272,14 @@ def check_writable(*paths: str | Path) -> None:
     )
 
 
-# (the file behind a link, the link as it was spelled), for every file this call read through a link.
-# A context variable: the server runs each tool call in a context of its own, so it ends with the call.
-_READ_LINKS: contextvars.ContextVar[frozenset[tuple[str, str]]] = contextvars.ContextVar("read_links", default=frozenset())
-
-
-def _note_link(path: str | Path) -> None:
-    """Remember a read through a link. The project and rules file of the same name beside the file
-    behind a linked sheet or board count too: they are reached by the same link."""
-    if not os.path.islink(path):
-        return
-    real = os.path.realpath(path)
-    stem, suffix = os.path.splitext(real)
-    family = [real] + ([stem + ".kicad_pro", stem + _RULES_SUFFIX] if suffix in (".kicad_sch", ".kicad_pcb") else [])
-    _READ_LINKS.set(_READ_LINKS.get() | {(_lock_key(target), os.fspath(path)) for target in family})
-
-
 def check_not_linked(*paths: str | Path) -> None:
     """Raise ``LinkedFileError`` for the first of ``paths`` that is a symbolic link (dangling ones
-    too), or that this call read through one: the sheet walk resolves paths, so a tool may hold the
-    file behind a link under its own name. Only the file itself counts, not a linked folder above it.
-    On Windows a junction is a folder, never a target; a symbolic link to a file is seen as here."""
+    too). Only the file itself counts, not a linked folder above it, so a caller passes each file
+    under the name it was reached by, never resolved (``sheet_tree.SheetTree.named``). On Windows
+    a junction is a folder, never a target; a symbolic link to a file is seen as here."""
     for path in paths:
         if os.path.islink(path):
-            raise LinkedFileError(path, path)
-        if links := _READ_LINKS.get():
-            key = _lock_key(os.path.realpath(path))
-            for target, link in sorted(links):
-                if target == key and os.path.islink(link):
-                    raise LinkedFileError(path, link)
+            raise LinkedFileError(path)
 
 
 def check_not_read_only(*paths: str | Path) -> None:
@@ -754,7 +729,6 @@ READ_RECORDER: contextvars.ContextVar[Callable[[str | Path], None] | None] = con
 
 
 def _record_read(path: str | Path) -> None:
-    _note_link(path)
     if (record := READ_RECORDER.get()) is not None:
         record(path)
 

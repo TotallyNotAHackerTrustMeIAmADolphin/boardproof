@@ -655,7 +655,7 @@ def _rename_sheet(parent_sch: str, renames: Any, root_sch: str | None, allow_orp
         change = sheet_list.plan(sheet.tree, Path(parent_sch).resolve(), {row["uuid"]: row["new"] for row in rows})
         if change.data is not None and not dry_run:  # before anything is written
             write_layer.check_writable(change.pro)
-            write_layer.check_not_read_only(change.pro)
+            write_layer.check_not_read_only(sheet.tree.named(change.pro))
         listed.append(change)
 
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:

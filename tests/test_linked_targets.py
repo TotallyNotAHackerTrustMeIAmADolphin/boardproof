@@ -17,10 +17,9 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import SExp
-from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import apply_revision, checkpoint, write_layer, zone_refill
+from boardproof import apply_revision, checkpoint, sheet_tree, write_layer, zone_refill
 from boardproof.sourcing import footprint_gen
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
@@ -115,20 +114,15 @@ def test_a_target_that_becomes_a_link_while_the_checks_run_is_refused_before_the
     _untouched(path, elsewhere)
 
 
-def test_a_file_read_through_a_link_is_refused_under_its_own_name(tmp_path):
+def test_the_sheet_tree_names_a_linked_sheet_and_the_project_of_a_linked_root(tmp_path):
     made = project_toolset._project_create(str(tmp_path / "real"), "demo")
     sheet = Path(made["schematic_path"])
     (tmp_path / "proj").mkdir()
     link = tmp_path / "proj" / "demo.kicad_sch"
     _link(link, sheet)
-    root = write_layer.load(link)
-    before = sheet.read_bytes(), sheet.with_suffix(".kicad_pro").read_bytes()
-    for write in (lambda: write_layer.save(root, sheet.resolve()),
-                  lambda: write_layer.save_project({}, sheet.with_suffix(".kicad_pro"))):  # the project of the file behind the link
-        with pytest.raises(write_layer.WriteLayerError) as caught:
-            write()
-        assert caught.value.code == "linked_file" and str(link) in str(caught.value)
-    assert (sheet.read_bytes(), sheet.with_suffix(".kicad_pro").read_bytes()) == before
+    tree = sheet_tree.walk(link)
+    assert tree.named(sheet) == link and tree.named(sheet.with_suffix(".kicad_pro")) == link
+    assert tree.named(sheet.with_suffix(".kicad_pcb")) == sheet.with_suffix(".kicad_pcb")
 
 
 def _tools(*modules) -> dict:
@@ -211,6 +205,20 @@ def test_a_writer_of_the_linked_sheet_names_the_link(project, tool, args):
     assert link.is_symlink() and target.read_bytes() == before
 
 
+@pytest.mark.parametrize("tool, args", [
+    ("rename_ref", [[{"old": "R10", "new": "R11"}]]),
+    ("set_paper", [[{"sheet": "connectors.kicad_sch", "size": "A3"}]]),
+    ("set_title_block", [[{"sheet": "connectors.kicad_sch", "title": "new"}]]),
+])
+def test_a_project_wide_writer_that_picks_the_linked_sheet_names_the_link(project, tool, args):
+    link = project.parent / "connectors.kicad_sch"
+    target = _move_behind_a_link(link, project.parent / "shared")
+    before = _sheets(project), target.read_bytes()
+    result = _tools(schematic_toolset)[tool](str(project), *args)
+    assert result.get("code") == "linked_file" and str(link) in result["reason"], result
+    assert (_sheets(project), target.read_bytes()) == before
+
+
 @pytest.mark.parametrize("linked", ["demo.kicad_pcb", "demo.kicad_sch"])
 def test_the_propose_of_a_revision_pair_refuses_a_linked_first_argument(tmp_path, linked):
     made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
@@ -266,22 +274,10 @@ def test_generate_footprint_refuses_a_linked_output(tmp_path):
     _untouched(link, target)
 
 
-@pytest.mark.anyio
-async def test_the_real_file_can_be_written_in_its_own_project_in_the_next_call(tmp_path):
-    """What one call read through a link must not stick to the server: the refusal names the file behind
-    the link as the way out, so the next call on it works."""
-    from boardproof.server import build_server
-
-    made = project_toolset._project_create(str(tmp_path / "real"), "demo")
-    sheet = Path(made["schematic_path"])
-    (tmp_path / "proj").mkdir()
-    link = tmp_path / "proj" / "demo.kicad_sch"
-    _link(link, sheet)
-    spec = {"specs": [{"kind": "label", "text": "NET1", "x": 50.8, "y": 50.8}]}
-    async with Client(build_server()) as client:
-        await client.call_tool("load_toolset", {"name": "schematic"})
-        refused = await client.call_tool("add_labels", {"sch_path": str(link), **spec})
-        assert "linked_file" in refused.content[0].text, refused
-        written = await client.call_tool("add_labels", {"sch_path": str(sheet), **spec})
-        assert "linked_file" not in written.content[0].text and not written.is_error, written
-    assert link.is_symlink() and "NET1" in sheet.read_text(encoding="utf-8")
+def test_a_new_sheet_is_not_created_through_a_dangling_link(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    link = tmp_path / "proj" / "sub.kicad_sch"
+    _link(link, tmp_path / "proj" / "gone.kicad_sch")
+    result = _tools(schematic_toolset)["create_sheets"](made["schematic_path"], [{"file": "sub.kicad_sch"}])
+    assert result.get("code") == "linked_file", result
+    assert link.is_symlink() and not (tmp_path / "proj" / "gone.kicad_sch").exists()

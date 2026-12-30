@@ -381,13 +381,13 @@ def _check_repair_writes(module: Any, tree: Any):
     per_use = [f for f in tree.files if tree.rel(f) in per_use_rels]
     original = getattr(module, "_apply_plan_to_texts", None)
     if original is None:
-        write_layer.check_not_read_only(*tree.files)
+        write_layer.check_not_read_only(*map(tree.named, tree.files))
         yield
         return
 
     def checked(*args: Any, **kwargs: Any) -> Any:
         modified = original(*args, **kwargs)
-        write_layer.check_not_read_only(*modified, *per_use)
+        write_layer.check_not_read_only(*map(tree.named, (*modified, *per_use)))
         return modified
 
     module._apply_plan_to_texts = checked
@@ -2989,7 +2989,7 @@ def build(mcp: MCPServer) -> list[str]:
             # kicad-cli's netlist of the root before and after: one component per placed
             # instance on every sheet of the tree (the root file alone misses sub-sheet symbols).
             # every sheet this writes, before the first write (issue 534)
-            write_layer.check_not_read_only(*(sheet for sheet, _, _ in stage.changed))
+            write_layer.check_not_read_only(*(tree.named(sheet) for sheet, _, _ in stage.changed))
             refused, classes = _field_class_changes(path, {sheet.resolve(): root for sheet, root, _ in stage.changed})
             if refused is not None:
                 return {**refused, **tree.report()}

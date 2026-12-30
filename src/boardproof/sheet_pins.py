@@ -851,7 +851,7 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
     if not dry_run:
         write_layer.check_writable(parent_key, *plan.children)
         write_layer.check_not_read_only(  # every sheet this writes, before the first write
-            parent_key, *(f for f in plan.children if plan.added_labels.get(f) or plan.removed_labels.get(f)))
+            tree.named(parent_key), *(tree.named(f) for f in plan.children if plan.added_labels.get(f) or plan.removed_labels.get(f)))
     _staged_check(plan, original_parent, originals)
 
     proof = _staged_verify(plan, tree, parent_key)

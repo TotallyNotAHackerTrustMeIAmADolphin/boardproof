@@ -507,8 +507,8 @@ def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None
         spec = _normalise(variants)
         root_file, tree, pro, scan, changed, plan, registry = _plan(sch_path, spec, root_sch)
         try:  # what the confirm would write: refused now, not after the user confirmed (issue 811)
-            write_layer.check_not_linked(pro, *filter(None, [_board_file(root_file)]),
-                                         *{f for rows in scan.values() for f, root, _s, _p in rows if id(root) in changed})
+            write_layer.check_not_linked(tree.named(pro), *filter(None, [_board_file(root_file)]),
+                                         *{tree.named(f) for rows in scan.values() for f, root, _s, _p in rows if id(root) in changed})
         except write_layer.LinkedFileError as exc:
             return write_layer.lock_refusal_result(exc)
         try:
@@ -658,7 +658,7 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
     pcb_original = write_layer.load(pcb) if pcb else None
     findings: list[dict] = []
     write_layer.check_writable(*files, pro, *([pcb] if pcb else []))
-    write_layer.check_not_read_only(*files, pro, *([pcb] if pcb else []))  # the board too: its restore could not write it
+    write_layer.check_not_read_only(*map(tree.named, (*files, pro)), *([pcb] if pcb else []))  # the board too: its restore could not write it
     written: list[Path] = []
     try:
         for f in files:
