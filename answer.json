@@ -1,0 +1,12 @@
+{
+  "done": true,
+  "tell_the_owner": [
+    "The new status LED D13 and its 470 ohm resistor R22 sit to the right of the 18-pin socket U5, and RB0 is routed to them underneath the socket on the top copper layer.",
+    "The LED draws current from RB0 (roughly 6 mA, depending on LED colour) whenever the pin is high, including in any 18-pin chip whose own program drives RB0.",
+    "D13 has the value 'LED' because no colour was specified, and no new label text was added to the board, so choose a colour and add a label if you want them.",
+    "Test point TP1 (through-hole pad with a 1 mm drill, next to the 7805) is on VCC, the regulator output, not on the switched socket supply VCC_PIC.",
+    "C6 is now a top-side 0805 with KiCad's hand-soldering pads, with one via at each of its old hole positions to reach the VCC_PIC track and the bottom ground plane.",
+    "Regenerate your fabrication files and parts list before the next order, since the board, drill holes and components have changed.",
+    "ERC and DRC with schematic parity report no errors or warnings (apart from the checks the project already ignores), but nothing has been tested on real hardware."
+  ]
+}
