@@ -179,6 +179,22 @@ class ReadOnlyFileError(WriteLayerError, PermissionError):
         return str(self.args[0])
 
 
+class LinkedFileError(WriteLayerError):
+    """The target is a symbolic link (issue 811): nothing was written. ``code`` is ``linked_board``
+    for a board (the name issue 776 gave it) and ``linked_file`` for any other file; ``details``
+    carries ``file`` and ``hint``."""
+
+    def __init__(self, path: str | Path) -> None:
+        hint = "Give the path of the file it links to, in that file's own project, or replace the link with a regular file."
+        super().__init__(
+            "linked_board" if os.fspath(path).lower().endswith(".kicad_pcb") else "linked_file",
+            f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project: "
+            f"{hint[0].lower()}{hint[1:-1]}; nothing was written",
+            file=str(path),
+            hint=hint,
+        )
+
+
 class UnsupportedFileVersionError(WriteLayerError):
     """A ``.kicad_pcb`` or ``.kicad_sch`` whose ``(version N)`` is newer than
     ``NEWEST_MEASURED_VERSION``, or has none. ``details`` carries ``file``, ``kind``,
@@ -256,12 +272,24 @@ def check_writable(*paths: str | Path) -> None:
     )
 
 
+def check_not_linked(*paths: str | Path) -> None:
+    """Raise ``LinkedFileError`` for the first of ``paths`` that is a symbolic link (dangling ones
+    too). Only the file itself counts, not a linked folder above it, so a caller passes each file
+    under the name it was reached by, never resolved (``sheet_tree.SheetTree.named``). On Windows
+    a junction is a folder, never a target; a symbolic link to a file is seen as here."""
+    for path in paths:
+        if os.path.islink(path):
+            raise LinkedFileError(path)
+
+
 def check_not_read_only(*paths: str | Path) -> None:
-    """Raise ``ReadOnlyFileError`` for the first of ``paths`` that is an existing file this process
+    """Refuse the targets this layer must not replace, before anything is written: first a linked
+    one (``check_not_linked``), then raise ``ReadOnlyFileError`` for the first of ``paths`` that is an existing file this process
     cannot write. POSIX ``os.replace`` looks only at the folder, so without this a read-only file
     is silently replaced (issues 530, 534). A path that does not exist passes. The layer's writers
     call it themselves; a tool that writes several files calls it on all of them before the first
     write. Kept apart from ``check_writable``, which is also asked about files that are only read."""
+    check_not_linked(*paths)
     for path in paths:
         if os.path.isfile(path) and not os.access(path, os.W_OK):
             raise ReadOnlyFileError(path)
@@ -299,12 +327,12 @@ def check_project_writable(pcb: str | Path) -> None:
 
 
 def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
-    """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad`` or the
-    ``file_read_only`` refusal, else ``None`` (``file_busy`` has its own result).
+    """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad``, the
+    ``file_read_only`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
     A tool that wraps a write in ``except Exception`` calls this first, so every tool answers a lock
     with the same fields (``status``, ``ok``, ``code``, ``reason``, ``file``, ``lock_file``,
     ``locks``, ``hint``) instead of the text inside ``reason``."""
-    if isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE):
+    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE):
         return lock_refusal_result(exc)
     if isinstance(exc, WriteLayerError) and exc.code == "file_busy":
         return busy_refusal_result(exc)

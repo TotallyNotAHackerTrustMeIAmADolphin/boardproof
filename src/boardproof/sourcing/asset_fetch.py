@@ -68,6 +68,9 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     output_dir = Path(output_dir)
     try:
         write_layer.check_writable(output_dir)  # every lock-named entry inside the directory counts
+        # easyeda2kicad writes through a link: the symbol library and every file it may overwrite
+        write_layer.check_not_linked(output_dir / f"{lcsc_id}.kicad_sym",
+                                     *output_dir.glob(f"{lcsc_id}.pretty/*"), *output_dir.glob(f"{lcsc_id}.3dshapes/*"))
     except write_layer.WriteLayerError as exc:
         return write_layer.lock_refusal_result(exc)
     output_dir.mkdir(parents=True, exist_ok=True)

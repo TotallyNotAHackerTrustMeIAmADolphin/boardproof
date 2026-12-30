@@ -316,7 +316,7 @@ def _fetch_pdf_url(
                 "bytes": bytes_written,
                 "content_type": content_type,
             }
-    except (_Refused, write_layer.ReadOnlyFileError) as exc:
+    except (_Refused, write_layer.ReadOnlyFileError, write_layer.LinkedFileError) as exc:
         return _incomplete(str(exc))
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
         return _incomplete(f"request failed ({type(exc).__name__})" if redact_url else f"request failed: {exc}")

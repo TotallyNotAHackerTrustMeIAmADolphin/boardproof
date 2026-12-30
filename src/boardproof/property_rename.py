@@ -110,6 +110,10 @@ def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sc
         root_file, tree, plan = _plan(sch_path, old, new, root_sch)
         if not plan:
             raise SheetAuthoringError("property_not_found", f"no placed symbol or library symbol of the project has a field {old!r}")
+        try:  # the sheets the confirm would write: refused now, not after the user confirmed (issue 811)
+            write_layer.check_not_linked(*(tree.named(f) for f in tree.files if tree.rel(f) in {row["sheet"] for row in plan}))
+        except write_layer.LinkedFileError as exc:
+            return write_layer.lock_refusal_result(exc)
         try:
             token = _PENDING.issue(root_file, {"old": old, "new": new, "root_sch": str(root_file)}, extra_files=tree.files)
         except checkpoint.Refused as exc:
@@ -156,7 +160,7 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> tuple[list[str], 
                                       + ", ".join(left[:10]) + "; nothing was written", check="no_old_name_left")
     classes = _class_changes(tree, {f.resolve(): news[f] for f in files})
     write_layer.check_writable(*files)
-    write_layer.check_not_read_only(*files)  # all sheets before the first write
+    write_layer.check_not_read_only(*map(tree.named, files))  # all sheets before the first write
     written: list[Path] = []
     try:
         for f in files:

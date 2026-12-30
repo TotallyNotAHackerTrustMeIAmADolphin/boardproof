@@ -98,7 +98,7 @@ def _project_create(
 
     try:  # all three before the first write: a read-only one must not leave the project half replaced
         write_layer.check_not_read_only(project_path, schematic_path, pcb_path)
-    except write_layer.ReadOnlyFileError as exc:
+    except (write_layer.ReadOnlyFileError, write_layer.LinkedFileError) as exc:
         return write_layer.lock_refusal_result(exc)
 
     # build and check the schematic tree first: a refusal here must leave no file behind

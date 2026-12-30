@@ -56,6 +56,20 @@ def _rename(root: Path, **more) -> dict:
     return make_tools()["rename_sheet"](str(root), [{"sheet": "A", "new": "Input stage"}], **more)
 
 
+def test_a_rename_with_a_linked_project_file_writes_nothing(root):
+    pro = root.with_suffix(".kicad_pro")
+    target = pro.with_name("elsewhere.json")
+    os.replace(pro, target)
+    try:
+        pro.symlink_to(target)
+    except OSError:
+        pytest.skip("no symbolic links here")
+    before = root.read_bytes(), target.read_bytes()
+    result = _rename(root)
+    assert result.get("code") == "linked_file", result
+    assert (root.read_bytes(), target.read_bytes()) == before
+
+
 def test_the_name_changes_in_the_list_and_nothing_else_in_the_project_file(root):
     before = _data(root)
     preview = _rename(root, dry_run=True)
@@ -192,8 +206,11 @@ def test_what_the_plan_leaves_alone(root):
     target = pro.with_name("elsewhere.json")
     os.replace(pro, target)
     pro.symlink_to(target)
-    sheet_list.save_names(sheet_list.plan(tree, root.resolve(), {uid: "Z"}))
-    assert pro.is_symlink() and json.loads(target.read_text(encoding="utf-8"))["sheets"] == [[uid, "Z"]]
+    # changed on purpose (issue 811): until then the list was written through the link; now every writer refuses one
+    before = target.read_bytes()
+    with pytest.raises(write_layer.LinkedFileError):
+        sheet_list.save_names(sheet_list.plan(tree, root.resolve(), {uid: "Z"}))
+    assert pro.is_symlink() and target.read_bytes() == before
     os.unlink(pro)
     assert sheet_list.plan(tree, root.resolve(), {uid: "Z"}).report["sheet_list"] == "no_project_file"
 

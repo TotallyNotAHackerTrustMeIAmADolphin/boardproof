@@ -99,6 +99,7 @@ def generate_footprint(package_type: str, output_path: str | Path, **kwargs: Any
     output_path = Path(output_path)
     try:
         write_layer.check_writable(output_path)
+        write_layer.check_not_linked(output_path)
     except write_layer.WriteLayerError as exc:
         return write_layer.lock_refusal_result(exc)
     output_path.parent.mkdir(parents=True, exist_ok=True)

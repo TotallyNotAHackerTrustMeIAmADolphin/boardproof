@@ -381,13 +381,13 @@ def _check_repair_writes(module: Any, tree: Any):
     per_use = [f for f in tree.files if tree.rel(f) in per_use_rels]
     original = getattr(module, "_apply_plan_to_texts", None)
     if original is None:
-        write_layer.check_not_read_only(*tree.files)
+        write_layer.check_not_read_only(*map(tree.named, tree.files))
         yield
         return
 
     def checked(*args: Any, **kwargs: Any) -> Any:
         modified = original(*args, **kwargs)
-        write_layer.check_not_read_only(*modified, *per_use)
+        write_layer.check_not_read_only(*map(tree.named, (*modified, *per_use)))
         return modified
 
     module._apply_plan_to_texts = checked
@@ -395,6 +395,12 @@ def _check_repair_writes(module: Any, tree: Any):
         yield
     finally:
         module._apply_plan_to_texts = original
+
+
+_LINK_SENTENCE = (
+    "A file this call (for a propose: its confirm) would write that is a symbolic link is refused, nothing written, also in a "
+    "dry run: linked_file (linked_board for a board), or the code of a check that comes first (sheet_tree_incomplete, drift_detected)."
+)
 
 
 def _incomplete(reason: str, **extra: Any) -> dict:
@@ -1743,6 +1749,7 @@ def _write_schematic_utf8(
     ``power`` (``power_values.PowerValues``, issue 701) sets the values of the new power symbols and says their nets.
     Returns the instance data of the re-attachment (``None`` without ``reattach``).
     """
+    write_layer.check_not_linked(path)  # a dry run too: it refuses what the real call would refuse (issue 811)
     if not dry_run:
         write_layer.check_writable(path)  # nothing is touched while KiCad holds the sheet (GitHub issue 68)
         write_layer.check_not_read_only(path)
@@ -2989,7 +2996,7 @@ def build(mcp: MCPServer) -> list[str]:
             # kicad-cli's netlist of the root before and after: one component per placed
             # instance on every sheet of the tree (the root file alone misses sub-sheet symbols).
             # every sheet this writes, before the first write (issue 534)
-            write_layer.check_not_read_only(*(sheet for sheet, _, _ in stage.changed))
+            write_layer.check_not_read_only(*(tree.named(sheet) for sheet, _, _ in stage.changed))
             refused, classes = _field_class_changes(path, {sheet.resolve(): root for sheet, root, _ in stage.changed})
             if refused is not None:
                 return {**refused, **tree.report()}
@@ -5855,6 +5862,9 @@ def build(mcp: MCPServer) -> list[str]:
     for tool_fn in tools:
         if not getattr(tool_fn, "_kicad_read_only", False) and tool_fn.__name__ not in _NO_NET_NAME:
             tool_fn.__doc__ = f"{(tool_fn.__doc__ or '').rstrip()}\n\n{_CLASS_VIEW}"
+    for tool_fn in tools:
+        if not getattr(tool_fn, "_kicad_read_only", False) and not tool_fn.__name__.endswith("_rename_project"):  # it has its own refusal
+            tool_fn.__doc__ = f"{(tool_fn.__doc__ or '').rstrip()}\n\n{_LINK_SENTENCE}"
     mutating_tools = [tool_fn for tool_fn in tools if not getattr(tool_fn, "_kicad_read_only", False)]
     read_only_tools = [tool_fn for tool_fn in tools if getattr(tool_fn, "_kicad_read_only", False)]
     for tool_fn in mutating_tools:

@@ -1281,6 +1281,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
     if not dry_run:
         write_layer.check_writable(path)
     tree, standalone = _tree_for(path, root_sch)
+    write_layer.check_not_linked(path, tree.named(path))  # before the staged checks, which would fail on a link without naming it (issue 811)
     original = write_layer.load(path)
     new = write_layer.load(path)
     normalised = {} if dry_run else write_layer.layout_normalisation(path)  # issue 216: the first write lays the sheet out

@@ -200,6 +200,7 @@ def _sheet_path(parent_dir: Path, project_dir: Path, value: Any, where: str) -> 
         target.relative_to(project_dir)
     except ValueError:
         raise SheetAuthoringError("sheet_outside_project", f"{where} {name!r} is outside the project directory {project_dir}") from None
+    write_layer.check_not_linked(parent_dir / name)  # the link itself, not what it resolves to (issue 811)
     return target
 
 
@@ -750,7 +751,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         if plan["name"] in existing_names or sum(p["name"] == plan["name"] for p in plans) > 1:
             raise SheetAuthoringError("invalid_spec", f"specs[{i}].name {plan['name']!r} is already used by a sheet in {parent.name}")
     write_layer.check_writable(parent_key, root, *(p["file"] for p in plans))
-    write_layer.check_not_read_only(parent_key, *(p["file"] for p in plans))  # the files this writes
+    write_layer.check_not_read_only(tree.named(parent_key), *(p["file"] for p in plans))  # the files this writes
 
     project = root.stem
     page = _next_page(tree)
