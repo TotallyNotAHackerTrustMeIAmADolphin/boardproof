@@ -125,10 +125,12 @@ def _order(items: dict[str, dict], verdict: Any) -> str:
             assembly.append(name)
     blocked += [f"{what}: {', '.join(names)}" for what, names in (("open", open_), ("change needed", change)) if names]
     rest = [f"{what}: {', '.join(names)}" for what, names in (
-        ("change needed for assembly", assembly), ("judge the warnings of", judge), ("not looked at", unlooked)) if names]
+        ("for assembly, change needed", assembly), ("judge the warnings of", judge), ("not looked at", unlooked)) if names]
     if blocked:
         return "; ".join([f"not yet: {blocked[0]}", *blocked[1:], *rest])
-    return "; ".join(["nothing found against it (this is no yes; not_checked lists what nobody looked at)", *rest])
+    head = ("nothing found against ordering the bare board" if assembly else "no blocker found" if rest
+            else "nothing found against it")
+    return "; ".join([head, *rest]) + " (no yes: see not_checked)"
 
 
 def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -398,10 +400,17 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if named:  # their measured rows are added below, when anything was measured
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
-        if declared and not result["skipped"] and not shown["unclassified_shared_nets"] and not shown["unrecognised_voltage_nets"]:
+        if declared and not result["skipped"] and not shown["unrecognised_voltage_nets"]:
+            doubts = []  # what a declaration cannot settle by measuring: it then stays a warning (issue 842)
+            if unclassed := shown["unclassified_shared_nets"]:
+                doubts.append("these shared nets could not be classed and no distance was measured: "
+                              + ", ".join(str(n["net"]) for n in unclassed))
             if shown["not_judged_on_supply_nets"]:
-                return _item("warnings", [f"declared not applicable by the caller ({declared}), but parts on supply nets that are neither U<digits> "
-                                          f"nor C<digits> were not judged: {', '.join(shown['not_judged_on_supply_nets'])}"], **shown)
+                doubts.append("parts on supply nets that are neither U<digits> nor C<digits> were not judged: "
+                              + ", ".join(shown["not_judged_on_supply_nets"]))
+            if doubts:
+                return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                          + "; ".join(doubts)], **shown)
             return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
         if unrecognised := shown["unrecognised_voltage_nets"]:
             found_none = ("no capacitor on a supply net shared with an IC was found, and these voltage nets are not recognised "

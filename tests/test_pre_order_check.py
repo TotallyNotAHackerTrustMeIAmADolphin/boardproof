@@ -372,7 +372,7 @@ def test_decoupling_is_not_applicable_only_when_declared_and_uncontradicted(tmp_
         return poc._decoupling(pcb, None, "no IC")["state"]
 
     assert state() == "not_applicable"
-    assert state(shared=[{"net": "/A", "capacitors": ["C1"], "ics": ["U1"]}]) == "incomplete"
+    assert state(shared=[{"net": "/A", "capacitors": ["C1"], "ics": ["U1"]}]) == "warnings"  # the manager, issue 842: a declaration is a warning that names them
     assert state(skipped=[{"reference": "C1", "reason": "duplicate_reference"}]) == "incomplete"
     assert state(excluded=["KC1"]) == "warnings"
 
@@ -993,7 +993,8 @@ def _it(state: str, *reasons: str) -> dict:
 
 
 _GIVEN = poc.Said("no folder", kind="not_given")
-_NOTHING = "nothing found against it (this is no yes; not_checked lists what nobody looked at)"
+_NOTHING = "nothing found against it (no yes: see not_checked)"
+_SEE = "(no yes: see not_checked)"
 
 
 @pytest.mark.parametrize(("verdict", "items", "said"), [
@@ -1005,9 +1006,9 @@ _NOTHING = "nothing found against it (this is no yes; not_checked lists what nob
     ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
     ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
     ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"{_NOTHING}; judge the warnings of: w; not looked at: a"),
+    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"no blocker found; judge the warnings of: w; not looked at: a {_SEE}"),
     ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), "other")},
-     f"{_NOTHING}; change needed for assembly: bom_fields"),
+     f"nothing found against ordering the bare board; for assembly, change needed: bom_fields {_SEE}"),
     ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change"))}, "not yet: change needed: order_files"),
     ("FAIL", {"copper_to_edge": _it("findings", poc.Said("looser", kind="looser_edge"))},
      "not yet: no verify_board PASS (FAIL); open: copper_to_edge (the project allows copper closer to the edge than the fab)"),
@@ -1031,7 +1032,7 @@ def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypat
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.01))
     order = _run(pcb, tmp_path / "order")["order"]
-    assert "change needed: order_files" in order and "change needed for assembly: bom_fields" in order, order
+    assert "change needed: order_files" in order and "for assembly, change needed: bom_fields" in order, order
     assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
     not_looked = order.split("not looked at: ")[1]
     assert not_looked == "order_files_match", order  # the root sheet states a revision, the board none
@@ -1132,4 +1133,17 @@ def test_a_revision_only_the_root_sheet_states_is_not_nothing_given(tmp_path, st
     _title(pcb, "")
     _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
     item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
-    assert poc._order({"r": item}, "PASS").endswith("not looked at: r" if unlooked else "open: r")
+    assert poc._order({"r": item}, "PASS") == ("no blocker found; not looked at: r (no yes: see not_checked)" if unlooked else "not yet: open: r")
+
+
+@pytest.mark.parametrize(("skipped", "unrecognised", "state"), [([], [], "warnings"), (["C1"], [], "incomplete"), ([], ["VX"], "incomplete")])
+def test_a_declaration_over_unclassed_nets_is_a_warning_that_names_them(tmp_path, monkeypatch, skipped, unrecognised, state):
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": skipped, "capacitors": {}, "summary": {},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [{"net": "/RAIL_A"}],
+                                 "unrecognised_voltage_nets": unrecognised, "capacitors": []}}
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
+    item = poc._decoupling(tmp_path / "b.kicad_pcb", None, "tube amplifier")
+    assert item["state"] == state, item
+    if state == "warnings":
+        assert "/RAIL_A" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
+        assert poc._order({"d": item}, "PASS") == "no blocker found; judge the warnings of: d (no yes: see not_checked)"
