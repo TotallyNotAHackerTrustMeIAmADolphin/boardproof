@@ -27,7 +27,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from boardproof import sheet_tree, write_layer
+from boardproof import sheet_tree, whole_sheets, write_layer
 from boardproof.schematic_import import Resolver
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_flags import read_flag
@@ -83,6 +83,8 @@ def check(root_sch: str | Path, pcb_path: str | Path | None = None, footprint_di
     tree = sheet_tree.walk(root)
     if tree.problems or not tree.uses:
         return {"status": "incomplete", "reason": "the sheet tree could not be read completely: " + "; ".join(tree.problems or ("no sheet",))}
+    project = whole_sheets.read_project(tree)
+    tree = project.tree
     pcb = Path(pcb_path) if pcb_path else root.with_suffix(".kicad_pcb")
     boards: dict[str, list[Any]] | None = None
     if pcb_path or pcb.is_file():
@@ -154,7 +156,11 @@ def check(root_sch: str | Path, pcb_path: str | Path | None = None, footprint_di
         status = "incomplete"
     else:
         status = "differences" if mismatches else "none_found"
+    if project.not_read:
+        status = "incomplete"
     return {
+        **project.keys(),
+        **({"reason": project.unread_reason} if project.not_read else {}),
         "status": status,
         "measurement_only": True,
         "source": "board" if boards is not None else "library",

@@ -639,7 +639,8 @@ def check_bom(
                 board, board_props, board_pads = _pcb_footprints(pcb_path, board_root)
             except Exception as exc:  # noqa: BLE001 -- an unreadable board is a refusal, not a silent fall back to the schematic
                 raise SheetAuthoringError("pcb_unreadable", f"could not read the footprints of {pcb_path}: {exc}") from exc
-        root_file, tree = field_check._resolve(sch_path, root_sch)
+        root_file, project = field_check._resolve_project(sch_path, root_sch)
+        tree = project.tree
 
         want = set(wanted or ())
         found: set[str] = set()
@@ -841,6 +842,8 @@ def check_bom(
         general = [f"the sheet tree was not read in full: {why}" for why in tree.problems]
         if index_reason and not any(index_reason in row["reason"] for row in missed):
             general.append(index_reason)
+        if project.not_read:
+            general.append(project.unread_reason)
         if not out_lines:
             general.append("no part was checked")
         return {
@@ -854,7 +857,7 @@ def check_bom(
             "value_findings": [{k: f[k] for k in ("code", "lcsc", "parts", "message")} for f in value_findings],
             "stage_summary": {label: sum(1 for ln in out_lines if ln["stage"] == label) for label in TIER_LABELS.values()},
             "fit_summary": {k: sum(1 for ln in out_lines if ln["footprint_fit"]["fit"] == k) for k in ("match", "mismatch", "unknown")},
-            "not_found": sorted(want - found), "all_found": want <= found,
+            "not_found": sorted(want - found), "all_found": want <= found and not project.not_read,
             "skipped": skipped, "skipped_counts": {reason: len(rows) for reason, rows in skipped.items()},
             "data": {
                 "stage_and_package": "local index only, no network" + ("" if info else " (the index could not be loaded: every stage is unknown)"),
@@ -869,6 +872,7 @@ def check_bom(
             },
             "note": "This reports. A line with no error is not a statement that the part is right or that the BOM can be built; unknown means no data, not a pass.",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
+            **project.keys(),
         }
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
