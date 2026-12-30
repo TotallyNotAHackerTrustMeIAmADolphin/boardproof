@@ -523,7 +523,7 @@ def build(mcp: MCPServer) -> list[str]:
             "check_report=true takes no other option, leaves the folder as it is and says whether that page is for this board file and these order files: "
             "matches, does_not_match or incomplete, by file name; matches is no statement about the board. "
             "Never call this once per output format. It refuses a board whose stored zone "
-            "fill a fresh refill does not confirm; it checks nothing else: the "
+            "fill a fresh refill does not confirm; no finding of the checks holds the files back: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
             "status 'ok' means only that the export reported no errors. Run verify_board first: "
             "only its "
