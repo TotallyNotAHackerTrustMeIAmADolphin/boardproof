@@ -33,18 +33,18 @@ of `COUNTED_LIMIT_S` plus 30) filled in:
 > 1. `git fetch origin ticket-815 && git checkout --detach <sha>`
 > 2. In the background with a time limit of <limit> minutes, and nothing else beside it:
 >    `python3 evals/kit_815/run.py --group <G> --n <n>`
-> 3. When it has ended: `python3 scripts/check_publishable.py /srv/kit815/out/<G><n>`. If it reports a hit,
+> 3. When it has ended: `python3 scripts/check_publishable.py /srv/pcb/out/<G><n>`. If it reports a hit,
 >    push nothing and post a comment on issue 815 that starts with `QUESTION` and names `<code>`.
 > 4. Otherwise:
->    `git worktree add --detach /srv/kit815/publish HEAD && cd /srv/kit815/publish`
->    `git switch --orphan ticket-815-run-<code> && cp -r /srv/kit815/out/<G><n>/. .`
+>    `git worktree add --detach /srv/pcb/publish HEAD && cd /srv/pcb/publish`
+>    `git switch --orphan ticket-815-run-<code> && cp -r /srv/pcb/out/<G><n>/. .`
 >    `git config user.name TotallyNotAHackerTrustMeIAmADolphin`
 >    `git config user.email 60357333+TotallyNotAHackerTrustMeIAmADolphin@users.noreply.github.com`
 >    `git add -A -f . && git commit -m "Run <code> of issue 815" && git push -u origin ticket-815-run-<code>`
 > 5. Post one comment on issue 815: `Run <code> pushed` and the commit sha, nothing else. Then you are done.
 >    Never start the run a second time.
 
-If `run.py` fails before the agent starts (no folder `/srv/kit815/out/<G><n>`, or it says `the agent did not
+If `run.py` fails before the agent starts (no folder `/srv/pcb/out/<G><n>`, or it says `the agent did not
 start`), the run has not happened: post its last lines and start a new session for it. If `run.py` breaks
 **after** the agent ended, start nothing again and keep the container: with the manager's go-ahead,
 `python3 evals/kit_815/run.py --evaluate-only --group <G> --n <n> --kit-commit <the run's sha>` scores the kept

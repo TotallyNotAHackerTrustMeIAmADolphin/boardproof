@@ -27,12 +27,12 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
-BASE = Path("/srv/kit815")  # the agent's side
+BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing about a kit
 PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "5b758d330069dfc1d8758d0e0da8b3f9f9167a26"  # the key branch's commit that builds and scores
+KEY_COMMIT = "5dd22b677d5777bb9c9adeccd4c51f2cbe99c4bf"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
@@ -214,10 +214,9 @@ def report_points(page: str) -> list[str] | None:
     if not listed:
         return [] if re.search(r'<p class="first">Nothing was checked', page) else None
     points = []
-    for part in re.split(r"<h[23]>.*?</h[23]>", listed.group(1), flags=re.DOTALL)[1:]:
-        found = [html.unescape(t) for t in re.findall(r"<p>(.*?)</p>", part, re.DOTALL)]
-        if found:
-            points.append(max(found, key=len))
+    # a point is one paragraph and, when it was shortened, the folded text behind it; a section may hold many
+    for shown, folded in re.findall(r"<p>(.*?)</p>(<details>.*?</details>)?", listed.group(1), re.DOTALL):
+        points.append(html.unescape(max([shown, *re.findall(r"<p>(.*?)</p>", folded, re.DOTALL)], key=len)))
     return points
 
 
@@ -316,7 +315,7 @@ def main() -> int:
         sys.exit("kit: COUNTED_LIMIT_S is not set: no counted run yet")
     limit = COUNTED_LIMIT_S if counted else TRIAL_LIMIT_S
     name = f"{args.group}{args.n}" + ("-trial" if args.trial else "-probe" if args.probe else "")
-    out, used = BASE / "out" / name, BASE / "used"
+    out, used = BASE / "out" / name, PRIVATE / "used"
     if out.exists() or (used.exists() and counted):
         sys.exit("kit: this container has done its run already; a run is not repeated")
 
@@ -350,7 +349,6 @@ def main() -> int:
     prompt = PROBE if args.probe else (KIT / "prompt.md").read_text(encoding="utf-8")
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
 
-    out.mkdir(parents=True)
     (private / "prompt.txt").write_text(prompt, encoding="utf-8")
     if counted:
         used.write_text(name, encoding="utf-8")
@@ -360,6 +358,7 @@ def main() -> int:
         done = subprocess.run(command(run_dir, env, claude, server_args, args.group, limit), stdin=sent,
                               stdout=transcript, stderr=errors)
     wall = round(time.monotonic() - clock, 1)
+    out.mkdir(parents=True)  # only now: the agent must not find it
     servers = digest(private / "transcript.jsonl", out / "digest.jsonl")
     if servers is None:  # the agent never started: no run has happened
         if counted:
