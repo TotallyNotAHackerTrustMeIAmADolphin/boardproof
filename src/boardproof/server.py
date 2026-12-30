@@ -195,7 +195,7 @@ def build_server() -> MCPServer:
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
-        nor excuses a FAIL or INCOMPLETE.
+        nor excuses a FAIL or INCOMPLETE. A PASS carries looks: the verdict does not judge looks.
         changed_outside: KiCad files of the project whose content differs from what Boardproof last wrote there, with the time of
         that write. A normal save in KiCad does that too, so it is information, never a verdict input. no_record: files
         without a readable record; nothing is known about them, so never call them unchanged.
@@ -257,6 +257,8 @@ def build_server() -> MCPServer:
             )
             result[own_warnings.KEY] = further.finish(result.get(own_warnings.KEY) or {"kinds": []})  # beside the finished verdict
             result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
+            if result["verdict"] == "PASS":
+                result["looks"] = gate.LOOKS_NOT_JUDGED  # issue 808
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside
 
@@ -407,6 +409,7 @@ def build_server() -> MCPServer:
         Refuses with project_file_missing, writing nothing, unless a .kicad_pro of the board's own
         name beside it is readable and states the clearance of its Default net class (KiCad may
         otherwise use its default net classes and rules).
+        A board that is a symbolic link is refused (linked_board).
         This tool gives no verdict: only verify_board does."""
         from boardproof import pour_step
 
@@ -429,7 +432,9 @@ def build_server() -> MCPServer:
     ) -> dict:
         """Run the plane router on a scratch copy of the board, grade its candidate, and only if
         accepted write a NEW board revision with the zone (plus any vias/tracks the plane script
-        added); the source is untouched. The revision_token is single use.
+        added); the source is untouched. The revision_token is single use. Refused when the board or
+        another project file changed since the propose read it (.kicad_prl apart: propose again), and
+        for a board that is a symbolic link (linked_board).
 
         baseline: the dict from pin_rule_baseline, REQUIRED (this step never pins silently; an
         empty baseline is refused as incomplete). Input preparation (propose_input_preparation) must have run first: a board

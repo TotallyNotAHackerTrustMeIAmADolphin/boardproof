@@ -18,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_step, track_edit, track_merge,
                         track_widening, via_fill_move, via_reduction, write_layer)
+from boardproof import checkpoint
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
@@ -109,7 +110,8 @@ def test_confirm_route_reports_kicads_net(tmp_path, monkeypatch):
     monkeypatch.setattr(routing_toolset, "_apply_specs", apply)
     _stub_kicad(monkeypatch, _flip)
     routing_toolset._PENDING_ROUTES["tok429"] = (
-        {"pcb_path": str(src), "trace_specs": [], "via_specs": []}, 1e12)
+        {"pcb_path": str(src), "trace_specs": [], "via_specs": [],
+         "bound": checkpoint.bind_project(src)[0]}, 1e12)
     result = _tools()["confirm_route"](str(src), "tok429")
     assert result["status"] == "incomplete", result
     assert [d["kicad_net"] for d in result["net_differences"]] == ["OTHER"]

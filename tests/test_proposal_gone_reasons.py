@@ -164,7 +164,7 @@ def _gone_is_closed(module, store: dict, confirm: str, token: str, **arguments) 
 
 
 def test_the_route_propose_registers_its_token(board: Path) -> None:
-    token = routing._register_proposal(board, [], [])
+    token = routing._register_proposal(board, [], [], bound=checkpoint.bind_project(board)[0])
     _gone_is_closed(routing, routing._PENDING_ROUTES, "confirm_route", token, pcb_path=str(board))
 
 

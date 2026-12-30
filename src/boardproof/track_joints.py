@@ -89,6 +89,7 @@ class Tracks:
     vias: list[Any]  # board_routing_view._Copper
     pads: dict[str, list[tuple[str, rg.PadGeometry]]]  # net -> (name, pad)
     not_read: list[str]
+    not_read_nodes: list[Any] = dataclasses.field(default_factory=list)  # the nodes of ``not_read``: ids can be absent or repeated
 
 
 @dataclasses.dataclass
@@ -122,6 +123,7 @@ def read_tracks(root: Any, nets: Iterable[str] | None = None) -> Tracks:
                 length = _arc_length(*(rg._pair(rg._one(node, n), n) for n in ("start", "mid", "end")))
         except (rg.RawGeometryError, ValueError, IndexError, TypeError, AttributeError) as exc:
             out.not_read.append(f"{node.name} {rg.direct_uuid(node) or '(no uuid)'}: {exc}")
+            out.not_read_nodes.append(node)
             continue
         if wanted is not None and track.net not in wanted:
             continue
@@ -241,9 +243,9 @@ class _Place:
     pieces: set[int]
 
 
-def _places(tracks: Tracks) -> tuple[list[_Place], int]:
-    """The vias and pads with the ends and pieces on them, joined where they are one place, and the number of pieces near a pad whose
-    outline is not proven."""
+def _places(tracks: Tracks) -> tuple[list[_Place], set[int]]:
+    """The vias and pads with the ends and pieces on them, joined where they are one place, and the pieces near a pad whose outline is
+    not proven."""
     by_net: dict[str, list[int]] = {}
     for i, piece in enumerate(tracks.pieces):
         by_net.setdefault(piece.net, []).append(i)
@@ -300,7 +302,12 @@ def _places(tracks: Tracks) -> tuple[list[_Place], int]:
     for group in joined.values():
         first = min(group, key=lambda p: (p.kind != "pad", p.name, p.at))  # a pad gives the place its name
         out.append(_Place(first.kind, first.at, first.name, set().union(*(p.ends for p in group)), set().union(*(p.pieces for p in group))))
-    return out, len({i for i, _ in unproven - set(owner)})
+    return out, {i for i, _ in unproven - set(owner)}
+
+
+def nets_near_unproven_pads(tracks: Tracks) -> set[str]:
+    """The nets with a piece near a pad whose copper outline is not proven."""
+    return {tracks.pieces[i].net for i in _places(tracks)[1]}
 
 
 def _different(widths: Iterable[float]) -> list[float]:
@@ -361,7 +368,7 @@ def width_changes(root: Any, nets: list[str] | None, listed: list[dict], detail:
     if tracks.not_read:
         reasons.append(f"{len(tracks.not_read)} track(s) or via(s) could not be read: they are in no figure here (see not_read)")
     if unproven:
-        reasons.append(f"{unproven} track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind")
+        reasons.append(f"{len(unproven)} track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind")
     return {
         **output_detail.capped("changes", rows, detail),
         **output_detail.listing("nets", table, detail),
@@ -379,6 +386,36 @@ COUNTS = ("segments", "arcs", "vias", "bends", "bends_90_or_less", "short_steps"
 
 
 _APART = {"branch": "branches", "arc": "arc_joints", "doubled": "doubled_ends"}
+
+
+CORNER_TOL_DEG = 1.0  # a 45 degree corner drawn on the nanometre grid
+
+
+def _turn_deg(a: Point, b: Point, c: Point) -> float:
+    """The signed change of direction at ``b`` on the way from ``a`` over ``b`` to ``c``."""
+    (ux, uy), (vx, vy) = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+    return math.degrees(math.atan2(ux * vy - uy * vx, ux * vx + uy * vy))
+
+
+def short_pieces(tracks: Tracks, short_step_max_mm: float) -> list[tuple[str, str]]:
+    """``(net, kind)`` of every short step of ``net_counts`` (a segment shorter than the limit with a bend at both ends), told apart by
+    its two neighbours (issue 808): ``sideways_step``, they run in the same direction; ``corner_45``, the track turns by 45 degrees
+    the same way at both ends, so by 90 in all; ``other``, neither (a chord of a curve drawn in segments, say)."""
+    beyond: dict[int, dict[int, Point]] = {}  # piece -> end with a bend -> the far point of the neighbour there
+    for joint in joints(tracks):
+        if kind_of(tracks, joint) == "bend":
+            (i, side_i), (k, side_k) = joint.ends
+            beyond.setdefault(i, {})[side_i] = tracks.pieces[k].ends[1 - side_k]
+            beyond.setdefault(k, {})[side_k] = tracks.pieces[i].ends[1 - side_i]
+    out = []
+    for i, sides in beyond.items():
+        piece = tracks.pieces[i]
+        if len(sides) != 2 or not round(piece.length, 6) < short_step_max_mm:
+            continue
+        first, last = _turn_deg(sides[0], *piece.ends), _turn_deg(*piece.ends, sides[1])
+        corner = first * last > 0 and abs(abs(first) - 45.0) <= CORNER_TOL_DEG and abs(abs(last) - 45.0) <= CORNER_TOL_DEG
+        out.append((piece.net, "corner_45" if corner else "sideways_step" if abs(first + last) <= ANGLE_TOL_DEG else "other"))
+    return out
 
 
 def net_counts(root: Any, short_step_max_mm: float) -> dict[str, Any]:

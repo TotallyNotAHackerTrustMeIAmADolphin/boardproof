@@ -142,17 +142,20 @@ def test_a_row_is_left_to_part_rows(tmp_path: Path) -> None:
     assert short(pairs(tmp_path / "c", *parts, row_line_tol_mm=0.2)) == [("pair_off_line", ["R1", "R2"], 0.3)]
 
 
-def test_a_large_group_has_its_own_kind_and_comes_last(tmp_path: Path) -> None:
+def test_near_lines_of_a_large_group_are_counted_and_not_listed(tmp_path: Path) -> None:
     many = [conn(f"C{i}", 200 + 20 * i, 50 + (i == 9) * 2.5, value="100n") for i in range(1, 10)]
     parts = *many, conn("F1", 200, 150), conn("F2", 230, 151), conn("F3", 200, 180, value="X"), conn("F4", 230, 182, value="X")
     found = pairs(tmp_path, *parts)
-    assert short(found) == [("pair_off_line", ["F3", "F4"], 2.0), ("pair_off_line", ["F1", "F2"], 1.0),
-                            ("pair_off_line_in_many", ["C8", "C9"], 2.5)]
-    assert [f["group_size"] for f in found] == [2, 2, 9]
+    assert short(found) == [("pair_off_line", ["F3", "F4"], 2.0), ("pair_off_line", ["F1", "F2"], 1.0)]
     assert [f["kind"] for f in pairs(tmp_path / "b", *parts, pair_group_max=9)] == ["pair_off_line"] * 3
-    digest = report(tmp_path / "c", *parts, detail=False)["checks"]["part_pairs"]
-    assert [line.split(" (")[0] for line in digest["first"]] == ["pair_off_line\tF3", "pair_off_line\tF1", "pair_off_line_in_many\tC8"]
-    assert digest["counts_by_kind"] == {"pair_off_line": 2, "pair_off_line_in_many": 1}
+    out = report(tmp_path / "c", *parts, detail=False)
+    digest = out["checks"]["part_pairs"]
+    assert digest["counts_by_kind"] == {"pair_off_line": 2}
+    [gap] = out["not_measured"]
+    assert gap["reasons"] == ["1 near line(s) among more than 8 equal parts are not listed (often chance): a larger pair_group_max lists them"]
+    # alone, the withheld near line is never "none_found"
+    alone = report(tmp_path / "d", *many, detail=False)
+    assert alone["checks"]["part_pairs"]["status"] == "incomplete" and alone["status"] == "incomplete"
 
 
 # --- the board's middle (x 148.5, y 87.5; 25 x 20 mm) ---
@@ -259,7 +262,7 @@ def test_long_names_do_not_push_the_offset_out_of_the_line(tmp_path: Path) -> No
 
 def test_hundreds_of_equal_parts_stay_under_the_cap(tmp_path: Path) -> None:
     parts = [conn(f"C{i}", 200 + 12 * (i % 15), 50 + 12 * (i // 15) + (i % 7) * 0.3) for i in range(150)]
-    out = report(tmp_path, *parts, detail=False)
+    out = report(tmp_path, *parts, detail=False, pair_group_max=150)
     assert out["findings_count"] > 5 and len(json.dumps(out, indent=2).encode()) <= bt.SIZE_CAP_BYTES
     assert out["checks"]["part_pairs"]["count"] < 2 * len(parts)
 
@@ -367,3 +370,10 @@ def test_the_grid_limit_names_the_parts_of_a_pattern_too(tmp_path: Path) -> None
     assert [(f["kind"], f["parts"]) for f in out["checks"]["part_pairs"]["findings"]] == [("pair_off_grid", ["J1"])]
     [said] = [text for text in out["limits"] if "grid_checked" in text]
     assert "another part of their pair group (equal parts, or one of pair_patterns)" in said and "an equal one" not in said
+
+
+def test_a_mirrored_near_pair_of_a_large_group_is_counted_and_not_listed(tmp_path: Path) -> None:
+    parts = conn("J1", 139, 80), conn("J2", 156, 80), conn("J3", 130, 95)
+    out = report(tmp_path, *parts, pair_group_max=2)
+    assert [f["kind"] for f in out["checks"]["part_pairs"]["findings"]] == []
+    assert "1 near line(s) among more than 2 equal parts are not listed" in out["not_measured"][0]["reasons"][0]

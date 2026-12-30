@@ -250,6 +250,7 @@ def _success_outputs(tmp_path: Path) -> dict[str, dict]:
 
     from mcp.server.mcpserver import MCPServer
 
+    from boardproof import checkpoint
     from boardproof.toolsets import placement as placement_toolset
     from boardproof.toolsets import routing as routing_toolset
 
@@ -265,10 +266,10 @@ def _success_outputs(tmp_path: Path) -> dict[str, dict]:
 
     outputs = {}
     # An empty proposal: confirm applies nothing, then runs its one DRC like any confirm.
-    token = routing_toolset._register_proposal(board, [], [])
+    token = routing_toolset._register_proposal(board, [], [], bound=checkpoint.bind_project(board)[0])
     outputs["confirm_route"] = tools["confirm_route"](str(board), token)
     token = "ticket-60-empty-placement"
-    placement_toolset._PENDING_PLACEMENTS[token] = (str(board), {}, time.time() + 3600)
+    placement_toolset._PENDING_PLACEMENTS[token] = (str(board), {}, time.time() + 3600, checkpoint.bind_project(board)[0])
     outputs["confirm_placement_optimization"] = tools["confirm_placement_optimization"](token)
     return outputs
 
