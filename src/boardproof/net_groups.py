@@ -266,6 +266,29 @@ def _compare(old: NetGroups, new: NetGroups, add: Any) -> None:
         add(f"{_LOST}{label} is new and joined to nothing that was there")
 
 
+def split_pads(old: NetGroups, new: NetGroups, changed: Collection[str]) -> tuple[list[tuple[list[list[str]], list[str]]], str]:
+    """The pads that were joined in one group and are not any more, by identity, leaving out the pads labelled in ``changed``
+    ("REF pad N"): per old group that came apart ``(the parts it came apart in, the changed pads it held)``. The second value
+    says why that cannot be told ("" when it can): a group that is not KiCad's, or a pad that is not found again."""
+    if why := old.foreign or new.foreign or old.unclear or new.unclear:
+        return [], why
+    same = _same_items(old, new)
+    if lost := sorted(old.labels[k] for k in old.pads if old.labels[k] not in changed and k not in same):
+        return [], f"{lost[0]} is not found again after the change"
+    groups: dict[int, list[str]] = {}
+    for key in old.pads:
+        groups.setdefault(old.group_of[key], []).append(key)
+    out = []
+    for keys in groups.values():
+        parts: dict[int, list[str]] = {}
+        for key in keys:
+            if old.labels[key] not in changed:
+                parts.setdefault(new.group_of[same[key]], []).append(old.labels[key])
+        if len(parts) > 1:
+            out.append((sorted(sorted(part) for part in parts.values()), sorted(old.labels[k] for k in keys if old.labels[k] in changed)))
+    return sorted(out), ""
+
+
 def _same_items(old: NetGroups, new: NetGroups) -> dict[str, str]:
     """Item key before -> key after."""
     same = {k: k for k in old.group_of if k in new.group_of}

@@ -15,7 +15,8 @@ under the checkpoint discipline:
   "search every library" fallback. One unresolved footprint blocks the whole
   proposal and fails the whole confirm, naming the part; nothing is written.
 * New footprints are staged on a deterministic grid (see ``_stage``): to the
-  right of the Edge.Cuts bounding box by default, or from a declared origin.
+  right of the Edge.Cuts bounding box by default, or from a declared origin,
+  clear of each other and of the parts on the board by their courtyards and pads.
   Placement itself is a separate step.
 * The result is a NEW revision directory built beside the source, reloaded
   fresh from disk and verified against the kicad-cli netlist before it is
@@ -51,7 +52,18 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, courtyard_area, drc_compare, kicad_cli, net_groups, output_detail, raw_geometry, write_layer
+from boardproof import (
+    checkpoint,
+    courtyard_area,
+    drc_compare,
+    footprint_courtyard,
+    kicad_cli,
+    net_groups,
+    output_detail,
+    placement_anchor,
+    raw_geometry,
+    write_layer,
+)
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
@@ -89,9 +101,16 @@ DRC_SENTENCE = (
     "with --refill-zones (in memory; the revision keeps the stored fill, which the pour step refills) on the source "
     "and on the revision: a new error-level violation (by type and items), a net with "
     "more unconnected items or one that opened while another closed (" + net_groups.OPENED_CLAUSE + ") refuses it and no revision is written. The unconnected items are counted on "
-    "copies of both boards (stored fill, not refilled) whose added-footprint and renetted pads have no net, so a break between "
-    "existing pads cannot hide behind an edge to a new pad; drc_excluded lists the revision's "
-    "unconnected items that include such a pad. A track, arc or via touching, or not proven clear of, a swapped footprint's "
+    "copies of both boards (stored fill, not refilled) whose added-footprint and renetted pads have no net and whose "
+    "swapped-footprint pads are removed, so an open item at such a pad does not refuse, and a break between "
+    "the other pads cannot hide behind an edge to it; drc_excluded lists the revision's "
+    "unconnected items that include such a pad. needs_routing (always present) lists the revision's unconnected items, with "
+    "net, the two ends and the added, swapped or renetted pads among them, on the nets of such a pad: work that is left to route "
+    "(the note of the result then begins by saying so). Where the import swaps or renets a pad, the real boards are "
+    "compared too: two other pads that were joined and are not any more refuse it, naming them, and so does a net on which "
+    "that cannot be told (what only the copper of remove_conflicting_copper joined is no such loss: it is compared with "
+    "the source without that copper); accept_broken_by of the proposal takes such a loss where added, swapped or renetted pads "
+    "were joined with them and all are of named parts, and needs_routing lists it (no_longer_joined, was_joined_through). A track, arc or via touching, or not proven clear of, a swapped footprint's "
     "pads that KiCad loads on another net than the file says (a foreign track under a new pad) refuses it too; "
     "this fails closed, so it also refuses when a swapped pad is renetted and a track touches only that pad, "
     "and when the source already had that file-versus-KiCad net difference."
@@ -144,6 +163,14 @@ SWAP_SENTENCE = (
     "footprint with zones, dimensions, images or an unknown item (swap not supported), a copper pad with no netlist node, "
     "a netlist pin with no pad or a board pad with a net whose number the library footprint lacks; the confirm "
     "refuses when kicad-cli DRC with --schematic-parity shows a new error or a new unconnected item."
+)
+# Issue 822: staging and the one refusal the caller may take.
+STAGING_SENTENCE = (
+    "New footprints are staged on a grid (columns, spacing in mm) on which a cell is skipped where the new part's courtyard "
+    "or pads would meet those of another part or, without staging_origin, the outline's box; a footprint whose size cannot "
+    "be read blocks the proposal. accept_broken_by (references of swapped footprints) lets the confirm take a connection "
+    "lost between other pads where added, swapped or renetted pads were joined with them and all are of named parts; "
+    "otherwise it refuses."
 )
 # Issue 433: a new library footprint whose origin sits elsewhere than the old one's would move the part.
 ALIGN_SENTENCE = (
@@ -540,6 +567,54 @@ def _footprint_facts(root: Any) -> dict[str, dict]:
     return out
 
 
+_Box = tuple[float, float, float, float]
+_STAGING_GAP = 0.5  # mm between the boxes of two parts, and between a part and the outline's box
+_BODY_LAYERS = ("F.SilkS", "B.SilkS", "F.Fab", "B.Fab")  # where a footprint without a courtyard shows its size
+
+
+def _extent(fp: Any, at: tuple[float, float] = (0.0, 0.0), angle: float = 0.0, *, placed: bool = False) -> _Box | None:
+    """The box round a footprint's courtyards and pad copper, without a courtyard round its silk and fab shapes too, with the
+    footprint at ``at`` turned by ``angle``; None when it has none of them. ``placed``: a footprint on a board, not a library
+    file. Raises ``RawGeometryError`` when a part of it cannot be read."""
+    points = placement_anchor._courtyard_points(fp, at, angle)
+    courtyard = bool(points)
+    if not courtyard:
+        points = placement_anchor._courtyard_points(fp, at, angle, _BODY_LAYERS)
+    try:
+        boxes = [box for _, box in footprint_courtyard._pads(fp, placed)]
+    except (footprint_courtyard.UnmeasuredPads, RawGeometryError):
+        if not courtyard:
+            raise
+        boxes = []  # the courtyard is what KiCad checks for overlap; the confirm's DRC judges the pads
+    for x0, y0, x1, y1 in boxes:
+        points += [raw_geometry.place(at, angle, p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    if not points:
+        return None
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _board_extents(root: Any) -> list[_Box]:
+    """The box of every footprint on the board that can be read; the others keep the half-pitch rule of ``_stage``, and the
+    confirm's DRC refuses an overlap."""
+    out: list[_Box] = []
+    for fp in root.children:
+        if fp.name != "footprint":
+            continue
+        try:
+            x, y, angle = raw_geometry.at_of(fp, f"footprint {_reference_of(fp)}")
+            box = _extent(fp, (x, y), angle, placed=True)
+        except (ValueError, footprint_courtyard.UnmeasuredPads):
+            continue
+        if box is not None:
+            out.append(box)
+    return out
+
+
+def _meets(a: _Box, b: _Box) -> bool:
+    return a[0] < b[2] + _STAGING_GAP and b[0] < a[2] + _STAGING_GAP and a[1] < b[3] + _STAGING_GAP and b[1] < a[3] + _STAGING_GAP
+
+
 def _stage(
     refs: Sequence[str],
     outline: tuple[float, float, float, float] | None,
@@ -547,21 +622,28 @@ def _stage(
     columns: int,
     spacing: float,
     occupied: Sequence[Sequence[float]] = (),
+    boxes: dict[str, _Box] | None = None,
+    obstacles: Sequence[_Box] = (),
 ) -> tuple[dict[str, list[float]], dict]:
     """Deterministic grid, board-absolute coordinates, natural reference order.
 
     Default origin: ``(outline max x + 10 mm, outline min y)``, i.e. entirely
-    to the right of the board; with no outline, ``(0, 0)``. A declared origin
+    to the right of the board, further right when a part reaches more than that
+    to the left of its own origin; with no outline, ``(0, 0)``. A declared origin
     is used as given. Row-major, ``columns`` per row, ``spacing`` mm pitch.
     A grid cell is skipped when an existing footprint raw ``(at)`` lies within
-    half a pitch of it (so a later import never lands on an earlier one), and,
-    for the default origin, when it falls inside the outline.
+    half a pitch of it (so a later import never lands on an earlier one), when
+    the part's box (``boxes``, relative to its origin) would come within
+    ``_STAGING_GAP`` of an ``obstacles`` box or of a part staged before it, and,
+    for the default origin, when the cell or that box meets the outline's box.
     """
+    boxes = boxes or {}
     declared = origin is not None
     if origin is not None:
         ox, oy = float(origin[0]), float(origin[1])
     elif outline is not None:
-        ox, oy = outline[2] + _STAGING_MARGIN, outline[1]
+        reach = max((-b[0] for r, b in boxes.items() if r in refs), default=0.0)
+        ox, oy = outline[2] + max(_STAGING_MARGIN, math.ceil(reach + _STAGING_GAP)), outline[1]
     else:
         ox, oy = 0.0, 0.0
     # kicad_tools serialises 6 significant digits; staged coordinates are kept on a 1 um grid so
@@ -569,36 +651,42 @@ def _stage(
     ox, oy = round(ox, 3), round(oy, 3)
     spacing = round(spacing, 3)
     half = spacing / 2.0
+    held = list(obstacles)
 
-    def taken(x: float, y: float) -> bool:
+    def taken(x: float, y: float, box: _Box | None) -> bool:
         if any(abs(x - px) < half and abs(y - py) < half for px, py in occupied):
             return True
-        return (
-            not declared
-            and outline is not None
-            and outline[0] <= x <= outline[2]
-            and outline[1] <= y <= outline[3]
-        )
+        if not declared and outline is not None:
+            if outline[0] <= x <= outline[2] and outline[1] <= y <= outline[3]:
+                return True
+            if box is not None and _meets(box, outline):
+                return True
+        return box is not None and any(_meets(box, other) for other in held)
 
     positions: dict[str, list[float]] = {}
     cell = 0
     skipped = 0
     for ref in sorted(refs, key=_natural_key):
+        own = boxes.get(ref)
         while True:
             x, y = ox + (cell % columns) * spacing, oy + (cell // columns) * spacing
+            box = None if own is None else (x + own[0], y + own[1], x + own[2], y + own[3])
             cell += 1
-            if not taken(x, y):
+            if not taken(x, y, box):
                 break
             skipped += 1
             if cell > 100000:
                 raise _Blocked("no free staging cell found")
         positions[ref] = [round(x, 3), round(y, 3)]
+        if box is not None:
+            held.append(box)
     info = {
         "origin": [ox, oy],
         "declared": declared,
         "columns": columns,
         "spacing_mm": spacing,
-        "order": "natural reference order, row-major, cells near existing footprints skipped",
+        "order": "natural reference order, row-major; a cell is skipped where the part would meet another part"
+        + ("" if declared else " or the outline's box"),
         "cells_skipped": skipped,
     }
     return positions, info
@@ -1464,7 +1552,21 @@ def _plan_board(
     meta = {c["reference"]: c for c in raw}
     new_refs = [r for r in components if r not in present]
     occupied = [f["at"] for f in facts.values() if f["at"] is not None]
-    positions, staging = _stage(new_refs, _outline_bbox(root), staging_origin, columns, spacing, occupied)
+    extents: dict[str, _Box] = {}
+    resolved = {r: resolver.resolve(components[r].footprint) for r in new_refs}
+    for ref, (f, _source, _reason) in resolved.items():
+        if f is None:
+            continue
+        try:
+            box = _extent(write_layer.load(f))
+        except (ValueError, footprint_courtyard.UnmeasuredPads) as exc:
+            raise _Blocked(f"{ref}: the size of {components[ref].footprint} cannot be read, so it cannot be staged clear of "
+                           f"the other parts, nothing was planned: {exc}") from exc
+        if box is not None:
+            extents[ref] = box
+    positions, staging = _stage(new_refs, _outline_bbox(root), staging_origin, columns, spacing, occupied, extents,
+                                # the view drops a footprint's graphics, so its courtyard is read from the whole board
+                                _board_extents(write_layer.load(pcb_path)) if extents else ())
 
     # (reference, attribute flags) per footprint of the board, then per new one from its library file
     board_flags = [(_reference_of(n), _attr_flags(n)) for n in root.children if n.name == "footprint"]
@@ -1473,7 +1575,7 @@ def _plan_board(
     unresolved: list[dict] = []
     for ref in sorted(new_refs, key=_natural_key):
         comp = components[ref]
-        f, source, reason = resolver.resolve(comp.footprint)
+        f, source, reason = resolved[ref]
         if f is None:
             unresolved.append({"reference": ref, "library_id": comp.footprint, "reason": reason})
             continue
@@ -2000,6 +2102,7 @@ def propose_schematic_import(
     replace_locked: bool = False,
     remove_conflicting_copper: bool = False,
     align: str = "origin",
+    accept_broken_by: Sequence[str] | None = None,
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
@@ -2042,6 +2145,10 @@ def propose_schematic_import(
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the import: {exc}"}
 
+    accepted = sorted({str(r) for r in accept_broken_by or ()}, key=_natural_key)
+    if unknown := [r for r in accepted if r not in {w["reference"] for w in plan["swaps"]}]:
+        return {"status": "error", "reason": f"accept_broken_by names {', '.join(unknown)}, whose footprint this import does not "
+                "swap: only a swapped footprint (replace_footprints) can be named"}
     targets = _field_targets(plan, update_fields)
     plan["flag_differences"] = _flag_differences(plan, targets)
     if update_fields:
@@ -2071,6 +2178,7 @@ def propose_schematic_import(
         "columns": columns,
         "spacing": spacing,
         **swap,
+        **({"accept_broken_by": accepted} if accepted else {}),
     }
     try:  # the schematic may lie outside the board's directory tree: hashed on its own too
         token = _PENDING.issue(src, payload, extra_files=(sch,))
@@ -2496,7 +2604,8 @@ def _build_inner(
     write_layer.save_pcb(board, tmp_pcb)
     return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync,
             "before_sheets": before_sheets,
-            "swapped": swapped["kept"], "gone": gone, "timeout": entry.get("time_limit_s")}
+            "swapped": swapped["kept"], "gone": gone, "timeout": entry.get("time_limit_s"),
+            "accepted": set(entry.get("accept_broken_by", ()))}
 
 
 _PIN_TOKENS = ("pinfunction", "pintype")
@@ -2906,6 +3015,10 @@ def _drc_problem(
     timeout: float | None = None,
     cleared: set[str] | None = None,
     unconnected: list[dict] | None = None,
+    swapped: set[str] | None = None,
+    accepted: set[str] | None = None,
+    routing: list[dict] | None = None,
+    gone: set[str] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: kicad-cli DRC of the source and of the
     revision, each with its zones refilled in memory (issue 432), shows no error-level violation that the source does not have (compared one by one by type and
@@ -2920,11 +3033,22 @@ def _drc_problem(
     them). With ``parity`` (a footprint swap, issue 348) both runs pass ``--schematic-parity`` and its
     error-level entries count as violations too. A net in ``cleared`` lost copper on purpose
     (``remove_conflicting_copper``, issue 431): it may have more unconnected items, and every unconnected
-    item of the revision on it is appended to ``unconnected``. Anything unreadable raises, which refuses the confirm."""
+    item of the revision on it is appended to ``unconnected``.
+
+    Issue 822: the pads of a ``swapped`` footprint are left out like those of an added one (removed from both copies: a
+    netless pad on its old track would read as foreign copper). That hides what such a pad alone joined, so
+    ``_broken_problem`` compares the pads of the real boards as well, when a pad that was there is swapped or renetted.
+    ``routing`` takes the revision's unconnected items on the nets of an added, swapped or renetted pad.
+    Anything unreadable raises, which refuses the confirm."""
     cleared = cleared or set()
+    swapped = swapped or set()
     net_map = net_map or {}
     before_root = _parse(src)
-    labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
+    labels = _pad_labels(fresh, renetted, added | swapped) | _pad_labels(before_root, renetted, swapped)
+    removed = set(_pad_labels(fresh, set(), swapped)) | set(_pad_labels(before_root, set(), swapped))
+    if any(not raw_geometry.direct_uuid(pad) for root in (before_root, fresh) for fp in root.children
+           if fp.name == "footprint" and _reference_of(fp) in swapped for pad in fp.children if pad.name == "pad"):
+        raise ValueError("a pad of a swapped footprint has no uuid, so its open items cannot be told from the others")
 
     def errors(report: dict, pcb: Path, root: Any) -> dict:
         found = report["violations"] + (report["schematic_parity"] if parity else [])
@@ -2945,13 +3069,13 @@ def _drc_problem(
 
     excluded: list[dict] = []
     root0, root1 = before_root, fresh
-    if not labels:  # else the links are counted on copies without the project
-        for report in (before, after):
-            net_groups.refuse_ignored(report, new.name)
+    # also with copies without the project below: needs_routing and the pad comparison read these two reports (issue 822)
+    for report in (before, after):
+        net_groups.refuse_ignored(report, new.name)
     if labels:  # issue 359: kicad-cli's edges form a spanning tree, so a new break can hide behind an edge to a new pad
         with tempfile.TemporaryDirectory(dir=new.parent, prefix="existing_pads_") as d:
-            plain0, root0 = _drc_without_pads(src, set(labels), Path(d) / "before", timeout)
-            plain1, root1 = _drc_without_pads(new, set(labels), Path(d) / "after", timeout)
+            plain0, root0 = _drc_without_pads(src, set(labels), Path(d) / "before", timeout, removed)
+            plain1, root1 = _drc_without_pads(new, set(labels), Path(d) / "after", timeout, removed)
     else:
         plain0, plain1 = before, after
     for report, board in ((after, new), (plain0, src), (plain1, new)):
@@ -3000,18 +3124,114 @@ def _drc_problem(
         known = net_groups.renamed(groups(plain0, root0, src, old), net_map)
         for found in net_groups.opened(known, groups(plain1, root1, new, still))[:1]:
             return (f"net {found['net']!r}: {found['text']}", f"DRC unconnected {found['net']}", found["before"], found["after"]), excluded
+    losses: list[dict] = []
+    if swapped or renetted:  # an added part alone cannot take a connection away: it lies off the board
+        with tempfile.TemporaryDirectory(prefix="without_copper_") as d:
+            base, base_root, base_report = src, before_root, before
+            if gone:  # what the listed copper alone joined is the loss the caller asked for; any other loss counts
+                base = checkpoint.copy_project(src, Path(d) / "base", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
+                base_root = _parse(base)
+                _drop_copper(base_root, gone)
+                write_layer.save(base_root, base)
+                base_report = run(base)
+                net_groups.refuse_ignored(base_report, new.name)
+            problem = _broken_problem(base, new, base_root, fresh, base_report, after, net_map, added | swapped, renetted,
+                                      swapped, accepted or set(), losses)
+        if problem:
+            return problem, excluded
+    if routing is not None:
+        routing += _needs_routing(fresh, after, labels, cleared) + losses
     return None, excluded
 
 
-def _drc_without_pads(board: Path, pad_uuids: set[str], out_dir: Path, timeout: float | None = None) -> tuple[dict, Any]:
+def _links(report: dict, root: Any) -> Counter:
+    """Unconnected items per net of a report on the board ``root``."""
+    net_of = _uuid_nets(root)
+    out: Counter = Counter()
+    for v in report["unconnected_items"]:
+        nets = {net_of.get(u) for u in _item_uuids(v)} - {None}
+        if len(nets) != 1:
+            raise ValueError(f"unconnected item with unreadable net: {v.get('description')}")
+        out[nets.pop()] += 1
+    return out
+
+
+def _broken_problem(
+    src: Path, new: Path, before_root: Any, fresh: Any, before: dict, after: dict, net_map: dict[str, str],
+    changed_refs: set[str], renetted: set[tuple[str, str]], swapped: set[str], accepted: set[str], losses: list[dict],
+) -> tuple[str, str, Any, Any] | None:
+    """Issue 822: every two pads that were joined before and that the import neither added, swapped nor renetted are still
+    joined, told pad by pad from the joined copper of the source and of the revision (``net_groups``). A net on which that
+    cannot be told refuses. A loss is taken only where every changed pad its group held is of a part in ``accepted``, and
+    there is one; it goes to ``losses``. ``src`` and its board and report are the source without the copper the caller
+    had removed."""
+    drc_compare.refuse_cut_lists(before, src, kinds=("unconnected_items",))
+    drc_compare.refuse_cut_lists(after, new, kinds=("unconnected_items",))
+    count0, count1 = _links(before, before_root), _links(after, fresh)
+    changed = {(_reference_of(fp), str(pad.values[0])) for root in (before_root, fresh) for fp in root.children
+               if fp.name == "footprint" and _reference_of(fp) in changed_refs
+               for pad in fp.children if pad.name == "pad" and pad.values} | renetted
+    skip = {f"{ref} pad {number or '(no number)'}" for ref, number in changed}
+    # pad by pad, not by (reference, number): several pads of a footprint may share a number
+    kept = [net_name(pad) for fp in before_root.children if fp.name == "footprint" for pad in fp.children
+            if pad.name == "pad" and pad.values and (_reference_of(fp), str(pad.values[0])) not in changed]
+    for net in sorted(count1):
+        old = {n for n in _named_nets(before_root) if net_map.get(n, n) == net}
+        if sum(1 for name in kept if name in old) < 2:
+            continue  # no two pads that could have come apart
+        was = net_groups.renamed(net_groups.groups_of(before_root, {n: count0[n] for n in old}, refill=src), net_map)[net]
+        now = net_groups.groups_of(fresh, {net: count1[net]}, refill=new)[net]
+        if count1[net] <= was.links and not was.foreign and not now.foreign and was.content == now.content:
+            continue  # the same copper as before
+        splits, why = net_groups.split_pads(was, now, skip)
+        if why:
+            return (f"net {net!r}: whether its pads stayed joined cannot be told: {why}",
+                    f"DRC unconnected {net}", was.links, now.links)
+        for parts, held in splits:
+            refs = sorted({label.split(" pad ")[0] for label in held}, key=_natural_key)
+            if refs and set(refs) <= accepted:
+                losses.append({"net": net, "no_longer_joined": parts, "was_joined_through": held})
+                continue
+            apart = " and ".join(", ".join(part) for part in parts)
+            through = f" (they were joined in a group that held {', '.join(held)})" if held else ""
+            hint = f"; propose again with accept_broken_by={refs} if that is meant" if refs and set(refs) <= swapped else ""
+            return (f"net {net!r}: pads that were joined are not any more: {apart}{through}{hint}",
+                    f"DRC unconnected {net}", "joined", parts)
+    return None
+
+
+def _needs_routing(fresh: Any, report: dict, labels: dict[str, str], cleared: set[str]) -> list[dict]:
+    """Issue 822: every unconnected item KiCad reports on the revision on a net that has a pad of ``labels`` (added, swapped
+    or renetted) or that lost copper on purpose: the two ends as KiCad names them and the changed pads among them."""
+    net_of = _uuid_nets(fresh)
+    nets = {net_of[u] for u in labels if net_of.get(u)} | cleared
+    out = []
+    for v in report["unconnected_items"]:
+        uuids = _item_uuids(v)
+        on = sorted({net_of.get(u) for u in uuids} - {None})
+        if set(on) & nets:
+            out.append({"net": on[0], "pads": sorted({labels[u] for u in uuids if u in labels}),
+                        "ends": [str(i.get("description", "")) for i in v["items"]]})
+    return sorted(out, key=lambda r: (r["net"], r["pads"], r["ends"]))
+
+
+def _drc_without_pads(
+    board: Path, pad_uuids: set[str], out_dir: Path, timeout: float | None = None, removed: set[str] | None = None
+) -> tuple[dict, Any]:
     """kicad-cli DRC, and the parsed board it ran on, of a copy of ``board`` (saved through the write layer in ``out_dir``) whose pads in
-    ``pad_uuids`` have no net, so its unconnected items per net join only the other pads (issue 359)."""
+    ``pad_uuids`` have no net, so its unconnected items per net join only the other pads (issue 359); those in ``removed``
+    are not in the copy at all (issue 822)."""
+    removed = removed or set()
     root = _parse(board)
     for fp in root.children:
-        for pad in fp.children if fp.name == "footprint" else ():
+        if fp.name != "footprint":
+            continue
+        for pad in fp.children:
             uid = pad.find("uuid") if pad.name == "pad" else None
             if uid is not None and uid.values and str(uid.values[0]) in pad_uuids:
                 pad.children[:] = [c for c in pad.children if c.name != "net"]
+        fp.children[:] = [c for c in fp.children
+                          if c.is_atom or c.name != "pad" or raw_geometry.direct_uuid(c) not in removed]
     out_dir.mkdir()  # no project file: unconnected items do not depend on rules, and every severity is reported
     write_layer.save(root, out_dir / board.name)
     return kicad_cli.run_drc(out_dir / board.name, timeout=timeout), root
@@ -3269,6 +3489,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = problem or _swap_net_problem(tmp_pcb, {s["reference"] for s in state["plan"]["swaps"]})
     excluded: list[dict] = []
     unconnected: list[dict] = []
+    routing: list[dict] = []
     if not problem:
         added = {f["reference"] for f in state["plan"]["footprints"]}
         net_map = state["plan"].get("net_map", {})
@@ -3279,6 +3500,8 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
                 state["src"], tmp_pcb, fresh, added, renetted, net_map, parity=bool(state["plan"]["swaps"]),
                 timeout=state.get("timeout"),
                 cleared={c["net"] for c in state["plan"].get("conflicting_copper", [])}, unconnected=unconnected,
+                swapped={w["reference"] for w in state["plan"]["swaps"]}, accepted=state.get("accepted"), routing=routing,
+                gone=state.get("gone"),
             )
         except checkpoint.Failed:
             raise  # a list KiCad cut: incomplete, with its own reason
@@ -3289,7 +3512,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: {reason}", [checkpoint.mismatch(tmp_pcb.name, item, expected, actual)]
         )
-    return {"plan": state["plan"], "drc_excluded": excluded, "unconnected_after_removal": unconnected}
+    return {"plan": state["plan"], "drc_excluded": excluded, "unconnected_after_removal": unconnected, "needs_routing": routing}
 
 
 def _confirm_lists(plan: dict, detail: bool) -> dict:
@@ -3351,19 +3574,24 @@ def confirm_schematic_import(
         return built
     _PENDING.spend(revision_token)
     plan = built["plan"]
+    todo = built["needs_routing"]
+    unfinished = (f"NOT FINISHED: somebody has to route what needs_routing lists ({len(todo)} entries); " if todo else "")
     result = {
         "status": "imported",
         "apply_revision": built["apply_revision"],
         "output_pcb": str(out_dir / src.name),
         **_confirm_lists(plan, detail),
+        **output_detail.listing("needs_routing", todo, True),
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
             "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
             "their other properties changed only in value; the sheet name, sheet file and path of every footprint with a symbol equal the netlist (but those in sheet_values_kept), "
-            "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, no new unconnected item"
+            "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, and "
+            + ("the unconnected items and accepted losses that needs_routing lists" if todo else "no new unconnected item")
         ),
         "note": (
+            unfinished +
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
             "This is not a routing or done claim: only verify_board produces one."
         ),
