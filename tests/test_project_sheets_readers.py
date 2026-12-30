@@ -171,3 +171,9 @@ def _keys(value) -> list[str]:
 
 def _stable(answer: dict) -> str:
     return json.dumps({k: v for k, v in answer.items() if k != "revision_token"}, sort_keys=True)
+
+
+def test_the_hint_of_an_unresolved_library_finds_a_copy_on_a_further_sheet(root):
+    from boardproof import symbol_libs
+
+    assert "top2.kicad_sch" in symbol_libs.embedded_hint(root, ["Device:R"])

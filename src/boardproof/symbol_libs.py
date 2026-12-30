@@ -240,7 +240,7 @@ class _SheetUses:
 def _embedded_uses(sheet: Path, project: Path) -> tuple[list[_SheetUses], dict[Path, set[Path]]]:
     """The uses of ``sheet`` and of the sheet trees of the project's root sheets, and the files of each tree. A sheet or copy
     that cannot be read is left out."""
-    from boardproof import sheet_tree
+    from boardproof import sheet_tree, whole_sheets
 
     memo: dict[Path, Any] = {}
     files = [sheet.resolve()] if sheet.is_file() else []
@@ -248,7 +248,7 @@ def _embedded_uses(sheet: Path, project: Path) -> tuple[list[_SheetUses], dict[P
     for pro in sorted(project.glob("*.kicad_pro")):
         root = pro.with_suffix(".kicad_sch")
         if root.is_file():
-            trees[root] = set(sheet_tree.walk(root, memo).files)
+            trees[root] = set(whole_sheets.read_project(sheet_tree.walk(root, memo)).tree.files)  # further top-level sheets too (837)
             files += sorted(trees[root])
     out: list[_SheetUses] = []
     for file in dict.fromkeys(files):

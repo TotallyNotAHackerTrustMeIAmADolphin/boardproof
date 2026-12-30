@@ -24,25 +24,30 @@ WALKS = {"boardproof.sheet_tree.walk", "boardproof.sheet_tree.copy_as_kicad_read
 ASKS = "boardproof.whole_sheets.read_project"
 ASKS_FOR_A_WRITE = "boardproof.whole_sheets.further_top_sheets"
 # whole_sheets.problem asks whether sheets load, not what they hold: what a tool reaches only through it is no reading
-NOT_FOLLOWED = {"boardproof.whole_sheets.problem", "boardproof.whole_sheets._below"}
+# symbol_libs.embedded_hint only adds a hint to a refusal: that it reads the further sheets says nothing about its callers
+NOT_FOLLOWED = {"boardproof.whole_sheets.problem", "boardproof.whole_sheets._below", "boardproof.symbol_libs.embedded_hint"}
 
-# Entries of this kind are no claim that the tool is right: nobody has looked. They came out of this scan in issue 837,
-# whose task covers ten other tools. An entry goes away when its tool asks.
-_NOT_EXAMINED = "not examined for further top-level sheets (found by the scan of issue 837)"
+# Each entry was measured or read in issue 837. A reason says where the further sheets' content comes from, or how the
+# tool says that it does not have it.
+_GATE = "its verdict is verify_board's, whose netlist guard sees parts the root tree does not place and answers INCOMPLETE"
+_IMPORT = "compares kicad-cli's netlist, which holds the further sheets, with the root's tree and blocks by the reference"
+_ONE_SHEET = "writes or renders the one sheet it is given; a write's netlist comparison reads the further sheets (824, 831)"
+_REFUSES = "refuses a project with further top-level sheets by name"
 EXEMPT = {
-    # KiCad reads the whole project itself
-    "verify_board": "the gate: its netlist, ERC and DRC are kicad-cli's, which loads the further top-level sheets",
-    "sch_run_erc": "kicad-cli's ERC, which loads the further top-level sheets",
-    "compare_spice_netlist": "refuses a project with further top-level sheets (spice_compare._refuse_further_top_sheets)",
+    "verify_board": "the gate: its netlist count guard answers INCOMPLETE for parts of further sheets, never PASS",
+    **dict.fromkeys(("pin_rule_baseline",), "pins rules; the netlist behind its warnings is kicad-cli's"),
+    **dict.fromkeys(("confirm_board_rules", "confirm_input_preparation", "confirm_pour_step", "propose_via_reduction"), _GATE),
+    **dict.fromkeys(("propose_schematic_import", "confirm_schematic_import", "propose_orphan_footprint_removal",
+                     "confirm_orphan_footprint_removal", "propose_connector_pin_labels", "confirm_connector_pin_labels"), _IMPORT),
+    "export_manufacturing_package": "no BOM for such a project (the netlist holds parts the tree does not place), and says so",
+    "sch_run_erc": "kicad-cli's ERC, which loads the further sheets",
+    **dict.fromkeys(("compare_spice_netlist", "check_net_voltage_limits", "propose_rename_project", "confirm_rename_project"), _REFUSES),
+    "check_schematic_style": "names the further sheets as not read (sheet_style._other_roots)",
+    "list_assembly_variants": "answers incomplete and names the further sheets",
+    "propose_assembly_variants": "refuses DNP by the further sheets' names; a part that is on one is symbol_not_found (finding of 837)",
+    "compare_sheet_pins": "compares the sheet symbols of the one sheet it is given",
+    **dict.fromkeys(("create_sheets", "propose_move_region", "propose_label_stubs", "render_region"), _ONE_SHEET),
     "find_overlaps": "left out of issue 837: sheet_overlaps.py is changed by issue 813",
-    **dict.fromkeys((
-        "check_net_voltage_limits", "check_schematic_style", "compare_sheet_pins", "confirm_board_rules",
-        "confirm_connector_pin_labels", "confirm_input_preparation", "confirm_orphan_footprint_removal", "confirm_pour_step",
-        "confirm_rename_project", "confirm_schematic_import", "create_sheets", "derive_symbols", "export_manufacturing_package",
-        "list_assembly_variants", "pin_rule_baseline", "propose_assembly_variants", "propose_connector_pin_labels",
-        "propose_label_stubs", "propose_move_region", "propose_orphan_footprint_removal", "propose_rename_project",
-        "propose_schematic_import", "propose_via_reduction", "render_region",
-    ), _NOT_EXAMINED),
 }
 
 
