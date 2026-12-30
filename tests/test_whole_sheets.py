@@ -195,6 +195,8 @@ def test_who_may_say_it_asked_is_frozen():
     )
     assert found == [
         ("project_check.py", "_check_tree"),
+        ("schematic_import.py", "_load_netlist"),
+        ("schematic_import.py", "export_and_parse"),
         ("toolsets/schematic.py", "_netlist_census"),
         ("verify_board.py", "_netlist_count_problems"),
     ]

@@ -542,7 +542,8 @@ def test_a_sheet_that_does_not_load_on_its_own_is_incomplete_even_when_the_count
     project = kicad_demo("complex_hierarchy")
     _break_after_the_last_symbol(project / "ampli_ht.kicad_sch")
     # The count alone cannot see this fault: kicad-cli still lists all 68 parts, exit 0.
-    assert len(sheet_tree.netlist_components(project / "complex_hierarchy.kicad_sch")) == 68
+    with kicad_cli.sheets_asked_by_the_caller():  # kicad-cli's own reading, past the refusal of issue 821
+        assert len(sheet_tree.netlist_components(project / "complex_hierarchy.kicad_sch")) == 68
 
     result = _clean_gate(project / "complex_hierarchy.kicad_pcb")
 

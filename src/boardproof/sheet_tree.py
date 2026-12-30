@@ -387,7 +387,9 @@ class SheetsNotWhole(ValueError):
     """kicad-cli would leave out a sheet file below the sheet, or read another one than the tree names."""
 
 
-def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = None) -> tuple[Path, SheetTree]:
+def copy_as_kicad_reads(
+    sheet: Path, folder: Path, replacement: Path | None = None, parsed: dict[Path, Any] | None = None
+) -> tuple[Path, SheetTree]:
     """Copy ``sheet`` and every sheet file below it into ``folder``, each where kicad-cli looks for it from the copy, with
     ``replacement``'s text standing in for ``sheet``; returns the copy of ``sheet`` and its tree (issue 616).
 
@@ -398,7 +400,10 @@ def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = No
     whose file does not exist, holds no part to lose: it is no refusal and is listed in the tree's ``fileless``."""
     given, real = Path(os.path.abspath(sheet)), Path(sheet).resolve()
     top = given if given.resolve() == real else real
-    tree = walk(top, {real: _parse(replacement)} if replacement is not None else None, anywhere=True)
+    if replacement is not None:
+        parsed = {} if parsed is None else parsed
+        parsed[real] = _parse(replacement)
+    tree = walk(top, parsed, anywhere=True)
     without_file = {f[0] for f in tree.fileless}
     if unread := [p for p in tree.problems if p not in without_file]:
         raise SheetsNotWhole("; ".join(unread))

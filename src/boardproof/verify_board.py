@@ -966,7 +966,7 @@ def _netlist_count_problems(
             ]
         all_records = sheet_tree.placed_instances(tree)
         records = [r for r in all_records if r["on_board"] == "yes"]
-        unwhole = whole_sheets.problem(root_sheet)  # issue 821: reported below, beside what the count shows
+        unwhole = whole_sheets.problem(root_sheet, parsed=tree.parsed)  # issue 821: reported below, beside what the count shows
         with kicad_cli.sheets_asked_by_the_caller():
             components = sheet_tree.netlist_components(root_sheet, timeout)
         disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components], records=all_records)

@@ -84,12 +84,12 @@ def whole_sheets_first(sch_path: str | Path) -> Iterator[None]:
         _ASKED_BY_THE_CALLER.reset(token)
 
 
-def require_whole_sheets(sch_path: str | Path) -> None:
+def require_whole_sheets(sch_path: str | Path, parsed: dict | None = None) -> None:
     """Raise ``SheetsNotWholeError`` when kicad-cli would leave a sheet of the project of ``sch_path`` out of its
     answer: it does so with exit 0 (issue 821, ``whole_sheets``)."""
     from boardproof import whole_sheets  # it uses modules that import this one
 
-    why = whole_sheets.problem(sch_path)
+    why = whole_sheets.problem(sch_path, parsed=parsed)
     if why:
         raise SheetsNotWholeError(
             f"sheets not whole: kicad-cli was not run, because it leaves out a sheet it cannot read without saying so: {why}"
