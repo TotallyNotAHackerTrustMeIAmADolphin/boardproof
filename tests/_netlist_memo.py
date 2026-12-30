@@ -240,6 +240,7 @@ def export_netlist(sch_path, out_path, timeout=None):
     key = None if timeout is not None else key_for(Path(sch_path), Path(out_path), "kicad_cli")
     out = Path(out_path)
     if key in _cache:  # issue 821: a replay asks what the real export asks, or an answer would depend on the calls before it
+        out.unlink(missing_ok=True)  # as the real export: a refused call leaves no earlier netlist behind
         with kicad_cli.whole_sheets_first(sch_path):
             _lookup(key, Path(sch_path), out, "kicad_cli")
         return out
