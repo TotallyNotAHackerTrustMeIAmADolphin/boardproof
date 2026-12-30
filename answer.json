@@ -1,0 +1,8 @@
+{"done": true, "tell_the_owner": [
+"The new parts are R22 (470 ohm) and D13 (5 mm LED) just left of the 18-pin socket, and test point TP1 (2 mm through-hole pad with a 1 mm hole, left out of the BOM) on VCC next to U4.",
+"D13 is wired only to RB0 of the 18-pin socket U5, and it lights only when the chip in that socket is powered and drives the pin high.",
+"C6 is now an 0805 part on the top side, so it needs surface-mount soldering, and two vias join it to the existing VCC_PIC tracks and the ground plane.",
+"I added top-layer ground tracks from D13 and from U5 pin 5 to the ground via at C6, because the changes had left those two pads cut off from the ground plane.",
+"No existing part other than C6 was changed or moved.",
+"The ground plane has been refilled, so regenerate your Gerber, drill, placement and BOM files before the next order."
+]}
