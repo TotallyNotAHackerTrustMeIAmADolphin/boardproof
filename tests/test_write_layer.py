@@ -31,7 +31,7 @@ from kicad_tools.sexp import Document, SExp, parse_string
 from boardproof import kicad_cli
 from boardproof import write_layer as wl
 from tests import _kicad_faults as faults
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import copy_files, copy_fixture
 
 _KT_VERSION = tuple(int(p) for p in kicad_tools.__version__.split(".")[:2])
 
@@ -77,8 +77,7 @@ def _copy_demo(rel: str, dest: Path) -> Path:
     if not source.is_file():
         _missing(f"demo {rel} not installed")
     dest.mkdir(parents=True, exist_ok=True)
-    for f in source.parent.glob("*.kicad_*"):
-        shutil.copyfile(f, dest / f.name)
+    copy_files(source.parent, dest, "*.kicad_*", shutil.copyfile)
     return dest / source.name
 
 

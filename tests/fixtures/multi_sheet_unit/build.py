@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import schematic_import, sheet_authoring
 from boardproof.toolsets import schematic
 from boardproof.toolsets.project import _project_create
+from tests._fixture_copy import copy_files
 from tests.test_verify_board_netlist_guard import _hierarchical_pass_board
 
 HERE = Path(__file__).resolve().parent
@@ -46,9 +47,8 @@ def main() -> None:
                  "footprint": FOOTPRINTS[ref]} for i, (ref, unit) in enumerate(units)]))
         proposal = _ok(schematic_import.propose_schematic_import(pcb, output_dir=tmp / "out"), "proposed")
         _ok(schematic_import.confirm_schematic_import(pcb, proposal["revision_token"]), "imported")
-        for path in (tmp / "out").iterdir():
-            if path.name.startswith("verify_pass_base.kicad_") or path.suffix == ".kicad_sch":
-                shutil.copy(path, HERE / path.name)
+        for pattern in ("verify_pass_base.kicad_*", "*.kicad_sch"):
+            copy_files(tmp / "out", HERE, pattern, shutil.copy)
 
 
 if __name__ == "__main__":

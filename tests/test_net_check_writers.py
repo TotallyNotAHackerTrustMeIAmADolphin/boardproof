@@ -21,7 +21,7 @@ from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_ste
 from boardproof import checkpoint
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import copy_files, copy_fixture
 from tests.test_net_propagation import _base, _first_segment, _stub_kicad
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
@@ -43,9 +43,7 @@ def _move_first_segment(root) -> str:
 def _revision(src: Path, status: str) -> dict:
     out = src.parent / "rev" / src.name
     out.parent.mkdir()
-    for f in src.parent.iterdir():
-        if f.is_file():
-            shutil.copy(f, out.parent / f.name)
+    copy_files(src.parent, out.parent, copy_function=shutil.copy)
     root = write_layer.load(out)
     _move_first_segment(root)
     write_layer.save(root, out)
@@ -190,9 +188,7 @@ def _zone_change(tmp_path: Path) -> tuple:
     before = write_layer.load(src)
     out = src.parent / "rev" / src.name
     out.parent.mkdir()
-    for f in src.parent.iterdir():
-        if f.is_file():
-            shutil.copy(f, out.parent / f.name)
+    copy_files(src.parent, out.parent, copy_function=shutil.copy)
     root = write_layer.load(out)
     root.children.remove(next(n for n in root.children if getattr(n, "name", None) == "zone"))
     write_layer.save(root, out)

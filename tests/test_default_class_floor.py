@@ -24,6 +24,7 @@ from boardproof import board_rules, kicad_cli, pour_step, rung_backends, via_red
 from boardproof import verify_board as gate
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing
+from tests._fixture_copy import copy_files
 from tests.test_track_jogs import board as led_board
 from tests.test_track_jogs import seg, via
 from tests.test_verify_board_project_form import _set
@@ -99,8 +100,7 @@ def _spied(monkeypatch: pytest.MonkeyPatch, keep: Path) -> dict[str, Any]:
         seen["given"] = (args[args.index("--clearance") + 1], nets and json.loads(nets.read_text(encoding="utf-8")))
         result = real(script, args, **kwargs)
         keep.mkdir()
-        for file in Path(kwargs["output_pcb"]).parent.glob("*.kicad_p*"):
-            shutil.copy(file, keep / file.name)
+        copy_files(Path(kwargs["output_pcb"]).parent, keep, "*.kicad_p*", shutil.copy)
         return result
 
     monkeypatch.setattr(krt, "run_router_script", run)

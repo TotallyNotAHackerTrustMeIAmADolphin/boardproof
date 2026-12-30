@@ -48,7 +48,7 @@ import re
 import sys
 import tomllib
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -2617,6 +2617,262 @@ def test_tests_copy_fixture_folders_only_through_copy_fixture() -> None:
     assert _scan_text(FixtureCopyScanner, "def f(a, b):\n    shutil.copytree(a, b)\n    shutil.copy(a, b)\n") == [
         ("f", "shutil.copytree")
     ]
+
+
+_COPIES = frozenset({"shutil.copy", "shutil.copy2", "shutil.copyfile"})
+_KEEPS = frozenset({"sorted", "list", "tuple", "set", "frozenset", "reversed", "enumerate", "zip"})
+_GROWS = frozenset({"append", "extend", "insert", "add", "update", "setdefault"})
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _names(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _loop_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of a module, function or class, without those of the functions and classes inside it."""
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _loop_bindings(scope: ast.AST) -> dict[str, list[ast.expr | None]]:
+    """name -> the values it is given in this scope; None for a binding or a growth whose value is not read."""
+    found: dict[str, list[ast.expr | None]] = {}
+    read: set[ast.AST] = set()
+
+    def bind(name: str, value: ast.expr | None) -> None:
+        found.setdefault(name, []).append(value)
+
+    for node in _loop_nodes(scope):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    bind(target.id, node.value)
+                    read.add(target)
+    for node in _loop_nodes(scope):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) and node not in read:
+            bind(node.id, None)
+        elif isinstance(node, ast.arg):
+            bind(node.arg, None)
+        elif isinstance(node, ast.alias):
+            bind((node.asname or node.name).split(".")[0], None)
+        elif isinstance(node, ast.Attribute) and node.attr in _GROWS and isinstance(node.value, ast.Name):
+            bind(node.value.id, None)
+        elif isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name):
+            bind(node.value.id, None)
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for arg in ast.walk(scope.args):
+            if isinstance(arg, ast.arg):
+                bind(arg.arg, None)
+    return found
+
+
+def _may_match_a_lock(pattern: ast.expr) -> bool:
+    """False only when no name ``~*.lck`` can match: the text before the first or after the last wildcard rules it out."""
+    if isinstance(pattern, ast.Constant) and isinstance(pattern.value, str):
+        parts: list[str | None] = [pattern.value]
+    elif isinstance(pattern, ast.JoinedStr):
+        parts = [v.value if isinstance(v, ast.Constant) else None for v in pattern.values]
+    else:
+        return True
+    head = (parts[0] or "").rsplit("/", 1)[-1]
+    tail = (parts[-1] or "").rsplit("/", 1)[-1]
+    head = re.split(r"[*?\[]", head)[0]
+    tail = re.split(r"[*?\]]", tail)[-1]
+    starts = not head or head.startswith("~")
+    ends = ".lck".endswith(tail) or tail.endswith(".lck")
+    return starts and ends
+
+
+class LoopCopyScanner(_Scanner):
+    """Issue 817: a copy, in a loop or comprehension of tests/, of what the loop names, unless the loop's iterable is proven
+    to hold named files only: a literal tuple, list, set or dict, ``range``, a name given only such values here or at module
+    level, or a glob whose pattern cannot match a lock name. A folder listing, a parameter, an imported name and a call of
+    any other function are not proven. A copy is ``shutil.copy``, ``copy2`` or ``copyfile`` (also under another name, or
+    in a function of a test module that hands its own parameter to one as the source), passed to ``map``, or ``write_bytes`` / ``write_text``
+    of what was read from what the loop names into another path. Not seen: ``getattr`` with a computed name, ``exec`` and
+    dunder access; a copy function that arrives as a parameter, from ``functools.partial``, as a method or through a
+    module attribute of another test module; ``Path.copy``, a copy by another process, a ``while`` loop or ``next`` by
+    hand; a move or rename; a name changed through a second name or by the function it is passed to."""
+
+    root = "tests"
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self.tables: list[dict[str, list[ast.expr | None]]] = []
+        self.stdlib = _stdlib_aliases(node)
+        self.copiers = self._copiers(node)
+        self.enter(node)
+        self.generic_visit(node)
+        self.leave()
+
+    def enter(self, node: ast.AST) -> None:
+        self.tables.append(_loop_bindings(node))
+
+    def leave(self) -> None:
+        self.tables.pop()
+
+    def _copiers(self, tree: ast.Module) -> set[str]:
+        """The local names that copy a file: other names of the shutil copies, and test functions whose first parameter is
+        the source of one."""
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                other = self.modules.get(node.module.removeprefix("tests.").replace(".", "/") + ".py")
+                if other is not None and other is not tree:
+                    theirs = self._copiers(ast.Module(body=[n for n in other.body if not isinstance(n, ast.ImportFrom)], type_ignores=[]))
+                    found |= {a.asname or a.name for a in node.names if a.name in theirs}
+        while True:
+            before = len(found)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and (self.canon(node.value) in _COPIES or _dotted(node.value) in found):
+                    found |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    first = [a.arg for a in [*node.args.posonlyargs, *node.args.args][:1]]
+                    if any(isinstance(c, ast.Call) and (self.canon(c.func) in _COPIES or _dotted(c.func) in found)
+                           and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id in first for c in ast.walk(node)):
+                        found.add(node.name)
+            if len(found) == before:
+                return found
+
+    def _named(self, node: ast.expr, seen: frozenset[str] = frozenset()) -> bool:
+        """Whether the iterable is proven to hold named files only."""
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return all(self._named(e.value, seen) for e in node.elts if isinstance(e, ast.Starred))
+        if isinstance(node, ast.Dict):
+            return all(k is not None for k in node.keys)
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.BinOp):
+            return self._named(node.left, seen) and self._named(node.right, seen)
+        if isinstance(node, ast.IfExp):
+            return self._named(node.body, seen) and self._named(node.orelse, seen)
+        if isinstance(node, ast.Name):
+            values = next((t[node.id] for t in reversed(self.tables) if node.id in t), [None])
+            return node.id in seen or all(v is not None and self._named(v, seen | {node.id}) for v in values)
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and (func.id == "range" or func.id in _KEEPS):
+                return func.id == "range" or all(self._named(a, seen) for a in node.args)
+            if isinstance(func, ast.Attribute) and func.attr in ("items", "keys", "values"):
+                return self._named(func.value, seen)
+            if isinstance(func, ast.Attribute) and func.attr in ("glob", "rglob", "iglob") and node.args:
+                return not _may_match_a_lock(node.args[0])
+        return False
+
+    def _copy_of(self, call: ast.Call, taint: set[str], read: set[str]) -> bool:
+        if self.canon(call.func) in _COPIES or _dotted(call.func) in self.copiers:
+            source = call.args[:1] or [k.value for k in call.keywords if k.arg == "src"]
+            return any(_names(a) & taint for a in source)
+        if isinstance(call.func, ast.Attribute) and call.func.attr in ("write_bytes", "write_text") and call.args:
+            data = call.args[0]
+            reads = [c.func.value for c in ast.walk(data)
+                     if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in ("read_bytes", "read_text")]
+            target = ast.dump(call.func.value)
+            return any(_names(r) & taint and ast.dump(r) != target for r in reads) or bool(_names(data) & read)
+        return False
+
+    def _loop(self, target: ast.expr, iterable: ast.expr, body: list[ast.AST]) -> None:
+        if self._named(iterable):
+            return
+        taint, read = _names(target), set()
+        assigns = [n for part in body for n in ast.walk(part) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr))]
+        for _ in assigns:
+            for node in assigns:
+                if node.value is not None and _names(node.value) & taint:
+                    names = set().union(*map(_names, node.targets if isinstance(node, ast.Assign) else [node.target]))
+                    taint |= names
+                    if ".read_bytes()" in ast.unparse(node.value) or ".read_text(" in ast.unparse(node.value):
+                        read |= names
+        for part in body:
+            for node in ast.walk(part):
+                if isinstance(node, ast.Call) and self._copy_of(node, taint, read):
+                    self.hit(node, "copy in a loop")
+
+    def visit_For(self, node: ast.For) -> None:
+        self._loop(node.target, node.iter, node.body)
+        self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
+
+    def _comprehension(self, node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp) -> None:
+        for generator in node.generators:
+            self._loop(generator.target, generator.iter, [node])
+        self.generic_visit(node)
+
+    visit_ListComp = visit_SetComp = visit_GeneratorExp = visit_DictComp = _comprehension
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if (_dotted(node.func).rsplit(".", 1)[-1] == "map" and len(node.args) > 1
+                and (self.canon(node.args[0]) in _COPIES or _dotted(node.args[0]) in self.copiers)
+                and not self._named(node.args[1])):
+            self.hit(node, "copy in a loop")
+        self.generic_visit(node)
+
+
+# (file, function, code) of the copies the scan cannot prove to be of named files; each is read by hand.
+NAMED_LOOP_COPIES = {
+    ("_cli_replay.py", "_restore", "target.write_bytes(data)"): "writes the recorded outputs of one run, file by file",
+    ("test_set_paper.py", "test_one_call_changes_the_paper_of_several_sheets_and_nothing_else", "_upgrade_ok(f, tmp_path)"):
+        "the three sheets the test wrote itself, each to a new scratch file",
+}
+
+
+def test_tests_do_not_copy_the_files_of_a_folder_one_by_one() -> None:
+    sites = {(s.file, s.function, s.code): s for s in scan(LoopCopyScanner, _test_modules())}
+    stale = sorted(set(NAMED_LOOP_COPIES) - set(sites))
+    assert not stale, f"NAMED_LOOP_COPIES lists sites that are gone: {stale}"
+    found = [site for key, site in sites.items() if key not in NAMED_LOOP_COPIES]
+    assert not found, (
+        "Issue 817: a loop copies files that are not proven to be named ones, so it can carry a stray KiCad lock "
+        "(~*.lck) along. Use tests._fixture_copy.copy_files (the files of one folder) or copy_fixture instead:\n  "
+        + "\n  ".join(s.where() for s in found))
+
+
+@pytest.mark.parametrize("body", [
+    "for f in src.iterdir():\n        if f.is_file():\n            shutil.copy2(f, dst / f.name)",
+    "files = sorted(src.glob('*.kicad_*'))\n    for f in files:\n        shutil.copyfile(f, dst / f.name)",
+    "for name in os.listdir(src):\n        path = src / name\n        (dst / name).write_bytes(path.read_bytes())",
+    "for f in helper(src):\n        data = f.read_text()\n        (dst / f.name).write_text(data)",
+    "[shutil.copy(f, dst) for f in src.rglob('*')]",
+    "list(map(shutil.copy, src.iterdir(), dst))",
+    "cp = shutil.copy2\n    for f in src.iterdir():\n        cp(f, dst)",
+    "for f in src.iterdir():\n        one(f, dst)",
+    "names = []\n    names.extend(src.iterdir())\n    for f in names:\n        shutil.copy(f, dst)",
+])
+def test_loop_copy_scanner_finds_a_copy_of_each_file(body: str) -> None:
+    text = f"import os, shutil\ndef one(a, b):\n    shutil.copy(a, b)\ndef f(src, dst):\n    {body}\n"
+    assert [s for s in _scan_text(LoopCopyScanner, text) if s[0] == "f"] == [("f", "copy in a loop")]
+
+
+def test_loop_copy_scanner_passes_named_files_only() -> None:
+    text = """
+import shutil
+OWN = ("a", "b")
+def f(src, dst, dirs, edits):
+    for suffix in (".kicad_pro", ".kicad_pcb"):
+        shutil.copy(src.with_suffix(suffix), dst)
+    for name in OWN:
+        shutil.copy(src / name, dst)
+    for i in range(3):
+        shutil.copy(src, dst / str(i))
+    for name, one in {"a": src}.items():
+        shutil.copy(one, dst / name)
+    for f in src.glob("board.*"):
+        shutil.copy(f, dst)
+    for f in src.glob("*.kicad_sch"):
+        shutil.copy(f, dst)
+    for d in dirs:
+        shutil.copy(src, d)
+    for path in edits:
+        path.write_text(path.read_text().replace("a", "b"))
+    for d in src.iterdir():
+        (dst / d.name).write_text("x")
+"""
+    assert _scan_text(LoopCopyScanner, text) == []
 
 
 def test_test_kicad_write_scanner_catches_kicad_targets_and_payloads() -> None:
