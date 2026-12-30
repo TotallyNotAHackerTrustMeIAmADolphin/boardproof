@@ -56,12 +56,12 @@ list_package_types	ok or a list	nothing: partial, no_results and sheet_problems	
 list_part_filters	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 list_sourcing_providers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 lookup_jlcpcb_part_tiers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
-pcb_check_collisions	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+pcb_check_collisions	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent; incomplete when the board has no readable area for the edge rules	tool text
 pcb_check_manufacturability	matches or meets_fab_floor true	nothing: each board's checks_off names the ignored or lowered DRC check of each compared value	code
-pcb_check_placement	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+pcb_check_placement	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent; incomplete when the board has no readable area for the edge rules	tool text
 pcb_get_design_rules	rules listed	nothing: no verdict word	tool text
 pcb_run_drc	status complete, violation_count 0	nothing: lowered_checks, off_by_default, excluded counts, shorts_not_ruled_out (782)	measured
-pcb_validate_proposed_placements	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
+pcb_validate_proposed_placements	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent; incomplete when the board has no readable area for the edge rules	tool text
 project_open	data or a picture	nothing: no verdict word	tool text
 propose_add_or_merge_zones	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_adopt_parts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
