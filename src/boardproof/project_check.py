@@ -219,7 +219,7 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
                 continue
             spelled = Path(os.path.normpath(base / rest))
             if os.path.normcase(source) != os.path.normcase(spelled) or os.path.islink(spelled):  # a link in the row itself
-                problems.append(f"{table}: {uri} is or passes through a link; not copied")  # under the target's name it is not found (issue 818)
+                problems.append(f"{table}: {uri} is a link or lies behind one; not copied")  # under the target's name it is not found (issue 818)
                 continue
             if not source.exists():
                 continue  # the real folder lacks it too: ERC reports the same on the copy
