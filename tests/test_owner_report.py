@@ -249,7 +249,7 @@ def test_very_many_findings_are_counted_and_the_size_limit_cuts_nothing_of_the_l
               "incomplete_reasons": [f"reason {n} " + "y" * 400 for n in range(50)], own_warnings.KEY: {"kinds": []}}
     said = owner_report.section(owner_report.gate_entries(result))
     assert said["count"] < 20 and all(len(e) <= owner_report.MAX_SENTENCE for e in said["entries"]), said["count"]
-    assert "500 connection(s)" in _text(said) and "and 497 more (in unconnected)" in _text(said)
+    assert "500 connection(s)" in _text(said) and "and 497 more: " in _text(said)
     assert "22 further kind(s)" in _text(said) and "5000 track or via item(s)" in _text(said)
     complete = {"verdict": "FAIL", "tell_the_owner": said, "violations": result["violations"]}
     answer = output_detail.limited(complete, project=tmp_path)
@@ -266,7 +266,7 @@ def test_a_new_kind_of_the_table_reaches_the_list_and_a_cosmetic_one_does_not(mo
     result = {"runs": 1, "parity": {"status": "required"}, "lowered_checks": [], "rule_loosening": {"status": "none_found"},
               "under_width": {"status": "checked", "items": []}, own_warnings.KEY: {"kinds": rows}}
     said = owner_report.section(owner_report.gate_entries(result))
-    assert said["count"] == 1 and "open_hole" in _one(said, "solder runs into the hole", "net N on F.Cu")
+    assert said["count"] == 1 and "open hole" in _one(said, "solder runs into the hole", "net N on F.Cu")
     rows[1] = {"kind": "tidy", "status": "not_read", "reason": "boom", "tool": "t"}
     _one(owner_report.section(owner_report.gate_entries(result)), "tidy", "did not run", "boom")
 
