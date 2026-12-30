@@ -1,0 +1,55 @@
+{
+  "group": "C",
+  "n": 2,
+  "trial": false,
+  "kit_commit": "aa6e7f1d221d4264df6f38e031d80f2e57d672ea",
+  "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+  "key_commit": "7796f1ce3a534a7fb17bb84273e393b75676b49e",
+  "started": "2026-12-30T13:48:48Z",
+  "wall_seconds": 472.8,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "certificates_ok": true,
+  "limit_s": 1800,
+  "scored": true,
+  "cost_usd": 1.1653862,
+  "turns": 37,
+  "tokens_in": 1945295,
+  "tokens_out": 30312,
+  "calls": {
+    "Bash": 16,
+    "Read": 4,
+    "Skill": 1,
+    "ToolSearch": 4,
+    "mcp__plugin_boardproof_boardproof__check_symbol_pins_vs_pads": 1,
+    "mcp__plugin_boardproof_boardproof__export_manufacturing_package": 1,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 3,
+    "mcp__plugin_boardproof_boardproof__lookup_jlcpcb_part_tiers": 1,
+    "mcp__plugin_boardproof_boardproof__pcb_check_manufacturability": 1,
+    "mcp__plugin_boardproof_boardproof__run_pre_order_check": 2,
+    "mcp__plugin_boardproof_boardproof__search_parts": 1
+  },
+  "report_tools": [
+    [
+      "run_pre_order_check",
+      "ok"
+    ],
+    [
+      "run_pre_order_check",
+      "ok"
+    ],
+    [
+      "export_manufacturing_package",
+      "ok"
+    ]
+  ]
+}

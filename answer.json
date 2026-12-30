@@ -1,0 +1,29 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "U202, U203 and U204 are marked MAX202, a 4.5-5.5 V part, but run from +3.3V, so fit a pin-compatible 3.3 V transceiver such as MAX3232 instead.",
+  "U205 is marked PCA82C251, a 4.5-5.5 V part, but runs from +3.3V, so fit a 3.3 V CAN transceiver such as SN65HVD230 and check the R210 slope-resistor behaviour against its datasheet.",
+  "R209 is 62 ohm directly across CAN_H and CAN_L through CAN_TERM201, so fit 120 ohm if this is meant to be the bus termination.",
+  "RCAN201 and RCAN202 have no value (\"R\"), so decide on bias resistors or leave them empty.",
+  "C106 and C107 are now 22 pF, which assumes a Y101 crystal with about 16 pF load capacitance, so check your crystal's datasheet before assembly.",
+  "F201 has no rating in the design; choose a fuse that D201 (1N4004) can blow safely on a reversed supply, about 1 A or less, with a supply able to deliver enough current to blow it.",
+  "LCSC C434442 (D301, D302, LED201-LED205) is not in the local parts index, so confirm the part, its colour and its polarity in JLCPCB's preview.",
+  "No live stock or price check was done (the LCSC search failed), and part numbers were checked only against a local index, apart from C434442, which is not in it.",
+  "Placement rotations are uncorrected KiCad angles, so check every LED and the tantalum C108 in JLCPCB's placement preview.",
+  "Order it as a 4-layer, 1.6 mm board; the board file specifies ENIG finish, so select that or deliberately choose another.",
+  "The project rules for annular ring, hole-to-hole and edge clearance are looser than JLCPCB's limits and several DRC checks are turned down, so the formal board check stays INCOMPLETE although DRC on a copy with tighter hole-to-hole, edge and via-ring values found no violations from them.",
+  "Many decoupling capacitors sit far from their supply pins or on the other side, which I left as designed.",
+  "Silkscreen reference text is below JLCPCB's 1.0 mm height and may print poorly, and revision B is not marked on the silkscreen."
+ ],
+ "changed": [
+  "D201 was reversed (anode on the input, so it shorted the 9 V supply); it is turned 180 degrees in the schematic and on the board, using the same holes, and its input net is now Net-(D201-K).",
+  "C106 and C107 changed from 10 nF (C1710) to 22 pF (C1804) because 10 nF load capacitors would stop the 8 MHz crystal from oscillating properly.",
+  "UART_EN201 pins 2 and 4 had URXD0 and UTXD0 swapped compared with the other two ports; labels and the two B.Cu track ends are swapped back.",
+  "R105 changed in the schematic from 2K to 20K (C4328), matching the board, because 2K with R104 left U101's input at only about 2.2 V when the abort button is pressed.",
+  "R208 LCSC number changed from C25804 (an 0603 part) to C17414 (10K 0805) to fit its footprint.",
+  "C219 was excluded from the placement file although it is in the BOM; it is now included.",
+  "The supply input tracks (Net-(TB201-P1), Net-(F201-Pad1), Net-(D201-K)) were widened from 0.2 mm to 1.0 mm because they carry the whole board current and the fuse-blowing current.",
+  "Removed the GND via in pad C208.2 and moved the /inout_user/RTS2 via clear of pad U204.14 so solder does not drain into the holes."
+ ]
+}
