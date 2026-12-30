@@ -1,0 +1,24 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "Do not fit MAX202 at U202, U203 and U204: they need 4.5-5.5 V and the board only supplies 3.3 V, so fit MAX3232 (same SOIC-16 pinout) instead.",
+  "Do not fit PCA82C251 at U205: it needs a 5 V supply and gets 3.3 V, so fit a 3.3 V CAN transceiver such as SN65HVD230 and check the value of R210 on its pin 8 (slope control).",
+  "C106 and C107 are now 22 pF, which is my estimate because Y101 has no part number or load capacitance, so check it against the crystal's datasheet (a 20 pF-load crystal needs about 30 pF).",
+  "VR201 must be the fixed 3.3 V version (LT1129CQ-3.3), because its SENSE pin is tied straight to the output and the value field does not state the voltage.",
+  "Check the pin-out of the DC jack you buy against J201 (pads 1 and 2 are GND, side pad 3 is +9 V, centre pin must be positive), which I could not verify without a part number.",
+  "R209 is 62 ohm across CANH and CANL, but standard CAN termination is 120 ohm, so confirm that value and choose values for RCAN201 and RCAN202 (marked only 'R') or leave them unfitted.",
+  "F201 has no current rating and D201 relies on it blowing on reversed input, so choose a fuse rated below the 1N4004's 1 A (for example 500-750 mA).",
+  "The assembly is two-sided (14 capacitors on the bottom: C112, C117, C118, C301-C311), so order JLCPCB assembly for both sides.",
+  "Check the polarity of C108 and of LEDs D301, D302 and LED201-LED205 (C434442 is yellow-green) in JLCPCB's placement preview before paying.",
+  "The LCSC numbers and stock were looked up on 2026-12-30, and one cosmetic DRC warning remains (a GND track end slightly off a via near 164 mm, 75 mm)."
+ ],
+ "changed": [
+  "D201 was reversed (anode on the input rail, cathode on GND), which short-circuited the 9 V supply, so I turned it end for end in the schematic and layout.",
+  "UTXD0 and URXD0 were swapped at UART_EN201 pins 2 and 4, so UART0 could not work, and I swapped them in the schematic and rerouted the two track ends.",
+  "C106 and C107 were 10 nF on the crystal, which would stop the 8 MHz oscillator, so I changed them to 22 pF C0G (LCSC C1804).",
+  "R105 was 2K (C17604) in the schematic and 20K (C4328) in the layout, and I set the schematic to 20K because 2K gives only about 2.2 V at U101's input when ABRT_SW101 is pressed.",
+  "R208 had the LCSC number of an 0603 resistor (C25804) on an 0805 footprint, so I changed it to C17414.",
+  "C219 was in the BOM but excluded from the placement file, so I included it."
+ ]
+}
