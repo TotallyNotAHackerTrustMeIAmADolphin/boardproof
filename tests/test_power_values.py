@@ -318,3 +318,14 @@ def test_further_top_level_sheets_that_are_not_known_are_said_to_be_so(tmp_path,
     child = _child(a, tools, "sub.kicad_sch")
     _name_tops(a, "a.kicad_sch", "folder/b.kicad_sch")
     assert _flag(child, tools)["power"][0]["sheets_read"] == "a.kicad_sch as root; further top-level sheets not known"
+
+
+def test_a_missing_sheet_below_a_further_top_level_sheet_leaves_that_sheet_read(tmp_path, tools):
+    """Only a flag reaches the row there: a power symbol with a reference of its own is refused on such a project."""
+    a, b = _two_tops(tmp_path, tools, own_project=True)
+    below = _child(b, tools, "below.kicad_sch")
+    assert tools["add_labels"](str(b), [_power(152.4, 101.6, text="power:PWR_FLAG", value="FB")])["status"] == "ok"
+    below.unlink()
+    b.with_suffix(".kicad_pro").unlink()  # b had one only so that the sheet symbol could be added
+    row = _flag(a, tools)["power"][0]
+    assert row["other_values"] == {"FB": 1} and "sheets_read" not in row, row
