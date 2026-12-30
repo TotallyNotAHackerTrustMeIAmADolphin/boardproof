@@ -31,7 +31,9 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False) -> str | 
         for top in further_top_sheets(sheet):
             found = _below(top, without_file_is_whole)
             if found is None:  # the tree load-checks the sheets below a root, and this one is no root of the export
-                write_layer.parse_check(top, "sch", sub_sheets=False)
+                # ``sch upgrade`` takes only a .kicad_sch file; kicad-cli reads a top-level sheet of any name
+                shown = top if top.suffix == ".kicad_sch" else top.with_name(top.name + ".kicad_sch")
+                write_layer.parse_check(top, "sch", target=shown, sub_sheets=False)
             else:
                 return f"top-level sheet {top.name}: {found}"
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
@@ -50,7 +52,9 @@ def _below(sheet: Path, without_file_is_whole: bool) -> str | None:
 
 
 def further_top_sheets(sheet: Path) -> list[Path]:
-    """The top-level sheets other than ``sheet`` that its project file names; raises when that cannot be read."""
+    """The top-level sheets other than ``sheet`` that its project file names. Raises ``ValueError`` when it is not known
+    what KiCad reads: the project file cannot be read, a name has a folder or is one KiCad may rewrite, or the sheet is
+    a link or not a file."""
     project = sheet.with_suffix(".kicad_pro")
     if not os.path.lexists(project):
         return []

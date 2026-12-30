@@ -369,3 +369,13 @@ def test_a_top_level_sheet_kicad_may_read_as_another_file_is_refused(root, tmp_p
     assert "missing" not in result["reason"], result
     with pytest.raises(sheet_authoring.SheetAuthoringError, match="other.kicad_sch"):
         _copy(root, tmp_path / "copy")
+
+
+def test_a_top_level_sheet_of_another_ending_that_loads_is_not_called_unloadable(root, tmp_path):
+    other = root.parent / "other.bak"
+    shutil.copyfile(root.parent / CHILD, other)
+    _top_sheets(root, root.name, other.name)
+    kicad_cli.export_netlist(root, tmp_path / "n.net")
+    _unknown_token(other)
+    with pytest.raises(kicad_cli.SheetsNotWholeError, match="other.bak"):
+        kicad_cli.run_erc(root)

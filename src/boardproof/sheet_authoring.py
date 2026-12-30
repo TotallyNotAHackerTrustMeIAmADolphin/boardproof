@@ -575,7 +575,7 @@ def _sheets_to_copy(tree: sheet_tree.SheetTree, extra: list[Path]) -> set[tuple[
         return SheetAuthoringError("sheet_tree_incomplete", f"the project cannot be copied whole for a check: {why}; nothing was written",
                                    **tree.report())
 
-    trees = [(tree, Path())]
+    trees = [tree]
     try:
         tops = whole_sheets.further_top_sheets(tree.root)
     except ValueError as exc:
@@ -583,18 +583,18 @@ def _sheets_to_copy(tree: sheet_tree.SheetTree, extra: list[Path]) -> set[tuple[
     for top in tops:
         if not os.path.lexists(top):
             continue  # nothing to hold; kicad-cli reads none, and the copy's project file still names it
-        if not top.parent.resolve().is_relative_to(base):
-            raise refused(f"the top-level sheet {top.name} lies outside the project folder")
+        if top.parent.resolve() != base:  # a linked root: KiCad takes the top-level sheets beside the link
+            raise refused(f"the top-level sheet {top.name} does not lie in the folder of the root sheet's file")
         other = sheet_tree.walk(top)
         missing = {f[0] for f in other.fileless}
         if unread := [p for p in (*other.unfollowed, *other.problems) if p not in missing]:
             raise refused(f"top-level sheet {top.name}: " + "; ".join(unread))
-        trees.append((other, top.parent.resolve().relative_to(base)))
+        trees.append(other)
     found = {(e.resolve(), name) for e in extra for name in tree.copy_names(e.resolve())}
-    for one, folder in trees:
+    for one in trees:
         for file in one.files:
             for name in one.copy_names(file):
-                held = folder / name
+                held = Path(name)
                 for node in sheet_tree.parsed_sheet(one, file).find_children("sheet"):
                     child = sheet_tree.sheet_file_property(node)[0] or ""
                     if _leaves_folder(held.parent, child):
@@ -825,6 +825,15 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             raise SheetAuthoringError("invalid_spec", f"specs[{i}].name {plan['name']!r} is already used by a sheet in {parent.name}")
     write_layer.check_writable(parent_key, root, *(p["file"] for p in plans))
     write_layer.check_not_read_only(tree.named(parent_key), *(p["file"] for p in plans))  # the files this writes
+
+    for i, plan in enumerate(plans):  # issue 821: the name written below, read where the project names the parent
+        text = _sheet_file_text(plan["file"], parent_key.parent)
+        for held in tree.copy_names(parent_key):
+            if Path(os.path.normpath(tree.project_dir / Path(held).parent / text)).resolve() != plan["file"].resolve():
+                raise SheetAuthoringError(
+                    "write_not_verified", f"specs[{i}].file: the project reaches {parent.name} through a folder link, as {held}, and KiCad "
+                    f"reads '..' against that folder, so the sheet file '{text}' written there would not lead to {tree.rel(plan['file'])}; "
+                    "nothing was written", **tree.report())
 
     project = root.stem
     page = _next_page(tree)
