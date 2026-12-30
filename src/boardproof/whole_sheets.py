@@ -12,12 +12,13 @@ Whatever cannot be decided is a problem.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from boardproof import sheet_tree, write_layer
 
@@ -88,6 +89,106 @@ def _below(sheet: Path, without_file_is_whole: bool, parsed: dict[Path, Any] | N
             return str(exc) if cause is None or _cannot_load(cause) else NoAnswer(str(cause))
     # What is left of the tree's problems after that call is only the sheets without a file.
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
+
+
+class Project(NamedTuple):
+    """What a reader of a whole project reads (issue 837). ``tree``: the root's sheet tree joined with those of the further
+    top-level sheets (files and sheet uses of all of them; ``tree`` itself where there are none). ``read``: the names of
+    the further top-level sheets in it. ``not_read``: "name: why" of each one that is not, which a reader has to name."""
+
+    tree: sheet_tree.SheetTree
+    read: tuple[str, ...] = ()
+    not_read: tuple[str, ...] = ()
+
+    @property
+    def unread_reason(self) -> str:
+        return "top-level sheet(s) of the project not read: " + "; ".join(self.not_read) if self.not_read else ""
+
+    def keys(self) -> dict[str, list[str]]:
+        """The keys an answer gets; none for a project with one root."""
+        found = {"top_level_sheets_read": list(self.read), "top_level_sheets_not_read": list(self.not_read)}
+        return {key: value for key, value in found.items() if value}
+
+
+def read_project(tree: sheet_tree.SheetTree) -> Project:
+    """THE question of every tool that walks a project from its root: which further top-level sheets does the project file
+    name, and what do they hold. ``tree`` is the root's walk. Whatever cannot be read whole is in ``not_read``."""
+    try:
+        tops = further_top_sheets(tree.root)
+    except ValueError as exc:
+        return Project(tree, not_read=(str(exc),))
+    if tops and (why := _list_not_proven(tree)):  # how KiCad reads such a list is not proven: nothing of it is read
+        return Project(tree, not_read=tuple(f"{name}: {why}" for name in dict.fromkeys([*(top.name for top in tops), *why.about])))
+    read: list[Path] = []
+    trees: list[sheet_tree.SheetTree] = []
+    not_read: list[str] = []
+    for top in tops:
+        try:
+            if not top.is_file():
+                raise ValueError("there is no such file")
+            if top.parent.resolve() != tree.project_dir:
+                raise ValueError("it does not lie in the folder of the root sheet's file")
+            other = sheet_tree.walk(top, dict(tree.parsed))
+            if other.problems:
+                raise ValueError("; ".join(other.problems))
+            if sheet_tree.parsed_sheet(other, other.files[0]).find_children("symbol_instances"):
+                raise ValueError("it holds a KiCad 6 symbol_instances table, which is read for the root only")
+        except Exception as exc:  # noqa: BLE001 - whatever could not be read is named
+            not_read.append(f"{top.name}: {exc}")
+            continue
+        read.append(top)
+        trees.append(other)
+    if trees:
+        every = [tree, *trees]
+        files = tuple(dict.fromkeys(f for one in every for f in one.files))
+        reached = {tree.rel(f) for f in files}
+        tree = dataclasses.replace(
+            tree, files=files,
+            legacy_files=tuple(dict.fromkeys(f for one in every for f in one.legacy_files)),
+            uses=tuple(dict.fromkeys(u for one in every for u in one.uses)),
+            unreferenced=tuple(name for name in tree.unreferenced if name not in reached),
+            parsed={key: node for one in reversed(every) for key, node in one.parsed.items()},
+            links={key: link for one in reversed(every) for key, link in one.links.items()},
+            names={key: names for one in reversed(every) for key, names in one.names.items()},
+            unfollowed=tuple(dict.fromkeys(p for one in every for p in one.unfollowed)))
+    return Project(tree, tuple(top.name for top in read), tuple(not_read))
+
+
+class _Unproven(str):
+    """Why the list is not in the proven form. ``about``: a file to name beside the further sheets (the root, where its own
+    entry is wrong)."""
+
+    about: tuple[str, ...] = ()
+
+
+_NIL = "00000000-0000-0000-0000-000000000000"  # KiCad's own for the first sheet of a project it migrates: the sheet's uuid stays
+
+
+def _list_not_proven(tree: sheet_tree.SheetTree) -> _Unproven | None:
+    """The one form of ``top_level_sheets`` whose further sheets are read (issue 837): it names the root's file and each
+    further file, each exactly once, and each entry's uuid is that sheet's own or all zero. KiCad reads the root alone when
+    the list does not name it, and takes the instance paths of a sheet from its entry's uuid. Asked only where
+    ``further_top_sheets`` found one, so the project file reads."""
+    entries = json.loads(tree.root.with_suffix(".kicad_pro").read_bytes())["schematic"]["top_level_sheets"]
+    names = [str(entry["filename"]) for entry in entries]
+    if tree.root.name not in names:
+        return _Unproven(f"the project file does not name {tree.root.name} among its top-level sheets, so KiCad reads that sheet alone")
+    if twice := [name for name in names if names.count(name) > 1]:
+        return _Unproven(f"the project file names {twice[0]} more than once")
+    for entry in entries:
+        path = tree.root.with_name(str(entry["filename"]))
+        stated = str(entry.get("uuid")).lower()
+        if stated == _NIL or not path.is_file():  # a missing file is named on its own
+            continue
+        try:
+            own = sheet_tree._uuid(sheet_tree.parsed_sheet(tree, path.resolve()) if path.resolve() in tree.parsed else write_layer.load(path))  # noqa: SLF001
+        except Exception:  # noqa: BLE001 - a sheet that does not read is named on its own
+            continue
+        if not own or stated != own.lower():
+            why = _Unproven(f"the project file names {path.name} under a uuid other than the sheet's own, so KiCad may read other references for it")
+            why.about = (tree.root.name,) if path.name == tree.root.name else ()
+            return why
+    return None
 
 
 def further_top_sheets(sheet: Path) -> list[Path]:

@@ -1110,6 +1110,8 @@ def project_trees(tree: sheet_tree.SheetTree, changed: dict[Path, SExp] | None =
         one = sheet_tree.walk(top, {**tree.parsed, **changed})
         if unread := [p for p in one.problems if p not in {f[0] for f in one.fileless}]:
             raise Unverifiable(f"connectivity cannot be verified: top-level sheet {top.name}: " + "; ".join(unread))
+        if one.uses and one.uses[0] in trees[0].uses:  # ``tree`` is a reader's joined one (issue 837): never counted twice
+            continue
         trees.append(one)
     return trees
 
