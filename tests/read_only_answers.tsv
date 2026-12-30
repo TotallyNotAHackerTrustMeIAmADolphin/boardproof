@@ -6,7 +6,7 @@ check_decoupling_placement	none_found or all_checked_within_bound	nothing: skipp
 check_fab_rules	matches or meets_fab_floor true	a DRC check the project ignores or lowers is not named (follow-up)	tool text
 check_footprint_silk	none_found or equal	nothing: unreadable, unmeasured and not_checked make it incomplete	code
 check_ground_copper_paths	measured or all_checked_paths_ok	nothing: incomplete rows with reasons; unknown_references is a gap	code
-check_net_voltage_limits	none_found or equal	nothing: unknown pins, parts_not_in_netlist, refusals by name; the netlist holds every sheet	code
+check_net_voltage_limits	none_found or equal	nothing: unknown pins, parts_not_in_netlist, refusals by name; the netlist holds every sheet	measured
 check_passive_distance	none_found or all_checked_within_bound	nothing: not_measured, unknown_patterns, unknown_power_nets in coverage_gaps	code
 check_project	no_findings true	nothing: as sch_run_erc; false with a lowered check (782)	measured
 check_project_portability	status ok	nothing: not_checked names the global tables; a folder with no table is incomplete (836)	measured
@@ -16,7 +16,7 @@ check_symbol_flag_parity	none_found or equal	further top-level sheets the projec
 check_symbol_pins_vs_pads	none_found or equal	further top-level sheets the project file names are not read and not named (finding on 836)	measured
 check_testpoint_distances	none_found or all_checked_within_bound	nothing: refused names, unread copper, unknown rows	code
 check_vias_in_pads	none_found or findings_accepted	nothing: not_checked and coverage_gaps	code
-compare_board_revisions	none_found or equal	nothing: not_compared, unmatched, unreadable_items, coverage_complete	code
+compare_board_revisions	none_found or equal	nothing: not_compared, unmatched, unreadable_items, coverage_complete	measured
 compare_copper_width	measured or all_checked_paths_ok	nothing: unknown and not_calculated rows make it incomplete; unknown pads are refused	code
 compare_custom_rules	none_found or equal	nothing: parse problems make it incomplete; the baseline mode lists not_compared	code
 compare_drc_results	status none_found	nothing: lowered_checks of both runs (782)	code
@@ -32,10 +32,10 @@ diagnose_placement_congestion	no congestion listed	nothing: failing_nets_without
 diff_schematic	none_found or equal	no_symbol_or_net_differences true after a value changed on a further top-level sheet; its symbols are not compared and not_compared does not say so (nets do include them) (finding on 836)	measured
 filter_parts	ok or a list	nothing: skipped_unreadable_rows, has_more, unknown attribute refused	code
 find_alignment_offsets	none_found or listed	nothing: not_checked names what is read; unreadable and incomplete_reasons	code
-find_copper_shorts	none_found or listed	nothing: not_checked (zones, pads against pads, graphics), incomplete_reasons	code
+find_copper_shorts	none_found or listed	nothing: not_checked names zones, pads against pads and graphics; summary.coverage_complete is true beside an unseen zone short; incomplete_reasons	measured
 find_cut_off_zone_areas	none_found or listed	nothing: coverage_gaps, unknown_nets; zones on no net have no net to be cut off from	code
 find_default_class_power_nets	none_found or equal	nothing: incomplete_reasons, unmeasured, ignored and unmatched names	code
-find_floating_connections	none_found or equal	nothing: incomplete by reason; kicad-cli's netlist holds every top-level sheet and is refused when one is missing	measured
+find_floating_connections	none_found or equal	parts excluded from the board are not in kicad-cli's netlist: their pins are not checked and the answer does not name them (finding on 836)	measured
 find_overlaps	no_findings or findings []	further top-level sheets the project file names are not read and not named (finding on 836) (sheets_read counts the ones read)	measured
 find_redundant_copper	none_found or listed	nothing: incomplete rows and reasons; tracks_without_net_not_checked counts tracks on no net (836)	measured
 find_track_detours	none_found or listed	nothing: not_measured by net and reason, unreadable, unknown_nets; a track on no net joins no pads	code
