@@ -987,7 +987,7 @@ def _control_census(path: Path, control: Path) -> dict[str, Any]:
     return _netlist_census(path, control, further=False) if _pins_doubtful(census) else census
 
 
-def _not_compared(path: Path, left_out: list[str] = []) -> str | None:  # noqa: B006 - only read
+def _not_compared(path: Path, left_out: tuple[str, ...] = ()) -> str | None:
     """What the netlists compared for an edit of ``path`` are not proven to cover, or None. ``nets.scope`` and
     ``not_compared`` both come from here (issue 824). ``path`` is read as the root, so only a project file of its own proves
     it to be a project's root; a search that finds no project proves nothing. A project found around it that holds it, or
@@ -1056,9 +1056,9 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
         )
 
     before, after = _netlist_census(path), _netlist_census(path, written)
-    left_out: list[str] = []
+    left_out: tuple[str, ...] = ()
     if any(_pins_doubtful(census) for census in (before, after)):
-        left_out = [tree.root.name for tree in before["further"]]
+        left_out = tuple(tree.root.name for tree in before["further"])
         before, after = (_netlist_census(path, further=False), _netlist_census(path, written, further=False))
     if notice is not None and (fileless := [f for tree in (before["tree"], *before["further"]) for f in tree.fileless]):
         notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in dict.fromkeys(fileless)]
@@ -2130,7 +2130,7 @@ def _refine_connectivity(tree: Any, root_path: Path, unconnected: list, issues: 
     return found, marked, kept_issues, missing
 
 
-def _net_scope(path: Path, left_out: list[str] = []) -> dict[str, str]:  # noqa: B006 - only read
+def _net_scope(path: Path, left_out: tuple[str, ...] = ()) -> dict[str, str]:
     """What the net change of an edit of ``path`` covers (GitHub issue 124): ``scope`` "project" only when
     ``_not_compared`` has nothing to say, else "sheet" with its words as ``scope_note``."""
     why = _not_compared(path, left_out)
