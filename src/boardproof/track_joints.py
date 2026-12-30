@@ -381,6 +381,36 @@ COUNTS = ("segments", "arcs", "vias", "bends", "bends_90_or_less", "short_steps"
 _APART = {"branch": "branches", "arc": "arc_joints", "doubled": "doubled_ends"}
 
 
+CORNER_TOL_DEG = 1.0  # a 45 degree corner drawn on the nanometre grid
+
+
+def _turn_deg(a: Point, b: Point, c: Point) -> float:
+    """The signed change of direction at ``b`` on the way from ``a`` over ``b`` to ``c``."""
+    (ux, uy), (vx, vy) = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+    return math.degrees(math.atan2(ux * vy - uy * vx, ux * vx + uy * vy))
+
+
+def short_pieces(tracks: Tracks, short_step_max_mm: float) -> list[tuple[str, str]]:
+    """``(net, kind)`` of every short step of ``net_counts`` (a segment shorter than the limit with a bend at both ends), told apart by
+    its two neighbours (issue 808): ``sideways_step``, they run in the same direction; ``corner_45``, the track turns by 45 degrees
+    the same way at both ends, so by 90 in all; ``other``, neither (a chord of a curve drawn in segments, say)."""
+    beyond: dict[int, dict[int, Point]] = {}  # piece -> end with a bend -> the far point of the neighbour there
+    for joint in joints(tracks):
+        if kind_of(tracks, joint) == "bend":
+            (i, side_i), (k, side_k) = joint.ends
+            beyond.setdefault(i, {})[side_i] = tracks.pieces[k].ends[1 - side_k]
+            beyond.setdefault(k, {})[side_k] = tracks.pieces[i].ends[1 - side_i]
+    out = []
+    for i, sides in beyond.items():
+        piece = tracks.pieces[i]
+        if len(sides) != 2 or not round(piece.length, 6) < short_step_max_mm:
+            continue
+        first, last = _turn_deg(sides[0], *piece.ends), _turn_deg(*piece.ends, sides[1])
+        corner = first * last > 0 and abs(abs(first) - 45.0) <= CORNER_TOL_DEG and abs(abs(last) - 45.0) <= CORNER_TOL_DEG
+        out.append((piece.net, "corner_45" if corner else "sideways_step" if abs(first + last) <= ANGLE_TOL_DEG else "other"))
+    return out
+
+
 def net_counts(root: Any, short_step_max_mm: float) -> dict[str, Any]:
     """Per net and in total: pieces, bends, bends of 90 degrees or less, short steps, branches; and where the last three are."""
     tracks = read_tracks(root)

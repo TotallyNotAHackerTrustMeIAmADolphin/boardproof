@@ -16,11 +16,11 @@ from tests.test_track_width_changes import seg
 from boardproof import board_overview, board_routing_view, board_tidiness, track_width_changes, verify_board
 from boardproof.server import build_server
 
-# VCC: a bend of 90 degrees with a width change, and a short step between two bends of 45 degrees. LED_ANODE: one width, a
+# VCC: a bend of 90 degrees with a width change, and a sideways step: a short piece between two runs of one direction. LED_ANODE: one width, a
 # branch, nothing to show. GND: a width change across a via.
 TABLE = (
     seg(140, 90, 145, 90, 0.25), seg(145, 90, 145, 95, 0.45),
-    seg(140, 100, 145, 100), seg(145, 100, 145.5, 100.5), seg(145.5, 100.5, 150, 100.5),
+    seg(140, 100, 145, 100), seg(145, 100, 145.5, 100.5), seg(145.5, 100.5, 150, 100.5),  # step
     seg(160, 80, 170, 80, net=2), seg(165, 80, 165, 85, net=2),
     via(145, 110, net=3), seg(140, 110, 145, 110, 0.25, net=3), seg(145, 110, 150, 110, 0.4, layer="B.Cu", net=3),
 )
@@ -35,11 +35,30 @@ def test_the_table_has_bends_branches_vias_and_counts_a_net_with_one_width(tmp_p
     out = look(board(tmp_path, *TABLE, *tee))
     assert out["status"] == "listed" and out["incomplete_reasons"] == []
     assert out["rows"] == ["VCC\t0.2/0.25/0.45\t2\t1\t1", "GND\t0.25/0.4\t1\t0\t0"]
-    assert out["total"] == {"nets": 3, "width_change_places": 3, "short_steps": 1, "bends_90_or_less": 1}
+    assert out["total"] == {"nets": 3, "width_change_places": 3, "sideways_steps": 1, "bends_90_or_less": 1,
+                            "short_corners_45": 0, "short_pieces_other": 0}
     assert out["nets_without_row"]["by_width_mm"] == {"0.25": 1}
     assert out["rows_count"] == 2 and out["rows_truncated"] is False
     text = " ".join(out["not_measured"])
     assert "Looks" in text and "find_track_jogs" in text and "Zones" in text
+
+
+def test_a_45_degree_corner_is_no_step_and_is_counted_once_for_the_board(tmp_path: Path) -> None:
+    corner = seg(140, 90, 145, 90, net=2), seg(145, 90, 145.5, 90.5, net=2), seg(145.5, 90.5, 145.5, 95, net=2)
+    curve = seg(140, 100, 145, 100, net=3), seg(145, 100, 145.5, 100.134, net=3), seg(145.5, 100.134, 146, 100.423, net=3)
+    out = look(board(tmp_path, *corner, *curve))
+    assert out["rows"] == [] and out["total"]["sideways_steps"] == 0
+    assert out["total"]["short_corners_45"] == 1 and out["total"]["short_pieces_other"] == 1
+
+
+def test_steps_and_width_changes_come_before_sharp_bends(tmp_path: Path) -> None:
+    one = seg(140, 80, 145, 80, net=1), seg(145, 80, 145, 85, net=1)  # one sharp bend
+    two = seg(140, 90, 145, 90, net=2), seg(145, 90, 145, 95, net=2), seg(145, 95, 150, 95, net=2)  # two
+    out = look(board(tmp_path, *one, *two))
+    assert [row.split("\t")[0] for row in out["rows"]] == ["LED_ANODE", "VCC"]
+    step = seg(140, 100, 145, 100, net=3), seg(145, 100, 145.5, 100.5, net=3), seg(145.5, 100.5, 150, 100.5, net=3)
+    out = look(board(tmp_path / "b", *one, *two, *step))
+    assert [row.split("\t")[0] for row in out["rows"]] == ["GND", "LED_ANODE", "VCC"]
 
 
 def test_the_tiles_are_those_render_board_routing_draws(tmp_path: Path) -> None:
@@ -89,7 +108,7 @@ def test_widths_that_could_not_be_measured_give_no_table(tmp_path: Path, monkeyp
 def test_the_answer_is_capped_and_says_how_many_rows_are_left_out(tmp_path: Path) -> None:
     nets = [f'(net {n} "/a_rather_long_net_name_of_bus_{n}")' for n in range(10, 410)]
     pcb = board(tmp_path, *nets, *[seg(140, n / 2, 145, n / 2, net=n) for n in range(10, 410)],
-                *[seg(145, n / 2, 145, n / 2 + 0.2, net=n) for n in range(10, 410)])
+                *[seg(145, n / 2, 145, n / 2 + 0.2, net=n) for n in range(10, 410)])  # a sharp bend each
     short, full = look(pcb), look(pcb, detail=True)
     assert len(json.dumps(short, indent=2)) <= board_overview.SIZE_CAP_BYTES
     assert short["rows_truncated"] is True and short["rows_count"] == 400 > len(short["rows"]) > 100

@@ -2369,8 +2369,10 @@ def build(mcp: MCPServer) -> list[str]:
         list the worst first, part_pairs the smallest group and in it the largest offset first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
 
         overview=true: instead of the checks, the tiles to look at (look_at: tile_mm for render_board_routing, and each tile's name and region) and one tab-separated
-        row per net (columns: net, widths_mm, width_change_places incl. bends, branches, vias and pads, short_steps, bends_90_or_less, as in net_counts). Nets with at
-        most one width and none of the three have no row and are counted in nets_without_row. Only detail and short_step_max_mm go with it. At most 15000 bytes:
+        row per net (columns: net, widths_mm, width_change_places incl. bends, branches, vias and pads, sideways_steps, bends_90_or_less as in net_counts). A sideways_step is
+        a short step of net_counts whose two neighbours run in the same direction; the other short steps are counted for the board only, in total: short_corners_45
+        (45 degrees the same way at both ends) and short_pieces_other (neither, a chord of a curve say). Rows come in the order of row_order: width changes and sideways steps first. Nets with
+        at most one width and none of the three have no row and are counted in nets_without_row. Only detail and short_step_max_mm go with it. At most 15000 bytes:
         rows that do not fit are counted (rows_count, rows_truncated); detail=true lists all. status: listed, incomplete (incomplete_reasons: unread items,
         their rows marked "not fully read" where the net is readable, arcs, unproven pads, items missing in the tiles) or nothing_checked. It draws and judges
         nothing; not_measured names what it leaves out.
