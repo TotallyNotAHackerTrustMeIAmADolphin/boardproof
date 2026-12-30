@@ -19,6 +19,8 @@ yet.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import glob
 import json
 import os
@@ -27,7 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from boardproof import rule_files
@@ -49,6 +51,49 @@ PRL_SENTENCE = (
 
 class KicadCliError(RuntimeError):
     """Raised when kicad-cli can't be found, or exits nonzero."""
+
+
+class SheetsNotWholeError(KicadCliError):
+    """A sheet of the project is missing or cannot be read, so kicad-cli was not run (issue 821)."""
+
+
+_ASKED_BY_THE_CALLER = contextvars.ContextVar("boardproof_sheets_asked", default=False)
+
+
+@contextlib.contextmanager
+def sheets_asked_by_the_caller() -> Iterator[None]:
+    """``whole_sheets_first`` does not ask ``require_whole_sheets`` inside this block: the caller has asked it (or proved the
+    same) itself and says what it found. Its callers are frozen in tests/test_whole_sheets.py."""
+    token = _ASKED_BY_THE_CALLER.set(True)
+    try:
+        yield
+    finally:
+        _ASKED_BY_THE_CALLER.reset(token)
+
+
+@contextlib.contextmanager
+def whole_sheets_first(sch_path: str | Path) -> Iterator[None]:
+    """The one place a schematic is handed to kicad-cli (issue 821): ask ``require_whole_sheets``, then run. ``_run``
+    refuses a ``sch erc`` or ``sch export`` outside this block."""
+    if not _ASKED_BY_THE_CALLER.get():
+        require_whole_sheets(sch_path)
+    token = _ASKED_BY_THE_CALLER.set(True)
+    try:
+        yield
+    finally:
+        _ASKED_BY_THE_CALLER.reset(token)
+
+
+def require_whole_sheets(sch_path: str | Path, parsed: dict | None = None) -> None:
+    """Raise ``SheetsNotWholeError`` when kicad-cli would leave a sheet of the project of ``sch_path`` out of its
+    answer: it does so with exit 0 (issue 821, ``whole_sheets``)."""
+    from boardproof import whole_sheets  # it uses modules that import this one
+
+    why = whole_sheets.problem(sch_path, parsed=parsed)
+    if why:
+        raise SheetsNotWholeError(
+            f"sheets not whole: kicad-cli was not run, because it leaves out a sheet it cannot read without saying so: {why}"
+        )
 
 
 def _version_sort_key(path: str) -> tuple:
@@ -113,6 +158,8 @@ MAX_TIMEOUT_SECONDS = 3600  # the largest per-run limit a verify_board caller ma
 
 def _run(args: list[str], timeout: float | None = None, *, config_home: Path | None = None) -> subprocess.CompletedProcess[str]:
     cli = find_kicad_cli()
+    if (args[:2] == ["sch", "erc"] or args[:2] == ["sch", "export"]) and not _ASKED_BY_THE_CALLER.get():
+        raise KicadCliError(f"not run: kicad-cli {' '.join(args[:3])} is called inside whole_sheets_first (issue 821)")
     limit = _TIMEOUT_SECONDS if timeout is None else timeout
     locks_before = _project_locks_present(args)
     try:
@@ -301,7 +348,8 @@ def resave(pcb_path: str | Path, timeout: float | None = None) -> None:
 
 def run_erc(sch_path: str | Path, *, severity_all: bool = True) -> dict:
     """Run ``kicad-cli sch erc --format json`` and return the parsed report."""
-    return _run_report(["sch", "erc"], sch_path, severity_all=severity_all, report_name="erc_report.json")
+    with whole_sheets_first(sch_path):
+        return _run_report(["sch", "erc"], sch_path, severity_all=severity_all, report_name="erc_report.json")
 
 
 def export_netlist(sch_path: str | Path, out_path: str | Path, timeout: float | None = None) -> Path:
@@ -309,7 +357,8 @@ def export_netlist(sch_path: str | Path, out_path: str | Path, timeout: float | 
     into ``out_path``. kicad-cli walks the sheet tree from that root itself."""
     out_path = Path(out_path)
     out_path.unlink(missing_ok=True)
-    proc = _run(["sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)], timeout)
+    with whole_sheets_first(sch_path):
+        proc = _run(["sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)], timeout)
     if proc.returncode != 0 or not out_path.is_file():
         raise KicadCliError(
             f"kicad-cli sch export netlist exited {proc.returncode}:\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
@@ -375,7 +424,8 @@ def export_svg(input_path: str | Path, output_dir: str | Path, **extra_args: str
         args.extend([f"--{key.replace('_', '-')}", str(value)])
     args.append(str(input_path))
 
-    proc = _run(args)
+    with whole_sheets_first(input_path) if input_path.suffix == ".kicad_sch" else contextlib.nullcontext():
+        proc = _run(args)
     if proc.returncode != 0:
         raise KicadCliError(
             f"kicad-cli {' '.join(subcommand)} failed (exit {proc.returncode}):\n"
@@ -435,7 +485,8 @@ def export_sch_pdf(sch_path: str | Path, out_path: str | Path) -> Path:
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = _run(["sch", "export", "pdf", "-o", str(out_path), str(sch_path)])
+    with whole_sheets_first(sch_path):
+        proc = _run(["sch", "export", "pdf", "-o", str(out_path), str(sch_path)])
     if proc.returncode != 0 or not out_path.is_file():
         raise KicadCliError(
             f"kicad-cli sch export pdf failed (exit {proc.returncode}):\n"

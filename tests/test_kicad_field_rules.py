@@ -74,7 +74,8 @@ def _set(path: Path, ref: str, name: str, value: str, unit: int | None = None) -
 def netlist(sch: Path, tmp: Path, tag: str = "n") -> tuple[dict, str]:
     """kicad-cli kicadxml netlist of ``sch`` as {ref: {"value", "footprint", "datasheet", "fields", "unit_count"}} plus stderr."""
     out = tmp / f"{tag}.xml"
-    proc = kicad_cli._run(["sch", "export", "netlist", "--format", "kicadxml", "--output", str(out), str(sch)])
+    with kicad_cli.sheets_asked_by_the_caller():  # kicad-cli as the reference
+        proc = kicad_cli._run(["sch", "export", "netlist", "--format", "kicadxml", "--output", str(out), str(sch)])
     assert proc.returncode == 0, proc.stderr + proc.stdout
     comps = {}
     for c in ET.parse(out).getroot().iter("comp"):
@@ -268,7 +269,8 @@ def _hide_variant(proj: Path, tmp: Path, name: str, mutate) -> subprocess.Comple
     mutate(prop)
     out = tmp / f"{name}.kicad_sch"
     faults.write_unchecked(tree, out)
-    return kicad_cli._run(["sch", "export", "netlist", "--format", "kicadxml", "--output", str(tmp / f"{name}.xml"), str(out)])
+    with kicad_cli.sheets_asked_by_the_caller():
+        return kicad_cli._run(["sch", "export", "netlist", "--format", "kicadxml", "--output", str(tmp / f"{name}.xml"), str(out)])
 
 
 @pytest.mark.parametrize("name,mutate,loads", [

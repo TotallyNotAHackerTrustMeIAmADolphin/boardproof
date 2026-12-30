@@ -37,6 +37,7 @@ expose them.
 from __future__ import annotations
 
 import copy
+import contextvars
 import hashlib
 import os
 import re
@@ -69,6 +70,7 @@ from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
 from boardproof.sheet_editing import pin_nodes
+from boardproof.kicad_cli import SheetsNotWholeError, require_whole_sheets
 from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances, property_parts
 from boardproof.sheet_tree import walk as walk_sheet_tree
 
@@ -235,12 +237,17 @@ class _Blocked(Exception):
     """The import cannot be proposed; the message is the reason (no token is issued)."""
 
 
+# the sheets the running import call has read, for the question ``_kicad_cli_export`` asks (issue 821)
+_CALL_SHEETS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("boardproof_import_sheets", default=None)
+
+
 def _kicad_cli_export(sch_path: Path, out_path: Path) -> None:
     """Write the kicadsexpr netlist with kicad-cli only, under a timeout. No Python fallback
     extractor: it mislabels PWR_FLAG and no-connect pins."""
     from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
     cli = ensure_kicad_cli_on_path()
+    require_whole_sheets(sch_path, _CALL_SHEETS.get())  # this call does not pass kicad_cli._run
     # the real folder: kicad-cli sees the real current directory, and a path through a link gave (sheetfile "../link/x.kicad_sch")
     sch_path, out_path = Path(os.path.realpath(Path(sch_path).parent)) / Path(sch_path).name, Path(os.path.abspath(out_path))
     cmd = [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)]
@@ -361,7 +368,7 @@ def _netlist_nodes(tree: Any) -> set[tuple[str, str]]:
 
 
 def _load_netlist(
-    sch_path: Path, exporter: NetlistExporter | None
+    sch_path: Path, exporter: NetlistExporter | None, parsed: dict | None = None
 ) -> tuple[Any, list[dict], set[tuple[str, str]]]:
     """``(Netlist, raw component records, raw net nodes)``; the raw records and nodes are empty
     when the exporter wrote no file."""
@@ -375,13 +382,20 @@ def _load_netlist(
                 # export, parse and build the Netlist all inside the timeout, as Netlist.load was
                 from kicad_tools.operations.netlist import Netlist
 
-                _kicad_cli_export(sch_path, out)
+                token = _CALL_SHEETS.set(parsed)  # set here: the thread of _call_with_timeout takes no context with it
+                try:
+                    _kicad_cli_export(sch_path, out)
+                finally:
+                    _CALL_SHEETS.reset(token)
                 if not out.is_file():
                     return Netlist.load(out), [], set()  # raises as the exporter always did
                 tree = _parse(out)
                 return Netlist.from_sexp(tree), _netlist_components(tree), _netlist_nodes(tree)
 
-            return _call_with_timeout(export_and_parse)
+            try:
+                return _call_with_timeout(export_and_parse)
+            except SheetsNotWholeError as exc:  # blocked, by the sheet's name, as the import's own checks say it
+                raise _Blocked(str(exc)) from exc
         netlist = _call_with_timeout(lambda: exporter(sch_path, out))
         if not out.is_file():
             return netlist, [], set()
@@ -939,13 +953,16 @@ def _silent_position_flag(tree: Any) -> set[str]:
     return {ref for ref, values in by_ref.items() if None in values or len(values) > 1}
 
 
-def _check_schematic(sch_path: Path, netlist: Any, raw: list[dict], nodes: set[tuple[str, str]]) -> Any:
+def _check_schematic(
+    sch_path: Path, netlist: Any, raw: list[dict], nodes: set[tuple[str, str]], parsed: dict[Path, Any] | None = None
+) -> Any:
     """Fail closed (raise ``_Blocked``) on anything that would make a silently partial or
     ambiguous import: unannotated or duplicate references, missing sub-sheets, empty netlist.
     Returns the walked sheet tree, so the caller does not walk (and parse) the sheets again."""
     refs = [c.reference for c in netlist.components]
     unannotated = sorted(r for r in refs if "?" in r)
-    memo: dict[Path, Any] = {}  # this call's parsed sheets, shared by the annotation check and the walk
+    # this call's parsed sheets, shared by the question before the export, the annotation check and the walk
+    memo: dict[Path, Any] = {} if parsed is None else parsed
     problems = list(gate._annotation_problems_in(sch_path, memo))
     if unannotated:
         problems.insert(0, f"unannotated reference(s): {', '.join(unannotated)}")
@@ -1540,8 +1557,9 @@ def _plan_board(
     remove_conflicting_copper: bool = False,
     align: str = "origin",
 ) -> dict:
-    netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter)
-    tree = _check_schematic(sch_path, netlist, raw, nodes)
+    parsed: dict[Path, Any] = {}
+    netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter, parsed)
+    tree = _check_schematic(sch_path, netlist, raw, nodes, parsed)
     root = read_board_view(pcb_path)  # footprints, outline, net and layer table; copper only if asked (ticket 153)
     _copper_stack(root)  # the side of a footprint (for its new fields) and the copper at its pads are read by layer name
     facts = _footprint_facts(root)

@@ -733,6 +733,22 @@ def _record_read(path: str | Path) -> None:
         record(path)
 
 
+# where ``load_file`` puts the sha256 of the bytes it parsed, for a caller inside ``read_digests``
+_DIGESTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("boardproof_read_digests", default=None)
+
+
+@contextmanager
+def read_digests() -> Iterator[list[str]]:
+    """The sha256 of the bytes each ``load_file`` inside the block parsed, in order: the file is read once, so a digest
+    always names exactly what its parse was made from (issue 821)."""
+    seen: list[str] = []
+    token = _DIGESTS.set(seen)
+    try:
+        yield seen
+    finally:
+        _DIGESTS.reset(token)
+
+
 def load(path: str | Path) -> SExp:
     """Parse a KiCad S-expression file as UTF-8 without newline translation (a raw carriage
     return inside a string survives; ``kicad_tools.sexp.parse_file`` turns it into ``\n``)."""
@@ -744,10 +760,12 @@ def load_file(path: str | Path) -> SExp:
     call it by this name, so that a test that makes ``load`` fail to simulate an unreadable lock state
     does not also break the outline read (``toolsets/placement.py``)."""
     _record_read(path)
-    with open(path, encoding="utf-8", newline="") as fh:
-        text = fh.read()
-    root = parse_string(text)
+    with open(path, "rb") as fh:
+        data = fh.read()
+    root = parse_string(data.decode("utf-8"))  # no newline translation
     check_file_version(root, path)
+    if (seen := _DIGESTS.get()) is not None:
+        seen.append(hashlib.sha256(data).hexdigest())
     return root
 
 

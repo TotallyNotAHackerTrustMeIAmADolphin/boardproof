@@ -545,7 +545,11 @@ def test_assign_footprints_names_a_component_it_changed_outside_the_mapping(
 def test_assign_footprints_names_a_write_layer_code_once(project: Path, sch_tools: dict, monkeypatch) -> None:
     """Delta review 1, low: the reason read "parse_check_failed: parse_check_failed: ..."."""
 
-    def refuses(written, kind, *, target=None):
+    real = wl.parse_check
+
+    def refuses(written, kind, **kwargs):
+        if Path(written).suffix != ".tmp":  # the sheets as they stand load: only the file the save wrote is refused
+            return real(written, kind, **kwargs)
         raise wl.WriteLayerError("parse_check_failed", "kicad-cli could not load it")
 
     monkeypatch.setattr(wl, "parse_check", refuses)

@@ -20,6 +20,8 @@ silently left out.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import os
 import re
 import shutil
@@ -31,6 +33,8 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
+
+from kicad_tools.sexp import SExp
 from boardproof import write_layer
 
 SHEET_FILE_KEYS = ("Sheetfile", "Sheet file")  # KiCad 7+ / KiCad 6 spelling
@@ -166,11 +170,33 @@ def _inside(path: Path, directory: Path) -> bool:
     return True
 
 
-def _parse(path: Path) -> Any:
+# sha256 of a sheet file's bytes -> what ``whole_sheets`` reads of them (the uuid and sheet nodes, copied), so that a
+# scratch copy of a sheet already read is not parsed again. Filled by ``_parse`` alone, from the bytes it parsed.
+_READ: dict[str, Any] = {}
+_READ_MAX = 512
 
-    root = write_layer.load(path)
+
+def _digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def read_of(path: Path) -> Any:
+    """The reduced parse of the bytes now at ``path``, or None when exactly these bytes were never parsed."""
+    return _READ.get(_digest(path) or "") if _READ else None
+
+
+def _parse(path: Path) -> Any:
+    with write_layer.read_digests() as seen:
+        root = write_layer.load(path)
     if getattr(root, "tag", None) != "kicad_sch":
         raise ValueError("root node is not kicad_sch")
+    if len(seen) == 1:  # the digest of the very bytes this node was parsed from
+        if len(_READ) >= _READ_MAX:
+            _READ.clear()
+        _READ[seen[0]] = SExp.list("kicad_sch", *(copy.deepcopy(c) for c in root.children if not c.is_atom and c.name in ("uuid", "sheet")))
     return root
 
 
@@ -387,7 +413,9 @@ class SheetsNotWhole(ValueError):
     """kicad-cli would leave out a sheet file below the sheet, or read another one than the tree names."""
 
 
-def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = None) -> tuple[Path, SheetTree]:
+def copy_as_kicad_reads(
+    sheet: Path, folder: Path, replacement: Path | None = None, parsed: dict[Path, Any] | None = None
+) -> tuple[Path, SheetTree]:
     """Copy ``sheet`` and every sheet file below it into ``folder``, each where kicad-cli looks for it from the copy, with
     ``replacement``'s text standing in for ``sheet``; returns the copy of ``sheet`` and its tree (issue 616).
 
@@ -398,7 +426,10 @@ def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = No
     whose file does not exist, holds no part to lose: it is no refusal and is listed in the tree's ``fileless``."""
     given, real = Path(os.path.abspath(sheet)), Path(sheet).resolve()
     top = given if given.resolve() == real else real
-    tree = walk(top, {real: _parse(replacement)} if replacement is not None else None, anywhere=True)
+    if replacement is not None:
+        parsed = {} if parsed is None else parsed
+        parsed[real] = _parse(replacement)
+    tree = walk(top, parsed, anywhere=True)
     without_file = {f[0] for f in tree.fileless}
     if unread := [p for p in tree.problems if p not in without_file]:
         raise SheetsNotWhole("; ".join(unread))

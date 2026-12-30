@@ -10,6 +10,7 @@ reaches = [
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "toolsets/manufacturing.py | _bom_from_root | write_text",
     "toolsets/manufacturing.py | _cpl_from_board | write_text",
     "verify_board.py | _copy_project | shutil.copytree",

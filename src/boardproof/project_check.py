@@ -317,10 +317,16 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     erc_sheet_check: dict[str, Any] | None = None
     settings: dict[str, Any] = {}
     if "erc" in wanted:
-        from boardproof import kicad_cli
+        from boardproof import kicad_cli, whole_sheets
 
         try:
-            report = kicad_cli.run_erc(scratch_root)
+            # A sheet without a file is in sheet_problems, so the answer is incomplete already and ERC still runs on
+            # the rest, if nothing else is missing or unloadable.
+            if tree.problems and not whole_sheets.problem(root_file, without_file_is_whole=True):
+                with kicad_cli.sheets_asked_by_the_caller():
+                    report = kicad_cli.run_erc(scratch_root)
+            else:
+                report = kicad_cli.run_erc(scratch_root)
         except Exception as exc:  # noqa: BLE001 - evidence-gated: a failed run is reported, never read as clean
             not_run["erc"] = f"kicad-cli ERC did not complete: {exc}"
             report = None
