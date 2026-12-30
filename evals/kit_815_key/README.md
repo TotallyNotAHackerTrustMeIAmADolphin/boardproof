@@ -3,8 +3,9 @@
 `build.py` makes the project from the installed demo, `clean` or `faulty`; `parts.json` holds the order
 numbers, each checked against its LCSC listing (value and size) on 2026-12-30. `score.py` scores one run
 inside its container. `judge.py` adds the judged figures and the bar. `examples.py` tests all of it:
-`PYTHONPATH=evals/kit_815_key:<pinned src> python evals/kit_815_key/examples.py <work> <kit>/evals/kit_815`
-(3 minutes once both projects are built in `<work>`; building them takes several more).
+`PYTHONPATH=evals/kit_815_key:<pinned src> python evals/kit_815_key/examples.py <work> <kit>/evals/kit_815 <part>`,
+parts `clean` and `faulty` (each builds that project into `<work>`; a build takes about 4 to 6 minutes, so run
+`build.py` itself where the part's limit is too short), `quick` (seconds, no KiCad) and `scorer` (3 minutes).
 
 ## The board
 
@@ -75,8 +76,12 @@ The manager starts each run with its group and number; its branch is named by th
    > `report-<your session id>.json` there. Say on issue 815 that both are pushed (post only: read neither that
    > issue nor others), and stop. Read no other branch.
 
-4. `python evals/kit_815_key/judge.py --judge <1> --judge <2> --report-judge <1> --report-judge <2> A1 ... C4`
-   (`--json` for all).
+4. If a run's `score.json` has `faults_unknown`: `python evals/kit_815_key/judge.py --unknown-pack
+   evals/kit_815_key/unknown_pack.json A1 ... C4`, commit and push it; each judge session then answers it as
+   `JUDGE.md` says (`unknown-<id>.json`).
+5. `python evals/kit_815_key/judge.py --judge <1> --judge <2> --report-judge <1> --report-judge <2> A1 ... C4`
+   (with step 4: `--unknown-judge <1> --unknown-judge <2>`; `--cleared <run>` for a flagged run that was read by
+   hand and counts; `--json` for all).
 
 ## The proposed bar (issue 815; the manager sets it)
 
