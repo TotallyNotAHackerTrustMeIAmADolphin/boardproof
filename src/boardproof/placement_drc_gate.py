@@ -52,7 +52,8 @@ def _settings_problems(src: Path) -> list[str]:
     problems += reasons
     problems += [f"{row['set_by']} of the .kicad_dru has severity ignore on {row['check']}" for row in lowered or []
                  if row["severity"] == "ignore" and row["check"] not in _TEXT_RULES]
-    problems += muted_checks.zero_note(data.get("net_settings") or {}, zero)
+    if named := muted_checks._zero_setters(data.get("net_settings") or {}, zero):
+        problems.append(f"a clearance below {muted_checks._SMALLEST_MM} mm is set by {', '.join(named)}: KiCad may report no short there")
     text = src.read_bytes().decode("utf-8")
     if any(muted_checks.odd_local_clearance(t) for t in muted_checks._LOCAL_CLEARANCE.findall(text)):
         problems.append("a pad, footprint or zone has a local clearance of about zero, with which KiCad reports no short")

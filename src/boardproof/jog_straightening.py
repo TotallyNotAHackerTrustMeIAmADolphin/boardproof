@@ -398,6 +398,7 @@ def _settle(src: Path, picks: list[dict], drc: Any) -> tuple[list[dict], list[di
     return [], left, before, {}
 
 
+@drc_compare.names_checks_off(warnings=True, links=True, unaffected=UNAFFECTED_CHECKS)
 @checkpoint.reads_before_issue
 def propose_jog_straightening(pcb_path: str | Path, nets: list[str] | None = None, jog_max_mm: float = DEFAULT_JOG_MAX_MM,
                               protect_nets: list[str] | None = None, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
@@ -473,6 +474,7 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
             "note": "creates a new board revision; the original is untouched. Call confirm_jog_straightening to apply."}
 
 
+@drc_compare.names_checks_off(warnings=True, links=True, unaffected=UNAFFECTED_CHECKS)
 def confirm_jog_straightening(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
     """Apply a propose_jog_straightening proposal onto a new revision, read back and checked before it is kept."""
     src = Path(pcb_path)

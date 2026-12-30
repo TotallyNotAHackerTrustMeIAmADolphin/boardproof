@@ -142,6 +142,7 @@ def _plan(pcb: Path) -> dict:
     return {"moves": moves, "no_point": no_point, "incomplete": incomplete, "unreadable": scene.reasons}
 
 
+@drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 @checkpoint.reads_before_issue
 def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: each via outside its net's stored fill with the point it would move to. Writes nothing."""
@@ -242,6 +243,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": sum(len(v) for v in after["unconnected"].values())}
 
 
+@drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 def confirm_via_fill_moves(pcb_path: str | Path, revision_token: str, move_locked: list[str] | None = None, *,
                            fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision (locked vias only when named in ``move_locked``), refill, reload, verify."""

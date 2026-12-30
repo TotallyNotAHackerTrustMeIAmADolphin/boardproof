@@ -865,6 +865,7 @@ def _bad_input(refs: Any, clearance: Any, show_hidden: Any = False, allow_rotate
     return None
 
 
+@drc_compare.names_checks_off(judged=silk_text_proof.SILK_CODES)
 @checkpoint.reads_before_issue
 def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | None = None, output_dir: str | Path | None = None,
                                      clearance_mm: float = DEFAULT_CLEARANCE_MM, show_hidden: bool = False,
@@ -964,6 +965,7 @@ def _verify(state: dict, entry: dict) -> dict:
     return {"moved": entry["moved"], "drc": drc}
 
 
+@drc_compare.names_checks_off(judged=silk_text_proof.SILK_CODES)
 def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new revision, verified from a fresh reload before it is moved into place."""
     src = Path(pcb_path)

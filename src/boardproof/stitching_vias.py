@@ -56,6 +56,7 @@ def _vias(report: dict) -> list[dict]:
     return [r["proposed_via"] | {"area_layer": r["layer"], "area_mm2": r["area_mm2"]} for r in report["areas"] if r["proposed_via"]]
 
 
+@drc_compare.names_checks_off(links=True)
 @checkpoint.reads_before_issue
 def propose_stitching_vias(
     pcb_path: str | Path,
@@ -245,6 +246,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": sum(len(v) for v in after["unconnected"].values())}
 
 
+@drc_compare.names_checks_off(links=True)
 def confirm_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place."""
     src = Path(pcb_path)

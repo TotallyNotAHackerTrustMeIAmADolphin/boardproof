@@ -1891,6 +1891,14 @@ use = "fixture"
 note = "Issue 641: a test-local .kicad_dru under tmp_path (the tolerated exception of P2): the rule the verification Skill gives, so kicad-cli's answer is the reference, and one solder_mask_expansion rule, which makes the openings unknown. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
+file = "test_drc_checks_off.py"
+function = "_project"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 784: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a rule of severity ignore. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
 file = "test_courtyard_outlines.py"
 function = "_rules"
 kind = "write_text"

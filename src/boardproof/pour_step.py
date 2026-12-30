@@ -70,7 +70,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, checkpoint, input_prep, kicad_cli, kicad_lock, net_groups, raw_geometry, rule_files, write_layer
+from boardproof import checkpoint, drc_compare, input_prep, kicad_cli, kicad_lock, net_groups, raw_geometry, rule_files, _self_check, write_layer
 from boardproof import verify_board as gate
 from boardproof.drc_limits import truncated_codes
 from boardproof.report_nets import BoardNets
@@ -299,6 +299,7 @@ def _no_token(status: str, reason: str) -> dict:
     return {"status": status, "reason": reason, "revision_token": None}
 
 
+@drc_compare.names_checks_off(warnings=True, links=True, shorts=False)
 def propose_pour_step(
     pcb_path: str | Path,
     *,
@@ -1298,6 +1299,7 @@ def _same_findings(a: dict, b: dict) -> bool:
     )
 
 
+@drc_compare.names_checks_off(warnings=True, links=True, shorts=False)
 def confirm_pour_step(
     pcb_path: str | Path,
     revision_token: str,

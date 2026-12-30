@@ -312,6 +312,7 @@ def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
     return out
 
 
+@drc_compare.names_checks_off(kinds=("track_dangling",), rules=())
 @checkpoint.reads_before_issue
 def propose_track_cleanup(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: lists each duplicate that would go and each collinear chain that would become one track. Writes nothing."""
@@ -403,6 +404,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": sum(g.links for g in after.values())}
 
 
+@drc_compare.names_checks_off(kinds=("track_dangling",), rules=())
 def confirm_track_cleanup(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, reload it, run DRC on it and verify before it is moved into place."""
     src = Path(pcb_path)
