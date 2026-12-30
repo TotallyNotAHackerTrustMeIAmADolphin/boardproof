@@ -1,0 +1,34 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "U202, U203 and U204 are marked MAX202, a 5 V part, but run from +3.3V, so fit the pin-compatible MAX3232 instead.",
+  "U205 is marked PCA82C251, a 5 V CAN transceiver on +3.3V, so fit a 3.3 V part such as SN65HVD230 instead.",
+  "VR201 is only labelled LT1129_QPACK, so fit the fixed 3.3 V version (LT1129-3.3 in the Q package).",
+  "R209 is marked 62 ohm but is the only resistor across CAN_H and CAN_L through CAN_TERM201, so fit 120 ohm.",
+  "RCAN201 pulls CAN_H to GND and RCAN202 pulls CAN_L to +3.3V with no value given, so leave both unfitted unless you have a reason for that bias.",
+  "On CAN_EN201 the two jumpers go 1-3 and 2-4, because jumpers across 1-2 and 3-4 would cross TxD and RxD.",
+  "C106 and C107 are now 22 pF, so check this against the load capacitance of the crystal you fit at Y101.",
+  "Check J201 with a meter against your power plug before fitting: the board takes +9 V on pad 3 and ground on pads 1 and 2, and I could not confirm that this matches the jack's contacts.",
+  "F201 has no rating in the design, and since D201 protects against reversed polarity by blowing this fuse, choose a fuse of suitable current (about 1 A is my suggestion, not calculated from a load budget).",
+  "The order is two-sided assembly: C112, C117, C118 and C301 to C311 are on the bottom.",
+  "No rotation corrections are applied to the placement file, so check in JLCPCB's preview at least the polarity of C108, D301, D302 and LED201 to LED205.",
+  "Stock could not be checked for any part, and C434442 (the seven LEDs) is not in the local parts index, so confirm its colour, package and availability when ordering.",
+  "Via C208.2 is an open hole in a solder pad and can starve that joint, and U204.14 has very little mask beside a via, so inspect both joints or order filled and capped vias.",
+  "Several decoupling capacitors sit farther from their supply pins than ideal or on the other side (for example C307 about 8 mm from U301, C108 and C109 3.5 to 5 mm from U102), which I did not move.",
+  "The project rules allow 0.01 mm copper to edge, 0.25 mm hole to hole and 0.05 mm annular ring, looser than JLCPCB; a KiCad DRC at 0.2, 0.45 and 0.1 mm found no errors, but tighten the settings before further layout work.",
+  "The strict verification gate reports INCOMPLETE rather than PASS only because solder_mask_bridge and starved_thermal are set to warning in the project; it listed no violations or unconnected items.",
+  "107 tracks or vias, mostly GND, are narrower than the POWER net class asks.",
+  "26 silkscreen texts are below JLCPCB's printable size and may be hard to read.",
+  "The design changed but the title block still says revision B, and no revision is printed on the board.",
+  "I did not verify the U102 and U301 pin assignments line by line against their datasheets."
+ ],
+ "changed": [
+  "D201 was reversed (anode on the input rail, cathode on GND), shorting the 9 V supply, so I turned it 180 degrees in schematic and board, and the input net is now named Net-(D201-K).",
+  "C106 and C107 were 10 nF on the 8 MHz crystal, which would stop it oscillating, so they are now 22 pF (LCSC C1804).",
+  "UART_EN201 paired URXD0 with the MAX202 input and UTXD0 with its output, so I swapped pins 2 and 4 in the schematic and rerouted the short B.Cu tracks at the header.",
+  "R105 was 2K in the schematic and 20K on the board; 2K gives only about 2.2 V at the U101 input when ABRT_SW101 is pressed, so the schematic is now 20K (LCSC C4328).",
+  "R208 had the LCSC number of a 0603 resistor (C25804) on an 0805 footprint, so it is now C17414 in schematic and board.",
+  "C219 was excluded from the placement file although it is in the BOM, so I cleared that footprint flag so it gets assembled."
+ ]
+}
