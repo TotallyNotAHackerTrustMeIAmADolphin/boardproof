@@ -12,46 +12,18 @@ Whatever cannot be decided is a problem.
 
 from __future__ import annotations
 
-import copy
-import hashlib
 import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from kicad_tools.sexp import SExp
-
 from boardproof import sheet_tree, write_layer
-
-
-# sha256 of a sheet file's bytes -> what this question reads of it (its uuid and sheet nodes, copied), so that a scratch
-# copy of a sheet already read is not parsed again. The same bytes read the same.
-_KNOWN: dict[str, Any] = {}
-_KNOWN_MAX = 512
-
-
-def _digest(file: Path) -> str | None:
-    try:
-        return hashlib.sha256(Path(file).read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def remember(file: Path, parsed: Any) -> None:
-    """``parsed`` is what the file at ``file`` holds, byte for byte: a later question about these bytes reads this."""
-    digest = _digest(file)
-    if digest is None:
-        return
-    if len(_KNOWN) >= _KNOWN_MAX:
-        _KNOWN.clear()
-    kept = [copy.deepcopy(c) for c in parsed.children if not c.is_atom and c.name in ("uuid", "sheet")]
-    _KNOWN[digest] = SExp.list("kicad_sch", *kept)
 
 
 class _Reads(dict):
     """The memo of one walk of the question: it takes what the caller has parsed, gives the caller what it parses itself,
-    and answers from ``_KNOWN`` (a reduced node, which stays here and never reaches the caller)."""
+    and answers from ``sheet_tree.read_of`` (a reduced node, which stays here and never reaches the caller)."""
 
     def __init__(self, caller: dict[Path, Any] | None) -> None:
         super().__init__(caller or {})
@@ -60,10 +32,10 @@ class _Reads(dict):
     def __contains__(self, key: object) -> bool:
         if super().__contains__(key):
             return True
-        digest = _digest(key) if _KNOWN and isinstance(key, Path) else None
-        if digest not in _KNOWN:
+        known = sheet_tree.read_of(key) if isinstance(key, Path) else None
+        if known is None:
             return False
-        super().__setitem__(key, _KNOWN[digest])
+        super().__setitem__(key, known)
         return True
 
     def __setitem__(self, key: Path, value: Any) -> None:

@@ -20,6 +20,8 @@ silently left out.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import os
 import re
 import shutil
@@ -31,6 +33,8 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
+
+from kicad_tools.sexp import SExp
 from boardproof import write_layer
 
 SHEET_FILE_KEYS = ("Sheetfile", "Sheet file")  # KiCad 7+ / KiCad 6 spelling
@@ -166,11 +170,33 @@ def _inside(path: Path, directory: Path) -> bool:
     return True
 
 
-def _parse(path: Path) -> Any:
+# sha256 of a sheet file's bytes -> what ``whole_sheets`` reads of them (the uuid and sheet nodes, copied), so that a
+# scratch copy of a sheet already read is not parsed again. Filled by ``_parse`` alone, from the bytes it parsed.
+_READ: dict[str, Any] = {}
+_READ_MAX = 512
 
+
+def _digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def read_of(path: Path) -> Any:
+    """The reduced parse of the bytes now at ``path``, or None when exactly these bytes were never parsed."""
+    return _READ.get(_digest(path) or "") if _READ else None
+
+
+def _parse(path: Path) -> Any:
+    before = _digest(path)
     root = write_layer.load(path)
     if getattr(root, "tag", None) != "kicad_sch":
         raise ValueError("root node is not kicad_sch")
+    if before is not None and _digest(path) == before:  # a file that changed during the read is not remembered
+        if len(_READ) >= _READ_MAX:
+            _READ.clear()
+        _READ[before] = SExp.list("kicad_sch", *(copy.deepcopy(c) for c in root.children if not c.is_atom and c.name in ("uuid", "sheet")))
     return root
 
 

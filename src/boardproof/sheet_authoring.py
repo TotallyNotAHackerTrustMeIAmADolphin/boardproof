@@ -624,8 +624,6 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
         dest = scratch / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
-        if source in tree.parsed:  # the question before kicad-cli reads this copy need not parse these bytes again
-            whole_sheets.remember(dest, tree.parsed[source])
     for sibling in siblings:
         if sibling.is_file():
             shutil.copyfile(sibling, scratch / sibling.name)

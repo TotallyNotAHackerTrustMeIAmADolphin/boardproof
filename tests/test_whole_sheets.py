@@ -406,3 +406,17 @@ def test_what_a_copy_remembers_answers_for_those_bytes_only_and_never_reaches_th
         write_layer.set_string(prop, 1, "gone.kicad_sch")
     _kicad_faults.write_unchecked(changed, copied)
     assert "gone.kicad_sch" in str(whole_sheets.problem(copied))
+
+
+def test_a_sheet_that_changed_after_it_was_read_is_not_remembered_as_read(root, tmp_path):
+    """An editor saves the root between the walk and the copy: the old sheet list must not be kept for the new bytes."""
+    tree = sheet_tree.walk(root)
+    saved = write_layer.load(root)
+    for node in saved.find_children("sheet"):
+        prop = next(p for p in node.find_children("property") if p.get_string(0) == "Sheetfile")
+        write_layer.set_string(prop, 1, "gone.kicad_sch")
+    _kicad_faults.write_unchecked(saved, root)
+    assert "gone.kicad_sch" in str(whole_sheets.problem(root))
+    copied = sheet_authoring._copy_project(tree, [], tmp_path / "copy")
+    assert "gone.kicad_sch" in str(whole_sheets.problem(root))
+    assert "gone.kicad_sch" in str(whole_sheets.problem(copied))

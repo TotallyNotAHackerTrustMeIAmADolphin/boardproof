@@ -4318,3 +4318,10 @@ function = "test_what_a_copy_remembers_answers_for_those_bytes_only_and_never_re
 kind = "write_unchecked"
 code = '''_kicad_faults.write_unchecked(changed, copied)'''
 note = "Issue 821: a scratch copy of a sheet changed to name a file that is not there; a save refuses a missing sub-sheet."
+
+[[test_kicad_fault_call]]
+file = "test_whole_sheets.py"
+function = "test_a_sheet_that_changed_after_it_was_read_is_not_remembered_as_read"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(saved, root)'''
+note = "Issue 821: an editor's save that names a sheet file that is not there; our save refuses a missing sub-sheet."
