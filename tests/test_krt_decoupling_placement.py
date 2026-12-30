@@ -267,7 +267,7 @@ def test_a_named_capacitor_on_an_unrecognised_rail_is_refused_naming_it(board, p
 @pytest.mark.parametrize("pose", [RULE_C3, PRE_114_C3], ids=["proposed", "left_in_place"])
 def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, pose):
     _on_rail(board, "C1", "+5V_ESP")
-    placer({"C3": RULE_C3})
+    placer({"C3": pose})
     found = _propose(board)
     assert found["status"] == ("proposed" if pose == RULE_C3 else "nothing_to_do"), found
     assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and found["coverage_complete"] is False
