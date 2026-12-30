@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import SExp, parse_string
+from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
@@ -115,6 +116,6 @@ def test_autoplacement_counts_the_footprints_without_a_reference(project):
 def test_project_open_names_the_other_project_files_of_a_folder(project):
     pro = Path(project["project_path"])
     assert "other_project_files" not in project_toolset._project_open(str(pro.parent))
-    (pro.parent / "zzz.kicad_pro").write_bytes(pro.read_bytes())
+    write_layer.save_project(json.loads(pro.read_text(encoding="utf-8")), pro.parent / "zzz.kicad_pro")
     assert project_toolset._project_open(str(pro.parent))["other_project_files"] == ["zzz.kicad_pro"]
     assert "other_project_files" not in project_toolset._project_open(str(pro))
