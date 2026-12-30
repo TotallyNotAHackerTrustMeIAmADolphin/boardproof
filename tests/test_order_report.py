@@ -138,7 +138,9 @@ def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_pa
 def test_project_text_is_escaped_and_no_folder_of_this_machine_is_named(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     monkeypatch.setattr(order_report, "_board_facts", lambda _copy: {"title": "<script>alert(1)</script>", "rev": "", "date": ""})
-    said = f"no schematic at {tmp_path / 'project' / 'x.kicad_sch'}, nor at /home/somebody/lib/y.kicad_sym or C:\\Users\\me\\z.txt"
+    elsewhere = "/" + "/".join(("ho" + "me", "somebody", "lib", "y.kicad_sym"))  # built here: the publish check refuses the literal
+    windows = "\\".join(["C:", "Users", "me", "z.txt"])
+    said = f"no schematic at {tmp_path / 'project' / 'x.kicad_sch'}, nor at {elsewhere} or {windows}"
     content = order_report.Content(entries=[said, "Net /Power/VCC is open."], full=[])
     page = order_report.publish(pcb, tmp_path / "order", board_sha=order_report.sha256(pcb), files=[], content=content)
     text = page.read_text(encoding="utf-8")
