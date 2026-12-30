@@ -1029,6 +1029,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             if problems:
                 raise SheetAuthoringError("write_not_verified", "project file staged check failed: " + "; ".join(_first(problems)) + "; nothing was written")
         write_targets = [*changed_files, session.pro_path] if pro_changed else changed_files
+        write_layer.check_not_linked(*map(tree.named, write_targets))  # a dry run too (issue 811)
         if not dry_run and write_targets:
             write_layer.check_writable(*write_targets)
             write_layer.check_not_read_only(*map(tree.named, write_targets))

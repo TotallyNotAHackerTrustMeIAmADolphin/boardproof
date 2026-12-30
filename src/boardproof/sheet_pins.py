@@ -848,10 +848,11 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
         _plan_move(session, specs)
     plan = session.plan
     originals = {file: write_layer.load(file) for file in plan.children}
+    written_files = (parent_key, *(f for f in plan.children if plan.added_labels.get(f) or plan.removed_labels.get(f)))
+    write_layer.check_not_linked(*map(tree.named, written_files))  # a dry run too (issue 811)
     if not dry_run:
         write_layer.check_writable(parent_key, *plan.children)
-        write_layer.check_not_read_only(  # every sheet this writes, before the first write
-            tree.named(parent_key), *(tree.named(f) for f in plan.children if plan.added_labels.get(f) or plan.removed_labels.get(f)))
+        write_layer.check_not_read_only(*map(tree.named, written_files))  # every sheet this writes, before the first write
     _staged_check(plan, original_parent, originals)
 
     proof = _staged_verify(plan, tree, parent_key)

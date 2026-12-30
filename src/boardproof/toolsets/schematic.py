@@ -397,6 +397,12 @@ def _check_repair_writes(module: Any, tree: Any):
         module._apply_plan_to_texts = original
 
 
+_LINK_SENTENCE = (
+    "A file this call (for a propose: its confirm) would write that is a symbolic link is refused with linked_file, "
+    "nothing written, in a dry run too."
+)
+
+
 def _incomplete(reason: str, **extra: Any) -> dict:
     return {"status": "incomplete", "reason": reason, **extra}
 
@@ -1743,6 +1749,7 @@ def _write_schematic_utf8(
     ``power`` (``power_values.PowerValues``, issue 701) sets the values of the new power symbols and says their nets.
     Returns the instance data of the re-attachment (``None`` without ``reattach``).
     """
+    write_layer.check_not_linked(path)  # a dry run too: it refuses what the real call would refuse (issue 811)
     if not dry_run:
         write_layer.check_writable(path)  # nothing is touched while KiCad holds the sheet (GitHub issue 68)
         write_layer.check_not_read_only(path)
@@ -5855,6 +5862,9 @@ def build(mcp: MCPServer) -> list[str]:
     for tool_fn in tools:
         if not getattr(tool_fn, "_kicad_read_only", False) and tool_fn.__name__ not in _NO_NET_NAME:
             tool_fn.__doc__ = f"{(tool_fn.__doc__ or '').rstrip()}\n\n{_CLASS_VIEW}"
+    for tool_fn in tools:
+        if not getattr(tool_fn, "_kicad_read_only", False) and not tool_fn.__name__.endswith("_rename_project"):  # it has its own refusal
+            tool_fn.__doc__ = f"{(tool_fn.__doc__ or '').rstrip()}\n\n{_LINK_SENTENCE}"
     mutating_tools = [tool_fn for tool_fn in tools if not getattr(tool_fn, "_kicad_read_only", False)]
     read_only_tools = [tool_fn for tool_fn in tools if getattr(tool_fn, "_kicad_read_only", False)]
     for tool_fn in mutating_tools:

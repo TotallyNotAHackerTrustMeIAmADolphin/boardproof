@@ -25,6 +25,7 @@ from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import test_check_symbol_fields as _check
+from tests import test_fix_annotation_per_use as _per_use
 from tests._fixture_copy import copy_fixture
 
 OLD = b"the content of the file the link points to\n"
@@ -291,17 +292,13 @@ def test_fetch_part_assets_refuses_a_linked_symbol_library(tmp_path):
 
 
 @pytest.mark.parametrize("tool, args", [
-    ("assign_footprints", [{"R10": "Resistor_SMD:R_0603_1608Metric"}]),
-    ("fix_annotation", []),
+    ("assign_footprints", [{"R10": "Resistor_SMD:R_0805_2012Metric"}]),
     ("propose_assembly_variants", [[{"name": "A", "symbols": [{"reference": "R10", "dnp": True}]}]]),
     ("add_sheet_pins", [[{"sheet": "Connectors", "pins": [{"name": "NEW", "direction": "input"}]}]]),
 ])
 def test_the_other_sheet_writers_refuse_a_linked_child(project, tool, args):
     tools = _tools(schematic_toolset)
     link = project.parent / "connectors.kicad_sch"
-    if tool == "fix_annotation":  # it writes only a sheet it has something to fix on
-        placed = tools["add_symbols"](str(link), [{"lib_id": "Device:R", "x": 76.2, "y": 76.2, "ref": "R?"}],)
-        assert placed["status"] == "ok", placed
     target = _move_behind_a_link(link, project.parent / "shared")
     before = _sheets(project), target.read_bytes()
     result = tools[tool](str(project), *args)
@@ -313,3 +310,30 @@ def test_the_hint_covers_a_caller_who_named_the_file_behind_the_link(tmp_path):
     link, _target = _linked_file(tmp_path, "p.kicad_pro", "inside")
     with pytest.raises(write_layer.LinkedFileError, match="replace the link with a regular file"):
         write_layer.save_project({}, link)
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("add_labels", [[{"kind": "label", "text": "NET9", "x": 50.8, "y": 50.8}]]),
+    ("add_sheet_pins", [[{"sheet": "Connectors", "pins": [{"name": "NEW", "direction": "input"}]}]]),
+    ("rename_ref", [[{"old": "R10", "new": "R11"}]]),
+])
+def test_a_dry_run_refuses_what_the_real_call_would_refuse(project, tool, args):
+    link = project.parent / "connectors.kicad_sch"
+    target = _move_behind_a_link(link, project.parent / "shared")
+    before = target.read_bytes()
+    first = link if tool == "add_labels" else project
+    result = _tools(schematic_toolset)[tool](str(first), *args, dry_run=True)
+    assert result.get("code") == "linked_file", result
+    assert link.is_symlink() and target.read_bytes() == before
+
+
+reused = _per_use.reused  # fixture: a project whose sub-sheet is used twice with the same references
+
+
+def test_fix_annotation_refuses_a_linked_sheet_it_would_renumber(reused):
+    root, sub = reused
+    target = _move_behind_a_link(sub, root.parent / "shared")
+    before = root.read_bytes(), target.read_bytes()
+    result = _tools(schematic_toolset)["fix_annotation"](str(root))
+    assert result.get("code") == "linked_file" and str(sub) in result["reason"], result
+    assert sub.is_symlink() and (root.read_bytes(), target.read_bytes()) == before

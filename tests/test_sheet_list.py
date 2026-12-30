@@ -206,6 +206,7 @@ def test_what_the_plan_leaves_alone(root):
     target = pro.with_name("elsewhere.json")
     os.replace(pro, target)
     pro.symlink_to(target)
+    # changed on purpose (issue 811): until then the list was written through the link; now every writer refuses one
     before = target.read_bytes()
     with pytest.raises(write_layer.LinkedFileError):
         sheet_list.save_names(sheet_list.plan(tree, root.resolve(), {uid: "Z"}))
