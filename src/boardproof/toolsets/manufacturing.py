@@ -187,7 +187,7 @@ def export_manufacturing_package(
     return response
 
 
-def export_with_report(
+def _export_manufacturing_package(
     pcb_path: str | Path,
     output_dir: str | Path,
     *,
@@ -235,7 +235,7 @@ def _report(pcb_path: str | Path, output_dir: str | Path, board_sha: str | None,
     try:
         content.entries = None if content.entries is None else [owner_report.plain(e) for e in content.entries]
         content.problems = [owner_report.plain(p) for p in content.problems]
-        path = order_report.write(pcb_path, output_dir, board_sha=board_sha, files=files, content=content,
+        path = order_report.publish(pcb_path, output_dir, board_sha=board_sha, files=files, content=content,
                                   folders=[Path(f).parent for f in folders if f])
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the files and findings
         return {"report": None, "report_note": f"The report for the owner could not be written ({type(exc).__name__}: {exc}), "
@@ -479,7 +479,7 @@ def _cpl_from_board(
 
 def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
-        export_with_report,
+        _export_manufacturing_package,
         name="export_manufacturing_package",
         description=(
             "Export the manufacturing files (gerbers, drill, BOM, CPL) for a PCB in one call, "
@@ -523,6 +523,9 @@ def build(mcp: MCPServer) -> list[str]:
     _pre_order_tool(mcp)
     return ["export_manufacturing_package", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
             "run_pre_order_check"]
+
+
+_NO_LIST = "The list of what you have to be told is missing: ask your assistant for the answer of this run."
 
 
 def _said_not_checked(text: str) -> str:
@@ -585,8 +588,9 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             return result
         out = Path(output_dir)
         content = order_report.Content(
-            verdict=result["items"]["board_gate"].get("verdict"), entries=result[owner_report.KEY]["entries"], full=full,
-            not_checked=[_said_not_checked(t) for t in result["not_checked"]])
+            verdict=result["items"].get("board_gate", {}).get("verdict"), full=full,
+            entries=result.get(owner_report.KEY, {}).get("entries", [_NO_LIST]),
+            not_checked=[_said_not_checked(t) for t in result.get("not_checked", [])])
         files = [p for p in out.rglob("*") if p.is_file() and p.name != order_report.NAME]
         return {**result, **_report(pcb_path, out, board_sha, files, content,
                                     [schematic_path, baseline_path, order_files_dir and Path(order_files_dir) / "x"])}

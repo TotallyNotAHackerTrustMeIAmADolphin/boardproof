@@ -17,7 +17,7 @@ from boardproof import order_report, owner_report
 from boardproof import pre_order_check as poc
 from boardproof.server import build_server
 from boardproof.toolsets import manufacturing as mf
-from tests.test_pre_order_check import _project, stubbed  # noqa: F401 - the fixture
+from tests.test_pre_order_check import _project, _silk, stubbed  # noqa: F401 - the fixture
 
 
 def _page(folder: Path) -> str:
@@ -37,21 +37,21 @@ async def _call(tool: str, arguments: dict) -> dict:
 
 def test_an_export_says_that_nothing_was_checked_and_its_check_names_what_changed(stubbed, tmp_path):  # noqa: F811
     pcb, out = _project(tmp_path), tmp_path / "order"
-    result = mf.export_with_report(pcb, out)
+    result = mf._export_manufacturing_package(pcb, out)
     assert result["report"] == str(out / order_report.NAME) and "owner" in result["report_note"]
     first = re.search(r'<p class="first">(.*?)</p>', _page(out)).group(1)
     assert first == html.escape(order_report.NOTHING_CHECKED)
     assert "no check of the board was run" in _page(out) and str(tmp_path) not in _page(out)
 
-    same = mf.export_with_report(pcb, out, check_report=True)
+    same = mf._export_manufacturing_package(pcb, out, check_report=True)
     assert same["status"] == "matches", same
     assert set(_by_name(same)) == {pcb.name, "bom_jlcpcb.csv", "cpl_jlcpcb.csv", "gerbers/gerbers.zip"}
 
-    pcb.write_bytes(pcb.read_bytes() + b"\n")
+    _silk(pcb, "changed after the export")
     (out / "bom_jlcpcb.csv").write_text("other\n", encoding="utf-8")
     (out / "cpl_jlcpcb.csv").unlink()
     (out / "extra.gbr").write_text("x", encoding="utf-8")
-    changed = mf.export_with_report(pcb, out, check_report=True)
+    changed = mf._export_manufacturing_package(pcb, out, check_report=True)
     assert changed["status"] == "does_not_match"
     assert _by_name(changed) == {pcb.name: "does not match", "bom_jlcpcb.csv": "does not match",
                                  "cpl_jlcpcb.csv": "does not match", "gerbers/gerbers.zip": "matches",
@@ -60,10 +60,10 @@ def test_an_export_says_that_nothing_was_checked_and_its_check_names_what_change
 
 def test_a_check_without_a_readable_report_is_incomplete_and_takes_no_export_option(tmp_path):
     pcb = _project(tmp_path)
-    assert mf.export_with_report(pcb, tmp_path / "none", check_report=True)["status"] == "incomplete"
+    assert mf._export_manufacturing_package(pcb, tmp_path / "none", check_report=True)["status"] == "incomplete"
     (tmp_path / order_report.NAME).write_text("<html>someone else's page</html>", encoding="utf-8")
-    assert mf.export_with_report(pcb, tmp_path, check_report=True)["status"] == "incomplete"
-    refused = mf.export_with_report(pcb, tmp_path, check_report=True, lcsc_overrides={"R1": "C1"})
+    assert mf._export_manufacturing_package(pcb, tmp_path, check_report=True)["status"] == "incomplete"
+    refused = mf._export_manufacturing_package(pcb, tmp_path, check_report=True, lcsc_overrides={"R1": "C1"})
     assert refused["status"] == "refused" and "lcsc_overrides" in refused["reason"]
 
 
@@ -76,7 +76,7 @@ def test_an_older_report_is_replaced_or_the_export_refuses_by_name(tmp_path):
 
     blocked = tmp_path / "blocked"
     (blocked / order_report.NAME).mkdir(parents=True)
-    refused = mf.export_with_report(pcb, blocked)
+    refused = mf._export_manufacturing_package(pcb, blocked)
     assert refused["status"] == "refused" and order_report.NAME in refused["reason"]
     assert [p.name for p in blocked.iterdir()] == [order_report.NAME]
 
@@ -86,7 +86,7 @@ def test_a_report_that_cannot_be_written_is_said(stubbed, tmp_path, monkeypatch)
         raise OSError("disk full")
 
     monkeypatch.setattr(order_report.os, "replace", fail)
-    result = mf.export_with_report(_project(tmp_path), tmp_path / "order")
+    result = mf._export_manufacturing_package(_project(tmp_path), tmp_path / "order")
     assert result["report"] is None and result["status"] == "partial"
     assert "could not be written" in result["report_note"] and result["report_note"] in result["errors"]
     assert not list((tmp_path / "order").glob("*report*"))
@@ -122,7 +122,7 @@ def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_pa
     finally:
         owner_report.FULL_SINK.reset(token)
     content = order_report.Content(verdict="INCOMPLETE", entries=result["tell_the_owner"]["entries"], full=full)
-    page = order_report.write(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
+    page = order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
     assert "INCOMPLETE. The main check could not finish" in page
     assert "kicad-cli timed out" in page and "Revision marking could not be completed" in page
     assert len(full) == len(content.entries)
@@ -133,7 +133,7 @@ def test_project_text_is_escaped_and_no_folder_of_this_machine_is_named(tmp_path
     monkeypatch.setattr(order_report, "_board_facts", lambda _copy: {"title": "<script>alert(1)</script>", "rev": "", "date": ""})
     said = f"no schematic at {tmp_path / 'project' / 'x.kicad_sch'}, nor at /home/somebody/lib/y.kicad_sym or C:\\Users\\me\\z.txt"
     content = order_report.Content(entries=[said, "Net /Power/VCC is open."], full=[])
-    page = order_report.write(pcb, tmp_path / "order", board_sha=order_report.sha256(pcb), files=[], content=content)
+    page = order_report.publish(pcb, tmp_path / "order", board_sha=order_report.sha256(pcb), files=[], content=content)
     text = page.read_text(encoding="utf-8")
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)" in text
     assert str(tmp_path) not in text and "somebody" not in text and "Users" not in text
@@ -145,9 +145,9 @@ def test_project_text_is_escaped_and_no_folder_of_this_machine_is_named(tmp_path
 def test_a_board_that_changed_while_it_ran_is_not_fingerprinted(tmp_path):
     pcb = _project(tmp_path)
     content = order_report.Content(entries=[])
-    order_report.write(pcb, tmp_path / "order", board_sha="0" * 64, files=[], content=content)
+    order_report.publish(pcb, tmp_path / "order", board_sha="0" * 64, files=[], content=content)
     assert "changed or could not be read" in _page(tmp_path / "order")
-    assert mf.export_with_report(pcb, tmp_path / "order", check_report=True)["status"] == "does_not_match"
+    assert mf._export_manufacturing_package(pcb, tmp_path / "order", check_report=True)["status"] == "does_not_match"
 
 
 def test_the_sentences_name_no_tool_and_no_field():

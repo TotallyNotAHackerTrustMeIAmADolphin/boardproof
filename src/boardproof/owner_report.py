@@ -82,17 +82,14 @@ _PHRASES = (
 
 @lru_cache(maxsize=1)
 def tool_names() -> tuple[str, ...]:
-    """Every tool name this server registers, longest first."""
-    from boardproof import server
-    from boardproof.toolsets.registry import ToolsetRegistry
-
-    mcp = server.build_server()
-    registry = ToolsetRegistry(mcp)
-    server._register_all_toolsets(registry)
-    for toolset in registry.list_toolsets():
-        if not toolset.get("unknown"):
-            registry.load_toolset(toolset["name"])
-    names = {t.name for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    """The names that tools are registered under, longest first, read from the source of the server and its toolsets. No
+    import and no call of them: the list of the owner must not reach what the tools do (the write ratchets follow calls)."""
+    here = Path(__file__).parent
+    names: set[str] = set()
+    for source in [here / "server.py", *sorted((here / "toolsets").glob("*.py"))]:
+        text = source.read_text(encoding="utf-8")
+        names |= set(re.findall(r'\bname="([a-z][a-z0-9_]*)"', text))
+        names |= set(re.findall(r"^ {4,}(?:async )?def ([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\(", text, re.MULTILINE))
     return tuple(sorted(names, key=len, reverse=True))
 
 

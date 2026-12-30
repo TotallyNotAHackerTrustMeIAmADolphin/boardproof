@@ -204,7 +204,7 @@ def _hash_or_none(path: Path) -> str | None:
         return None
 
 
-def write(pcb_path: str | Path, output_dir: str | Path, *, board_sha: str | None, files: Iterable[str | Path],
+def publish(pcb_path: str | Path, output_dir: str | Path, *, board_sha: str | None, files: Iterable[str | Path],
           content: Content, folders: Iterable[str | Path | None] = ()) -> Path:
     """Write the report into ``output_dir`` and return its path. ``board_sha``: the board's hash from before the checks and
     the export; when the board has another hash now, the report says so and names none. Raises OSError when it cannot
