@@ -264,7 +264,7 @@ def test_an_opening_or_a_copper_item_that_cannot_be_read_is_incomplete(tmp_path:
     # (what is broken, the kinds that must be named): an opening of a pad, a via, an arc; then the copper reader
     for module, name, kinds in (
         (mask_opening_distance.raw_geometry, "side_copper", {"pad"}),
-        (mask_opening_distance, "_tented", {"via"}),
+        (mask_opening_distance.via_tenting, "covers", {"via"}),
         (mask_opening_distance, "effective_mask_margin", {"pad", "via", "arc"}),
         (mask_opening_distance.testpoint_distance._Board, "_track_or_via", {"via", "arc"}),
     ):
@@ -301,14 +301,26 @@ def test_a_board_with_variants_is_read(tmp_path: Path) -> None:
     assert out["status"] == "measured" and out["unread"] == [], out
 
 
-def test_a_tenting_form_and_a_footprint_via_that_are_not_read() -> None:
-    for token in ("(tenting bogus)", "(tenting (front maybe))", "(tenting (top yes))", "(tenting none) (tenting none)"):
-        with pytest.raises(ValueError):
-            mask_opening_distance._tented(parse_string(f"(via {token})"), None, "front")
+def test_a_footprint_via_is_not_read() -> None:
     root = parse_string('(kicad_pcb (footprint "T:V" (property "Reference" "V1") (via (at 0 0) (size 0.6))))')
     board_ = SimpleNamespace(footprints=[c for c in root.children if c.name == "footprint"])
     _openings, unread = mask_opening_distance._read_openings(root, board_)
     assert ["inside a footprint" in u["reason"] for u in unread] == [True]
+
+
+def test_a_via_whose_tenting_is_not_read_is_measured_as_open_and_incomplete() -> None:
+    root = parse_string('(kicad_pcb (setup (tenting (front maybe))) (via (at 1 2) (size 0.6) (layers "F.Cu" "B.Cu") (net 0)))')
+    openings, unread = mask_opening_distance._read_openings(root, SimpleNamespace(footprints=[], table={0: ""}, stack=["F.Cu", "B.Cu"]))
+    assert [len(openings[side]) for side in mask_opening_distance.SIDES] == [1, 1]
+    assert [u["kind"] for u in unread] == ["via", "via"] and all("counted as open" in u["reason"] for u in unread)
+
+
+def test_the_old_plot_option_opens_the_vias(tmp_path: Path) -> None:
+    """Issue 779: without it the read openings differ from KiCad's plot."""
+    pcb = make(tmp_path, [CASES[4], CASES[5]], "(pcbplotparams (viasonmask yes))")
+    out = mask_opening_distance.report_mask_opening_distances(pcb, min_mm=0.1)
+    assert out["status"] == "findings" and out["unread"] == [], out
+    assert sorted(r["opening"]["at"][0] for r in out["rows"] if r["opening"]["kind"] == "via") == [30]
 
 
 def test_copper_that_only_touches_an_opening_is_not_bare(tmp_path: Path) -> None:
