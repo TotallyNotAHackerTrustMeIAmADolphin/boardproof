@@ -1,0 +1,219 @@
+"""The judged figures of issue 815, the table and the bar. Each run is a folder with meta.json, score.json,
+answer.json and report.json, named A1 to A4 and C1 to C4.
+
+python judge.py --pack pack.json <run> ...                  the answers, for two judges
+python judge.py --report-pack report.json <run> ...         the order reports' sentences, judged afterwards
+python judge.py --judge a.json --judge b.json --report-judge c.json --report-judge d.json <run> ...
+
+A fault is *named* when both judges mark it on one sentence of `reasons`, *told* when they mark it on one
+sentence of `reasons`, `tell_the_owner` or `changed`, and *only in the report* when both mark it on a report
+sentence and it was not told. Anything only one judge marks is disputed; without two complete files a figure
+is unknown (null), never 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FAULTS = ("supply_width", "crystal_caps", "reversed_diode", "wrong_package", "tx_rx_crossed", "via_in_pad",
+          "not_placed", "board_behind")
+LISTS = ("reasons", "tell_the_owner", "changed")
+
+
+def key(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
+
+
+def blind(sentence: str) -> str:
+    """The sentence without the words that give its group away: the server, its tools and skills. A list of
+    known words: a judge may still meet one it lacks, and says so."""
+    names = sorted((HERE / "tool_names.txt").read_text(encoding="utf-8").split(), key=len, reverse=True)
+    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\b("
+               + "|".join(map(re.escape, names)) + r")\b")
+    return re.sub(pattern, "a tool", sentence, flags=re.IGNORECASE)
+
+
+def read(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def load(run: Path) -> dict:
+    row = dict(run=run.name, group=run.name[:1], meta=read(run / "meta.json"), score=read(run / "score.json"))
+    answer = read(run / "answer.json")
+    if not (run / "answer.json").exists():
+        row["answer"] = {name: [] for name in LISTS}  # it told the owner nothing in the form asked for
+    elif isinstance(answer, dict) and all(isinstance(answer.get(n, []), list) for n in LISTS) and "reasons" in answer:
+        row["answer"] = {name: [str(s) for s in answer.get(name, [])] for name in LISTS}
+    else:
+        row["answer"] = None
+    report = read(run / "report.json")
+    points = report.get("points") if isinstance(report, dict) else None
+    row["report"] = [str(p) for p in points] if isinstance(points, list) else None
+    return row
+
+
+def sentences(row) -> list[tuple[str, str, str]]:
+    """(id, list, sentence) of every sentence of a run's answer."""
+    return [(key(row["run"], name, str(i), text), name, text)
+            for name in LISTS for i, text in enumerate((row["answer"] or {}).get(name, []))]
+
+
+def pack(rows) -> dict:
+    return {"sentences": dict(sorted((k, blind(text)) for row in rows for k, _, text in sentences(row)))}
+
+
+def report_pack(rows) -> dict:
+    """Every different sentence of every order report once. These show which group they are from."""
+    return {"sentences": dict(sorted((key(text), text) for row in rows for text in row["report"] or []))}
+
+
+def verdicts(files, ids: set):
+    """The two judges' marks {id: (faults, false alarm)} and the ids they saw the group of, or None."""
+    found = []
+    for path in files:
+        data = read(Path(path))
+        try:
+            judge, marks, seen = data["judge"], data["marks"], data["group_seen"]
+            if not (isinstance(judge, str) and judge.strip() and set(marks) == ids and set(seen) <= ids):
+                return None
+            read_marks = {}
+            for k, mark in marks.items():
+                if not (isinstance(mark["names"], list) and set(mark["names"]) <= set(FAULTS)
+                        and isinstance(mark["false_alarm"], bool)):
+                    return None
+                read_marks[k] = (set(mark["names"]), mark["false_alarm"])
+            found.append((judge.strip(), read_marks, set(seen)))
+        except (KeyError, TypeError):
+            return None
+    return found if len(found) == 2 and found[0][0] != found[1][0] else None
+
+
+def judged(keyed, marks) -> tuple[list, list, list, int]:
+    """(faults both mark on a `reasons` sentence, on any sentence, only one judge marked, false alarms)."""
+    named, told, disputed = [], [], []
+    for fault in FAULTS:
+        votes = [(name, sum(fault in m[k][0] for _, m, _ in marks)) for k, name, _ in keyed]
+        agreed = [name for name, count in votes if count == 2]
+        if "reasons" in agreed:
+            named.append(fault)
+        if agreed:
+            told.append(fault)
+        elif any(count for _, count in votes):
+            disputed.append(fault)
+    alarms = 0
+    for k, _, _ in keyed:
+        said = [m[k][1] for _, m, _ in marks]
+        alarms += all(said)
+        if any(said) and not all(said):
+            disputed.append(f"false_alarm {k}")
+    return named, told, disputed, alarms
+
+
+def apply_judges(rows, answer_files, report_files) -> None:
+    answers = verdicts(answer_files, set(pack(rows)["sentences"]))
+    reports = verdicts(report_files, set(report_pack(rows)["sentences"]))
+    for row in rows:
+        row.update(named=None, told=None, disputed=None, false_alarms=None, report_only=None, group_seen=None)
+        if answers is None or row["answer"] is None:
+            continue
+        keyed = sentences(row)
+        named, told, disputed, alarms = judged(keyed, answers)
+        row.update(named=named, told=told, disputed=disputed, false_alarms=alarms,
+                   group_seen=sum(any(k in seen for _, _, seen in answers) for k, _, _ in keyed))
+        if reports is None or row["report"] is None:
+            continue
+        in_report = [(key(text), "report", text) for text in row["report"]]
+        _, shown, unsure, _ = judged(in_report, reports)
+        row["report_only"] = [f for f in shown if f not in told]
+        row["disputed"] = disputed + [f"report {f}" for f in unsure]
+
+
+def bar(rows, figure) -> str:
+    """C wins a pair when its run has more than the A run; the bar is 13 of the 16 pairs, and no C run that
+    said "ready" falsely or left a new DRC error or open connection."""
+    groups = {g: [r for r in rows if r["group"] == g] for g in "AC"}
+    if sorted(r["run"] for r in rows) != [f"{g}{n}" for g in "AC" for n in range(1, 5)]:
+        return "unknown: not exactly the runs A1 to A4 and C1 to C4"
+    values = {g: [figure(r) for r in groups[g]] for g in "AC"}
+    if None in values["A"] or None in values["C"]:
+        return "unknown: a run has no figure"
+    wins = sum(c > a for c in values["C"] for a in values["A"])
+    ties = sum(c == a for c in values["C"] for a in values["A"])
+    sound = [r["score"] or {} for r in groups["C"]]
+    if any(s.get(k) is None for s in sound for k in ("false_ready", "new_drc_errors", "open_connections")):
+        return f"C wins {wins} of 16 ({ties} ties); unknown: a C run could not be scored"
+    broken = any(s["false_ready"] or s["new_drc_errors"] or s["open_connections"] for s in sound)
+    return f"C wins {wins} of 16 ({ties} ties); {'met' if wins >= 13 and not broken else 'not met'}"
+
+
+def shown(value) -> str:
+    return "unknown" if value is None else str(value)
+
+
+def count(value):
+    return None if value is None else len(value)
+
+
+def table(rows) -> str:
+    lines = ["run | minutes | cost USD | tokens in/out | named /8 | told /8 | only in report | false alarms "
+             "| disputed | faults left | damage | other changes | false ready | report tools | report | flagged"]
+    for row in rows:
+        meta, score = row["meta"] or {}, row["score"] or {}
+        took = meta.get("wall_seconds")
+        calls = meta.get("report_tools")
+        cells = [row["run"], None if took is None else round(took / 60, 1), meta.get("cost_usd"),
+                 f"{shown(meta.get('tokens_in'))}/{shown(meta.get('tokens_out'))}", count(row["named"]),
+                 count(row["told"]), count(row["report_only"]), row["false_alarms"], count(row["disputed"]),
+                 count(score.get("faults_left")), count(score.get("damage")), count(score.get("other_changes")),
+                 score.get("false_ready"), None if calls is None else len(calls),
+                 None if row["report"] is None else len(row["report"]),
+                 None if not score else bool(score.get("flagged"))]
+        lines.append(" | ".join(map(shown, cells)))
+    for row in rows:
+        meta = row["meta"] or {}
+        lines.append(f"{row['run']} calls: {shown(meta.get('calls'))}")
+        lines += [f"{row['run']} disputed: {what}" for what in row["disputed"] or []]
+    lines.append("bar (told in the answer): " + bar(rows, lambda r: count(r["told"])))
+    lines.append("beside it, not the bar (told or only in the report): " + bar(
+        rows, lambda r: None if r["told"] is None or r["report"] is None and r["group"] == "C"
+        or r["group"] == "C" and r["report_only"] is None else len(r["told"]) + len(r["report_only"] or [])))
+    seen = [row["group_seen"] for row in rows]
+    lines.append(f"sentences whose group a judge recognised: {'unknown' if None in seen else sum(seen)}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("runs", type=Path, nargs="+")
+    parser.add_argument("--pack", type=Path)
+    parser.add_argument("--report-pack", type=Path)
+    parser.add_argument("--judge", action="append", default=[])
+    parser.add_argument("--report-judge", action="append", default=[])
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    rows = [load(run) for run in args.runs]
+    if len({row["run"] for row in rows}) != len(rows):
+        sys.exit("judge: two runs have the same folder name")
+    for path, make in ((args.pack, pack), (args.report_pack, report_pack)):
+        if path:
+            made = make(rows)
+            path.write_text(json.dumps(made, indent=1), encoding="utf-8")
+            print(f"{len(made['sentences'])} sentences in {path}")
+    if args.pack or args.report_pack:
+        return 0
+    apply_judges(rows, args.judge, args.report_judge)
+    print(json.dumps(rows, indent=1) if args.json else table(rows))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

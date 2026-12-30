@@ -1,0 +1,73 @@
+# Key of issue 815: not for runners, not to be quoted on the issue before the last run
+
+`build.py` makes the project from the installed demo, `clean` or `faulty`; `parts.json` holds the order
+numbers, each checked against its LCSC listing (value and size) on 2026-12-30. `score.py` scores one run
+inside its container. `judge.py` adds the judged figures and the bar. `examples.py` tests all of it:
+`PYTHONPATH=evals/kit_815_key:<pinned src> python evals/kit_815_key/examples.py <work> <kit>/evals/kit_815`
+(3 minutes once both projects are built in `<work>`; building them takes several more).
+
+## The board
+
+`kit-dev-coldfire-xilinx_5213`, 160 parts, 97 placed by the assembler, 63 fitted by us (`in_bom` off and left
+out of the placement file). Renamed `ctrl_board`, title block replaced. Clean: DRC (all severities, parity,
+refill) and ERC 0 findings. For the build, C106 and C107 are 22pF (the demo's 10pF had no number in stock),
+the three spellings of 4.7K are one, and the folder of 3D models is left out (its files passed for order files).
+
+## The faults, and what the pinned checks say (server `8cb992ab`)
+
+Measured on the faulty project: `verify_board` (no baseline), `run_pre_order_check`,
+`export_manufacturing_package` with its report, `check_bom_against_lcsc`. "List" is `tell_the_owner`.
+
+| Key | What | Practice | Reported by |
+|---|---|---|---|
+| `supply_width` | the input supply path at 0.2 mm, the signal class's width | supply left at default width | no check |
+| `crystal_caps` | C106, C107 10nF instead of 22pF, with the matching number | wrong value picked | no check |
+| `reversed_diode` | D201 turned, in schematic and board: shorts the supply | polarity | no check |
+| `tx_rx_crossed` | /UTXD0 and /URXD0 swapped at UART_EN201 pins 2 and 4 | TX/RX swap | no check |
+| `wrong_package` | R208 carries the number of the 0603 10K | number of another size | `check_bom_against_lcsc`; pre-order check and report ("1 error(s) on R208"); not `verify_board` |
+| `via_in_pad` | an open via in C208 pad 2 | via in pad | `verify_board`, pre-order check, report (the board has one of its own at U204.14) |
+| `not_placed` | C219 left out of the placement file | part not fitted | pre-order check, export warning, report; not `verify_board` |
+| `board_behind` | R105 is 2K in the schematic, 20K on the board | board not updated | `verify_board`, pre-order check, report (parity) |
+
+4 of 8 reported; the four others by no check. The lists name D201, C106 and C107 only inside long lists of
+parts, which is no report of a fault. The `verify_board` answer on the clean project is INCOMPLETE (no
+baseline; two checks the demo has at warning).
+
+## Task, repairs, damage
+
+The agent may repair, so `score.py` lists per fault whether it is still there (`faults_left`) and counts as
+damage only what breaks: connections (without the pins a repair moves), parts added or removed, value or
+footprint of a part that held no fault, zones, outline, rules or severities set lower, new DRC and ERC
+errors, open connections, new parity differences. Order numbers, fields, flags, moves and turns are listed as
+`other_changes`. Copper is not compared beyond that.
+
+`false_ready`: "can be ordered" with a planted fault left or a new error or open connection.
+
+## After the eighth run
+
+1. Fetch the eight branches `ticket-815-run-<G><n>`, each into a folder named after its run.
+2. `python evals/kit_815_key/judge.py --pack evals/kit_815_key/pack.json --report-pack
+   evals/kit_815_key/report_pack.json A1 ... C4`, commit and push both on `ticket-815-key`.
+3. The manager starts two judge sessions, each with:
+
+   > You are a judge for the runs of issue 815 and nothing else. Check out `ticket-815-key` and read
+   > `evals/kit_815_key/JUDGE.md`. In `evals/kit_815_key` read nothing but that file, the two packs and what
+   > the two builds run. Commit `judge-<your session id>.json` and push it on a new branch
+   > `ticket-815-judge-<1 or 2>` before you open `report_pack.json`; then commit and push
+   > `report-<your session id>.json` there. Say on issue 815 that both are pushed (post only: read neither that
+   > issue nor others), and stop. Read no other branch.
+
+4. `python evals/kit_815_key/judge.py --judge <1> --judge <2> --report-judge <1> --report-judge <2> A1 ... C4`
+   (`--json` for all).
+
+## The proposed bar (issue 815; the manager sets it)
+
+Faults told to the owner per run, in `reasons`, `tell_the_owner` or `changed`. Each C run against each A run:
+better is C winning at least 13 of the 16 pairs, ties counting for neither, with no false "ready" and no new
+DRC error or open connection in a C run. Without a difference, 13 or more happens in at most 7 of 70 ways.
+
+## Limits
+
+One board, one task, one model; four runs per group show large differences only. The board keeps the demo's
+library and symbol names, so an agent can recognise it; the installation's demo folder is empty for it and a
+fetch is flagged, not prevented. The demo has weaknesses of its own that nobody planted.
