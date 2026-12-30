@@ -28,21 +28,21 @@ copilot_get_schematic_state	data or a picture	nothing: no verdict word; sections
 copilot_get_selection	data or a picture	nothing: data only; unsupported or error by name	code
 copilot_propose_moves	data or a picture	nothing: skipped, unknown references refused, locked warned	code
 copilot_status	data or a picture	nothing: a connection state	code
-diagnose_placement_congestion	no congestion listed	nothing: failing_nets_without_footprint names the log's nets that are not on the board (836)	measured
+diagnose_placement_congestion	no congestion listed	nothing: not_suggested counts every parsed pair of the log without a listed suggestion and names the nets without a footprint; a blocker item the parser does not match is not counted (836)	measured
 diff_schematic	none_found or equal	no_symbol_or_net_differences true after a value changed on a further top-level sheet; its symbols are not compared and not_compared does not say so (nets do include them) (finding on 836)	measured
 filter_parts	ok or a list	nothing: skipped_unreadable_rows, has_more, unknown attribute refused	code
 find_alignment_offsets	none_found or listed	nothing: not_checked names what is read; unreadable and incomplete_reasons	code
-find_copper_shorts	none_found or listed	nothing: not_checked names zones, pads against pads and graphics; summary.coverage_complete is true beside an unseen zone short; incomplete_reasons	measured
+find_copper_shorts	none_found or listed	nothing: not_checked names zones, pads against pads and graphics; incomplete_reasons. summary.coverage_complete is true beside zones that were never read: a short of a zone is not seen	measured
 find_cut_off_zone_areas	none_found or listed	nothing: coverage_gaps, unknown_nets; zones on no net have no net to be cut off from	code
 find_default_class_power_nets	none_found or equal	nothing: incomplete_reasons, unmeasured, ignored and unmatched names	code
-find_floating_connections	none_found or equal	parts excluded from the board are not in kicad-cli's netlist: their pins are not checked and the answer does not name them (finding on 836)	measured
+find_floating_connections	none_found or equal	nothing: incomplete by reason; parts_not_in_netlist names the parts KiCad's netlist leaves out (kept off the board), further top-level sheets too (836)	measured
 find_overlaps	no_findings or findings []	further top-level sheets the project file names are not read and not named (finding on 836) (sheets_read counts the ones read)	measured
 find_redundant_copper	none_found or listed	nothing: incomplete rows and reasons; tracks_without_net_not_checked counts tracks on no net (836)	measured
 find_track_detours	none_found or listed	nothing: not_measured by net and reason, unreadable, unknown_nets; a track on no net joins no pads	code
 find_track_end_misses	none_found or listed	nothing: not_checked, coverage_complete, incomplete_reasons; collinear_joints is listed apart, says when it could not be read, and status does not count it	code
 find_track_jogs	none_found or listed	nothing: incomplete_reasons (arcs, unreadable, unknown nets, unproven pads)	code
 find_track_width_changes	none_found or listed	nothing: incomplete_reasons (arcs, unreadable, unknown nets, unproven pads)	code
-find_zone_fill_pieces	none_found or listed	nothing: incomplete_reasons; zones_without_net_not_listed counts zones on no net (836)	measured
+find_zone_fill_pieces	none_found or listed	nothing: incomplete_reasons; zones_without_net_not_listed counts zones on no net, in footprints too (836)	measured
 get_manufacturer_design_rules	rules listed, or with pcb_path a class reached	nothing: the class lists not_measured, and a feature that is not read gives incomplete and no class	code
 get_properties	data or a picture	further top-level sheets the project file names are not read and not named (finding on 836); a reference named there is reported not found	measured
 get_symbol_pins	data or a picture	nothing: reads the one sheet given, as its not_found says; unknown names refused, lists say when cut	code

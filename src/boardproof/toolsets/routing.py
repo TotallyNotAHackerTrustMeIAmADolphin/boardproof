@@ -2146,7 +2146,6 @@ def suggest_placement_fixes_for_congestion(
         return _incomplete(f"could not read the board's pad nets: {exc}")
 
     suggestions: list[dict] = []
-    unplaced = sorted(net for net in blocking_by_net if not positions_by_net.get(net))  # skipped below (issue 836)
     for failing_net, blockers in blocking_by_net.items():
         failing_positions = positions_by_net.get(failing_net, [])
         if not failing_positions:
@@ -2191,11 +2190,17 @@ def suggest_placement_fixes_for_congestion(
 
     suggestions.sort(key=lambda s: (-s["evidence_weight"], s["distance_mm"]))
     suggestions = suggestions[:max_suggestions]
+    # What is left is every parsed pair without a listed suggestion, whatever the reason: none can be missed (issue 836).
+    listed = {(s["failing_net"], s["blocking_net"]) for s in suggestions}
+    pairs = [(net, other) for net, blockers in blocking_by_net.items() for other, _n in blockers.most_common() if other != net]
+    left = [list(pair) for pair in pairs if pair not in listed]
+    nets = {*blocking_by_net, *(other for _net, other in pairs)}
+    unplaced = sorted(net for net in nets if not positions_by_net.get(net))
     return {
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
-        **({"failing_nets_without_footprint": unplaced} if unplaced else {}),
+        **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": unplaced}} if left or unplaced else {}),
         "note": (
             "Diagnostic only -- does not move anything itself. Apply via place_footprints "
             "(pass the target's real current rotation explicitly, see archived backlog P3-08) and "

@@ -95,4 +95,29 @@ def check(sch_path: str) -> dict:
             parsed = write_layer.load(kicad_cli.export_netlist(sch_path, Path(tmp) / "netlist.net"))
     except Exception as exc:  # an unreadable schematic is incomplete, never clean
         return {"status": "incomplete", "reason": f"{type(exc).__name__}: {exc}", "rules": RULES}
-    return analyse(parsed)
+    out = analyse(parsed)
+    try:
+        left = _parts_left_out(sch_path, parsed)
+    except Exception as exc:  # what was left out is then unknown: never a clean answer
+        out["status"] = "incomplete"
+        out["incomplete"].append({"reason": f"parts_left_out_unknown: {type(exc).__name__}: {exc}"})
+    else:
+        if left:
+            out["parts_not_in_netlist"] = left
+    return out
+
+
+def _parts_left_out(sch_path: str, netlist: Any) -> list[dict]:
+    """The parts the sheets hold and KiCad's netlist does not (kept off the board, among others), so that no count here is
+    taken for the whole schematic (issue 836). The further top-level sheets the netlist covers are read too."""
+    from boardproof import net_voltage_limits, sheet_tree, whole_sheets
+
+    nodes = [{"reference": _atom(n, "ref"), "pin": _atom(n, "pin")}
+             for block in netlist.find_children("nets") for net in block.find_children("net") for n in net.find_children("node")]
+    left: list[dict] = []
+    for sheet in (Path(sch_path), *whole_sheets.further_top_sheets(Path(sch_path))):
+        tree = sheet_tree.walk(sheet)
+        if tree.problems:
+            raise ValueError("; ".join(tree.problems))
+        left += net_voltage_limits._outside_the_netlist(tree, nodes)[1]
+    return left

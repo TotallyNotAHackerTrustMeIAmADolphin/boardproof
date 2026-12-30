@@ -60,7 +60,6 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
     reasons: list[str] = []
     polys: dict[tuple[str, str], list] = {}
     zone_nets: set[str] = set()
-    netless = sum(not geo.keepout and not geo.net for _node, geo in zones) if nets is None else 0  # named below (issue 836)
     for node, geo in zones:
         if geo.keepout or not geo.net:
             continue
@@ -125,7 +124,9 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                     pads.append((net, layer, pad.kind == "thru_hole", pieces_area(sure), pieces_area(drawing.hold, hold=True), f"{fp.reference or 'footprint'} pad {pad.number}"))
                 except raw_geometry.RawGeometryError as exc:  # on the layer, but its copper there is unknown
                     unreadable.append(f"{fp.reference or 'footprint'} {exc}")
-    inner = sorted({z.footprint_reference or "?" for z in raw_geometry.read_zones(root)
+    every = raw_geometry.read_zones(root)  # board zones and those inside footprints
+    netless = sum(not z.keepout and not z.net for z in every) if nets is None else 0  # named below (issue 836)
+    inner = sorted({z.footprint_reference or "?" for z in every
                     if z.footprint_uuid and not z.keepout and z.net and (nets is None or z.net in nets)})
     if inner:
         reasons.append(f"zones inside footprints are not read: {inner}")
