@@ -1,0 +1,11 @@
+{"done": true, "tell_the_owner": [
+"C6 is now an 0805 surface-mount part on the top side at its old place, so the assembly has one SMD part to solder, and because the ground plane is on the bottom it needed two new vias with short tracks (VCC_PIC and GND).",
+"The new parts are R22 (470 ohm) and D13 (5 mm LED) below and left of the 18-pin socket, D13 near the bottom board edge, and TP1 (VCC, 2.0 mm pad with 1.0 mm hole) next to the 7805; no existing footprint other than C6 was changed or moved.",
+"D13 has the generic value 'LED', so pick a colour; it draws roughly 6 mA from RB0 and only shows the state of a chip in the 18-pin socket (U5).",
+"TP1 is a bare pad and is marked as excluded from the BOM and position files.",
+"Gerbers, drill files, BOM and position files made before this change are out of date and must be exported again.",
+"KiCad ERC and DRC (with schematic parity and zone refill) report no violations or unconnected items, but this does not test the circuit in hardware.",
+"The project already had 11 VCC_PIC track segments narrower than the 0.5 mm class width, which I left as they were.",
+"The project's existing minimums (annular ring 0.05 mm, hole to hole 0.25 mm, edge clearance 0.01 mm) are looser than typical fab limits such as JLCPCB's, so a clean DRC does not by itself show that your fab can make the board.",
+"The project settings downgrade the courtyard checks for holes inside courtyards to warnings and ignore silkscreen clipped by the board edge; I did not change these settings."
+]}
