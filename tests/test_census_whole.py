@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import string
 import uuid
@@ -432,3 +433,157 @@ def test_without_a_project_around_the_reason_claims_no_root(mid, tools):
     (mid.parent.parent / "demo.kicad_pro").unlink()
     reason = tools["check_connectivity"](str(mid))["reason"]
     assert "if mid.kicad_sch is a child sheet, call it on the project's root sheet" in reason and "demo" not in reason
+
+
+# --- the further top-level sheets the project file names are read too (issue 824) ----------------------------------
+
+
+@pytest.fixture(scope="module")
+def two_tops_template(tmp_path_factory) -> Path:
+    """demo.kicad_sch holds R800 and, apart from it, a global label NETX on a wire that a second wire crosses;
+    top2.kicad_sch, a further top-level sheet of the project, holds R900 with pin 1 on a global label NETX."""
+    tmp, tools = tmp_path_factory.mktemp("tops"), make_tools()
+    made = project_toolset._project_create(str(tmp / "proj"), "demo")
+    root = Path(made["schematic_path"])
+    top = root.parent / "top2.kicad_sch"
+    shutil.copyfile(project_toolset._project_create(str(tmp / "empty"), "empty")["schematic_path"], top)
+    for sheet, ref in ((root, "R800"), (top, "R900")):
+        _ok(tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": ref, "value": "1k"}]))
+    x, y = _pins(tools, top, "R900")[0]
+    _ok(tools["add_labels"](str(top), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False, "stub": False}]))
+    _ok(tools["add_labels"](str(root), [{"kind": "global", "text": "NETX", "x": 101.6, "y": 25.4, "snap": False, "stub": False}]))
+    x, y = _pins(tools, root, "R800")[0]
+    _ok(tools["add_wires"](str(root), [{"p1": [101.6, 25.4], "p2": [101.6, 76.2], "route": "direct"},
+                                      {"p1": [x, y], "p2": [127.0, y], "route": "direct"}]))
+    _name_tops(root, "demo.kicad_sch", "top2.kicad_sch")
+    return root.parent
+
+
+@pytest.fixture
+def two_tops(two_tops_template, tmp_path) -> Path:
+    copy_fixture(two_tops_template, tmp_path / "proj")
+    return tmp_path / "proj" / "demo.kicad_sch"
+
+
+def _name_tops(root: Path, *names: str) -> None:
+    """Each entry carries its sheet's own uuid, as KiCad writes it (kicad-cli reads the root's references by it)."""
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_text(encoding="utf-8"))
+    entries = []
+    for name in names:
+        sheet = root.parent / name
+        ident = write_layer.load(sheet).find_children("uuid")[0].get_string(0) if sheet.is_file() else str(uuid.uuid4())
+        entries.append({"filename": name, "name": name, "uuid": ident})
+    data.setdefault("schematic", {})["top_level_sheets"] = entries
+    write_layer.save_project(data, project)
+
+
+def _onto_netx(tools: dict, root: Path, tool: str) -> list:
+    x, y = _pins(tools, root, "R800")[0]
+    return {"add_labels": [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False, "stub": False}],
+            "add_wires": [{"p1": [x, y], "p2": [101.6, 25.4], "route": "direct"}],
+            "add_symbols": [{"lib_id": "power:+5V", "x": x, "y": y, "ref": "#PWR900", "value": "NETX"}],
+            "add_junctions": [[101.6, y]]}[tool]
+
+
+@pytest.mark.parametrize("tool", ["add_labels", "add_wires", "add_symbols"])
+def test_a_join_with_a_further_top_level_sheet_is_told(two_tops, tools, tool):
+    """``add_wires`` ends on the label's wire, the others put the name NETX on R800's pin."""
+    result = _ok(tools[tool](str(two_tops), _onto_netx(tools, two_tops, tool)))
+    merged = {pin for net in result["nets"]["merged"] for pin in net["pins"]}
+    assert {"R800.1", "R900.1"} <= merged, result["nets"]
+
+
+def test_a_stub_label_is_compared_with_the_whole_project(two_tops, tools):
+    x, y = _pins(tools, two_tops, "R800")[0]
+    result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
+    assert result["stubs"] and {"R800.1", "R900.1"} <= {p for net in result["nets"]["merged"] for p in net["pins"]}, result
+
+
+def test_the_census_of_a_junction_write_holds_the_further_top_level_sheet(two_tops, tools, monkeypatch):
+    """``add_junctions`` reports no nets; its check compares the two censuses."""
+    seen: list[dict] = []
+    real = schematic_toolset._netlist_census
+    monkeypatch.setattr(schematic_toolset, "_netlist_census", lambda *a: seen.append(real(*a)) or seen[-1])
+    _ok(tools["add_junctions"](str(two_tops), _onto_netx(tools, two_tops, "add_junctions")))
+    before, after = (census["named_nets"]["NETX"] for census in seen)
+    assert before == {("R900", "1")} and after == {("R800", "1"), ("R900", "1")}
+
+
+def _top_missing(top: Path) -> None:
+    top.unlink()
+
+
+def _top_unloadable(top: Path) -> None:
+    _kicad_faults.rewrite_bytes(top, lambda b: b.replace(b"(paper", b"(foo 1) (paper", 1))
+
+
+def _give_top_a_child(top: Path) -> Path:
+    """Put in the place of ``top`` a sheet with a child sheet ``below.kicad_sch``; returns the child. Built as the root of
+    another project: the sheet tools take no further top-level sheet as a parent."""
+    made = Path(project_toolset._project_create(str(top.parent.parent / "other"), "other")["schematic_path"])
+    _ok(sheet_authoring.create_sheets(str(made), [{"file": "below.kicad_sch"}]))
+    _ok(make_tools()["add_labels"](str(made.parent / "below.kicad_sch"), [{"kind": "hier", "text": "A", "x": 50.8, "y": 50.8, "stub": False}]))
+    pin = [{"name": "A", "direction": "input"}]
+    _ok(sheet_authoring.add_sheet_symbols(str(made), [{"file": "below.kicad_sch", "name": "Below", "x": 101.6, "y": 101.6, "pins": pin}]))
+    shutil.copyfile(made, top)
+    shutil.copyfile(made.parent / "below.kicad_sch", top.parent / "below.kicad_sch")
+    _name_tops(top.parent / "demo.kicad_sch", "demo.kicad_sch", top.name)
+    return top.parent / "below.kicad_sch"
+
+
+def _top_child_unloadable(top: Path) -> None:
+    _top_unloadable(_give_top_a_child(top))
+
+
+@pytest.mark.parametrize("broken, named", [(_top_missing, "top2.kicad_sch"), (_top_unloadable, "top2.kicad_sch"),
+                                           (_top_child_unloadable, "below.kicad_sch")])
+@pytest.mark.parametrize("tool", sorted(HARMLESS))
+def test_a_writer_refuses_by_name_a_further_top_level_sheet_it_cannot_read(two_tops, tools, tool, broken, named):
+    args = _onto_netx(tools, two_tops, tool)
+    broken(two_tops.parent / "top2.kicad_sch")
+    before = two_tops.read_bytes()
+    result = tools[tool](str(two_tops), args)
+    assert result["status"] != "ok" and named in result["reason"], result
+    assert two_tops.read_bytes() == before
+
+
+def test_a_top_level_sheet_named_with_a_folder_refuses_the_write(two_tops, tools):
+    _name_tops(two_tops, "demo.kicad_sch", "sub/top2.kicad_sch")
+    _refused(tools, two_tops, "sub/top2.kicad_sch", "add_junctions")
+
+
+def test_a_reference_shared_with_a_further_top_level_sheet_is_refused(two_tops, tools):
+    """Pins of the two R900 cannot be told apart, and the renamed copy does not rename the further sheets."""
+    _refer(two_tops, "R900")
+    x, y = _pins(tools, two_tops, "R900")[0]
+    before = two_tops.read_bytes()
+    result = tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, y], "route": "direct"}])
+    assert result["status"] == "incomplete" and "further top-level sheets" in result["reason"], result
+    assert two_tops.read_bytes() == before
+
+
+def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
+    args = _onto_netx(tools, two_tops, "add_junctions")
+    _give_top_a_child(two_tops.parent / "top2.kicad_sch").unlink()
+    result = _ok(tools["add_junctions"](str(two_tops), args))
+    assert [s["file"] for s in result["sheets_without_file"]] == ["below.kicad_sch"], result
+
+
+@pytest.mark.parametrize("further", [False, True])
+def test_the_project_file_is_copied_only_for_further_top_level_sheets(two_tops, monkeypatch, further):
+    """A project with one top-level sheet is exported as before."""
+    if not further:
+        _name_tops(two_tops, "demo.kicad_sch")
+    beside: list[bool] = []
+    real = kicad_cli.export_netlist
+    monkeypatch.setattr(kicad_cli, "export_netlist", lambda root, *a: beside.append(Path(root).with_suffix(".kicad_pro").is_file()) or real(root, *a))
+    census = schematic_toolset._netlist_census(two_tops)
+    assert beside == [further] and ("R900" in census["refs"]) is further
+
+
+def test_no_copy_of_a_top_level_sheet_that_does_not_lie_beside_the_root(two_tops, tmp_path):
+    other = tmp_path / "other" / "top2.kicad_sch"
+    with pytest.raises(sheet_tree.SheetsNotWhole, match="does not lie in the folder"):
+        sheet_tree.copy_as_kicad_reads(two_tops, tmp_path / "copy", further=[other])
+    assert not (tmp_path / "copy").exists()

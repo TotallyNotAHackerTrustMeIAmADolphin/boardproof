@@ -858,17 +858,24 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
     """kicad-cli's netlist of ``sheet`` read as the root, exported from scratch copies of it and
     every sheet file below it (``sheet_tree.copy_as_kicad_reads``; the export writes a
     ``.kicad_prl`` beside the root, build ticket 77), with ``replacement``'s text standing in for
-    ``sheet``. Raises ``CensusNotWhole`` when kicad-cli would leave one of them out. Returns
+    ``sheet``. Where ``sheet``'s project file names further top-level sheets, kicad-cli reads those too (issue 824): they
+    and the sheets below them are copied, and the project file with them. Raises ``CensusNotWhole`` when kicad-cli would
+    leave one of all these out, or it is not known which they are. Returns
     ``components`` (count), ``refs`` (references, as a list), ``nets`` (each net's
-    ``(ref, pin)`` nodes, unannotated ``?`` references left out) and ``tree`` (the tree it read)."""
+    ``(ref, pin)`` nodes, unannotated ``?`` references left out), ``tree`` (the tree of ``sheet``) and ``further`` (the
+    trees of the further top-level sheets)."""
+    import shutil
     import tempfile
 
-    from boardproof import kicad_cli, sheet_tree
+    from boardproof import kicad_cli, sheet_tree, whole_sheets
 
     with tempfile.TemporaryDirectory(prefix="boardproof-sch-check-") as tmp:
         try:
-            root, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp) / "p", replacement)
-        except sheet_tree.SheetsNotWhole as exc:
+            tops = whole_sheets.further_top_sheets(sheet)
+            root, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp) / "p", replacement, further=tops)
+            if tops:  # without it kicad-cli reads none of them from the copy
+                shutil.copyfile(sheet.with_suffix(".kicad_pro"), root.with_suffix(".kicad_pro"))
+        except ValueError as exc:  # SheetsNotWhole, or a project file that does not say which sheets are top-level
             raise CensusNotWhole(f"kicad-cli's netlist of {sheet.name} would not hold every sheet below it, so the change cannot be "
                                  f"checked: {exc}; nothing was written", [], {}, None) from exc
         with kicad_cli.sheets_asked_by_the_caller():  # copy_as_kicad_reads above proved it; no file: sheets_without_file
@@ -894,7 +901,8 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
             named[str(net.find("name").children[0].value)] = frozenset(nodes)
     from boardproof import sheet_editing
 
-    return {"tree": tree, "components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
+    further = [sheet_tree.walk(top, tree.parsed, anywhere=True) for top in tops]
+    return {"tree": tree, "further": further, "components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
             "net_classes": sheet_editing.net_classes_of(parsed),
             "component_records": sheet_editing._components_of(parsed)}
 
@@ -940,9 +948,16 @@ def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tup
     from boardproof import sheet_authoring, sheet_editing
 
     here = path.resolve()
-    if not any(sheet_editing.doubtful_references(sheet_editing._records(census["tree"]), census["named_nets"], census["component_records"])
+    def records(census: dict) -> list[dict]:
+        return [r for tree in (census["tree"], *census["further"]) for r in sheet_editing._records(tree)]
+
+    if not any(sheet_editing.doubtful_references(records(census), census["named_nets"], census["component_records"])
                for census in (before, after)):
         return None, False
+    if any(sheet_editing._records(tree) for census in (before, after) for tree in census["further"]):  # issue 824
+        raise ConnectivityUnverifiable("connectivity cannot be verified: a reference is shared or unannotated, or read differently by "
+                                       "kicad-cli, and pins cannot be told apart in a project whose further top-level sheets hold "
+                                       "symbols; nothing was written", [], {}, None)
     try:
         tree, standalone = sheet_editing._tree_for(path, None)
         sides = []
@@ -1005,8 +1020,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
         )
 
     before, after = _netlist_census(path), _netlist_census(path, written)
-    if notice is not None and before["tree"].fileless:
-        notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in before["tree"].fileless]
+    if notice is not None and (fileless := [f for tree in (before["tree"], *before["further"]) for f in tree.fileless]):
+        notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in dict.fromkeys(fileless)]
     new_refs = sorted(r for r in added_refs if not r.startswith("#") and r not in before["refs"])
     expected = before["components"] + len(new_refs)
     netlist_check = {
