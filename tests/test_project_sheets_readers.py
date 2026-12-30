@@ -60,7 +60,7 @@ def root(template, tmp_path) -> Path:
 def _args(tool: str, root: Path) -> dict:
     sheet, pcb = str(root), str(root.with_suffix(".kicad_pcb"))
     return {"check_symbol_fields": {"sch_path": sheet}, "get_properties": {"sch_path": sheet, "references": ["R900"]},
-            "check_connectivity": {"sch_path": sheet}, "check_symbol_flag_parity": {"root_sch": sheet},
+            "check_connectivity": {"sch_path": sheet}, "find_overlaps": {"sch_path": sheet}, "check_symbol_flag_parity": {"root_sch": sheet},
             "check_symbol_pins_vs_pads": {"sch_path": sheet, "pcb_path": pcb},
             "check_bom_against_lcsc": {"sch_path": sheet, "references": ["R900"]}, "project_open": {"path": str(root.parent)},
             "diff_schematic": {"before": sheet, "after": sheet}, "propose_rename_property": {"sch_path": sheet, "old_name": "Manuf", "new_name": "Maker"}}[tool]
@@ -77,7 +77,7 @@ def test_a_part_on_a_further_top_level_sheet_is_read(mcp, root, tool):
     assert "R900" in json.dumps(answer), answer
 
 
-@pytest.mark.parametrize("tool", [t for t in READERS if t != "check_connectivity"] + ["propose_rename_property"])
+@pytest.mark.parametrize("tool", [t for t in READERS if t != "check_connectivity"] + ["propose_rename_property", "find_overlaps"])
 def test_a_further_sheet_that_is_not_there_is_named_and_nothing_is_clean(mcp, root, tool):
     (root.parent / "top2.kicad_sch").unlink()
     answer = call(mcp, tool, _args(tool, root))
@@ -151,7 +151,7 @@ def test_a_project_without_a_root_sheet_does_not_leave_its_top_sheets_unsaid(mcp
 NEW_KEYS = ("top_level_sheets", "project_files")
 
 
-@pytest.mark.parametrize("tool", [*READERS, "diff_schematic", "propose_rename_property"])
+@pytest.mark.parametrize("tool", [*READERS, "diff_schematic", "propose_rename_property", "find_overlaps"])
 def test_a_project_with_one_root_gets_the_answer_it_got(mcp, tmp_path, tools, monkeypatch, tool):
     """No new key, and the same answer as with the question not asked at all."""
     made = json.loads(json.dumps(call(mcp, "project_create", {"directory": str(tmp_path / "one"), "name": "demo"})))
@@ -323,3 +323,8 @@ def test_a_root_under_another_uuid_than_its_own_is_named(mcp, root):
     write_layer.save_project(data, project)
     answer = call(mcp, "get_properties", {"sch_path": str(root)})
     assert answer["status"] == "incomplete" and "demo.kicad_sch: " in answer["reason"], answer
+
+
+def test_find_overlaps_reads_the_further_sheet(mcp, root):
+    answer = call(mcp, "find_overlaps", {"sch_path": str(root)})
+    assert answer["sheets_read"] == 2 and answer["top_level_sheets_read"] == ["top2.kicad_sch"], answer

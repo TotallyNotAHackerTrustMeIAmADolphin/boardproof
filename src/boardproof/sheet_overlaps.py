@@ -998,7 +998,8 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
             raise SheetAuthoringError("invalid_spec", "detail must be true or false")
         if max_findings is not None and (not isinstance(max_findings, int) or isinstance(max_findings, bool) or not 1 <= max_findings <= MAX_MAX):
             raise SheetAuthoringError("invalid_spec", f"max_findings must be a whole number from 1 to {MAX_MAX}, got {max_findings!r}")
-        root_file, tree = field_check._resolve(sch_path, root_sch)
+        root_file, project = field_check._resolve_project(sch_path, root_sch)
+        tree = project.tree
         page_check = "outside_page" in chosen
         margin = _frame_margin(root_file) if page_check else None
         everything: list[dict[str, Any]] = []
@@ -1023,10 +1024,11 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
         shown = _shared_out(everything, limit)
         cut = len(shown) < len(everything)
         unjudged_kinds = [k for k in KINDS if k in chosen and any(k in _affected(s) for s in skipped)]
+        reasons = [f"not every item could be compared (see skipped), so these kinds may miss findings: {', '.join(unjudged_kinds)}"] if unjudged_kinds else []
+        reasons += [project.unread_reason] if project.not_read else []
         return {
-            "status": "incomplete" if unjudged_kinds else "ok", "ok": not unjudged_kinds,
-            **({"reason": f"not every item could be compared (see skipped), so these kinds may miss findings: {', '.join(unjudged_kinds)}"}
-               if unjudged_kinds else {}),
+            "status": "incomplete" if reasons else "ok", "ok": not reasons,
+            **({"reason": "; ".join(reasons)} if reasons else {}),
             "written": False, "root": tree.rel(root_file), "kinds": [k for k in KINDS if k in chosen],
             "kinds_not_run": [k for k in KINDS if k not in chosen],
             "sheets_read": len(tree.files), "found": len(everything),
@@ -1044,6 +1046,7 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
             "note": NOT_PROOF + " compared says what each kind looks at. A layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
                     "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
+            **project.keys(),
         }
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)

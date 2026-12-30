@@ -49,7 +49,6 @@ EXEMPT = {
     "propose_assembly_variants": "refuses DNP by the further sheets' names; a part that is on one is symbol_not_found (finding of 837)",
     "compare_sheet_pins": "compares the sheet symbols of the one sheet it is given",
     **dict.fromkeys(("create_sheets", "propose_move_region", "propose_label_stubs", "render_region"), _ONE_SHEET),
-    "find_overlaps": "left out of issue 837: sheet_overlaps.py is changed by issue 813",
 }
 
 
