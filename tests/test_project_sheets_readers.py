@@ -353,3 +353,11 @@ def test_an_all_zero_uuid_means_the_sheets_own(mcp, root):
     _entries(root, lambda e: [{**e[0], "uuid": _NIL}, e[1]])
     answer = call(mcp, "get_properties", {"sch_path": str(root)})
     assert answer["status"] == "ok" and answer["top_level_sheets_read"] == ["top2.kicad_sch"], answer
+
+
+def test_fix_annotation_refuses_a_project_whose_further_sheets_are_not_read(mcp, root):
+    _entries(root, lambda e: [e[1]])
+    before = {p.name: p.read_bytes() for p in root.parent.glob("*.kicad_sch")}
+    answer = call(mcp, "fix_annotation", {"sch_path": str(root)})
+    assert answer["error"] == "further_top_level_sheets", answer
+    assert {p.name: p.read_bytes() for p in root.parent.glob("*.kicad_sch")} == before
