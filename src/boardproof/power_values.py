@@ -11,15 +11,17 @@ The place of the texts is ``sheet_editing.place_library_texts``, which ``add_sym
 from __future__ import annotations
 
 import copy
+import os
 import tempfile
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, whole_sheets, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_VALUES = 10  # other values of one library symbol that are listed
@@ -40,10 +42,12 @@ def value_fault(value: str) -> str | None:
 
 class PowerValues:
     """The power symbols of one ``add_labels`` call. ``wanted`` holds ``(index of the spec, lib_id, value or None)`` in spec order,
-    None for the value the symbol has without one."""
+    None for the value the symbol has without one. ``name_sheets(root, further top-level sheets)`` words the sheets read, as the
+    answer's ``compared`` does."""
 
-    def __init__(self, path: Path, old_uuids: set[str], wanted: list[tuple[int, str, str | None]]) -> None:
-        self.path, self.old, self.wanted = path, set(old_uuids), wanted
+    def __init__(self, path: Path, old_uuids: set[str], wanted: list[tuple[int, str, str | None]],
+                 name_sheets: Callable[[Path, tuple[str, ...]], str]) -> None:
+        self.path, self.old, self.wanted, self.name_sheets = path, set(old_uuids), wanted, name_sheets
         self.report: list[dict[str, Any]] = []
 
     def _nodes(self, root: SExp) -> list[SExp]:
@@ -81,11 +85,13 @@ class PowerValues:
         pin on each new power pin (a power symbol alone is in no netlist) and from the symbols of the project."""
         root = write_layer.parse_string(content)
         nodes = self._nodes(root)
-        tree, alone = se._tree_for(self.path, None)  # add_labels refuses a power spec in a tree that does not read whole
+        tree, _why = se._tree_for(self.path, None)  # add_labels refuses a power spec in a tree that does not read whole
         named = [self._power_pin(root, node) for node in nodes]
         nets = self._nets(root, nodes, named, tree)
         read = self._read_alone(root, nodes, named, nets)
         values = self._values(root, tree)
+        further = tuple(top.name for top in whole_sheets.further_top_sheets(tree.root) if os.path.lexists(top))
+        sheets_read = self.name_sheets(tree.root, further)
         groups: dict[str, dict[str, Any]] = {}
         for (i, lib_id, asked), node, pin in zip(self.wanted, nodes, named, strict=True):
             value = se._property(node, "Value").get_string(1) or ""
@@ -107,8 +113,7 @@ class PowerValues:
                 row["other_values"] = dict(others.most_common(MAX_VALUES))
                 if len(others) > MAX_VALUES:
                     row["other_values_count"] = len(others)
-            if alone:
-                row["scope"] = "sheet"
+            row["sheets_read"] = sheets_read
             groups.setdefault(repr(row), row)["specs"].append(i)
         self.report = list(groups.values())
 
@@ -163,9 +168,10 @@ class PowerValues:
         return next(((p["x"], p["y"]) for p in se.pin_positions(root, node, with_type=True) if p["type"] == "power_in"), None)
 
     def _values(self, root: SExp, tree: sheet_tree.SheetTree) -> dict[str, Counter]:
-        """lib_id -> how many placed symbols carry each value, in the sheet files of the project with ``root`` for this sheet."""
+        """lib_id -> how many placed symbols carry each value, with ``root`` for this sheet, in the sheet files that the netlist of
+        ``_nets`` is read from: those of ``tree`` and of the further top-level sheets its project file names (issue 832)."""
         here = self.path.resolve()
-        others = {f.resolve() for f in tree.files} - {here}
+        others = {f.resolve() for f, _name in sheet_authoring._sheets_to_copy(tree, [])} - {here}
         out: dict[str, Counter] = {}
         for sheet in (root, *(sheet_tree.parsed_sheet(tree, f) for f in sorted(others))):
             for node in se._kids(sheet, "symbol"):

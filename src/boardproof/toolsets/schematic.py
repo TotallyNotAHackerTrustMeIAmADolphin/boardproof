@@ -2786,8 +2786,10 @@ def build(mcp: MCPServer) -> list[str]:
         the hidden Reference text goes to its library place too.
         The result's `power` has one entry per lib_id, value and net: lib_id, value, specs (their indexes), nets (the net kicad-cli's netlist
         gives the symbol, one per use of the sheet; null when it is not known; empty for a symbol that names no net, such as PWR_FLAG), other_values
-        ({value: count} of the same lib_id elsewhere in the project: check which one is meant), library_value (the library's own
-        value when it differs and you gave none), note, and scope "sheet" when no whole project was read.
+        ({value: count} of the same lib_id on the other symbols of the sheets read: check which one is meant), library_value (the library's own
+        value when it differs and you gave none), note, and sheets_read, worded as compared: the sheets that nets and other_values
+        come from, each with the sheets below it. It does not say that they are the whole project: a sheet not named there, or
+        a project that uses them elsewhere, may hold other values and names.
 
         STUB (issue 523): a net label never sits directly on a pin. A label that lands on a visible pin of a part or of a sheet
         symbol goes 2.54 mm outward along the pin's axis (1.27 mm when that is not free) and a wire joins it to the pin; a pin that
@@ -2948,7 +2950,8 @@ def build(mcp: MCPServer) -> list[str]:
             stage: dict = {}
             notice = {} if dry_run else _layout_notice(path)
             power = power_values.PowerValues(
-                path, before_uuids, [(i, s["text"], s.get("value")) for i, s in enumerate(specs) if s["kind"] == "power"]) if power_ids else None
+                path, before_uuids, [(i, s["text"], s.get("value")) for i, s in enumerate(specs) if s["kind"] == "power"],
+                lambda root, further: _compared(root, further, (), None)) if power_ids else None
             instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids, power=power,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
                                                   label_justify=label_justify, old_label_uuids=before_labels, proven=proven, notice=notice,

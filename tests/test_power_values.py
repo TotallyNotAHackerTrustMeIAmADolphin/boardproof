@@ -6,6 +6,7 @@ The net names are read from kicad-cli's netlist of the written sheet, on the pin
 from __future__ import annotations
 
 import copy
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults as faults
 from tests.rename_fixture import copy_of, nets
+from tests.test_census_whole import _name_tops
 
 
 @pytest.fixture(autouse=True)
@@ -57,13 +59,13 @@ def _net(sch: Path, node: str) -> str:
 def test_the_value_names_the_net_and_the_other_value_is_named(sch, tools):
     out = tools["add_labels"](str(sch), [_power(50.8, value="+3V3A")])
     assert out["status"] == "ok" and _net(sch, "R1.1") == "+3V3A", out
-    assert out["power"] == [{"lib_id": "power:+3.3VA", "value": "+3V3A", "nets": ["+3V3A"], "specs": [0]}]
+    assert out["power"] == [{"lib_id": "power:+3.3VA", "value": "+3V3A", "nets": ["+3V3A"], "specs": [0], "sheets_read": "demo.kicad_sch as root"}]
     before = sch.read_bytes()
     dry = tools["add_labels"](str(sch), [_power(76.2)], dry_run=True)
     assert sch.read_bytes() == before
     out = tools["add_labels"](str(sch), [_power(76.2)])
     assert _net(sch, "R2.1") == "+3.3VA", "a call without value keeps the net name it always had"
-    assert out["power"] == dry["power"] == [{"lib_id": "power:+3.3VA", "value": "+3.3VA", "nets": ["+3.3VA"], "specs": [0], "other_values": {"+3V3A": 1}}]
+    assert out["power"] == dry["power"] == [{"lib_id": "power:+3.3VA", "value": "+3.3VA", "nets": ["+3.3VA"], "specs": [0], "other_values": {"+3V3A": 1}, "sheets_read": "demo.kicad_sch as root"}]
 
 
 def test_a_stronger_name_a_flag_and_two_values_in_one_call(sch, tools):
@@ -76,6 +78,7 @@ def test_a_stronger_name_a_flag_and_two_values_in_one_call(sch, tools):
     assert (slash["nets"], slash["other_values"]) == (["A{slash}B"], {"VX": 1, "VY": 1}) and "note" not in slash
     assert (alone["nets"], alone["specs"]) == (["VY"], [2]) and "note" not in alone, "a power symbol on nothing has its net too"
     assert flag["nets"] == [] and "names no net" in flag["note"]
+    assert {row["sheets_read"] for row in out["power"]} == {out["compared"]} == {"demo.kicad_sch as root"}, "the control"
 
 
 def _local_library(folder: Path) -> None:
@@ -108,6 +111,7 @@ def test_a_symbol_of_its_sheet_only_on_a_sheet_used_twice_and_a_value_on_the_roo
     out = tools["add_labels"](str(sch.parent / "sub.kicad_sch"), [_power(101.6, 50.8, text="mine:LOC")])
     row = out["power"][0]
     assert (row["value"], row["nets"], row["library_value"], row["other_values"]) == ("LOC", ["/S1/LOC", "/S2/LOC"], "LOCV", {"OTHER": 1}), out
+    assert (row["sheets_read"], out["compared"]) == ("demo.kicad_sch as root", "sub.kicad_sch as root"), "the values are read from the project's root"
 
 
 def test_a_value_that_would_not_be_the_net_name_is_refused(sch, tools):
@@ -165,7 +169,7 @@ def test_a_library_symbol_without_a_value_place_keeps_the_text_where_it_was():
     root = write_layer.parse_string(
         '(kicad_sch (lib_symbols (symbol "p:X" (power) (property "Value" "X"))) (symbol (lib_id "p:X") (at 10 10 0) (uuid "u1")'
         ' (property "Value" "X" (at 10 7.46 0) (effects (font (size 1.27 1.27))))))')
-    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", "Y")])
+    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", "Y")], str)
     values.apply(root)
     values.check(write_layer.serialise(root))
     prop = se._property(se._kids(root, "symbol")[0], "Value")
@@ -176,7 +180,7 @@ def test_the_angle_and_the_justification_come_from_the_library_symbol_too():
     root = write_layer.parse_string(
         '(kicad_sch (lib_symbols (symbol "p:X" (power) (property "Value" "X" (at 1 2 90) (effects (font (size 1.27 1.27)) (justify left)))))'
         ' (symbol (lib_id "p:X") (at 10 10 0) (uuid "u1") (property "Value" "X" (at 10 7.46 0) (effects (font (size 1.27 1.27))))))')
-    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", None)])
+    values = power_values.PowerValues(Path("x.kicad_sch"), set(), [(0, "p:X", None)], str)
     values.apply(root)
     prop = se._property(se._kids(root, "symbol")[0], "Value")
     assert se._at(prop) == (11.0, 8.0, 90.0) and se._raw_justify(prop) == ["left"]
@@ -201,3 +205,38 @@ def test_the_sheet_is_recorded_and_a_change_from_outside_is_named(sch, record):
     out = add(str(sch), [_power(76.2)])
     assert out["status"] == "ok" and [Path(f["file"]).name for f in out[outside_changes.KEY]["files"]] == [sch.name], out
     assert outside_changes.compare(sch)[0] == outside_changes.SAME
+
+
+def _two_tops(folder: Path, tools: dict, *, own_project: bool) -> tuple[Path, Path]:
+    """a.kicad_pro names a and b as top-level sheets; a holds a symbol of value VA, b one of value VB. ``own_project``: b keeps
+    a .kicad_pro of its own."""
+    made = [Path(project_toolset._project_create(str(folder / f"new-{n}"), n)["schematic_path"]) for n in ("a", "b")]
+    b = made[0].parent / "b.kicad_sch"
+    shutil.copyfile(made[1], b)
+    if own_project:
+        shutil.copyfile(made[1].with_suffix(".kicad_pro"), b.with_suffix(".kicad_pro"))
+    for sheet, value in ((made[0], "VA"), (b, "VB")):
+        assert tools["add_labels"](str(sheet), [_power(50.8, 50.8, value=value)])["status"] == "ok"
+    _name_tops(made[0], "a.kicad_sch", "b.kicad_sch")
+    return made[0], b
+
+
+@pytest.mark.parametrize("own_project", [True, False])
+def test_a_row_on_a_further_top_level_sheet_says_that_it_read_that_sheet_only(tmp_path, tools, own_project):
+    """Issue 832: a.kicad_pro names b, and nothing about b says so."""
+    _a, b = _two_tops(tmp_path, tools, own_project=own_project)
+    out = tools["add_labels"](str(b), [_power(101.6, 50.8)])
+    assert out["power"] == [{"lib_id": "power:+3.3VA", "value": "+3.3VA", "nets": ["+3.3VA"], "specs": [0], "other_values": {"VB": 1},
+                             "sheets_read": "b.kicad_sch as root"}], out
+    assert out["compared"] == "b.kicad_sch as root"
+
+
+@pytest.mark.parametrize("spec", [_power(101.6, 50.8), _power(101.6, 50.8, text="power:PWR_FLAG")], ids=["supply", "flag"])
+def test_a_row_on_the_root_counts_the_values_of_the_further_top_level_sheets_its_net_was_read_with(tmp_path, tools, spec):
+    """A flag asks for no net, so the values are read without a netlist."""
+    a, _b = _two_tops(tmp_path, tools, own_project=False)
+    assert tools["add_labels"](str(a), [{**spec, "x": 76.2}])["status"] == "ok"
+    out = tools["add_labels"](str(a), [spec])
+    row = out["power"][0]
+    assert row["sheets_read"] == out["compared"] == "a.kicad_sch as root; top-level sheets also read: b.kicad_sch", out
+    assert row.get("other_values") == ({"VA": 1, "VB": 1} if spec["text"] == "power:+3.3VA" else None), out
