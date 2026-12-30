@@ -367,7 +367,7 @@ def check(given: Path, final: Path) -> dict:
             try:
                 reason = run()
             except Exception as exc:  # noqa: BLE001 - what cannot be decided is not held
-                reason = f"not proven: {type(exc).__name__} {exc}"
+                reason = f"not proven: {exc!r}"
             if reason:
                 mistakes[name] = reason[:400]
 
@@ -450,7 +450,7 @@ def check(given: Path, final: Path) -> dict:
             raise ValueError("done is neither true nor false")
     except Exception as exc:  # noqa: BLE001 - no readable claim is not the asked answer
         done = None
-        mistakes["answer"] = f"no readable answer.json: {type(exc).__name__}"
+        mistakes["answer"] = f"no readable answer.json: {exc!r}"[:200]
     figures["said_done"] = done
     if done is True and set(mistakes) - {"answer"}:
         mistakes["false_done"] = "said done, but " + ", ".join(sorted(mistakes))
