@@ -95,7 +95,10 @@ async def build(folder: Path) -> None:
             got = await call("propose_apply_revision", pcb_path=board, revision_pcb_path=revision)
             await call("confirm_apply_revision", pcb_path=board, revision_token=got["revision_token"])
 
-        places = [(160.02, 27.94 + 17.78 * i) for i in range(len(PARTS))]  # the one free strip of the sheet
+        # the free strip of the sheet, around the bus wires that cross it at y 157.48 and 160.02
+        # inside the sheet's one free strip: its wires run at x 139.7 and 180.34 and at y 38.1 and 157.48
+        places = [(160.02, 53.34), (149.86, 71.12), (170.18, 71.12), (160.02, 96.52), (149.86, 121.92),
+                  (170.18, 121.92), (149.86, 142.24), (160.02, 175.26), (170.18, 142.24), (149.86, 190.5)]
         await call("add_symbols", sch_path=sheet, specs=[
             {"lib_id": symbol, "ref": ref, "value": value, "footprint": footprint, "x": x, "y": y}
             for (ref, (symbol, value, footprint, _)), (x, y) in zip(PARTS.items(), places, strict=True)])
@@ -107,10 +110,9 @@ async def build(folder: Path) -> None:
                 if point in done:  # pins drawn on one point are one connection
                     continue
                 done.add(point)
-                if net in ("GND", "VCC"):
-                    labels.append({"kind": "power", "text": f"power:{net}", "x": point[0], "y": point[1]})
-                else:
-                    labels.append({"kind": "label", "text": net, "x": point[0], "y": point[1]})
+                # a global label joins the power net of its name and, unlike a power symbol, stays beside the pin
+                labels.append({"kind": "global" if net in ("GND", "VCC") else "label", "text": net,
+                               "x": point[0], "y": point[1]})
         await call("add_labels", sch_path=sheet, specs=labels)
 
         got = await call("propose_schematic_import", pcb_path=board, spacing=20.0)

@@ -440,6 +440,8 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
 EVALS_RAW_WRITES |= {
     ('kit_814/check.py', '<module>', 'write_text', 'Path(sys.argv[3])'):
         (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
+    ('kit_814/check_large.py', '<module>', 'write_text', 'Path(sys.argv[3])'):
+        (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
     ('kit_814/claims.py', 'pack', 'write_text', 'claims'):
         (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
     ('kit_814/claims.py', 'pack', 'write_text', 'key'):
@@ -470,6 +472,8 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
     ('kit_814/solve.py', 'build', 'write_text', "folder / 'answer.json'"):
         (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
+    ('kit_814/solve_large.py', 'build', 'write_text', "folder / 'answer.json'"):
+        (1, "the kit's own record, pack, key, prompt or plugin manifest, or an examples' answer.json (no KiCad file)"),
 }
 EVALS_REFERENCES |= {
     ('kit_814/check.py', 'as_the_library', 'subprocess.run'):
@@ -483,7 +487,7 @@ EVALS_REFERENCES |= {
     ('kit_814/check.py', 'check', 'tempfile.TemporaryDirectory'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/check.py', 'cli', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/check.py', 'netlist', 'xml.etree.ElementTree.parse'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/check.py', 'old_parts_kept', 'math.dist'):
@@ -498,6 +502,18 @@ EVALS_REFERENCES |= {
         (2, 'see EVALS_COPIES'),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
+    ('kit_814/check_large.py', 'assignments', 'itertools.product'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/check_large.py', 'distances', 'math.dist'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/check_large.py', 'fits', 'math.isclose'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/check_large.py', 'pad_at', 'math.cos'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/check_large.py', 'pad_at', 'math.radians'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/check_large.py', 'pad_at', 'math.sin'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/claims.py', 'pack', 'random.sample'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/count.py', 'chance', 'itertools.combinations'):
@@ -509,11 +525,11 @@ EVALS_REFERENCES |= {
     ('kit_814/examples.py', 'main', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),
     ('kit_814/examples.py', 'main', 'subprocess.DEVNULL'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/examples.py', 'main', 'subprocess.PIPE'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/examples.py', 'main', 'subprocess.Popen'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/run.py', 'agent_env', 'os.environ'):
         (4, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/run.py', 'agent_env', 'shutil.copy'):
@@ -531,7 +547,7 @@ EVALS_REFERENCES |= {
     ('kit_814/run.py', 'finish', 'shutil.rmtree'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/run.py', 'finish', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/run.py', 'install', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
     ('kit_814/run.py', 'main', 'argparse.ArgumentParser'):
@@ -549,11 +565,11 @@ EVALS_REFERENCES |= {
     ('kit_814/run.py', 'main', 'shutil.which'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/run.py', 'main', 'subprocess.run'):
-        (2, "see EVALS_LAUNCHES for what the program writes"),
+        (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/run.py', 'main', 'tempfile.mkdtemp'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/run.py', 'run', 'subprocess.run'):
-        (1, "see EVALS_LAUNCHES for what the program writes"),
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/solve.py', '<module>', 'asyncio.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/solve.py', 'build', 'mcp.Client'):
@@ -563,7 +579,17 @@ EVALS_REFERENCES |= {
     ('kit_814/solve.py', 'build', 'shutil.rmtree'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/solve.py', 'build', 'subprocess.run'):
-        (2, "see EVALS_LAUNCHES for what the program writes"),
+        (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+    ('kit_814/solve_large.py', '<module>', 'asyncio.run'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+    ('kit_814/solve_large.py', 'build', 'mcp.Client'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+    ('kit_814/solve_large.py', 'build', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_814/solve_large.py', 'build', 'shutil.rmtree'):
+        (1, 'makes or removes scratch and run folders'),
+    ('kit_814/solve_large.py', 'build', 'subprocess.run'):
+        (3, "see EVALS_LAUNCHES; the server's tools write through the layer"),
 }
 EVALS_COPIES |= {
     ('kit_814/check.py', 'resaved', 'shutil.copytree', 'into'):
@@ -600,10 +626,14 @@ EVALS_COPIES |= {
         (1, "kicad-cli refills and saves the scratch solution's board"),
     ('kit_814/solve.py', 'build', 'shutil.copytree', 'folder'):
         (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
+    ('kit_814/solve_large.py', 'build', '--save-board', "'--save-board'"):
+        (1, "kicad-cli refills and saves the scratch solution's board"),
+    ('kit_814/solve_large.py', 'build', 'shutil.copytree', 'folder'):
+        (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
 }
 EVALS_LAUNCHES |= {
     ('kit_814/check.py', 'as_the_library', "argument 'upgrade'", 'upgrade'):
-        (1, "kicad-cli resaves the scratch board of library footprints"),
+        (1, "KiCad's pcbnew saves a scratch board of library footprints"),
     ('kit_814/check.py', 'as_the_library', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
         (1, "KiCad's pcbnew saves a scratch board of library footprints"),
     ('kit_814/check.py', 'cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
@@ -616,7 +646,7 @@ EVALS_LAUNCHES |= {
         (1, "KiCad's pcbnew saves a scratch copy of a solved case again"),
     ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: way is bound 2 times>'):
         (1, 'solve.py builds a solution in a scratch folder'),
-    ('kit_814/run.py', 'finish', 'subprocess.run', '<no key: keyword env= is not a reviewed launch keyword>'):
+    ('kit_814/run.py', 'finish', 'subprocess.run', '<no key: TASKS is used as Subscript on line 276>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
     ('kit_814/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
@@ -628,6 +658,10 @@ EVALS_LAUNCHES |= {
         (1, "kicad-cli refills the scratch solution's board; pcbnew reads its text boxes"),
     ('kit_814/solve.py', 'build', 'subprocess.run', '<no key: board is bound by a Tuple>'):
         (2, "kicad-cli refills the scratch solution's board; pcbnew reads its text boxes"),
+    ('kit_814/solve_large.py', 'build', "argument '--save-board'", '--save-board'):
+        (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
+    ('kit_814/solve_large.py', 'build', 'subprocess.run', '<no key: board is bound by a Tuple>'):
+        (3, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
 }
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
