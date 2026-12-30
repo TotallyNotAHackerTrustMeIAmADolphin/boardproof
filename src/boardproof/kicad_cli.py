@@ -58,6 +58,7 @@ class SheetsNotWholeError(KicadCliError):
     known, because the check itself got none."""
 
     no_answer = False
+    bad_list = False  # the project file's list of sheets is at fault, no sheet (issue 843)
 
 
 _ASKED_BY_THE_CALLER = contextvars.ContextVar("boardproof_sheets_asked", default=False)
@@ -96,6 +97,10 @@ def require_whole_sheets(sch_path: str | Path, parsed: dict | None = None) -> No
     if isinstance(why, whole_sheets.NoAnswer):  # not a finding about a sheet (issue 829)
         error = SheetsNotWholeError(f"sheets not checked: kicad-cli was not run, because the check of the sheets got no answer: {why}")
         error.no_answer = True
+        raise error
+    if isinstance(why, whole_sheets.BadList):
+        error = SheetsNotWholeError(f"kicad-cli was not run: {why}")
+        error.bad_list = True
         raise error
     if why:
         raise SheetsNotWholeError(
