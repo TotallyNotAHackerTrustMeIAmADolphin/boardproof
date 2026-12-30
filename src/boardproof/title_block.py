@@ -280,7 +280,7 @@ def _scratch_project(tree: sheet_tree.SheetTree, replacements: dict[Path, SExp],
     scratch = Path(tmp) / "p"
     root = sheet_authoring._copy_project(tree, [], scratch)
     for file, node in replacements.items():
-        sheet_authoring._save(node, scratch / file.resolve().relative_to(tree.project_dir))
+        sheet_authoring._save_in_copy(tree, scratch, file.resolve(), node)
     return root
 
 

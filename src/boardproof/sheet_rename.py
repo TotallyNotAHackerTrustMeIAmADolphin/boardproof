@@ -173,12 +173,11 @@ def _nets_and_components(tree: sheet_tree.SheetTree, replace: dict[Path, Any] | 
         scratch = Path(tmp) / "p"
         root = sheet_authoring._copy_project(tree, [], scratch)
         for file, node in (replace or {}).items():
-            target = scratch / file.relative_to(tree.project_dir)
             if file.suffix == ".kicad_pro":
-                write_layer.save_project(node, target)
+                write_layer.save_project(node, scratch / file.relative_to(tree.project_dir))
             else:
                 try:
-                    sheet_authoring._save(node, target)
+                    sheet_authoring._save_in_copy(tree, scratch, file, node)
                 except (write_layer.WriteLayerError, SheetAuthoringError, OSError) as exc:
                     exc.scratch_copy = True  # the copy could not be written: a caller with a write of its own lets that one answer
                     raise

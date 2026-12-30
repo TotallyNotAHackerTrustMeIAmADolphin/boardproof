@@ -294,6 +294,8 @@ def materialise(project_dir: Path, revision: str, dest: Path) -> str:
         rel = name.decode("utf-8", "surrogateescape")
         # ls-tree run in a sub folder lists names relative to it (git refuses '..' and absolute names in a tree);
         # only plain files (modes 100644 and 100755) are read: a symbolic link (120000) and a submodule (160000) are skipped
+        if mode == "120000" and "/" not in rel and (rel.endswith(".kicad_pro") or rel in _KEPT_AT_TOP):
+            raise _GitError(f"{rel} is a symbolic link in revision {revision!r}; what it led to then is not known, so this state is not read")
         if mode not in ("100644", "100755"):
             continue
         if rel.endswith(".kicad_sch") or (rel.endswith(".kicad_pro") or rel in _KEPT_AT_TOP) and "/" not in rel:

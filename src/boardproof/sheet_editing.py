@@ -671,7 +671,7 @@ def read_nets(tree: sheet_tree.SheetTree, sheet: Path, replacement: SExp | None,
         scratch = Path(tmp) / "p"
         root = sheet_authoring._copy_project(tree, [], scratch)
         if replacement is not None:
-            sheet_authoring._save(replacement, scratch / sheet.resolve().relative_to(tree.project_dir))
+            sheet_authoring._save_in_copy(tree, scratch, sheet.resolve(), replacement)
         return nets_from(root, capture)
 
 
@@ -1002,12 +1002,11 @@ def _renamed_nets(tree: sheet_tree.SheetTree, changed: dict[Path, SExp], names: 
         scratch = Path(tmp) / "p"
         root = sheet_authoring._copy_project(tree, [], scratch)
         for file, node in changed.items():
-            sheet_authoring._save(node, scratch / file.relative_to(tree.project_dir))
-        sheets = {source: write_layer.load(scratch / source.relative_to(tree.project_dir)) for source in tree.files}
+            sheet_authoring._save_in_copy(tree, scratch, file, node)
+        sheets = {source: write_layer.load(scratch / tree.rel(source)) for source in tree.files}
         if _net_name_may_hold_a_reference(list(sheets.values())):
             raise _CannotRename("a text that can name a net holds a text variable (${...}), which may depend on a reference")
         for source, parsed in sheets.items():
-            target = scratch / source.relative_to(tree.project_dir)
             for table in parsed.find_children("lib_symbols"):
                 for entry in _kids(table, "symbol"):
                     _number_pins_apart(entry)
@@ -1034,7 +1033,7 @@ def _renamed_nets(tree: sheet_tree.SheetTree, changed: dict[Path, SExp], names: 
                         done[use] += 1
                 if any(done[use] != 1 for use in wanted):
                     raise _CannotRename("a symbol has no single instance reference for a sheet use")
-            sheet_authoring._save(parsed, target)
+            sheet_authoring._save_in_copy(tree, scratch, source, parsed)
         capture: dict = {}
         nets = nets_from(root, capture)
     if {c["ref"] for c in capture["components"]} != listed:
@@ -1305,7 +1304,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
             scratch = Path(tmp) / "p"
             copied = sheet_authoring._copy_project(tree, [], scratch)
             if replacement is not None:
-                sheet_authoring._save(replacement, scratch / path.resolve().relative_to(tree.project_dir))
+                sheet_authoring._save_in_copy(tree, scratch, path.resolve(), replacement)
             census = sheet_authoring.erc_census(copied)
         if replacement is None:
             erc_memo["old"] = census
