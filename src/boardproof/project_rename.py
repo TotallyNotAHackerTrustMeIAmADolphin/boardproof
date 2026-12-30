@@ -612,10 +612,10 @@ def _answer(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return call()
     except SheetAuthoringError as exc:
         return {"written": False, **sheet_authoring.refusal(exc)}
-    except kicad_cli.SheetsNotWholeError as exc:  # kicad-cli did not run: its own code and text (issue 829)
-        return {"status": "incomplete", "ok": False, "written": False, "code": "sheet_tree_incomplete",
-                "reason": f"the rename is not proven and nothing was written: {exc}"}
     except kicad_cli.KicadCliError as exc:
+        if isinstance(exc, kicad_cli.SheetsNotWholeError) and not exc.no_answer:  # its own code and text (issue 829)
+            return {"status": "incomplete", "ok": False, "written": False, "code": "sheet_tree_incomplete",
+                    "reason": f"the rename is not proven and nothing was written: {exc}"}
         return {"status": "incomplete", "ok": False, "written": False, "code": "kicad_cli_failed",
                 "reason": f"kicad-cli failed, so the rename is not proven and nothing was written: {exc}"}
     except write_layer.WriteLayerError as exc:

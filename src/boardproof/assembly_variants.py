@@ -555,9 +555,9 @@ def _bom(root_file: Path, variant: str | None, fields: list[str], scratch: Path,
     try:
         with kicad_cli.whole_sheets_first(root_file):
             proc = kicad_cli._run(args, timeout=300)
-    except kicad_cli.SheetsNotWholeError as exc:  # its own code and text (issue 829): kicad-cli did not run
-        raise SheetAuthoringError("sheet_tree_incomplete", f"DNP and parts kept out of the BOM are not checked: {exc}") from exc
     except kicad_cli.KicadCliError as exc:  # a refusal, not an unexpected error (issue 821)
+        if isinstance(exc, kicad_cli.SheetsNotWholeError) and not exc.no_answer:  # its own code and text (issue 829)
+            raise SheetAuthoringError("sheet_tree_incomplete", f"DNP and parts kept out of the BOM are not checked: {exc}") from exc
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} did not run, so DNP and parts "
                                   f"kept out of the BOM are not checked: {exc}") from exc
     if proc.returncode != 0 or not out.is_file():

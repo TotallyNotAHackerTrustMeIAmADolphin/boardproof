@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,22 @@ class _Reads(dict):
             self.caller[key] = value
 
 
+class NoAnswer(str):
+    """The reason of ``problem`` when kicad-cli gave no answer (it is not there, or did not finish): that says nothing about a
+    sheet (issue 829)."""
+
+
+def _no_answer(exc: BaseException | None) -> NoAnswer | None:
+    said = exc  # the outermost error that states the failure itself
+    while exc is not None:
+        if getattr(exc, "code", "") == "kicad_cli_unavailable":
+            return NoAnswer(exc)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return NoAnswer(said)
+        said, exc = exc, exc.__cause__
+    return None
+
+
 def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: dict[Path, Any] | None = None) -> str | None:
     """Why kicad-cli would not read the whole project from ``sheet``, or None. ``without_file_is_whole`` accepts a
     sheet symbol whose file does not exist or is not named: for a caller that reports those sheets itself. ``parsed``
@@ -60,11 +77,11 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: d
                 shown = top if top.suffix == ".kicad_sch" else top.with_name(top.name + ".kicad_sch")
                 write_layer.parse_check(top, "sch", target=shown, sub_sheets=False)
             else:
-                return f"top-level sheet {top.name}: {found}"
+                return found if isinstance(found, NoAnswer) else f"top-level sheet {top.name}: {found}"
     except ValueError as exc:  # a project file that does not say: its own words
         return str(exc)
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
-        return f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+        return _no_answer(exc) or f"the sheets could not be checked ({type(exc).__name__}: {exc})"
     return None
 
 
@@ -73,7 +90,7 @@ def _below(sheet: Path, without_file_is_whole: bool, parsed: dict[Path, Any] | N
         try:
             _copy, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp), None, _Reads(parsed))
         except sheet_tree.SheetsNotWhole as exc:
-            return str(exc)
+            return _no_answer(exc) or str(exc)
     # What is left of the tree's problems after that call is only the sheets without a file.
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
 

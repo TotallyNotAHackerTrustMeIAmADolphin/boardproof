@@ -6,11 +6,12 @@ stubs have nothing to move there: their proposal still refuses a project it cann
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from boardproof import assembly_variants, kicad_cli, label_stubs, project_rename, write_layer
+from boardproof import assembly_variants, kicad_cli, label_stubs, project_rename, sheet_authoring, write_layer
 from boardproof.toolsets import schematic
 from tests import test_whole_sheets as ws
 
@@ -148,3 +149,61 @@ def test_dnp_on_further_top_level_sheets_is_refused_by_the_proposal(root, tools)
     assert not result.get("revision_token"), result
     assert _files(root) == before
     assert PROPOSALS["variants_field"](tools, root)["ok"]  # nothing is read from that copy
+
+
+def _no_kicad_cli(monkeypatch):
+    def fails(*_args, **_kwargs):
+        raise write_layer.WriteLayerError("kicad_cli_unavailable", "kicad-cli was not found")
+
+    monkeypatch.setattr(write_layer, "parse_check", fails)
+
+
+def _timeout(monkeypatch):
+    def fails(*_args, **_kwargs):
+        try:
+            raise subprocess.TimeoutExpired("kicad-cli", 1)
+        except subprocess.TimeoutExpired as exc:
+            raise write_layer.WriteLayerError("parse_check_failed", "kicad-cli sch upgrade did not finish within 1 s") from exc
+
+    monkeypatch.setattr(write_layer, "parse_check", fails)
+
+
+@pytest.mark.parametrize("fault", [_no_kicad_cli, _timeout])
+@pytest.mark.parametrize("proposal", ["variants_field", "rename_property", "label_stubs", "rename_project"])
+def test_no_answer_from_kicad_cli_is_not_told_as_a_missing_sheet(root, tools, monkeypatch, fault, proposal):
+    fault(monkeypatch)
+    before = _files(root)
+    result = PROPOSALS[proposal](tools, root)
+    assert (result["ok"], result["code"]) == (False, "kicad_cli_failed"), result
+    assert not result.get("revision_token") and "no answer" in result["reason"], result
+    assert "leaves out" not in result["reason"] and "put it back" not in result["reason"], result
+    assert _files(root) == before
+
+
+@pytest.mark.parametrize(("broken", "name"), BROKEN)
+def test_the_refusal_says_the_way_out(root, tools, broken, name):
+    broken(root)
+    reason = PROPOSALS["rename_property"](tools, root)["reason"]
+    assert name in reason and "Repair that sheet or put it back" in reason, reason
+
+
+def test_a_later_question_without_an_answer_is_no_missing_sheet_either(root, tmp_path, monkeypatch):
+    def refuses(*_args, **_kwargs):
+        error = kicad_cli.SheetsNotWholeError("sheets not checked: no answer")
+        error.no_answer = True
+        raise error
+
+    assert sheet_authoring.kicad_cli_refusal(_error(refuses), root)["code"] == "kicad_cli_failed"
+    monkeypatch.setattr(kicad_cli, "run_erc", refuses)
+    assert project_rename.propose_rename_project(str(root.parent), "renamed")["code"] == "kicad_cli_failed"
+    monkeypatch.setattr(kicad_cli, "require_whole_sheets", refuses)
+    with pytest.raises(assembly_variants.SheetAuthoringError) as raised:
+        assembly_variants._bom(root, None, [], tmp_path)
+    assert raised.value.code == "write_not_verified"
+
+
+def _error(raises) -> Exception:
+    try:
+        raises()
+    except kicad_cli.KicadCliError as exc:
+        return exc

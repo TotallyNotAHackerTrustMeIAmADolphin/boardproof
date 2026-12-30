@@ -86,7 +86,7 @@ def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:
     """The refusal of a sheet tool whose staged check failed in kicad-cli (an unloadable sheet among others, issue 183):
     every netlist and ERC export runs on a scratch copy before the save, so nothing was written."""
     name = Path(sheet).name
-    if isinstance(exc, kicad_cli.SheetsNotWholeError):  # kicad-cli did not run (issue 821)
+    if isinstance(exc, kicad_cli.SheetsNotWholeError) and not exc.no_answer:  # kicad-cli did not run (issue 821)
         return {"status": "incomplete", "ok": False, "code": "sheet_tree_incomplete", "written": False, "sheet": name,
                 "reason": f"the change to {name} could not be checked, so nothing was written: {exc}"}
     return {"status": "incomplete", "ok": False, "code": "kicad_cli_failed", "written": False, "sheet": name,
@@ -641,7 +641,10 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
     try:
         kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
     except kicad_cli.SheetsNotWholeError as exc:
-        raise SheetAuthoringError("sheet_tree_incomplete", f"{exc}; nothing was written", **tree.report()) from exc
+        if exc.no_answer:
+            raise SheetAuthoringError("kicad_cli_failed", f"{exc}; nothing was written") from exc
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{exc}. Repair that sheet or put it back, then call again; nothing was written",
+                                  **tree.report()) from exc
 
 
 def _save_in_copy(tree: sheet_tree.SheetTree, scratch: Path, file: Path, node: SExp) -> None:
