@@ -1,4 +1,4 @@
-"""One run of issue 812: python3 evals/kit_812/run.py --group A|B --n 1..3 [--trial]
+"""One run of issue 812: python3 evals/kit_812/run.py --group A|B --n 1..4 [--trial]
 
 Group A has KiCad, kicad-cli and Python; group B has all of Boardproof as a user has it (the plugin with its
 skills, the server with the toolsets it starts with). As `kit_795_r2/run.py` of ticket-806, with these
@@ -200,7 +200,7 @@ def evaluate(python: Path, given: Path, final: Path, out: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--group", choices="AB")
-    parser.add_argument("--n", type=int, choices=range(1, 4))
+    parser.add_argument("--n", type=int, choices=range(1, 5))
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--probe", action="store_true", help="a trial that asks the agent what it can see")
     parser.add_argument("--evaluate-only", action="store_true",
