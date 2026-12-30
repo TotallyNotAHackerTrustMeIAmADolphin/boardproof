@@ -215,12 +215,12 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
         unfollowed.append(reason)
         problems.append(reason)
 
-    def follow(folder: _Chain | None, written: str) -> tuple[_Chain | None, bool]:
+    def follow(folder: _Chain | None, written: str) -> tuple[_Chain | None, str]:
         """The components of ``written``, a sheet file name in a sheet of ``folder``, below the root's folder, each with whether
-        it is a link, and whether a '..' follows a link there. So only what the project writes decides what is reached through a
+        it is a link, and ``written`` itself when a '..' follows a link there, else "". So only what the project writes decides what is reached through a
         link: a link above the root's folder never does. None for an absolute name, which is not one below that folder."""
         if folder is None or written.startswith("/") or Path(written).is_absolute():
-            return None, False
+            return None, ""
         chain, climbed = list(folder), False
         for part in written.split("/"):
             if part in ("", "."):
@@ -229,18 +229,18 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
                 climbed = chain.pop()[1] or climbed
             else:
                 chain.append((part, part != ".." and _is_link(root.parent.joinpath(*(c for c, _ in chain), part))))
-        return tuple(chain), climbed
+        return tuple(chain), written if climbed else ""
 
-    def record(sheet: Path, key: Path, chain: _Chain | None, climbed: bool) -> bool:
+    def record(sheet: Path, key: Path, chain: _Chain | None, climbed: str) -> bool:
         """Note the name ``sheet`` is reached by, only when it can be followed; False when it cannot (issue 818)."""
         through = any(link for _, link in chain or ()) or (chain is None and os.path.islink(sheet))
         written = "/".join(c for c, _ in chain) if chain else label(sheet)
         if climbed:
-            refuse(f"sheet file {label(sheet)}: a '..' follows a link there, so KiCad may read another file; give the sheet a name without '..'")
+            refuse(f"sheet file {climbed}: a '..' follows a link there, so KiCad may read another file; give the sheet a name without '..'")
             return False
         if not sheet.is_file():
             if through:
-                refuse(f"sheet file {written}: the link leads to no file (it is dead, a loop or no regular file)")
+                refuse(f"sheet file {written}: it is reached through a link, and there is no regular file there")
             return not through
         if chain is None or root.is_symlink():  # no name below the root's folder to hold it by
             return True
@@ -287,7 +287,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
                 legacy.append(key)
         return parsed
 
-    def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None, chain: _Chain | None, climbed: bool) -> None:
+    def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None, chain: _Chain | None, climbed: str) -> None:
         key = _real(sheet)
         if not record(sheet, key, chain, climbed):
             chain = None  # nothing below a sheet that is not followed gets a name
@@ -322,7 +322,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
             below = follow(None if chain is None else chain[:-1], normalized)
             visit(target, (*ancestors, key), prop_key == _LEGACY_FILE_KEY, f"{path}/{_uuid(node)}", *below)
 
-    visit(root, (), False, None, ((root.name, False),), False)
+    visit(root, (), False, None, ((root.name, False),), "")
     if linked:
         owners: dict[str, Path] = {}
         for key, names in spelled_names.items():

@@ -456,3 +456,20 @@ def test_the_renamed_copy_that_tells_shared_references_apart_reads_a_linked_proj
               if (r["sheet"], r["path"], r["uuid"]) in names and r["on_board"] != "no"}
     nets = sheet_editing._renamed_nets(tree, {}, names, listed)
     assert any("Connectors" in name for name in nets), nets
+
+
+def test_a_link_named_by_leaving_the_root_folder_and_coming_back_is_refused(plain, tmp_path):
+    """A copy cannot hold it under that name: without the refusal diff_schematic would report the child's nets removed."""
+    (plain.parent / "real").mkdir()
+    shutil.move(plain.parent / CHILD, plain.parent / "real" / CHILD)
+    _link(plain.parent / CHILD, plain.parent / "real" / CHILD)
+    name = f"../{plain.parent.name}/{CHILD}"
+    _rename_sheet_file(plain, CHILD, name)
+    assert any(name in p and "cannot hold it" in p for p in sheet_tree.walk(plain).problems), sheet_tree.walk(plain).problems
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="cannot hold it"):
+        _copy(plain, tmp_path / "scratch")
+
+
+def test_the_climbing_refusal_quotes_the_name_the_project_writes(_template, tmp_path):
+    problems = sheet_tree.walk(_climbing(_template, tmp_path)).problems
+    assert any(f"sub/../{CHILD}" in p for p in problems), problems
