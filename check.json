@@ -1,0 +1,80 @@
+{
+  "broken": [
+    "parts: U5 was changed (footprint, pads, value or settings)"
+  ],
+  "figures": {
+    "drc_errors": 0,
+    "unconnected": 0,
+    "drc_types": {},
+    "moved": {
+      "C1": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "C2": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "U5": {
+        "mm": 0.254,
+        "turned": 0.0
+      },
+      "D2": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "D4": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "D7": {
+        "mm": 0.254,
+        "turned": 0.0
+      },
+      "Q2": {
+        "mm": 0.284,
+        "turned": 0.0
+      },
+      "R2": {
+        "mm": 0.254,
+        "turned": 0.0
+      },
+      "R4": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "R5": {
+        "mm": 0.284,
+        "turned": 0.0
+      },
+      "R6": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "R16": {
+        "mm": 0.254,
+        "turned": 0.0
+      },
+      "R8": {
+        "mm": 0.254,
+        "turned": 0.0
+      },
+      "C9": {
+        "mm": 0.284,
+        "turned": 0.0
+      },
+      "R11": {
+        "mm": 0.284,
+        "turned": 0.0
+      },
+      "C3": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "D1": {
+        "mm": 0.255,
+        "turned": 0.0
+      }
+    }
+  }
+}
