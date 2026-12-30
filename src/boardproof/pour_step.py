@@ -1339,8 +1339,8 @@ def confirm_pour_step(
     if (stale := checkpoint.binding_refusal(src, entry["state"])) is not None:
         if stale["code"] == "proposal_stale":
             del _PENDING[revision_token]
-            return _result("error", "the board or another project file changed since the proposal was made: "
-                                    "re-run propose_pour_step", code=stale["code"])
+            return _result("error", f"{stale['reason']} Re-run propose_pour_step.", code=stale["code"],
+                           changed_files=stale["changed_files"])
         return stale
     if baseline is None:
         return _result(

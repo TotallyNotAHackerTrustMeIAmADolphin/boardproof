@@ -137,7 +137,7 @@ _TEST_POINT_RULE = (
 # it (docs/ARCHITECTURE.md's "Status honesty" note on this).
 _MAX_REPORTED_ILLEGAL = 50  # the placer's own 'illegal' list is passed on only up to this many entries, with the full count beside it
 # token -> (pcb_path, proposed poses, expiry, project state from before the propose read: checkpoint.bind_project)
-_PENDING_PLACEMENTS: dict[str, tuple[str, dict[str, tuple[float, float, float]], float, str]] = {}
+_PENDING_PLACEMENTS: dict[str, tuple[str, dict[str, tuple[float, float, float]], float, dict[str, str]]] = {}
 _PENDING_PLACEMENT_TTL_SECONDS = 60 * 60
 _PENDING_PLACEMENT_MAX_ENTRIES = 1000
 

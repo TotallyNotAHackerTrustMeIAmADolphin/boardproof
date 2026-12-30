@@ -68,7 +68,9 @@ def test_a_changed_project_file_refuses_the_confirm_and_view_settings_do_not(tmp
     rules = pcb.with_suffix(".kicad_dru")
     _write_rules(pcb)
     before = pcb.read_bytes()
-    _refused(tools[f"confirm_{kind}"](proposal["revision_token"]), "proposal_stale")
+    result = tools[f"confirm_{kind}"](proposal["revision_token"])
+    _refused(result, "proposal_stale")
+    assert result["changed_files"] == [rules.name] and f"{rules.name} (new)" in result["reason"], result
     assert pcb.read_bytes() == before
     rules.unlink()
     write_layer.save_project({}, pcb.with_suffix(".kicad_prl"))  # KiCad writes it on closing: no design content
@@ -163,8 +165,18 @@ def test_a_board_changed_since_the_route_proposal_refuses_the_confirm(route_tool
     token = _proposed_route(route_tools, golden, monkeypatch)
     _edit_board(golden)
     before = golden.read_bytes()
-    _refused(route_tools["confirm_route"](str(golden), token), "proposal_stale")
+    result = route_tools["confirm_route"](str(golden), token)
+    _refused(result, "proposal_stale")
+    assert result["changed_files"] == [golden.name] and f"{golden.name} (changed)" in result["reason"], result
     assert golden.read_bytes() == before
+
+
+def test_a_gone_project_file_is_named(route_tools, golden, monkeypatch):
+    token = _proposed_route(route_tools, golden, monkeypatch)
+    sheet = golden.with_suffix(".kicad_sch")
+    sheet.unlink()
+    result = route_tools["confirm_route"](str(golden), token)
+    assert result["changed_files"] == [sheet.name] and f"{sheet.name} (gone)" in result["reason"], result
 
 
 def test_a_board_changed_while_the_route_was_planned_refuses_the_confirm(route_tools, golden, monkeypatch):
@@ -222,7 +234,7 @@ def test_a_route_proposal_of_an_unhashable_project_is_refused(route_tools, golde
     from boardproof import checkpoint
 
     _stub_freerouting(monkeypatch)
-    monkeypatch.setattr(checkpoint, "_design_hash", lambda _p: None)
+    monkeypatch.setattr(checkpoint, "_design_files", lambda _p: (None, "too large"))
     result = route_tools["propose_route_with_freerouting"](str(golden))
     assert result["status"] == "error" and "revision_token" not in result, result
 
@@ -241,6 +253,7 @@ def test_a_changed_project_file_refuses_the_pour(golden):
     _write_rules(golden)
     result = pour_step.confirm_pour_step(golden, token, parity="off")
     assert result["status"] == "error" and "propose_pour_step" in result["reason"], result
+    assert result["changed_files"] == ["golden_attiny1616_board.kicad_dru"], result
 
 
 def test_a_linked_board_is_not_poured(golden):

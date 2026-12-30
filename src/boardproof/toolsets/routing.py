@@ -2247,7 +2247,7 @@ def _propose_with_kicad_routing_tools(
     escalation: str,
     manufacturer: str,
     config_id: str | None = None,
-    bound: str,
+    bound: dict[str, str],
 ) -> dict:
     """The KRT attempt loop. Same contract as the Freerouting loop in
     `propose_route_with_retry`: never writes `path`; every attempt routes a
@@ -2545,7 +2545,7 @@ def _register_proposal(
     router_flags: list[str] | None = None,
     *,
     expected_copper: list | None = None,
-    bound: str,
+    bound: dict[str, str],
 ) -> str:
     """Park a proposal behind a fresh revision token (shared by every backend).
     `router_flags` makes confirm_route refuse without an explicit acknowledgement;
