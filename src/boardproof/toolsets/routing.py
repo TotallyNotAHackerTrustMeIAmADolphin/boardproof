@@ -2023,10 +2023,12 @@ def _krt_manufacturability(
 
 _KRT_ROUTING_NET_RE = re.compile(r"^\[\d+/\d+(?:\s*\(\d+\s*failed\))?\]\s*Routing\s+(?P<net>.+?)\s*\(id=\d+\)\s*$")
 _KRT_BLOCKING_LINE_RE = re.compile(r"Blocking obstacles:\s*(?P<items>.+?)\s*(?:\[x(?P<repeat>\d+)\])?\s*$")
-_KRT_BLOCKER_ITEM_RE = re.compile(r"^(?P<name>.+)\((?P<count>\d+)\s*(?:pad|track)\)$")
+# The router's forms: NAME(2 track), NAME(1 pad), NAME(2 track, 1 pad), NAME(0). Items are split after a ")" only, so the
+# comma inside a count stays; a name holding ", " is two items run together, one of them in a form not read here.
+_KRT_BLOCKER_ITEM_RE = re.compile(r"^(?P<name>(?:(?!, ).)+)\((?:0|\d+ track(?:, \d+ pad)?|\d+ pad)\)$")
 
 
-def parse_krt_blocking_lines(log_text: str) -> dict[str, "Counter[str]"]:
+def parse_krt_blocking_lines(log_text: str, unread: list[str] | None = None) -> dict[str, "Counter[str]"]:
     """Parse KRT's real, verbose per-attempt routing log for "Blocking
     obstacles: NetA(N pad), NetB(M track) [xK]" lines, attributing each to
     the net being routed when they appeared (the preceding "[i/n] Routing
@@ -2045,6 +2047,8 @@ def parse_krt_blocking_lines(log_text: str) -> dict[str, "Counter[str]"]:
     single occurrence).
 
     Returns: {failing_net_name: Counter({blocking_net_name: weighted_count})}
+
+    ``unread``, when given, collects the text of every item not attributed: a form not read, or a line before any net.
     """
     from collections import Counter
 
@@ -2057,14 +2061,17 @@ def parse_krt_blocking_lines(log_text: str) -> dict[str, "Counter[str]"]:
             current_net = net_match.group("net").strip()
             continue
         block_match = _KRT_BLOCKING_LINE_RE.search(line)
-        if not block_match or current_net is None:
+        if not block_match:
             continue
         repeat = int(block_match.group("repeat")) if block_match.group("repeat") else 1
-        counter = result.setdefault(current_net, Counter())
-        for item in block_match.group("items").split(", "):
+        if current_net is not None:  # the net stays in the answer even when none of its items is read
+            result.setdefault(current_net, Counter())
+        for item in re.split(r"(?<=\)), ", block_match.group("items")):
             item_match = _KRT_BLOCKER_ITEM_RE.match(item.strip())
-            if item_match:
-                counter[item_match.group("name")] += repeat
+            if item_match and current_net is not None:
+                result[current_net][item_match.group("name")] += repeat
+            elif unread is not None:
+                unread.append(item.strip())
     return result
 
 
@@ -2123,12 +2130,15 @@ def suggest_placement_fixes_for_congestion(
     revision-token state (nothing to confirm).
     """
 
-    blocking_by_net = parse_krt_blocking_lines(krt_log_text)
+    unread: list[str] = []
+    blocking_by_net = parse_krt_blocking_lines(krt_log_text, unread)
+    told = {"unread_blockers": {"count": len(unread), "first": unread[0]}} if unread else {}
     if not blocking_by_net:
         return {
             "status": "complete",
             "suggestion_count": 0,
             "suggestions": [],
+            **told,
             "note": "no 'Routing <net>' + 'Blocking obstacles:' pairs found in the given log text",
         }
 
@@ -2190,10 +2200,18 @@ def suggest_placement_fixes_for_congestion(
 
     suggestions.sort(key=lambda s: (-s["evidence_weight"], s["distance_mm"]))
     suggestions = suggestions[:max_suggestions]
+    # What is left is every parsed pair without a listed suggestion, whatever the reason: none can be missed (issue 836).
+    listed = {(s["failing_net"], s["blocking_net"]) for s in suggestions}
+    pairs = [(net, other) for net, blockers in blocking_by_net.items() for other, _n in blockers.most_common() if other != net]
+    left = [list(pair) for pair in pairs if pair not in listed]
+    nets = {*blocking_by_net, *(other for _net, other in pairs)}
+    unplaced = sorted(net for net in nets if not positions_by_net.get(net))
     return {
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
+        **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": {"count": len(unplaced), "named": unplaced[:10]}}} if left or unplaced else {}),
+        **told,
         "note": (
             "Diagnostic only -- does not move anything itself. Apply via place_footprints "
             "(pass the target's real current rotation explicitly, see archived backlog P3-08) and "

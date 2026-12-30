@@ -7,7 +7,7 @@ layer it spans; a pad of the net counts when its copper on that layer (raw token
 ``check_ground_copper_paths``) touches the piece. Island kinds: ``no_via_no_pad`` and ``pads_no_via`` (pads, but no
 via and no through-hole pad that would link the piece to another layer).
 
-P9: a zone with no stored fill on one of its layers, an unreadable polygon, via or pad, a named net with no zone, or a zone inside a footprint (not read)
+P9: a zone with no stored fill on one of its layers, an unreadable polygon, via or pad, a named net with no zone, or a zone on a net inside a footprint (not read)
 makes the result incomplete, never a clean word.
 """
 
@@ -24,7 +24,7 @@ from boardproof.copper_path_check import ellipse, node_layer, node_num, node_xy,
 NOT_CHECKED = [
     "The fill is the stored one (filled_polygon): the figures are as of the last fill; a fill older than the last board change is not detected here.",
     "Tracks are not counted: a piece reached only by a track of its net is listed with no via and no pad.",
-    "A pad counts where the copper that is surely there touches the piece; one that is only known by a box (an odd chamfer, a curve) and may touch makes the result incomplete. A zone inside a footprint is not read and makes the result incomplete.",
+    "A pad counts where the copper that is surely there touches the piece; one that is only known by a box (an odd chamfer, a curve) and may touch makes the result incomplete. A zone on a net inside a footprint is not read and makes the result incomplete.",
     "Not DRC, not a verdict on the board and not verify_board.",
 ]
 
@@ -124,7 +124,9 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                     pads.append((net, layer, pad.kind == "thru_hole", pieces_area(sure), pieces_area(drawing.hold, hold=True), f"{fp.reference or 'footprint'} pad {pad.number}"))
                 except raw_geometry.RawGeometryError as exc:  # on the layer, but its copper there is unknown
                     unreadable.append(f"{fp.reference or 'footprint'} {exc}")
-    inner = sorted({z.footprint_reference or "?" for z in raw_geometry.read_zones(root)
+    every = raw_geometry.read_zones(root)  # board zones and those inside footprints
+    netless = sum(not z.keepout and not z.net for z in every) if nets is None else 0  # named below (issue 836)
+    inner = sorted({z.footprint_reference or "?" for z in every
                     if z.footprint_uuid and not z.keepout and z.net and (nets is None or z.net in nets)})
     if inner:
         reasons.append(f"zones inside footprints are not read: {inner}")
@@ -163,7 +165,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         reasons.append(f"pads whose copper there is not known exactly (an outline, a second drill) may touch a piece: {sorted(unclear)}")
 
     status = ("incomplete" if reasons else "nothing_checked") if not pieces else ("incomplete" if reasons else "listed")
-    return {
+    result = {
         "status": status,
         **output_detail.capped("pieces", pieces, detail, "island"),
         "totals": totals,
@@ -171,7 +173,10 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
         "summary": {"pieces": len(pieces), "islands": sum(1 for p in pieces if p["island"]),
-                    "coverage_complete": not reasons and bool(pieces)},
+                    "coverage_complete": not reasons and bool(pieces) and not netless},
         "not_checked": NOT_CHECKED,
         "note": "Read-only; the figures are as of the last fill (stored filled_polygon). Not a verdict on the board and not verify_board.",
     }
+    if netless:
+        result["zones_without_net_not_listed"] = netless
+    return result

@@ -885,7 +885,14 @@ def build(mcp: MCPServer) -> list[str]:
             "tables_checked": tables_checked,
             "violation_count": len(violations),
             "violations": violations,
+            "not_checked": "the global library tables of the user's KiCad settings",
         }
+        if not tables_checked and not unreadable_tables:
+            result["status"] = "incomplete"
+            result["reason"] = (
+                "no sym-lib-table or fp-lib-table in this folder, so nothing was audited; a project that uses library "
+                "parts then takes them from the global tables"
+            )
         if unreadable_tables:
             result["unreadable_tables"] = unreadable_tables
             result["reason"] = (

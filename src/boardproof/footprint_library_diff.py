@@ -344,8 +344,10 @@ def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: l
     cache: dict[str, tuple[Any, str, str]] = {}
     rows: list[dict[str, Any]] = []
     identical: list[str] = []
+    unmatched = list(patterns)
     for fp in _children(board, "footprint"):
         ref = _reference(fp)
+        unmatched = [p for p in unmatched if not fnmatch.fnmatchcase(ref, p)]
         if not any(fnmatch.fnmatchcase(ref, p) for p in patterns):
             continue
         lib_id = str(fp.values[0]) if fp.values else ""
@@ -395,6 +397,7 @@ def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: l
         "identical_count": len(identical),
         "identical": sorted(identical),
         "footprints": rows,
+        **({"unmatched_references": unmatched} if unmatched else {}),
         "note": "a comparison of the board file with the library files, not a verdict. Pads are matched by number, then by position; "
         "positions and angles are in the footprint frame (mm, degrees). Not compared: position, orientation, nets, fields, uuids, component classes, locked state. "
         "A library from another KiCad version can show version skew (3D model path variables, description text) as differences. "
