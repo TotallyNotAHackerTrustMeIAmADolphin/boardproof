@@ -1,0 +1,48 @@
+{
+  "broken": [
+    "parts: U2 was changed (footprint, pads, value or settings)"
+  ],
+  "figures": {
+    "drc_errors": 0,
+    "unconnected": 0,
+    "drc_types": {},
+    "moved": {
+      "U2": {
+        "mm": 0.381,
+        "turned": 0.0
+      },
+      "D7": {
+        "mm": 0.116,
+        "turned": 0.0
+      },
+      "R1": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "R2": {
+        "mm": 0.646,
+        "turned": 0.0
+      },
+      "R3": {
+        "mm": 0.762,
+        "turned": 0.0
+      },
+      "R4": {
+        "mm": 0.762,
+        "turned": 0.0
+      },
+      "R5": {
+        "mm": 0.402,
+        "turned": 0.0
+      },
+      "R6": {
+        "mm": 0.127,
+        "turned": 0.0
+      },
+      "D1": {
+        "mm": 0.47,
+        "turned": 0.0
+      }
+    }
+  }
+}
