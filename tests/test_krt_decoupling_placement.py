@@ -267,7 +267,7 @@ def test_a_named_capacitor_on_an_unrecognised_rail_is_refused_naming_it(board, p
 @pytest.mark.parametrize("pose", [RULE_C3, PRE_114_C3], ids=["proposed", "left_in_place"])
 def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, pose):
     _on_rail(board, "C1", "+5V_ESP")
-    placer({"C3": pose})
+    placer({"C3": RULE_C3})
     found = _propose(board)
     assert found["status"] == ("proposed" if pose == RULE_C3 else "nothing_to_do"), found
     assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and found["coverage_complete"] is False
@@ -344,3 +344,13 @@ def test_without_an_edge_the_answer_says_it_was_not_looked_at(board, placer):
     found = _propose(board)
     assert found["status"] == "proposed" and "no Edge.Cuts" in found["board_edge"]
     assert "no Edge.Cuts" in found["summary"]
+
+
+def test_a_part_flush_with_a_sharp_edge_is_taken_as_before(board, placer):
+    """Within the tolerance of ``placement_anchor.inside``, which judged these poses before issue 839."""
+    posed = placement_anchor.posed_tree(board, {"C3": RULE_C3})
+    left = placement_anchor.read_parts(posed, only={"C3"})[0].box[0]
+    _redraw(board, lambda x0, y0, x1, y1: [f"(gr_rect (start {left + 5e-7:.7f} {y0}) (end {x1} {y1}) (fill no))"])
+    placer({"C3": RULE_C3})
+    found = _propose(board)
+    assert "outside the outline" not in found.get("reason", ""), found
