@@ -11,6 +11,7 @@ Before writing any script to inspect or finish a routing, use the existing read-
 already serves as the single-call summary over the main tidiness finders):
 
 1. **Overview:**
+   - `report_board_tidiness` with `overview=true`: the tiles to look at and one row per net; look at every tile first.
    - `report_board_tidiness`: counts and first examples across bundles, stubs, free ends, jogs, detours, width changes, via lines, mini-diagonals, and part rows/pairs.
    - `report_mirror_pairs`: symmetry check of paired parts across an axis.
 2. **Router leftovers and geometry:**

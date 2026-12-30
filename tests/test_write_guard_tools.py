@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_outline, board_rules, input_prep, kicad_cli, part_adoption, pour_step, silk_minimums
+from boardproof import board_outline, board_rules, checkpoint, input_prep, kicad_cli, part_adoption, pour_step, silk_minimums
 from boardproof import schematic_import, write_layer
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as library_toolset
@@ -188,7 +188,7 @@ def _confirm_placement_optimization(tmp_path):
     pcb = _led(tmp_path)
     token = "issue68-optimization-token"
     placement_toolset._PENDING_PLACEMENTS[token] = (
-        str(pcb), {"R1": (13.5, 8.0, 0.0)}, time.time() + 3600)  # what propose_placement_optimization parks (board-relative; R1 is at 12.5, 8.0)
+        str(pcb), {"R1": (13.5, 8.0, 0.0)}, time.time() + 3600, checkpoint.bind_project(pcb)[0])  # what propose_placement_optimization parks (board-relative; R1 is at 12.5, 8.0)
     return Scenario(pcb, lambda: _tools(placement_toolset)["confirm_placement_optimization"](token))
 
 
@@ -198,6 +198,7 @@ def _confirm_route(tmp_path):
         pcb,
         [{"start": [140.0, 80.0], "end": [145.0, 80.0], "width_mm": 0.25, "layer": "F.Cu", "net": None}],
         [],
+        bound=checkpoint.bind_project(pcb)[0],
     )
     return Scenario(pcb, lambda: _tools(routing_toolset)["confirm_route"](str(pcb), token))
 
