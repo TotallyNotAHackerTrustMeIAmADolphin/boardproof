@@ -159,12 +159,19 @@ def test_left_out_items_are_counted_and_leave_the_answer_ok(tmp_path):
     assert out["status"] == "ok" and out["skipped"] == [] and {"sheet": "demo.kicad_sch", "item": "text_box", "count": 1} in out["not_compared"]
 
 
-def test_compared_has_one_line_per_kind_asked_for_and_says_no_other_pair_is(tmp_path):
+def test_compared_has_one_line_per_kind_asked_for_and_an_empty_result_is_no_proof(tmp_path):
     tools, sch = _wired(tmp_path)
     out = _find(tools, sch)
     assert list(out["compared"]) == list(sheet_overlaps.KINDS) == list(sheet_overlaps.COMPARED) and all(out["compared"].values())
-    assert "no other pair is compared" in out["note"] and "never_compared" not in out
+    assert "an empty result is no proof" in out["note"] and "render_schematic_diagnostic" in out["note"] and "never_compared" not in out
     assert list(_find(tools, sch, ["text_wire"])["compared"]) == ["text_wire"]
+
+
+def test_the_compared_lines_say_visible_pins_and_names_inside_the_body_only():
+    pins = ("wire_through_pin", "label_over_own_symbol", "pin_on_wire", "short_stub_to_power", "pin_on_pin", "label_on_pin")
+    assert all("visible pin" in sheet_overlaps.COMPARED[k] for k in pins)
+    assert "visible pin number" in sheet_overlaps.COMPARED["text_over_pin_text"]
+    assert "drawn inside the body (name offset above 0)" in sheet_overlaps.COMPARED["text_over_pin_text"]
 
 
 def test_drawn_lines_are_named_as_not_compared_and_leave_the_answer_ok(tmp_path):

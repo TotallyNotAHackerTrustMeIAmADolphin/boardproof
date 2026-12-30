@@ -139,25 +139,28 @@ _READ_OR_UNDRAWN = frozenset((
 # root nodes drawn on a sheet that no kind looks at by design: counted in not_compared (their property fields are walked like any)
 _LEFT_OUT = frozenset(("polyline", "rectangle", "circle", "arc", "bezier", "rule_area", "image", "bus", "bus_entry", "no_connect",
                        "text_box", "table", "netclass_flag", "directive_label"))
-# the two things each kind looks at, said in every answer (issue 809): no other pair is compared. A "part" is a symbol that is not a
-# power symbol, or a sheet symbol; a "field" a visible property of a symbol or sheet symbol.
+# the two things each kind looks at, said in every answer (issue 809). A "part" is a symbol that is not a
+# power symbol, or a sheet symbol; a "field" a visible property of a symbol or sheet symbol. What the readers leave out (an
+# explanation, not a promise): hidden pins, numbers and names, empty and ~ pin texts, a symbol that draws nothing.
 COMPARED = {
     "symbol_symbol": "the body of a part against the body of another part",
     "text_text": "a label, free text or field against another label, free text or field",
     "text_symbol": "a label, free text or field against the body of a part or power symbol it does not belong to (a label on a pin of that body excepted)",
     "text_wire": "a label, free text or field against a wire (a label not against a wire at its anchor)",
-    "wire_through_pin": "a wire against a pin of a part or power symbol with no junction on it",
+    "wire_through_pin": "a wire against a visible pin of a part or power symbol with no junction on it",
     "outside_page": "a part, power symbol, label, free text or field against the frame and the paper edge of its sheet",
-    "label_over_own_symbol": "a label on a pin against the body of that part",
+    "label_over_own_symbol": "a label on a visible pin against the body of that part",
     "text_hidden_behind_symbol": "a field or free text against the body of a part it does not belong to",
-    "text_over_pin_text": "a label, free text or field against a pin number or pin name of a placed symbol that is not a power symbol",
-    "pin_on_wire": "a pin of a part against the wires",
-    "short_stub_to_power": "a pin of a part against the pin of a power symbol and the wire between them",
-    "pin_on_pin": "a pin of a part against a pin of another part",
+    "text_over_pin_text": "a label, free text or field against a visible pin number, or a pin name drawn inside the body (name offset above 0), of a placed symbol that is not a power symbol",
+    "pin_on_wire": "a visible pin of a part against the wires",
+    "short_stub_to_power": "a visible pin of a part against the pin of a power symbol and the wire between them",
+    "pin_on_pin": "a visible pin of a part against a visible pin of another part",
     "text_over_own_graphics": "a field of a symbol against the drawn lines of that same symbol",
-    "label_on_pin": "a label against the pins of parts",
+    "label_on_pin": "a label against the visible pins of parts",
 }
 MAX_MAX = 5000
+NOT_PROOF = ("The search reads the usual visible items only; an empty result is no proof that nothing overlaps, so look at a picture "
+             "of the sheet (render_schematic_diagnostic).")
 
 Box = tuple[float, float, float, float]
 
@@ -830,7 +833,7 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
             "skipped": skipped,
             "not_compared": not_compared,
             "compared": {k: COMPARED[k] for k in KINDS if k in chosen},
-            "note": "compared lists the only pairs looked at, by kind; no other pair is compared. A layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
+            "note": NOT_PROOF + " compared says what each kind looks at. A layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
                     "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
         }
