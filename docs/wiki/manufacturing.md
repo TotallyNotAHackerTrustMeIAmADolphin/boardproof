@@ -9,7 +9,7 @@ through `propose_fab_rules`, `confirm_fab_rules` and `check_fab_rules`; the expo
 
 Practice lessons from one 2-layer KiCad 10.0.7 board, not vendor documentation:
 
-`export_manufacturing_package` already writes the Gerber and drill files and the fab's BOM and CPL columns: never remap or edit them by hand, and give rotations to that call as its rotation corrections.
+`export_manufacturing_package` runs the checks before an order on what it wrote and puts `boardproof_report.html` beside the files, for the owner to open. `export_manufacturing_package` already writes the Gerber and drill files and the fab's BOM and CPL columns: never remap or edit them by hand, and give rotations to that call as its rotation corrections.
 
 - **Gerbers and drill:** `F.Cu`, `B.Cu`, `F.Paste`, `B.Paste`, `F.Silkscreen`, `B.Silkscreen`, `F.Mask`, `B.Mask`, `Edge.Cuts`; Excellon drill, mm units, separate plated and non-plated files.
 - **BOM:** fields `Value`, `Reference`, `Footprint`, `LCSC` labelled `Comment`, `Designator`, `Footprint`, `LCSC Part #`. Group by part number **plus footprint** (otherwise equal values in 1206 and 0603 land in one row); exclude DNP. Mark testpoints as not in the BOM (`set_symbol_flags` clears their BOM flag). Net ties and jumpers have no part number: list them separately.

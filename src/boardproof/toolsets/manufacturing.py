@@ -51,8 +51,9 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, kicad_cli, rule_files, write_layer
+from boardproof import export_checks, fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
+from boardproof.owner_report import Said
 
 
 # position_offsets: [x, y] in mm for each key
@@ -108,12 +109,14 @@ def export_manufacturing_package(
     try:
         write_layer.load_pcb(pcb_path)  # validate the board loads before attempting export
     except Exception as exc:  # noqa: BLE001
-        return {"status": "incomplete", "reason": f"failed to load PCB: {exc}"}
+        return {"status": "incomplete", "reason": Said(f"failed to load PCB: {exc}", owner="the board could not be loaded")}
 
     refusal = _unconfirmed_fill(pcb_path)
     if refusal:
         return refusal
 
+    if reason := order_report.remove_older(output_dir):  # issue 810: no older report beside newer order files
+        return {"status": "refused", "reason": reason}
     output_dir.mkdir(parents=True, exist_ok=True)
     # AssemblyConfig has no create_zip field (that only exists on the
     # higher-level PCB.export_manufacturing()/export_gerbers_zip() wrappers
@@ -139,16 +142,16 @@ def export_manufacturing_package(
         )
         result = pkg.export(output_dir)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated, never let a partial export look like a crash with no info
-        return {"status": "incomplete", "reason": f"export failed: {exc}"}
+        return {"status": "incomplete", "reason": Said(f"export failed: {exc}", owner=f"the export failed ({type(exc).__name__})")}
 
     errors: list[str] = list(getattr(result, "errors", []) or [])
     gerbers = None
     try:
         gerbers = _export_gerbers(pcb_path, output_dir / config.gerbers_subdir, pkg.fab_family, subtract_soldermask)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        errors.append(f"Gerber generation failed: {exc}")
+        errors.append(Said(f"Gerber generation failed: {exc}", owner=f"Gerber generation failed ({type(exc).__name__})"))
     if kicad_cli_reason:
-        errors.append(f"kicad-cli resolution: {kicad_cli_reason}")
+        errors.append(Said(f"kicad-cli resolution: {kicad_cli_reason}", owner="KiCad's command line program was not found"))
 
     bom = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename, lcsc_overrides or {})
     if bom.error:
@@ -184,13 +187,91 @@ def export_manufacturing_package(
     return response
 
 
+def _export_manufacturing_package(
+    pcb_path: str | Path,
+    output_dir: str | Path,
+    *,
+    schematic_path: str | Path | None = None,
+    manufacturer: str = "jlcpcb",
+    lcsc_overrides: dict[str, str] | None = None,
+    rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
+    position_offsets: dict[str, _Offset] | None = None,
+    subtract_soldermask: Annotated[bool, Field(strict=True)] = False,
+    check_report: Annotated[bool, Field(strict=True)] = False,
+    run_checks: Annotated[bool, Field(strict=True)] = True,
+) -> dict[str, Any]:
+    """The MCP tool ``export_manufacturing_package``: the export, then the checks before an order on these files and the
+    owner's report beside them (issue 810). A finding neither stops the export nor changes its status. ``run_checks=False``:
+    no check. ``check_report``: write nothing, compare the report that is there with the files."""
+    given = {"schematic_path": schematic_path, "lcsc_overrides": lcsc_overrides, "rotation_corrections": rotation_corrections,
+             "position_offsets": position_offsets, "subtract_soldermask": subtract_soldermask or None,
+             "manufacturer": None if manufacturer == "jlcpcb" else manufacturer, "run_checks": None if run_checks else False}
+    if check_report:
+        if extra := sorted(k for k, v in given.items() if v is not None):
+            return {"status": "refused", "reason": f"check_report writes no file, so it takes no {', '.join(extra)}"}
+        return order_report.check(pcb_path, output_dir)
+    board_sha = _board_sha(pcb_path)  # before the export reads the board
+    result = export_manufacturing_package(
+        pcb_path, output_dir, schematic_path=schematic_path, manufacturer=manufacturer, lcsc_overrides=lcsc_overrides,
+        rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask)
+    if "gerbers" not in result:  # refused or failed: there are no order files to describe
+        return {**result, "report": None, "report_note": "No report was written."}
+    content = order_report.Content(problems=[*result.get("errors", []), *result.get("warnings", [])],
+                                   first=None if run_checks else order_report.SWITCHED_OFF)
+    said: dict[str, Any] = {}
+    if run_checks:
+        checked = export_checks.run(pcb_path, output_dir, result, manufacturer=manufacturer, schematic_path=schematic_path)
+        content.verdict, content.entries, content.told = checked.verdict, checked.entries, checked.told
+        content.not_checked = checked.not_checked
+        said[owner_report.KEY] = {"note": owner_report.NOTE, "count": len(checked.entries), "entries": checked.entries}
+        if checked.stopped:
+            content.first = (
+                f"The checks did not finish: {checked.stopped}. Finished: {', '.join(checked.finished) or 'none'}. Not finished: "
+                f"{', '.join(checked.unfinished)}. Ask your assistant to run the checks before an order, which have no such "
+                "limit, and open the report that this run writes.")
+            said["checks_incomplete"] = content.first
+    files = [result[key] for key in ("gerbers", "bom", "placement") if result.get(key)]
+    written = _report(pcb_path, output_dir, board_sha, files, content, [schematic_path])
+    result = {**result, **said}
+    if written["report"] is None:
+        return {**result, **written, "status": "partial", "errors": [*result.get("errors", []), written["report_note"]]}
+    return {**result, **written}
+
+
+def _board_sha(pcb_path: str | Path) -> str | None:
+    try:
+        return order_report.sha256(Path(pcb_path))
+    except OSError:
+        return None
+
+
+def _report(pcb_path: str | Path, output_dir: str | Path, board_sha: str | None, files: list, content: order_report.Content,
+            folders: list) -> dict[str, Any]:
+    """Write the report; the two keys of the answer that name it, or say that there is none."""
+    try:
+        content.problems = [owner_report.owner_form(p) for p in content.problems]
+        path = order_report.publish(pcb_path, output_dir, board_sha=board_sha, files=files, content=content,
+                                  folders=[Path(f).parent for f in folders if f])
+    except Exception as exc:  # noqa: BLE001 - said, never at the cost of the files and findings
+        return {"report": None, "report_note": f"The report for the owner could not be written ({type(exc).__name__}: {exc}), "
+                                              "so none stands beside these order files: tell the owner."}
+    return {"report": str(path), "report_note": order_report.NOTE}
+
+
 def _export_warnings(response: dict[str, Any]) -> list[str]:
     """Issue 799: sentences that name what an order from these files would not show by itself."""
     overridden = [row["reference"] for row in response.get("lcsc_from_overrides", [])]
-    return [f"{len(names)} {what}: {', '.join(n or '(none)' for n in names)}" for names, what in (
-        (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)"),
-        (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM"),
-        (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file"),
+    def said(names: list, what: str, owner: str) -> str:
+        listed = ", ".join(n or "(none)" for n in names)
+        return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
+
+    return [said(names, what, owner) for names, what, owner in (
+        (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)",
+         "part number(s) in the BOM come from the numbers given to the export, not from the schematic"),
+        (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM",
+         "part(s) are in the placement file but not in the BOM"),
+        (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file",
+         "part(s) are in the BOM but not in the placement file"),
     ) if names]
 
 
@@ -299,7 +380,8 @@ def _bom_from_root(
     try:
         comps = sheet_tree.netlist_components(root)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        return refused(f"BOM not produced: kicad-cli netlist export failed: {exc}")
+        return refused(Said(f"BOM not produced: kicad-cli netlist export failed: {exc}",
+                            owner="BOM not produced: KiCad could not export the netlist"))
     disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in comps])
     if disagreement:
         return refused("BOM not produced: " + "; ".join(disagreement))
@@ -346,7 +428,7 @@ def _bom_from_root(
     try:
         text, added = fab_assembly.bom_csv(groups, fab_family)
     except Exception as exc:  # noqa: BLE001 -- e.g. a fab without a BOM format
-        return refused(f"BOM not produced: {exc}")
+        return refused(Said(f"BOM not produced: {exc}", owner=f"BOM not produced ({type(exc).__name__})"))
     path.write_text(text, encoding="utf-8", newline="\n")
 
     summary: dict[str, Any] = {
@@ -402,7 +484,7 @@ def _cpl_from_board(
             return _Cpl(errors=["CPL not produced: " + e for e in errors])
         text = fab_assembly.cpl_csv(rows, fab_family)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        return _Cpl(errors=[f"CPL not produced: {exc}"])
+        return _Cpl(errors=[Said(f"CPL not produced: {exc}", owner=f"CPL not produced ({type(exc).__name__})")])
     path.write_text(text, encoding="utf-8", newline="\n")
     report: dict[str, Any] = {"rotation": rotation, "position": position, "not_in_cpl": left_out}
     if bom.path is None:
@@ -420,7 +502,7 @@ def _cpl_from_board(
 
 def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
-        export_manufacturing_package,
+        _export_manufacturing_package,
         name="export_manufacturing_package",
         description=(
             "Export the manufacturing files (gerbers, drill, BOM, CPL) for a PCB in one call, "
@@ -440,8 +522,15 @@ def build(mcp: MCPServer) -> list[str]:
             "position lists every part not at KiCad's position, and unused keys. An ambiguous key of either table writes no CPL. "
             "subtract_soldermask=true cuts the silkscreen where the solder mask is open; the result names the setting. "
             + kicad_cli.PRL_SENTENCE + " "
+            "After the files it runs the checks of run_pre_order_check on them and on the board (tell_the_owner in the answer: "
+            "pass on every entry; no finding stops the export or changes its status) and writes boardproof_report.html beside "
+            "the files, a page for the owner: report names it: tell the owner to open it. The checks end after 5 minutes; "
+            "then checks_incomplete names what did not run; run_pre_order_check has no such limit. run_checks=false skips "
+            "them, and the page says that nothing was checked. "
+            "check_report=true takes no other option, leaves the folder as it is and says whether that page is for this board file and these order files: "
+            "matches, does_not_match or incomplete, by file name; matches is no statement about the board. "
             "Never call this once per output format. It refuses a board whose stored zone "
-            "fill a fresh refill does not confirm; it checks nothing else: the "
+            "fill a fresh refill does not confirm; no finding of the checks holds the files back: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
             "status 'ok' means only that the export reported no errors. Run verify_board first: "
             "only its "
@@ -460,6 +549,9 @@ def build(mcp: MCPServer) -> list[str]:
     _pre_order_tool(mcp)
     return ["export_manufacturing_package", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
             "run_pre_order_check"]
+
+
+_NO_LIST = "The list of what you have to be told is missing: ask your assistant for the answer of this run."
 
 
 def _pre_order_tool(mcp: MCPServer) -> None:
@@ -498,14 +590,30 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
             sent += 1
 
-        return pre_order_check.run_pre_order_check(
-            pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
-            manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
-            schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
-            rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
-            order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
-            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
-        )  # every item and the default items, from one run of the checks: answer below picks
+        board_sha = _board_sha(pcb_path)  # before any check reads the board
+        told: list[list] = []
+        token = owner_report.FULL_SINK.set(told)
+        try:
+            result = pre_order_check.run_pre_order_check(
+                pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
+                manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
+                schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
+                rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
+                order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
+                not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
+            )  # every item and the default items, from one run of the checks: answer below picks
+        finally:
+            owner_report.FULL_SINK.reset(token)
+        if "items" not in result:  # a refusal: nothing ran and nothing was written
+            return result
+        out = Path(output_dir)
+        content = order_report.Content(
+            verdict=result["items"].get("board_gate", {}).get("verdict"), told=told,
+            entries=result.get(owner_report.KEY, {}).get("entries", [_NO_LIST]),
+            not_checked=[owner_report.owner_form(t) for t in result.get("not_checked", [])])
+        files = [p for p in out.rglob("*") if p.is_file() and p.name != order_report.NAME]
+        return {**result, **_report(pcb_path, out, board_sha, files, content,
+                                    [schematic_path, baseline_path, order_files_dir and Path(order_files_dir) / "x"])}
 
     def answer(result: dict, arguments: dict) -> dict:
         return pre_order_check.tool_answer(result, detail=arguments.get("detail") is True,
@@ -518,6 +626,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         description=(
             "The checks before a board is ordered, in one call; no design file of the project is written, the fresh order files go to "
             "output_dir (a new or empty folder outside the project). " + kicad_cli.PRL_SENTENCE + " "
+            "It writes boardproof_report.html into output_dir, a page for the owner with every entry of tell_the_owner, the "
+            "verdict and pictures; report names it: tell the owner to open it with a double click. "
             "tell_the_owner, near the top, is what the owner has to be told before the board is ordered, one sentence per entry: "
             "pass on every entry; an empty or short list is no go-ahead for an order. "
             "Items: board_gate (a full verify_board run with your "
