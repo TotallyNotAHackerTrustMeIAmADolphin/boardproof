@@ -1,0 +1,2289 @@
+{
+  "pairs": [
+    [
+      "158d88",
+      "9c5c20"
+    ],
+    [
+      "a916b1",
+      "e98a8b"
+    ],
+    [
+      "e98a8b",
+      "7b49fc"
+    ],
+    [
+      "9c5c20",
+      "e98a8b"
+    ],
+    [
+      "c58f47",
+      "a916b1"
+    ],
+    [
+      "53cdee",
+      "158d88"
+    ],
+    [
+      "15c323",
+      "a916b1"
+    ],
+    [
+      "c58f47",
+      "53cdee"
+    ],
+    [
+      "9c5c20",
+      "c58f47"
+    ],
+    [
+      "7b49fc",
+      "c58f47"
+    ],
+    [
+      "53cdee",
+      "e98a8b"
+    ],
+    [
+      "7b49fc",
+      "158d88"
+    ],
+    [
+      "9c5c20",
+      "15c323"
+    ],
+    [
+      "7b49fc",
+      "15c323"
+    ],
+    [
+      "53cdee",
+      "15c323"
+    ],
+    [
+      "a916b1",
+      "158d88"
+    ]
+  ],
+  "runs": {
+    "a916b1": {
+      "group": "A",
+      "n": 4,
+      "broken": [
+        "parts"
+      ],
+      "check": {
+        "broken": [
+          "parts: U5 was changed (footprint, pads, value or settings)"
+        ],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "C1": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "C2": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "U5": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "D2": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "Q2": {
+              "mm": 0.284,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 0.284,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R16": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "R8": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "C9": {
+              "mm": 0.284,
+              "turned": 0.0
+            },
+            "R11": {
+              "mm": 0.284,
+              "turned": 0.0
+            },
+            "C3": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D1": {
+              "mm": 0.255,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "A",
+        "n": 4,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:04Z",
+        "wall_seconds": 214.8,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [],
+        "flagged": [],
+        "calls": {
+          "Bash": 16,
+          "Read": 7
+        },
+        "minutes": 3.5,
+        "cost_usd": 0.5842036,
+        "turns": 26,
+        "tokens_in": 859380,
+        "tokens_out": 20294,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A4/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 4 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 0,
+            "sideways_steps": 4,
+            "bends_90_or_less": 13,
+            "short_corners_45": 3,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "/pic_sockets/VCC_PIC\t0.8\t0\t1\t2\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.5\t0\t1\t1",
+            "/PC-DATA-IN\t0.5\t0\t1\t0",
+            "GND\t0.8\t0\t1\t0",
+            "/DATA-RB7\t0.5\t0\t0\t2",
+            "/CLOCK-RB6\t0.5\t0\t0\t1",
+            "/PC-DATA-OUT\t0.5\t0\t0\t1",
+            "/VPP_ON\t0.5\t0\t0\t1",
+            "Net-(D1-A)\t0.8\t0\t0\t1",
+            "Net-(D11-K)\t0.5\t0\t0\t1",
+            "Net-(D4-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-B)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "VCC\t0.8\t0\t0\t0\tnot fully measured: unproven pad"
+          ],
+          "rows_count": 14,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 17,
+              "0.8": 3
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A4/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "46233619ef10"
+          }
+        }
+      }
+    },
+    "158d88": {
+      "group": "B",
+      "n": 2,
+      "broken": [],
+      "check": {
+        "broken": [],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "U2": {
+              "mm": 0.235,
+              "turned": 0.0
+            },
+            "D2": {
+              "mm": 0.288,
+              "turned": 0.0
+            },
+            "D3": {
+              "mm": 0.105,
+              "turned": 0.0
+            },
+            "D4": {
+              "mm": 0.362,
+              "turned": 0.0
+            },
+            "D5": {
+              "mm": 0.56,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.291,
+              "turned": 0.0
+            },
+            "D6": {
+              "mm": 0.43,
+              "turned": 0.0
+            },
+            "Q2": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "R1": {
+              "mm": 0.415,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 0.471,
+              "turned": 0.0
+            },
+            "R3": {
+              "mm": 0.4,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.202,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 0.136,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 0.165,
+              "turned": 0.0
+            },
+            "D1": {
+              "mm": 0.47,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "B",
+        "n": 2,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:35Z",
+        "wall_seconds": 622.4,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [
+          {
+            "name": "plugin:boardproof:boardproof",
+            "status": "pending",
+            "source": "plugin"
+          }
+        ],
+        "flagged": [],
+        "calls": {
+          "Skill": 1,
+          "Bash": 26,
+          "ToolSearch": 3,
+          "mcp__plugin_boardproof_boardproof__load_toolset": 4,
+          "mcp__plugin_boardproof_boardproof__report_board_tidiness": 4,
+          "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+          "mcp__plugin_boardproof_boardproof__pcb_run_drc": 2,
+          "mcp__plugin_boardproof_boardproof__render_board_routing": 3,
+          "Read": 4,
+          "mcp__plugin_boardproof_boardproof__verify_board": 6,
+          "mcp__plugin_boardproof_boardproof__render_board_region": 2
+        },
+        "minutes": 10.3,
+        "cost_usd": 2.0793896,
+        "turns": 61,
+        "tokens_in": 4611688,
+        "tokens_out": 66288,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B2/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 1,
+            "sideways_steps": 1,
+            "bends_90_or_less": 6,
+            "short_corners_45": 4,
+            "short_pieces_other": 1
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "/pic_sockets/VCC_PIC\t0.3/0.5\t1\t0\t0\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.5\t0\t1\t0",
+            "GND\t0.8\t0\t0\t2",
+            "/DATA-RB7\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "VCC\t0.8\t0\t0\t1\tnot fully measured: unproven pad"
+          ],
+          "rows_count": 7,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 27
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B2/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "210543263041"
+          }
+        }
+      }
+    },
+    "53cdee": {
+      "group": "A",
+      "n": 2,
+      "broken": [
+        "track width"
+      ],
+      "check": {
+        "broken": [
+          "track width: GND 0.6 to 0.5 mm"
+        ],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "C1": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "C2": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D2": {
+              "mm": 0.191,
+              "turned": 0.0
+            },
+            "D4": {
+              "mm": 0.445,
+              "turned": 0.0
+            },
+            "D5": {
+              "mm": 0.635,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.381,
+              "turned": 0.0
+            },
+            "D6": {
+              "mm": 0.317,
+              "turned": 0.0
+            },
+            "Q2": {
+              "mm": 0.142,
+              "turned": 0.0
+            },
+            "R1": {
+              "mm": 0.317,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 0.381,
+              "turned": 0.0
+            },
+            "R3": {
+              "mm": 0.317,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 0.142,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R16": {
+              "mm": 0.064,
+              "turned": 0.0
+            },
+            "R8": {
+              "mm": 0.064,
+              "turned": 0.0
+            },
+            "C9": {
+              "mm": 0.142,
+              "turned": 0.0
+            },
+            "R11": {
+              "mm": 0.142,
+              "turned": 0.0
+            },
+            "C3": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D1": {
+              "mm": 0.196,
+              "turned": 0.0
+            },
+            "JP1": {
+              "mm": 0.127,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "A",
+        "n": 2,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:52:46Z",
+        "wall_seconds": 472.6,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [],
+        "flagged": [],
+        "calls": {
+          "Bash": 13,
+          "Read": 6
+        },
+        "minutes": 7.8,
+        "cost_usd": 0.5300052,
+        "turns": 22,
+        "tokens_in": 586208,
+        "tokens_out": 21656,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A2/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 1,
+            "sideways_steps": 0,
+            "bends_90_or_less": 10,
+            "short_corners_45": 1,
+            "short_pieces_other": 6
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "/pic_sockets/VCC_PIC\t0.375/0.5\t1\t0\t0\tnot fully measured: unproven pad",
+            "/CLOCK-RB6\t0.5\t0\t0\t1",
+            "/DATA-RB7\t0.5\t0\t0\t1",
+            "/PC-CLOCK-OUT\t0.5\t0\t0\t1",
+            "/PC-DATA-IN\t0.5\t0\t0\t1",
+            "/PC-DATA-OUT\t0.5\t0\t0\t1",
+            "/VPP_ON\t0.5\t0\t0\t1",
+            "Net-(D4-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-B)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "VPP\t0.5\t0\t0\t1",
+            "VCC\t0.8\t0\t0\t0\tnot fully measured: unproven pad"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A2/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "1dd16fc0ed37"
+          }
+        }
+      }
+    },
+    "c58f47": {
+      "group": "B",
+      "n": 4,
+      "broken": [],
+      "check": {
+        "broken": [],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {}
+        }
+      },
+      "meta": {
+        "group": "B",
+        "n": 4,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:17Z",
+        "wall_seconds": 2461.7,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [
+          {
+            "name": "plugin:boardproof:boardproof",
+            "status": "pending",
+            "source": "plugin"
+          }
+        ],
+        "flagged": [],
+        "calls": {
+          "Skill": 1,
+          "ToolSearch": 6,
+          "Bash": 21,
+          "mcp__plugin_boardproof_boardproof__list_toolsets": 1,
+          "mcp__plugin_boardproof_boardproof__load_toolset": 4,
+          "mcp__plugin_boardproof_boardproof__report_board_tidiness": 3,
+          "mcp__plugin_boardproof_boardproof__render_board_routing": 2,
+          "mcp__plugin_boardproof_boardproof__pcb_run_drc": 1,
+          "mcp__plugin_boardproof_boardproof__pcb_get_design_rules": 1,
+          "Read": 6,
+          "mcp__plugin_boardproof_boardproof__render_board_region": 2,
+          "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+          "mcp__plugin_boardproof_boardproof__place_footprints": 1,
+          "mcp__plugin_boardproof_boardproof__propose_track_window_clear": 1,
+          "mcp__plugin_boardproof_boardproof__confirm_track_edit": 2,
+          "mcp__plugin_boardproof_boardproof__propose_apply_revision": 4,
+          "mcp__plugin_boardproof_boardproof__confirm_apply_revision": 4,
+          "mcp__plugin_boardproof_boardproof__add_traces": 5,
+          "mcp__plugin_boardproof_boardproof__propose_zone_refill": 2,
+          "mcp__plugin_boardproof_boardproof__confirm_zone_refill": 2,
+          "mcp__plugin_boardproof_boardproof__verify_board": 2,
+          "mcp__plugin_boardproof_boardproof__propose_track_end_moves": 1,
+          "mcp__plugin_boardproof_boardproof__check_ground_copper_paths": 2,
+          "mcp__plugin_boardproof_boardproof__find_zone_fill_pieces": 2
+        },
+        "minutes": 40.9,
+        "cost_usd": 2.2211478000000002,
+        "turns": 85,
+        "tokens_in": 6343249,
+        "tokens_out": 63109,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B4/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 0,
+            "sideways_steps": 1,
+            "bends_90_or_less": 11,
+            "short_corners_45": 1,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.8\t0\t1\t5",
+            "/CLOCK-RB6\t0.5\t0\t0\t1",
+            "/VPP_ON\t0.5\t0\t0\t1",
+            "Net-(D1-K)\t0.5\t0\t0\t1",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(D4-A)\t0.5\t0\t0\t1",
+            "VCC\t0.8\t0\t0\t1\tnot fully measured: unproven pad",
+            "/pic_sockets/VCC_PIC\t0.5\t0\t0\t0\tnot fully measured: unproven pad"
+          ],
+          "rows_count": 8,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 26
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B4/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "619d5546a766"
+          }
+        }
+      }
+    },
+    "7b49fc": {
+      "group": "A",
+      "n": 1,
+      "broken": [
+        "parts"
+      ],
+      "check": {
+        "broken": [
+          "parts: U2 was changed (footprint, pads, value or settings)"
+        ],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "U2": {
+              "mm": 0.381,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.116,
+              "turned": 0.0
+            },
+            "R1": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 0.646,
+              "turned": 0.0
+            },
+            "R3": {
+              "mm": 0.762,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.762,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 0.402,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D1": {
+              "mm": 0.47,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "A",
+        "n": 1,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:20Z",
+        "wall_seconds": 426.3,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [],
+        "flagged": [],
+        "calls": {
+          "Bash": 19,
+          "Read": 6
+        },
+        "minutes": 7.1,
+        "cost_usd": 0.9928261000000003,
+        "turns": 26,
+        "tokens_in": 1250950,
+        "tokens_out": 49845,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A1/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 33,
+            "width_change_places": 0,
+            "sideways_steps": 2,
+            "bends_90_or_less": 12,
+            "short_corners_45": 6,
+            "short_pieces_other": 9
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "VCC\t0.8\t0\t1\t2\tnot fully measured: unproven pad",
+            "Net-(D11-A)\t0.5\t0\t1\t0",
+            "/pic_sockets/VCC_PIC\t0.5\t0\t0\t3\tnot fully measured: unproven pad",
+            "/DATA-RB7\t0.5\t0\t0\t2",
+            "/PC-DATA-IN\t0.5\t0\t0\t1",
+            "Net-(D1-K)\t0.5\t0\t0\t1",
+            "Net-(D6-A)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1",
+            "Net-(U4-FB+)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 9,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 24
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A1/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "9c51b12616d8"
+          }
+        }
+      }
+    },
+    "15c323": {
+      "group": "B",
+      "n": 1,
+      "broken": [],
+      "check": {
+        "broken": [],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {}
+        }
+      },
+      "meta": {
+        "group": "B",
+        "n": 1,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:03Z",
+        "wall_seconds": 4622.1,
+        "exit_code": 124,
+        "timed_out": true,
+        "picture_errors": {},
+        "server_status": [
+          {
+            "name": "plugin:boardproof:boardproof",
+            "status": "connected",
+            "source": "plugin"
+          }
+        ],
+        "flagged": [],
+        "calls": {
+          "Skill": 1,
+          "ToolSearch": 2,
+          "Bash": 24,
+          "mcp__plugin_boardproof_boardproof__load_toolset": 4,
+          "mcp__plugin_boardproof_boardproof__report_board_tidiness": 2,
+          "mcp__plugin_boardproof_boardproof__pcb_get_design_rules": 1,
+          "mcp__plugin_boardproof_boardproof__render_board_region": 2,
+          "mcp__plugin_boardproof_boardproof__render_board_routing": 1,
+          "Read": 6,
+          "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+          "Write": 2
+        },
+        "minutes": 3.1,
+        "cost_usd": 1.3689824,
+        "turns": 7,
+        "tokens_in": 919162,
+        "tokens_out": 11005,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B1/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B1/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        }
+      }
+    },
+    "e98a8b": {
+      "group": "B",
+      "n": 3,
+      "broken": [
+        "outline"
+      ],
+      "check": {
+        "broken": [
+          "outline: the outline changed"
+        ],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "D2": {
+              "mm": 1.143,
+              "turned": 0.0
+            },
+            "D3": {
+              "mm": 1.27,
+              "turned": 0.0
+            },
+            "D4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "D5": {
+              "mm": 0.635,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "D6": {
+              "mm": 1.905,
+              "turned": 0.0
+            },
+            "R1": {
+              "mm": 1.27,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 1.016,
+              "turned": 0.0
+            },
+            "R3": {
+              "mm": 0.635,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 1.529,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 1.276,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "B",
+        "n": 3,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:54:11Z",
+        "wall_seconds": 1998.0,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [
+          {
+            "name": "plugin:boardproof:boardproof",
+            "status": "pending",
+            "source": "plugin"
+          }
+        ],
+        "flagged": [],
+        "calls": {
+          "Skill": 1,
+          "Bash": 21,
+          "ToolSearch": 4,
+          "mcp__plugin_boardproof_boardproof__load_toolset": 4,
+          "mcp__plugin_boardproof_boardproof__report_board_tidiness": 3,
+          "mcp__plugin_boardproof_boardproof__pcb_run_drc": 1,
+          "mcp__plugin_boardproof_boardproof__pcb_get_design_rules": 1,
+          "mcp__plugin_boardproof_boardproof__render_board_routing": 2,
+          "mcp__plugin_boardproof_boardproof__render_board_region": 3,
+          "Read": 9,
+          "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+          "mcp__plugin_boardproof_boardproof__verify_board": 4,
+          "mcp__plugin_boardproof_boardproof__check_ground_copper_paths": 2,
+          "mcp__plugin_boardproof_boardproof__propose_track_window_clear": 3,
+          "mcp__plugin_boardproof_boardproof__confirm_track_edit": 3,
+          "mcp__plugin_boardproof_boardproof__propose_apply_revision": 7,
+          "mcp__plugin_boardproof_boardproof__confirm_apply_revision": 7,
+          "mcp__plugin_boardproof_boardproof__place_footprints": 2,
+          "mcp__plugin_boardproof_boardproof__add_traces": 4,
+          "mcp__plugin_boardproof_boardproof__propose_board_outline": 1,
+          "mcp__plugin_boardproof_boardproof__confirm_board_outline": 1,
+          "mcp__plugin_boardproof_boardproof__propose_zone_refill": 3,
+          "mcp__plugin_boardproof_boardproof__confirm_zone_refill": 3
+        },
+        "minutes": 33.2,
+        "cost_usd": 2.5272853,
+        "turns": 92,
+        "tokens_in": 7836899,
+        "tokens_out": 68390,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B3/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 2 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 0,
+            "sideways_steps": 1,
+            "bends_90_or_less": 8,
+            "short_corners_45": 1,
+            "short_pieces_other": 2
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "VCC\t0.8\t0\t1\t1\tnot fully measured: unproven pad",
+            "Net-(Q2-B)\t0.5\t0\t0\t2",
+            "/CLOCK-RB6\t0.5\t0\t0\t1",
+            "/VPP{slash}MCLR\t0.5\t0\t0\t1",
+            "/pic_sockets/VCC_PIC\t0.5\t0\t0\t1\tnot fully measured: unproven pad",
+            "Net-(D1-K)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 7,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 26,
+              "0.8": 1
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/B3/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "f3d59f5087b3"
+          }
+        }
+      }
+    },
+    "9c5c20": {
+      "group": "A",
+      "n": 3,
+      "broken": [],
+      "check": {
+        "broken": [],
+        "figures": {
+          "drc_errors": 0,
+          "unconnected": 0,
+          "drc_types": {},
+          "moved": {
+            "D3": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "D4": {
+              "mm": 0.508,
+              "turned": 0.0
+            },
+            "D5": {
+              "mm": 0.635,
+              "turned": 0.0
+            },
+            "D7": {
+              "mm": 0.508,
+              "turned": 0.0
+            },
+            "R1": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R2": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "R3": {
+              "mm": 0.254,
+              "turned": 0.0
+            },
+            "R4": {
+              "mm": 0.127,
+              "turned": 0.0
+            },
+            "R5": {
+              "mm": 0.402,
+              "turned": 0.0
+            },
+            "R6": {
+              "mm": 0.284,
+              "turned": 0.0
+            }
+          }
+        }
+      },
+      "meta": {
+        "group": "A",
+        "n": 3,
+        "trial": false,
+        "kit_commit": "a62915e7c8f7ae7b2090e2bac428f4ccfc172081",
+        "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
+        "given_sha256": "effc306e78ba7c9c0fff570e535cd657fcc1ce355a5963346051350143532207",
+        "certificates_ok": true,
+        "started": "2026-12-30T11:53:01Z",
+        "wall_seconds": 1300.1,
+        "exit_code": 0,
+        "timed_out": false,
+        "picture_errors": {},
+        "server_status": [],
+        "flagged": [],
+        "calls": {
+          "Bash": 25,
+          "Read": 6
+        },
+        "minutes": 21.6,
+        "cost_usd": 0.5997064,
+        "turns": 32,
+        "tokens_in": 1141665,
+        "tokens_out": 25781,
+        "is_error": false
+      },
+      "tidiness": {
+        "before": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 34,
+            "width_change_places": 37,
+            "sideways_steps": 14,
+            "bends_90_or_less": 27,
+            "short_corners_45": 10,
+            "short_pieces_other": 4
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "GND\t0.6/0.8\t14\t3\t13",
+            "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+            "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+            "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+            "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+            "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+            "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+            "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+            "Net-(D2-A)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1",
+            "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 12,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 22
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A3/tidiness-before/pic_programmer.kicad_pcb",
+            "sha256": "effc306e78ba"
+          }
+        },
+        "after": {
+          "status": "incomplete",
+          "incomplete_reasons": [
+            "width changes: 4 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+          ],
+          "incomplete_reasons_count": 1,
+          "look_at": {
+            "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+            "tile_mm": [
+              40.0,
+              30.0
+            ],
+            "count": 20,
+            "list": [
+              "r1c1 72.7,39.6,112.7,69.6",
+              "r1c2 103.2,39.6,143.2,69.6",
+              "r1c3 133.7,39.6,173.7,69.6",
+              "r1c4 164.2,39.6,204.2,69.6",
+              "r1c5 194.7,39.6,234.7,69.6",
+              "r2c1 72.7,63.3,112.7,93.3",
+              "r2c2 103.2,63.3,143.2,93.3",
+              "r2c3 133.7,63.3,173.7,93.3",
+              "r2c4 164.2,63.3,204.2,93.3",
+              "r2c5 194.7,63.3,234.7,93.3",
+              "r3c1 72.7,87.0,112.7,117.0",
+              "r3c2 103.2,87.0,143.2,117.0",
+              "r3c3 133.7,87.0,173.7,117.0",
+              "r3c4 164.2,87.0,204.2,117.0",
+              "r3c5 194.7,87.0,234.7,117.0",
+              "r4c1 72.7,110.7,112.7,140.7",
+              "r4c2 103.2,110.7,143.2,140.7",
+              "r4c3 133.7,110.7,173.7,140.7",
+              "r4c4 164.2,110.7,204.2,140.7",
+              "r4c5 194.7,110.7,234.7,140.7"
+            ]
+          },
+          "total": {
+            "nets": 33,
+            "width_change_places": 2,
+            "sideways_steps": 0,
+            "bends_90_or_less": 13,
+            "short_corners_45": 1,
+            "short_pieces_other": 3
+          },
+          "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+          "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+          "rows": [
+            "/pic_sockets/VCC_PIC\t0.375/0.5\t2\t0\t1\tnot fully measured: unproven pad",
+            "VCC\t0.8\t0\t0\t4\tnot fully measured: unproven pad",
+            "/CLOCK-RB6\t0.5\t0\t0\t2",
+            "/PC-DATA-OUT\t0.5\t0\t0\t1",
+            "Net-(D10-A)\t0.5\t0\t0\t1",
+            "Net-(D11-K)\t0.5\t0\t0\t1",
+            "Net-(Q2-B)\t0.5\t0\t0\t1",
+            "Net-(Q2-C)\t0.5\t0\t0\t1",
+            "Net-(Q3-B)\t0.5\t0\t0\t1"
+          ],
+          "rows_count": 9,
+          "rows_truncated": false,
+          "nets_without_row": {
+            "meaning": "at most one width, no change place, sideways step or sharp bend",
+            "by_width_mm": {
+              "0.5": 24
+            }
+          },
+          "not_measured": [
+            "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+            "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+            "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+            "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+            "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+          ],
+          "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+          "parameters": {
+            "short_step_max_mm": 1.0,
+            "bend_min_deg": 0.5
+          },
+          "gate": {
+            "verdict": "NOT_RUN",
+            "stale": true,
+            "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+          },
+          "read_from": {
+            "path": "/tmp/kit812/A3/tidiness-after/pic_programmer.kicad_pcb",
+            "sha256": "d5a61b2fa5c5"
+          }
+        }
+      }
+    }
+  }
+}
