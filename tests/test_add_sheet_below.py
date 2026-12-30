@@ -209,7 +209,7 @@ def _top_level(root: Path, *others: str) -> None:
     data.setdefault("schematic", {})["top_level_sheets"] = [
         {"filename": name, "name": name.split(".")[0], "uuid": write_layer.load(root.parent / name).find_children("uuid")[0].get_string(0)}
         for name in (root.name, *others)]
-    project.write_text(json.dumps(data))
+    write_layer.save_project(data, project)
 
 
 @pytest.mark.parametrize("shape", ["other holds it", "it is a top sheet"])
