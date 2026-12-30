@@ -2064,10 +2064,12 @@ def parse_krt_blocking_lines(log_text: str, unread: list[str] | None = None) -> 
         if not block_match:
             continue
         repeat = int(block_match.group("repeat")) if block_match.group("repeat") else 1
+        if current_net is not None:  # the net stays in the answer even when none of its items is read
+            result.setdefault(current_net, Counter())
         for item in re.split(r"(?<=\)), ", block_match.group("items")):
             item_match = _KRT_BLOCKER_ITEM_RE.match(item.strip())
             if item_match and current_net is not None:
-                result.setdefault(current_net, Counter())[item_match.group("name")] += repeat
+                result[current_net][item_match.group("name")] += repeat
             elif unread is not None:
                 unread.append(item.strip())
     return result

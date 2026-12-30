@@ -218,3 +218,11 @@ def test_congestion_counts_what_the_parser_does_not_read(project):
     assert only["unread_blockers"]["count"] == 1, only
     stray = suggest_placement_fixes_for_congestion(project["pcb_path"], "Blocking obstacles: /B(1 pad)\n")
     assert stray["unread_blockers"] == {"count": 1, "first": "/B(1 pad)"}, stray
+
+
+def test_a_failing_net_whose_blockers_are_all_unread_stays_in_the_answer(project):
+    log = "[1/1] Routing /FOREIGN (id=3)\n  Blocking obstacles: /B(2 via)\n"
+    result = suggest_placement_fixes_for_congestion(project["pcb_path"], log)
+    assert result["not_suggested"]["nets_without_footprint"] == {"count": 1, "named": ["/FOREIGN"]}, result
+    assert result["unread_blockers"]["count"] == 1 and "pairs found" not in result["note"], result
+    assert suggest_placement_fixes_for_congestion("/does/not/exist.kicad_pcb", log)["status"] == "incomplete"
