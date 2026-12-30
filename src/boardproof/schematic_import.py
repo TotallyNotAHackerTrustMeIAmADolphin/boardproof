@@ -105,8 +105,8 @@ DRC_SENTENCE = (
     "swapped-footprint pads are removed, so an open item at such a pad does not refuse, and a break between "
     "the other pads cannot hide behind an edge to it; drc_excluded lists the revision's "
     "unconnected items that include such a pad. needs_routing (always present) lists the revision's unconnected items, with "
-    "net, the two ends and the added, swapped or renetted pads among them, on the nets of such a pad: work left to route, the "
-    "board is not finished (note then starts NOT FINISHED). Where the import swaps or renets a pad, the real boards are "
+    "net, the two ends and the added, swapped or renetted pads among them, on the nets of such a pad: work that is left to route "
+    "(the note of the result then begins by saying so). Where the import swaps or renets a pad, the real boards are "
     "compared too: two other pads that were joined and are not any more refuse it, naming them, and so does a net on which "
     "that cannot be told; accept_broken_by of the proposal takes such a loss where every swapped pad that was joined "
     "with them is of a named part, and needs_routing lists it (no_longer_joined, was_joined_through). A track, arc or via touching, or not proven clear of, a swapped footprint's "
@@ -3043,7 +3043,7 @@ def _drc_problem(
     before_root = _parse(src)
     labels = _pad_labels(fresh, renetted, added | swapped) | _pad_labels(before_root, renetted, swapped)
     removed = set(_pad_labels(fresh, set(), swapped)) | set(_pad_labels(before_root, set(), swapped))
-    if any(pad.find("uuid") is None for root in (before_root, fresh) for fp in root.children
+    if any(not raw_geometry.direct_uuid(pad) for root in (before_root, fresh) for fp in root.children
            if fp.name == "footprint" and _reference_of(fp) in swapped for pad in fp.children if pad.name == "pad"):
         raise ValueError("a pad of a swapped footprint has no uuid, so its open items cannot be told from the others")
 
@@ -3218,7 +3218,7 @@ def _drc_without_pads(
             if uid is not None and uid.values and str(uid.values[0]) in pad_uuids:
                 pad.children[:] = [c for c in pad.children if c.name != "net"]
         fp.children[:] = [c for c in fp.children
-                          if not (c.name == "pad" and c.find("uuid") is not None and str(c.find("uuid").values[0]) in removed)]
+                          if c.is_atom or c.name != "pad" or raw_geometry.direct_uuid(c) not in removed]
     out_dir.mkdir()  # no project file: unconnected items do not depend on rules, and every severity is reported
     write_layer.save(root, out_dir / board.name)
     return kicad_cli.run_drc(out_dir / board.name, timeout=timeout), root
