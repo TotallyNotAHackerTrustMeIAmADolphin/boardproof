@@ -1922,7 +1922,7 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
     cut: the verdict was decided on the complete lists. Without ``detail`` the under-width items are grouped too
     (``_group_under_width``). Errors and unconnected are not shortened here; the size limit of the whole answer is
     ``tool_answer``'s."""
-    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", owner_report.KEY, "warnings_since_pin", own_warnings.KEY) if k in result}
+    head = {k: result[k] for k in ("verdict", "looks", "incomplete_reasons", "notes", "lowered_checks", owner_report.KEY, "warnings_since_pin", own_warnings.KEY) if k in result}
     if not detail and own_warnings.KEY in head:
         head[own_warnings.KEY] = own_warnings.shorten(head[own_warnings.KEY])
     rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
@@ -2021,6 +2021,11 @@ def verify_board(
         own = side.submit(own_warnings.read, pcb_path)
         result = _graded(pcb_path, parity, parity_reason, baseline, drc, refill, progress, time_limit_s, baseline_path)
     return result | {own_warnings.KEY: own.result()}
+
+
+# Said with a PASS by the tool, never an input of a verdict (issue 808).
+LOOKS_NOT_JUDGED = ("PASS does not judge looks: before you call the layout tidy, look at the whole board, starting with "
+                    "report_board_tidiness(overview=true) (load_toolset verification).")
 
 
 def owner_section(result: dict[str, Any], pcb_path: str | Path) -> dict[str, Any]:
