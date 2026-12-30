@@ -557,8 +557,10 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     link leads to: kicad-cli leaves out a sheet it does not find and exits 0 (issue 818). A link that leads to no file, a
     sheet's or one beside the root, refuses the copy by name, so that no reader sees half a project."""
     base = tree.project_dir
-    siblings = (*base.glob("*.kicad_pro"), base / "sym-lib-table", base / "fp-lib-table")
-    broken = [*tree.unfollowed, *(f"{s.name}: the link leads to no file" for s in siblings if os.path.islink(s) and not s.is_file())]
+    tables = (base / "sym-lib-table", base / "fp-lib-table")
+    siblings = (*base.glob("*.kicad_pro"), *tables)
+    needed = (base / f"{tree.root.stem}.kicad_pro", *tables)  # another project's file beside them is not this project's
+    broken = [*tree.unfollowed, *(f"{s.name}: the link leads to no file" for s in needed if os.path.islink(s) and not s.is_file())]
     if broken:
         raise SheetAuthoringError("sheet_tree_incomplete", "the project cannot be copied for a check, because of a symbolic link: "
                                   + "; ".join(broken) + "; nothing was written", **tree.report())

@@ -47,6 +47,8 @@ def _template(tmp_path_factory) -> Path:
     child = root.parent / CHILD
     placed = _tools()["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 127, "y": 127, "ref": "R99", "value": "1k"}])
     assert placed["status"] == "ok", placed
+    named = _tools()["add_labels"](str(child), [{"kind": "label", "text": "LOCAL", "x": 127.0, "y": 123.19}])
+    assert named["status"] == "ok", named
     return root
 
 
@@ -132,7 +134,7 @@ def test_diff_schematic_sees_the_nets_of_a_linked_child(plain, linked):
 
 def test_diff_schematic_sees_a_wiring_change_inside_two_linked_children(_template, tmp_path):
     before, after = _project(_template, tmp_path / "before"), _project(_template, tmp_path / "after")
-    label = [{"kind": "label", "text": "NEW_NET", "x": 127.0, "y": 123.19}]
+    label = [{"kind": "label", "text": "NEW_NET", "x": 127.0, "y": 130.81}]
     done = _tools()["add_labels"](str(after.parent / CHILD), label)
     assert done["status"] == "ok", done
     for project in (before, after):
@@ -307,3 +309,147 @@ def test_a_revision_in_which_a_file_beside_the_root_is_a_link_is_not_compared(pl
     path.unlink()
     result = _tools()["diff_schematic"](str(plain), before_revision="HEAD", root_sch=str(plain))
     assert result.get("ok") is False and name in str(result) and "symbolic link" in str(result), result
+
+
+# --- the review's findings ---------------------------------------------------------------------------------------------
+
+
+def _through_a_linked_folder(template: Path, tmp_path: Path) -> Path:
+    """A project with no link inside it, opened through a link to its folder."""
+    real = _project(template, tmp_path / "real")
+    _link(tmp_path / "opened", real.parent)
+    return tmp_path / "opened" / real.name
+
+
+def test_a_link_above_the_root_folder_never_counts(_template, tmp_path):
+    project = _through_a_linked_folder(_template, tmp_path)
+    tree = sheet_tree.walk(project)
+    assert not tree.problems and not tree.names and not tree.unfollowed, tree.report()
+    (project.parent / CHILD).unlink()  # a child that is simply missing
+    assert sheet_tree.walk(project).problems == (f"sheet file missing: {CHILD}",)
+    assert not sheet_tree.walk(project).unfollowed
+    sheet_tree.copy_as_kicad_reads(project, tmp_path / "kicad")
+
+
+def test_a_plain_link_above_the_sheet_read_as_its_own_root_is_followed(_template, tmp_path):
+    project = _project(_template, tmp_path / "p" / "sub")
+    above = project.parent.parent
+    shutil.copyfile(project.parent / CHILD, above / "behind.kicad_sch")
+    _link(above / "common.kicad_sch", above / "behind.kicad_sch")
+    _rename_sheet_file(project, CHILD, "../common.kicad_sch")
+    copied, tree = sheet_tree.copy_as_kicad_reads(project, tmp_path / "kicad")
+    assert not tree.unfollowed and (copied.parent.parent / "common.kicad_sch").is_file()
+
+
+def _climbing(template: Path, tmp_path: Path) -> Path:
+    """One sheet symbol names ``sub/../connectors.kicad_sch`` (``sub`` links elsewhere), another ``connectors.kicad_sch``."""
+    project = _project(template, tmp_path / "p")
+    (project.parent / "deep" / "down").mkdir(parents=True)
+    _link(project.parent / "sub", project.parent / "deep" / "down")
+    shutil.copyfile(project.parent / "mcu.kicad_sch", project.parent / "deep" / CHILD)
+    _rename_sheet_file(project, "mcu.kicad_sch", f"sub/../{CHILD}")
+    return project
+
+
+def test_two_files_never_get_one_name_and_a_name_not_followed_stops_every_reader(_template, tmp_path):
+    project = _climbing(_template, tmp_path)
+    tree = sheet_tree.walk(project)
+    names = [tree.rel(f) for f in tree.files]
+    assert len(set(names)) == len(names), names
+    assert any("'..'" in p and CHILD in p for p in tree.problems), tree.problems
+    before = project.read_bytes()
+    result = _tools()["set_title_block"](str(project), [{"title": "x"}])
+    assert result["ok"] is False and project.read_bytes() == before, result
+
+
+def test_names_are_compared_as_the_file_system_does(_template, tmp_path, monkeypatch):
+    """On Windows ``Connectors`` and ``connectors`` are one name: two files must not have it."""
+    project = _project(_template, tmp_path / "p")
+    (project.parent / "other").mkdir()
+    shutil.copyfile(project.parent / "mcu.kicad_sch", project.parent / "other" / "x.kicad_sch")
+    _link(project.parent / "Connectors.kicad_sch", project.parent / "other" / "x.kicad_sch")
+    _rename_sheet_file(project, "mcu.kicad_sch", "Connectors.kicad_sch")
+    assert not sheet_tree.walk(project).problems
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    assert any("two different files" in p for p in sheet_tree.walk(project).problems)
+
+
+def test_a_dead_project_file_of_another_project_does_not_refuse_the_copy(plain, tmp_path):
+    _link(plain.parent / "another.kicad_pro", plain.parent / "gone.kicad_pro")
+    assert _copy(plain, tmp_path / "scratch").is_file()
+
+
+# --- one linked case per reader that uses the copy, and per write into it ----------------------------------------------
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("check_schematic_style", []),
+    ("refresh_lib_symbols", []),
+    ("rename_net", [[{"old": "/Connectors/LOCAL", "new": "OTHER"}]]),
+])
+def test_a_reader_answers_on_a_linked_project_as_on_the_plain_one(plain, linked, tool, args):
+    extra = {} if tool == "check_schematic_style" else {"dry_run": True}
+    wanted, got = (_tools()[tool](str(p), *args, **extra) for p in (plain, linked[0]))
+    assert wanted.get("status") == "ok", wanted
+    if tool == "rename_net" and linked[1] == CHILD:  # it writes the linked file itself, which every writer refuses
+        assert got.get("code") == "linked_file", got
+        return
+    assert (got.get("status"), got.get("ok")) == (wanted.get("status"), wanted.get("ok")), got
+
+
+def test_add_sheet_symbols_and_the_sheet_name_listing_read_a_linked_project(linked):
+    project = linked[0]
+    made = _tools()["create_sheets"](str(project), [{"file": "leaf.kicad_sch"}])
+    assert made["status"] == "ok", made
+    spec = {"file": "leaf.kicad_sch", "name": "Leaf", "x": 152.4, "y": 152.4, "width": 25.4, "height": 25.4,
+            "pins": [{"name": "A", "direction": "input"}]}
+    done = _tools()["add_sheet_symbols"](str(project), [spec])
+    assert done["status"] == "ok", done
+    renamed = _tools()["rename_sheet"](str(project), [{"sheet": "Leaf", "new": "Twig"}], dry_run=True)
+    assert renamed.get("status") == "ok", renamed
+
+
+def test_render_region_shows_the_child_of_a_linked_project(linked, tmp_path):
+    result = _tools()["render_region"](str(linked[0]), 0, 0, 100, 100, str(tmp_path / "out"))
+    assert result.get("ok") is True and not result.get("sheet_problems"), result
+
+
+def test_a_real_write_and_a_sync_of_sheet_pins_in_a_linked_folder(_template, tmp_path):
+    """The staged copy must hold the new text under the project's name, or the check reads the old sheet."""
+    project = _project(_template, tmp_path / "p")
+    _folder_link(project)
+    child = project.parent / "sub" / CHILD
+    done = _tools()["set_title_block"](str(project), [{"sheet": f"sub/{CHILD}", "title": "linked"}])
+    assert done["status"] == "ok" and b"linked" in child.read_bytes(), done
+    assert _tools()["sync_sheet_pins"](str(project), dry_run=True)["status"] == "ok"
+    tree = sheet_tree.walk(project)
+    node = write_layer.load(child.resolve())
+    node.children = [c for c in node.children if c.is_atom or c.name != "symbol"]
+    scratch = tmp_path / "scratch"
+    sheet_authoring._copy_project(tree, [], scratch)
+    sheet_authoring._save_in_copy(tree, scratch, child.resolve(), node)
+    assert not write_layer.load(scratch / "sub" / CHILD).find_children("symbol")
+
+
+def test_a_sync_on_a_linked_parent_sheet_reads_the_copy_by_its_project_name(_template, tmp_path):
+    project = _project(_template, tmp_path / "p")
+    child = project.parent / CHILD
+    assert _tools()["create_sheets"](str(project), [{"file": "leaf.kicad_sch"}])["status"] == "ok"
+    spec = {"file": "leaf.kicad_sch", "name": "Leaf", "x": 152.4, "y": 152.4, "width": 25.4, "height": 25.4,
+            "pins": [{"name": "A", "direction": "input"}]}
+    assert _tools()["add_sheet_symbols"](str(child), [spec], root_sch=str(project))["status"] == "ok"
+    shutil.copyfile(project.parent / "leaf.kicad_sch", tmp_path / "leaf.kept")
+    _folder_link(project)
+    shutil.copyfile(tmp_path / "leaf.kept", project.parent / "sub" / "leaf.kicad_sch")  # the child's sheets lie beside its name
+    done = _tools()["sync_sheet_pins"](str(project.parent / "sub" / CHILD), root_sch=str(project), dry_run=True)
+    assert done.get("status") == "ok", done
+
+
+def test_the_renamed_copy_that_tells_shared_references_apart_reads_a_linked_project(linked):
+    tree = sheet_tree.walk(linked[0])
+    records = sheet_editing._records(tree)
+    names, _real = sheet_editing._unique_names(records)
+    listed = {names[(r["sheet"], r["path"], r["uuid"])] for r in records
+              if (r["sheet"], r["path"], r["uuid"]) in names and r["on_board"] != "no"}
+    nets = sheet_editing._renamed_nets(tree, {}, names, listed)
+    assert any("Connectors" in name for name in nets), nets
