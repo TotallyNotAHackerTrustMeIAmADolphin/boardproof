@@ -26,7 +26,7 @@ its arguments; an argument a tool does not have is refused by name before the to
 Always loaded, each a propose and confirm pair unless noted:
 `propose_schematic_import`, `propose_input_preparation`, `propose_board_rules`,
 `pin_rule_baseline` (a single call), `propose_board_outline`, `propose_keepouts_and_slots`,
-`propose_silkscreen_minimums`. The pour runs later through
+`propose_silkscreen_minimums`, `propose_orphan_footprint_removal`. The pour runs later through
 `propose_pour_step` ([Finishing and pour](finishing-and-pour.md)). No page documents their order yet; each tool's description and `src/boardproof/server.py` are
 the reference.
 The terms are in [docs/CONTEXT.md](../CONTEXT.md).

@@ -17,16 +17,18 @@ keyword of the Python functions only; the tool layer must not expose it.
 
 from __future__ import annotations
 
+import os
 import time
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from boardproof import checkpoint, write_layer
+from boardproof import checkpoint, whole_sheets, write_layer
 from boardproof import schematic_import as si
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
+from boardproof.sheet_tree import _is_link
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -35,11 +37,19 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _COPPER = ("segment", "arc", "via", "zone")
 
+# issue 840: said in both tool descriptions
+PROJECT_SENTENCE = (
+    "It works on the board's own project only, by KiCad's naming rule: X.kicad_pcb belongs to X.kicad_pro and X.kicad_sch "
+    "beside it, read with every top-level sheet that project lists; schematic_path may only name that schematic or one of "
+    "those sheets, and a board, project file or sheet that is a link is refused."
+)
+
 ORPHAN_SENTENCE = (
     "Orphans are footprints whose reference has no symbol in the schematic. Only an unlocked "
     "footprint that is not a group member and none of whose pad nets carries a track, via or zone, "
     "also one inside another footprint (and that holds no zone of its own) is removed; every other orphan stays, listed with its reason. Net declarations are not "
-    "touched: the schematic import drops unused ones."
+    "touched: the schematic import drops unused ones. warning, first in the answer, says that more than half of the "
+    "footprints have no symbol. " + PROJECT_SENTENCE
 )
 
 
@@ -47,9 +57,37 @@ def _footprints(root: Any) -> list[Any]:
     return [n for n in root.children if n.name == "footprint"]
 
 
+def _place(path: Path) -> Path:
+    """The file's own name in its folder, however the folder is reached."""
+    return Path(os.path.realpath(path.parent)) / path.name
+
+
+def _own_schematic(pcb: Path, given: str | Path | None) -> Path:
+    """The schematic of the board's own project (issue 840), which alone says which footprints are orphans: ``X.kicad_sch``
+    beside ``X.kicad_pcb`` and ``X.kicad_pro``. Any other schematic reads as a whole project too, and then every part it does
+    not hold looks like an orphan. ``given`` may name it or a top-level sheet of the project; all of them are read."""
+    project, root = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_sch")
+    says = f"the schematic of this board's project is {root.name}, beside {project.name}"
+    for path in (project, root):  # a linked board is refused before this (``linked_board``)
+        if _is_link(path):
+            raise si._Blocked(f"{path.name} is a link, so it is not known which project the board belongs to; {says}")
+    if not project.is_file():
+        raise si._Blocked(f"there is no {project.name} beside the board, so it is not known which schematic is its own")
+    try:
+        sheets = [root, *whole_sheets.further_top_sheets(root)]
+    except ValueError as exc:
+        raise si._Blocked(str(exc)) from exc
+    if given is not None and _place(Path(given)) not in [_place(s) for s in sheets]:
+        raise si._Blocked(f"{Path(given).name} at {Path(given).parent} is not a schematic of this board's project: {says}")
+    return root
+
+
 def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     netlist, raw, nodes = si._load_netlist(sch, netlist_exporter)
-    si._check_schematic(sch, netlist, raw, nodes)
+    tree = si._check_schematic(sch, netlist, raw, nodes)  # every top-level sheet of the project, or blocked by name
+    if linked := sorted({p.name for p in (*tree.links.values(), *tree.names)}):
+        raise si._Blocked(f"a sheet of the project is a link or lies behind one ({', '.join(linked)}), so it is not known what "
+                          "KiCad reads: nothing is offered")
     root = write_layer.load(pcb)  # a full parse: the locked token and the copper must all be there
     components = {c.reference for c in netlist.components}
     fps = _footprints(root)
@@ -71,10 +109,12 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     pads = si._pad_nets(root)  # raises RawGeometryError on a net form it does not know
     removable: list[str] = []
     kept: dict[str, list[str]] = {}
+    unknown = 0  # footprints the schematic should have a symbol for and has none
     for fp in fps:
         ref = si._reference_of(fp)
         if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
+        unknown += 1
         why: list[str] = []
         if not ref:
             why.append("it has no readable reference")
@@ -96,7 +136,10 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
         else:
             removable.append(ref)
     removable.sort(key=si._natural_key)
-    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components)}
+    listed = sum(not si._is_board_only(f) for f in fps)
+    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components),
+            "doubt": f"{unknown} of {listed} footprints have no symbol in the project's schematic: is this the schematic of "
+            "this board?" if 2 * unknown > listed else ""}
 
 
 @checkpoint.reads_before_issue
@@ -111,16 +154,17 @@ def propose_orphan_footprint_removal(
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    sch = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
+    sch = src.with_suffix(".kicad_sch")
     checkpoint.mark_file(sch)
     if not sch.is_file():
-        return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
+        return {"status": "incomplete", "reason": f"schematic not found: {sch} (the schematic of this board's project)"}
     resolved = src.resolve()
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_orphans_removed")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the orphan removal")
     if problem:
         return {"status": "error", "reason": problem}
     try:
+        _own_schematic(src, schematic_path)
         plan = _plan(src, sch, netlist_exporter)
     except si._Blocked as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
@@ -129,14 +173,17 @@ def propose_orphan_footprint_removal(
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the removal: {exc}"}
     base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"]}
+    warning = {"warning": plan["doubt"]} if plan["doubt"] else {}  # first: it is to be read before the lists
     if not plan["removable"]:
-        return {"status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
-    payload = {"sch": si._norm(sch), "out_dir": str(out_dir), "removable": plan["removable"]}
+        return {**warning, "status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
+    payload = {"given": None if schematic_path is None else os.path.abspath(schematic_path), "out_dir": str(out_dir),
+               "removable": plan["removable"]}
     try:
         token = _PENDING.issue(src, payload, extra_files=(sch,))
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
+        **warning,
         "status": "proposed",
         "revision_token": token,
         "output_pcb": str(out_dir / src.name),
@@ -157,7 +204,11 @@ def _write(src: Path, sch: Path, entry: dict, tmp: Path, netlist_exporter: Any) 
     tmp_pcb = checkpoint.copy_project(
         src, tmp, outputs=(f"{src.parent.name}_orphans_removed",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES
     )
-    plan = _plan(tmp_pcb, tmp / sch.name, netlist_exporter)  # against the copy: one consistent snapshot
+    try:
+        _own_schematic(src, entry["given"])  # on the files as they are now, links included
+        plan = _plan(tmp_pcb, tmp / sch.name, netlist_exporter)  # against the copy: one consistent snapshot
+    except si._Blocked as exc:
+        raise checkpoint.Failed("blocked", str(exc)) from exc
     if plan["removable"] != entry["removable"]:
         raise checkpoint.Failed(
             "error",
@@ -214,7 +265,7 @@ def confirm_orphan_footprint_removal(pcb_path: str | Path, revision_token: str, 
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused
-    sch, out_dir = Path(entry["sch"]), Path(entry["out_dir"])
+    sch, out_dir = src.with_suffix(".kicad_sch"), Path(entry["out_dir"])
     problem = checkpoint.output_dir_problem(src, out_dir, what="the orphan removal")
     if problem:
         return {"status": "error", "reason": problem}

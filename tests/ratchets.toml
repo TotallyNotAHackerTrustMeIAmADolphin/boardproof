@@ -1207,6 +1207,14 @@ proof = [
 ]
 note = "Checkpoint module; verifies raw (at), sheet paths and every pad net against the kicad-cli netlist."
 
+[writing_tool.confirm_orphan_footprint_removal]
+self_check = "reload-verify"
+proof = [
+    "tests/test_orphan_footprints.py::test_corrupted_write_is_caught_by_the_self_check",
+    "tests/test_orphan_footprints.py::test_corrupted_write_that_removes_nothing_is_caught",
+]
+note = "Checkpoint module; reload checks that exactly the planned footprints are gone and every other node is unchanged (ticket 227)."
+
 [writing_tool.confirm_zone_refill]
 self_check = "reload-verify"
 proof = [
@@ -4306,6 +4314,14 @@ code = '''_kicad_faults.rewrite_bytes(root.with_suffix('.kicad_pro'), lambda _: 
 note = "Issue 821: a project file that cannot be read; the write layer only saves valid JSON."
 
 [read_only_tool_writes.find_floating_connections]
+reason = "Issue 821: before kicad-cli reads a schematic, its sheets are copied into a TemporaryDirectory and load-checked there (whole_sheets); the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
+
+[read_only_tool_writes.propose_orphan_footprint_removal]
 reason = "Issue 821: before kicad-cli reads a schematic, its sheets are copied into a TemporaryDirectory and load-checked there (whole_sheets); the project is only read."
 reaches = [
     "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
