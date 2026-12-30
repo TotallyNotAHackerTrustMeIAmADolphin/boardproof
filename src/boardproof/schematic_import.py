@@ -108,7 +108,8 @@ DRC_SENTENCE = (
     "net, the two ends and the added, swapped or renetted pads among them, on the nets of such a pad: work that is left to route "
     "(the note of the result then begins by saying so). Where the import swaps or renets a pad, the real boards are "
     "compared too: two other pads that were joined and are not any more refuse it, naming them, and so does a net on which "
-    "that cannot be told; accept_broken_by of the proposal takes such a loss where every swapped pad that was joined "
+    "that cannot be told (what only the copper of remove_conflicting_copper joined is no such loss: it is compared with "
+    "the source without that copper); accept_broken_by of the proposal takes such a loss where every swapped pad that was joined "
     "with them is of a named part, and needs_routing lists it (no_longer_joined, was_joined_through). A track, arc or via touching, or not proven clear of, a swapped footprint's "
     "pads that KiCad loads on another net than the file says (a foreign track under a new pad) refuses it too; "
     "this fails closed, so it also refuses when a swapped pad is renetted and a track touches only that pad, "
@@ -168,7 +169,7 @@ STAGING_SENTENCE = (
     "New footprints are staged on a grid (columns, spacing in mm) on which a cell is skipped where the new part's courtyard "
     "or pads would meet those of another part or, without staging_origin, the outline's box; a footprint whose size cannot "
     "be read blocks the proposal. accept_broken_by (references of swapped footprints) lets the confirm take a connection "
-    "between other pads that was made through a pad of such a part, which it otherwise refuses."
+    "lost between other pads where every swapped pad that was joined with them is of a named part, which it otherwise refuses."
 )
 # Issue 433: a new library footprint whose origin sits elsewhere than the old one's would move the part.
 ALIGN_SENTENCE = (
@@ -3016,6 +3017,7 @@ def _drc_problem(
     swapped: set[str] | None = None,
     accepted: set[str] | None = None,
     routing: list[dict] | None = None,
+    gone: set[str] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: kicad-cli DRC of the source and of the
     revision, each with its zones refilled in memory (issue 432), shows no error-level violation that the source does not have (compared one by one by type and
@@ -3066,9 +3068,9 @@ def _drc_problem(
 
     excluded: list[dict] = []
     root0, root1 = before_root, fresh
-    if not labels:  # else the links are counted on copies without the project
-        for report in (before, after):
-            net_groups.refuse_ignored(report, new.name)
+    # also with copies without the project below: needs_routing and the pad comparison read these two reports (issue 822)
+    for report in (before, after):
+        net_groups.refuse_ignored(report, new.name)
     if labels:  # issue 359: kicad-cli's edges form a spanning tree, so a new break can hide behind an edge to a new pad
         with tempfile.TemporaryDirectory(dir=new.parent, prefix="existing_pads_") as d:
             plain0, root0 = _drc_without_pads(src, set(labels), Path(d) / "before", timeout, removed)
@@ -3123,8 +3125,17 @@ def _drc_problem(
             return (f"net {found['net']!r}: {found['text']}", f"DRC unconnected {found['net']}", found["before"], found["after"]), excluded
     losses: list[dict] = []
     if swapped or renetted:  # an added part alone cannot take a connection away: it lies off the board
-        problem = _broken_problem(src, new, before_root, fresh, before, after, net_map, added | swapped, renetted,
-                                  cleared, accepted or set(), losses)
+        with tempfile.TemporaryDirectory(prefix="without_copper_") as d:
+            base, base_root, base_report = src, before_root, before
+            if gone:  # what the listed copper alone joined is the loss the caller asked for; any other loss counts
+                base = checkpoint.copy_project(src, Path(d) / "base", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
+                base_root = _parse(base)
+                _drop_copper(base_root, gone)
+                write_layer.save(base_root, base)
+                base_report = run(base)
+                net_groups.refuse_ignored(base_report, new.name)
+            problem = _broken_problem(base, new, base_root, fresh, base_report, after, net_map, added | swapped, renetted,
+                                      swapped, accepted or set(), losses)
         if problem:
             return problem, excluded
     if routing is not None:
@@ -3146,12 +3157,13 @@ def _links(report: dict, root: Any) -> Counter:
 
 def _broken_problem(
     src: Path, new: Path, before_root: Any, fresh: Any, before: dict, after: dict, net_map: dict[str, str],
-    changed_refs: set[str], renetted: set[tuple[str, str]], cleared: set[str], accepted: set[str], losses: list[dict],
+    changed_refs: set[str], renetted: set[tuple[str, str]], swapped: set[str], accepted: set[str], losses: list[dict],
 ) -> tuple[str, str, Any, Any] | None:
     """Issue 822: every two pads that were joined before and that the import neither added, swapped nor renetted are still
     joined, told pad by pad from the joined copper of the source and of the revision (``net_groups``). A net on which that
     cannot be told refuses. A loss is taken only where every changed pad its group held is of a part in ``accepted``, and
-    there is one; it goes to ``losses``. A net in ``cleared`` lost copper on purpose."""
+    there is one; it goes to ``losses``. ``src`` and its board and report are the source without the copper the caller
+    had removed."""
     drc_compare.refuse_cut_lists(before, src, kinds=("unconnected_items",))
     drc_compare.refuse_cut_lists(after, new, kinds=("unconnected_items",))
     count0, count1 = _links(before, before_root), _links(after, fresh)
@@ -3162,7 +3174,7 @@ def _broken_problem(
     # pad by pad, not by (reference, number): several pads of a footprint may share a number
     kept = [net_name(pad) for fp in before_root.children if fp.name == "footprint" for pad in fp.children
             if pad.name == "pad" and pad.values and (_reference_of(fp), str(pad.values[0])) not in changed]
-    for net in sorted(set(count1) - cleared):
+    for net in sorted(count1):
         old = {n for n in _named_nets(before_root) if net_map.get(n, n) == net}
         if sum(1 for name in kept if name in old) < 2:
             continue  # no two pads that could have come apart
@@ -3181,7 +3193,7 @@ def _broken_problem(
                 continue
             apart = " and ".join(", ".join(part) for part in parts)
             through = f" (they were joined in a group that held {', '.join(held)})" if held else ""
-            hint = f"; propose again with accept_broken_by={refs} if that is meant" if refs else ""
+            hint = f"; propose again with accept_broken_by={refs} if that is meant" if refs and set(refs) <= swapped else ""
             return (f"net {net!r}: pads that were joined are not any more: {apart}{through}{hint}",
                     f"DRC unconnected {net}", "joined", parts)
     return None
@@ -3488,6 +3500,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
                 timeout=state.get("timeout"),
                 cleared={c["net"] for c in state["plan"].get("conflicting_copper", [])}, unconnected=unconnected,
                 swapped={w["reference"] for w in state["plan"]["swaps"]}, accepted=state.get("accepted"), routing=routing,
+                gone=state.get("gone"),
             )
         except checkpoint.Failed:
             raise  # a list KiCad cut: incomplete, with its own reason
@@ -3574,7 +3587,7 @@ def confirm_schematic_import(
             "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
             "their other properties changed only in value; the sheet name, sheet file and path of every footprint with a symbol equal the netlist (but those in sheet_values_kept), "
             "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, and "
-            + ("unconnected items at added, swapped or renetted pads, listed in needs_routing" if todo else "no new unconnected item")
+            + ("the unconnected items and accepted losses that needs_routing lists" if todo else "no new unconnected item")
         ),
         "note": (
             unfinished +
