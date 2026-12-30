@@ -1643,13 +1643,14 @@ def _twin_sheet_with_an_extra_resistor(sheet: Path, tools: dict) -> list[dict]:
     return [{"reference": "R2", "set": {"LCSC": "C2"}}]
 
 
-def _unverifiable(sheet: Path, tools: dict, items: list[dict], why: str) -> None:
+def _unverifiable(sheet: Path, tools: dict, items: list[dict], why: str, *, advised: bool = True) -> None:
     before = _bytes(sheet)
     for dry_run in (True, False):
         result = tools["set_properties"](str(sheet), items, dry_run=dry_run)
         assert result["ok"] is False and result["code"] == "connectivity_unverifiable", (dry_run, result)
         reason = result["reason"]
-        assert why in reason and "C1" in reason and "fix_annotation" in reason and "would alter" not in reason, reason
+        assert why in reason and "C1" in reason and "would alter" not in reason, reason
+        assert ("fix_annotation" in reason) is advised, reason
         assert _bytes(sheet) == before
     forced = tools["set_properties"](str(sheet), items, allow_connectivity_change=True)
     assert forced["ok"] is True and forced["written"] is True, forced
@@ -1712,7 +1713,28 @@ def test_a_stale_instance_path_keeps_the_refusal_where_a_reference_is_shared(she
         write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
 
     _edit_sheet(sheet, change)
-    _unverifiable(sheet, tools, items, "stale or unproven")
+    # no advice beside stale instance data: which stale entry kicad-cli takes is not known (the next test: a hidden unit's)
+    _unverifiable(sheet, tools, items, "stale or unproven", advised=False)
+
+
+def test_no_annotation_is_offered_where_another_unit_of_a_part_holds_the_stale_data(sheet, tools):
+    """Every part has its reference, yet kicad-cli reads unit 2 by its stale entry, as U7, so annotating is not the way out."""
+    items = [{"reference": "R2", "set": {"LCSC": "C2"}}]
+    placed = [tools["add_symbols"](str(sheet), [{**LM324, "x": x, "y": 90.17, "unit": unit}]) for unit, x in ((1, 101.6), (2, 127.0))]
+    units = [p["symbols"][0]["uuid"] for p in placed]
+    for uid in units:
+        _rename(sheet, uid, "U1")
+
+    def change(root, _symbols):
+        second = next(s for s in root.find_children("symbol") if sheet_editing._uuid(s) == units[1])
+        path = second.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
+        write_layer.set_string(path.find_children("reference")[0], 0, "U7")
+
+    _edit_sheet(sheet, change)
+    result = tools["set_properties"](str(sheet), items)
+    assert result.get("code") == "connectivity_unverifiable", result
+    assert "stale or unproven" in result["reason"] and "fix_annotation" not in result["reason"], result
 
 
 def test_a_symbol_without_instance_data_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):

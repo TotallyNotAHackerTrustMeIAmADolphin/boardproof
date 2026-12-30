@@ -11,10 +11,11 @@ import shutil
 import string
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults
@@ -553,23 +554,243 @@ def test_a_top_level_sheet_named_with_a_folder_refuses_the_write(two_tops, tools
     _refused(tools, two_tops, "sub/top2.kicad_sch", "add_junctions")
 
 
-@pytest.mark.parametrize("reference", ["R900", "R?"])
-def test_where_pins_cannot_be_told_apart_the_root_tree_alone_is_compared_and_the_answer_says_so(two_tops, tools, reference):
-    """A reference shared with the further sheet, or an unannotated part there: the write goes through as before."""
-    if reference == "R?":
-        _refer(two_tops.parent / "top2.kicad_sch", reference)
-    else:
-        _refer(two_tops, reference)
-    x, y = _pins(tools, two_tops, reference if reference == "R900" else "R800")[0]
-    result = _ok(tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, 25.4], "route": "direct"}]))
-    assert "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
+def _unannotate(sheet: Path, reference: str) -> None:
+    """Make the one symbol ``reference`` of ``sheet`` an unannotated one."""
+    _refer_one(sheet, reference, "R?")
 
 
-def test_a_stub_label_where_pins_cannot_be_told_apart_is_proven_on_the_root_tree(two_tops, tools):
+def _refer_one(sheet: Path, reference: str, new: str) -> None:
+    """Give the one symbol ``reference`` of ``sheet`` the reference ``new``."""
+    root = write_layer.load(sheet)
+    node = next(n for n in root.find_children("symbol")
+                if any(p.get_string(0) == "Reference" and p.get_string(1) == reference for p in n.find_children("property")))
+    for prop in node.find_children("property"):
+        if prop.get_string(0) == "Reference":
+            write_layer.set_string(prop, 1, new)
+    for ref in (r for i in node.find_children("instances") for p in i.find_children("project")
+                for path in p.find_children("path") for r in path.find_children("reference")):
+        write_layer.set_string(ref, 0, new)
+    write_layer.save(root, sheet)
+
+
+# --- pins are told apart across the further top-level sheets too (issue 831) ---------------------------------------
+
+OPEN_PARTS = {"root": ("R801",), "further": ("R900",), "both": ("R801", "R900")}
+
+
+def _open_parts(root: Path, tools: dict, where: str) -> tuple[str, str]:
+    """Add R801 to the root and unannotate the parts of ``where``; returns the names of R800's and R900's pin 1."""
+    _ok(tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 76.2, "y": 101.6, "ref": "R801", "value": "1k"}]))
+    for ref in OPEN_PARTS[where]:
+        _unannotate(root if ref == "R801" else root.parent / "top2.kicad_sch", ref)
+    return "R800.1", "R?.1" if "R900" in OPEN_PARTS[where] else "R900.1"
+
+
+@pytest.mark.parametrize("where", sorted(OPEN_PARTS))
+def test_a_join_across_top_level_sheets_is_told_beside_an_unannotated_part(two_tops, tools, where):
+    args = _onto_netx(tools, two_tops, "add_wires")
+    pins = _open_parts(two_tops, tools, where)
+    result = _ok(tools["add_wires"](str(two_tops), args))
+    merged = {pin for net in result["nets"]["merged"] for pin in net["pins"]}
+    assert set(pins) <= merged, result["nets"]
+    assert result["compared"] == "demo.kicad_sch as root; top-level sheets also read: top2.kicad_sch", result
+
+
+@pytest.mark.parametrize("where", sorted(OPEN_PARTS))
+def test_a_split_across_top_level_sheets_is_told_beside_an_unannotated_part(two_tops, tools, where):
+    before_wires = {w.find_children("uuid")[0].get_string(0) for w in write_layer.load(two_tops).find_children("wire")}
+    _ok(tools["add_wires"](str(two_tops), _onto_netx(tools, two_tops, "add_wires")))
+    wire = [w.find_children("uuid")[0].get_string(0) for w in write_layer.load(two_tops).find_children("wire")]
+    wire = [u for u in wire if u not in before_wires]
+    pins = _open_parts(two_tops, tools, where)
+    before = two_tops.read_bytes()
+    result = tools["delete_wires"](str(two_tops), [{"uuids": wire}])
+    assert result["code"] == "connectivity_changed", result
+    split = json.dumps([c for c in result["connectivity"]["changes"]["items"] if c["type"] in ("split", "orphaned")])
+    assert all(pin in split for pin in pins), result["connectivity"]
+    assert two_tops.read_bytes() == before
+
+
+@pytest.mark.parametrize("where", sorted(OPEN_PARTS))
+def test_a_move_beside_a_further_top_level_sheet_is_not_refused(two_tops, tools, where):
+    _open_parts(two_tops, tools, where)
+    result = _ok(tools["move_symbols"](str(two_tops), [{"references": ["R?" if "R801" in OPEN_PARTS[where] else "R801"], "offset": [2.54, 0]}]))
+    assert result["connectivity"]["changed"] is False, result
+
+
+def test_a_move_in_an_annotated_project_with_a_further_top_level_sheet_is_not_refused(two_tops, tools):
+    result = _ok(tools["move_symbols"](str(two_tops), [{"references": ["R800"], "offset": [2.54, 0]}]))
+    assert result["written"] is True, result
+
+
+def test_a_no_connect_beside_an_unannotated_part_on_a_further_top_level_sheet(two_tops, tools):
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    result = _ok(tools["add_no_connects"](str(two_tops), [{"references": ["R800"], "pins": ["2"]}]))
+    assert result["connectivity"]["changed"] is False, result
+
+
+@pytest.mark.parametrize("tool", ["add_wires", "add_junctions", "move_symbols"])
+def test_where_the_further_top_level_sheet_cannot_be_proven_the_write_is_refused_by_its_name(two_tops, tools, tool):
+    """A text variable in a label of the further sheet may depend on a reference, so no renamed copy proves anything."""
+    top = two_tops.parent / "top2.kicad_sch"
+    _ok(tools["add_labels"](str(top), [{"kind": "global", "text": "V_${FOO}", "x": 101.6, "y": 101.6, "snap": False, "stub": False}]))
+    args = (_onto_netx(tools, two_tops, tool) if tool != "move_symbols" else [{"references": ["R800"], "offset": [2.54, 0]}])
+    _unannotate(top, "R900")
+    before = two_tops.read_bytes()
+    result = tools[tool](str(two_tops), args)
+    assert result.get("code") == "connectivity_unverifiable", result
+    assert "on top2.kicad_sch holds a text variable (${FOO})" in result["reason"] and "R?" in result["reason"], result
+    assert "give every part a reference of its own first" in result["reason"], result
+    assert two_tops.read_bytes() == before
+
+
+def test_a_reference_shared_with_a_further_top_level_sheet_is_told_apart(two_tops, tools):
+    args = _onto_netx(tools, two_tops, "add_wires")
+    _refer(two_tops.parent / "top2.kicad_sch", "R800")
+    result = _ok(tools["add_wires"](str(two_tops), args))
+    assert any(net["pins"].count("R800.1") == 2 for net in result["nets"]["merged"]), result["nets"]
+
+
+def test_properties_of_a_part_also_on_a_further_top_level_sheet_are_refused(two_tops, tools):
+    _refer(two_tops.parent / "top2.kicad_sch", "R800")
+    before = two_tops.read_bytes()
+    result = tools["set_properties"](str(two_tops), [{"reference": "R800", "set": {"Value": "2k"}}])
+    assert result["code"] == "part_spans_sheets" and "top2.kicad_sch" in result["reason"], result
+    assert two_tops.read_bytes() == before
+
+
+def test_a_stub_label_beside_a_shared_reference_is_proven_on_every_top_level_sheet(two_tops, tools):
     _refer(two_tops, "R900")
     x, y = _pins(tools, two_tops, "R900")[0]
     result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
-    assert result["stubs"] and "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
+    assert result["stubs"] and result["compared"].endswith("top-level sheets also read: top2.kicad_sch"), result
+    assert any(net["pins"].count("R900.1") == 2 for net in result["nets"]["merged"]), result["nets"]
+
+
+def _variable_label(tools: dict, top: Path) -> None:
+    _ok(tools["add_labels"](str(top), [{"kind": "global", "text": "V_${FOO}", "x": 101.6, "y": 101.6, "snap": False, "stub": False}]))
+
+
+def test_a_no_connect_beside_a_further_top_level_sheet_that_cannot_be_proven_reports_no_removed_net(two_tops, tools):
+    _variable_label(tools, two_tops.parent / "top2.kicad_sch")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    result = _ok(tools["add_no_connects"](str(two_tops), [{"references": ["R800"], "pins": ["2"]}]))
+    assert result["connectivity"]["changed"] is False, result
+
+
+def test_a_renamed_copy_that_is_not_whole_refuses(two_tops, tools, monkeypatch):
+    real = sheet_editing.whole_sheets
+    monkeypatch.setattr(sheet_editing, "whole_sheets", SimpleNamespace(further_top_sheets=real.further_top_sheets,
+                                                                       problem=lambda *a, **k: "a sheet is left out"))
+    args = _onto_netx(tools, two_tops, "add_wires")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    result = tools["add_wires"](str(two_tops), args)
+    assert result.get("code") == "connectivity_unverifiable" and "the renamed copy is not whole" in result["reason"], result
+
+
+def test_a_further_top_level_tree_with_an_unreadable_sheet_is_refused_by_name(two_tops):
+    child = _give_top_a_child(two_tops.parent / "top2.kicad_sch")
+    child.unlink()
+    child.mkdir()  # a sheet file that is there and cannot be read
+    with pytest.raises(sheet_editing.Unverifiable, match="top-level sheet top2.kicad_sch"):
+        sheet_editing.project_trees(sheet_tree.walk(two_tops))
+
+
+def test_the_changed_sheets_reach_the_further_top_level_trees(two_tops):
+    top = (two_tops.parent / "top2.kicad_sch").resolve()
+    node = write_layer.load(top)
+    assert sheet_editing.project_trees(sheet_tree.walk(two_tops), {top: node})[1].parsed[top] is node
+
+
+def test_the_pad_check_sees_the_same_reference_on_a_further_top_level_sheet(two_tops, tools):
+    _refer(two_tops.parent / "top2.kicad_sch", "R800")
+    result = _ok(tools["replace_symbols"](str(two_tops), [{"reference": "R800", "lib_id": "Device:C"}]))
+    assert "more than one placed symbol" in json.dumps(result["replaced"]), result
+
+
+def test_a_conflict_beside_an_unannotated_part_on_a_further_top_level_sheet_refuses_the_whole_call(two_tops, tools):
+    top = two_tops.parent / "top2.kicad_sch"
+    _ok(tools["add_symbols"](str(two_tops), [{"lib_id": "Device:R", "x": 76.2, "y": 101.6, "ref": "R801", "value": "1k"}]))
+    _refer(top, "R800")
+    _ok(tools["add_symbols"](str(top), [{"lib_id": "Device:R", "x": 101.6, "y": 101.6, "ref": "R901", "value": "1k"}]))
+    _unannotate(top, "R901")
+    before = two_tops.read_bytes()
+    result = tools["set_properties"](str(two_tops), [{"reference": "R800", "set": {"Value": "2k"}},
+                                                     {"reference": "R801", "set": {"Value": "2k"}}])
+    assert result.get("code") == "part_spans_sheets", result
+    assert two_tops.read_bytes() == before
+
+
+@pytest.mark.parametrize("fault, why", [("two_nets", "a pin is on two nets"), ("topology", "does not reproduce")])
+def test_a_renamed_netlist_that_is_wrong_names_the_sheets_of_the_parts(two_tops, tools, monkeypatch, fault, why):
+    real = sheet_editing.nets_from
+
+    def wrong(root, capture=None):
+        nets = real(root, capture)
+        renamed = sorted(node for nodes in nets.values() for node in nodes if node[0].startswith(sheet_editing._UNIQUE_PREFIX))
+        if renamed and fault == "two_nets":
+            nets["extra"] = frozenset(renamed[:1])
+        elif renamed:
+            nets = {name: nodes - set(renamed[:1]) for name, nodes in nets.items()}
+        return nets
+
+    args = _onto_netx(tools, two_tops, "add_wires")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    monkeypatch.setattr(sheet_editing, "nets_from", wrong)
+    reason = tools["add_wires"](str(two_tops), args)["reason"]
+    assert why in reason and "parts on " in reason and ".kicad_sch)" in reason, reason
+
+
+def test_no_annotation_is_offered_where_a_unit_draws_a_pin_number_twice(two_tops, tools):
+    """Such a pin is on two nets whatever the references are, so annotating is not seen to end the doubt."""
+    top = two_tops.parent / "top2.kicad_sch"
+    for sheet, ref in ((two_tops, "U1"), (top, "U2")):
+        _ok(tools["add_symbols"](str(sheet), [{"lib_id": "Video:TDA1950", "x": 101.6, "y": 127.0, "ref": ref, "value": "TDA1950"}]))
+    _refer_one(top, "U2", "U1")
+    root = write_layer.load(top)  # written directly: with these parts in place every tool write already asks
+    write_layer.set_string(root.find_children("global_label")[0], 0, "V_${FOO}")
+    write_layer.save(root, top)
+    reason = tools["add_junctions"](str(two_tops), [[12.7, 12.7]])["reason"]
+    assert "U1" in reason and "give every part a reference of its own" not in reason, reason
+
+
+@pytest.mark.parametrize("tool", ["add_wires", "add_junctions", "move_symbols"])
+def test_annotating_the_parts_as_the_refusal_says_makes_the_write_work(two_tops, tools, tool):
+    top = two_tops.parent / "top2.kicad_sch"
+    _variable_label(tools, top)
+    _unannotate(top, "R900")
+    args = (_onto_netx(tools, two_tops, tool) if tool != "move_symbols" else [{"references": ["R800"], "offset": [2.54, 0]}])
+    assert tools[tool](str(two_tops), args).get("code") == "connectivity_unverifiable"
+    _refer(top, "R900")
+    _ok(tools[tool](str(two_tops), args))
+
+
+@pytest.mark.parametrize("unannotated", [False, True])
+def test_set_properties_treats_a_further_top_level_sheet_as_a_child_sheet(two_tops, tools, tmp_path, unannotated):
+    """R800 is also on the other sheet, so its item conflicts; an unannotated part there decides between the item and the call."""
+    child_root = Path(project_toolset._project_create(str(tmp_path / "child"), "demo")["schematic_path"])
+    _ok(sheet_authoring.create_sheets(str(child_root), [{"file": "below.kicad_sch"}]))
+    _ok(tools["add_labels"](str(child_root.parent / "below.kicad_sch"), [{"kind": "hier", "text": "A", "x": 50.8, "y": 50.8, "stub": False}]))
+    _ok(sheet_authoring.add_sheet_symbols(str(child_root), [{"file": "below.kicad_sch", "name": "Below", "x": 101.6, "y": 101.6,
+                                                             "pins": [{"name": "A", "direction": "input"}]}]))
+    answers = []
+    for root, other in ((two_tops, two_tops.parent / "top2.kicad_sch"), (child_root, child_root.parent / "below.kicad_sch")):
+        if root == child_root:
+            _ok(tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R800", "value": "1k"}]))
+        _ok(tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 76.2, "y": 101.6, "ref": "R801", "value": "1k"}]))
+        _ok(tools["add_symbols"](str(other), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R901", "value": "1k"}]))
+        if root == two_tops:
+            _refer_one(other, "R900", "R800")
+        else:
+            _ok(tools["add_symbols"](str(other), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": "1k"}]))
+            _refer_one(other, "R900", "R800")
+        if unannotated:
+            _refer_one(other, "R901", "R?")
+        result = tools["set_properties"](str(root), [{"reference": "R800", "set": {"Value": "2k"}},
+                                                     {"reference": "R801", "set": {"Value": "2k"}}])
+        answers.append((result["status"], result.get("code"), [c["code"] for c in result.get("skipped", [])], result.get("written")))
+    assert answers[0] == answers[1], answers
+    assert (answers[0][1] == "part_spans_sheets") is unannotated, answers
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
@@ -634,7 +855,7 @@ def test_a_writer_on_the_project_root_says_which_sheets_it_read(two_tops, tools,
     assert compared == "demo.kicad_sch as root" + ("; top-level sheets also read: top2.kicad_sch" if further else ""), compared
 
 
-def test_sheets_without_a_file_stay_listed_where_the_root_tree_alone_is_compared(two_tops, tools):
+def test_sheets_without_a_file_stay_listed_where_pins_are_told_apart_across_top_level_sheets(two_tops, tools):
     """The further sheet holds a part and a sheet symbol whose file is gone, and its reference is shared with the root."""
     top = two_tops.parent / "top2.kicad_sch"
     child = _give_top_a_child(top)
@@ -642,5 +863,5 @@ def test_sheets_without_a_file_stay_listed_where_the_root_tree_alone_is_compared
     child.unlink()
     _refer(two_tops, "R900")
     result = _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))
-    assert "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
+    assert "top-level sheets also read: top2.kicad_sch" in result["compared"], result
     assert [s["file"] for s in result["sheets_without_file"]] == ["below.kicad_sch"], result

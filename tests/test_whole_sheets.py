@@ -28,7 +28,9 @@ from boardproof import (
     write_layer,
 )
 from boardproof.toolsets import diagnostics, schematic, verification
+from boardproof.toolsets import project as project_toolset
 from tests import _kicad_faults
+from tests.test_census_whole import _name_tops
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -196,6 +198,7 @@ def test_who_may_say_it_asked_is_frozen():
     )
     assert found == [
         ("project_check.py", "_check_tree"),
+        ("sheet_editing.py", "_renamed_nets"),  # asks whole_sheets.problem first and refuses with its words (issue 831)
         ("toolsets/schematic.py", "_netlist_census"),
         ("verify_board.py", "_netlist_count_problems"),
     ]
@@ -313,10 +316,20 @@ def test_the_copy_holds_the_further_top_level_sheets_and_what_is_below_them(root
     kicad_cli.require_whole_sheets(copied)
 
 
-def test_a_writer_works_on_a_whole_project_with_a_further_top_level_sheet(root):
-    _other_top_sheet(root)
+def test_a_writer_works_on_a_whole_project_with_a_further_top_level_sheet(root, tmp_path):
+    """A byte copy of the child shares its references and holds no instance data of its own, so its pins cannot be told
+    apart and the write is refused by name (issue 831); a further sheet with parts of its own is written beside."""
+    other = _other_top_sheet(root)
+    _name_tops(root, root.name, other.name)  # with the sheets' own uuids, as KiCad writes them: kicad-cli reads by them
     result = _tools(schematic)["add_junctions"](str(root), [[25.4, 25.4]])
-    assert result["status"] == "ok", result
+    assert result.get("code") == "connectivity_unverifiable" and other.name in result["reason"], result
+    assert "give every part a reference of its own" not in result["reason"], result  # it would not end this refusal
+    shutil.copyfile(project_toolset._project_create(str(tmp_path / "fresh"), "fresh")["schematic_path"], other)
+    added = _tools(schematic)["add_symbols"](str(other), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": "1k"}])
+    assert added["status"] == "ok", added
+    _name_tops(root, root.name, other.name)
+    result = _tools(schematic)["add_junctions"](str(root), [[25.4, 25.4]])
+    assert result["status"] == "ok" and other.name in result["compared"], result
     result = _tools(schematic)["set_paper"](str(root), [{"size": "A3"}])
     assert result["status"] == "ok", result
 

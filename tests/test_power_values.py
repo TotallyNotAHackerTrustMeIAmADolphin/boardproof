@@ -260,12 +260,12 @@ def test_a_flag_on_the_root_counts_the_values_of_the_further_top_level_sheets(tm
     assert row["other_values"] == {"FB": 1} and "sheets_read" not in row and "b.kicad_sch" in out["compared"], out
 
 
-def test_a_row_says_its_sheets_where_compared_leaves_a_further_top_level_sheet_out(tmp_path, tools):
+def test_a_row_needs_no_sheets_of_its_own_where_a_reference_is_shared_across_top_level_sheets(tmp_path, tools):
+    """Issue 831: pins are told apart across all top-level sheets, so ``compared`` names every sheet the values come from."""
     a, _b = _two_tops(tmp_path, tools, own_project=False, shared_reference=True)
     out = tools["add_labels"](str(a), [_power(101.6, 101.6)])
-    assert out["compared"] == "a.kicad_sch as root; not read, pins cannot be told apart: b.kicad_sch", out
-    assert (out["power"][0]["other_values"], out["power"][0]["sheets_read"]) == (
-        {"VA": 1, "VB": 1}, "a.kicad_sch as root; top-level sheets also read: b.kicad_sch"), out
+    assert out["compared"] == "a.kicad_sch as root; top-level sheets also read: b.kicad_sch", out
+    assert out["power"][0]["other_values"] == {"VA": 1, "VB": 1} and "sheets_read" not in out["power"][0], out
 
 
 def _flag(sheet: Path, tools: dict) -> dict:
