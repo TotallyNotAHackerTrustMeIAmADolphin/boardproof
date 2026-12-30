@@ -201,3 +201,10 @@ def test_tracks_without_a_uuid_do_not_mark_each_others_nets(tmp_path: Path) -> N
     bad = seg(140, 130, 145, 130).replace("(net 1)", "(net 99)")
     out = look(board(tmp_path, *[item.replace("(uuid ", "(tstamp ") for item in (*good, bad)]))
     assert out["rows"] == [] and "1 of them have no readable net" in " ".join(out["incomplete_reasons"])
+
+
+def test_two_rows_of_long_names_that_differ_at_the_end_read_differently(tmp_path: Path) -> None:
+    nets = [f'(net {n} "/sheet/{"x" * 90}/DATA{n}")' for n in (10, 11)]
+    bends = [s for n in (10, 11) for s in (seg(140, n * 8, 145, n * 8, net=n), seg(145, n * 8, 145, n * 8 + 4, net=n))]
+    labels = [row.split("\t")[0] for row in look(board(tmp_path, *nets, *bends))["rows"]]
+    assert len(set(labels)) == 2 and labels[0].endswith("/DATA10")
