@@ -446,6 +446,8 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/page.py', 'build', 'write_text', "out / 'page.html'"):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/page_examples.py', 'main', 'write_text', 'meta'):
+        (2, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/page_examples.py', 'main', 'write_text', "run / 'check.json'"):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/page_examples.py', 'main', 'write_text', "run / 'meta.json'"):
@@ -519,7 +521,7 @@ EVALS_REFERENCES |= {
     ('kit_812/page.py', 'encoded', 'base64.b64encode'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/page_examples.py', 'main', 'shutil.copytree'):
-        (1, 'see EVALS_COPIES'),
+        (2, 'see EVALS_COPIES'),
     ('kit_812/page_examples.py', 'main', 'shutil.rmtree'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_812/page_examples.py', 'main.judged', 'subprocess.run'):
@@ -596,6 +598,8 @@ EVALS_COPIES |= {
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/examples.py', 'main', 'shutil.copytree', 'saved'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
+    ('kit_812/page_examples.py', 'main', 'shutil.copytree', "run / 'before'"):
+        (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/page_examples.py', 'main', 'shutil.copytree', "run / 'pictures'"):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/pictures.py', 'render', 'shutil.copytree', 'copy'):
@@ -628,15 +632,15 @@ EVALS_LAUNCHES |= {
         (1, 'kicad-cli resaves a scratch copy of the built board'),
     ('kit_812/examples.py', 'main', 'subprocess.run', "['kicad-cli', 'pcb', 'upgrade', '--force', str(folder / 'saved' / 'final' / check.BOARD)]"):
         (1, 'kicad-cli resaves a scratch copy of the built board'),
-    ('kit_812/page_examples.py', 'main.judged', 'subprocess.run', '<no key: choices is used as Call on line 47>'):
+    ('kit_812/page_examples.py', 'main.judged', 'subprocess.run', '<no key: choices is used as Call on line 64>'):
         (1, 'node opens the judging page; writes no file'),
     ('kit_812/pictures.py', 'render', 'subprocess.run', '<no key: OUTLINES is bound by a Tuple>'):
         (1, 'kicad-cli plots a scratch copy; shot.js writes the PNGs'),
     ('kit_812/pictures.py', 'render', 'subprocess.run', '<no key: tmp is bound by a withitem>'):
         (1, 'kicad-cli plots a scratch copy; shot.js writes the PNGs'),
-    ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: keyword env= is not a reviewed launch keyword>'):
+    ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: folder is bound 2 times>'):
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
-    ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: name is bound by a Tuple>'):
+    ('kit_812/run.py', 'evaluate', 'subprocess.run', '<no key: name is bound 2 times>'):
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
     ('kit_812/run.py', 'main', 'subprocess.run', '<no key: k is bound by a Tuple>'):
         (1, "git, tar, venv, pip, the kit's scripts or the agent under test in its own copy of the project"),
