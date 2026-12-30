@@ -1,0 +1,10 @@
+{"done": true, "tell_the_owner": [
+"I added D13 (5 mm LED, about 6 mA) and R22 (470 ohm) to the right of the 18-pin socket on RB0, and the LED lights only when the PIC in U5 is powered and its firmware drives RB0 high.",
+"C6 is now an 0805 part on the top side, so you need to buy a 100 nF 0805 capacitor and solder one surface-mount part.",
+"To connect the new C6 I added two vias and short tracks, and its centre sits 0.3 mm from where the old capacitor's centre was.",
+"TP1 (2 mm through-hole pad, 1 mm drill) is between U2 and the 13 V adjust pot and is on VCC, not on the switched VCC_PIC supply of the sockets.",
+"I marked TP1 as excluded from the BOM because it is a bare pad with nothing to buy.",
+"Already there before this change: 11 track segments on VCC_PIC are 0.35 to 0.43 mm wide, narrower than the 0.5 mm of their net class.",
+"The project's minimum rules (annular ring 0.05 mm, hole to hole 0.25 mm, copper to edge 0.01 mm) are looser than the JLCPCB limits assumed by the Boardproof check, so compare them with your board maker's limits; I did not change them.",
+"The project has the two 'hole inside courtyard' checks lowered to warnings and the silkscreen-to-edge check switched off, and Boardproof did not measure 19 copper drawings or texts against the board edge."
+]}

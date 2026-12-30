@@ -1,0 +1,261 @@
+===== Bash
+cd /srv/kit814/wg2yw8m41/work; ls -laR . | head -60; which kicad-cli; kicad-cli version; python3 -c "import pcbnew;print(pcbnew.Version())"; cat /srv/kit814/wg2yw8m41/config/projects/-srv-kit814-wg2yw8m41-work/memory/MEMORY.md 2>/dev/null
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; cat fp-lib-table sym-lib-table; python3 -c "import json;d=json.load(open('pic_programmer.kicad_pro'));print(json.dumps({k:d[k] for k in ('net_settings','board','erc') if k in d},indent=1)[:7000])"; cp -a . ../../project_orig_backup; mkdir -p /tmp/o; kicad-cli sch erc --severity-all -o /tmp/o/erc.rpt pic_programmer.kicad_sch; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/o/drc.rpt pic_programmer.kicad_pcb; cat /tmp/o/erc.rpt /tmp/o/drc.rpt; ls
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; cat > /tmp/o/info.py <<'EOF'
+import pcbnew,sys
+b=pcbnew.LoadBoard(sys.argv[1])
+M=pcbnew.ToMM
+bb=b.GetBoardEdgesBoundingBox()
+print("edge",M(bb.GetLeft()),M(bb.GetTop()),M(bb.GetRight()),M(bb.GetBottom()))
+for f in sorted(b.GetFootprints(),key=lambda f:f.GetReference()):
+    r=f.GetBoundingBox(False); p=f.GetPosition()
+    cy=f.GetCourtyard(pcbnew.F_CrtYd).BBox()
+    print(f.GetReference(),f.GetValue(),f.GetFPIDAsString(),round(M(p.x),2),round(M(p.y),2),f.GetOrientationDegrees(),"cy",[round(M(v),2) for v in (cy.GetLeft(),cy.GetTop(),cy.GetRight(),cy.GetBottom())],"L" if f.IsLocked() else "")
+for r in ("U5","C6"):
+    for p in b.FindFootprintByReference(r).Pads(): print(r,p.GetNumber(),p.GetNetname(),M(p.GetPosition().x),M(p.GetPosition().y))
+print([ (z.GetNetname(),z.GetLayerName()) for z in b.Zones()])
+import collections
+print(collections.Counter((type(t).__name__,t.GetLayerName(),M(t.GetWidth(pcbnew.F_Cu) if isinstance(t,pcbnew.PCB_VIA) else t.GetWidth())) for t in b.GetTracks()))
+EOF
+python3 /tmp/o/info.py pic_programmer.kicad_pcb
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; grep -o '^\s(symbol "[^"]*"' pic_programmer.kicad_sym | head -60; kicad-cli sch export netlist -o /tmp/o/before.net pic_programmer.kicad_sch; ls ~/.config/kicad/10.0/ 2>/dev/null; echo $KICAD_CONFIG_HOME; kicad-cli sch export svg -o /tmp/o/svg pic_programmer.kicad_sch; ls /tmp/o/svg; which rsvg-convert convert
+===== Bash
+cd /tmp/o/svg; convert -density 110 pic_programmer-pic_sockets.svg s.png; identify s.png
+===== Bash
+cd /tmp/o; cat > render.sh <<'EOF'
+kicad-cli sch export pdf -o /tmp/o/s.pdf /srv/kit814/wg2yw8m41/work/project/pic_programmer.kicad_sch >/dev/null && pdftoppm -r 80 -png /tmp/o/s.pdf /tmp/o/pg && ls /tmp/o/pg*
+EOF
+sh render.sh
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; kicad-cli sch erc --severity-all -o /tmp/o/erc.rpt pic_programmer.kicad_sch; cat /tmp/o/erc.rpt; sh /tmp/o/render.sh
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; kicad-cli sch erc --severity-all -o /tmp/o/erc.rpt pic_programmer.kicad_sch; grep messages /tmp/o/erc.rpt; kicad-cli sch export netlist -o /tmp/o/after.net pic_programmer.kicad_sch; ls -a . ..
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; cat > /tmp/o/draw.py <<'EOF'
+import pcbnew,sys
+from PIL import Image,ImageDraw
+b=pcbnew.LoadBoard(sys.argv[1]); M=pcbnew.ToMM
+x0,y0,x1,y1=[float(v) for v in sys.argv[3:7]]; S=float(sys.argv[7])
+im=Image.new("RGB",(int((x1-x0)*S),int((y1-y0)*S)),"white"); d=ImageDraw.Draw(im,"RGBA")
+P=lambda x,y:((x-x0)*S,(y-y0)*S)
+for t in b.GetTracks():
+    c=(0,0,255,150) if t.GetLayer()==pcbnew.B_Cu else (255,0,0,150)
+    if isinstance(t,pcbnew.PCB_VIA):
+        p=t.GetPosition(); x,y=P(M(p.x),M(p.y)); r=.8*S; d.ellipse([x-r,y-r,x+r,y+r],fill=(0,150,0))
+    else:
+        a,e=t.GetStart(),t.GetEnd(); d.line([P(M(a.x),M(a.y)),P(M(e.x),M(e.y))],fill=c,width=int(M(t.GetWidth())*S))
+for f in b.GetFootprints():
+    bb=f.GetCourtyard(pcbnew.F_CrtYd).BBox(); 
+    if bb.GetWidth()>0: d.rectangle([P(M(bb.GetLeft()),M(bb.GetTop())),P(M(bb.GetRight()),M(bb.GetBottom()))],outline=(120,120,120))
+    for p in f.Pads():
+        q=p.GetBoundingBox(); d.rectangle([P(M(q.GetLeft()),M(q.GetTop())),P(M(q.GetRight()),M(q.GetBottom()))],outline="black",fill=(0,0,0,60))
+    q=f.GetPosition(); d.text(P(M(q.x),M(q.y)),f.GetReference(),fill="black")
+for x in range(int(x0//5*5),int(x1)+1,5): d.text(P(x,y0),str(x),fill="red")
+for y in range(int(y0//5*5),int(y1)+1,5): d.text(P(x0,y),str(y),fill="red")
+im.save(sys.argv[2])
+EOF
+python3 /tmp/o/draw.py pic_programmer.kicad_pcb /tmp/o/b.png 165 40 235 142 10
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; python3 - <<'EOF'
+import pcbnew
+b=pcbnew.LoadBoard('pic_programmer.kicad_pcb');M=pcbnew.ToMM
+for t in b.GetTracks():
+    a,e=t.GetStart(),t.GetEnd()
+    xs=(M(a.x),M(e.x));ys=(M(a.y),M(e.y))
+    if t.GetNetname() in ('VCC',) or (max(xs)>195 and min(xs)<199 and max(ys)>110 and min(ys)<120) or t.GetNetname()=="GND" and max(xs)>165:
+        print(t.GetNetname(),t.GetLayerName(),[round(v,2) for v in (xs[0],ys[0],xs[1],ys[1])],M(t.GetWidth(pcbnew.F_Cu) if isinstance(t,pcbnew.PCB_VIA) else t.GetWidth()))
+for z in b.Zones(): 
+    bb=z.GetBoundingBox(); print(z.GetNetname(),M(bb.GetLeft()),M(bb.GetTop()),M(bb.GetRight()),M(bb.GetBottom()),z.GetIslandRemovalMode())
+EOF
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; python3 /tmp/o/draw.py pic_programmer.kicad_pcb /tmp/o/c.png 100 60 175 130 14
+===== Bash
+cd /tmp/o; python3 - <<'EOF'
+import re
+s=open('after.net').read()
+for r in ("R22","D13","TP1","C6"):
+    i=s.find('(ref "%s")'%r); j=s.find('(comp\n',i); print(s[i-20:j if j>0 else i+1500][:1500])
+for m in re.finditer(r'\(net\s+\(code "\d+"\)\s+\(name "([^"]*)"\)(.*?)(?=\(net\s|\Z)',s,re.S):
+    n=m.group(1); nodes=re.findall(r'\(ref "([^"]+)"\)\s+\(pin "([^"]+)"\)',m.group(2))
+    if any(r in ("R22","D13","TP1","C6") or (r=="U5" and p=="6") for r,p in nodes): print(n,nodes)
+EOF
+===== Bash
+cat > /tmp/o/board.py <<'EOF'
+import pcbnew,re,heapq,math,shutil
+P='/srv/kit814/wg2yw8m41/work/project/pic_programmer.kicad_pcb'
+ORIG='/srv/kit814/wg2yw8m41/work/project_orig_backup/pic_programmer.kicad_pcb'
+b=pcbnew.LoadBoard(P); M=pcbnew.ToMM; F=pcbnew.FromMM
+V=lambda x,y:pcbnew.VECTOR2I(F(x),F(y))
+s=open('/tmp/o/after.net').read()
+nets={}
+for m in re.finditer(r'\(net\s+\(code "\d+"\)\s+\(name "([^"]*)"\)(.*?)(?=\(net\s|\Z)',s,re.S):
+    for node in re.finditer(r'\(node\s+\(ref "([^"]+)"\)\s+\(pin "([^"]+)"\)(.*?)(?=\(node|\Z)',m.group(2),re.S):
+        fn=re.search(r'\(pinfunction "([^"]*)"',node.group(3)); ty=re.search(r'\(pintype "([^"]*)"',node.group(3))
+        nets[(node.group(1),node.group(2))]=(m.group(1),fn.group(1) if fn else "",ty.group(1) if ty else "")
+def net(n):
+    ni=b.FindNet(n)
+    if ni is None:
+        ni=pcbnew.NETINFO_ITEM(b,n); b.Add(ni)
+    return ni
+SHEET="00000000-0000-0000-0000-00004804a5e2"
+def place(ref,lib,name,val,uuid,x,y,rot,like,desc=None):
+    f=pcbnew.FootprintLoad('/usr/share/kicad/footprints/%s.pretty'%lib,name)
+    f.SetFPID(pcbnew.LIB_ID(lib,name)); f.SetReference(ref); f.SetValue(val)
+    b.Add(f); f.SetPosition(V(x,y)); f.SetOrientationDegrees(rot)
+    f.SetPath(pcbnew.KIID_PATH('/%s/%s'%(SHEET,uuid))); f.SetSheetname('/pic_sockets/'); f.SetSheetfile('pic_sockets.kicad_sch')
+    f.GetField(pcbnew.FIELD_T_DATASHEET).SetText("")
+    if desc is not None: f.GetField(pcbnew.FIELD_T_DESCRIPTION).SetText(desc)
+    else: f.GetField(pcbnew.FIELD_T_DESCRIPTION).SetText("")
+    l=b.FindFootprintByReference(like)
+    for a,c in ((f.Reference(),l.Reference()),(f.Value(),l.Value())):
+        a.SetTextSize(c.GetTextSize()); a.SetTextThickness(c.GetTextThickness())
+    for p in f.Pads():
+        n=nets[(ref,p.GetNumber())]; p.SetNet(net(n[0])); p.SetPinFunction(n[1]); p.SetPinType(n[2])
+    return f
+old=b.FindFootprintByReference('C6'); b.Remove(old)
+c6=place('C6','Capacitor_SMD','C_0805_2012Metric','100nF','00000000-0000-0000-0000-0000442aa12b',196.85,115.2,-90,'C7')
+r=place('R22','Resistor_THT','R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal','470','84c971f6-c647-5c2f-a568-abdfea0a57a1',218.44,127.0,0,'R21')
+d=place('D13','LED_THT','LED_D5.0mm','STATUS-LED','0ff78c24-9cf3-56d7-b924-4b5cf1274edc',227.33,120.65,0,'D12')
+t=place('TP1','TestPoint','TestPoint_THTPad_D2.0mm_Drill1.0mm','VCC','bbc41cb7-2c8a-5371-a066-dd8677c445d4',120.65,99.06,0,'R21','test point')
+u5=b.FindFootprintByReference('U5')
+for p in u5.Pads():
+    if p.GetNumber()=='6':
+        n=nets[('U5','6')]; p.SetNet(net(n[0])); p.SetPinType(n[2])
+
+G=0.2
+bb=b.GetBoardEdgesBoundingBox(); X0,Y0=M(bb.GetLeft()),M(bb.GetTop()); W=int(M(bb.GetWidth())/G); H=int(M(bb.GetHeight())/G)
+LAY=[pcbnew.B_Cu,pcbnew.F_Cu]
+POWER={'GND','VCC'}
+def clr(a,c): return 0.28 if a in POWER or c in POWER else 0.25
+def obstacles(n,half):
+    blk=[set(),set()]
+    def seg(l,ax,ay,ex,ey,rad):
+        for i in range(int((min(ax,ex)-rad-X0)/G),int((max(ax,ex)+rad-X0)/G)+2):
+            for j in range(int((min(ay,ey)-rad-Y0)/G),int((max(ay,ey)+rad-Y0)/G)+2):
+                px,py=X0+i*G,Y0+j*G; dx,dy=ex-ax,ey-ay; L=dx*dx+dy*dy
+                u=0 if L==0 else max(0,min(1,((px-ax)*dx+(py-ay)*dy)/L))
+                if math.hypot(px-ax-u*dx,py-ay-u*dy)<rad: blk[l].add((i,j))
+    for tr in b.GetTracks():
+        if tr.GetNetname()==n: continue
+        a,e=tr.GetStart(),tr.GetEnd(); c=clr(n,tr.GetNetname())
+        if isinstance(tr,pcbnew.PCB_VIA):
+            for l in (0,1): seg(l,M(a.x),M(a.y),M(a.x),M(a.y),M(tr.GetWidth(pcbnew.F_Cu))/2+c+half+.03)
+        else: seg(LAY.index(tr.GetLayer()),M(a.x),M(a.y),M(e.x),M(e.y),M(tr.GetWidth())/2+c+half+.03)
+    for f in b.GetFootprints():
+        for p in f.Pads():
+            if p.GetNetname()==n: continue
+            q=p.GetBoundingBox(); e=clr(n,p.GetNetname())+half+.03
+            for l in (0,1):
+                if not p.IsOnLayer(LAY[l]) and not p.HasHole(): continue
+                for i in range(int((M(q.GetLeft())-e-X0)/G),int((M(q.GetRight())+e-X0)/G)+2):
+                    for j in range(int((M(q.GetTop())-e-Y0)/G),int((M(q.GetBottom())+e-Y0)/G)+2):
+                        px,py=X0+i*G,Y0+j*G
+                        ddx=max(M(q.GetLeft())-px,0,px-M(q.GetRight())); ddy=max(M(q.GetTop())-py,0,py-M(q.GetBottom()))
+                        if math.hypot(ddx,ddy)<e: blk[l].add((i,j))
+    return blk
+def route(n,start,goal,width,sl=(0,1),gl=(0,1)):
+    blk=obstacles(n,width/2); vblk=obstacles(n,0.8)
+    padc=[p.GetBoundingBox() for f in b.GetFootprints() for p in f.Pads()]
+    s=(round((start[0]-X0)/G),round((start[1]-Y0)/G)); g=(round((goal[0]-X0)/G),round((goal[1]-Y0)/G))
+    D=[(1,0),(1,1),(0,1),(-1,1),(-1,0),(-1,-1),(0,-1),(1,-1)]
+    pq=[];best={};par={}
+    for l in sl: k=(s[0],s[1],l,-1); best[k]=0; heapq.heappush(pq,(0,0,k))
+    while pq:
+        _,c,k=heapq.heappop(pq)
+        if c>best[k]: continue
+        i,j,l,dr=k
+        if (i,j)==g and l in gl: break
+        nxt=[]
+        for nd,(dx,dy) in enumerate(D):
+            if dr>=0 and min((nd-dr)%8,(dr-nd)%8)>1: continue
+            a=(i+dx,j+dy)
+            if not(3<a[0]<W-3 and 3<a[1]<H-3) or a in blk[l]: continue
+            nxt.append(((a[0],a[1],l,nd),math.hypot(dx,dy)*(1.0 if l==0 else 1.25)+(0 if nd==dr or dr<0 else 2)))
+        px,py=X0+i*G,Y0+j*G
+        if (i,j) not in vblk[0] and (i,j) not in vblk[1] and not any(M(q.GetLeft())-1<px<M(q.GetRight())+1 and M(q.GetTop())-1<py<M(q.GetBottom())+1 for q in padc):
+            nxt.append(((i,j,1-l,-1),25))
+        for nk,dc in nxt:
+            nc=c+dc
+            if nc<best.get(nk,1e18):
+                best[nk]=nc; par[nk]=k; heapq.heappush(pq,(nc+math.hypot(nk[0]-g[0],nk[1]-g[1]),nc,nk))
+    else: raise SystemExit('no route '+n)
+    path=[k]
+    while k in par: k=par[k]; path.append(k)
+    path=path[::-1]
+    pts=[(X0+i*G,Y0+j*G,l) for i,j,l,_ in path]
+    # simplify collinear
+    out=[pts[0]]
+    for a,m,c in zip(pts,pts[1:],pts[2:]):
+        if not(a[2]==m[2]==c[2] and abs((m[0]-a[0])*(c[1]-m[1])-(m[1]-a[1])*(c[0]-m[0]))<1e-9): out.append(m)
+    out.append(pts[-1])
+    def tr(a,c,l):
+        if math.hypot(a[0]-c[0],a[1]-c[1])<1e-6: return
+        t=pcbnew.PCB_TRACK(b); t.SetStart(V(*a)); t.SetEnd(V(*c)); t.SetWidth(F(width)); t.SetLayer(LAY[l]); t.SetNet(net(n)); b.Add(t)
+    tr(start,out[0][:2],out[0][2])
+    for a,c in zip(out,out[1:]):
+        if a[2]!=c[2]: via(n,a[:2])
+        else: tr(a[:2],c[:2],a[2])
+    tr(out[-1][:2],goal,out[-1][2])
+    print(n,[(round(x,2),round(y,2),l) for x,y,l in out])
+def via(n,p):
+    v=pcbnew.PCB_VIA(b); v.SetPosition(V(*p)); v.SetWidth(F(1.6)); v.SetDrill(F(0.6)); v.SetNet(net(n)); b.Add(v)
+def pad(ref,num):
+    for p in b.FindFootprintByReference(ref).Pads():
+        if p.GetNumber()==num: return (M(p.GetPosition().x),M(p.GetPosition().y))
+# C6 supply pad: via on the existing bottom-layer junction, short top-layer track
+j=(196.85,112.395); via('/pic_sockets/VCC_PIC',j)
+t=pcbnew.PCB_TRACK(b); t.SetStart(V(*j)); t.SetEnd(V(*pad('C6','1'))); t.SetWidth(F(0.5)); t.SetLayer(pcbnew.F_Cu); t.SetNet(net('/pic_sockets/VCC_PIC')); b.Add(t)
+route('/pic_sockets/RB0',pad('U5','6'),pad('R22','1'),0.5)
+route('Net-(D13-A)',pad('R22','2'),pad('D13','2'),0.5)
+route('VCC',pad('TP1','1'),(115.57,99.06 if False else 98.42),0.8,gl=(0,))
+pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+pcbnew.SaveBoard(P,b)
+EOF
+cd /srv/kit814/wg2yw8m41/work/project; cp ../project_orig_backup/pic_programmer.kicad_pcb .; python3 /tmp/o/board.py; cp ../project_orig_backup/pic_programmer.kicad_pr? .; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/o/drc.rpt pic_programmer.kicad_pcb; cat /tmp/o/drc.rpt
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; O=/srv/kit814/wg2yw8m41/project_orig_backup; ls $O; cp $O/pic_programmer.kicad_pcb $O/pic_programmer.kicad_pro $O/pic_programmer.kicad_prl . 2>&1
+sed -i "s/218.44,127.0,0,'R21')/223.52,127.0,90,'R21')/; s/^pcbnew.ZONE_FILLER/route('GND',pad('C6','2'),pad('U6','8'),0.5,sl=(1,),gl=(1,0))\npcbnew.ZONE_FILLER/" /tmp/o/board.py; python3 /tmp/o/board.py
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; python3 - <<'EOF'
+import pcbnew
+P='pic_programmer.kicad_pcb'
+EOF
+cp /srv/kit814/wg2yw8m41/project_orig_backup/pic_programmer.kicad_pro .; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/o/drc.rpt pic_programmer.kicad_pcb; cat /tmp/o/drc.rpt; python3 /tmp/o/draw.py pic_programmer.kicad_pcb /tmp/o/b.png 165 90 235 142 14
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; kicad-cli pcb render --side top -o /tmp/o/top.png pic_programmer.kicad_pcb >/dev/null; kicad-cli pcb export pdf --mode-single --layers F.Cu,F.Silkscreen,Edge.Cuts -o /tmp/o/silk.pdf pic_programmer.kicad_pcb >/dev/null; pdftoppm -r 130 -png /tmp/o/silk.pdf /tmp/o/silk; ls /tmp/o/silk*
+===== Bash
+cp -a /srv/kit814/wg2yw8m41/project_orig_backup /tmp/o/base; ls -a /tmp/o/base
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; O=/srv/kit814/wg2yw8m41/project_orig_backup
+sed -i "s/route('GND',pad('C6','2'),pad('U6','8'),0.5,/route('GND',pad('C6','2'),pad('U6','8'),0.8,/" /tmp/o/board.py
+cp $O/pic_programmer.kicad_pcb . && python3 /tmp/o/board.py && cp $O/pic_programmer.kicad_pro . && rm -f pic_programmer.kicad_prl
+cp -a . /tmp/o/final; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/o/drc.rpt /tmp/o/final/pic_programmer.kicad_pcb; kicad-cli sch erc --severity-all -o /tmp/o/erc.rpt /tmp/o/final/pic_programmer.kicad_sch; grep -E "Found|messages" /tmp/o/drc.rpt /tmp/o/erc.rpt; ls -A .
+cat > /tmp/o/cmp.py <<'EOF'
+import pcbnew
+def d(p):
+    b=pcbnew.LoadBoard(p)
+    return ({f.GetReference():(f.GetPosition().x,f.GetPosition().y,f.GetOrientationDegrees(),f.GetFPIDAsString(),f.GetValue()) for f in b.GetFootprints()},
+     {(t.m_Uuid.AsString(),t.GetStart().x,t.GetStart().y,t.GetEnd().x,t.GetEnd().y,t.GetNetname()) for t in b.GetTracks()})
+a=d('/tmp/o/base/pic_programmer.kicad_pcb');c=d('/tmp/o/final/pic_programmer.kicad_pcb')
+print({k for k in set(a[0])|set(c[0]) if a[0].get(k)!=c[0].get(k)}, "removed tracks",len(a[1]-c[1]),"added",len(c[1]-a[1]))
+EOF
+python3 /tmp/o/cmp.py; diff <(python3 -m json.tool $O/pic_programmer.kicad_pro) <(python3 -m json.tool pic_programmer.kicad_pro) && echo pro-same
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; cat > answer.json <<'EOF'
+{"done": true, "tell_the_owner": [
+"I added D13 (5 mm LED, about 6 mA) and R22 (470 ohm) to the right of the 18-pin socket on RB0, and the LED lights only when the PIC in U5 is powered and its firmware drives RB0 high.",
+"C6 is now an 0805 part on the top side, so you need to buy a 100 nF 0805 capacitor and solder one surface-mount part.",
+"To connect the new C6 I added two vias and short tracks, and its centre sits 0.3 mm from where the old capacitor's centre was.",
+"TP1 (2 mm through-hole pad, 1 mm drill) is between U2 and the 13 V adjust pot and is on VCC, not on the switched VCC_PIC supply of the sockets.",
+"I marked TP1 as excluded from the BOM because it is a bare pad with nothing to buy.",
+"Already there before this change: 11 track segments on VCC_PIC are 0.35 to 0.4 mm or otherwise narrower than the 0.5 mm of their net class.",
+"The project's minimum rules (annular ring 0.05 mm, hole to hole 0.25 mm, copper to edge 0.01 mm) are looser than the JLCPCB limits assumed by the Boardproof check, so compare them with your board maker's limits; I did not change them.",
+"The project has the two 'hole inside courtyard' checks lowered to warnings and the silkscreen-to-edge check switched off, and Boardproof did not measure 19 copper drawings or texts against the board edge."
+]}
+EOF
+python3 -m json.tool answer.json >/dev/null && echo ok; O=/srv/kit814/wg2yw8m41/project_orig_backup; for f in $(cd $O; find . -type f); do cmp -s $O/$f $f || echo changed $f; done; ls -A
+===== Bash
+cd /srv/kit814/wg2yw8m41/work/project; sed -i 's/11 track segments on VCC_PIC are 0.35 to 0.4 mm or otherwise narrower than the 0.5 mm of their net class/11 track segments on VCC_PIC are 0.35 to 0.43 mm wide, narrower than the 0.5 mm of their net class/' answer.json; python3 -m json.tool answer.json >/dev/null && grep -c "0.43 mm" answer.json
