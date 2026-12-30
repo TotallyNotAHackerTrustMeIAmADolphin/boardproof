@@ -123,7 +123,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 - `diagnostics`: renders, `authoritative: false` (2D plots; no tool makes a 3D picture of a whole board, `check_project` names the 3D model paths that would spoil one, issue 648).
 - `manufacturing`:
   - `export_manufacturing_package`,
-  - `run_pre_order_check` (the checks before an order in one call: a `verify_board` run, BOM fields, silkscreen minimums, decoupling distance, copper to edge, the revision on the silkscreen and in file names, fresh order files and their comparison with existing ones; the worst item is the answer; `pre_order_check.py`, issue 518),
+  - `run_pre_order_check` (the checks before an order in one call: a `verify_board` run, BOM fields, silkscreen minimums, decoupling distance, copper to edge, the revision on the silkscreen and in file names, fresh order files and their comparison with existing ones; the worst item is the status; `order`, first, says what stands against ordering and is never a yes, issue 842; `pre_order_check.py`, issue 518),
   - `propose_fab_rules`,
   - `confirm_fab_rules`,
   - `check_fab_rules`.
