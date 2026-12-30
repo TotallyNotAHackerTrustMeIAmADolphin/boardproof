@@ -3147,6 +3147,7 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         Refuses with file_read_only, changing no sheet, when a sheet it would write is read-only.
+        Refuses, changing no sheet, a project whose project file names further top-level sheets (further_top_level_sheets).
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3156,11 +3157,16 @@ def build(mcp: MCPServer) -> list[str]:
             from kicad_tools.cli import sch_fix_annotation as fix_annotation_module
             from kicad_tools.cli.sch_fix_annotation import run_fix_annotation
 
-            from boardproof import sheet_tree
+            from boardproof import sheet_tree, whole_sheets
 
             tree = sheet_tree.walk(path)
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
                 return refused
+            project = whole_sheets.read_project(tree)  # issue 837: a number given here could be one a further sheet holds
+            if project.read or project.not_read:
+                names = ", ".join([*project.read, *project.not_read])
+                return _incomplete(f"the project has further top-level sheets ({names}), which this tool does not repair or count; "
+                                   "nothing was written", error="further_top_level_sheets", **tree.report(), **project.keys())
             try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
                 kicad_cli.require_whole_sheets(path)
             except kicad_cli.SheetsNotWholeError as exc:

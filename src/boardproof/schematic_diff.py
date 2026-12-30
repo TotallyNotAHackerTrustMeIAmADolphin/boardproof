@@ -329,6 +329,7 @@ class _State:
         self.label, self.source = label, source
         self.tree: sheet_tree.SheetTree | None = None  # the whole project's (``project.tree``)
         self.project: whole_sheets.Project | None = None
+        self.tops_unknown = ""  # why the further top-level sheets of this state are not known
         self.root: Path | None = None  # the root sheet file the netlist is read from
         self.scratch = False
         self.problems: list[str] = []
@@ -382,9 +383,12 @@ def _load(label: str, path: str, root_sch: str | None, revision: str | None, scr
             return state
         walked = sheet_tree.walk(state.root)
         # without the project file in the revision nothing says which top-level sheets it had
-        if not state.root.with_suffix(".kicad_pro").is_file() and whole_sheets.read_project(sheet_tree.walk(root_file)).keys():
-            state.problems.append(f"revision {revision!r} holds no project file, and the project now has further top-level sheets, "
-                                  "so those of the revision are not known")
+        if not state.root.with_suffix(".kicad_pro").is_file():
+            unknown = f"revision {revision!r} holds no project file, so it is not known which further top-level sheets it had"
+            if whole_sheets.read_project(sheet_tree.walk(root_file)).keys():  # one side would hold sheets the other cannot
+                state.problems.append(unknown + ", and the project now has some")
+            else:
+                state.tops_unknown = unknown
     state.project = whole_sheets.read_project(walked)  # both states read the further top-level sheets (issue 837)
     walked = state.project.tree
     state.tree = walked
@@ -450,6 +454,8 @@ def diff_schematic(
             nets = diff_nets(_read_nets(old), _read_nets(new), ref_map, cap)
         except Exception as exc:  # noqa: BLE001 - evidence-gated: a failed netlist is reported, never read as "no net changes"
             not_run["nets"] = f"kicad-cli netlist of a state did not complete: {exc}"
+        if unknown := [s.tops_unknown for s in states if s.tops_unknown]:
+            not_run["top_level_sheets"] = "; ".join(unknown)
         complete = not not_run
         has_diff = bool(symbol_totals["sheets_changed"] or (nets and any(nets["counts"].values())))
         truncated = list(symbol_totals["truncated_lists"]) + ([f"nets:{k}" for k in nets["truncated_lists"]] if nets else [])

@@ -295,3 +295,31 @@ def test_a_diff_of_a_revision_without_the_project_file_does_not_pass_over_the_fu
     run_git("commit", "-q", "-m", "one", cwd=root.parent)
     answer = call(mcp, "diff_schematic", {"before": str(root), "before_revision": "HEAD"})
     assert answer["compared"] is False and "project file" in answer["reason"], answer
+
+
+def test_a_revision_without_a_project_file_is_not_ok(mcp, tmp_path, monkeypatch):
+    made = call(mcp, "project_create", {"directory": str(tmp_path / "one"), "name": "demo"})
+    one = Path(made["schematic_path"])
+    apply_hermetic_env(monkeypatch, identity=True)
+    run_git("init", "-q", cwd=one.parent)
+    run_git("add", "demo.kicad_sch", cwd=one.parent)
+    run_git("commit", "-q", "-m", "one", cwd=one.parent)
+    answer = call(mcp, "diff_schematic", {"before": str(one), "before_revision": "HEAD"})
+    assert (answer["status"], answer["ok"], answer["no_symbol_or_net_differences"]) == ("incomplete", False, False), answer
+    assert "not known which further top-level sheets" in answer["reason"], answer
+
+
+def test_fix_annotation_refuses_a_project_with_further_sheets(mcp, root):
+    before = {p.name: p.read_bytes() for p in root.parent.glob("*.kicad_sch")}
+    answer = call(mcp, "fix_annotation", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and "top2.kicad_sch" in answer["reason"], answer
+    assert {p.name: p.read_bytes() for p in root.parent.glob("*.kicad_sch")} == before
+
+
+def test_a_root_under_another_uuid_than_its_own_is_named(mcp, root):
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_bytes())
+    data["schematic"]["top_level_sheets"][0]["uuid"] = "12345678-1234-1234-1234-123456789012"
+    write_layer.save_project(data, project)
+    answer = call(mcp, "get_properties", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and "demo.kicad_sch: " in answer["reason"], answer
