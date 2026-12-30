@@ -529,7 +529,7 @@ def _refuse_further_parts(tree: Any, spec: list[dict]) -> None:
         raise SheetAuthoringError(
             "part_on_further_sheet", "placed below a further top-level sheet of the project (every sheet that holds it is named): "
             + ", ".join(f"{ref} on {sheet}" for ref, sheet in found) + "; variants are written for parts of the root sheet's tree only "
-            "(set these in KiCad instead); nothing was written", parts=[{"reference": ref, "sheet": sheet} for ref, sheet in found])
+            "(set these in KiCad instead)" + (f"; {project.unread_reason}" if project.not_read else "") + "; nothing was written", parts=[{"reference": ref, "sheet": sheet} for ref, sheet in found])
 
 
 def _stated_on_further_sheets(tree: Any) -> set[tuple[str, str]]:

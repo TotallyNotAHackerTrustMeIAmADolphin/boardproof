@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from kicad_tools.sexp import SExp
+
 from boardproof import whole_sheets, write_layer
 from tests import test_project_sheets_readers as readers
 from tests._helpers_837 import call
@@ -196,6 +198,7 @@ def test_variants_are_refused_when_an_unread_sheet_states_the_reference(mcp, roo
     _list(root, "demo.kicad_sch", "top2.kicad_sch", stated=str(uuid.uuid4()))
     answer = _propose(mcp, root)
     assert answer["code"] == "part_on_further_sheet" and "top2.kicad_sch" in answer["reason"], answer
+    assert "not read" in answer["reason"], answer
     assert "revision_token" in _propose(mcp, root, "R800")
 
 
@@ -208,3 +211,33 @@ def test_variants_of_a_reference_on_both_name_both_sheets(mcp, root):
     write_layer.save(sheet, top)
     answer = _propose(mcp, root, "R800")
     assert "R800 on demo.kicad_sch" in answer["reason"] and "R800 on top2.kicad_sch" in answer["reason"], answer
+
+
+def test_fix_annotation_of_a_root_listed_twice_names_no_further_sheets(mcp, root):
+    (root.parent / "top2.kicad_sch").unlink()
+    _list(root, "demo.kicad_sch", "demo.kicad_sch")
+    before = _files(root)
+    answer = call(mcp, "fix_annotation", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and answer["error"] != "further_top_level_sheets", answer
+    assert "more than once" in answer["reason"] and "has further top-level sheets" not in answer["reason"], answer
+    assert _files(root) == before
+
+
+def test_set_properties_refuses_beside_a_further_sheet_that_is_only_not_read(mcp, root):
+    """A sheet kicad-cli loads and ``read_project`` does not read (a KiCad 6 symbol table): no other check refuses it."""
+    third = write_layer.load(root.parent / "top2.kicad_sch")
+    write_layer.set_string(third.find_children("uuid")[0], 0, str(uuid.uuid4()))
+    third.children.append(SExp.list("symbol_instances"))
+    write_layer.save(third, root.parent / "old.kicad_sch")
+    _list(root, "demo.kicad_sch", "top2.kicad_sch", "old.kicad_sch")
+    before = _files(root)
+    answer = call(mcp, "set_properties", {"sch_path": str(root.parent / "top2.kicad_sch"), "root_sch": str(root), "items": SET})
+    assert not answer["ok"] and answer["code"] == "sheet_tree_incomplete" and "symbol_instances" in answer["reason"], answer
+    assert _files(root) == before
+
+
+def test_check_project_is_incomplete_when_the_list_does_not_name_the_root(mcp, root):
+    """KiCad reads the root alone, so no other check of the answer sees the listed sheet."""
+    _list(root, "top2.kicad_sch")
+    answer = call(mcp, "check_project", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and not answer["covered"] and "top2.kicad_sch" in answer["reason"], answer

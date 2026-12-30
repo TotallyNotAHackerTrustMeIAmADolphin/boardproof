@@ -3163,6 +3163,10 @@ def build(mcp: MCPServer) -> list[str]:
             tree = sheet_tree.walk(path)
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
                 return refused
+            try:  # a list that does not say which sheets there are is not reported as further sheets (issue 843)
+                whole_sheets.further_top_sheets(tree.root)
+            except ValueError as exc:
+                return _incomplete(f"{exc}; nothing was written", error="sheet_tree_incomplete", **tree.report())
             project = whole_sheets.read_project(tree)  # issue 837: a number given here could be one a further sheet holds
             if project.read or project.not_read:
                 names = ", ".join([*project.read, *project.not_read])
