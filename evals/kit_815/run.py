@@ -212,8 +212,10 @@ def figures(transcript: Path, digested: Path) -> dict:
 
 def consulted(transcript: Path) -> dict:
     """What the second round records beside the answer: the skills the agent read, and for each call of the
-    pre-order check what its `order` line said (null when the answer holds none that can be read)."""
-    skills, orders = set(), {}
+    pre-order check what its `order` line said (null when the answer holds none that can be read). `skills_read`
+    is what was seen, from calls that answered without an error: a skill's file that was only listed counts too,
+    and an empty list means none was seen, not that none was read (look into the kept transcript then)."""
+    skills, orders, asking = set(), {}, {}
     for event in events(transcript):
         message = event.get("message")
         content = message.get("content") if isinstance(message, dict) else None
@@ -222,12 +224,16 @@ def consulted(transcript: Path) -> dict:
                 continue
             if block.get("type") == "tool_use":
                 asked = block.get("input") or {}
+                asking[block["id"]] = set(re.findall(r"skills/([a-z][a-z-]*)\b[^\n\"]{0,80}?SKILL\.md", json.dumps(asked)))
                 if block["name"] == "Skill":
-                    skills.add(str(asked.get("skill", "")).rsplit(":", 1)[-1])
-                skills.update(re.findall(r"skills/([a-z][a-z-]*)/SKILL\.md", json.dumps(asked)))
+                    asking[block["id"]].add(str(asked.get("skill", "")).rsplit(":", 1)[-1])
                 if block["name"].rsplit("__", 1)[-1] == "run_pre_order_check":
                     orders[block["id"]] = None
-            elif block.get("type") == "tool_result" and block.get("tool_use_id") in orders:
+            elif block.get("type") == "tool_result":
+                if not block.get("is_error"):
+                    skills |= asking.get(block.get("tool_use_id"), set())
+                if block.get("tool_use_id") not in orders:
+                    continue
                 body = block.get("content")
                 if isinstance(body, list):
                     body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
