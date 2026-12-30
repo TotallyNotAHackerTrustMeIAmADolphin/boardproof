@@ -25,7 +25,7 @@ board = test_pour_step.board
 
 # Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what their confirm looks at.
 # Each binds its proposal with ``checkpoint.bind_project`` before it reads, and its confirm compares the
-# digest of every project file (tests/test_own_store_binding.py, issue 776).
+# digest of every project file, .kicad_prl apart (tests/test_own_store_binding.py, issue 776).
 OWN_STORE = {
     name: "bind_project at the propose, binding_refusal at the confirm"
     for name in ("propose_pour_step", "propose_route_with_freerouting", "propose_route_with_retry",
