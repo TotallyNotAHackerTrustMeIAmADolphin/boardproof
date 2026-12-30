@@ -32,10 +32,13 @@ PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the 
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "0000000000000000000000000000000000000000"  # the key branch's commit that builds and scores
+KEY_COMMIT = "c57813f421542b1613649295bac9780310ebc2a0"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
-LIMIT_S = 3600
+TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
+# The counted runs, the same for both groups: the longer finished trial plus half, 90 minutes at most (manager).
+# Set it here before the first counted run; until then a counted run is refused.
+COUNTED_LIMIT_S: int | None = None
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
 SERVER_TOOLS = {"A": "", "C": ",mcp__plugin_boardproof_boardproof"}
 PASSED_ON = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
@@ -99,7 +102,7 @@ def agent_env(run_dir: Path, claude: str) -> dict:
     return env
 
 
-def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group: str) -> list[str]:
+def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group: str, limit: int) -> list[str]:
     """unshare, hide, check that neither the repository nor the demo is left, then start the agent."""
     call = [
         claude, "-p", "--model", MODEL, "--effort", EFFORT, "--output-format", "stream-json", "--verbose",
@@ -113,11 +116,13 @@ def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group
         *(f"mount -t tmpfs none {shlex.quote(d)}" for d in hidden),
         f"if [ -e {shlex.quote(str(REPO))} ]; then echo 'kit: the checkout is still visible' >&2; exit 3; fi",
         r"found=$(find / \( -path /proc -o -path /sys \) -prune -o \( -name CLAUDE.md -o -name 'kit_795*' "
-        r"-o -name 'kit_815*' -o -name 'kit-dev-coldfire-xilinx_5213.kicad_pcb' \) -print 2>/dev/null || true)",
+        r"-o -name 'kit_815*' -o -name 'kit-dev-coldfire-xilinx_5213.kicad_pcb' "
+        r"-o -name 'kit-dev-coldfire-xilinx_5213.kicad_sch' -o -name 'kit-dev-coldfire-xilinx_5213.kicad_pro' \) "
+        r"-print 2>/dev/null || true)",
         """if [ -n "$found" ]; then echo "kit: still visible: $found" >&2; exit 3; fi""",
         f"cd {shlex.quote(str(run_dir / 'work'))}",
         "exec " + shlex.join(["env", "-i", *(f"{k}={v}" for k, v in env.items()),
-                              "timeout", "--kill-after=30", str(LIMIT_S), *call]),
+                              "timeout", "--kill-after=30", str(limit), *call]),
     ])
     # its own process table too: /proc/<pid>/root of the host would show what the mounts hide
     return ["unshare", "--mount", "--propagation", "private", "--pid", "--fork", "--mount-proc", "bash", "-c", script]
@@ -307,11 +312,16 @@ def main() -> int:
             sys.exit("kit: --evaluate-only takes --kit-commit and neither --trial nor --probe")
         return evaluate_only(args.group, args.n, args.kit_commit)
     counted = not (args.trial or args.probe)
+    if counted and COUNTED_LIMIT_S is None:
+        sys.exit("kit: COUNTED_LIMIT_S is not set: no counted run yet")
+    limit = COUNTED_LIMIT_S if counted else TRIAL_LIMIT_S
     name = f"{args.group}{args.n}" + ("-trial" if args.trial else "-probe" if args.probe else "")
     out, used = BASE / "out" / name, BASE / "used"
     if out.exists() or (used.exists() and counted):
         sys.exit("kit: this container has done its run already; a run is not repeated")
 
+    if any(BASE.glob("w*")):  # another agent's folder would be in this one's view
+        sys.exit(f"kit: {BASE} holds the folder of an earlier run; a run takes a container of its own")
     BASE.mkdir(parents=True, exist_ok=True)
     PRIVATE.mkdir(parents=True, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix=name, dir=PRIVATE))
@@ -347,7 +357,7 @@ def main() -> int:
     started, clock = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), time.monotonic()
     with open(private / "prompt.txt", "rb") as sent, open(private / "transcript.jsonl", "wb") as transcript, \
             open(private / "stderr.txt", "wb") as errors:
-        done = subprocess.run(command(run_dir, env, claude, server_args, args.group), stdin=sent,
+        done = subprocess.run(command(run_dir, env, claude, server_args, args.group, limit), stdin=sent,
                               stdout=transcript, stderr=errors)
     wall = round(time.monotonic() - clock, 1)
     servers = digest(private / "transcript.jsonl", out / "digest.jsonl")
@@ -359,7 +369,7 @@ def main() -> int:
     meta = {"group": args.group, "n": args.n, "trial": not counted, "kit_commit": head.stdout.strip(),
             "server_commit": SERVER_COMMIT, "key_commit": KEY_COMMIT, "started": started, "wall_seconds": wall,
             "exit_code": done.returncode, "timed_out": done.returncode in (124, 137), "model": MODEL,
-            "effort": EFFORT, "server_status": servers, "certificates_ok": lookup.returncode == 0,
+            "effort": EFFORT, "server_status": servers, "certificates_ok": lookup.returncode == 0, "limit_s": limit,
             "scored": False}
     if args.probe:
         meta |= figures(private / "transcript.jsonl", out / "digest.jsonl")
