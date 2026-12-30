@@ -1169,8 +1169,10 @@ def tell_apart(tree: sheet_tree.SheetTree, sides: list[tuple[dict[Path, SExp], d
             f"or a pin is on two nets), and {exc}"
             + (f" (top-level sheets read: {', '.join(t.root.name for t in trees[0])})" if len(trees[0]) > 1 else ""))
         # annotating is named only where it ends the doubt: with every reference its own, the project's netlists are compared
-        if any(_shared_references(r) or _unaccounted(r, {c["ref"] for c in components or []})
-               for r, (_c, _nets, components) in zip(records, sides, strict=True)) and not any(_on_two_nets(nets) for _c, nets, _k in sides):
+        loose = [set(_shared_references(r)) | _unaccounted(r, {c["ref"] for c in components or []})
+                 for r, (_c, _nets, components) in zip(records, sides, strict=True)]
+        stale = any(record["stale_only"] == "yes" for r in records for record in r)  # not seen to be ended by annotating
+        if any(loose) and not stale and not any(_on_two_nets(nets) - refs for refs, (_c, nets, _k) in zip(loose, sides, strict=True)):
             failure.advice = _ANNOTATE
         raise failure from exc
     return told
