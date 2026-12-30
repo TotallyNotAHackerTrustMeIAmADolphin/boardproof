@@ -1004,6 +1004,7 @@ _SEE = "(no yes: see not_checked)"
     ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: open: board_gate"),
     ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: open: a, b, c"),
     ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", poc.Said("x", kind="judge"), "it also raised")}, "not yet: open: a"),
     ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
     ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
     ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"no blocker found; judge the warnings of: w; not looked at: a {_SEE}"),
@@ -1170,6 +1171,19 @@ def test_a_declaration_settles_vias_in_pads_only_when_nothing_could_be_checked(t
         assert "J1.1, Q1.9" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
 
 
-def test_the_call_takes_a_declaration_for_vias_in_pads(tmp_path, stubbed):
+def test_the_call_takes_a_declaration_for_vias_in_pads(tmp_path, stubbed, monkeypatch):
+    from boardproof import pad_vias
+
+    answer = {"status": "incomplete", "summary": {"coverage_gaps": ["nothing_checked"]}, "findings": []}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: answer)
     result = _run(_project(tmp_path), tmp_path / "order", not_applicable={"vias_in_pads": "looked at"})
-    assert result["status"] != "refused", result
+    assert result["states"]["vias_in_pads"] == "warnings", result
+
+
+def test_a_long_list_of_unjudged_pads_is_cut_with_its_count(tmp_path, monkeypatch):
+    from boardproof import pad_vias
+
+    summary = {"coverage_gaps": ["nothing_checked"], "pads_not_judged": [f"J{n}.1" for n in range(50)]}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
+    reason = poc._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False, None, "looked")["reasons"][0]
+    assert reason.endswith("J19.1 and 30 more"), reason

@@ -627,8 +627,9 @@ def check_vias_in_pads(
     pasted = any(openings[paste].parts for _cu, _mask, paste in _SIDES.values())  # paste solders something, pad or not
     no_smd = {} if board["pieces"] or board["unread_copper"] or unmeasured or pasted else {"no_smd_pad": True}
     if "nothing_checked" in gaps and not no_smd:  # named, for a person who looks instead (issue 842)
-        pasted_pins = {h.owner for h in holes if h.owner and h.own_paste}
-        no_smd = {"pads_not_judged": sorted(closed_pads | pasted_pins | {u["item"] for u in board["unread_copper"]})}
+        pasted_pins = {h.owner for h in holes if h.owner and h.own_paste and wanted(h.owner.rsplit(".", 1)[0])}
+        unread = {u["item"] for u in board["unread_copper"] if wanted(u["reference"])}
+        no_smd = {"pads_not_judged": sorted(closed_pads | pasted_pins | unread)}
     return {
         "status": status,
         "summary": {

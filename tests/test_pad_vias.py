@@ -568,3 +568,9 @@ def test_what_could_not_be_read_is_never_no_smd_pad(tmp_path: Path, monkeypatch,
 def test_pads_that_nothing_judged_are_named(tmp_path: Path, pads, named) -> None:
     report = check(board(tmp_path, part("J1", *pads)))
     assert report["summary"]["coverage_gaps"] == ["nothing_checked"] and report["summary"]["pads_not_judged"] == named, report
+
+
+def test_the_unjudged_pads_keep_to_the_references_asked_for(tmp_path: Path) -> None:
+    pin = hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"')
+    report = check(board(tmp_path, part("J1", pin), part("K1", pin, at="120 80")), references=["J*"])
+    assert report["summary"]["pads_not_judged"] == ["J1.9"], report

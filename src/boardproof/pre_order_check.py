@@ -265,7 +265,8 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
     if status == "incomplete" and summary.get("no_smd_pad") is True and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
         return _item("not_applicable", ["the board has no SMD pad to judge"], **shown)
     if declared and status == "incomplete" and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
-        pads = ", ".join(summary.get("pads_not_judged") or []) or "none that could be named"
+        names = summary.get("pads_not_judged") or []
+        pads = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") or "none that could be named"
         return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
                                   f"no pad was judged for holes, among them: {pads}"], **shown)
     if status not in states:
