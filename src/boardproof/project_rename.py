@@ -236,7 +236,6 @@ def _make_plan(path: Any, new_name: Any) -> _Plan:
     if tree.problems:
         raise _refuse("sheet_tree_incomplete", "the sheet tree could not be read completely: " + "; ".join(tree.problems) + "; nothing was written",
                       sheet_problems=list(tree.problems))
-    sheet_authoring.require_checkable(tree)  # before anything is saved into a copy (issue 829)
     plan.sheets = [tree.rel(f) for f in tree.files]
     if twins := [s for s in plan.subs if Path(s).name.casefold() == (old + ".kicad_sch").casefold()]:
         raise _refuse("same_named_sheet", f"{', '.join(twins)} has the file name of the root sheet; a board footprint names only the file, so it "
@@ -255,6 +254,7 @@ def _make_plan(path: Any, new_name: Any) -> _Plan:
     _refuse_shared_sheets(tree, project, _search_root(folder))
     write_layer.check_writable(*plan.touched, *plan.results)
     write_layer.check_not_read_only(*plan.touched)
+    sheet_authoring.require_checkable(tree)  # before anything is saved into a copy (issue 829)
     return plan
 
 

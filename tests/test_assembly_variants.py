@@ -499,9 +499,12 @@ def test_parts_a_sheet_or_an_old_variant_keeps_out_of_the_bom_are_read_back(root
 
 def test_sheets_that_cannot_be_copied_leave_dnp_not_checked_and_restore_every_file(root, monkeypatch):
     before = rename_fixture.snapshot(root)
+    real = av.sheet_tree.copy_as_kicad_reads
 
-    def refuse(*_a):
-        raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+    def refuse(sheet, folder, *a):
+        if folder.name == "as-read":  # the BOM copy of the read-back; the question before the write copies too (issue 829)
+            raise av.sheet_tree.SheetsNotWhole("a sheet climbs above the top folder")
+        return real(sheet, folder, *a)
 
     monkeypatch.setattr(av.sheet_tree, "copy_as_kicad_reads", refuse)
     got = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])
