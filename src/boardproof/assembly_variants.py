@@ -506,22 +506,46 @@ def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, 
 
 def _refuse_further_parts(tree: Any, spec: list[dict]) -> None:
     """Variants are written into the root's tree only. A requested reference that a further top-level sheet holds too is refused
-    by that reason, not as ``symbol_not_found`` or half written (issue 843)."""
+    by that reason, not as ``symbol_not_found`` or half written (issue 843). Where the further sheets are not read as KiCad reads
+    them, every reference their files state counts."""
+    asked = {s["reference"] for v in spec for s in v["symbols"]}
     project = whole_sheets.read_project(tree)
     if project.not_read:
-        raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; a requested part could be on one of them; "
-                                  "nothing was written")
-    if not project.read:
+        try:
+            found = sorted((ref, sheet) for ref, sheet in _stated_on_further_sheets(tree) if ref in asked)
+        except Exception as exc:  # noqa: BLE001 - what cannot be read could hold the part
+            raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; a requested part could be on one of them "
+                                      f"({exc}); nothing was written") from exc
+    elif project.read:
+        here = {path for _file, path in tree.uses}
+        found = sorted({(r["ref"], r["sheet"]) for r in sheet_tree.placed_instances(project.tree, tree.root.stem)
+                        if r["ref"] in asked and r["path"] not in here})
+    else:
         return
-    here = {path for _file, path in tree.uses}
-    asked = {s["reference"] for v in spec for s in v["symbols"]}
-    found = sorted({(r["ref"], r["sheet"]) for r in sheet_tree.placed_instances(project.tree, tree.root.stem)
-                    if r["ref"] in asked and r["path"] not in here})
     if found:
         raise SheetAuthoringError(
             "part_on_further_sheet", "placed below a further top-level sheet of the project: "
             + ", ".join(f"{ref} on {sheet}" for ref, sheet in found) + "; variants are written for parts of the root sheet's tree only "
             "(set these in KiCad instead); nothing was written", parts=[{"reference": ref, "sheet": sheet} for ref, sheet in found])
+
+
+def _stated_on_further_sheets(tree: Any) -> set[tuple[str, str]]:
+    """(reference, sheet) of every reference text a sheet file below a further top-level sheet states; of a file the root's
+    tree holds too, only those of instance paths that are not the root's. Raises where a sheet cannot be read."""
+    here = {path for _file, path in tree.uses}
+    out: set[tuple[str, str]] = set()
+    for top in whole_sheets.further_top_sheets(tree.root):
+        other = sheet_tree.walk(top)
+        if not top.is_file() or other.problems:
+            raise ValueError(f"{top.name}: " + ("; ".join(other.problems) or "there is no such file"))
+        for file in other.files:
+            shared = file in tree.files
+            for symbol in _kids(sheet_tree.parsed_sheet(other, file), "symbol"):
+                refs = [] if shared else [v for n, v, _ in map(sheet_tree.property_parts, _kids(symbol, "property")) if n == "Reference"]
+                refs += [r.get_string(0) for i in _kids(symbol, "instances") for p in _kids(i, "project") for path in _kids(p, "path")
+                         if not (shared and path.get_string(0) in here) for r in _kids(path, "reference")]
+                out.update((ref, other.rel(file)) for ref in refs)
+    return out
 
 
 def _out_of_bom(node: SExp, use: SExp | None, variant: str) -> bool:

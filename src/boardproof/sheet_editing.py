@@ -1315,11 +1315,10 @@ def _expected_verify(new: SExp):
     return verify
 
 
-def _tree_for(path: Path, root_sch: str | None, further: bool = False) -> tuple[sheet_tree.SheetTree, str]:
+def _tree_for(path: Path, root_sch: str | None) -> tuple[sheet_tree.SheetTree, str]:
     """The sheet tree to check connectivity in: the project's, or the sheet alone when it is no
     part of one (a new sheet no sheet symbol points at yet, or no project root is found for it).
-    The second value is "" for the project, else why the sheet is checked alone (truthy).
-    ``further``: a sheet of a further top-level sheet's tree belongs to the project of ``root_sch`` too (issue 843)."""
+    The second value is "" for the project, else why the sheet is checked alone (truthy)."""
     try:
         root = sheet_authoring.find_root(path, root_sch)
     except SheetAuthoringError as exc:
@@ -1331,24 +1330,35 @@ def _tree_for(path: Path, root_sch: str | None, further: bool = False) -> tuple[
     if path.resolve() in {f.resolve() for f in tree.files}:
         return tree, ""
     if root_sch:
-        unread = ""
-        if further:
-            project = whole_sheets.read_project(tree)
-            if path.resolve() in {f.resolve() for f in project.tree.files}:
-                if project.not_read:  # a part of an item could be on one that is not read
-                    raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; nothing was written", **tree.report())
-                return project.tree, ""
-            unread = f"; {project.unread_reason}" if project.not_read else ""
-        raise SheetAuthoringError("parent_not_in_tree", f"{path.name} is not reached from the root sheet {Path(root_sch).name}{unread}",
-                                  **tree.report())
+        raise SheetAuthoringError("parent_not_in_tree", f"{path.name} is not reached from the root sheet {Path(root_sch).name}", **tree.report())
     return sheet_authoring._require_tree(path), f"{path.name} is not reached from the project root {root.name}"
 
 
+def _tree_for_properties(path: Path, root_sch: str | None) -> tuple[sheet_tree.SheetTree, str]:
+    """``_tree_for`` of set_properties: a sheet of a further top-level sheet's tree belongs to the project of ``root_sch`` too
+    (issue 843)."""
+    try:
+        return _tree_for(path, root_sch)
+    except SheetAuthoringError as exc:
+        if not root_sch or exc.code != "parent_not_in_tree":
+            raise
+        tree = sheet_authoring._require_tree(sheet_authoring.find_root(path, root_sch))
+        project = whole_sheets.read_project(tree)
+        if path.resolve() not in {f.resolve() for f in project.tree.files}:
+            if not project.not_read:
+                raise
+            raise SheetAuthoringError("parent_not_in_tree", f"{path.name} is not reached from the root sheet {Path(root_sch).name}; "
+                                      f"{project.unread_reason}", **tree.report()) from exc
+        if project.not_read:  # a part of an item could be on one that is not read
+            raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; nothing was written", **tree.report()) from exc
+        return project.tree, ""
+
+
 def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: bool, dry_run: bool,
-        further: bool = False) -> dict[str, Any]:
+        tree_for=_tree_for) -> dict[str, Any]:
     """The shared pipeline; ``mutate(Sheet, new_root)`` changes the tree and returns an ``Outcome``."""
     try:
-        return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, further)
+        return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, tree_for)
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
     except write_layer.WriteLayerError as exc:
@@ -1359,14 +1369,14 @@ def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: b
         return sheet_authoring.kicad_cli_refusal(exc, path)
 
 
-def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, further: bool) -> dict[str, Any]:
+def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, tree_for) -> dict[str, Any]:
     if not path.is_file():
         raise SheetAuthoringError("file_not_found", f"sheet not found: {path}")
     if not isinstance(allow, bool) or not isinstance(dry_run, bool):
         raise SheetAuthoringError("invalid_spec", "allow_connectivity_change and dry_run must be true or false")
     if not dry_run:
         write_layer.check_writable(path)
-    tree, standalone = _tree_for(path, root_sch, further)
+    tree, standalone = tree_for(path, root_sch)
     write_layer.check_not_linked(path, tree.named(path))  # before the staged checks, which would fail on a link without naming it (issue 811)
     original = write_layer.load(path)
     new = write_layer.load(path)
@@ -3252,7 +3262,7 @@ def _part_of(sheet: Sheet, nodes: list[SExp], by_uuid: bool, where: str) -> list
     return sorted(group, key=_unit)
 
 
-def _part_index(path: str, root_sch: str | None, standalone: bool) -> tuple[dict | None, str | None]:
+def _part_index(path: str, root_sch: str | None, standalone: bool, tree_for=_tree_for) -> tuple[dict | None, str | None]:
     """The symbols on the other sheets of the project of ``path``, keyed by ``(reference, lib identity)``, read once per call.
 
     KiCad reads the fields of a part from one unit's copy wherever the units sit in the tree, so a part with a
@@ -3266,7 +3276,7 @@ def _part_index(path: str, root_sch: str | None, standalone: bool) -> tuple[dict
     if root_sch:
         if standalone:
             raise SheetAuthoringError("invalid_spec", "standalone and root_sch exclude each other: with a root sheet the units on the other sheets are looked for")
-        tree, _alone = _tree_for(Path(path), root_sch, further=True)  # only set_properties gets this far with such a sheet
+        tree, _alone = tree_for(Path(path), root_sch)
     else:
         found = sheet_authoring.discover_projects(Path(path))
         if len(found["contains"]) == 1 and (standalone or not found["unreadable"]):
@@ -3495,7 +3505,7 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
             raise SheetAuthoringError("invalid_spec", "standalone must be true or false")
         if not isinstance(detail, bool):
             raise SheetAuthoringError("invalid_spec", "detail must be true or false")
-        part_index, standalone_note = _part_index(path, root_sch, standalone)  # once per call, not per item
+        part_index, standalone_note = _part_index(path, root_sch, standalone, _tree_for_properties)  # once per call, not per item
         records = _instance_records(sheet, path)
         outcome = Outcome()
         taken: set[int] = set()
@@ -3616,7 +3626,7 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
             outcome.report["note"] = " ".join(dict.fromkeys(notes))
         return outcome
 
-    result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run, further=True)
+    result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run, tree_for=_tree_for_properties)
     if result.get("ok") and dry_run:
         result["would_update"] = result.pop("updated")
     if result.get("ok") and not detail:

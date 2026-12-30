@@ -190,3 +190,10 @@ def test_a_list_that_names_the_one_root_changes_no_answer(mcp, root):
     write_layer.save_project(data, project)
     assert ask() == listed
     assert not any("top_level_sheets" in answer for answer in listed)
+
+
+def test_variants_are_refused_when_an_unread_sheet_states_the_reference(mcp, root):
+    _list(root, "demo.kicad_sch", "top2.kicad_sch", stated=str(uuid.uuid4()))
+    answer = _propose(mcp, root)
+    assert answer["code"] == "part_on_further_sheet" and "top2.kicad_sch" in answer["reason"], answer
+    assert "revision_token" in _propose(mcp, root, "R800")
