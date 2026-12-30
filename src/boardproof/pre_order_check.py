@@ -55,7 +55,7 @@ from boardproof.owner_report import Said
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
 ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
          "revision_marking", "order_files", "order_files_match")
-MAY_NOT_APPLY = ("schematic_check", "decoupling_distance", "order_files_match")
+MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
 NOT_RUN = "not yet: the check did not run"
@@ -63,6 +63,8 @@ _NOT_GIVEN = "not_given"  # a reason: the item is incomplete only because nothin
 _ASSEMBLY = "assembly"  # a warning the tool knows to stand against an assembly order only (a bare board needs no parts)
 _CHANGE = "change"  # a warning the tool knows to need another setting
 _LOOSER_EDGE = "looser_edge"
+_JUDGE = "judge"  # a reason that stands against no order by itself: a person judges it
+_OPEN = "open"  # a warning that does stand against the order
 NOT_CHECKED = (
     Said("the board's other rules against the fab's limits: pcb_check_manufacturability",
          owner="the board's other rules against the fab's limits"),
@@ -115,7 +117,9 @@ def _order(items: dict[str, dict], verdict: Any) -> str:
             continue
         if state == "incomplete" and reasons and all(getattr(r, "kind", None) == _NOT_GIVEN for r in reasons):
             unlooked.append(name)
-        elif state != "warnings":  # findings, incomplete and every unknown state
+        elif state == "incomplete" and reasons and all(getattr(r, "kind", None) == _JUDGE for r in reasons):
+            judge.append(name)
+        elif state != "warnings" or _OPEN in kinds:  # findings, incomplete and every unknown state
             open_.append(name + (" (the project allows copper closer to the edge than the fab)" if _LOOSER_EDGE in kinds else ""))
         elif _CHANGE in kinds:
             change.append(name)
@@ -248,7 +252,8 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
                    **listing("erc_errors", errors, detail))
 
 
-def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None) -> dict[str, Any]:
+def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None,
+                  declared: str | None = None) -> dict[str, Any]:
     layers, copper, config = choice()
     every = detail or _RAN.get() is not None  # formatted twice: run with every item, cut here as the check cuts them
     result = _once("vias_in_pads", lambda: pad_vias.check_vias_in_pads(
@@ -259,6 +264,10 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
     states = {"none_found": "no_findings", "findings_accepted": "warnings", "findings": "findings"}
     if status == "incomplete" and summary.get("no_smd_pad") is True and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
         return _item("not_applicable", ["the board has no SMD pad to judge"], **shown)
+    if declared and status == "incomplete" and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
+        pads = ", ".join(summary.get("pads_not_judged") or []) or "none that could be named"
+        return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                  f"no pad was judged for holes, among them: {pads}"], **shown)
     if status not in states:
         why = result.get("reason") or ", ".join(summary.get("coverage_gaps") or []) or f"status {status!r}"
         said = result.get("reason") or _gaps(summary.get("coverage_gaps")) or "no result"
@@ -600,7 +609,7 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
         missing = "" if board.find_children("title_block") else (
             "; the board has no title block: propose_board_title_block and confirm_board_title_block (placement toolset) set one")
         return _item("incomplete", [Said("the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing, owner="the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it",
-                                  kind=None if root.is_file() and title_block.read_fields(write_layer.load(root), root.name).get("rev", "").strip()
+                                  kind=_JUDGE if root.is_file() and title_block.read_fields(write_layer.load(root), root.name).get("rev", "").strip()
                                   else _NOT_GIVEN)],
                      revision=None)
     if _VARIABLE.search(stated):
@@ -632,7 +641,8 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     if root.is_file():
         sheet = _expand(title_block.read_fields(write_layer.load(root), root.name).get("rev", ""), variables).strip()
         if normal_revision(sheet) != revision:
-            parts.append(("warnings", f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}"))
+            parts.append(("warnings", Said(f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}",
+                                           kind=_OPEN if sheet else None)))
 
     other: dict[str, list[str]] = {}
     undecided: dict[str, list[str]] = {}
@@ -1209,7 +1219,7 @@ def run_pre_order_check(
             return {
                 "board_gate": gate_item,
                 "schematic_check": step("schematic_check", _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board)))),
-                "vias_in_pads": step("vias_in_pads", _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board))),
+                "vias_in_pads": step("vias_in_pads", _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board, declared.get("vias_in_pads")))),
                 "bom_fields": step("bom_fields", _guarded(lambda: _bom_fields(pcb, root, export, detail, board))),
                 "silkscreen_minimums": step("silkscreen_minimums", _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board))),
                 "decoupling_distance": step("decoupling_distance", _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board))),

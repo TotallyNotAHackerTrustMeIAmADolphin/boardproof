@@ -1127,13 +1127,18 @@ def test_an_edge_rule_of_zero_says_that_the_project_allows_it(tmp_path, stubbed)
     assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in _run(pcb, tmp_path / "order")["order"]
 
 
-@pytest.mark.parametrize(("sheet_rev", "unlooked"), [("", True), ("1.4", False)])
-def test_a_revision_only_the_root_sheet_states_is_not_nothing_given(tmp_path, stubbed, sheet_rev, unlooked):
+@pytest.mark.parametrize(("board_rev", "sheet_rev", "said"), [
+    ("", "", "no blocker found; not looked at: r (no yes: see not_checked)"),
+    ("", "1.4", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+    ("1.5", "1.4", "not yet: open: r"),
+    ("1.4", "", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+])
+def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, said):
     pcb = _project(tmp_path)
-    _title(pcb, "")
+    _title(pcb, board_rev)
     _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
     item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
-    assert poc._order({"r": item}, "PASS") == ("no blocker found; not looked at: r (no yes: see not_checked)" if unlooked else "not yet: open: r")
+    assert poc._order({"r": item}, "PASS") == said, item
 
 
 @pytest.mark.parametrize(("skipped", "unrecognised", "state"), [([], [], "warnings"), (["C1"], [], "incomplete"), ([], ["VX"], "incomplete")])
@@ -1147,3 +1152,24 @@ def test_a_declaration_over_unclassed_nets_is_a_warning_that_names_them(tmp_path
     if state == "warnings":
         assert "/RAIL_A" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
         assert poc._order({"d": item}, "PASS") == "no blocker found; judge the warnings of: d (no yes: see not_checked)"
+
+
+@pytest.mark.parametrize(("declared", "gaps", "state"), [
+    ("pin in paste", ["nothing_checked"], "warnings"),
+    (None, ["nothing_checked"], "incomplete"),
+    ("pin in paste", ["nothing_checked", "unmeasured"], "incomplete"),
+])
+def test_a_declaration_settles_vias_in_pads_only_when_nothing_could_be_checked(tmp_path, monkeypatch, declared, gaps, state):
+    from boardproof import pad_vias
+
+    summary = {"coverage_gaps": gaps, "pads_not_judged": ["J1.1", "Q1.9"]}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
+    item = poc._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False, None, declared)
+    assert item["state"] == state, item
+    if state == "warnings":
+        assert "J1.1, Q1.9" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
+
+
+def test_the_call_takes_a_declaration_for_vias_in_pads(tmp_path, stubbed):
+    result = _run(_project(tmp_path), tmp_path / "order", not_applicable={"vias_in_pads": "looked at"})
+    assert result["status"] != "refused", result

@@ -462,6 +462,7 @@ def check_vias_in_pads(
     gaps: Counter = Counter()
     bare_large: list[str] = []
     marked_total = unopened = 0
+    closed_pads: set[str] = set()
     used: set[int] = set()
     for piece in pieces:
         side, copper = piece["side"], piece["copper"]
@@ -470,6 +471,7 @@ def check_vias_in_pads(
         mask_here, paste_here = openings[mask_layer].touching(copper), openings[paste_layer].touching(copper)
         if not mask_here and not paste_here:  # nothing is soldered here: a heat spreader patch under the mask
             unopened += 1
+            closed_pads.add(piece["pad"])
             continue
         opening_here = unary_union([*mask_here, *paste_here])
         reach = unary_union([copper, opening_here.buffer(MIN_COVER_MM)])
@@ -624,6 +626,9 @@ def check_vias_in_pads(
     # nothing at all that could be an SMD pad: not one that was read, not one whose copper could not be (issue 842)
     pasted = any(openings[paste].parts for _cu, _mask, paste in _SIDES.values())  # paste solders something, pad or not
     no_smd = {} if board["pieces"] or board["unread_copper"] or unmeasured or pasted else {"no_smd_pad": True}
+    if "nothing_checked" in gaps and not no_smd:  # named, for a person who looks instead (issue 842)
+        pasted_pins = {h.owner for h in holes if h.owner and h.own_paste}
+        no_smd = {"pads_not_judged": sorted(closed_pads | pasted_pins | {u["item"] for u in board["unread_copper"]})}
     return {
         "status": status,
         "summary": {

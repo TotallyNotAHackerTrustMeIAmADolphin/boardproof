@@ -652,7 +652,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "says what stands against ordering (not yet: ...) or that nothing was found; it is never a yes. Report every item that is not "
             "no_findings with its reasons. no_findings is not a full fab check; the answer's not_checked names what was not looked at: "
             + "; ".join(pre_order_check.NOT_CHECKED) + ". not_applicable ({item: reason}) can leave out only "
-            "schematic_check, decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it (decoupling_distance with shared nets it cannot class: warnings). "
+            "schematic_check, vias_in_pads (only where no pad could be checked), decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it (decoupling_distance with shared nets it cannot class: warnings). "
             "parity not_applicable is a warning of its own, and incomplete when schematic_path names a schematic. "
             "layer_count defaults to the board's own; config_id names a manufacturer rule set, as in "
             "get_manufacturer_design_rules (required for eurocircuits). Without detail=true long lists are cut, each with its count; "

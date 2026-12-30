@@ -559,3 +559,12 @@ def test_what_could_not_be_read_is_never_no_smd_pad(tmp_path: Path, monkeypatch,
     monkeypatch.setattr(pad_vias, "_read", with_a_gap)
     report = check(pcb)
     assert "no_smd_pad" not in report["summary"], report
+
+
+@pytest.mark.parametrize(("pads", "named"), [
+    ((hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"'),), ["J1.9"]),  # pin in paste
+    ((ep(layers='"F.Cu"'),), ["J1.9"]),  # SMD copper without an opening
+])
+def test_pads_that_nothing_judged_are_named(tmp_path: Path, pads, named) -> None:
+    report = check(board(tmp_path, part("J1", *pads)))
+    assert report["summary"]["coverage_gaps"] == ["nothing_checked"] and report["summary"]["pads_not_judged"] == named, report
