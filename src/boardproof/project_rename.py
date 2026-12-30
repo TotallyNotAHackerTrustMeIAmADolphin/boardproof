@@ -236,6 +236,7 @@ def _make_plan(path: Any, new_name: Any) -> _Plan:
     if tree.problems:
         raise _refuse("sheet_tree_incomplete", "the sheet tree could not be read completely: " + "; ".join(tree.problems) + "; nothing was written",
                       sheet_problems=list(tree.problems))
+    sheet_authoring.require_checkable(tree)  # before anything is saved into a copy (issue 829)
     plan.sheets = [tree.rel(f) for f in tree.files]
     if twins := [s for s in plan.subs if Path(s).name.casefold() == (old + ".kicad_sch").casefold()]:
         raise _refuse("same_named_sheet", f"{', '.join(twins)} has the file name of the root sheet; a board footprint names only the file, so it "
@@ -611,6 +612,9 @@ def _answer(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return call()
     except SheetAuthoringError as exc:
         return {"written": False, **sheet_authoring.refusal(exc)}
+    except kicad_cli.SheetsNotWholeError as exc:  # kicad-cli did not run: its own code and text (issue 829)
+        return {"status": "incomplete", "ok": False, "written": False, "code": "sheet_tree_incomplete",
+                "reason": f"the rename is not proven and nothing was written: {exc}"}
     except kicad_cli.KicadCliError as exc:
         return {"status": "incomplete", "ok": False, "written": False, "code": "kicad_cli_failed",
                 "reason": f"kicad-cli failed, so the rename is not proven and nothing was written: {exc}"}

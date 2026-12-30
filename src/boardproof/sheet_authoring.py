@@ -630,6 +630,20 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     return scratch / tree.rel(tree.root)
 
 
+def require_checkable(tree: sheet_tree.SheetTree) -> None:
+    """Refuse, by the sheet's name, a project on which a checked write would be refused for a sheet (issue 829): the scratch
+    copy cannot hold every sheet, or kicad-cli would leave one out. A proposal asks it where its confirm asks it, so the two
+    refuse the same."""
+    from boardproof import kicad_cli
+
+    with tempfile.TemporaryDirectory(prefix="boardproof-checkable-") as tmp:
+        _copy_project(tree, [], Path(tmp) / "p")  # thrown away: only its refusal is asked for
+    try:
+        kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
+    except kicad_cli.SheetsNotWholeError as exc:
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{exc}; nothing was written", **tree.report()) from exc
+
+
 def _save_in_copy(tree: sheet_tree.SheetTree, scratch: Path, file: Path, node: SExp) -> None:
     """Save ``node`` as ``file`` into the copy ``scratch`` of ``tree``, under every name the copy holds it by."""
     for name in tree.copy_names(file):

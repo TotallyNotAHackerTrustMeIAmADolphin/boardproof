@@ -21,6 +21,7 @@ the result back through ``kicad-cli sch export bom --variant``, for DNP and a pa
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import shutil
@@ -493,12 +494,34 @@ def _new_registry(registry: list[dict], spec: list[dict]) -> list[dict]:
 
 def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, Any, Path, dict, dict[int, set[str]], list[dict], list[dict]]:
     root_file, tree, pro = _resolve(sch_path, root_sch)
+    sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
     registry = _registry(pro)
     scan = _scan(tree, root_file)
     found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)} | _sheet_variant_names(tree, root_file)
     _check_names(spec, registry, found)
     changed, plan = _apply(scan, spec)
+    _refuse_unread_top_sheets(root_file, tree, scan, spec)
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
+
+
+def _refuse_unread_top_sheets(root_file: Path, tree: Any, scan: dict, spec: list[dict]) -> None:
+    """The read-back takes DNP, and the values of a part kept out of the BOM, from the copy of ``_bom_copy``, which holds no
+    further top-level sheet: what would be refused after the write is refused before it (issue 829)."""
+    named = [s for v in spec for s in v["symbols"]]
+    kept_out = any(_all_in_bom(copy.deepcopy(node)) for s in named for _f, _root, node, _p in scan.get(s["reference"], [])) or any(
+        _all_in_bom(copy.deepcopy(sheet)) for f in tree.files for sheet in _kids(sheet_tree.parsed_sheet(tree, f), "sheet"))
+    if kept_out or any("dnp" in s for s in named):
+        _further_tops_refused(root_file)
+
+
+def _further_tops_refused(root_file: Path) -> None:
+    try:
+        tops = whole_sheets.further_top_sheets(root_file)
+    except ValueError as exc:
+        raise SheetAuthoringError("sheet_tree_incomplete", str(exc)) from exc
+    if tops:  # the copy of ``_bom_copy`` holds the root's tree only (issue 821)
+        raise SheetAuthoringError("sheet_tree_incomplete", "DNP and parts kept out of the BOM are not checked: the project file names further "
+                                  f"top-level sheets ({', '.join(t.name for t in tops)}), which the copy for kicad-cli's BOM does not hold")
 
 
 @checkpoint.reads_before_issue
@@ -532,6 +555,8 @@ def _bom(root_file: Path, variant: str | None, fields: list[str], scratch: Path,
     try:
         with kicad_cli.whole_sheets_first(root_file):
             proc = kicad_cli._run(args, timeout=300)
+    except kicad_cli.SheetsNotWholeError as exc:  # its own code and text (issue 829): kicad-cli did not run
+        raise SheetAuthoringError("sheet_tree_incomplete", f"DNP and parts kept out of the BOM are not checked: {exc}") from exc
     except kicad_cli.KicadCliError as exc:  # a refusal, not an unexpected error (issue 821)
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} did not run, so DNP and parts "
                                   f"kept out of the BOM are not checked: {exc}") from exc
@@ -566,13 +591,7 @@ def _bom_copy(root_file: Path, scratch: Path) -> tuple[Path, dict[str, str]]:
     a part out of the BOM there, and every placed symbol instance has a reference of its own: KiCad makes one row of all units of a
     reference, and ``--exclude-dnp`` keeps that row while any of them is fitted. The project is not written."""
     folder = scratch / "as-read"
-    try:
-        tops = whole_sheets.further_top_sheets(root_file)
-    except ValueError as exc:
-        raise SheetAuthoringError("sheet_tree_incomplete", str(exc)) from exc
-    if tops:  # the copy below holds the root's tree only (issue 821)
-        raise SheetAuthoringError("sheet_tree_incomplete", "DNP and parts kept out of the BOM are not checked: the project file names further "
-                                  f"top-level sheets ({', '.join(t.name for t in tops)}), which the copy for kicad-cli's BOM does not hold")
+    _further_tops_refused(root_file)
     try:
         copy_root, _tree = sheet_tree.copy_as_kicad_reads(root_file, folder)
     except sheet_tree.SheetsNotWhole as exc:

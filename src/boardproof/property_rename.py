@@ -77,6 +77,7 @@ def _rename(root: Any, old: str, new: str) -> tuple[list[dict], list[dict]]:
 
 def _plan(sch_path: str, old: str, new: str, root_sch: str | None) -> tuple[Any, Any, list[dict]]:
     root_file, tree = field_check._resolve(sch_path, root_sch)
+    sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
     plan, conflicts = [], []
     for path in tree.files:
         done, clash = _rename(write_layer.load(path), old, new)
