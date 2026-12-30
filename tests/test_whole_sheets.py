@@ -1,7 +1,7 @@
 """Issue 821: no check or export answers as if a project were whole when a sheet of it is missing or cannot be read.
 
-kicad-cli 10.0.9 leaves such a sheet out and exits 0 (measured: ERC, netlist, BOM, PDF, SVG), so ``kicad_cli._run``
-asks ``whole_sheets`` before every ``sch erc`` and ``sch export``. The project is KiCad's ``complex_hierarchy`` demo
+kicad-cli 10.0.9 leaves such a sheet out and exits 0 (measured: ERC, netlist, BOM, PDF, SVG), so ``kicad_cli.whole_sheets_first``
+asks ``whole_sheets`` before every ``sch erc`` and ``sch export``, and ``_run`` refuses one that did not ask. The project is KiCad's ``complex_hierarchy`` demo
 (root plus ``ampli_ht.kicad_sch``, used twice).
 """
 from __future__ import annotations
@@ -12,11 +12,12 @@ import os
 import shutil
 from pathlib import Path
 
+import kicad_tools
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import assembly_variants, kicad_cli, project_check, schematic_import, write_layer
-from boardproof.toolsets import diagnostics, verification
+from boardproof import assembly_variants, kicad_cli, project_check, schematic_import, verify_board, write_layer
+from boardproof.toolsets import diagnostics, schematic, verification
 from tests import _kicad_faults
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -188,3 +189,99 @@ def test_who_may_say_it_asked_is_frozen():
         ("toolsets/schematic.py", "_netlist_census"),
         ("verify_board.py", "_netlist_count_problems"),
     ]
+
+
+def _other_top_sheet(root: Path) -> Path:
+    """A further top-level sheet of the project, a whole copy of the child."""
+    _top_sheets(root, root.name, "other.kicad_sch")
+    other = root.parent / "other.kicad_sch"
+    shutil.copyfile(root.parent / CHILD, other)
+    return other
+
+
+@pytest.mark.parametrize("broken", [_unknown_token, _missing])
+def test_connectivity_and_annotation_ask_although_the_library_runs_kicad_cli(root, tmp_path, monkeypatch, broken):
+    """``kicad_tools`` exports the netlist itself, past our wrappers."""
+    monkeypatch.setenv("BOARDPROOF_BACKUP_DIR", str(tmp_path / "backups"))
+    other = _other_top_sheet(root)
+    broken(other)
+    before = {p: p.read_bytes() for p in root.parent.glob("*.kicad_sch")}
+    tools = _tools(schematic)
+    for name in ("check_connectivity", "fix_annotation"):
+        result = tools[name](str(root))
+        assert result["status"] == "incomplete" and "other.kicad_sch" in result["reason"], (name, result)
+    project = project_check.check_project(str(root), None, ["connectivity"], schematic._connectivity_of)
+    assert project["status"] == "incomplete" and "other.kicad_sch" in project["checks_not_run"]["connectivity"], project
+    assert not (tmp_path / "backups").exists()
+    assert {p: p.read_bytes() for p in root.parent.glob("*.kicad_sch")} == before
+
+
+def test_check_project_runs_no_erc_when_more_than_a_missing_sheet_is_wrong(root):
+    other = _other_top_sheet(root)
+    _unknown_token(other)
+    _missing(root.parent / CHILD)
+    result = project_check.check_project(str(root), None, ["erc"], lambda _: {"status": "ok"})
+    assert "erc" in result["checks_not_run"] and "erc_violations" not in result["totals"], result
+
+
+def test_the_gates_netlist_guard_names_a_missing_top_level_sheet(root):
+    """The guard exports the netlist without the question of ``_run``, so it has to report the answer itself."""
+    _top_sheets(root, root.name, "other.kicad_sch")
+    assert any("other.kicad_sch" in p for p in verify_board._netlist_count_problems(root))
+
+
+# --- kicad_tools runs kicad-cli itself: every import of it is judged -----------------------------------------------
+
+# The modules of kicad_tools that build a ``sch erc`` or ``sch export`` command of their own.
+LIBRARY_RUNS_KICAD_CLI = {
+    "audit/auditor.py", "cli/export_netlist.py", "cli/readiness_cmd.py", "cli/runner.py", "cli/sch_validate.py",
+    "mcp/tools/screenshot.py", "operations/netlist.py", "report/figures.py",
+}
+# Every name src/boardproof imports from kicad_tools. ASKS: a call of it can run kicad-cli on a schematic, and the
+# tool asks ``require_whole_sheets`` first. The others only read, parse or write files given to them.
+ASKS = {"analyze_schematic", "run_fix_annotation", "sch_fix_annotation"}
+NO_SCHEMATIC_RUN = {
+    "AssemblyConfig", "AssemblyPackage", "BOMItem", "ConnectionIssue", "DesignRules", "Footprint", "GerberConfig",
+    "GerberExporter", "KICAD_SCH_FORMAT_VERSION", "MANUFACTURER_PRESETS", "Netlist", "PCB", "PlacementData",
+    "PnPExportConfig", "SExp", "Schematic", "SymbolDef", "_collect_schematic_files", "backfill_footprints_from_pcb",
+    "create_minimal_project", "expand_kicad_vars", "generators", "get_bom_formatter", "get_pnp_formatter",
+    "parse_file", "parse_json_report", "parse_string", "project_file",
+}
+
+
+def test_the_library_modules_that_run_kicad_cli_on_a_schematic_are_frozen():
+    library = Path(kicad_tools.__file__).parent
+    found = set()
+    for path in library.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.List, ast.Tuple)):
+                words = [getattr(e, "value", None) for e in node.elts]
+                if any(a == "sch" and b in ("erc", "export") for a, b in zip(words, words[1:], strict=False)):
+                    found.add(path.relative_to(library).as_posix())
+    assert found == LIBRARY_RUNS_KICAD_CLI
+
+
+def test_every_import_of_kicad_tools_is_judged():
+    """A new name is added to one of the two sets above, for the reviewer. ``Netlist`` is only loaded from a file,
+    and ``Schematic`` has a ``run_erc`` of its own, which the next test keeps unused."""
+    package = Path(kicad_cli.__file__).parent
+    found: set[str] = set()
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "kicad_tools":
+                found |= {a.name for a in node.names}
+            elif isinstance(node, ast.Import):
+                found |= {a.name for a in node.names if a.name.split(".")[0] == "kicad_tools"}
+    assert found == ASKS | NO_SCHEMATIC_RUN
+
+
+def test_no_call_runs_the_librarys_own_erc():
+    package = Path(kicad_cli.__file__).parent
+    calls = [
+        f"{path.name}:{node.lineno}"
+        for path in package.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run_erc"
+        and not (isinstance(node.func.value, ast.Name) and node.func.value.id == "kicad_cli")
+    ]
+    assert calls == []

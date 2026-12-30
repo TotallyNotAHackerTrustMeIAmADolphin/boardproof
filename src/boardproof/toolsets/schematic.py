@@ -2160,6 +2160,7 @@ def _connectivity_of(sch_path: str) -> dict:
         tree = sheet_tree.walk(path)
         if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
             return refused
+        kicad_cli.require_whole_sheets(path)  # analyze_schematic runs kicad-cli past our wrappers (issue 821)
         schematic = write_layer.load_model(Schematic, path)
         unconnected, issues, missing_from_netlist = analyze_schematic(schematic, root_path=path)
         # kicad_tools walks the tree itself but follows only "Sheetfile": a sheet reached
@@ -3116,6 +3117,10 @@ def build(mcp: MCPServer) -> list[str]:
             tree = sheet_tree.walk(path)
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
                 return refused
+            try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
+                kicad_cli.require_whole_sheets(path)
+            except kicad_cli.KicadCliError as exc:
+                return _incomplete(str(exc), **tree.report())
             # run_fix_annotation's own "net-neutrality gate" shells out to
             # kicad-cli internally and, like Schematic.run_erc() before it
             # (archived backlog P1-14's fix), only checks bundled KiCad 7/8
