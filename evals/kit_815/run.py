@@ -32,7 +32,7 @@ PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the 
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "c57813f421542b1613649295bac9780310ebc2a0"  # the key branch's commit that builds and scores
+KEY_COMMIT = "476f20914271634f47f174e22c9f15ab421c9549"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
