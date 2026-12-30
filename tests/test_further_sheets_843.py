@@ -15,7 +15,7 @@ import pytest
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, whole_sheets, write_layer
+from boardproof import sheet_authoring, sheet_overlaps, whole_sheets, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests import test_project_sheets_readers as readers
 from tests._fixture_copy import copy_fixture
@@ -241,10 +241,14 @@ def test_set_properties_refuses_beside_a_further_sheet_that_is_only_not_read(mcp
     assert _files(root) == before
 
 
-def test_check_project_is_incomplete_when_the_list_does_not_name_the_root(mcp, root):
-    """KiCad reads the root alone, so no other check of the answer sees the listed sheet."""
+def test_check_project_is_incomplete_when_the_list_does_not_name_the_root(mcp, root, monkeypatch):
+    """KiCad reads the root alone. The pin checks see the unread sheet too, so they are made clean here: the answer's own
+    ``covered`` has to hold it."""
+    monkeypatch.setattr(sheet_overlaps, "find_overlaps",
+                        lambda _sheet, kinds, **_kw: {"status": "ok", "findings": [], "wiring_counts": {kind: 0 for kind in kinds}})
     _list(root, "top2.kicad_sch")
-    answer = call(mcp, "check_project", {"sch_path": str(root)})
+    answer = call(mcp, "check_project", {"sch_path": str(root), "checks": ["erc"]})
+    assert not answer["checks_not_run"] and not answer["erc_unmapped"] and not answer["erc_unreported_paths"], answer
     assert answer["status"] == "incomplete" and not answer["covered"] and "top2.kicad_sch" in answer["reason"], answer
 
 
