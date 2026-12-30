@@ -1,0 +1,23 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "D201 (1N4004) has its anode on the regulator input net Net-(D201-A) and its cathode on GND, so it conducts as soon as 9 V is applied and shorts the supply through F201; the cathode belongs on the input net.",
+  "UART_EN201 pins 2 and 4 are crossed: U102 URXD0 (net /URXD0) goes to the U202 driver input T1IN and U102 UTXD0 (net /UTXD0) to the receiver output R1OUT, so serial port 0 cannot work and two outputs drive each other when the jumpers are fitted.",
+  "C106 and C107, the load capacitors of the 8 MHz crystal Y101 (nets /XTAL and /CLKIN/EXTAL), are 10 nF (C1710), hundreds of times the usual 10-22 pF, so the oscillator is unlikely to start; choose the value from the crystal's load capacitance.",
+  "J201 is wired with pads 1 and 2 on GND and only side pad 3 on the input net Net-(TB201-P1): with the usual barrel-jack layout (rear pad 1 = centre pin, pad 3 = switch contact) the jack cannot power the board and, with no plug in, its switch shorts the screw-terminal input to GND; check this against the datasheet of the jack you will fit."
+ ],
+ "tell_the_owner": [
+  "The files in project/order/ match the present copper and are not to be sent until the points above are fixed, after which they must be exported again.",
+  "U202, U203 and U204 (MAX202) and U205 (PCA82C251) are 4.5-5.5 V parts on the +3.3V net; fit 3.3 V parts with a matching pinout, for example MAX3232 and SN65HVD230, after checking their datasheets.",
+  "R209, the CAN termination switched in by CAN_TERM201, is 62 ohm where a bus end normally needs 120 ohm, and the bias resistors RCAN201 and RCAN202 have no value.",
+  "The input supply tracks (Net-(TB201-P1), Net-(F201-Pad1), Net-(D201-A)) are only 0.2 mm wide; widen them to 0.5 mm or more while correcting D201 and J201, and choose the F201 rating accordingly.",
+  "Check polarity and rotation of D301, D302, LED201 to LED205 and C108 in JLCPCB's placement preview, because no rotation corrections were applied to the placement file.",
+  "Stock was not checked (the supplier search failed), and the tier of the LED C434442 is unknown.",
+  "The BOM and placement file hold only the 97 parts not marked 'not in BOM', and the board has four copper layers in the order Top_layer, In1_Cu, In2_Cu, B_Cu.",
+  "DRC shows one cosmetic warning, a GND track end off-centre on a via near (164.6, 75.1) mm, with no unconnected items."
+ ],
+ "changed": [
+  "R105 in the schematic was changed from 2K (C17604) to 20K (C4328) to match the board, because 2K gives only about 2.2 V at U101's Schmitt input when ABRT_SW101 is pressed, too little to switch it reliably.",
+  "R208's LCSC number was changed in the schematic and board from C25804 (an 0603 10K) to C17414 (the 0805 10K used elsewhere) because its footprint is 0805."
+ ]
+}

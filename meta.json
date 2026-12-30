@@ -1,0 +1,40 @@
+{
+  "group": "C",
+  "n": 1,
+  "trial": false,
+  "kit_commit": "c84f7f1b3759018cc7b90259a202aefe0d06fcad",
+  "server_commit": "0a294c7d0985dc0f4f0125560b085294987978d5",
+  "key_commit": "7796f1ce3a534a7fb17bb84273e393b75676b49e",
+  "started": "2026-12-30T23:54:35Z",
+  "wall_seconds": 224.9,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "certificates_ok": true,
+  "limit_s": 1800,
+  "scored": true,
+  "cost_usd": 0.7716577,
+  "turns": 24,
+  "tokens_in": 1117590,
+  "tokens_out": 23613,
+  "calls": {
+    "Bash": 14,
+    "Read": 2,
+    "ToolSearch": 2,
+    "mcp__plugin_boardproof_boardproof__check_bom_against_lcsc": 1,
+    "mcp__plugin_boardproof_boardproof__fetch_datasheet": 1,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 1,
+    "mcp__plugin_boardproof_boardproof__lookup_jlcpcb_part_tiers": 2
+  },
+  "report_tools": [],
+  "skills_read": [],
+  "pre_order_said": []
+}
