@@ -630,12 +630,20 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     return scratch / tree.rel(tree.root)
 
 
-def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path], taken: set[Path]) -> list[Path]:
+def _file_id(path: Path) -> tuple[int, int]:
+    """One identity for a file, however two walks spell it (a link, or another case on a file system that ignores case)."""
+    found = os.stat(path)
+    return found.st_dev, found.st_ino
+
+
+def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path], counted: set[tuple[int, int]],
+                  taken: set[tuple[int, int]]) -> list[Path]:
     """The sheet files below ``added``, a sheet that is about to get a sheet symbol (issue 825), for the scratch copies.
     Refused, by name, unless all of them are read and lie in the project folder where their names say, with no link on the
     way; refused too when one is in ``above``, the parent and the sheets that hold it (the sheet would contain itself), when
-    one is already a sheet of the project or is in ``taken``, what the call adds otherwise (its ERC violations would count
-    twice in the baseline and hide new ones), and when a symbol in one has instance data (it is not re-attached)."""
+    one is in ``counted``, the sheets the project's census reads, or in ``taken``, what the call adds otherwise (its ERC
+    violations would count twice in the baseline and hide new ones), and when a symbol in one has instance data (it is not
+    re-attached)."""
     below = sheet_tree.walk(added, anywhere=True)  # anywhere: its folder is not the project's; the names are judged here
     rel = tree.rel(added)
 
@@ -661,10 +669,10 @@ def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path], tak
         raise refused(f"it holds {tree.rel(held[0])}, directly or below, so the sheet would contain itself")
     lower = [f for f in below.files if f != added.resolve()]
     for file in lower:
-        if file in tree.files:
+        if _file_id(file) in counted:
             raise refused(f"it holds {tree.rel(file)}, which is already a sheet of this project; a second use of a sheet is not "
                           "checked by this call")
-        if file in taken:
+        if _file_id(file) in taken:
             raise refused(f"it holds {tree.rel(file)}, which another sheet of this call holds or is; a sheet used twice is not "
                           "checked by this call")
         symbols = _children_named(sheet_tree.parsed_sheet(below, file), "symbol")
@@ -895,10 +903,21 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             raise SheetAuthoringError("invalid_spec", f"specs[{i}].name {plan['name']!r} is already used by a sheet in {parent.name}")
     at_parent = [path for file, path in tree.uses if file == parent_key]
     above = {file for file, path in tree.uses if any(use == path or use.startswith(path + "/") for use in at_parent)}
+    # every file the census of the project reads, from the function that builds its copy, so the two cannot differ
+    counted = {_file_id(file) for file, _name in _sheets_to_copy(tree, [])}
+    added: set[tuple[int, int]] = set()
+    for i, plan in enumerate(plans):
+        if _file_id(plan["file"]) in counted:  # none the root reaches, so a further top-level sheet or one below it
+            raise SheetAuthoringError(
+                "sheet_already_referenced", f"{tree.rel(plan['file'])} is already a sheet of this project: a top-level sheet of this "
+                "project, or a sheet below one; nothing was written")
+        if _file_id(plan["file"]) in added:
+            raise SheetAuthoringError("invalid_spec", f"specs[{i}].file is listed twice")
+        added.add(_file_id(plan["file"]))
     lower: dict[Path, list[Path]] = {}
     for p in plans:
-        others = {q["file"] for q in plans if q is not p}.union(*lower.values())
-        lower[p["file"]] = _sheets_below(tree, p["file"], above, others)
+        others = {_file_id(q["file"]) for q in plans if q is not p} | {_file_id(f) for below in lower.values() for f in below}
+        lower[p["file"]] = _sheets_below(tree, p["file"], above, counted, others)
     write_layer.check_writable(parent_key, root, *(p["file"] for p in plans))
     write_layer.check_not_read_only(tree.named(parent_key), *(p["file"] for p in plans))  # the files this writes
 

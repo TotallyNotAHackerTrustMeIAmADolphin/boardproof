@@ -3283,7 +3283,8 @@ def build(mcp: MCPServer) -> list[str]:
         naming the file: a sheet below it does not read, leaves the project folder, is reached
         through a link, holds symbols with instance data (they are not re-attached), is already in
         the project or is shared with another sheet of the call, or the child holds the parent or
-        a sheet above it.
+        a sheet above it. KiCad saves instance data with its symbols, so a child whose sub-sheets
+        hold parts is usually refused.
 
         Before any file is written the change is built on a scratch copy and checked: the sheet
         tree must be whole (no missing file, no unreferenced sheet), every pin must have its label

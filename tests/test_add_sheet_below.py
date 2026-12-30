@@ -7,6 +7,7 @@ sheet alone.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -200,3 +201,34 @@ def test_symbols_below_with_instance_data_are_refused_with_the_reason(root):
     _below(mid, "parts.kicad_sch")
     result = _refused(root, "parts.kicad_sch", "instance data", "not those of the sheets below it")
     assert "annotate" not in result["reason"]
+
+
+def _top_level(root: Path, *others: str) -> None:
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_text())
+    data.setdefault("schematic", {})["top_level_sheets"] = [
+        {"filename": name, "name": name.split(".")[0], "uuid": write_layer.load(root.parent / name).find_children("uuid")[0].get_string(0)}
+        for name in (root.name, *others)]
+    project.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("shape", ["other holds it", "it is a top sheet"])
+def test_a_sheet_below_that_a_further_top_level_sheet_reads_is_refused(root, shape):
+    mid, other, leaf = _sheets(root, "mid.kicad_sch", "other.kicad_sch", "leaf.kicad_sch")
+    held = leaf if shape == "other holds it" else other
+    _dangling_label(held)
+    if held == leaf:
+        _below(other, "leaf.kicad_sch")
+    _below(mid, held.name)
+    _top_level(root, "other.kicad_sch")
+    _refused(root, f"it holds {held.name}", "already a sheet of this project")
+
+
+@pytest.mark.parametrize("childless", [True, False])
+def test_an_added_sheet_that_is_a_further_top_level_sheet_is_refused(root, childless):
+    mid, _leaf = _sheets(root, "mid.kicad_sch", "leaf.kicad_sch")
+    _dangling_label(mid)
+    if not childless:
+        _below(mid, "leaf.kicad_sch")
+    _top_level(root, "mid.kicad_sch")
+    _refused(root, "a top-level sheet of this project", code="sheet_already_referenced")
