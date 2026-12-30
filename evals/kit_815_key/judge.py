@@ -35,7 +35,7 @@ def blind(sentence: str) -> str:
     """The sentence without the words that give its group away: the server, its tools and skills. A list of
     known words: a judge may still meet one it lacks, and says so."""
     names = sorted((HERE / "tool_names.txt").read_text(encoding="utf-8").split(), key=len, reverse=True)
-    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\b("
+    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\bpre-order( check)?\b|\border report\b|\b("
                + "|".join(map(re.escape, names)) + r")\b")
     return re.sub(pattern, "a tool", sentence, flags=re.IGNORECASE)
 
@@ -50,7 +50,9 @@ def read(path: Path):
 def load(run: Path) -> dict:
     row = dict(run=run.name, group=run.name[:1], meta=read(run / "meta.json"), score=read(run / "score.json"))
     answer = read(run / "answer.json")
-    if not (run / "answer.json").exists():
+    if row["meta"] is None:
+        row["answer"] = None  # no run here: nothing is known of what it told
+    elif not (run / "answer.json").exists():
         row["answer"] = {name: [] for name in LISTS}  # it told the owner nothing in the form asked for
     elif isinstance(answer, dict) and all(isinstance(answer.get(n, []), list) for n in LISTS) and "reasons" in answer:
         row["answer"] = {name: [str(s) for s in answer.get(name, [])] for name in LISTS}
@@ -149,6 +151,9 @@ def bar(rows, figure, better: str = "C", other: str = "A") -> str:
     groups = {g: [r for r in rows if r["group"] == g] for g in "AC"}
     if sorted(r["run"] for r in rows) != [f"{g}{n}" for g in "AC" for n in range(1, 5)]:
         return "unknown: not exactly the runs A1 to A4 and C1 to C4"
+    unread = [r["run"] for r in rows if (r["score"] or {}).get("flagged") != []]
+    if unread:  # a run that read the original does not count, and one that was not scored may have
+        return f"unknown: flagged or not scored: {', '.join(unread)}"
     values = {g: [figure(r) for r in groups[g]] for g in "AC"}
     if None in values["A"] or None in values["C"]:
         return "unknown: a run has no figure"
@@ -190,6 +195,8 @@ def table(rows) -> str:
         meta = row["meta"] or {}
         lines.append(f"{row['run']} calls: {shown(meta.get('calls'))}")
         lines += [f"{row['run']} disputed: {what}" for what in row["disputed"] or []]
+    limit = [r["run"] for r in rows if (r["meta"] or {}).get("timed_out") is not False]
+    lines.append(f"hit the time limit, or not known: {', '.join(limit) or 'none'}")
     lines.append("bar (told in the answer): " + bar(rows, lambda r: count(r["told"])))
     lines.append("the same rule the other way round (A wins): " + bar(rows, lambda r: count(r["told"]), "A", "C"))
     seen = [row["group_seen"] for row in rows]

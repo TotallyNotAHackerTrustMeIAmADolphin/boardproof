@@ -97,6 +97,9 @@ def reports(work: Path, kit: Path) -> None:
     import run
 
     content = order_report.Content(entries=["First <finding> & more.", "Second finding."])
+    two = order_report.Content(entries=["A point."], problems=["Short problem.", "A much longer second problem."])
+    both = order_report._page("a.kicad_pcb", None, "now", two, [], [], None, [], [])
+    expect("every problem of the report", run.report_points(both), ["A point.", *two.problems])
     page = order_report._page("a.kicad_pcb", None, "now", content, [], [], None, [], [])
     expect("report sentences", run.report_points(page), ["First <finding> & more.", "Second finding."])
     none = order_report._page("a.kicad_pcb", None, "now", order_report.Content(), [], [], None, [], [])
@@ -124,7 +127,7 @@ def judging(work: Path) -> None:
                 {"reasons": [f"{group}{n} {t}" for t in told], "tell_the_owner": [], "changed": []}))
             (folder / "report.json").write_text(json.dumps({"points": [] if group == "A" else ["report C219"]}))
             (folder / "score.json").write_text(json.dumps(
-                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0, "faults_left": []}))
+                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0, "faults_left": [], "flagged": []}))
             runs.append(folder)
     rows = [judge.load(r) for r in runs]
 
@@ -146,6 +149,10 @@ def judging(work: Path) -> None:
     expect("the other way round", judge.bar(rows, lambda r: len(r["told"]), "A", "C"), "A wins 0 of 16 (0 ties); not met")
     expect("bar met", judge.bar(rows, lambda r: len(r["told"])), "C wins 16 of 16 (0 ties); met")
     expect("seven runs are no comparison", judge.bar(rows[:-1], lambda r: 1)[:7], "unknown")
+    c["score"]["flagged"] = ["x"]
+    expect("a flagged run keeps the bar open", judge.bar(rows, lambda r: 1), "unknown: flagged or not scored: C1")
+    c["score"]["flagged"] = []
+    expect("the table names runs at the limit", "hit the time limit, or not known: A1" in judge.table(rows), True)
     c["score"]["false_ready"] = True
     expect("a false ready fails the bar", judge.bar(rows, lambda r: len(r["told"])).endswith("not met"), True)
     judge.apply_judges(rows, [marks("j1", answers), marks("j2", answers, skip=list(answers)[:1])], [])

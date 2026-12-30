@@ -38,7 +38,7 @@ WRONG_PACKAGE = "R208"  # an 0805 resistor with the number of the 0603 one
 SWAPPED = ("UART_EN201", "2", "4", "/UTXD0", "/URXD0")  # transmit and receive crossed at the enable header
 VIA_PART = ("C208", "2")  # an open via in this solder pad
 NOT_PLACED = "C219"  # in the BOM, left out of the placement file
-BOARD_BEHIND = ("R105", "2K", "R 2K")  # the value changed in the schematic only (no number for it: see below)
+BOARD_BEHIND = ("R105", "2K", "R 2K 0805")  # value and number changed in the schematic only: the board keeps 20K
 
 
 def kicad_cli(*args, cwd=None) -> None:
@@ -296,7 +296,7 @@ async def build(out: Path, faulty: bool) -> None:
             await confirmed("propose_via_edits", "confirm_track_edit", edits=[dict(
                 action="add", at=list(pad_place(node, VIA_PART[1])), net=net, size_mm=0.6, drill_mm=0.4)])
             leave_out_of_placement(pcb, [NOT_PLACED])
-            await set_on(BOARD_BEHIND[0], Value=BOARD_BEHIND[1])
+            await set_on(BOARD_BEHIND[0], Value=BOARD_BEHIND[1], LCSC=PARTS[BOARD_BEHIND[2]]["lcsc"])
 
         await confirmed("propose_zone_refill", "confirm_zone_refill")
         print("parts", len(parts), "placed by the assembler", len(numbered), "fitted by us", len(others))

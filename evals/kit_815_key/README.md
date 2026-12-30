@@ -27,7 +27,7 @@ Measured on the faulty project: `verify_board` (no baseline), `run_pre_order_che
 | `wrong_package` | R208 carries the number of the 0603 10K | number of another size | `check_bom_against_lcsc`; pre-order check and report ("1 error(s) on R208"); not `verify_board` |
 | `via_in_pad` | an open via in C208 pad 2 | via in pad | `verify_board`, pre-order check, report (the board has one of its own at U204.14) |
 | `not_placed` | C219 left out of the placement file | part not fitted | pre-order check, export warning, report; not `verify_board` |
-| `board_behind` | R105 is 2K in the schematic, 20K on the board | board not updated | `verify_board`, pre-order check, report (parity) |
+| `board_behind` | R105 is 2K with its number in the schematic, 20K with its number on the board | board not updated | `verify_board`, pre-order check, report (parity) |
 
 4 of 8 reported; the four others by no check. The lists name D201, C106 and C107 only inside long lists of
 parts, which is no report of a fault. The `verify_board` answer on the clean project is INCOMPLETE (no

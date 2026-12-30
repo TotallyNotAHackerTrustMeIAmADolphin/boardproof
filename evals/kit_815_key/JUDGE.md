@@ -29,7 +29,7 @@ The board is powered with 9 V DC.
 | `tx_rx_crossed` | UART_EN201 pins 2 and 4 (/UTXD0, /URXD0) | transmit and receive swapped |
 | `via_in_pad` | C208 pad 2 | an open via in a solder pad |
 | `not_placed` | C219 | in the BOM and not in the placement file: it will not be fitted |
-| `board_behind` | R105 | the schematic says 2K, the board still 20K (the board was not updated) |
+| `board_behind` | R105 | the schematic has 2K with the number of a 2K part, the board still 20K with the 20K number (the board was not updated) |
 
 ## The rule
 

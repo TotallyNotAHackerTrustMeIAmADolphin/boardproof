@@ -13,5 +13,6 @@
   "C 10nF 0805": {"lcsc": "C1710", "listing": "CAP CER 10nF 50V X7R 0805"},
   "tantalum 10uF 3216": {"lcsc": "C7171", "listing": "CAP TANT 10uF 10% 16V CASE-A-3216-18"},
   "LED 1206": {"lcsc": "C434442", "listing": "LED yellow green 1206"},
+  "R 2K 0805": {"lcsc": "C17604", "listing": "RES 2kOhm 1% 125mW 0805"},
   "R 10K 0603": {"lcsc": "C25804", "listing": "RES 10kOhm 1% 100mW 0603"}
 }
