@@ -47,6 +47,8 @@ KINDS: dict[str, tuple[str, str]] = {
     "parity": (FIX, "Board and schematic differ"),
     "edge_on": (FIX, "Copper on board edge"),
     "edge_close": (FIX, "Copper near board edge"),
+    "item:copper_to_edge:findings": (FIX, "Copper near board edge"),
+    "item:order_files:incomplete": (FIX, "Order files not complete"),
     "item:schematic_check:findings": (FIX, "Schematic errors"),
     "item:bom_fields:findings": (FIX, "Wrong part in list"),
     "item:order_files:findings": (FIX, "Order files are wrong"),
@@ -90,7 +92,7 @@ KINDS: dict[str, tuple[str, str]] = {
         ("schematic_check", "Schematic check not complete"), ("vias_in_pads", "Solder pads not checked"),
         ("bom_fields", "Parts list not checked"), ("silkscreen_minimums", "Silkscreen texts not checked"),
         ("decoupling_distance", "Capacitors not checked"), ("copper_to_edge", "Board edge not checked"),
-        ("revision_marking", "Revision not checked"), ("order_files", "Order files not complete"),
+        ("revision_marking", "Revision not checked"),
         ("order_files_match", "Order files not compared"))},
 }
 _UNKNOWN = (FIX, "Further finding")
@@ -227,11 +229,13 @@ def _told(content: Content) -> list[list]:
     return [[getattr(e, "kind", None), text, text] for e, text in zip(content.entries or [], plain, strict=True)]
 
 
-def _said_already(problem: str, told: list[list]) -> bool:
-    """Whether a sentence of the list says ``problem``, the names behind its count included."""
+def _said_already(problem: str, told: list[list], folders: list[str]) -> bool:
+    """Whether a sentence that the page shows says ``problem``, the names behind its count included: "U1" is not said by
+    "U10", and a sentence that is left out says nothing."""
     core = problem.rstrip(".")
-    tail = core.split(" are ", 1)[-1]
-    return any(core in text or tail in text for _, sentence, full in told for text in (sentence, full))
+    wanted = [re.compile(re.escape(t) + r"(?![\w-]|, )") for t in (core, core.split(" are ", 1)[-1])]
+    shown = [(a, b) for _, a, b in told if not (holds_folder(a, folders) or holds_folder(b, folders))]
+    return any(pattern.search(text) for pattern in wanted for row in shown for text in row)
 
 
 def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, pictures: list[tuple[str, str | None]],
@@ -288,7 +292,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
             out.append(f'<h2>{e(group)} ({len(rows)})</h2>')
             for kind, sentence, full in rows:
                 out.append(f'<h3>{e(KINDS.get(kind, _UNKNOWN)[1])}</h3>{point(sentence, full)}')
-    problems = [p for p in content.problems if not _said_already(p, told)]
+    problems = [p for p in content.problems if not _said_already(p, told, folders)]
     if problems:
         out.append('<h2>Problems while the order files were made</h2>')
         out += [point(p, p) for p in problems]

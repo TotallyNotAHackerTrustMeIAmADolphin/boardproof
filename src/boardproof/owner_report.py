@@ -519,8 +519,8 @@ def _pre_order_entries(graded: dict, items: dict[str, dict], pcb_path: Path, man
             entries.append(Said(f"{title} did not run: {_listed_reasons(item['reasons'])}.",
                                 kind=f"item:{name}:incomplete"))
             continue
-        # copper_to_edge's findings are the two sentences of fab_entries
-        if not did_not_run and (state not in ("findings", "warnings") or meaning is None or name == "copper_to_edge"):
+        # copper_to_edge's findings are the sentences of fab_entries; where those are not made, its own reasons say them
+        if not did_not_run and (state not in ("findings", "warnings") or meaning is None or (name == "copper_to_edge" and fab)):
             continue
         said = _listed_reasons(item["reasons"])
         if did_not_run:

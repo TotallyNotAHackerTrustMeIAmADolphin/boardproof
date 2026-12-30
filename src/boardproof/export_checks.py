@@ -69,7 +69,7 @@ def run(pcb_path: str | Path, output_dir: str | Path, exported: dict[str, Any], 
         return _partial(parts, request, stopped)
     except Exception as exc:  # noqa: BLE001 - said in the report and the answer, never at the cost of the order files
         return _partial({}, {"pcb_path": str(pcb_path), "manufacturer": manufacturer},
-                        f"the checks could not be run ({type(exc).__name__}: {exc})")
+                        f"the checks could not be run ({type(exc).__name__})")
 
 
 def _read_parts(path: Path) -> dict[str, Any]:

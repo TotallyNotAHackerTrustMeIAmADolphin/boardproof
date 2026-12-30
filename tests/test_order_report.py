@@ -19,7 +19,7 @@ from boardproof import pre_order_check as poc
 from boardproof.server import build_server
 from boardproof.toolsets import manufacturing as mf
 from tests import test_pre_order_check
-from tests.test_pre_order_check import _project, _silk, _tree
+from tests.test_pre_order_check import _project, _silk, _title, _tree
 
 stubbed = test_pre_order_check.stubbed  # the fixture: gate and export replaced
 
@@ -303,3 +303,39 @@ def test_what_finished_before_the_limit_is_kept(tmp_path):
     assert said.finished == ["Holes in solder pads"] and "Parts list" in said.unfinished
     assert any("2 holes in pads of U1" in e for e in said.entries)
     assert any("Parts list" in e and "the limit was reached" in e for e in said.entries)
+
+
+def test_a_finding_at_the_board_edge_survives_a_run_that_did_not_finish(tmp_path):
+    finding = {"state": "findings", "reasons": ["2 copper item(s) reach past the board outline"]}
+    said = export_checks._partial({"graded": {}, "copper_to_edge": finding},
+                                  {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"}, "the limit was reached")
+    assert any("reach past the board outline" in e for e in said.entries)
+    assert [row for row in said.told if row[0] == "item:copper_to_edge:findings"]
+
+
+def test_why_the_checks_stopped_holds_no_message_of_an_exception(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_checks, "_worker_command", lambda: [str(tmp_path / "no-such-program")])
+    said = export_checks.run(_project(tmp_path), tmp_path, {}, manufacturer="jlcpcb", schematic_path=None)
+    assert "FileNotFoundError" in said.stopped and str(tmp_path) not in said.stopped
+
+
+def test_the_checks_of_an_export_read_only_the_files_it_names(stubbed, tmp_path):
+    pcb, out = _project(tmp_path), tmp_path / "order"
+    out.mkdir()
+    (out / "bom.csv").write_text("Comment,Designator\n", encoding="utf-8")
+    _title(pcb, "1.0")
+    (out / "stray_v9.9.gtl").write_text("%TF.FileFunction,Copper,L1,Top*%\nD10*\n", encoding="utf-8")
+    result = poc.run_pre_order_check(pcb, out, parity="required", exported={"status": "ok", "bom": str(out / "bom.csv")})
+    assert "the export wrote no Gerber file" in result["items"]["order_files"]["reasons"]
+    assert "9.9" not in result["items"]["revision_marking"]["file_names_with_another_version"]
+
+
+def test_failed_order_files_are_to_be_fixed_and_a_problem_is_dropped_only_when_it_is_said(tmp_path):
+    assert order_report.KINDS["item:order_files:incomplete"][0] == order_report.FIX
+    told = [[None, "3 part(s) are in the BOM: U10", "3 part(s) are in the BOM: U10"],
+            [None, f"Names at {tmp_path}: R1", f"Names at {tmp_path}: R1"]]
+    folders = order_report._known([tmp_path])
+    assert not order_report._said_already("1 part(s) are in the BOM: U1", told, folders)
+    assert not order_report._said_already("1 part(s) are Names at x: R1", told, folders)
+    assert order_report._said_already("3 part(s) are in the BOM: U10", told, folders)
+    assert not order_report._said_already(f"Names at {tmp_path}: R1", told, folders)
