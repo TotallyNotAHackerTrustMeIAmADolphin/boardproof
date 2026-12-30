@@ -2034,8 +2034,8 @@ def owner_section(result: dict[str, Any], pcb_path: str | Path) -> dict[str, Any
     try:
         return owner_report.for_gate(result, pcb_path)
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the verdict
-        return owner_report.section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}: "
-                                     f"{exc}): read the whole answer before the board is ordered."])
+        return owner_report.section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}): "
+                                     "read the whole answer before the board is ordered."])
 
 
 def _graded(
@@ -2399,11 +2399,10 @@ def _verify_board(
     if baseline_problem is not None:
         incomplete_reasons.append(baseline_problem)
     elif baseline is None:
-        incomplete_reasons.append(
+        incomplete_reasons.append(owner_report.Said(
             "rules not pinned: a PASS cannot be certified against unpinned rules; "
             "call pin_rule_baseline before the work and pass its result as baseline "
-            "(or its baseline_path)"
-        )
+            "(or its baseline_path)", owner="the design rules were not recorded before the work, so no PASS can be given"))
     else:
         try:
             # A baseline without one of the PROJECT_SECTIONS is older than that key: _rules_text judges it.

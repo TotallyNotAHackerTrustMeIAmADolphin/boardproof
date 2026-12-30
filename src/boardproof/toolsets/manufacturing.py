@@ -44,7 +44,6 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -54,6 +53,7 @@ from pydantic import Field
 
 from boardproof import export_checks, fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
+from boardproof.owner_report import Said
 
 
 # position_offsets: [x, y] in mm for each key
@@ -109,7 +109,7 @@ def export_manufacturing_package(
     try:
         write_layer.load_pcb(pcb_path)  # validate the board loads before attempting export
     except Exception as exc:  # noqa: BLE001
-        return {"status": "incomplete", "reason": f"failed to load PCB: {exc}"}
+        return {"status": "incomplete", "reason": Said(f"failed to load PCB: {exc}", owner="the board could not be loaded")}
 
     refusal = _unconfirmed_fill(pcb_path)
     if refusal:
@@ -142,16 +142,16 @@ def export_manufacturing_package(
         )
         result = pkg.export(output_dir)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated, never let a partial export look like a crash with no info
-        return {"status": "incomplete", "reason": f"export failed: {exc}"}
+        return {"status": "incomplete", "reason": Said(f"export failed: {exc}", owner=f"the export failed ({type(exc).__name__})")}
 
     errors: list[str] = list(getattr(result, "errors", []) or [])
     gerbers = None
     try:
         gerbers = _export_gerbers(pcb_path, output_dir / config.gerbers_subdir, pkg.fab_family, subtract_soldermask)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        errors.append(f"Gerber generation failed: {exc}")
+        errors.append(Said(f"Gerber generation failed: {exc}", owner=f"Gerber generation failed ({type(exc).__name__})"))
     if kicad_cli_reason:
-        errors.append(f"kicad-cli resolution: {kicad_cli_reason}")
+        errors.append(Said(f"kicad-cli resolution: {kicad_cli_reason}", owner="KiCad's command line program was not found"))
 
     bom = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename, lcsc_overrides or {})
     if bom.error:
@@ -221,11 +221,11 @@ def _export_manufacturing_package(
     said: dict[str, Any] = {}
     if run_checks:
         checked = export_checks.run(pcb_path, output_dir, result, manufacturer=manufacturer, schematic_path=schematic_path)
-        content.verdict, content.entries, content.full = checked.verdict, checked.entries, checked.full
-        content.not_checked = [_said_not_checked(t) for t in checked.not_checked]
+        content.verdict, content.entries, content.told = checked.verdict, checked.entries, checked.told
+        content.not_checked = checked.not_checked
         said[owner_report.KEY] = {"note": owner_report.NOTE, "count": len(checked.entries), "entries": checked.entries}
         if checked.stopped:
-            content.first = owner_report.plain(
+            content.first = (
                 f"The checks did not finish: {checked.stopped}. Finished: {', '.join(checked.finished) or 'none'}. Not finished: "
                 f"{', '.join(checked.unfinished)}. Ask your assistant to run the checks before an order, which have no such "
                 "limit, and open the report that this run writes.")
@@ -249,8 +249,7 @@ def _report(pcb_path: str | Path, output_dir: str | Path, board_sha: str | None,
             folders: list) -> dict[str, Any]:
     """Write the report; the two keys of the answer that name it, or say that there is none."""
     try:
-        content.entries = None if content.entries is None else [owner_report.plain(e) for e in content.entries]
-        content.problems = [owner_report.plain(p) for p in content.problems]
+        content.problems = [owner_report.owner_form(p) for p in content.problems]
         path = order_report.publish(pcb_path, output_dir, board_sha=board_sha, files=files, content=content,
                                   folders=[Path(f).parent for f in folders if f])
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the files and findings
@@ -262,10 +261,17 @@ def _report(pcb_path: str | Path, output_dir: str | Path, board_sha: str | None,
 def _export_warnings(response: dict[str, Any]) -> list[str]:
     """Issue 799: sentences that name what an order from these files would not show by itself."""
     overridden = [row["reference"] for row in response.get("lcsc_from_overrides", [])]
-    return [f"{len(names)} {what}: {', '.join(n or '(none)' for n in names)}" for names, what in (
-        (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)"),
-        (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM"),
-        (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file"),
+    def said(names: list, what: str, owner: str) -> str:
+        listed = ", ".join(n or "(none)" for n in names)
+        return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
+
+    return [said(names, what, owner) for names, what, owner in (
+        (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)",
+         "part number(s) in the BOM come from the numbers given to the export, not from the schematic"),
+        (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM",
+         "part(s) are in the placement file but not in the BOM"),
+        (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file",
+         "part(s) are in the BOM but not in the placement file"),
     ) if names]
 
 
@@ -374,7 +380,8 @@ def _bom_from_root(
     try:
         comps = sheet_tree.netlist_components(root)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        return refused(f"BOM not produced: kicad-cli netlist export failed: {exc}")
+        return refused(Said(f"BOM not produced: kicad-cli netlist export failed: {exc}",
+                            owner="BOM not produced: KiCad could not export the netlist"))
     disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in comps])
     if disagreement:
         return refused("BOM not produced: " + "; ".join(disagreement))
@@ -421,7 +428,7 @@ def _bom_from_root(
     try:
         text, added = fab_assembly.bom_csv(groups, fab_family)
     except Exception as exc:  # noqa: BLE001 -- e.g. a fab without a BOM format
-        return refused(f"BOM not produced: {exc}")
+        return refused(Said(f"BOM not produced: {exc}", owner=f"BOM not produced ({type(exc).__name__})"))
     path.write_text(text, encoding="utf-8", newline="\n")
 
     summary: dict[str, Any] = {
@@ -477,7 +484,7 @@ def _cpl_from_board(
             return _Cpl(errors=["CPL not produced: " + e for e in errors])
         text = fab_assembly.cpl_csv(rows, fab_family)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        return _Cpl(errors=[f"CPL not produced: {exc}"])
+        return _Cpl(errors=[Said(f"CPL not produced: {exc}", owner=f"CPL not produced ({type(exc).__name__})")])
     path.write_text(text, encoding="utf-8", newline="\n")
     report: dict[str, Any] = {"rotation": rotation, "position": position, "not_in_cpl": left_out}
     if bom.path is None:
@@ -547,12 +554,6 @@ def build(mcp: MCPServer) -> list[str]:
 _NO_LIST = "The list of what you have to be told is missing: ask your assistant for the answer of this run."
 
 
-def _said_not_checked(text: str) -> str:
-    """An entry of ``not_checked`` without the tool or field it points to (issue 810)."""
-    text = re.sub(r": (?:an item's .*|[a-z]+_[a-z_]+)$", "", text.replace(", no spec_check", ""))
-    return owner_report.plain(text)
-
-
 def _pre_order_tool(mcp: MCPServer) -> None:
     from boardproof import pre_order_check
 
@@ -590,8 +591,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             sent += 1
 
         board_sha = _board_sha(pcb_path)  # before any check reads the board
-        full: list[str] = []
-        token = owner_report.FULL_SINK.set(full)
+        told: list[list] = []
+        token = owner_report.FULL_SINK.set(told)
         try:
             result = pre_order_check.run_pre_order_check(
                 pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
@@ -607,9 +608,9 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             return result
         out = Path(output_dir)
         content = order_report.Content(
-            verdict=result["items"].get("board_gate", {}).get("verdict"), full=full,
+            verdict=result["items"].get("board_gate", {}).get("verdict"), told=told,
             entries=result.get(owner_report.KEY, {}).get("entries", [_NO_LIST]),
-            not_checked=[_said_not_checked(t) for t in result.get("not_checked", [])])
+            not_checked=[owner_report.owner_form(t) for t in result.get("not_checked", [])])
         files = [p for p in out.rglob("*") if p.is_file() and p.name != order_report.NAME]
         return {**result, **_report(pcb_path, out, board_sha, files, content,
                                     [schematic_path, baseline_path, order_files_dir and Path(order_files_dir) / "x"])}

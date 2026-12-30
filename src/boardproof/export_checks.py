@@ -27,7 +27,7 @@ class Checked:
 
     verdict: str | None = None
     entries: list[str] = field(default_factory=list)
-    full: list[str] = field(default_factory=list)
+    told: list[list] = field(default_factory=list)  # [kind, sentence, sentence in full], for the report
     not_checked: list[str] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)  # names for the owner
     unfinished: list[str] = field(default_factory=list)
@@ -51,7 +51,7 @@ def run(pcb_path: str | Path, output_dir: str | Path, exported: dict[str, Any], 
         with tempfile.TemporaryDirectory(prefix="boardproof-export-checks-", ignore_cleanup_errors=True) as name:
             folder = Path(name)
             request = {"pcb_path": str(Path(pcb_path).absolute()), "output_dir": str(Path(output_dir).absolute()),
-                       "exported": exported, "manufacturer": manufacturer,
+                       "exported": owner_report.pack(exported), "manufacturer": manufacturer,
                        "schematic_path": str(Path(schematic_path).absolute()) if schematic_path else None}
             (folder / "request.json").write_text(json.dumps(request, default=str), encoding="utf-8")
             source = str(Path(__file__).resolve().parents[1])  # the same code as here
@@ -64,7 +64,7 @@ def run(pcb_path: str | Path, output_dir: str | Path, exported: dict[str, Any], 
                 late, _ = _cancellable_child.wait_child(child, timeout=limit)
             parts = _read_parts(folder / "parts.jsonl")
         if "done" in parts:
-            return Checked(**parts["done"])
+            return Checked(**owner_report.unpack(parts["done"]))
         stopped = f"the time limit of {limit / 60:g} minutes was reached" if late else "the run of the checks ended early"
         return _partial(parts, request, stopped)
     except Exception as exc:  # noqa: BLE001 - said in the report and the answer, never at the cost of the order files
@@ -87,21 +87,24 @@ def _partial(parts: dict[str, Any], request: dict[str, Any], stopped: str) -> Ch
     """What the finished checks said, and every other one as not run."""
     from boardproof import pre_order_check as poc
 
+    parts = owner_report.unpack(parts)
     graded = parts.get("graded") or {}
     finished = [n for n in poc.ITEMS if n in parts]
     missing = {"state": "incomplete", "reasons": [f"not run: {stopped}"]}
     items = {n: parts.get(n, missing) for n in poc.ITEMS}
-    full: list[str] = []
-    token = owner_report.FULL_SINK.set(full)
+    told: list[list] = []
+    token = owner_report.FULL_SINK.set(told)
     try:
+        # no look at the fab's limits and the edge here: this process has no limit left to hold it to
         entries = owner_report.for_pre_order(
             graded, items, Path(request["pcb_path"]), request["manufacturer"],
-            lambda root: poc._fab_choice(root, None, None, None))["entries"]
+            lambda root: poc._fab_choice(root, None, None, None), fab=False)["entries"]
     except Exception as exc:  # noqa: BLE001 - said
         entries = [f"The list of what you have to be told could not be made ({type(exc).__name__}), and {stopped}."]
     finally:
         owner_report.FULL_SINK.reset(token)
-    return Checked(verdict=graded.get("verdict"), entries=entries, full=full, not_checked=list(poc.NOT_CHECKED),
+    return Checked(verdict=graded.get("verdict"), entries=entries, told=told,
+                   not_checked=[owner_report.owner_form(t) for t in poc.NOT_CHECKED],
                    finished=[_title(n) for n in finished], unfinished=[_title(n) for n in poc.ITEMS if n not in finished],
                    stopped=stopped)
 
@@ -113,19 +116,20 @@ def main(argv: list[str]) -> int:
     request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
     with (folder / "parts.jsonl").open("a", encoding="utf-8") as parts:
         def step(name: str, value: Any) -> None:
-            parts.write(json.dumps([name, value], default=str) + "\n")
+            parts.write(json.dumps([name, owner_report.pack(value)], default=str) + "\n")
             parts.flush()
 
-        full: list[str] = []
-        owner_report.FULL_SINK.set(full)
+        told: list[list] = []
+        owner_report.FULL_SINK.set(told)
         result = poc.run_pre_order_check(
             request["pcb_path"], request["output_dir"], parity="required", manufacturer=request["manufacturer"],
-            schematic_path=request["schematic_path"], exported=request["exported"], on_step=step)
+            schematic_path=request["schematic_path"], exported=owner_report.unpack(request["exported"]), on_step=step)
         if "items" not in result:
             return 1
         done = [_title(n) for n in result["items"]]
         step("done", {"verdict": result["items"]["board_gate"].get("verdict"), "entries": result[owner_report.KEY]["entries"],
-                      "full": full, "not_checked": result["not_checked"], "finished": done})
+                      "told": told, "not_checked": [owner_report.owner_form(t) for t in result["not_checked"]],
+                      "finished": done})
     return 0
 
 

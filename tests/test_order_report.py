@@ -5,6 +5,7 @@ The export and the checks are the stubs of ``test_pre_order_check``: what is tes
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import re
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 from mcp.client import Client
 
-from boardproof import export_checks, order_report, owner_report
+from boardproof import export_checks, order_report, own_checks, own_warnings, owner_report
 from boardproof import pre_order_check as poc
 from boardproof.server import build_server
 from boardproof.toolsets import manufacturing as mf
@@ -128,7 +129,7 @@ def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_pa
         result = poc.run_pre_order_check(pcb, out, parity="required")
     finally:
         owner_report.FULL_SINK.reset(token)
-    content = order_report.Content(verdict="INCOMPLETE", entries=result["tell_the_owner"]["entries"], full=full)
+    content = order_report.Content(verdict="INCOMPLETE", entries=result["tell_the_owner"]["entries"], told=full)
     page = order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
     assert "INCOMPLETE. The main check could not finish" in page
     assert "kicad-cli timed out" in page and "Revision marking could not be completed" in page
@@ -141,12 +142,13 @@ def test_project_text_is_escaped_and_no_folder_of_this_machine_is_named(tmp_path
     elsewhere = "/" + "/".join(("ho" + "me", "somebody", "lib", "y.kicad_sym"))  # built here: the publish check refuses the literal
     windows = "\\".join(["C:", "Users", "me", "z.txt"])
     said = f"no schematic at {tmp_path / 'project' / 'x.kicad_sch'}, nor at {elsewhere} or {windows}"
-    content = order_report.Content(entries=[said, "Net /Power/VCC is open."], full=[])
+    content = order_report.Content(entries=[owner_report.Said(said, kind="narrow"), "Net /media/SDA on net add_traces is open."])
     page = order_report.publish(pcb, tmp_path / "order", board_sha=order_report.sha256(pcb), files=[], content=content)
     text = page.read_text(encoding="utf-8")
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)" in text
-    assert str(tmp_path) not in text and "somebody" not in text and "Users" not in text
-    assert "no schematic at x.kicad_sch" in text and "y.kicad_sym" in text and "/Power/VCC" in text
+    assert str(tmp_path) not in text and "no schematic at" not in text  # the whole sentence is left out, never edited
+    assert html.escape(order_report.WITHHELD) in text and "Tracks narrower than planned" in text and "<b>1</b>Look at" in text
+    assert "Net /media/SDA on net add_traces is open." in text and "Further finding" in text
     assert "default-src &#x27;none&#x27;" not in text and "default-src 'none'" in text
     assert not re.search(r'(?:src|href)="(?!data:)', text)
 
@@ -159,15 +161,112 @@ def test_a_board_that_changed_while_it_ran_is_not_fingerprinted(tmp_path):
     assert mf._export_manufacturing_package(pcb, tmp_path / "order", check_report=True)["status"] == "does_not_match"
 
 
-def test_the_sentences_name_no_tool_and_no_field():
+def test_no_sentence_is_rewritten_and_the_plain_form_is_taken_where_one_is_written():
     said = owner_report.section([
-        "A: check_project is incomplete (check_vias_in_pads); call pin_rule_baseline before it, see lowered_checks.",
-        "B: propose_zone_refill / confirm_zone_refill (routing toolset) fill it (items.board_gate).",
+        "net zone_fill, /verify_board_EN, power_nets, on net add_traces",
+        owner_report.Said("call pin_rule_baseline first", owner="the rules were not recorded"),
     ])["entries"]
-    text = " ".join(said)
-    assert not [n for n in owner_report.tool_names() if "_" in n and n in text], text
-    assert "lowered_checks" not in text and "items." not in text and "toolset" not in text
-    assert "run_pre_order_check" in owner_report.tool_names() and "verify_board" in owner_report.tool_names()
+    assert said == ["net zone_fill, /verify_board_EN, power_nets, on net add_traces", "the rules were not recorded"]
+    packed = owner_report.pack({"reasons": [owner_report.Said("a", owner="b", kind="c")]})
+    back = owner_report.unpack(json.loads(json.dumps(packed)))["reasons"][0]
+    assert (str(back), back.owner, back.kind) == ("a", "b", "c")
+
+
+def test_every_kind_of_sentence_has_a_group_and_a_short_headline():
+    source = Path(owner_report.__file__).read_text(encoding="utf-8")
+    kinds = set(re.findall(r'kind="([a-z_]+)"', source)) | {"switched_off", "turned_down", "edge_on", "edge_close", "edge_maybe"}
+    told = {k.name for k in (*own_warnings.KINDS, *own_checks.FURTHER) if k.consequence}
+    told |= {name for name, consequence in own_checks.IGNORED_CHECKS.items() if consequence}
+    kinds |= {f"own:{name}" for name in told} | {f"item:{name}:incomplete" for name in poc.ITEMS if name != "board_gate"}
+    assert not sorted(kinds - set(order_report.KINDS))
+    assert all(2 <= len(headline.split()) <= 5 for _, headline in order_report.KINDS.values())
+
+
+def test_the_page_groups_folds_and_says_a_problem_once(tmp_path):
+    pcb, out = _project(tmp_path), tmp_path / "order"
+    names = ", ".join(f"C{n}" for n in range(30))
+    entries = [owner_report.Said(f"Parts without a number: {names}.", kind="item:bom_fields:warnings"),
+               owner_report.Said("1 connection(s) are missing, on +5V.", kind="unconnected"),
+               "Order files: 3 in the placement file but not in the BOM: W1, W2, W3."]
+    content = order_report.Content(entries=entries, problems=["3 part(s) are in the placement file but not in the BOM: W1, W2, W3",
+                                                              "something only the export says"])
+    (out / "old").mkdir(parents=True)
+    (out / "old" / "bom_pcbway.csv").write_text("x", encoding="utf-8")
+    page = order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
+    assert page.index("Connections are missing") < page.index("Gaps in parts list")
+    assert "<b>2</b>Fix before ordering" in page and "<b>1</b>Look at this" in page and "<b>0</b>Could not" in page
+    assert "C0, C1, C2, C3, C4 and 25 more." in page and f"<details><summary>Show all of it</summary><p>Parts without a number: {names}." in page
+    assert page.count("in the placement file but not in the BOM") == 1 and "something only the export says" in page
+    assert "old/bom_pcbway.csv" in page and "Do not send them" in page
+
+
+def test_a_linked_folder_and_a_file_outside_are_not_passed_over(tmp_path):
+    pcb, out = _project(tmp_path), tmp_path / "order"
+    content = order_report.Content(entries=[])
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.gbr").write_text("x", encoding="utf-8")
+    out.mkdir()
+    (out / "bom.csv").write_text("x", encoding="utf-8")
+    order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[out / "bom.csv"], content=content)
+    assert order_report.check(pcb, out)["status"] == "matches"
+    (out / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert _by_name(order_report.check(pcb, out))["linked/x.gbr"] == "does not match"
+    page = _page(out)
+    for name in (str(tmp_path / "elsewhere" / "x.gbr"), "../elsewhere/x.gbr"):
+        (out / order_report.NAME).write_text(page.replace('"bom.csv"', json.dumps(name)), encoding="utf-8")
+        assert order_report.check(pcb, out)["status"] == "incomplete"
+    block = re.search(r'<script type="application/json".*?</script>', page).group(0)
+    (out / order_report.NAME).write_text(page.replace(block, block + block), encoding="utf-8")
+    assert order_report.check(pcb, out)["status"] == "incomplete"
+
+
+def test_a_file_in_place_of_the_folder_is_refused_with_its_own_reason(tmp_path):
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    assert order_report.remove_older(tmp_path / "f").startswith("output_dir is not a folder")
+
+
+def test_only_the_exported_files_count_and_older_ones_in_the_project_are_named(tmp_path):
+    pcb = _project(tmp_path)
+    out = tmp_path / "order"
+    out.mkdir()
+    (out / "new.csv").write_text("new", encoding="utf-8")
+    (out / "stray.csv").write_text("stray", encoding="utf-8")
+    assert poc._collected({"bom": str(out / "new.csv")})["names"] == ["new.csv"]
+    assert poc._just_written(pcb, out)["state"] == "no_findings"
+    (pcb.parent / "bom_old.csv").write_text("old", encoding="utf-8")
+    said = poc._just_written(pcb, out)
+    assert said["state"] == "incomplete" and "bom_old.csv" in said["reasons"][0]
+
+
+def test_a_half_written_line_of_the_child_is_left_out(tmp_path):
+    (tmp_path / "parts.jsonl").write_text('["a", 1]\n["b", ', encoding="utf-8")
+    assert export_checks._read_parts(tmp_path / "parts.jsonl") == {"a": 1}
+
+
+def test_the_child_leads_its_own_process_group(tmp_path, monkeypatch):
+    started: dict = {}
+
+    def popen(*_a, **kwargs):
+        started.update(kwargs)
+        raise OSError("not started")
+
+    monkeypatch.setattr(export_checks.subprocess, "Popen", popen)
+    said = export_checks.run(_project(tmp_path), tmp_path, {}, manufacturer="jlcpcb", schematic_path=None)
+    assert started["start_new_session"] is (export_checks.os.name != "nt")
+    assert said.stopped and "could not be run" in said.stopped
+
+
+def test_a_run_without_its_list_says_that_it_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(poc, "run_pre_order_check", lambda *_a, **_k: {"items": {}, "status": "findings"})
+    out = tmp_path / "order"
+    out.mkdir()
+
+    async def go():
+        return await _call("run_pre_order_check", {"pcb_path": str(_project(tmp_path)), "output_dir": str(out),
+                                                   "parity": "required"})
+
+    asyncio.run(go())
+    assert html.escape(mf._NO_LIST) in _page(out)
 
 
 def test_an_export_runs_the_checks_on_its_own_files_and_a_finding_does_not_stop_it(tmp_path):
@@ -179,6 +278,7 @@ def test_an_export_runs_the_checks_on_its_own_files_and_a_finding_does_not_stop_
     page = _page(out)
     assert entries and all(html.escape(e) in page for e in entries)
     assert any("No part number" in e for e in entries) and not any("could not be made" in e for e in entries)
+    assert "the design rules were not recorded before the work" in page and "pin_rule_baseline" not in " ".join(entries)
     assert "Nothing was checked" not in page and "PASS. The main check" not in page  # no rules were pinned
     assert _tree(pcb.parent) == before
     assert sorted(_tree(out)) == ["boardproof_report.html", "bom_jlcpcb.csv", "cpl_jlcpcb.csv", "gerbers/gerbers.zip"]

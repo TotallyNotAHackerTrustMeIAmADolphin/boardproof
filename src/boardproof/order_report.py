@@ -5,8 +5,9 @@ sentence of ``tell_the_owner`` as ``owner_report`` made it (no second list), wha
 the SHA-256 of the board file and of every order file. A report of an export without the checks says in its first line that
 nothing was checked. ``check`` compares the fingerprints with the files on disk.
 
-The page loads nothing: the style is inside, the pictures are data, and a content policy refuses the rest. Every text is
-escaped, and folders of this machine are taken out of it.
+The sentences stand in three groups (``KINDS``), each under a short headline; long lists are folded. The page loads nothing:
+the style is inside, the pictures are data, and a content policy refuses the rest. Every text is escaped. No sentence is
+ever edited: one that holds a folder of this machine is left out as a whole, with its headline kept.
 """
 
 from __future__ import annotations
@@ -34,7 +35,69 @@ NOTHING_CHECKED = ("Nothing was checked: these order files were written without 
 SWITCHED_OFF = ("Nothing was checked: the checks were switched off for this export by the call that wrote the files. Ask your "
                 "assistant to run the checks before an order and open the report that this run writes.")
 NO_GO_AHEAD = "An empty or short list is no go-ahead for an order."
+WITHHELD = "This point holds a folder of this computer and is left out here; ask your assistant for it."
+FIX, DECIDE, UNCHECKED = "Fix before ordering", "Look at this and decide", "Could not be checked"
+# What each kind of sentence (``owner_report.Said.kind``) is for the person: the group and the headline. A kind that is not
+# listed here, and a sentence without one, goes into the first group.
+KINDS: dict[str, tuple[str, str]] = {
+    "unconnected": (FIX, "Connections are missing"),
+    "violations": (FIX, "Design rule errors"),
+    "file_nets": (FIX, "Wrong nets in file"),
+    "stale_fill": (FIX, "Copper pour out of date"),
+    "parity": (FIX, "Board and schematic differ"),
+    "edge_on": (FIX, "Copper on board edge"),
+    "edge_close": (FIX, "Copper near board edge"),
+    "item:schematic_check:findings": (FIX, "Schematic errors"),
+    "item:bom_fields:findings": (FIX, "Wrong part in list"),
+    "item:order_files:findings": (FIX, "Order files are wrong"),
+    "item:order_files_match:findings": (FIX, "Order files differ"),
+    "net_names": (DECIDE, "Net names differ"),
+    "warnings": (DECIDE, "Further KiCad warnings"),
+    "switched_off": (DECIDE, "KiCad checks switched off"),
+    "turned_down": (DECIDE, "KiCad checks turned down"),
+    "rules_lower": (DECIDE, "Custom rules lower checks"),
+    "narrow": (DECIDE, "Tracks narrower than planned"),
+    "loosened": (DECIDE, "Design rules were loosened"),
+    "looser": (DECIDE, "Rules looser than fab"),
+    "edge_maybe": (DECIDE, "Copper perhaps near edge"),
+    "own:via_in_pad": (DECIDE, "Holes under solder paste"),
+    "own:testpoint_distance": (DECIDE, "Test points too close"),
+    "own:tuning_profile_track_geometries": (DECIDE, "Controlled impedance tracks"),
+    "item:schematic_check:warnings": (DECIDE, "Schematic warnings"),
+    "item:vias_in_pads:findings": (DECIDE, "Holes in solder pads"),
+    "item:vias_in_pads:warnings": (DECIDE, "Holes in solder pads"),
+    "item:bom_fields:warnings": (DECIDE, "Gaps in parts list"),
+    "item:decoupling_distance:findings": (DECIDE, "Capacitors far from parts"),
+    "item:decoupling_distance:warnings": (DECIDE, "Capacitors far from parts"),
+    "item:order_files:warnings": (DECIDE, "Check the order files"),
+    "item:order_files_match:warnings": (DECIDE, "Order files differ slightly"),
+    "not_certified": (UNCHECKED, "No pass is possible"),
+    "not_graded": (UNCHECKED, "Board could not be graded"),
+    "parity_not_compared": (UNCHECKED, "Schematic was not compared"),
+    "lowered_unread": (UNCHECKED, "Switched-off checks unknown"),
+    "width_unchecked": (UNCHECKED, "Track widths not checked"),
+    "loosening_unknown": (UNCHECKED, "Rule changes not compared"),
+    "own_missing": (UNCHECKED, "Own checks did not run"),
+    "own_unread": (UNCHECKED, "Own check not complete"),
+    "own_gaps": (UNCHECKED, "Further checks not complete"),
+    "guarded": (UNCHECKED, "A check failed"),
+    "gate_not_run": (UNCHECKED, "Main check did not run"),
+    "fab_unchecked": (UNCHECKED, "Fab limits not checked"),
+    "fab_unproven": (UNCHECKED, "Fab limits not proven"),
+    "edge_unmeasured": (UNCHECKED, "Some copper not measured"),
+    "no_part_check": (UNCHECKED, "Part numbers not compared"),
+    **{f"item:{name}:incomplete": (UNCHECKED, headline) for name, headline in (
+        ("schematic_check", "Schematic check not complete"), ("vias_in_pads", "Solder pads not checked"),
+        ("bom_fields", "Parts list not checked"), ("silkscreen_minimums", "Silkscreen texts not checked"),
+        ("decoupling_distance", "Capacitors not checked"), ("copper_to_edge", "Board edge not checked"),
+        ("revision_marking", "Revision not checked"), ("order_files", "Order files not complete"),
+        ("order_files_match", "Order files not compared"))},
+}
+_UNKNOWN = (FIX, "Further finding")
+_NAMES = re.compile(r"((?:[^\s,;:()]+, ){8,})[^\s,;:()]+")  # a long run of names inside one sentence
 _FINGERPRINT = re.compile(r'<script type="application/json" id="boardproof-fingerprint">(.*?)</script>', re.DOTALL)
+# silkscreen (top, bottom) and board outline of KiCad's default theme, in colours that show on white
+_ON_WHITE = ((b"#F2EDA1", b"#1A7A3C"), (b"#E8B2A7", b"#1A7A3C"), (b"#D0D2CD", b"#222222"))
 _SIDES = (("Top side", "F.Cu,F.SilkS,Edge.Cuts", False), ("Bottom side, seen from below", "B.Cu,B.SilkS,Edge.Cuts", True))
 
 
@@ -48,6 +111,8 @@ def sha256(path: Path) -> str:
 
 def remove_older(output_dir: Path) -> str | None:
     """Remove the report of an earlier run before new order files are written. None, or why it could not be removed."""
+    if output_dir.exists() and not output_dir.is_dir():
+        return "output_dir is not a folder, so no order file was written"
     try:
         (output_dir / NAME).unlink(missing_ok=True)
     except OSError as exc:
@@ -60,28 +125,48 @@ def remove_older(output_dir: Path) -> str | None:
 
 
 def _known(folders: Iterable[str | Path | None]) -> list[str]:
+    """The full paths of ``folders``, of the temporary folder and of the home folder; never a relative form."""
     found: set[str] = set()
-    for folder in [*folders, tempfile.gettempdir(), Path.home(), Path.cwd()]:
+    for folder in [*folders, tempfile.gettempdir(), Path.home()]:
         if folder is None or str(folder) == "":
             continue
-        for form in (Path(folder), Path(folder).absolute(), Path(folder).resolve()):
-            for text in (str(form), form.as_posix()):
-                if len(text.strip("/\\.")) > 1:
-                    found.add(text)
-    return sorted(found, key=len, reverse=True)
+        for form in (Path(folder).absolute(), Path(folder).resolve()):
+            if len(form.parts) > 1:
+                found |= {str(form), form.as_posix()}
+    return sorted(found)
 
 
-# Any other absolute path under a root where files of a person lie. A KiCad net name starts with "/" too, so not every "/".
-_ROOTS = re.compile(r"(?<![\w.-])(?:/(?:home|tmp|usr|var|root|Users|opt|mnt|media|private|srv|Volumes|etc|run)/(?:[^/\n'\":;,()]+/)*"
-                    r"|[A-Za-z]:[\\/](?:[^\\/\n'\":;,()]+[\\/])*|\\\\[^\\\n]+\\(?:[^\\\n'\":;,()]+\\)*)")
+def holds_folder(text: str, folders: list[str]) -> bool:
+    return any(re.search(re.escape(folder) + r"(?![\w.-])", text) for folder in folders)
 
 
-def scrub(text: str, folders: list[str]) -> str:
-    """``text`` without the folders of this machine: a file keeps its name."""
-    for folder in folders:
-        text = re.sub(re.escape(folder) + r"[\\/]", "", text)
-        text = re.sub(re.escape(folder) + r"(?![\w.-])", "the folder", text)
-    return _ROOTS.sub("", text)
+def folded(sentence: str) -> str:
+    """``sentence`` with each long run of names cut to its first five and the number of the others."""
+    def cut(match: re.Match) -> str:
+        run = match.group(0)
+        names = run.rstrip(".").split(", ")
+        return f"{', '.join(names[:5])} and {len(names) - 5} more{'.' if run.endswith('.') else ''}"
+
+    return _NAMES.sub(cut, sentence)
+
+
+def _walk(folder: Path) -> Iterable[Path]:
+    """Every file under ``folder``, linked folders included, each folder once."""
+    seen: set[str] = set()
+    for directory, dirs, names in os.walk(folder, followlinks=True):
+        real = os.path.realpath(directory)
+        if real in seen:
+            dirs[:] = []
+            continue
+        seen.add(real)
+        dirs.sort()
+        yield from (Path(directory) / name for name in sorted(names))
+
+
+def _order_files(folder: Path) -> list[Path]:
+    from boardproof.pre_order_check import _ORDER_SUFFIX  # lazy: it imports this module
+
+    return [path for path in _walk(folder) if _ORDER_SUFFIX.search(path.name)]
 
 
 # --------------------------------------------------------------------------- the pictures and the title
@@ -97,7 +182,10 @@ def _pictures(copy: Path, scratch: Path) -> list[tuple[str, str | None]]:
             done = kicad_cli._run(args)
             if done.returncode != 0:
                 raise OSError("kicad-cli failed")
-            out.append((title, "data:image/svg+xml;base64," + base64.b64encode(target.read_bytes()).decode("ascii")))
+            svg = target.read_bytes()
+            for pale, seen in _ON_WHITE:  # KiCad's theme is made for a dark screen
+                svg = svg.replace(pale, seen)
+            out.append((title, "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")))
         except Exception:  # noqa: BLE001 - said in the page, never at the cost of the report
             out.append((title, None))
     return out
@@ -116,8 +204,8 @@ class Content:
     """What one report says. ``entries`` None: no check ran."""
 
     verdict: str | None = None
-    entries: list[str] | None = None
-    full: list[str] = field(default_factory=list)  # the same sentences, nothing shortened
+    entries: list[str] | None = None  # the sentences of the answer
+    told: list[list] = field(default_factory=list)  # [kind, sentence, sentence in full] of the same list
     not_checked: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)  # what went wrong while the order files were made
     notices: list[str] = field(default_factory=list)
@@ -132,20 +220,47 @@ _VERDICTS = {
 }
 
 
+def _told(content: Content) -> list[list]:
+    if len(content.told) == len(content.entries or []):
+        return content.told
+    plain = [str(e).replace("[cut here; see the lists of the answer]", "[cut here]") for e in content.entries or []]
+    return [[getattr(e, "kind", None), text, text] for e, text in zip(content.entries or [], plain, strict=True)]
+
+
+def _said_already(problem: str, told: list[list]) -> bool:
+    """Whether a sentence of the list says ``problem``, the names behind its count included."""
+    core = problem.rstrip(".")
+    tail = core.split(" are ", 1)[-1]
+    return any(core in text or tail in text for _, sentence, full in told for text in (sentence, full))
+
+
 def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, pictures: list[tuple[str, str | None]],
-          files: list[dict[str, str]], board_sha: str | None, say: Any) -> str:
+          files: list[dict[str, str]], board_sha: str | None, others: list[str], folders: list[str]) -> str:
     def e(text: str) -> str:
-        return html.escape(say(text), quote=True)
+        return html.escape(WITHHELD if holds_folder(text, folders) else text, quote=True)
+
+    def point(sentence: str, full: str) -> str:
+        if holds_folder(sentence, folders) or holds_folder(full, folders):
+            return f"<p>{html.escape(WITHHELD)}</p>"
+        shown = folded(sentence)
+        whole = [t for t in dict.fromkeys((sentence, full)) if t != shown]
+        more = "".join(f"<p>{e(t)}</p>" for t in whole)
+        return f"<p>{e(shown)}</p>" + (f'<details><summary>Show all of it</summary>{more}</details>' if more else "")
 
     checked = content.entries is not None
+    told = _told(content)
+    groups = {group: [row for row in told if KINDS.get(row[0], _UNKNOWN)[0] == group] for group in (FIX, DECIDE, UNCHECKED)}
     out = ['<!DOCTYPE html>', '<html lang="en">', '<head>', '<meta charset="utf-8">',
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            f'<title>Report for {e(name)}</title>',
-           '<style>body{font-family:sans-serif;max-width:60em;margin:2em auto;padding:0 1em;line-height:1.45}'
-           '.first{font-weight:bold;font-size:1.15em;border:2px solid #a00;padding:.8em}'
-           'img{max-width:100%;height:auto;border:1px solid #999}td,th{text-align:left;padding:.2em .6em;vertical-align:top}'
-           'code{word-break:break-all}.full{color:#444;font-size:.9em}</style>',
+           '<style>body{font-family:sans-serif;max-width:72em;margin:1.5em auto;padding:0 1em;line-height:1.45}'
+           '.first{font-weight:bold;font-size:1.1em;border:2px solid #a00;padding:.6em .8em}'
+           '.counts{display:flex;gap:1em;flex-wrap:wrap;padding:0;list-style:none}'
+           '.counts li{border:1px solid #999;padding:.4em .9em}.counts b{font-size:1.5em;margin-right:.4em}'
+           'h3{margin:1em 0 0;font-size:1.05em}p{margin:.3em 0}details{color:#444;font-size:.92em}summary{cursor:pointer}'
+           'img{width:100%;height:auto;border:1px solid #999}td,th{text-align:left;padding:.2em .6em;vertical-align:top}'
+           'code{word-break:break-all}</style>',
            '</head>', '<body>']
     first = content.first or (NOTHING_CHECKED if not checked else "Read every point below before you order this board.")
     out.append(f'<p class="first">{e(first)}</p>')
@@ -153,31 +268,30 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
     if facts is None:
         out.append('<p>Title and revision could not be read from the board.</p>')
     else:
-        out.append(f'<p>Title: {e(facts["title"] or "(none stated)")}<br>Revision: {e(facts["rev"] or "(none stated)")}<br>'
-                   f'Date on the board: {e(facts["date"] or "(none stated)")}</p>')
+        out.append(f'<p>Title: {e(facts["title"] or "(none stated)")}. Revision: {e(facts["rev"] or "(none stated)")}. '
+                   f'Date on the board: {e(facts["date"] or "(none stated)")}.</p>')
     out.append(f'<p>Report written: {e(when)}</p>')
     if not checked:
         said_result = "Not run."
     else:
         said_result = _VERDICTS.get(content.verdict or "", f"{content.verdict or 'Not run or failed'}. This is no pass.")
-    out.append(f'<h2>Result of the main check</h2><p>{e(said_result)}</p>')
+    out.append(f'<p><b>Result of the main check:</b> {e(said_result)}</p>')
     for notice in content.notices:
         out.append(f'<p class="first">{e(notice)}</p>')
-    if content.problems:
-        out.append('<h2>Problems while the order files were made</h2><ul>')
-        out += [f'<li>{e(p)}</li>' for p in content.problems]
-        out.append('</ul>')
+    if others:
+        out.append('<p class="first">Other order files in this folder were not written by this run and were not checked. Do not '
+                   f'send them with this order: {e(", ".join(others))}</p>')
     if checked:
-        out.append(f'<h2>What you have to be told ({len(content.entries or [])})</h2><p>{e(NO_GO_AHEAD)}</p><ol>')
-        more = content.full if len(content.full) == len(content.entries or []) else []
-        for number, entry in enumerate(content.entries or []):
-            full = more[number] if more and more[number] != entry else None
-            out.append(f'<li>{e(entry)}' + (f'<div class="full">In full: {e(full)}</div>' if full else "") + '</li>')
-        out.append('</ol>')
-        if content.full and not more:
-            out.append('<h3>The same points in full</h3><ul>')
-            out += [f'<li>{e(t)}</li>' for t in content.full]
-            out.append('</ul>')
+        out.append('<ul class="counts">' + "".join(f'<li><b>{len(rows)}</b>{e(group)}</li>' for group, rows in groups.items())
+                   + f'</ul><p>{e(NO_GO_AHEAD)}</p>')
+        for group, rows in groups.items():
+            out.append(f'<h2>{e(group)} ({len(rows)})</h2>')
+            for kind, sentence, full in rows:
+                out.append(f'<h3>{e(KINDS.get(kind, _UNKNOWN)[1])}</h3>{point(sentence, full)}')
+    problems = [p for p in content.problems if not _said_already(p, told)]
+    if problems:
+        out.append('<h2>Problems while the order files were made</h2>')
+        out += [point(p, p) for p in problems]
     out.append('<h2>What was not checked</h2><ul>')
     missing = content.not_checked if checked else ["Everything: no check of the board was run."]
     out += [f'<li>{e(t)}</li>' for t in missing]
@@ -217,8 +331,11 @@ def publish(pcb_path: str | Path, output_dir: str | Path, *, board_sha: str | No
     target = out / NAME
     target.unlink(missing_ok=True)
     known = _known([pcb.parent, out, *folders])
+    written = {Path(f).resolve() for f in files}
+    others = [Path(os.path.relpath(f, out)).as_posix() for f in _order_files(out) if f.resolve() not in written]
     rows = []
-    for path in sorted({Path(f) for f in files}):
+    files = [Path(f) for f in files]
+    for path in sorted(set(files)):
         rows.append({"name": Path(os.path.relpath(path, out)).as_posix(), "sha256": _hash_or_none(path)})
     with tempfile.TemporaryDirectory(prefix="boardproof-report-") as scratch_name:
         scratch = Path(scratch_name)
@@ -238,7 +355,7 @@ def publish(pcb_path: str | Path, output_dir: str | Path, *, board_sha: str | No
             facts = None
         pictures = _pictures(copy, scratch) if now is not None else [(title, None) for title, _, _ in _SIDES]
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    text = _page(pcb.name, facts, when, content, pictures, rows, board_sha, lambda t: scrub(t, known))
+    text = _page(pcb.name, facts, when, content, pictures, rows, board_sha, others, known)
     handle, temp = tempfile.mkstemp(prefix=".report-", suffix=".tmp", dir=out)
     try:
         with os.fdopen(handle, "w", encoding="utf-8", errors="replace", newline="\n") as stream:
@@ -288,15 +405,11 @@ def check(pcb_path: str | Path, output_dir: str | Path) -> dict[str, Any]:
             rows.append({"file": name, "result": "does not match", "why": "the file is not the one of the report"})
         else:
             rows.append({"file": name, "result": "matches"})
-    from boardproof.pre_order_check import _ORDER_SUFFIX  # lazy: it imports this module
-
     covered = {path.resolve() for _, path, _ in recorded}
-    for directory, _, names in os.walk(out):
-        for name in sorted(names):
-            path = Path(directory) / name
-            if _ORDER_SUFFIX.search(name) and path.resolve() not in covered:
-                rows.append({"file": path.relative_to(out).as_posix(), "result": "does not match",
-                             "why": "the report does not cover this file"})
+    for path in _order_files(out):
+        if path.resolve() not in covered:
+            rows.append({"file": path.relative_to(out).as_posix(), "result": "does not match",
+                         "why": "the report does not cover this file"})
     if len(recorded) == 1:
         rows.append({"file": NAME, "result": "does not match", "why": "the report covers no order file"})
     status = "matches" if all(r["result"] == "matches" for r in rows) else "does_not_match"
