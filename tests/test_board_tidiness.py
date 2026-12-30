@@ -20,7 +20,7 @@ from boardproof.toolsets import verification
 
 
 NAMES = ("pcb_path", "checks", "mini_diagonal_max_mm", "row_line_tol_mm", "row_gap_max_mm", "row_pitch_tol_mm", "grid_mm", "detail",
-         "pair_tol_mm", "pair_group_max", "pair_patterns", "net_counts", "short_step_max_mm")
+         "pair_tol_mm", "pair_group_max", "pair_patterns", "net_counts", "short_step_max_mm", "overview")
 
 
 def part(ref, x, y, angle=0, lib="R:R0603", side="F.Cu", pads=((-0.8, 0), (0.8, 0))) -> str:

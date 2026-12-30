@@ -195,7 +195,7 @@ def build_server() -> MCPServer:
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
-        nor excuses a FAIL or INCOMPLETE.
+        nor excuses a FAIL or INCOMPLETE. A PASS carries looks: the verdict does not judge looks.
         changed_outside: KiCad files of the project whose content differs from what Boardproof last wrote there, with the time of
         that write. A normal save in KiCad does that too, so it is information, never a verdict input. no_record: files
         without a readable record; nothing is known about them, so never call them unchanged.
@@ -257,6 +257,8 @@ def build_server() -> MCPServer:
             )
             result[own_warnings.KEY] = further.finish(result.get(own_warnings.KEY) or {"kinds": []})  # beside the finished verdict
             result[owner_report.KEY] = gate.owner_section(result, pcb_path)  # beside the finished verdict (issue 803)
+            if result["verdict"] == "PASS":
+                result["looks"] = gate.LOOKS_NOT_JUDGED  # issue 808
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot, outside
 

@@ -28,7 +28,10 @@ the nearest almost aligned parts of lines not yet joined, and each such join is 
 one row of ``part_rows`` are left to it and join nothing. ``pair_off_centre``: two parts in line or almost, at least ``PAIR_CENTRE_MIN_SHARE`` of the board apart, whose middle is
 almost on the middle of the board outline's box; each part only with its best partner. ``pair_off_grid``, only with
 ``grid_mm``: a part in line or almost with another one, in no row, whose raw (at) is off the grid. In a group of more than ``pair_group_max``
-parts (not a pattern's) the kinds end in ``_in_many``: there a near line is often chance.
+parts (not a pattern's) a near line is often chance: ``pair_off_line`` and ``pair_off_centre`` there are counted, named as not listed and left out;
+``pair_off_grid_in_many`` is listed.
+
+``overview`` (issue 808) runs none of these checks: see ``board_overview``.
 
 ``net_counts`` (issue 690, only when asked): per net the pieces, bends, bends of 90 degrees or less, short steps between two bends and
 branches, from ``track_joints``. A field of its own and no check: status, findings_count and coverage_complete do not speak of it.
@@ -88,7 +91,7 @@ LIMITS = [
     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
     "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
     "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; "
-    "pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
+    "pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. Near lines in a group of many equal parts are counted and not listed (often chance).",
     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body "
     "or exact copper; the offset of a part turned differently from its row depends on that choice.",
     "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with "
@@ -450,7 +453,12 @@ def part_pairs(root: Any, tol: float, group_max: int, patterns: list[str] | None
                 add("pair_off_grid", (i,), "xy"[worst], rest[worst], f"(at) {_fmt(fps[i].at_mm)} is {rest[0]:+.4f}, {rest[1]:+.4f} mm off the "
                     f"{grid_mm:g} mm grid", offset_xy_mm=[round(r, 4) + 0.0 for r in rest])
     compared = sum(map(len, groups.values()))
-    return _result(findings, reasons, compared, {"parts_read": len(footprints), "parts_compared": compared})
+    listed = [f for f in findings if f["kind"] not in ("pair_off_line_in_many", "pair_off_centre_in_many")]
+    in_many = len(findings) - len(listed)
+    if in_many:  # issue 808: mostly chance, so counted and not listed; the reason keeps the check from "none_found"
+        reasons.append(f"{in_many} near line(s) among more than {group_max} equal parts are not listed (often chance): "
+                       "a larger pair_group_max lists them")
+    return _result(listed, reasons, compared, {"parts_read": len(footprints), "parts_compared": compared, "in_many_not_listed": in_many})
 
 
 # --- KiCad's own dangling copper ---
@@ -563,6 +571,7 @@ def report_board_tidiness(
     pair_patterns: list[str] | None = None,
     net_counts: bool = False,
     short_step_max_mm: float = track_joints.DEFAULT_SHORT_STEP_MAX_MM,
+    overview: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -571,6 +580,18 @@ def report_board_tidiness(
         return _error("net_counts must be true or false")
     if not _valid_number(short_step_max_mm, 0.0, 50.0, low_open=True):
         return _error("short_step_max_mm must be a finite number above 0 and at most 50")
+    if not isinstance(overview, bool):
+        return _error("overview must be true or false")
+    if overview:
+        unused = {"checks": checks is not None, "net_counts": net_counts, "grid_mm": grid_mm is not None, "pair_patterns": pair_patterns is not None,
+                  "mini_diagonal_max_mm": mini_diagonal_max_mm != DEFAULT_MINI_DIAGONAL_MAX_MM, "row_line_tol_mm": row_line_tol_mm != DEFAULT_ROW_LINE_TOL_MM,
+                  "row_gap_max_mm": row_gap_max_mm != DEFAULT_ROW_GAP_MAX_MM, "row_pitch_tol_mm": row_pitch_tol_mm != DEFAULT_ROW_PITCH_TOL_MM,
+                  "pair_tol_mm": pair_tol_mm != DEFAULT_PAIR_TOL_MM, "pair_group_max": pair_group_max != DEFAULT_PAIR_GROUP_MAX}
+        if given := [name for name, used in unused.items() if used]:
+            return _error(f"overview=true runs none of the checks, so it takes only detail and short_step_max_mm, not {', '.join(given)}")
+        from boardproof import board_overview  # it uses this module's helpers
+
+        return board_overview.overview(src, short_step_max_mm, detail)
     if checks is not None and (not isinstance(checks, list) or not (checks or net_counts) or not all(isinstance(c, str) and c in CHECKS for c in checks)):
         return _error(f"checks must be a non-empty list out of {list(CHECKS)}, or omitted for every check; [] only with net_counts")
     if not _valid_number(mini_diagonal_max_mm, 0.0, 5.0, low_open=True):

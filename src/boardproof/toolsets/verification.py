@@ -2335,9 +2335,11 @@ def build(mcp: MCPServer) -> list[str]:
         pair_patterns: list[str] | None = None,
         net_counts: bool = False,
         short_step_max_mm: float = 1.0,
+        overview: bool = False,
     ) -> dict:
         """Esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
         Start here to inspect or finish a routing; the other finders, in order: skill kicad-route-finishing, or docs/wiki/routing.md, "Inspecting a routing (in order)".
+        overview=true is the start of a look at the whole board and runs none of the checks below: see the paragraph on it.
         Writes no design file. With free_ends on a board that has copper, kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Runs these checks (checks picks some, omitted: all): bundle_spacing (report_track_bundles' uneven_pitch), stubs
@@ -2356,7 +2358,8 @@ def build(mcp: MCPServer) -> list[str]:
         a larger offset is unrelated and not listed), pair_off_centre (in line or almost, at least half the board apart, their middle at most pair_tol_mm off the middle of the
         board outline's box) and, only with grid_mm, pair_off_grid (a part in line or almost with another one, in no row, off the grid). Each gives offset_mm and, but for the grid,
         nearest_alignment_mm: a measurement, not a proposal. One finding stands for one line of parts almost in line with another, not for each
-        combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of more than pair_group_max, default 8, equal parts the kinds end in _in_many: often chance.
+        combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of more than pair_group_max, default 8, equal parts a near line is often chance: pair_off_line and pair_off_centre there are not listed but
+        counted and named in not_measured (pair_group_max above the group's size lists them); pair_off_grid_in_many is listed.
         parameters states the limits of these three checks; the row of each other check states its tool's in limits (free_ends has none: KiCad decides).
 
         Returns status, findings_count, coverage_complete, checks (per check: status, count, counts_by_kind, first: up to 5
@@ -2364,6 +2367,13 @@ def build(mcp: MCPServer) -> list[str]:
         The answer is kept under 16000 bytes by listing fewer lines and reasons; the counts cover every one. detail=true lists every finding
         and reason of mini_diagonals, part_rows and part_pairs, without that cap; for the other checks call the tool in full_list. detours and bundle_spacing
         list the worst first, part_pairs the smallest group and in it the largest offset first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
+
+        overview=true: instead of the checks, the tiles to look at (look_at: tile_mm for render_board_routing, and each tile's name and region) and one tab-separated
+        row per net (columns: net, widths_mm, width_change_places incl. bends, branches, vias and pads, short_steps, bends_90_or_less, as in net_counts). Nets with at
+        most one width and none of the three have no row and are counted in nets_without_row. Only detail and short_step_max_mm go with it. At most 15000 bytes:
+        rows that do not fit are counted (rows_count, rows_truncated); detail=true lists all. status: listed, incomplete (incomplete_reasons: unread items,
+        their rows marked "not fully read" where the net is readable, arcs, unproven pads, items missing in the tiles) or nothing_checked. It draws and judges
+        nothing; not_measured names what it leaves out.
 
         net_counts=true adds the field net_counts, to compare a board before and after: in total and per net segments, arcs, vias, bends (two segments of one layer
         meet and turn by more than 0.5 degrees, on a via or pad too), bends_90_or_less (the angle between the two pieces; 180 is straight on), short_steps
@@ -2383,7 +2393,7 @@ def build(mcp: MCPServer) -> list[str]:
             pcb_path, checks=checks, mini_diagonal_max_mm=mini_diagonal_max_mm, row_line_tol_mm=row_line_tol_mm,
             row_gap_max_mm=row_gap_max_mm, row_pitch_tol_mm=row_pitch_tol_mm, grid_mm=grid_mm, detail=detail,
             pair_tol_mm=pair_tol_mm, pair_group_max=pair_group_max, pair_patterns=pair_patterns,
-            net_counts=net_counts, short_step_max_mm=short_step_max_mm
+            net_counts=net_counts, short_step_max_mm=short_step_max_mm, overview=overview
         )
 
     def report_mirror_pairs(
