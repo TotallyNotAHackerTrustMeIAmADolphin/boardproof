@@ -95,8 +95,9 @@ def _takes_whole_text(node: ast.AST, caught: str) -> bool:
 
 def _found(source: str, name: str) -> set[tuple[str, str]]:
     """(file, function) of every handler that takes the whole text outside a ``raise`` and a returned refusal, judged statement
-    by statement. Not seen: a name built from strings, ``getattr``, a helper that gets the exception and calls ``str`` itself,
-    and a handler that catches a base class such as ``Exception``."""
+    by statement. Not seen: a second name for the exception (``e = exc``), ``exc.__str__()``, ``map(str, [exc])``, a name built
+    from strings, ``getattr``, a helper that gets the exception and calls ``str`` itself, and a handler that catches a base
+    class such as ``Exception``."""
     out = set()
     for function, handler in _handlers(ast.parse(source), name):
         statements = [n for top in handler.body for n in ast.walk(top) if isinstance(n, ast.stmt)]
