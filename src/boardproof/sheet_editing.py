@@ -1176,14 +1176,12 @@ def tell_apart(tree: sheet_tree.SheetTree, sides: list[tuple[dict[Path, SExp], d
             f"or a pin is on two nets), and {exc}"
             + (f" (top-level sheets read: {', '.join(t.root.name for t in trees[0])})" if len(trees[0]) > 1 else ""))
         # annotating is named only where it ends the doubt: every reference its own, after which no pin is on two nets and no
-        # netlist disagrees. Two things can outlast it, so then it is not named: a pin number that one unit draws twice, and
-        # stale instance data of a symbol that is itself in doubt (measured: stale data of another symbol does no harm).
-        loose = [set(_shared_references(r)) | _unaccounted(r, {c["ref"] for c in components or []})
-                 for r, (_c, _nets, components) in zip(records, sides, strict=True)]
-        stale = any(record["stale_only"] == "yes" and record["ref"] in refs for r, refs in zip(records, loose, strict=True) for record in r)
+        # netlist disagrees. Stale instance data and a pin number that one unit draws twice can outlast it, so then it is not named.
+        stale = any(record["stale_only"] == "yes" for r in records for record in r)
         doubled = any(_draws_a_number_twice(entry) for views in trees for one in views for file in one.files
                       for table in sheet_tree.parsed_sheet(one, file).find_children("lib_symbols") for entry in _kids(table, "symbol"))
-        if any(loose) and not stale and not doubled:
+        if not stale and not doubled and any(_shared_references(r) or _unaccounted(r, {c["ref"] for c in components or []})
+                                             for r, (_c, _nets, components) in zip(records, sides, strict=True)):
             failure.advice = _ANNOTATE
         raise failure from exc
     return told
