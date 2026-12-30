@@ -85,7 +85,7 @@ def _a_rule_gives_error(pcb: Path) -> bool:
 
 def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warnings: bool = False, links: bool = False,
                judged: Collection[str] = (), unaffected: Collection[str] = (), rules: Collection[str] | None = None,
-               shorts: bool = True) -> list[str]:
+               shorts: bool = True, lowered: bool = False) -> list[str]:
     """The DRC checks of the kind a tool judges that the project of ``pcb`` has switched off, one short text each (issue 784):
     a tool that compares a DRC before and after says nothing about them. Read from the .kicad_pro and the .kicad_dru
     (``muted_checks.drc_settings``), so it holds without a DRC run.
@@ -93,7 +93,7 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
     ``kinds`` names the only checks the tool judges, ``rules`` then the .kicad_dru constraints that can hide one (None: every).
     Without ``kinds`` the tool judges errors, or with ``warnings`` every finding: an error check lowered to warning is off for a
     tool that judges errors only, except the ``judged`` ones, which it judges at any severity. ``unaffected`` are checks its change
-    cannot break. ``links``: the unconnected items are judged. ``shorts``: False for a tool that looks for shorts in its own run.
+    cannot break. ``lowered``: with ``kinds``, a lowered check counts like an ignored one. ``links``: the unconnected items are judged. ``shorts``: False for a tool that looks for shorts in its own run.
     Settings that cannot be judged give a ``not known: ...`` entry."""
     from boardproof import muted_checks  # imports the write layer and the rules parser
 
@@ -109,7 +109,7 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
     for entry in settings["lowered_checks"]:
         check, severity, default = entry["check"], entry["severity"], entry["kicad_default"]
         if entry["set_by"] != "project":
-            if (rules is None or check in rules) and (severity == "ignore" or errors_only):
+            if (rules is None or check in rules) and (severity == "ignore" or errors_only or lowered):
                 out.append(f"{check} ({severity}, {entry['set_by']} of the .kicad_dru)")
             continue
         if check in unaffected:
@@ -117,7 +117,7 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
         if check == "unconnected_items":
             wanted = links and severity == "ignore"
         elif kinds is not None:
-            wanted = check in kinds and severity == "ignore"
+            wanted = check in kinds and (severity == "ignore" or lowered)
         elif check in judged or warnings:
             wanted = severity == "ignore"
         else:
@@ -127,6 +127,27 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
     if shorts and kinds is None and settings.get("shorts_not_ruled_out"):
         out.append(f"shorts: {'; '.join(settings['shorts_not_ruled_out'])}")
     return out + [f"not known: {reason}" for reason in settings.get("incomplete_reasons", [])]
+
+
+# The DRC check and the .kicad_dru constraint behind each value a fab comparison names (issue 784): by the constraint of a fab
+# rule, and by the canonical value name of the capability floor. KiCad has no project severity for a via diameter.
+_FAB_CHECKS = {
+    "clearance": ("clearance",), "track_width": ("track_width",), "via_diameter": (), "hole_size": ("drill_out_of_range",),
+    "annular_width": ("annular_width",), "hole_to_hole": ("hole_to_hole",), "edge_clearance": ("copper_edge_clearance",),
+    "silk_clearance": ("silk_overlap", "silk_over_copper"), "text_height": ("text_height",), "text_thickness": ("text_thickness",),
+}
+_CANONICAL = {"via_drill_mm": "hole_size", "pth_drill_mm": "hole_size", "annular_ring_mm": "annular_width",
+              "via_annular_ring_mm": "annular_width"}
+
+
+def fab_checks_off(pcb: str | Path, values: Collection[str]) -> list[str]:
+    """``checks_off`` for a comparison of ``values`` (fab rule constraints or canonical value names) with a fab's limits: the
+    DRC checks of those values that the project ignores or lowers. A value without a known check gives a ``not known`` entry."""
+    constraints = {_CANONICAL.get(v, v.removesuffix("_mm")) for v in values}
+    unknown = sorted(constraints - _FAB_CHECKS.keys())
+    known = constraints - set(unknown)
+    off = checks_off(pcb, {check for c in known for check in _FAB_CHECKS[c]}, rules=known, shorts=False, lowered=True)
+    return off + [f"not known: which DRC check judges {name}" for name in unknown]
 
 
 def names_checks_off(board: Callable[[Any], Any] = lambda path: path, **judges: Any) -> Callable:

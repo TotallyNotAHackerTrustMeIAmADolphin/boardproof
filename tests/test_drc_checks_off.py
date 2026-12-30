@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from boardproof import board_outline, checkpoint, drc_compare, guided_route, placement_drc_gate, project_rename, track_widening
-from boardproof import write_layer
+from boardproof import fab_rules, write_layer
+from boardproof.manufacturing_profiles.compare import compare_to_profile
 from tests import test_board_outline as _outline
 from tests.test_track_merge import CLEAN, NET, _board, _seg
 from tests import test_track_widening as _widening
@@ -180,3 +181,16 @@ def test_guided_route_takes_no_report_without_its_ignored_checks() -> None:
 def test_a_clearance_of_zero_refuses_a_placement_without_claiming_an_extra_run(tmp_path: Path) -> None:
     [problem] = placement_drc_gate._settings_problems(_project(tmp_path, {}, clearance=0))
     assert problem == "a clearance below 0.01 mm is set by net class Default: KiCad may report no short there"
+
+
+def test_the_fab_comparisons_name_an_ignored_or_lowered_check_of_a_compared_value(tmp_path: Path) -> None:
+    pcb = _project(tmp_path, {}, rules="(version 1)")
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_pro", pcb.with_suffix(".kicad_pro"))  # with net classes
+    _off(pcb, dict.fromkeys(("track_width", "clearance", "silk_overlap"), "error"))
+    for answer in (fab_rules.check_fab_rules(pcb, "jlcpcb"), compare_to_profile(pcb, "jlcpcb")):
+        assert "checks_off" not in answer, answer
+    _off(pcb, {"track_width": "warning", "clearance": "ignore", "silk_overlap": "ignore"})
+    expected = ["clearance", "track_width (warning)"]
+    assert fab_rules.check_fab_rules(pcb, "jlcpcb")["checks_off"] == expected  # its rules hold no silk value
+    assert compare_to_profile(pcb, "jlcpcb")["checks_off"] == expected
+    assert drc_compare.fab_checks_off(pcb, ["a_new_value_mm"]) == ["not known: which DRC check judges a_new_value"]
