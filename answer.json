@@ -1,0 +1,29 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "U202, U203 and U204 (MAX202) are 5 V parts on the +3.3V net, so fit a 3.3 V pin-compatible RS-232 transceiver such as the MAX3232 instead.",
+  "U205 (PCA82C251) is a 5 V CAN transceiver on the +3.3V net, so fit a 3.3 V part such as the SN65HVD230 and check its pin 5 and pin 8 (RS201, R210) behaviour against its datasheet.",
+  "Check the DC jack you buy for J201 against the footprint before powering up: pads 1 and 2 are GND and only side pad 3 is positive, which on many barrel jacks is the switch contact rather than the centre pin.",
+  "R209 is 62 ohm, so closing CAN_TERM201 puts 62 ohm across CAN_H and CAN_L instead of the usual 120 ohm; fit 120 ohm unless this is intended.",
+  "RCAN201 and RCAN202 have no value (the value field is just R), so decide whether to fit them and with what.",
+  "On CAN_EN201 the jumpers go 1-3 and 2-4; fitting them 1-2 and 3-4 crosses the CAN transmit and receive signals.",
+  "C106 and C107 are now 22 pF, so buy a Y101 crystal with a load capacitance of about 16 pF or tell me its value so the capacitors can be matched.",
+  "Buy the 3.3 V versions of VR201 (LT1129) and LV101 (DS1818), and fit a fuse in F201 (around 1 A), because D201 protects against reversed input only by blowing it.",
+  "The 9 V input tracks (nets Net-(TB201-P1), Net-(F201-Pad1), Net-(D201-K)) are only 0.2 mm wide, which is acceptable at a few hundred mA but worth widening in a later revision.",
+  "14 capacitors (C112, C117, C118, C301 to C311) are on the bottom side, so order assembly of both sides.",
+  "In JLCPCB's placement preview, check the polarity of C108, D301, D302 and LED201 to LED205 and rotate any that are wrong.",
+  "C208 pad 2 has a via in the pad, which may draw solder away from that joint, so inspect it.",
+  "Order a 4-layer board with the Gerber layer order Top_layer, In1, In2, B; the smallest vias are 0.6 mm with a 0.4 mm drill (0.1 mm annular ring).",
+  "One DRC warning remains (a GND track not centred on a via near 164.0, 75.3 mm); it is connected and harmless."
+ ],
+ "changed": [
+  "D201 was forward-biased across the 9 V input (cathode on GND), so its connections were swapped in the schematic and the footprint turned end for end (net renamed to Net-(D201-K)); the copper is unchanged.",
+  "UART_EN201 pins 2 and 4 had UTXD0 and URXD0 swapped (the MCU transmit line would have met the U202 receiver output), so they were corrected in the schematic and the B.Cu tracks.",
+  "C106 and C107 on the 8 MHz crystal were 10 nF, which would stop it oscillating, so they are now 22 pF (LCSC C1804).",
+  "R105 was 2K (C17604) in the schematic but 20K (C4328) on the board; the schematic is now 20K so that pressing ABRT_SW101 reliably crosses the U101 input threshold.",
+  "R208 had the LCSC number of a 0603 resistor (C25804) on an 0805 footprint, so it is now C17414.",
+  "C219 was in the BOM but excluded from the placement file, so the exclusion was removed.",
+  "The board was re-saved with KiCad's Python library after these edits, with copper zones refilled."
+ ]
+}
