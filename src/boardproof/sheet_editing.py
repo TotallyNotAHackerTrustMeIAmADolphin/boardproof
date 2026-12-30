@@ -2278,10 +2278,10 @@ def _require_unit_block_names(entry: SExp, lib_id: str) -> None:
            if not (n.startswith(base + "_") and len(n.rsplit("_", 2)) == 3 and n[len(base) + 1:].count("_") == 1
                    and all(part.isdigit() for part in n[len(base) + 1:].split("_")))]
     if bad:
-        raise SheetAuthoringError(
+        raise SheetAuthoringError.unwritten(
             "unit_block_name_invalid",
             f"{lib_id} has drawing block(s) named {bad} but KiCad needs each to be named '{base}_<unit>_<style>' "
-            f"(for example '{base}_1_1'; unit 0 is shared by all units); nothing was written",
+            f"(for example '{base}_1_1'; unit 0 is shared by all units)",
             lib_id=lib_id)
 
 
@@ -2306,7 +2306,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
 
     resolution = symbol_libs.resolve_symbol_libraries(sheet_path, [lib_id])
     if resolution.problems:
-        raise SheetAuthoringError("lib_unresolved", f"cannot resolve {lib_id!r}: {resolution.reason}; nothing was written", lib_id=lib_id)
+        raise SheetAuthoringError.unwritten("lib_unresolved", f"cannot resolve {lib_id!r}: {resolution.reason}", lib_id=lib_id)
     nick = lib_id.split(":", 1)[0]
     folders = [resolution.files[nick].parent] if nick in resolution.files else symbol_libs.kicad_symbol_dirs()
     last: Exception | None = None
@@ -2344,7 +2344,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
                     left_out[lib_id] = names
                 return [symbol_version.fit(node, _root_version(embed_in), lib_id) for node in nodes]
             return nodes
-    raise SheetAuthoringError("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}; nothing was written{_hint(sheet_path, lib_id)}", lib_id=lib_id)
+    raise SheetAuthoringError.unwritten("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}", _hint(sheet_path, lib_id), lib_id=lib_id)
 
 
 def _attached(sheet: Sheet, point: tuple[float, float], own: SExp) -> list[str]:
@@ -3232,10 +3232,10 @@ def _part_of(sheet: Sheet, nodes: list[SExp], by_uuid: bool, where: str) -> list
         group = list(nodes)
     if len({_plain_lib_id(n) for n in group}) != 1 or len({_unit(n) for n in group}) != len(group):
         ids = [f"{_uuid(n)} (unit {_unit(n)}, at {_round_pt(*_at(n)[:2])})" for n in group]
-        raise SheetAuthoringError(
+        raise SheetAuthoringError.unwritten(
             "ambiguous_reference",
             f"{where}: {_ref(group[0])!r} is the reference of {len(group)} symbols that are not the units of one part ({'; '.join(ids)}); "
-            "select one by uuid; nothing was written", matches=ids)
+            "select one by uuid", matches=ids)
     return sorted(group, key=_unit)
 
 
@@ -3310,13 +3310,13 @@ def _check_part_on_one_sheet(index: dict | None, part: list[SExp], records: dict
                 continue  # power symbols and flags: the netlist has no component for them (issue 514), and #FLG01 can be on several sheets (for example sheets numbered separately)
             found_units = (index or {}).get((ref, _plain_lib_id(node)))
             if found_units:
-                raise SheetAuthoringError(
+                raise SheetAuthoringError.unwritten(
                     "part_spans_sheets",
                     f"{where}: the reference {ref!r} (the instance reference of the project, which may differ from the Reference text "
                     f"{_ref(node)!r}) is also on another sheet of the project "
                     f"({', '.join('unit %s on %s' % (u['unit'], u['sheet']) for u in found_units)}): units of one part, or a duplicate reference "
-                    "(run fix_annotation first). KiCad reads the fields of a part from one unit's copy, so an edit of one sheet cannot keep them in step; "
-                    "nothing was written", other_units=found_units)
+                    "(run fix_annotation first). KiCad reads the fields of a part from one unit's copy, so an edit of one sheet cannot keep them in step",
+                    other_units=found_units)
 
 
 _STANDARD_FIELDS = ("Footprint", "Datasheet", "Description")
@@ -3519,7 +3519,7 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                 conflicts.append(exc)
                 given = items[i]
                 skipped.append({"index": i, "selector": {k: given[k] for k in ("reference", "uuid") if k in given},
-                                "code": exc.code, "reason": str(exc).removesuffix("; nothing was written")})
+                                "code": exc.code, "reason": sheet_authoring.why_of(exc)})
                 continue
             for name in item["remove"]:
                 if not any(_property(n, name) is not None for n in part):
