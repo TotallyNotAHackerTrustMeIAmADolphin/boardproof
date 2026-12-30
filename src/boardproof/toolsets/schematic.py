@@ -2350,7 +2350,8 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
-        sheets of its own project file, if any. A join through any other sheet is not seen.
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
         The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2371,8 +2372,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets), so a join through
-        any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 
@@ -2548,7 +2549,8 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
-        sheets of its own project file, if any. A join through any other sheet is not seen.
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2568,8 +2570,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets), so a join through
-        any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 
@@ -2715,7 +2717,8 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
-        sheets of its own project file, if any. A join through any other sheet is not seen.
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2820,7 +2823,8 @@ def build(mcp: MCPServer) -> list[str]:
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
         compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
-        sheets of its own project file, if any. A join through any other sheet is not seen.
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
         The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2841,8 +2845,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets), so a join through
-        any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 

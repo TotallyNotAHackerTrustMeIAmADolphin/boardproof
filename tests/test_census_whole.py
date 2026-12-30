@@ -632,3 +632,15 @@ def test_a_writer_on_the_project_root_says_which_sheets_it_read(two_tops, tools,
         _name_tops(two_tops, "demo.kicad_sch")
     compared = _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))["compared"]
     assert compared == "demo.kicad_sch as root" + ("; top-level sheets also read: top2.kicad_sch" if further else ""), compared
+
+
+def test_sheets_without_a_file_stay_listed_where_the_root_tree_alone_is_compared(two_tops, tools):
+    """The further sheet holds a part and a sheet symbol whose file is gone, and its reference is shared with the root."""
+    top = two_tops.parent / "top2.kicad_sch"
+    child = _give_top_a_child(top)
+    _ok(tools["add_symbols"](str(top), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": "1k"}]))
+    child.unlink()
+    _refer(two_tops, "R900")
+    result = _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))
+    assert "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
+    assert [s["file"] for s in result["sheets_without_file"]] == ["below.kicad_sch"], result
