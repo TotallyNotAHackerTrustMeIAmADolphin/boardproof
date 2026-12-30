@@ -1,4 +1,4 @@
-"""One run of issue 814: python3 evals/kit_814/run.py --group A|B --n 1..4 [--task large] [--trial]
+"""One run of issue 814: python3 evals/kit_814/run.py --group A|B --n 1..4 [--trial]
 
 Group A has KiCad, kicad-cli and Python; group B has all of Boardproof as a user has it (the plugin with its
 skills, the server with the toolsets it starts with, every toolset loadable). As `kit_795_r2/run.py` of
@@ -36,8 +36,6 @@ DEMOS = "/usr/share/kicad/demos"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 1800  # set by the manager (issue 814): for a run that hangs, not to measure speed
-# the request and its checker, by --task
-TASKS = {"small": ("prompt.md", "check.py"), "large": ("prompt_large.md", "check_large.py")}
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
 SERVER_TOOLS = {"A": "", "B": ",mcp__plugin_boardproof_boardproof"}
 PASSED_ON = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
@@ -230,14 +228,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--group", choices="AB", required=True)
     parser.add_argument("--n", type=int, choices=range(1, 5), required=True)
-    parser.add_argument("--task", choices=sorted(TASKS), default="small")
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--probe", action="store_true", help="a trial that asks the agent what it can see")
     parser.add_argument("--evaluate-only", action="store_true", help="judge what a broken run kept; starts no agent")
     args = parser.parse_args()
     trial = args.trial or args.probe
     name = f"{args.group}{args.n}" + ("-probe" if args.probe else "-trial" if args.trial else "")
-    name = ("large-" if args.task == "large" else "") + name
     private, used = PRIVATE / name, PRIVATE / "used"
     given = private / "given"
     if os.geteuid() != 0 or REPO.parent == Path("/"):
@@ -273,9 +269,9 @@ def main() -> int:
     env = agent_env(run_dir, claude)
     lookup = subprocess.run(["env", "-i", *(f"{k}={v}" for k, v in env.items()), str(python), "-c",
                              f"import httpx; httpx.get('{LOOKUP}', timeout=30)"], capture_output=True)
-    prompt = PROBE if args.probe else (KIT / TASKS[args.task][0]).read_text(encoding="utf-8")
+    prompt = PROBE if args.probe else (KIT / "prompt.md").read_text(encoding="utf-8")
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
-    meta = {"task": args.task, "group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
+    meta = {"group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
             "server_commit": SERVER_COMMIT, "model": MODEL, "limit_s": LIMIT_S, "effort": EFFORT, "given_sha256": fingerprint(given),
             "certificates_ok": lookup.returncode == 0,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
@@ -308,7 +304,7 @@ def finish(private: Path, run_dir: Path, meta: dict) -> int:
     if not meta["probe"]:
         if (final / "answer.json").is_file():
             shutil.copy(final / "answer.json", out / "answer.json")
-        judged = subprocess.run([str(private / "venv" / "bin" / "python"), str(KIT / TASKS[meta["task"]][1]), str(private / "given"),
+        judged = subprocess.run([str(private / "venv" / "bin" / "python"), str(KIT / "check.py"), str(private / "given"),
                                  str(final), str(out / "check.json")], capture_output=True, timeout=1800,
                                 env=os.environ | {"PYTHONPATH": str(KIT)})
         meta["checked"] = judged.returncode == 0 and (out / "check.json").is_file()
