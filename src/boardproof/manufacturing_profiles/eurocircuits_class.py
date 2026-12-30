@@ -510,7 +510,8 @@ def _walk(board: _Board, root: Any, copper: str) -> float | None:
             elif name in _SHAPES and "Edge.Cuts" in _layers_under(node):
                 if _layers_under(node) != ["Edge.Cuts"]:
                     raise _Unread("an outline item on a second layer")
-                points = _fields(node, _OUTLINE_FIELDS).get("pts")
+                # a rectangle's corner radius: edge_loops reads the real shape below
+                points = _fields(node, _OUTLINE_FIELDS | ({"radius"} if name == "gr_rect" else set())).get("pts")
                 if points is not None and any(p.name != "xy" for p in _nodes(points)):
                     raise _Unread("an outline polygon with arcs is not read")
             elif name in _SHAPES or name in _DRAWINGS:

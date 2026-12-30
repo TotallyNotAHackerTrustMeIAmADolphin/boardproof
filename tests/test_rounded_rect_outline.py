@@ -194,6 +194,35 @@ def test_the_placement_checks_judge_a_rounded_board(tmp_path):
     assert out["status"] != "incomplete" and "off_board" in out["counts_by_kind"]
 
 
+# the rows of the table measured for the plan (issue 839); a problem is a problem in both readers
+TABLE = [("(radius 3)", A, C), ("(radius 10)", A, C), ("(radius 14)", A, C), ("(radius 100)", A, C), ("(radius 0)", A, C),
+         ("", A, C), ("(radius -3)", A, C), ("(radius 0.000001)", A, C), ("(radius 0.0000005)", A, C), ("(radius 3)", C, A),
+         ("(radius 3)", (161, 77.5), (136, 97.5)), ("(radius 3) (radius 8)", A, C), ("(radius)", A, C)]
+
+
+@pytest.mark.parametrize(("radius", "start", "end"), TABLE)
+def test_both_outline_readers_give_the_same_shape(tmp_path, radius, start, end):
+    root = write_layer.load(_rounded(tmp_path, [], []))
+    root.append(parse_string(_edge_rect(start, end, radius)))  # not saved: KiCad cannot load every row
+    outline, loops = raw_geometry.read_board_outline(root), edge_loops.classify(root)
+    assert bool(outline.problems) == bool(loops.problems)
+    if not outline.problems:
+        shared = Polygon(silk_overlap._edge_lines(outline)[0])
+        assert shared.symmetric_difference(Polygon(loops.outer.points)).area < 0.005 * shared.length
+    else:
+        assert "radius" in outline.problems[0]
+
+
+@pytest.mark.parametrize("radius", ["(radius 0.000001)", "(radius 0.0000005)"])
+def test_a_radius_nobody_can_see_leaves_an_everyday_board(tmp_path, radius):
+    pcb = _rounded(tmp_path, [_fp("R9", (148, 87, 0))], [_edge_rect(A, C, radius)])
+    mcp = MCPServer("test")
+    verification.build(mcp)
+    assert mcp._tool_manager.get_tool("pcb_check_placement").fn(str(pcb))["status"] != "incomplete"
+    outline, problem = placement_anchor.outline_rect(write_layer.load(pcb))
+    assert problem is None and outline.cutouts == ()
+
+
 # taken on origin/main before this change (kicad-cli 10.0.9 demos)
 _BEFORE = {"pic_programmer/pic_programmer.kicad_pcb": "0a5f04148d54cfe3", "ecc83/ecc83-pp.kicad_pcb": "10298509b4e09f65"}
 

@@ -791,3 +791,11 @@ def test_a_tiny_stroke_on_its_own_is_refused(tmp_path):
     dot = (f'(gr_line (start 115 {y}) (end 115.0001 {y}) (stroke (width 0.05) (type default)) (layer "F.Cu")'
            f' (uuid "{_uid("dot")}"))')
     _refused(_derive(tmp_path, dot), "tighter", "neck")
+
+
+@pytest.mark.parametrize("radius", ["0.000001", "5"])
+def test_a_corner_radius_on_the_outline_is_read(tmp_path, radius):
+    """Issue 839: an everyday rounded board gets its class, as a sharp one does."""
+    edge = (f'(gr_rect (start 100 100) (end 140 130) (radius {radius}) (stroke (width 0.05) (type default))'
+            f' (fill no) (layer "Edge.Cuts") (uuid "{_uid("edge")}"))')
+    assert _derive(tmp_path, outline=edge) == _derive(tmp_path)
