@@ -990,18 +990,18 @@ def _control_census(path: Path, control: Path) -> dict[str, Any]:
 
 
 def _compared(path: Path, further: tuple[str, ...], left_out: tuple[str, ...], project_root: Path | None) -> str:
-    """The ``compared`` text of a writer's answer (issue 824): which sheets were read for its net comparison, and nothing
-    that would have to be inferred, such as whether ``path`` is a whole project. ``further``: the further top-level sheets
-    the census copied; ``left_out``: those it did not; ``project_root``: the other root whose netlist told pins apart."""
-    text = f"netlists before and after of {path.name} as root, with the sheets below it"
+    """The ``compared`` line of a writer's answer (issue 824; the tool texts explain it): the sheets read for its net
+    comparison, and nothing that would have to be inferred, such as whether ``path`` is a whole project. ``further``: the
+    further top-level sheets the census copied; ``left_out``: those it did not, because pins cannot be told apart;
+    ``project_root``: the other root whose netlist told pins apart."""
+    text = f"{path.name} as root"
     if further:
-        text += f" and the further top-level sheets its project file names ({', '.join(further)})"
+        text += f"; top-level sheets also read: {', '.join(further)}"
     if left_out:
-        text += (f"; not read: further top-level sheets {', '.join(left_out)} (a reference is shared, unannotated or read "
-                 "differently, so pins cannot be told apart)")
+        text += f"; not read, pins cannot be told apart: {', '.join(left_out)}"
     if project_root is not None:
-        return text + f"; nets are from the project netlist of {project_root.name}, which told shared references apart"
-    return text + "; no other sheet was read for nets"
+        text += f"; nets from the project netlist of {project_root.name}"
+    return text
 
 
 def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
@@ -2349,8 +2349,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
-        compared says which sheets were read for the net comparison: this sheet as root, the sheets below it and the further
-        top-level sheets its own project file names. A join through any other sheet is not seen.
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. A join through any other sheet is not seen.
         The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2547,8 +2547,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
-        compared says which sheets were read for the net comparison: this sheet as root, the sheets below it and the further
-        top-level sheets its own project file names. A join through any other sheet is not seen.
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. A join through any other sheet is not seen.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2714,8 +2714,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
-        compared says which sheets were read for the net comparison: this sheet as root, the sheets below it and the further
-        top-level sheets its own project file names. A join through any other sheet is not seen.
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. A join through any other sheet is not seen.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2819,8 +2819,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
-        compared says which sheets were read for the net comparison: this sheet as root, the sheets below it and the further
-        top-level sheets its own project file names. A join through any other sheet is not seen.
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. A join through any other sheet is not seen.
         The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in

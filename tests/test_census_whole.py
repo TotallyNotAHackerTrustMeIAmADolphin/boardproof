@@ -398,7 +398,7 @@ def test_a_reference_shared_with_the_child_above_is_told_apart(mid, tools):
     """R1 on mid and R1 in the child: the pins are told apart by the project's netlist, which needs both sheets read."""
     _refer(mid, "R1")
     result = _join(tools, mid, "R1")
-    assert result["status"] == "ok" and "from the project netlist of demo.kicad_sch" in result["compared"], result
+    assert result["status"] == "ok" and "nets from the project netlist of demo.kicad_sch" in result["compared"], result
     assert len(result["nets"]["merged"]) == 1, result["nets"]
 
 
@@ -562,14 +562,14 @@ def test_where_pins_cannot_be_told_apart_the_root_tree_alone_is_compared_and_the
         _refer(two_tops, reference)
     x, y = _pins(tools, two_tops, reference if reference == "R900" else "R800")[0]
     result = _ok(tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, 25.4], "route": "direct"}]))
-    assert "not read: further top-level sheets top2.kicad_sch" in result["compared"], result
+    assert "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
 
 
 def test_a_stub_label_where_pins_cannot_be_told_apart_is_proven_on_the_root_tree(two_tops, tools):
     _refer(two_tops, "R900")
     x, y = _pins(tools, two_tops, "R900")[0]
     result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
-    assert result["stubs"] and "not read: further top-level sheets top2.kicad_sch" in result["compared"], result
+    assert result["stubs"] and "not read, pins cannot be told apart: top2.kicad_sch" in result["compared"], result
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
@@ -602,7 +602,7 @@ WRITERS = ["add_labels", "add_wires", "add_symbols", "add_junctions"]
 
 
 def _alone(name: str) -> str:
-    return f"netlists before and after of {name} as root, with the sheets below it; no other sheet was read for nets"
+    return f"{name} as root"
 
 
 @pytest.mark.parametrize("tool", WRITERS)
@@ -631,4 +631,4 @@ def test_a_writer_on_the_project_root_says_which_sheets_it_read(two_tops, tools,
     if not further:
         _name_tops(two_tops, "demo.kicad_sch")
     compared = _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))["compared"]
-    assert ("further top-level sheets its project file names (top2.kicad_sch)" in compared) is further, compared
+    assert compared == "demo.kicad_sch as root" + ("; top-level sheets also read: top2.kicad_sch" if further else ""), compared
