@@ -93,6 +93,53 @@ _COLLISION_TYPES = {
     "off_board",
 }
 
+# Issue 838: the library's edge rules, and the tokens of an Edge.Cuts line or rectangle that leave its shape what
+# ``start`` and ``end`` say (KiCad's ``gr_rect`` also takes a corner ``radius``).
+_EDGE_RULES = ("edge_clearance", "off_board", "edge_connector_placement")
+_PLAIN_EDGE_TOKENS = {"start", "end", "stroke", "width", "fill", "layer", "uuid", "tstamp", "locked"}
+
+
+def _edge_doubt(board: Any) -> str | None:
+    """Why the edge rules of the library's check do not count as looked at, or None. It compares footprints with one
+    bounding box, so the outline has to be proven to be that box: anything else is named, never passed."""
+    try:
+        outline, problem = placement_anchor.outline_rect(board._sexp)
+        if outline is None:
+            return problem or "the board has no Edge.Cuts outline"
+        if outline.cutouts:
+            return "the outline has a cut-out or a rounded corner, which a bounding box does not see"
+        x0, y0, x1, y1 = outline.box
+        if not (x1 > x0 and y1 > y0):
+            return "the Edge.Cuts rectangle has no area"
+        for node in board._sexp.children:
+            layer = None if node.is_atom else node.find("layer")
+            if layer is None or layer.values[:1] != ["Edge.Cuts"] or not (node.name or "").startswith("gr_"):
+                continue
+            if more := sorted({str(c.name) for c in node.children if not c.is_atom} - _PLAIN_EDGE_TOKENS):
+                return f"an Edge.Cuts {node.name} carries {', '.join(more)}, so it may not be the rectangle its ends span"
+        points = board.get_board_outline()
+        ox, oy = board._board_origin
+        used = [f([p[i] for p in points]) + o for f in (min, max) for i, o in enumerate((ox, oy))] if points else []
+        if not used or any(abs(a - b) > 1e-3 for a, b in zip(used, outline.box, strict=True)):
+            return "kicad_tools reads another outline than the Edge.Cuts rectangle"
+    except Exception as exc:  # noqa: BLE001 - unknown means not checked
+        return f"the Edge.Cuts outline could not be read: {exc}"
+    return None
+
+
+def _edge_verdict(doubt: str | None, result: dict) -> dict:
+    """``result`` as it is where the edge was checked; else incomplete, with the one reason. A verdict field
+    (``passed``, ``is_valid``) stays false where the check found something and is null where it found nothing."""
+    if doubt is None:
+        return result
+    verdicts = {k: None if result[k] else False for k in ("passed", "is_valid") if k in result}
+    return {
+        **result, **verdicts, "status": "incomplete", "not_checked": list(_EDGE_RULES),
+        "reason": (f"the board edge was not checked: {doubt}. The other checks ran; an edge finding that is listed "
+                   "was measured against a box that is not proven to be the outline."),
+    }
+
+
 # Issue 354: listed findings and groups per call unless detail=true (one 233-footprint board gave
 # 2079 findings and about 735,000 characters).
 FINDINGS_CAP = 50
@@ -712,6 +759,15 @@ def build(mcp: MCPServer) -> list[str]:
         Default net class and `.kicad_dru` rules without a condition or
         layer; a conditioned custom rule never sets the board-wide limit.
 
+        The edge rules (edge_clearance, off_board, edge_connector_placement)
+        compare footprints with one box, so they count as checked only where
+        Edge.Cuts is one plain axis-aligned rectangle (one gr_rect or four
+        closing gr_line) without cut-outs or rounded corners. On any other
+        board (no outline, an open one, another shape) `status` is
+        `incomplete` with `reason` and `not_checked`, and `passed` is never
+        true (false with a finding, else null); the other checks' results
+        stand.
+
         Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
         list at most 50 items each (`truncated` says so); `detail=true`
@@ -773,6 +829,7 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
+            doubt = _edge_doubt(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
                 courtyard_margin=rules["courtyard_margin_mm"],
@@ -802,7 +859,7 @@ def build(mcp: MCPServer) -> list[str]:
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
         if manufacturability is not None:
             out["manufacturability"] = manufacturability
-        return out
+        return _edge_verdict(doubt, out)
 
     def sch_run_erc(sch_path: str) -> dict:
         """Run KiCad's electrical rule check (`kicad-cli sch erc`, all severities) on a
@@ -899,7 +956,10 @@ def build(mcp: MCPServer) -> list[str]:
         never a conditioned custom rule > `manufacturer` capability floor >
         built-in default) and reported with their source in `rules_applied`.
         Without `edge_clearance_mm`, the board's `min_copper_edge_clearance`
-        applies.
+        applies. The edge rules count as checked only on a plain rectangular
+        outline, as in `pcb_check_placement`: else `status` is `incomplete`
+        with `reason` and `not_checked`, and a `collision_count` of 0 says
+        nothing about the edge.
 
         Output: `collision_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `collisions`
@@ -995,6 +1055,7 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
+            doubt = _edge_doubt(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
                 courtyard_margin=rules["courtyard_margin_mm"],
@@ -1009,7 +1070,7 @@ def build(mcp: MCPServer) -> list[str]:
             [v for v in all_violations if v["type"] in _COLLISION_TYPES],
             lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
         )
-        return {
+        return _edge_verdict(doubt, {
             "status": "complete",
             "collision_count": len(collisions),
             **_bounded_findings(collisions, "collisions", detail),
@@ -1022,7 +1083,7 @@ def build(mcp: MCPServer) -> list[str]:
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
             "rule_precedence": resolved["rule_precedence"],
-        }
+        })
 
     def pcb_validate_proposed_placements(
         pcb_path: str,
@@ -1053,7 +1114,11 @@ def build(mcp: MCPServer) -> list[str]:
         may change is counted in `rule_dependent_count`, not in
         `collision_count`, and listed in `rule_dependent` with the rule names
         in `may_be_overridden_by`, as in `pcb_check_placement`. `is_valid`
-        still counts every collision, rule-dependent ones included.
+        still counts every collision, rule-dependent ones included. The edge
+        rules count as checked only on a plain rectangular outline, as in
+        `pcb_check_placement`: else `status` is `incomplete` with `reason` and
+        `not_checked`, and `is_valid` is never true (false with a collision,
+        else null).
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -1089,6 +1154,7 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
+            doubt = _edge_doubt(board)
             typed_placements = {ref: (xyr[0], xyr[1], xyr[2]) for ref, xyr in placements.items()}
             result = board.validate_placements(
                 typed_placements,
@@ -1101,7 +1167,7 @@ def build(mcp: MCPServer) -> list[str]:
         collisions, dependent = _split_rule_dependent(
             found.pop("collisions"), lambda c: [c.get("ref1"), c.get("ref2")], resolved["conditioned_rules"], board, path
         )
-        return {
+        return _edge_verdict(doubt, {
             "status": "complete",
             **found,
             "collision_count": len(collisions),
@@ -1110,7 +1176,7 @@ def build(mcp: MCPServer) -> list[str]:
             "rule_dependent": [_with_which(c) for c in dependent],
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
-        }
+        })
 
     def get_manufacturer_design_rules(
         manufacturer: str,
