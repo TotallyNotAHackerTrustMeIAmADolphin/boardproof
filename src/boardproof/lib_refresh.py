@@ -327,7 +327,7 @@ def _flattened_as_kicad(root: SExp, lib_ids: list[str]) -> dict[str, SExp | str]
         try:
             chains[lib_id] = symbol_derive._chain(root, lib_id.split(":", 1)[1], lib_id)
         except symbol_derive._Refused as exc:
-            out[lib_id] = str(exc).replace("; nothing was written", "")
+            out[lib_id] = why_of(exc)
     if not chains:
         return out
     needed = {symbol.get_string(0): symbol for chain in chains.values() for symbol in chain}
@@ -348,7 +348,7 @@ def _flattened_as_kicad(root: SExp, lib_ids: list[str]) -> dict[str, SExp | str]
         try:
             out[lib_id] = symbol_derive._flattened(symbol_derive._chain(upgraded, neutral[name], lib_id), name, lib_id)
         except symbol_derive._Refused as exc:
-            out[lib_id] = str(exc).replace("; nothing was written", "")
+            out[lib_id] = why_of(exc)
     return out
 
 
@@ -412,14 +412,14 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
         try:
             candidates[name] = symbol_version.fit(symbol_version.said_outright(candidates[name], library[name], sheet_version), sheet_version, loaded[name].get_string(0) or name)
         except SheetAuthoringError as exc:
-            not_held[name] = str(exc).replace("; nothing was written", "")
+            not_held[name] = why_of(exc)
     forms = _in_kicads_form([*(old_entries[n] for n in names), *candidates.values()], sheet_version)
     open_: list[str] = []
     for name, old, new in zip(names, forms, forms[len(names):], strict=False):
         try:
             unflattened = bool(symbol_libs.parent_of(old_entries[name], (loaded[name].get_string(0) or "").split(":", 1)[0]))
         except SheetAuthoringError as exc:
-            out[name] = f"the sheet's copy cannot be read: {exc}".replace("; nothing was written", "")
+            out[name] = f"the sheet's copy cannot be read: {why_of(exc)}"
             continue
         if isinstance(old, str) and not unflattened:
             out[name] = old
@@ -441,7 +441,7 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
         try:
             spelled[name] = symbol_version.fit(_renamed(library[name], name), sheet_version, loaded[name].get_string(0) or name)
         except SheetAuthoringError as exc:
-            out[name].why_not = str(exc).replace("; nothing was written", "")
+            out[name].why_not = why_of(exc)
     for name, form in zip(spelled, _in_kicads_form(list(spelled.values()), sheet_version) if spelled else [], strict=True):
         odd = form if isinstance(form, str) else ", ".join(_differences(form, library[name])[0][:5])
         if odd:

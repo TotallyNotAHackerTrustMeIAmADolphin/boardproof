@@ -696,3 +696,16 @@ def test_a_skipped_symbol_of_a_call_that_wrote_does_not_say_that_nothing_was_wri
     assert out["ok"] is True and out["written"] is True, out
     reasons = [s["reason"] for s in out["skipped"] if s["library_symbol"] == "parts:Part"]
     assert len(reasons) == 1 and "parts:Part" in reasons[0] and "nothing was written" not in reasons[0], out
+
+
+def test_an_undecided_symbol_of_a_call_that_wrote_does_not_say_that_nothing_was_written(sheet):
+    """Issue 834, review round 1: the refusal of the flattening ends ", nothing was written"."""
+    base = _symbol("Base", [[P1, P2]]).replace("(in_bom yes)", "(in_bom no)")
+    derived = [f'(symbol "{name}" (extends "{parent}") (property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27)))) '
+               f'(property "Value" "{name}" (at 0 0 0) (effects (font (size 1.27 1.27)))))' for name, parent in (("Mid", "Base"), ("Part", "Mid"))]
+    other = _symbol("Other", [[_pin("1", "X", 0, 5.08, 270), _pin("2", "Y", 0, -3.81, 90)]])
+    _set_library(_project(sheet), base, *derived, other, DUAL)
+    out = _refresh(sheet, allow_connectivity_change=True)
+    assert out["ok"] is True and out["written"] is True, out
+    rows = [r["reason"] for r in [*out["skipped"], *out["undecided"]] if r["library_symbol"] == "parts:Part"]
+    assert rows and all("more than one level" in r and "nothing was written" not in r for r in rows), out

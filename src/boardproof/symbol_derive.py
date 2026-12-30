@@ -54,7 +54,7 @@ from kicad_tools.sexp import SExp
 
 from boardproof import _self_check, kicad_cli, part_adoption, pin_pad_check, sheet_editing, spec_check, symbol_libs, write_layer
 from boardproof.footprint_proof import ProvenResolver
-from boardproof.sheet_authoring import SheetAuthoringError, refusal
+from boardproof.sheet_authoring import SheetAuthoringError, refusal, why_of
 from boardproof.sheet_tree import property_parts
 
 DEFAULT_LIBRARY = "derived_symbols"
@@ -229,15 +229,15 @@ def _chain(root: SExp, name: str, lib_id: str) -> list[SExp]:
     while name:
         found = [s for s in _kids(root, "symbol") if _text(s) == name]
         if name in seen:
-            raise _Refused("symbol_not_found", f"{lib_id}: {name!r} extends itself, directly or through others; nothing was written", lib_id=lib_id)
+            raise _Refused.unwritten("symbol_not_found", f"{lib_id}: {name!r} extends itself, directly or through others", lib_id=lib_id)
         if len(found) != 1:
-            raise _Refused("symbol_not_found", f"{lib_id}: the library has {len(found)} symbols named {name!r}; nothing was written", lib_id=lib_id)
+            raise _Refused.unwritten("symbol_not_found", f"{lib_id}: the library has {len(found)} symbols named {name!r}", lib_id=lib_id)
         seen.add(name)
         chain.append(found[0])
         try:
             name = symbol_libs.parent_of(found[0])
         except SheetAuthoringError as exc:
-            raise _Refused(exc.code, f"{lib_id}: {exc}", lib_id=lib_id) from exc
+            raise _Refused.unwritten(exc.code, f"{lib_id}: {why_of(exc)}", lib_id=lib_id) from exc
     return chain
 
 
@@ -245,10 +245,10 @@ def _flattened(chain: list[SExp], name: str, lib_id: str) -> SExp:
     """The stand-alone symbol ``name`` with everything ``chain`` gives it (KiCad's ``LIB_SYMBOL::Flatten``)."""
     root = chain[-1]
     if len(chain) > 1 and any(_kids(s, "embedded_files") for s in chain[:-1]):
-        raise _Refused("unsupported_symbol", f"{lib_id} extends another symbol and holds embedded files of its own; not supported, nothing was written", lib_id=lib_id)
+        raise _Refused.unwritten("unsupported_symbol", f"{lib_id} extends another symbol and holds embedded files of its own; not supported", lib_id=lib_id)
     if len(chain) > 2 and any(_child_text(root, k) not in ("", v) for k, v in _DEFAULT_FLAGS.items()):
         # KiCad takes these flags from the symbol directly above, which cannot store them in the file
-        raise _Refused("unsupported_symbol", f"{lib_id} extends over more than one level from a symbol with a flag such as in_bom changed; not supported, nothing was written", lib_id=lib_id)
+        raise _Refused.unwritten("unsupported_symbol", f"{lib_id} extends over more than one level from a symbol with a flag such as in_bom changed; not supported", lib_id=lib_id)
     out = copy.deepcopy(root)
     write_layer.set_string(out, 0, name)
     for unit in _kids(out, "symbol"):

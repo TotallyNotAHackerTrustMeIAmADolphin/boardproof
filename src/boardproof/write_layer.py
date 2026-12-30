@@ -186,13 +186,15 @@ class LinkedFileError(WriteLayerError):
 
     def __init__(self, path: str | Path) -> None:
         hint = "Give the path of the file it links to, in that file's own project, or replace the link with a regular file."
+        cause = (f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project: "
+                 f"{hint[0].lower()}{hint[1:-1]}")
         super().__init__(
             "linked_board" if os.fspath(path).lower().endswith(".kicad_pcb") else "linked_file",
-            f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project: "
-            f"{hint[0].lower()}{hint[1:-1]}; nothing was written",
+            f"{cause}; nothing was written",
             file=str(path),
             hint=hint,
         )
+        self.cause = cause  # for an answer of a call that wrote elsewhere (``sheet_authoring.why_of``, issue 834)
 
 
 class UnsupportedFileVersionError(WriteLayerError):
