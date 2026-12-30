@@ -173,6 +173,19 @@ def _with_orphan(pcb: Path, ref: str = "R999") -> None:
     write_layer.save(root, pcb)
 
 
+def test_a_part_with_units_on_two_top_sheets_is_imported(tmp_path):
+    """Both tops have the sheet tstamps ``/``, so kicad-cli lists one unit's uuid and the other is proven by its pins."""
+    tools = make_tools()
+    root, other = _new(tmp_path / "proj", "demo"), _new(tmp_path / "other", "other")
+    for sheet, unit in ((root, 1), (other, 2)):
+        _ok(tools["add_symbols"](str(sheet), [{"lib_id": "Amplifier_Operational:LM358", "x": 50.8, "y": 50.8 * unit, "ref": "U1",
+                                               "value": "LM358", "unit": unit, "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"}]))
+    shutil.copyfile(other, root.parent / "top2.kicad_sch")
+    _name_tops(root, "demo.kicad_sch", "top2.kicad_sch")
+    out = _import(root)
+    assert _sheet_values(out) == _netlist_values(root, tmp_path) and _parity(out, tmp_path) == []
+
+
 def test_the_orphan_removal_takes_the_orphan_and_no_part_of_a_further_top(two, tmp_path):
     out = _import(two)
     _with_orphan(out)

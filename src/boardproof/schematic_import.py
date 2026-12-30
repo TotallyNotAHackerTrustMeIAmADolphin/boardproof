@@ -845,7 +845,7 @@ def _stale_only_entries(records: list[dict]) -> list[str]:
 
 
 def _netlist_mismatches(
-    tree: Any, records: list[dict], raw: list[dict], nodes: set[tuple[str, str]]
+    tree: Any, records: list[dict], raw: list[dict], nodes: set[tuple[str, str]], several_tops: bool = False
 ) -> list[str]:
     """Each placed on-board symbol whose reference is not the one kicad-cli's netlist gives the
     component that lists its uuid (build ticket 68, fix round 2). The netlist gives a component
@@ -874,7 +874,8 @@ def _netlist_mismatches(
         ref = rec["reference"]
         sheet = "/".join(["", *rec["path"].split("/")[2:], ""])  # without the top-level sheet's uuid, as the netlist has it
         listed = named.get((sheet, rec["uuid"]))
-        if listed is None and sheets_of.get(ref, set()) - {sheet}:
+        # several_tops: every top-level sheet is "/" in the netlist, so a unit on another one cannot be told by its sheet
+        if listed is None and ref in sheets_of and (several_tops or sheets_of[ref] - {sheet}):
             # a unit on another sheet use than kicad-cli's component of its part
             where = (
                 f"{ref} unit {rec['unit']} uuid {rec['uuid']} in {rec['sheet']}: "
@@ -1039,7 +1040,7 @@ def _check_schematic(
     if project.read and (shared := _shared_paths(raw)):
         raise _Blocked("two parts would get the same footprint path (the link to the symbol), so KiCad could not tell them "
                        "apart: " + "; ".join(shared))
-    mismatches = _netlist_mismatches(tree, records, raw, nodes)
+    mismatches = _netlist_mismatches(tree, records, raw, nodes, several_tops=bool(project.read))
     if mismatches:
         raise _Blocked("the sheets and kicad-cli's netlist name a symbol differently: " + "; ".join(mismatches))
     return tree
