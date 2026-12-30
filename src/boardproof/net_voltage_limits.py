@@ -149,7 +149,7 @@ def _dropped_pins(sheet: Any, symbol: Any, unit: str, listed: set[str]) -> list[
     return sorted(lost) or ([] if has_body or only_common else [f"all of unit {unit}"])
 
 
-def _outside_the_netlist(tree: Any, nodes: list[Mapping[str, str]]) -> tuple[dict[str, list[str]], list[dict[str, str]], set[str]]:
+def outside_the_netlist(tree: Any, nodes: list[Mapping[str, str]]) -> tuple[dict[str, list[str]], list[dict[str, str]], set[str]]:
     """What the sheets hold and the netlist (``nodes``) does not: power symbols (Value -> references) and parts with pins that KiCad
     leaves out (excluded from the board, a ``#`` reference on a symbol without the power mark, a unit without a body). Third: the not-fitted references."""
     from boardproof import sheet_tree
@@ -476,7 +476,7 @@ def check(sch_path: str, nets: Any, limits: Any = None, differences: Any = None,
         if not file.is_file():
             raise SheetAuthoringError("file_not_found", f"sheet not found: {file}")
         tree, netlist = spice_compare.project_netlist(file, root_sch, read_netlist)
-        out = analyse(netlist, list(nets), list(limits or []), list(differences or []), *_outside_the_netlist(tree, netlist["nodes"]))
+        out = analyse(netlist, list(nets), list(limits or []), list(differences or []), *outside_the_netlist(tree, netlist["nodes"]))
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
     except (LimitsError, spice_compare.SpiceCompareError) as exc:

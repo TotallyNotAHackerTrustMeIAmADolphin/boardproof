@@ -435,6 +435,7 @@ def _plan(root: Any, edits: Any) -> list[dict]:
     ]
 
 
+@drc_compare.names_checks_off(links=True)
 @checkpoint.reads_before_issue
 def propose_zone_outline_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: check every edit against the raw board and list the planned outlines. Writes nothing."""
@@ -699,6 +700,7 @@ def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict,
     }
 
 
+@drc_compare.names_checks_off(links=True)
 def confirm_zone_outline_edits(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place. ``width_paths``:
     ``copper_width_compare.revision_widths``."""

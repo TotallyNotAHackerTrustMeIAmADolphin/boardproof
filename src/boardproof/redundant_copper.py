@@ -134,6 +134,7 @@ def find_redundant_copper(
     unreadable: list[str] = []
     tracks: dict[str, list[tuple[str, tuple, tuple, float]]] = {}  # net -> (layer, start, end, width)
     arc_nets: set[str] = set()
+    netless = 0  # tracks and arcs on no net: no net to report them under, so they are counted (issue 836)
     vias: dict[str, list[tuple[tuple[float, float], float, set[str]]]] = {}  # at, radius, layers where its ring may be gone
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
@@ -148,6 +149,7 @@ def find_redundant_copper(
                 gone = raw_geometry.unsure_rings(node, [name for name, _user in board_copper])
                 vias.setdefault(net, []).append((_pt(node, "at"), raw_geometry.num(size.values[0], "size") / 2, gone))
                 continue
+            netless += not net and nets is None
             if node.name == "arc":
                 arc_nets.add(net)
                 continue
@@ -293,10 +295,12 @@ def find_redundant_copper(
         "parameters": {"max_exposed_mm2": max_exposed_mm2, "min_overlap_mm": min_overlap_mm,
                        "parallel_tol_deg": parallel_tol_deg, "short_at_node_mm": SHORT_AT_NODE_MM, "defaults": DEFAULTS},
         "summary": {"pieces_checked": checked, **by_kind, "nets_not_checked": len(gaps),
-                    "coverage_complete": not reasons and bool(checked)},
+                    "coverage_complete": not reasons and bool(checked) and not netless},
         "not_checked": NOT_CHECKED,
         "note": "Read-only; coordinates in mm from raw tokens. Candidates, not proven removals. Not verify_board.",
     }
+    if netless:
+        result["tracks_without_net_not_checked"] = netless
     if status == "findings" and reasons:
         result["status_note"] = "findings are listed; the coverage is incomplete (see incomplete_reasons)"
     return result

@@ -657,6 +657,7 @@ def _names(value: Any, what: str) -> str | None:
     return None
 
 
+@drc_compare.names_checks_off(links=True)
 @checkpoint.reads_before_issue
 def propose_testpoint_placement(
     pcb_path: str | Path,
@@ -963,6 +964,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": {n: c[1] for n, c in sorted(counts.items()) if c[1]}}
 
 
+@drc_compare.names_checks_off(links=True)
 def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place. ``width_paths``:
     ``copper_width_compare.revision_widths``."""
