@@ -17,7 +17,7 @@ from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from boardproof.toolsets.routing import suggest_placement_fixes_for_congestion
+from boardproof.toolsets.routing import parse_krt_blocking_lines, suggest_placement_fixes_for_congestion
 from boardproof.zone_fill_pieces import find_zone_fill_pieces
 
 
@@ -105,7 +105,9 @@ def test_congestion_names_a_failing_net_that_is_not_on_the_board(project):
     log = "[1/1] Routing /FOREIGN (id=3)\n  Blocking obstacles: /OTHER(12 pad)\n"
     result = suggest_placement_fixes_for_congestion(project["pcb_path"], log)
     assert result["suggestion_count"] == 0, result
-    assert result["not_suggested"] == {"pairs": 1, "named": [["/FOREIGN", "/OTHER"]], "nets_without_footprint": ["/FOREIGN", "/OTHER"]}
+    assert result["not_suggested"] == {"pairs": 1, "named": [["/FOREIGN", "/OTHER"]],
+                                       "nets_without_footprint": {"count": 2, "named": ["/FOREIGN", "/OTHER"]}}
+    assert "unread_blockers" not in result
 
 
 def test_congestion_counts_every_pair_without_a_suggestion_and_names_ten(project):
@@ -121,6 +123,7 @@ def test_congestion_counts_every_pair_without_a_suggestion_and_names_ten(project
     many = "[1/1] Routing /A (id=3)\n  Blocking obstacles: " + ", ".join(f"/N{i}(1 pad)" for i in range(12)) + "\n"
     result = suggest_placement_fixes_for_congestion(str(pcb), many)["not_suggested"]
     assert result["pairs"] == 12 and len(result["named"]) == 10, result
+    assert result["nets_without_footprint"]["count"] == 12 and len(result["nets_without_footprint"]["named"]) == 10, result
 
 
 def test_autoplacement_counts_the_footprints_without_a_reference(project):
@@ -187,3 +190,31 @@ def test_floating_connections_is_incomplete_when_the_left_out_parts_cannot_be_to
     monkeypatch.setattr(net_voltage_limits, "outside_the_netlist", broken)
     result = floating_connections.check(sheet)
     assert result["status"] == "incomplete" and "parts_left_out_unknown" in result["incomplete"][-1]["reason"], result
+
+
+_HEAD = "[1/1] Routing /A (id=3)\n  Blocking obstacles: "
+
+
+@pytest.mark.parametrize(("items", "names"), [
+    ("A(3 pad), B(2 track)", ["A", "B"]),
+    ("A(2 track, 1 pad)", ["A"]),
+    ("A(2 track, 1 pad), B(1 pad)", ["A", "B"]),
+    ("A(12 track, 4 pad), /X/B(3 track, 2 pad) [x7]", ["A", "/X/B"]),
+    ("Net-(C29-Pad2)(0), GND(1 pad)", ["Net-(C29-Pad2)", "GND"]),
+])
+def test_the_router_forms_of_a_blocker_are_all_read(items, names):
+    unread: list[str] = []
+    found = parse_krt_blocking_lines(_HEAD + items, unread)
+    assert list(found["/A"]) == names and unread == [], (found, unread)
+    assert set(found["/A"].values()) == {7 if "[x7]" in items else 1}
+
+
+def test_congestion_counts_what_the_parser_does_not_read(project):
+    log = _HEAD + "/B(2 via), /C(1 pad), /D[3], /E(1 pad)\n"
+    result = suggest_placement_fixes_for_congestion(project["pcb_path"], log)
+    assert result["unread_blockers"] == {"count": 2, "first": "/B(2 via)"}, result
+    assert [pair[1] for pair in result["not_suggested"]["named"]] == ["/C"], result
+    only = suggest_placement_fixes_for_congestion(project["pcb_path"], _HEAD + "/B(2 via)\n")
+    assert only["unread_blockers"]["count"] == 1, only
+    stray = suggest_placement_fixes_for_congestion(project["pcb_path"], "Blocking obstacles: /B(1 pad)\n")
+    assert stray["unread_blockers"] == {"count": 1, "first": "/B(1 pad)"}, stray
