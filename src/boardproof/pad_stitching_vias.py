@@ -393,6 +393,7 @@ def _refilled(src: Path, folder: Path, fill: Any) -> Path:
     return pcb
 
 
+@drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 @checkpoint.reads_before_issue
 def propose_pad_stitching_vias(
     pcb_path: str | Path,
@@ -564,6 +565,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": {n: len(p) for n, p in sorted(after["unconnected"].items()) if p}}
 
 
+@drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 def confirm_pad_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place."""
     src = Path(pcb_path)

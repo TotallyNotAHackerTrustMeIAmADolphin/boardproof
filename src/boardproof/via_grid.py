@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, checkpoint, dru, pour_step, rule_files, spec_check, write_layer
+from boardproof import board_rules, checkpoint, drc_compare, dru, pour_step, rule_files, spec_check, write_layer
 from boardproof import pad_stitching_vias as psv
 from boardproof import testpoint_placement as tpp
 from boardproof import zone_outline_edit as zo
@@ -392,6 +392,7 @@ def _row(i: int, spec: dict, grid: dict, detail: bool) -> dict:
     return row
 
 
+@drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 @checkpoint.reads_before_issue
 def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = False, output_dir: str | Path | None = None, *, fill: Any = None) -> dict:
     """Dry run: plan the vias of each grid, for ``pad_stitching_vias.confirm_pad_stitching_vias``. Does not write the board."""

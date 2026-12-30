@@ -435,6 +435,7 @@ def _summary(out: dict) -> str:
     return " ".join(text)
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 @checkpoint.reads_before_issue
 def propose_passive_placement(
     pcb_path: str | Path,
@@ -559,6 +560,7 @@ def _verify(src: Path, entry: dict):
     return verify
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 def confirm_passive_placement(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a propose_passive_placement proposal onto a new board revision, verified before it is moved into place."""
     src = Path(pcb_path)

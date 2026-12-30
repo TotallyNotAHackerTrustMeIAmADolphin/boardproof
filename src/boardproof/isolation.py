@@ -610,6 +610,7 @@ def _default_output_dir(pcb_path: Path) -> Path:
     return checkpoint.default_output_dir(pcb_path, "_isolated")
 
 
+@drc_compare.names_checks_off(kinds=_WATCHED, rules=("edge_clearance", "disallow"))
 @checkpoint.reads_before_issue
 def propose_keepouts_and_slots(
     pcb_path: str | Path,
@@ -806,6 +807,7 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
     return {"drc_watched": watch, "write_check": _self_check.bounded(write_check)}
 
 
+@drc_compare.names_checks_off(kinds=_WATCHED, rules=("edge_clearance", "disallow"))
 def confirm_keepouts_and_slots(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
     """Apply a proposal: build the revision, verify it from a fresh reload, run kicad-cli DRC, move
     it into place. ``drc`` replaces the kicad-cli call (tests only). The token is consumed only by

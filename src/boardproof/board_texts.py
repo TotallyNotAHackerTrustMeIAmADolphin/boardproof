@@ -784,6 +784,7 @@ def _shown(op: dict, coverage: dict) -> dict:
     return {**out, **coverage.get(op["uuid"], {})}
 
 
+@drc_compare.names_checks_off(warnings=True)
 @checkpoint.reads_before_issue
 def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str | Path | None = None) -> dict:
     """Dry run: every edited text before and after, what it covers, and KiCad's DRC before and after. Writes nothing."""
@@ -890,6 +891,7 @@ def _verify(state: dict, entry: dict) -> dict:
     return {"texts": [{k: op[k] for k in ("index", "action", "uuid", "before", "after")} for op in entry["ops"]], "drc": judged["drc"]}
 
 
+@drc_compare.names_checks_off(warnings=True)
 def confirm_board_texts(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new board revision, verified before it is moved into place."""
     src = Path(pcb_path)

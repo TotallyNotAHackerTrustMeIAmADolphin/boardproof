@@ -2102,6 +2102,7 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
     return out
 
 
+@drc_compare.names_checks_off(links=True)
 @checkpoint.reads_before_issue
 def propose_schematic_import(
     pcb_path: str | Path,
@@ -3557,6 +3558,7 @@ def _confirm_lists(plan: dict, detail: bool) -> dict:
     return out
 
 
+@drc_compare.names_checks_off(links=True)
 def confirm_schematic_import(
     pcb_path: str | Path,
     revision_token: str,

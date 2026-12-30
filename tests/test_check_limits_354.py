@@ -99,27 +99,27 @@ def test_layer_limited_rule_is_named_and_not_board_wide() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool", ["pcb_check_collisions", "pcb_check_placement"])
+@pytest.mark.parametrize("tool", ["pcb_check_collisions", "pcb_check_placement", "pcb_validate_proposed_placements"])
 async def test_every_resolved_limit_reaches_the_checker(mcp, kicad_demo, monkeypatch, tool) -> None:
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.placement import PlacementAnalyzer
 
-    seen: dict = {}
-    real = PCB.run_drc
+    seen: list = []
+    real = PlacementAnalyzer._find_conflicts_internal
 
-    def spy(self, **kwargs):
-        seen.update(kwargs)
-        return real(self, **kwargs)
+    def spy(self, rules):
+        seen.append(rules)
+        return real(self, rules)
 
-    monkeypatch.setattr(PCB, "run_drc", spy)
+    monkeypatch.setattr(PlacementAnalyzer, "_find_conflicts_internal", spy)
     pcb = kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
-    out = await _call(mcp, tool, pcb_path=str(pcb), edge_clearance_mm=0.123)
+    validate = tool == "pcb_validate_proposed_placements"
+    extra = {"placements": {}} if validate else {"edge_clearance_mm": 0.123}
+    out = await _call(mcp, tool, pcb_path=str(pcb), **extra)
     rules = {k: v["value_mm"] for k, v in out["rules_applied"].items()}
-    assert seen == {
-        "clearance": rules["clearance_mm"],
-        "courtyard_margin": rules["courtyard_margin_mm"],
-        "edge_clearance": 0.123,
-        "hole_to_hole": rules["hole_to_hole_mm"],
-    }
+    assert validate or rules["edge_clearance_mm"] == 0.123
+    [used] = seen
+    assert (used.min_pad_clearance, used.courtyard_margin, used.min_edge_clearance, used.min_hole_to_hole) == (
+        rules["clearance_mm"], rules["courtyard_margin_mm"], rules["edge_clearance_mm"], rules["hole_to_hole_mm"])
 
 
 @pytest.mark.asyncio

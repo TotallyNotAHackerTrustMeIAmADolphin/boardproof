@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, dru, kicad_cli, rule_files, write_layer
+from boardproof import checkpoint, drc_compare, dru, kicad_cli, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import BoardRulesError, find_rule_files, get_profile, read_project_rules
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
@@ -408,7 +408,9 @@ def check_fab_rules(
             below.append({"file_rule": r.name, "constraint": c.kind, "condition": r.condition, "file_mm": c.min_mm,
                           "fab_floor_mm": floor})
     ok = not problems and not below and all(f["status"] == "matches" for f in findings)
+    off = drc_compare.fab_checks_off(src, [t["constraint"] for t in targets])
     return {
+        **({"checks_off": off} if off else {}),
         "status": "complete" if not problems else "incomplete",
         "matches_profile": ok,
         "manufacturer": profile.display_name,

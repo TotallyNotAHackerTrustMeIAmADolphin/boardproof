@@ -203,7 +203,7 @@ def _project_rules(tree: sheet_tree.SheetTree) -> tuple[list[str], list[tuple[st
         try:
             data = json.loads(pro.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise SheetAuthoringError("project_file_unreadable", f"{pro.name} cannot be read as JSON ({exc}); the net rules cannot be checked; nothing was written") from exc
+            raise SheetAuthoringError.unwritten("project_file_unreadable", f"{pro.name} cannot be read as JSON ({exc}); the net rules cannot be checked") from exc
         settings = data.get("net_settings") if isinstance(data, dict) else None
         settings = settings if isinstance(settings, dict) else {}
         raw = settings.get("netclass_assignments")
@@ -234,7 +234,7 @@ def _assigned(data: Any, net: str) -> list[str] | None:
     if isinstance(raw, list):
         found = [json.dumps(i, sort_keys=True) for i in raw if (i.get("netname") if isinstance(i, dict) else i) == net]
         return found or None
-    raise SheetAuthoringError("net_rules_unproven", "netclass_assignments of the project file is neither an object nor a list; nothing was written")
+    raise SheetAuthoringError.unwritten("net_rules_unproven", "netclass_assignments of the project file is neither an object nor a list")
 
 
 def _project_data(tree: sheet_tree.SheetTree) -> Any:
@@ -243,7 +243,7 @@ def _project_data(tree: sheet_tree.SheetTree) -> Any:
     try:
         return board_rules._read_project(pro) if pro.is_file() else {}
     except (OSError, ValueError) as exc:
-        raise SheetAuthoringError("project_file_unreadable", f"{pro.name} cannot be read as JSON ({exc}); the net rules cannot be checked; nothing was written") from exc
+        raise SheetAuthoringError.unwritten("project_file_unreadable", f"{pro.name} cannot be read as JSON ({exc}); the net rules cannot be checked") from exc
 
 
 def _auto_renames(before: dict[str, frozenset], after: dict[str, frozenset], back: dict[str, str]) -> dict[str, set[str]]:
@@ -298,8 +298,8 @@ def _class_changes(mapping: dict[str, Any], before: _Nets, after: _Nets, data_be
     for name, new in pairs:
         old_class, new_class = before.classes.get(name), after.classes.get(new)
         if not old_class or not new_class:
-            raise SheetAuthoringError("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r} before or after the rename, "
-                                      "so the net rules cannot be checked; nothing was written")
+            raise SheetAuthoringError.unwritten("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r} before or after the rename, "
+                                                "so the net rules cannot be checked")
         old_entry, new_entry = _assigned(data_before, name), _assigned(data_after, new)
         # KiCad can class a net through the members of a bus group or vector in its name, which an entry's key need not show
         bus = new != name and _member_unjudged(name, data_before)
@@ -457,8 +457,8 @@ def follow_classes(tree: sheet_tree.SheetTree, before: _Nets, after: _Nets, *, r
     untraced: list[str] = []
     for name, nodes in pins_before.items():
         if name not in before.classes:
-            raise SheetAuthoringError("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r}, "
-                                      "so the net rules cannot be checked; nothing was written")
+            raise SheetAuthoringError.unwritten("net_rules_unproven", f"kicad-cli's netlist states no class for the net {name!r}, "
+                                                "so the net rules cannot be checked")
         kept = [n for n in nodes if n[0] not in removed]
         if nodes and not kept:
             continue  # its parts are deleted
@@ -498,9 +498,10 @@ def orphan_refusal_text(lost: list[dict[str, Any]]) -> str:
             " or, where this tool has allow_connectivity_change, repeat with it true; nothing was written")
 
 
-def not_compared(reason: str) -> dict[str, Any]:
-    """The keys of an answer whose tool could not compare the classes: at its top level, beside the status."""
-    return {"net_classes_checked": False, "net_class_note": f"the net classes were not compared: {reason}"}
+def not_compared(reason: str | BaseException) -> dict[str, Any]:
+    """The keys of an answer whose tool could not compare the classes: at its top level, beside the status. The call may
+    have written: give a caught refusal as it is, ``why_of`` takes its "nothing was written" off (issue 834)."""
+    return {"net_classes_checked": False, "net_class_note": f"the net classes were not compared: {sheet_authoring.why_of(reason)}"}
 
 
 def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before: tuple[dict, list[dict], dict[str, str]],
@@ -517,7 +518,7 @@ def compare_copies(tree: sheet_tree.SheetTree, changed: dict[Path, Any], before:
     except se.Unverifiable as exc:
         if all(c == "Default" for side in nets for c in side.classes.values()) and class_scope(tree, changed=changed, edited=())[0] == "nothing":
             return [], None
-        raise SheetAuthoringError("net_rules_unproven", f"the net classes cannot be compared: {exc}; nothing was written") from exc
+        raise SheetAuthoringError.unwritten("net_rules_unproven", f"the net classes cannot be compared: {exc}") from exc
     return follow_classes(tree, *nets, pins=told_pins(told, told.nets[0], told.nets[1]))
 
 
