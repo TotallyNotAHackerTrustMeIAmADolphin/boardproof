@@ -587,3 +587,40 @@ def test_no_copy_of_a_top_level_sheet_that_does_not_lie_beside_the_root(two_tops
     with pytest.raises(sheet_tree.SheetsNotWhole, match="does not lie in the folder"):
         sheet_tree.copy_as_kicad_reads(two_tops, tmp_path / "copy", further=[other])
     assert not (tmp_path / "copy").exists()
+
+
+WRITERS = ["add_labels", "add_wires", "add_symbols", "add_junctions"]
+
+
+@pytest.mark.parametrize("tool", WRITERS)
+def test_a_writer_on_a_further_top_level_sheet_says_what_it_did_not_compare(two_tops, tools, tool):
+    result = _ok(tools[tool](str(two_tops.parent / "top2.kicad_sch"), HARMLESS[tool]))
+    assert "top2.kicad_sch read on its own" in result["not_compared"], result
+
+
+@pytest.mark.parametrize("tool", WRITERS)
+def test_a_writer_on_a_child_sheet_says_what_it_did_not_compare(mid, tools, tool):
+    result = _ok(tools[tool](str(mid), HARMLESS[tool]))
+    assert "mid.kicad_sch read on its own" in result["not_compared"], result
+
+
+@pytest.mark.parametrize("further", [False, True])
+def test_a_writer_on_the_project_root_has_compared_everything(two_tops, tools, further):
+    if not further:
+        _name_tops(two_tops, "demo.kicad_sch")
+    assert "not_compared" not in _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))
+
+
+def test_a_sheet_with_its_own_project_file_that_another_project_holds_says_so(mid, tools):
+    shutil.copyfile(mid.parent.parent / "demo.kicad_pro", mid.with_suffix(".kicad_pro"))
+    assert "read on its own" in schematic_toolset._not_compared(mid)
+
+
+def test_two_projects_in_one_folder_that_do_not_share_the_sheet_are_no_doubt(two_tops):
+    other = two_tops.parent / "second.kicad_sch"
+    shutil.copyfile(two_tops.parent.parent / "proj" / "top2.kicad_sch", other)
+    shutil.copyfile(two_tops.with_suffix(".kicad_pro"), other.with_suffix(".kicad_pro"))
+    _name_tops(other, "second.kicad_sch")
+    assert schematic_toolset._not_compared(two_tops) is None
+    _name_tops(other, "second.kicad_sch", "demo.kicad_sch")
+    assert "read on its own" in schematic_toolset._not_compared(two_tops)

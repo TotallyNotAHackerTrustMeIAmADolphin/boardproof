@@ -975,6 +975,39 @@ def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tup
                                        f"cannot be read ({exc}); nothing was written", [], {}, None) from exc
 
 
+def _not_compared(path: Path) -> str | None:
+    """What the censuses of ``path`` did not compare (issue 824), or None when no project file lies around it, or it is the
+    root of its own project and no other project around it holds it. ``path`` is read as the root, so for any other sheet of
+    a project the sheets above and beside it were not read. Whatever cannot be decided counts as not compared."""
+    from boardproof import sheet_authoring, sheet_tree, whole_sheets
+
+    here = path.resolve()
+    own = here.with_suffix(".kicad_pro")
+    projects = [p for folder in (here.parent, *list(here.parents)[1:sheet_authoring.MAX_PARENTS_SEARCHED + 1])
+                for p in sorted(folder.glob("*.kicad_pro"))]
+    if not projects:
+        return None
+
+    def holds(project: Path) -> bool:
+        root = project.with_suffix(".kicad_sch")
+        try:
+            for top in (root, *whole_sheets.further_top_sheets(root)):
+                if not top.is_file():
+                    continue
+                tree = sheet_tree.walk(top)
+                if tree.problems or here in {f.resolve() for f in (top, *tree.files)}:
+                    return True
+        except Exception:  # noqa: BLE001 - what cannot be read may hold it
+            return True
+        return False
+
+    if own.is_file() and not any(holds(p) for p in projects if p != own):
+        return None
+    return (f"kicad-cli's netlists from before and after were of {path.name} read on its own, with the sheets below it. It is not "
+            "proven to be only the root sheet of its own project, so a connection with another sheet of a project (a global label, "
+            "a power symbol, a sheet pin) was not compared and is not in nets")
+
+
 def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
                             stub_check: Any = None, tell_nets: bool = False, notice: dict | None = None) -> dict:
     """The builder tools' self-check (decision 4, build ticket 38), on the temporary file
@@ -1081,6 +1114,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             f"write_not_verified: check stubs_keep_the_nets on {path.name}: " + "; ".join(unproven[:5]),
             [{"file": path.name, "check": "stubs_keep_the_nets", "expected": "the nets of the labels on their pins", "actual": u} for u in unproven],
             write_check, netlist_check)
+    if notice is not None and not (told and whole_project) and (why := _not_compared(path)):
+        notice["not_compared"] = why
     if told:
         return {**told.show(sheet_editing.net_change(*told.nets)), **({"scope": "project"} if whole_project else {})}
     return sheet_editing.net_change(before["named_nets"], after["named_nets"])
@@ -2336,6 +2371,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The further top-level sheets the project file of this sheet names are compared too; not_compared says when the sheet is
+        not proven to be its own project's only, so connections with other sheets of a project are not in the answer.
         The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2534,6 +2571,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The further top-level sheets the project file of this sheet names are compared too; not_compared says when the sheet is
+        not proven to be its own project's only, so connections with other sheets of a project are not in the answer.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2701,6 +2740,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The further top-level sheets the project file of this sheet names are compared too; not_compared says when the sheet is
+        not proven to be its own project's only, so connections with other sheets of a project are not in the answer.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2804,6 +2845,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The further top-level sheets the project file of this sheet names are compared too; not_compared says when the sheet is
+        not proven to be its own project's only, so connections with other sheets of a project are not in the answer.
         The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
