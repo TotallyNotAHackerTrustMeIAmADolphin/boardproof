@@ -321,12 +321,12 @@ async def clear_stubs(confirmed, pcb: str) -> list:
         windows.append(dict(net=net, layer="B.Cu", expected=1, x_min=min(xs), y_min=min(ys), x_max=max(xs),
                             y_max=max(ys)))
     await confirmed("propose_track_window_clear", "confirm_track_edit", windows=windows)
-    (px, py), (qx, qy) = places[second], places[first]  # the lower pad and the upper one
+    (px, _), (qx, qy) = places[second], places[first]  # the lower pad and the upper one
     around = [far[rx], (px + 0.466, far[rx][1]), (px + 1.175, far[rx][1] - 0.709), (px + 1.175, qy + 0.851), (qx, qy)]
     runs = [(tx, [far[tx], places[second]]), (rx, around)]
     return [dict(start=[round(a[0] - origin[0], 6), round(a[1] - origin[1], 6)],
                  end=[round(b[0] - origin[0], 6), round(b[1] - origin[1], 6)], width_mm=0.254, layer="B.Cu", net=net)
-            for net, points in runs for a, b in zip(points, points[1:])]
+            for net, points in runs for a, b in zip(points, points[1:], strict=False)]
 
 
 if __name__ == "__main__":

@@ -157,7 +157,9 @@ def faults_left(parts, pins, pcb, order: dict | None) -> list[str]:
     def pad(ref, number):
         return pcb["parts"].get(ref, {}).get("pads", {}).get(number)
 
-    ground = lambda ref, pin: pins.get((ref, pin)) == "GND" or pad(ref, pin) == "GND"  # noqa: E731
+    def ground(ref, pin):
+        return pins.get((ref, pin)) == "GND" or pad(ref, pin) == "GND"
+
     supply = {pad(ref, number) for ref, number in (("F201", "1"), ("F201", "2"), ("TB201", "1"))} - {None, ""}
     widths = [s["width"] for s in pcb["segments"] if s["net"] in supply]
     header, first, second, _, _ = build.SWAPPED
