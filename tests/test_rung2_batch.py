@@ -563,7 +563,7 @@ EVALS_REFERENCES |= {
     ('kit_814/solve.py', 'build', 'shutil.rmtree'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_814/solve.py', 'build', 'subprocess.run'):
-        (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
+        (2, "see EVALS_LAUNCHES for what the program writes"),
 }
 EVALS_COPIES |= {
     ('kit_814/check.py', 'resaved', 'shutil.copytree', 'into'):
@@ -603,7 +603,7 @@ EVALS_COPIES |= {
 }
 EVALS_LAUNCHES |= {
     ('kit_814/check.py', 'as_the_library', "argument 'upgrade'", 'upgrade'):
-        (1, "KiCad's pcbnew saves a scratch board of library footprints"),
+        (1, "kicad-cli resaves the scratch board of library footprints"),
     ('kit_814/check.py', 'as_the_library', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
         (1, "KiCad's pcbnew saves a scratch board of library footprints"),
     ('kit_814/check.py', 'cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
