@@ -15,7 +15,11 @@ import pytest
 from boardproof import whole_sheets, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests._helpers_837 import FOOTPRINT, call, server
-from tests.test_census_whole import _ok, _pins, make_tools, tools, two_tops_template  # noqa: F401 - fixtures
+from tests import test_census_whole as census
+from tests._fixture_copy import copy_fixture
+from tests.test_census_whole import _ok, _pins, make_tools
+
+tools, two_tops_template = census.tools, census.two_tops_template  # its fixtures
 
 
 def _second_sheet(folder: Path) -> Path:
@@ -35,9 +39,9 @@ def mcp():
 
 
 @pytest.fixture(scope="module")
-def template(two_tops_template, tmp_path_factory) -> Path:  # noqa: F811
+def template(two_tops_template, tmp_path_factory) -> Path:
     folder = tmp_path_factory.mktemp("readers") / "proj"
-    shutil.copytree(two_tops_template, folder)
+    copy_fixture(two_tops_template, folder)
     shutil.copyfile(_second_sheet(tmp_path_factory.mktemp("second")), folder / "top2.kicad_sch")
     project = folder / "demo.kicad_pro"
     data = json.loads(project.read_bytes())  # the entry carries its sheet's own uuid, as KiCad writes it
@@ -48,7 +52,7 @@ def template(two_tops_template, tmp_path_factory) -> Path:  # noqa: F811
 
 @pytest.fixture
 def root(template, tmp_path) -> Path:
-    shutil.copytree(template, tmp_path / "proj")
+    copy_fixture(template, tmp_path / "proj")
     return tmp_path / "proj" / "demo.kicad_sch"
 
 
@@ -105,7 +109,7 @@ def test_what_read_project_cannot_read_is_named(root, tmp_path, broken):
 
 
 def test_a_diff_sees_a_value_changed_on_a_further_sheet(mcp, root, tmp_path):
-    shutil.copytree(root.parent, tmp_path / "after")
+    copy_fixture(root.parent, tmp_path / "after")
     top = tmp_path / "after" / "top2.kicad_sch"
     sheet = write_layer.load(top)
     value = next(p for p in sheet.find_children("symbol")[0].find_children("property") if p.get_string(0) == "Value")
@@ -116,7 +120,7 @@ def test_a_diff_sees_a_value_changed_on_a_further_sheet(mcp, root, tmp_path):
 
 
 def test_a_diff_with_an_unread_further_sheet_compares_nothing(mcp, root, tmp_path):
-    shutil.copytree(root.parent, tmp_path / "after")
+    copy_fixture(root.parent, tmp_path / "after")
     (tmp_path / "after" / "top2.kicad_sch").unlink()
     answer = call(mcp, "diff_schematic", {"before": str(root), "after": str(tmp_path / "after" / "demo.kicad_sch")})
     assert answer["compared"] is False and answer["no_symbol_or_net_differences"] is False and "top2.kicad_sch" in answer["reason"], answer
@@ -147,7 +151,7 @@ NEW_KEYS = ("top_level_sheets", "project_files")
 
 
 @pytest.mark.parametrize("tool", [*READERS, "diff_schematic", "propose_rename_property"])
-def test_a_project_with_one_root_gets_the_answer_it_got(mcp, tmp_path, tools, monkeypatch, tool):  # noqa: F811
+def test_a_project_with_one_root_gets_the_answer_it_got(mcp, tmp_path, tools, monkeypatch, tool):
     """No new key, and the same answer as with the question not asked at all."""
     made = json.loads(json.dumps(call(mcp, "project_create", {"directory": str(tmp_path / "one"), "name": "demo"})))
     one = Path(made["schematic_path"])
@@ -155,7 +159,7 @@ def test_a_project_with_one_root_gets_the_answer_it_got(mcp, tmp_path, tools, mo
                                          "footprint": FOOTPRINT, "properties": {"Manuf": "acme"}}]))
     args = _args(tool, one)
     if tool == "diff_schematic":
-        shutil.copytree(one.parent, tmp_path / "other")
+        copy_fixture(one.parent, tmp_path / "other")
         args = {"before": str(one), "after": str(tmp_path / "other" / "demo.kicad_sch")}
     now = call(mcp, tool, args)
     assert not any(key.startswith(NEW_KEYS) for key in _keys(now)), now
@@ -177,3 +181,11 @@ def test_the_hint_of_an_unresolved_library_finds_a_copy_on_a_further_sheet(root)
     from boardproof import symbol_libs
 
     assert "top2.kicad_sch" in symbol_libs.embedded_hint(root, ["Device:R"])
+
+
+def test_a_rename_refuses_by_name_a_further_sheet_kicad_loads_and_this_reader_does_not(mcp, root):
+    sheet = write_layer.load(root.parent / "top2.kicad_sch")
+    sheet.append(write_layer.SExp.list("symbol_instances"))
+    write_layer.save(sheet, root.parent / "top2.kicad_sch", verify=lambda _temp: None)
+    answer = call(mcp, "propose_rename_property", _args("propose_rename_property", root))
+    assert answer["code"] == "top_level_sheet_not_read" and "top2.kicad_sch" in answer["reason"], answer

@@ -84,9 +84,9 @@ def _require_read(project: Any) -> None:
 
 def _plan(sch_path: str, old: str, new: str, root_sch: str | None) -> tuple[Any, Any, list[dict]]:
     root_file, project = field_check._resolve_project(sch_path, root_sch)
-    _require_read(project)
     tree = project.tree
     sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
+    _require_read(project)  # what KiCad would load but this reader cannot read
     plan, conflicts = [], []
     for path in tree.files:
         done, clash = _rename(write_layer.load(path), old, new)
