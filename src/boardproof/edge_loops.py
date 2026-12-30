@@ -242,7 +242,7 @@ def _item(node: Any) -> tuple[list[Point] | None, bool, str | None]:
         if rounded is not None:
             ring: list[Point] = []
             for arc in rounded[1]:  # where two arcs meet without a straight side, the point is taken once
-                pts = arc_points(arc.start, arc.mid, arc.end)
+                pts = arc_points(*arc)
                 ring += pts[1:] if ring and math.dist(ring[-1], pts[0]) <= SNAP else pts
             return ring[:-1] if math.dist(ring[-1], ring[0]) <= SNAP else ring, True, None
         return [(a[0], a[1]), (b[0], a[1]), (b[0], b[1]), (a[0], b[1])], True, None

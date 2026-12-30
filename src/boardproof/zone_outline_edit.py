@@ -354,8 +354,8 @@ def _board_shape(root: Any) -> tuple[Any, bool]:
         if node.name == "gr_rect":  # its straight sides are exact; only the arcs of rounded corners are chords
             ends = [edge_loops._xy(node, name) for name in ("start", "end")]
             rounded = raw_geometry.rounded_corners(node, *ends)
-            bands += [LineString(edge_loops.arc_points(a.start, a.mid, a.end)).buffer(edge_loops.SAMPLING_TOL_MM)
-                      for a in (rounded[1] if rounded else ())]
+            bands += [LineString(edge_loops.arc_points(*arc)).buffer(edge_loops.SAMPLING_TOL_MM)
+                      for arc in (rounded[1] if rounded else ())]
         elif node.name not in ("gr_line", "gr_poly"):
             points, _closed, _problem = edge_loops._item(node)  # a circle's closing chord lies on the board: no band needed
             bands.append(LineString(points).buffer(edge_loops.SAMPLING_TOL_MM))

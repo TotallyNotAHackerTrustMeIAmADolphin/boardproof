@@ -9,7 +9,6 @@ import hashlib
 import json
 import math
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from shapely.ops import unary_union
 from boardproof import (board_texts, copper_edge, edge_loops, placement_anchor, raw_geometry, silk_overlap, write_layer,
                         zone_outline_edit)
 from boardproof.toolsets import placement, verification
+from tests._fixture_copy import copy_fixture
 from tests.test_board_texts import _add, _board, _part
 from tests.test_reference_text_placement import _fp
 
@@ -200,7 +200,7 @@ _BEFORE = {"pic_programmer/pic_programmer.kicad_pcb": "0a5f04148d54cfe3", "ecc83
 
 @pytest.mark.parametrize("name", _BEFORE)
 def test_a_demo_without_a_radius_gives_byte_identical_answers(kicad_demos_dir, tmp_path, name):
-    path = Path(shutil.copytree(kicad_demos_dir / Path(name).parent, tmp_path / "demo")) / Path(name).name
+    path = Path(copy_fixture(kicad_demos_dir / Path(name).parent, tmp_path / "demo")) / Path(name).name
     root = write_layer.load(path)
     o = raw_geometry.read_board_outline(root)
     loops = edge_loops.classify(root)

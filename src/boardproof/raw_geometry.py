@@ -1503,8 +1503,8 @@ def _width(node: Any) -> float:
 _SHARP_MM = 0.001  # a smaller corner radius is read as none: at most 0.4 um of the corner, within the arc chord error
 
 
-def rounded_corners(node: Any, start: Point, end: Point) -> tuple[float, tuple[Arc, ...]] | None:
-    """The radius and the four corner arcs, in the node's own frame, of a ``gr_rect`` or ``fp_rect`` whose ``(radius ...)``
+def rounded_corners(node: Any, start: Point, end: Point) -> tuple[float, tuple[tuple[Point, Point, Point], ...]] | None:
+    """The radius and the four corner arcs, each as (start, mid, end) in the node's own frame, of a ``gr_rect`` or ``fp_rect`` whose ``(radius ...)``
     KiCad rounds (measured, kicad-cli 10.0.9, issue 839: at most half the shorter side, none when it is zero or negative).
     None for a sharp rectangle. The straight sides are what joins one arc to the next. Raises for a radius that is
     repeated or is not one number."""
@@ -1519,8 +1519,8 @@ def rounded_corners(node: Any, start: Point, end: Point) -> tuple[float, tuple[A
         return None
     x0, x1, y0, y1 = x0 / 1e6, x1 / 1e6, y0 / 1e6, y1 / 1e6
     k = r * (1 - math.sqrt(0.5))  # from the sharp corner's sides to the middle of the arc
-    return r, (Arc((x0, y0 + r), (x0 + k, y0 + k), (x0 + r, y0)), Arc((x1 - r, y0), (x1 - k, y0 + k), (x1, y0 + r)),
-               Arc((x1, y1 - r), (x1 - k, y1 - k), (x1 - r, y1)), Arc((x0 + r, y1), (x0 + k, y1 - k), (x0, y1 - r)))
+    return r, (((x0, y0 + r), (x0 + k, y0 + k), (x0 + r, y0)), ((x1 - r, y0), (x1 - k, y0 + k), (x1, y0 + r)),
+               ((x1, y1 - r), (x1 - k, y1 - k), (x1 - r, y1)), ((x0 + r, y1), (x0 + k, y1 - k), (x0, y1 - r)))
 
 
 def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: float, rounded: bool = False) -> OutlineItem:
@@ -1554,7 +1554,7 @@ def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: fl
         if found is not None:
             corner_radius, arcs = found
             kind, points = "poly", ()
-            contour = Contour(tuple(Arc(move(a.start), move(a.mid), move(a.end)) for a in arcs))
+            contour = Contour(tuple(Arc(*(move(p) for p in arc)) for arc in arcs))
         elif owner is not None and fp_angle % 90:
             # A rectangle turned off the axes is no longer a rectangle: its four corners.
             corners = [start, (end[0], start[1]), end, (start[0], end[1])]

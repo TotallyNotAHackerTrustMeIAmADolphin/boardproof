@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -390,7 +390,7 @@ def _rect_cutouts(items: list[Any], box: Box) -> list[Box] | None:
     if kinds == ["rect"]:
         return []
     if kinds == ["poly"] and items[0].corner_radius_mm:  # a rectangle with a corner radius: its four arcs
-        arcs = [replace(items[0], kind="arc", points=(a.start, a.mid, a.end), contour=None) for a in items[0].contour.items]
+        arcs = [replace(items[0], kind="arc", points=astuple(a), contour=None) for a in items[0].contour.items]
         return _rounded_corner_cutouts(arcs, box)
     if kinds == ["line"] * 4:
         sides = set()
