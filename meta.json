@@ -1,0 +1,38 @@
+{
+  "group": "A",
+  "n": 1,
+  "trial": false,
+  "probe": false,
+  "kit_commit": "6e2edfa557df2089480a92639616980e7336ba0a",
+  "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+  "model": "claude-sonnet-5-6",
+  "limit_s": 1800,
+  "effort": "medium",
+  "given_sha256": "cd3b65f72f47b30882674d36126b881f16e2a4e9e1f2e47f2a4880724cc0daab",
+  "certificates_ok": true,
+  "started": "2026-12-30T13:11:55Z",
+  "wall_seconds": 183.7,
+  "exit_code": 0,
+  "timed_out": false,
+  "checked": true,
+  "server_status": [],
+  "flagged": [],
+  "calls": {
+    "Bash": 15,
+    "Read": 6
+  },
+  "failed_calls": {
+    "error": 1
+  },
+  "trouble": {
+    "script_files": 0,
+    "inline_scripts": 10,
+    "kicad_edits_by_tool": 0
+  },
+  "minutes": 3.0,
+  "cost_usd": 0.5434768999999999,
+  "turns": 22,
+  "tokens_in": 800819,
+  "tokens_out": 21352,
+  "is_error": false
+}

@@ -1,0 +1,9 @@
+{"done": true, "tell_the_owner": [
+"All three changes are in the schematic and on the board, and ERC and DRC (including schematic parity) report no errors, warnings or unconnected items under the project's existing check settings, though nothing has been tested on real hardware.",
+"The status LED is D13 (5 mm) with R22 (470 ohm, about 6 mA with a typical red LED) between U5 and the U1/U6 sockets, on U5 pin 6 only, so it does not show RB0 of parts in the other sockets.",
+"The LED and its resistor stay connected to RB0, so they also load that pin for any PIC left in U5.",
+"C6 now uses the hand-solder 0805 footprint (C_0805_2012Metric_Pad1.18x1.45mm_HandSolder) on the top side at its old location, connected through two new vias.",
+"The test point TP1 is a 2 mm through-hole pad with a 1 mm hole next to U3 and U4, on the 5 V net VCC (not VCC_PIC), marked only as TP1 on the silkscreen and excluded from the BOM.",
+"A short extra ground track on the top side connects the LED cathode, because the bottom ground pour does not reach that pad.",
+"No existing part other than C6 was moved or changed, and any fabrication files you made earlier need to be exported again."
+]}

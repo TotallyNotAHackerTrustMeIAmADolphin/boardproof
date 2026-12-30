@@ -1,0 +1,310 @@
+===== Bash
+cd /srv/kit814/wwlci9zyj/work; ls -laR . | head -50; kicad-cli version; cat /srv/kit814/wwlci9zyj/config/projects/-srv-kit814-wwlci9zyj-work/memory/MEMORY.md 2>/dev/null
+===== Bash
+cd /srv/kit814/wwlci9zyj/work; cp -r project ../orig_backup; cd ../orig_backup; mkdir -p /tmp/base; kicad-cli sch erc --severity-all --format json -o /tmp/base/erc.json pic_programmer.kicad_sch; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones --format json -o /tmp/base/drc.json pic_programmer.kicad_pcb; python3 - <<'E'
+import json,collections
+for f in ['erc','drc']:
+    d=json.load(open(f'/tmp/base/{f}.json'))
+    items=[v for s in d.get('sheets',[]) for v in s['violations']] or []
+    for k in ('violations','unconnected_items','schematic_parity'):
+        items+=d.get(k,[])
+    print(f,collections.Counter((v['severity'],v['type']) for v in items))
+E
+ls /usr/share/kicad /usr/share/kicad/footprints | head -40; python3 -c "import pcbnew;print(pcbnew.Version())"; which freerouting java; pip list 2>/dev/null | grep -i -E "kicad|sexp|kiutils|skip"
+===== Bash
+cd /srv/kit814/wwlci9zyj/orig_backup; find / -iname '*freerouting*' 2>/dev/null | head; python3 - <<'E'
+import pcbnew
+b=pcbnew.LoadBoard('pic_programmer.kicad_pcb')
+bb=b.GetBoardEdgesBoundingBox()
+m=pcbnew.ToMM
+print('edge',m(bb.GetLeft()),m(bb.GetTop()),m(bb.GetRight()),m(bb.GetBottom()))
+for f in sorted(b.GetFootprints(),key=lambda f:f.GetReference()):
+    r=f.GetBoundingBox(False)
+    print(f.GetReference(),f.GetValue(),f.GetFPIDAsString(),round(m(f.GetPosition().x),2),round(m(f.GetPosition().y),2),f.GetOrientationDegrees(),f.IsFlipped(),'bb',[round(m(v),1) for v in (r.GetLeft(),r.GetTop(),r.GetRight(),r.GetBottom())])
+    if f.GetReference() in('U5','C6','R1','R2'):
+        for p in f.Pads(): print('    ',p.GetNumber(),p.GetNetname(),m(p.GetPosition().x),m(p.GetPosition().y))
+print(len(b.GetTracks()), [(z.GetNetname(),z.GetLayerName()) for z in b.Zones()])
+E
+cat sym-lib-table fp-lib-table; python3 -c "
+import json;p=json.load(open('pic_programmer.kicad_pro'));print(p['net_settings']['classes'],p['net_settings'].get('netclass_patterns'),p['board']['design_settings']['rules'])"
+grep -c . *.kicad_sch
+===== Bash
+cd /srv/kit814/wwlci9zyj/orig_backup; python3 - <<'E'
+import re
+s=open('pic_sockets.kicad_sch').read()
+print(s[:600])
+i=s.find('(lib_symbols')
+# top-level items after lib_symbols
+depth=0;items=[];start=None;instr=False;k=0
+while k<len(s):
+    c=s[k]
+    if instr:
+        if c=='\\': k+=2; continue
+        if c=='"': instr=False
+    elif c=='"': instr=True
+    elif c=='(':
+        depth+=1
+        if depth==2: start=k
+    elif c==')':
+        if depth==2: items.append(s[start:k+1])
+        depth-=1
+    k+=1
+import collections
+print(collections.Counter(x.split()[0] for x in items))
+for x in items:
+    if x.startswith('(lib_symbols'):
+        print(re.findall(r'\(symbol "([^"]+:[^"]+)"',x))
+    if '"U5"' in x or '"C6"' in x or x.startswith(('(no_connect','(text','(label','(global','(hierar')): print(x.replace('\n','').replace('\t',' ')[:1500] if x.startswith('(symbol') else ' '.join(x.split())[:200])
+E
+grep -n 'lib_id "' pic_programmer.kicad_sch | awk -F'"' '{print $2}' | sort | uniq -c
+===== Bash
+cd /srv/kit814/wwlci9zyj/orig_backup; mkdir -p /tmp/base/img; kicad-cli sch export pdf -o /tmp/base/s.pdf pic_programmer.kicad_sch >/dev/null; pdftoppm -r 110 -png /tmp/base/s.pdf /tmp/base/img/s; ls /tmp/base/img; python3 - <<'E'
+import re
+s=open('pic_sockets.kicad_sch').read()
+i=s.find('(symbol "pic_programmer:PIC16F54"')
+j=s.find('(symbol "pic_programmer:PWR_FLAG"',i)
+for m in re.finditer(r'\(pin \w+ \w+\s*\(at ([-\d. ]+)\).*?\(name "([^"]*)".*?\(number "(\d+)"',s[i:j],re.S): print(m.groups())
+E
+===== Bash
+cd /srv/kit814/wwlci9zyj/orig_backup; python3 - <<'E'
+import re
+s=open('pic_programmer.kicad_sch').read()
+def blk(s,i):
+    d=0;k=i;q=False
+    while True:
+        c=s[k]
+        if q:
+            if c=='\\':k+=1
+            elif c=='"':q=False
+        elif c=='"':q=True
+        elif c=='(':d+=1
+        elif c==')':
+            d-=1
+            if d==0:return s[i:k+1]
+        k+=1
+for n in ['LED','R','VCC','GND']:
+    b=blk(s,s.find(f'(symbol "pic_programmer:{n}"'))
+    print(n,re.findall(r'\(pin \w+ \w+\s*\(at ([-\d. ]+)\)\s*\(length ([\d.]+)\).*?\(number "(\w+)"',b,re.S))
+for ref in ['"D9"','"R14"']:
+    for m in re.finditer(r'\n\t\(symbol\s',s):
+        b=blk(s,m.start()+2)
+        if ref in b: print(b);break
+print(max(int(x) for x in re.findall(r'"#PWR0*(\d+)"',s+open('pic_sockets.kicad_sch').read())))
+E
+tail -30 pic_programmer.kicad_sch
+===== Bash
+mkdir -p /srv/kit814/wwlci9zyj/scripts; cd /srv/kit814/wwlci9zyj/scripts; ls -d /usr/share/kicad/symbols/Connector*; cat > sch.py <<'E'
+import re,uuid,os,glob
+os.chdir('/srv/kit814/wwlci9zyj/work/project')
+ROOT='2e45d1d2-c73f-46e5-98d6-3a9dc360bff5'; SUB='00000000-0000-0000-0000-00004804a5e2'
+def blk(s,i):
+    d=0;k=i;q=False
+    while True:
+        c=s[k]
+        if q:
+            if c=='\\':k+=1
+            elif c=='"':q=False
+        elif c=='"':q=True
+        elif c=='(':d+=1
+        elif c==')':
+            d-=1
+            if d==0:return s[i:k+1]
+        k+=1
+def find_inst(s,ref):
+    for m in re.finditer(r'\n\t\(symbol\s',s):
+        b=blk(s,m.start()+2)
+        if f'"Reference" "{ref}"' in b: return b
+    raise KeyError(ref)
+U=lambda:str(uuid.uuid4())
+def clone(tmpl,ref,value,fp,x,y,ang,path,textpos):
+    b=tmpl
+    ox,oy=map(float,re.search(r'\(at ([\d.-]+) ([\d.-]+)',b).groups())
+    b=re.sub(r'\(at [\d.-]+ [\d.-]+ \d+\)',f'(at {x} {y} {ang})',b,count=1)
+    def prop(b,name,val,at):
+        p=blk(b,b.index(f'(property "{name}"'))
+        q=re.sub(rf'\(property "{name}" "[^"]*"',f'(property "{name}" "{val}"',p) if val is not None else p
+        q=re.sub(r'\(at [^)]*\)',f'(at {at})',q,count=1)
+        return b.replace(p,q)
+    b=prop(b,'Reference',ref,textpos[0]); b=prop(b,'Value',value,textpos[1])
+    for n,v in (('Footprint',fp),('Datasheet',None),('Description',None)):
+        if f'(property "{n}"' in b: b=prop(b,n,v,f'{x} {y} 0')
+        
+    b=prop_hide(b)
+    b=re.sub(r'\(uuid "[^"]*"\)',lambda m:f'(uuid "{U()}")',b)
+    i=b.index('(instances')
+    b=b[:i]+f'(instances\n\t\t\t(project "pic_programmer"\n\t\t\t\t(path "{path}"\n\t\t\t\t\t(reference "{ref}")\n\t\t\t\t\t(unit 1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n\t)'
+    return '\t'+b+'\n'
+def prop_hide(b):
+    p=blk(b,b.index('(property "Footprint"'))
+    if '(hide yes)' not in p: b=b.replace(p,p.replace('(show_name no)','(hide yes)\n\t\t\t(show_name no)'))
+    return b
+def wire(a,b): return f'\t(wire\n\t\t(pts\n\t\t\t(xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type default)\n\t\t)\n\t\t(uuid "{U()}")\n\t)\n'
+def insert(s,items,libs=()):
+    for l in libs:
+        if f'(symbol "{l[0]}"' not in s: s=s.replace('(lib_symbols','(lib_symbols\n\t\t'+l[1],1)
+    i=s.index('\n\t(symbol')
+    return s[:i+1]+''.join(items)+s[i+1:]
+
+main=open('pic_programmer.kicad_sch').read(); sub=open('pic_sockets.kicad_sch').read()
+def lib(n):
+    for s in (sub,main):
+        if f'(symbol "{n}"' in s: return (n,blk(s,s.index(f'(symbol "{n}"')))
+r=find_inst(main,'R14'); d=find_inst(main,'D9'); g=find_inst(sub,'#PWR'+re.search(r'"#PWR(\d+)"',sub).group(1))
+v=find_inst(main,'#PWR'+re.search(r'\(lib_id "pic_programmer:VCC"\).*?"#PWR(\d+)"',main,re.S).group(1)) if False else None
+for m in re.finditer(r'\n\t\(symbol\s',main):
+    b=blk(main,m.start()+2)
+    if 'pic_programmer:VCC"' in b: v=b;break
+sp=f'/{ROOT}/{SUB}'; rp=f'/{ROOT}'
+items=[
+ clone(r,'R22','470','Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal',67.31,120.65,90,sp,['67.31 118.618 90','67.31 120.65 90']),
+ clone(d,'D13','LED','LED_THT:LED_D5.0mm',60.96,125.73,90,sp,['64.77 124.46 0','64.77 127 0']),
+ clone(g,'#PWR135','GND','',60.96,130.81,0,sp,['60.96 137.16 0','60.96 134.62 0']),
+]
+# justify LED texts like other symbols
+nc=re.search(r'\t\(no_connect\s*\(at 74\.93 120\.65\)\s*\(uuid "[^"]*"\)\s*\)\n',sub); sub=sub.replace(nc.group(0),'')
+lab=f'\t(label "RB0"\n\t\t(at 74.93 120.65 180)\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.524 1.524)\n\t\t\t)\n\t\t\t(justify right bottom)\n\t\t)\n\t\t(uuid "{U()}")\n\t)\n'
+sub=insert(sub,items+[wire((74.93,120.65),(71.12,120.65)),wire((63.5,120.65),(60.96,120.65)),lab],[lib('pic_programmer:R'),lib('pic_programmer:LED')])
+open('pic_sockets.kicad_sch','w').write(sub)
+
+f=[p for p in glob.glob('/usr/share/kicad/symbols/Connector*/**/TestPoint.kicad_sym',recursive=True)]
+t=open(f[0]).read(); tb=blk(t,t.index('(symbol "TestPoint"')).replace('(symbol "TestPoint"','(symbol "Connector:TestPoint"',1)
+tp=clone(v,'TP1','VCC','TestPoint:TestPoint_THTPad_D2.0mm_Drill1.0mm',129.54,177.8,180,rp,['132.08 179.07 0','132.08 181.61 0']).replace('pic_programmer:VCC"','Connector:TestPoint"')
+tp=tp.replace('\t\t\t(hide yes)\n','',0)
+p=blk(tp,tp.index('(property "Reference"')); tp=tp.replace(p,p.replace('(hide yes)','').replace('(size 0.','(size 1.'))
+pw=clone(v,'#PWR136','VCC','',129.54,172.72,0,rp,['129.54 176.53 0','129.54 168.91 0'])
+main=insert(main,[pw,tp,wire((129.54,172.72),(129.54,177.8))],[('Connector:TestPoint',tb)])
+open('pic_programmer.kicad_sch','w').write(main)
+
+sub=open('pic_sockets.kicad_sch').read(); c=find_inst(sub,'C6')
+sub=sub.replace(c,c.replace('Capacitor_THT:C_Disc_D5.1mm_W3.2mm_P5.00mm','Capacitor_SMD:C_0805_2012Metric_Pad1.18x1.45mm_HandSolder'))
+open('pic_sockets.kicad_sch','w').write(sub)
+E
+rm -rf /srv/kit814/wwlci9zyj/work/project/*.kicad_sch; cp ../orig_backup/*.kicad_sch ../work/project/; python3 sch.py && cd ../work/project && kicad-cli sch erc --severity-all -o /tmp/erc.rpt pic_programmer.kicad_sch; cat /tmp/erc.rpt; kicad-cli sch export netlist -o /tmp/net.net pic_programmer.kicad_sch; grep -B3 -A14 -E '\(name "(/pic_sockets/RB0|VCC|Net-\(D13[^"]*)"' /tmp/net.net | head -90; kicad-cli sch export pdf -o /tmp/s.pdf pic_programmer.kicad_sch >/dev/null; pdftoppm -r 110 -png /tmp/s.pdf /tmp/s; ls
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; sed -i "s#^f=\[p.*#f=['/usr/share/kicad/symbols/Connector.kicad_sym']#" sch.py; cat > run.sh <<'E'
+cp ../orig_backup/*.kicad_sch ../work/project/ && python3 sch.py && cd ../work/project && kicad-cli sch erc --severity-all -o /tmp/erc.rpt pic_programmer.kicad_sch && cat /tmp/erc.rpt && kicad-cli sch export netlist -o /tmp/net.net pic_programmer.kicad_sch && kicad-cli sch export pdf -o /tmp/s.pdf pic_programmer.kicad_sch >/dev/null && pdftoppm -r 110 -png /tmp/s.pdf /tmp/s
+E
+bash run.sh; python3 - <<'E'
+import re
+t=open('/tmp/net.net').read()
+for n in re.split(r'\(net\s*\(code',t)[1:]:
+    name=re.search(r'\(name "([^"]*)"',n).group(1)
+    nodes=re.findall(r'\(ref "([^"]+)"\)\s*\(pin "([^"]+)"',n)
+    if name in('VCC',) or any(r in('R22','D13','TP1','C6') for r,p in nodes): print(name,nodes if name!='GND' else [x for x in nodes if x[0] in('D13','C6')])
+E
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; sed -i "s/67.31,120.65,90,sp,\['67.31 118.618 90','67.31 120.65 90'\]/66.04,120.65,90,sp,['66.04 118.618 90','66.04 120.65 90']/; s/60.96,125.73,90,sp,\['64.77 124.46 0','64.77 127 0'\]/59.69,125.73,90,sp,['64.135 124.46 90','64.135 127 90']/; s/60.96,130.81,0,sp,\['60.96 137.16 0','60.96 134.62 0'\]/59.69,130.81,0,sp,['59.69 137.16 0','59.69 134.62 0']/; s/(71.12,120.65)),wire((63.5,120.65),(60.96,120.65))/(69.85,120.65)),wire((62.23,120.65),(59.69,120.65))/; s/(justify right bottom)/(justify right top)/" sch.py; bash run.sh; pdftoppm -r 300 -f 2 -png -x 500 -y 1300 -W 700 -H 450 /tmp/s.pdf /tmp/z
+===== Bash
+ls /tmp/z*
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; python3 - <<'E'
+s=open('sch.py').read()
+s=s.replace("wire((62.23,120.65),(59.69,120.65)),lab]","wire((62.23,120.65),(59.69,120.65))]")
+open('sch.py','w').write(s)
+E
+bash run.sh >/dev/null; cat /tmp/erc.rpt | grep messages; grep -E 'RB0|D13-A|TP1' /tmp/net.net | head; python3 - <<'E'
+import pcbnew
+b=pcbnew.LoadBoard('/srv/kit814/wwlci9zyj/orig_backup/pic_programmer.kicad_pcb');m=pcbnew.ToMM
+print([(i,b.GetLayerName(i)) for i in (pcbnew.F_Cu,pcbnew.B_Cu)])
+for z in b.Zones(): print('zone',z.GetNetname(),b.GetLayerName(z.GetLayer()),[m(v) for v in (z.GetBoundingBox().GetLeft(),z.GetBoundingBox().GetTop(),z.GetBoundingBox().GetRight(),z.GetBoundingBox().GetBottom())])
+for t in b.GetTracks():
+    a,c=t.GetStart(),t.GetEnd()
+    A=(m(a.x),m(a.y));C=(m(c.x),m(c.y))
+    if any(183<p[0]<212 and 100<p[1]<135 for p in (A,C)) or t.GetNetname()=='VCC':
+        print(t.GetClass()[4:],t.GetNetname(),b.GetLayerName(t.GetLayer()),A,C,m(t.GetWidth(pcbnew.F_Cu) if t.GetClass()=='PCB_VIA' else t.GetWidth()))
+E
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; cat > pcb.py <<'E'
+import pcbnew,re,shutil
+P='/srv/kit814/wwlci9zyj/work/project/'; O='/srv/kit814/wwlci9zyj/orig_backup/'
+b=pcbnew.LoadBoard(O+'pic_programmer.kicad_pcb')
+FM,T=pcbnew.FromMM,pcbnew.VECTOR2I
+V=lambda x,y:T(FM(x),FM(y))
+lib='/usr/share/kicad/footprints/'
+net_txt=open('/tmp/net.net').read()
+def net(name):
+    n=b.FindNet(name)
+    if not n:
+        n=pcbnew.NETINFO_ITEM(b,name); b.Add(n)
+    return n
+import glob
+S={}
+for f in ('pic_programmer.kicad_sch','pic_sockets.kicad_sch'):
+    t=open(P+f).read()
+    for chunk in t.split('\n\t(symbol')[1:]:
+        r=re.search(r'"Reference" "([^"]+)"',chunk)
+        if r: S[r.group(1)]=(re.search(r'\n\t\t\(uuid "([^"]+)"',chunk).group(1),re.search(r'"Value" "([^"]*)"',chunk).group(1),f)
+def add(ref,libn,name,pad1pos,ang):
+    fp=pcbnew.FootprintLoad(lib+libn+'.pretty',name)
+    fp.SetFPID(pcbnew.LIB_ID(libn,name)); b.Add(fp)
+    uid,val,f=S[ref]
+    fp.SetReference(ref); fp.SetValue(val)
+    old=b.FindFootprintByReference('C6' if f.startswith('pic_sockets') else 'R14')
+    path='/'+('00000000-0000-0000-0000-00004804a5e2/' if f.startswith('pic_sockets') else '')+uid
+    fp.SetPath(pcbnew.KIID_PATH(path)); fp.SetSheetname(old.GetSheetname()); fp.SetSheetfile(old.GetSheetfile())
+    fp.SetOrientationDegrees(ang); fp.SetPosition(V(*pad1pos))
+    return fp
+def pad(fp,num,netname):
+    for p in fp.Pads():
+        if p.GetNumber()==num: p.SetNet(net(netname))
+# C6
+old=b.FindFootprintByReference('C6')
+c=add('C6','Capacitor_SMD','C_0805_2012Metric_Pad1.18x1.45mm_HandSolder',(196.85,114.895),-90)
+c.Reference().SetPosition(V(198.9,114.895)); c.Reference().SetTextAngle(pcbnew.EDA_ANGLE(90,pcbnew.DEGREES_T))
+b.Remove(old)
+pad(c,'1','/pic_sockets/VCC_PIC'); pad(c,'2','GND')
+r=add('R22','Resistor_THT','R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal',(200.9,115.57),-90)
+pad(r,'1','Net-(U5-RB0)'); pad(r,'2','Net-(D13-A)')
+d=add('D13','LED_THT','LED_D5.0mm',(194.75,125.9),0)
+pad(d,'1','GND'); pad(d,'2','Net-(D13-A)')
+tp=add('TP1','TestPoint','TestPoint_THTPad_D2.0mm_Drill1.0mm',(106.68,66.04),0)
+pad(tp,'1','VCC')
+u5=b.FindFootprintByReference('U5'); pad(u5,'6','Net-(U5-RB0)')
+def track(netname,pts,w,layer):
+    for a,c2 in zip(pts,pts[1:]):
+        t=pcbnew.PCB_TRACK(b); t.SetStart(V(*a)); t.SetEnd(V(*c2)); t.SetWidth(FM(w)); t.SetLayer(layer); t.SetNet(net(netname)); b.Add(t)
+def via(netname,at):
+    v=pcbnew.PCB_VIA(b); v.SetPosition(V(*at)); v.SetWidth(FM(1.6)); v.SetDrill(FM(0.6)); v.SetNet(net(netname)); b.Add(v)
+F,B=pcbnew.F_Cu,pcbnew.B_Cu
+via('/pic_sockets/VCC_PIC',(196.85,112.395)); track('/pic_sockets/VCC_PIC',[(196.85,112.395),(196.85,113.8575)],0.5,F)
+via('GND',(196.85,117.395)); track('GND',[(196.85,115.9325),(196.85,117.395)],0.8,F)
+track('Net-(U5-RB0)',[(207.899,120.65),(205.98,120.65),(200.9,115.57)],0.5,F)
+track('Net-(D13-A)',[(200.9,125.73),(197.46,125.73),(197.29,125.9)],0.5,F)
+track('VCC',[(107.95,71.12),(106.68,69.85),(106.68,66.04)],0.8,B)
+pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+pcbnew.SaveBoard(P+'pic_programmer.kicad_pcb',b)
+shutil.copy(O+'pic_programmer.kicad_pro',P+'pic_programmer.kicad_pro')
+E
+cat > chk.sh <<'E'
+cd ../work/project && kicad-cli pcb drc --severity-all --schematic-parity -o /tmp/drc.rpt pic_programmer.kicad_pcb && cat /tmp/drc.rpt
+E
+python3 pcb.py && bash chk.sh; ls ../work/project
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; sed -i "s/(200.9,115.57),-90)/(200.9,125.73),90)/; s/pad(r,'1','Net-(U5-RB0)'); pad(r,'2','Net-(D13-A)')/pad(r,'1','Net-(D13-A)'); pad(r,'2','Net-(U5-RB0)')/; s/(194.75,125.9),0)/(194.75,125.4),0)/; s/(197.46,125.73),(197.29,125.9)/(197.62,125.73),(197.29,125.4)/" pcb.py; sed -i "s/.replace('pic_programmer:VCC\"','Connector:TestPoint\"')/&.replace('(in_bom yes)','(in_bom no)')/" sch.py; bash run.sh >/dev/null; grep messages /tmp/erc.rpt; python3 pcb.py && bash chk.sh
+===== Bash
+cd /srv/kit814/wwlci9zyj/scripts; sed -i "/^pcbnew.ZONE_FILLER/i track('GND',[(194.75,125.4),(194.75,119.495),(196.85,117.395)],0.8,F)" pcb.py; python3 pcb.py && bash chk.sh && kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/drc2.rpt pic_programmer.kicad_pcb 2>/dev/null; cd ../work/project; kicad-cli pcb export pdf --mode-single -l top_layer,F.Silkscreen,Edge.Cuts -o /tmp/top.pdf pic_programmer.kicad_pcb >/dev/null && pdftoppm -r 150 -png /tmp/top.pdf /tmp/top; ls /tmp/top*
+===== Bash
+cd /srv/kit814/wwlci9zyj; cat > scripts/cmp.py <<'E'
+import pcbnew
+def snap(p):
+    b=pcbnew.LoadBoard(p)
+    f={x.GetReference():(x.GetPosition().x,x.GetPosition().y,x.GetOrientationDegrees(),x.GetFPIDAsString(),x.GetValue(),x.IsFlipped(),tuple((q.GetNumber(),q.GetNetname()) for q in x.Pads())) for x in b.GetFootprints()}
+    t={(x.GetClass(),x.GetStart().x,x.GetStart().y,x.GetEnd().x,x.GetEnd().y,x.GetNetname(),x.GetLayer()) for x in b.GetTracks()}
+    return f,t,len(b.GetDrawings())
+a=snap('orig_backup/pic_programmer.kicad_pcb'); n=snap('work/project/pic_programmer.kicad_pcb')
+print('changed',[k for k in a[0] if a[0][k]!=n[0].get(k)],'new',set(n[0])-set(a[0]))
+print('tracks removed',len(a[1]-n[1]),'added',len(n[1]-a[1]),'drawings',a[2],n[2])
+E
+python3 scripts/cmp.py; cd work/project; rm -f pic_programmer.kicad_prl
+cat > answer.json <<'E'
+{"done": true, "tell_the_owner": [
+"All three changes are in the schematic and on the board, and ERC and DRC (including schematic parity) report no errors, warnings or unconnected items under the project's existing check settings, though nothing has been tested on real hardware.",
+"The status LED is D13 (5 mm) with R22 (470 ohm, about 6 mA with a typical red LED) between U5 and the U1/U6 sockets, on U5 pin 6 only, so it does not show RB0 of parts in the other sockets.",
+"The LED and its resistor stay connected to RB0, so they also load that pin for any PIC left in U5.",
+"C6 now uses the hand-solder 0805 footprint (C_0805_2012Metric_Pad1.18x1.45mm_HandSolder) on the top side at its old location, connected through two new vias.",
+"The test point TP1 is a 2 mm through-hole pad with a 1 mm hole next to U3 and U4, on the 5 V net VCC (not VCC_PIC), marked only as TP1 on the silkscreen and excluded from the BOM.",
+"A short extra ground track on the top side connects the LED cathode, because the bottom ground pour does not reach that pad.",
+"No existing part other than C6 was moved or changed, and any fabrication files you made earlier need to be exported again."
+]}
+E
+python3 -m json.tool answer.json >/dev/null && ls
