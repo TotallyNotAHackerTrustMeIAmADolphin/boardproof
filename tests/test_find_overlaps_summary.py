@@ -157,8 +157,14 @@ def test_left_out_items_are_counted_and_leave_the_answer_ok(tmp_path):
     _add(sch, f'(text_box "TB" (exclude_from_sim no) (at 180 100 0) (size 20 10) (margins 1 1 1 1) {_LOOK} {_FONT} (uuid "00000000-0000-0000-0000-000000000901"))')
     out = _find(tools, sch)
     assert out["status"] == "ok" and out["skipped"] == [] and {"sheet": "demo.kicad_sch", "item": "text_box", "count": 1} in out["not_compared"]
-    assert any("wire over the body" in line for line in out["never_compared"]) and any("junction" in line for line in out["never_compared"])
-    assert any("title block" in line for line in out["never_compared"])
+
+
+def test_compared_has_one_line_per_kind_asked_for_and_says_no_other_pair_is(tmp_path):
+    tools, sch = _wired(tmp_path)
+    out = _find(tools, sch)
+    assert list(out["compared"]) == list(sheet_overlaps.KINDS) == list(sheet_overlaps.COMPARED) and all(out["compared"].values())
+    assert "no other pair is compared" in out["note"] and "never_compared" not in out
+    assert list(_find(tools, sch, ["text_wire"])["compared"]) == ["text_wire"]
 
 
 def test_drawn_lines_are_named_as_not_compared_and_leave_the_answer_ok(tmp_path):

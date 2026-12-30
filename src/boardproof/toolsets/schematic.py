@@ -5574,10 +5574,8 @@ def build(mcp: MCPServer) -> list[str]:
         something should have been compared and could not: a symbol whose library symbol is not in the sheet file (no_library_data, every kind), an
         unreadable paper or unknown frame (outside_page), and for the kinds that compare texts an unknown sheet item
         (item_not_read), a visible field with no measured place, such as a label's own field (field_not_placed), and a text
-        with a variable or a shown field name (drawn_text_unknown). What no kind looks at by design does not change the status:
-        never_compared lists those pairs in every answer (a wire over a body, junction dots, the drawing sheet and title block,
-        drawn shapes and buses, text boxes, tables and directive flags, sheet pin names, texts inside library symbols, a power
-        symbol's body against another body), not_compared counts such items per sheet. kinds_not_run names the kinds you did not ask for.
+        with a variable or a shown field name (drawn_text_unknown). compared gives, for each kind asked for, the two things it looks at; no other pair is compared (for example a wire over the
+        body of a part, or a pin number against a wire), and that does not change the status. not_compared counts such items per sheet. kinds_not_run names the kinds you did not ask for.
 
         Returns found, found_overlaps, found_wiring, counts (per kind, the full numbers, without the wiring kinds), wiring_counts, findings (each: kind, sheet, at, items with
         their uuid and box or points or text, estimated, fix, and the numbers behind it: overlap in mm,

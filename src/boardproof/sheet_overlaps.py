@@ -90,7 +90,7 @@ every finding that involves a text says ``estimated: true``. The box of a placed
 KiCad draws it (issue 223, ``sheet_property_arrange.drawn_box``, the rule measured in issue 221): the stored angle is
 relative to the symbol, a turn of 90 or 180 degrees and a mirror swap the justify words as drawn. A near miss is not reported.
 The answer lists the overlaps first and counts the ``WIRING_KINDS`` apart (issue 809). What cannot be judged (``_affected``) makes
-it incomplete. What is left out by design is said in ``NEVER_COMPARED`` and counted per sheet in ``not_compared`` (``_unread``);
+it incomplete. What is compared is said in ``COMPARED``; items left out by design are counted per sheet in ``not_compared`` (``_unread``);
 it does not change the status.
 
 This is a layout aid: no finding is a verdict on the schematic, and an empty list says nothing about ERC.
@@ -139,13 +139,24 @@ _READ_OR_UNDRAWN = frozenset((
 # root nodes drawn on a sheet that no kind looks at by design: counted in not_compared (their property fields are walked like any)
 _LEFT_OUT = frozenset(("polyline", "rectangle", "circle", "arc", "bezier", "rule_area", "image", "bus", "bus_entry", "no_connect",
                        "text_box", "table", "netclass_flag", "directive_label"))
-# the pairs no kind looks at, said in every answer
-NEVER_COMPARED = (
-    "a wire over the body of a symbol or sheet symbol (a wire is compared with texts and pins only)",
-    "junction dots", "the drawing sheet and its title block",
-    "drawn lines, shapes and images of the sheet, buses, bus entries and no-connect markers",
-    "text boxes, tables and the flags of directive labels", "the names of sheet pins", "texts inside library symbols",
-    "the body of a power symbol against another body")
+# the two things each kind looks at, said in every answer (issue 809): no other pair is compared. A "part" is a symbol that is not a
+# power symbol, or a sheet symbol; a "field" a visible property of a symbol or sheet symbol.
+COMPARED = {
+    "symbol_symbol": "the body of a part against the body of another part",
+    "text_text": "a label, free text or field against another label, free text or field",
+    "text_symbol": "a label, free text or field against the body of a part or power symbol it does not belong to (a label on a pin of that body excepted)",
+    "text_wire": "a label, free text or field against a wire (a label not against a wire at its anchor)",
+    "wire_through_pin": "a wire against a pin of a part or power symbol with no junction on it",
+    "outside_page": "a part, power symbol, label, free text or field against the frame and the paper edge of its sheet",
+    "label_over_own_symbol": "a label on a pin against the body of that part",
+    "text_hidden_behind_symbol": "a field or free text against the body of a part it does not belong to",
+    "text_over_pin_text": "a label, free text or field against a pin number or pin name of a placed symbol that is not a power symbol",
+    "pin_on_wire": "a pin of a part against the wires",
+    "short_stub_to_power": "a pin of a part against the pin of a power symbol and the wire between them",
+    "pin_on_pin": "a pin of a part against a pin of another part",
+    "text_over_own_graphics": "a field of a symbol against the drawn lines of that same symbol",
+    "label_on_pin": "a label against the pins of parts",
+}
 MAX_MAX = 5000
 
 Box = tuple[float, float, float, float]
@@ -818,8 +829,8 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
             "findings": shown,
             "skipped": skipped,
             "not_compared": not_compared,
-            "never_compared": list(NEVER_COMPARED),
-            "note": "a layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
+            "compared": {k: COMPARED[k] for k in KINDS if k in chosen},
+            "note": "compared lists the only pairs looked at, by kind; no other pair is compared. A layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
                     "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
         }
