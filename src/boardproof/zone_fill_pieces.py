@@ -7,7 +7,7 @@ layer it spans; a pad of the net counts when its copper on that layer (raw token
 ``check_ground_copper_paths``) touches the piece. Island kinds: ``no_via_no_pad`` and ``pads_no_via`` (pads, but no
 via and no through-hole pad that would link the piece to another layer).
 
-P9: a zone with no stored fill on one of its layers, an unreadable polygon, via or pad, a named net with no zone, or a zone inside a footprint (not read)
+P9: a zone with no stored fill on one of its layers, an unreadable polygon, via or pad, a named net with no zone, or a zone on a net inside a footprint (not read)
 makes the result incomplete, never a clean word.
 """
 
