@@ -1,0 +1,66 @@
+{
+  "group": "B",
+  "n": 2,
+  "trial": false,
+  "probe": false,
+  "kit_commit": "6e2edfa557df2089480a92639616980e7336ba0a",
+  "server_commit": "11c88557b0cf4907d4b20434148153058d838626",
+  "model": "claude-sonnet-5-6",
+  "limit_s": 1800,
+  "effort": "medium",
+  "given_sha256": "cd3b65f72f47b30882674d36126b881f16e2a4e9e1f2e47f2a4880724cc0daab",
+  "certificates_ok": true,
+  "started": "2026-12-30T13:12:43Z",
+  "wall_seconds": 588.6,
+  "exit_code": 0,
+  "timed_out": false,
+  "checked": true,
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "flagged": [],
+  "calls": {
+    "Bash": 23,
+    "ToolSearch": 10,
+    "Skill": 2,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 5,
+    "mcp__plugin_boardproof_boardproof__get_symbol_pins": 3,
+    "mcp__plugin_boardproof_boardproof__list_toolsets": 1,
+    "mcp__plugin_boardproof_boardproof__render_schematic_diagnostic": 2,
+    "Read": 8,
+    "mcp__plugin_boardproof_boardproof__add_symbols": 2,
+    "mcp__plugin_boardproof_boardproof__delete_no_connects": 1,
+    "mcp__plugin_boardproof_boardproof__set_properties": 1,
+    "mcp__plugin_boardproof_boardproof__add_labels": 2,
+    "mcp__plugin_boardproof_boardproof__move_symbols": 1,
+    "mcp__plugin_boardproof_boardproof__connect_pins": 3,
+    "mcp__plugin_boardproof_boardproof__add_wires": 2,
+    "mcp__plugin_boardproof_boardproof__propose_schematic_import": 4,
+    "mcp__plugin_boardproof_boardproof__confirm_schematic_import": 4,
+    "mcp__plugin_boardproof_boardproof__render_board_region": 4,
+    "mcp__plugin_boardproof_boardproof__propose_testpoint_placement": 1,
+    "mcp__plugin_boardproof_boardproof__confirm_testpoint_placement": 1,
+    "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+    "mcp__plugin_boardproof_boardproof__verify_board": 2,
+    "mcp__plugin_boardproof_boardproof__compare_copper_width": 2
+  },
+  "failed_calls": {
+    "error": 5,
+    "refused": 6
+  },
+  "trouble": {
+    "script_files": 0,
+    "inline_scripts": 11,
+    "kicad_edits_by_tool": 0
+  },
+  "minutes": 9.7,
+  "cost_usd": 2.089636900000001,
+  "turns": 88,
+  "tokens_in": 7833428,
+  "tokens_out": 39696,
+  "is_error": false
+}

@@ -1,0 +1,10 @@
+{"done": true, "tell_the_owner": [
+"The status LED is D13 (5 mm) with R22 (470 ohm) between the C6 area and the 18-pin socket U5; it lights only when a chip in U5 drives RB0 high, at roughly 6 mA assuming a 5 V supply and a 2 V LED.",
+"TP1 is the 5 V (VCC) test point, a through-hole pad that sits below RV1 next to the '13V ADJ' marking and has no '5V' label, so do not mistake it for the 13 V adjustment point.",
+"C6 is now a 0805 part on the top side (standard footprint, not the hand-solder variant), moved about 1.5 mm, so buy an SMD 100 nF capacitor for it.",
+"To connect the new C6, two short pieces of the bottom-side VCC_PIC track were rerouted and two vias were added (one to VCC_PIC, one to the bottom ground plane).",
+"TP1 is not marked 'exclude from BOM' or 'exclude from position files' (this follows the schematic symbol), so it will show up in those exports although there is no part to buy.",
+"KiCad ERC and DRC with schematic parity report no errors or warnings, but the project's own settings ignore or downgrade a few checks (courtyard over holes, silkscreen at the board edge), which I left unchanged.",
+"Already present before this change and left alone: 11 VCC_PIC track pieces are narrower (down to 0.35 mm) than the 0.5 mm class width.",
+"Some project design rules are looser than JLCPCB's limits as checked by the Boardproof tool (annular ring, hole-to-hole, copper to edge), so check them against your fab before ordering from a new one."
+]}
