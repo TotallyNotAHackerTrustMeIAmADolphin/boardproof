@@ -165,20 +165,38 @@ def test_a_sheet_that_holds_the_parent_or_a_sheet_above_it_is_refused(root, held
     _refused(sub, f"it holds {held}", "contain itself", root_sch=str(root))
 
 
-def test_a_sheet_below_that_the_tree_reaches_through_a_link_is_copied_under_its_own_name_too(root):
-    if os.name == "nt":
+@pytest.mark.parametrize("alias", [False, True])
+def test_a_sheet_below_that_the_project_already_holds_is_refused(root, alias):
+    """Its ERC violations would count twice in the baseline, and hide as many new ones."""
+    if alias and os.name == "nt":
         pytest.skip("needs symbolic links")
     leaf, mid = _sheets(root, "leaf.kicad_sch", "mid.kicad_sch")
-    (root.parent / "alias.kicad_sch").symlink_to(leaf.name)
-    _below(root, "alias.kicad_sch")
+    _dangling_label(leaf)
+    if alias:
+        (root.parent / "alias.kicad_sch").symlink_to(leaf.name)
+    _below(root, "alias.kicad_sch" if alias else "leaf.kicad_sch")
     _below(mid, "leaf.kicad_sch")
-    result = _add(root)
-    assert result["status"] == "ok", result
+    _refused(root, "it holds", "already a sheet of this project")
 
 
-def test_symbols_below_whose_instance_data_does_not_match_are_refused_with_the_reason(root):
+@pytest.mark.parametrize("other", ["second", "leaf"])
+def test_a_sheet_below_that_two_added_sheets_hold_is_refused(root, other):
+    leaf, mid, second = _sheets(root, "leaf.kicad_sch", "mid.kicad_sch", "second.kicad_sch")
+    _below(mid, "leaf.kicad_sch")
+    _below(second, "leaf.kicad_sch")
+    before = _bytes(root.parent)
+    specs = [{"file": f, "name": n, "x": x, "y": 50.8, "pins": PINS}
+             for f, n, x in (("mid.kicad_sch", "Mid", 101.6), (f"{other}.kicad_sch", "Other", 152.4))]
+    result = sheet_authoring.add_sheet_symbols(str(root), specs)
+    assert result["ok"] is False and result["code"] == "sheet_tree_incomplete", result
+    assert "leaf.kicad_sch" in result["reason"] and "another sheet of this call" in result["reason"], result
+    assert _bytes(root.parent) == before
+
+
+def test_symbols_below_with_instance_data_are_refused_with_the_reason(root):
     """The committed simple_led sheet as the lower sheet: its instance data names the path it had alone."""
     mid, = _sheets(root, "mid.kicad_sch")
     shutil.copyfile(FIXTURES / "simple_led.kicad_sch", root.parent / "parts.kicad_sch")
     _below(mid, "parts.kicad_sch")
-    _refused(root, "instance data", "not those of the sheets below it", code="write_not_verified")
+    result = _refused(root, "parts.kicad_sch", "instance data", "not those of the sheets below it")
+    assert "annotate" not in result["reason"]

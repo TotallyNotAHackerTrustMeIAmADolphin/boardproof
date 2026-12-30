@@ -590,8 +590,7 @@ def _sheets_to_copy(tree: sheet_tree.SheetTree, extra: list[Path]) -> set[tuple[
         if unread := [p for p in (*other.unfollowed, *other.problems) if p not in missing]:
             raise refused(f"top-level sheet {top.name}: " + "; ".join(unread))
         trees.append(other)
-    # also the real name: a sheet below an added one names it so, even where the tree reaches that file through a link (issue 825)
-    found = {(e.resolve(), name) for e in extra for name in (*tree.copy_names(e.resolve()), e.resolve().relative_to(base).as_posix())}
+    found = {(e.resolve(), name) for e in extra for name in tree.copy_names(e.resolve())}
     for one in trees:
         for file in one.files:
             for name in one.copy_names(file):
@@ -631,10 +630,12 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     return scratch / tree.rel(tree.root)
 
 
-def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path]) -> list[Path]:
+def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path], taken: set[Path]) -> list[Path]:
     """The sheet files below ``added``, a sheet that is about to get a sheet symbol (issue 825), for the scratch copies.
     Refused, by name, unless all of them are read and lie in the project folder where their names say, with no link on the
-    way; refused too when one is in ``above``, the parent and the sheets that hold it: the sheet would contain itself."""
+    way; refused too when one is in ``above``, the parent and the sheets that hold it (the sheet would contain itself), when
+    one is already a sheet of the project or is in ``taken``, what the call adds otherwise (its ERC violations would count
+    twice in the baseline and hide new ones), and when a symbol in one has instance data (it is not re-attached)."""
     below = sheet_tree.walk(added, anywhere=True)  # anywhere: its folder is not the project's; the names are judged here
     rel = tree.rel(added)
 
@@ -658,7 +659,20 @@ def _sheets_below(tree: sheet_tree.SheetTree, added: Path, above: set[Path]) -> 
         raise refused(f"the sheets below it do not read whole (paths as seen from its folder): {'; '.join(dict.fromkeys(problems))}")
     if held := [f for f in below.files if f in above]:
         raise refused(f"it holds {tree.rel(held[0])}, directly or below, so the sheet would contain itself")
-    return [f for f in below.files if f != added.resolve()]
+    lower = [f for f in below.files if f != added.resolve()]
+    for file in lower:
+        if file in tree.files:
+            raise refused(f"it holds {tree.rel(file)}, which is already a sheet of this project; a second use of a sheet is not "
+                          "checked by this call")
+        if file in taken:
+            raise refused(f"it holds {tree.rel(file)}, which another sheet of this call holds or is; a sheet used twice is not "
+                          "checked by this call")
+        symbols = _children_named(sheet_tree.parsed_sheet(below, file), "symbol")
+        if any(proj.find_children("path") for sym in symbols for inst in sym.find_children("instances")
+               for proj in inst.find_children("project")):
+            raise refused(f"symbols in {tree.rel(file)} carry instance data, and this call re-attaches the symbols of an added "
+                          "sheet itself, not those of the sheets below it")
+    return lower
 
 
 def require_checkable(tree: sheet_tree.SheetTree) -> None:
@@ -881,7 +895,10 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             raise SheetAuthoringError("invalid_spec", f"specs[{i}].name {plan['name']!r} is already used by a sheet in {parent.name}")
     at_parent = [path for file, path in tree.uses if file == parent_key]
     above = {file for file, path in tree.uses if any(use == path or use.startswith(path + "/") for use in at_parent)}
-    lower = {p["file"]: _sheets_below(tree, p["file"], above) for p in plans}
+    lower: dict[Path, list[Path]] = {}
+    for p in plans:
+        others = {q["file"] for q in plans if q is not p}.union(*lower.values())
+        lower[p["file"]] = _sheets_below(tree, p["file"], above, others)
     write_layer.check_writable(parent_key, root, *(p["file"] for p in plans))
     write_layer.check_not_read_only(tree.named(parent_key), *(p["file"] for p in plans))  # the files this writes
 
@@ -962,15 +979,8 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         # the ERC counts each sheet pin once per use of the parent, but a child label once: the uses share one screen (issue 183)
         allowed = {"pin_not_connected": max(1, len(uses)) * sum(len(p["pins"]) for p in plans),
                    "label_dangling": sum(len(r["labels_added"]) for r in report)}
-        try:
-            proof = _verify_staged(staged_root, before, [p["name"] for p in plans], [tree.rel(p["file"]) for p in plans], allowed,
-                                   disagreements_before)
-        except SheetAuthoringError as exc:
-            if "instance_problems" not in exc.details or not any(lower.values()):
-                raise
-            raise SheetAuthoringError(
-                exc.code, f"{exc}. This call re-attaches the symbols of an added sheet itself, not those of the sheets below it",
-                **exc.details) from exc
+        proof = _verify_staged(staged_root, before, [p["name"] for p in plans], [tree.rel(p["file"]) for p in plans], allowed,
+                               disagreements_before)
         classes = _attach_class_changes(tree, {parent_key: parent_root, **child_roots}, before_root, staged_root)
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)
