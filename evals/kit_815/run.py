@@ -31,7 +31,7 @@ BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing abou
 PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
-SERVER_COMMIT = "11c88557b0cf4907d4b20434148153058d838626"  # main with 810 (manager), as in 812 and 814
+SERVER_COMMIT = "0a294c7d0985dc0f4f0125560b085294987978d5"  # round 2: main with 842 (the first round had 11c88557)
 KEY_COMMIT = "7796f1ce3a534a7fb17bb84273e393b75676b49e"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
@@ -210,6 +210,32 @@ def figures(transcript: Path, digested: Path) -> dict:
             "tokens_out": tokens_out, "calls": dict(sorted(calls.items())), "report_tools": reporting}
 
 
+def consulted(transcript: Path) -> dict:
+    """What the second round records beside the answer: the skills the agent read, and for each call of the
+    pre-order check what its `order` line said (null when the answer holds none that can be read)."""
+    skills, orders = set(), {}
+    for event in events(transcript):
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                asked = block.get("input") or {}
+                if block["name"] == "Skill":
+                    skills.add(str(asked.get("skill", "")).rsplit(":", 1)[-1])
+                skills.update(re.findall(r"skills/([a-z][a-z-]*)/SKILL\.md", json.dumps(asked)))
+                if block["name"].rsplit("__", 1)[-1] == "run_pre_order_check":
+                    orders[block["id"]] = None
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in orders:
+                body = block.get("content")
+                if isinstance(body, list):
+                    body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
+                said = re.search(r'"order":\s*("(?:[^"\\]|\\.)*")', str(body))
+                orders[block["tool_use_id"]] = json.loads(said[1]) if said else None
+    return {"skills_read": sorted(skills - {""}), "pre_order_said": list(orders.values())}
+
+
 def report_points(page: str) -> list[str] | None:
     """The sentences of one order report, each in its longest form; [] when the page says nothing was checked,
     None when the page cannot be read."""
@@ -241,7 +267,7 @@ def read_reports(run_dir: Path, ran: list) -> dict:
 def evaluate(run_dir: Path, private: Path, out: Path, meta: dict) -> dict:
     """What follows the agent: figures, answer, report, score."""
     seen = figures(private / "transcript.jsonl", out / "digest.jsonl")
-    meta |= seen
+    meta |= seen | consulted(private / "transcript.jsonl")
     final = run_dir / "work" / "project"
     if (final / "answer.json").is_file():
         shutil.copy(final / "answer.json", out / "answer.json")

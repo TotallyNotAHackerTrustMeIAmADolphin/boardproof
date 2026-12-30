@@ -78,6 +78,12 @@ not part of the bar: told only in the order report, not told at all, repaired an
 - Run branches are named by a code; the assignment is on the key branch.
 - A run is refused where an earlier run's folder would be in the agent's view.
 
+## Round 2 (manager, 2026-12-30)
+
+Four runs of group C alone, with `main` after ticket 842 as `SERVER_COMMIT`; board, faults, request, model,
+effort, limits and scorer as before. `meta.json` also holds `skills_read` and `pre_order_said` (the `order`
+line of each call of the pre-order check). Their codes are in the key's README.
+
 ## Limits of the kit
 
 - No router is installed in either group (no Freerouting jar, no KiCadRoutingTools checkout). Both groups get
