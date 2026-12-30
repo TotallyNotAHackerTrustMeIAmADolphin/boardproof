@@ -105,7 +105,7 @@ def test_find_overlaps_lists_a_rare_kind_that_the_first_50_findings_lack(tools, 
 
     sch = _project(tmp_path)
     found = [finding("text_text", i) for i in range(output_detail.FINDINGS_LIMIT + 10)] + [finding("label_on_pin", 0)]
-    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a: (found, []))
+    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a, **_k: (found, []))
     full = tools["find_overlaps"](str(sch), detail=True)["findings"]
     assert "label_on_pin" not in {f["kind"] for f in full[:output_detail.FINDINGS_LIMIT]}   # a plain cut would hide it
     out = tools["find_overlaps"](str(sch))
@@ -125,7 +125,7 @@ def test_find_overlaps_an_explicit_max_findings_is_the_limit(tools, video, video
 def test_find_overlaps_never_cuts_what_was_not_read(tools, tmp_path, monkeypatch) -> None:
     sch = _project(tmp_path)
     gaps = [{"reason": f"gap {i}"} for i in range(120)]
-    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a: ([], gaps))
+    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a, **_k: ([], gaps))
     assert len(tools["find_overlaps"](str(sch))["skipped"]) == 120
 
 

@@ -5464,8 +5464,8 @@ def build(mcp: MCPServer) -> list[str]:
         touch are not an overlap.
         text_text, text_symbol, text_wire: a visible text (Reference, Value and other visible properties of
         symbols, power symbols included, labels, free text) over another text, over the box of a symbol it does
-        not belong to, or crossed by a wire (a text over its own symbol is text_over_own_graphics below). The Description, Footprint and Datasheet properties and the ki_* library fields are
-        not read as texts, so an overlap they cause is NOT found (a gap in this check, not a clear sheet). The box of a text is an ESTIMATE (the font's extent is not in the file; the width
+        not belong to, or crossed by a wire (a text over its own symbol is text_over_own_graphics below). Every visible field of a symbol is compared, Footprint, Datasheet,
+        Description and ki_* included (issue 809). The box of a text is an ESTIMATE (the font's extent is not in the file; the width
         is the sum of a per-character advance measured with kicad-cli svg (issue 225: a digit 0.95 of the font size, a capital 0.76 to 1.14 (I only 0.48), a
         small letter 0.48 to 1.33 (i j l narrow, m wide), . , : ; ' 0.48) after KiCad's markup is resolved: the escapes it stores such as {slash} are drawn as the
         character, ~{x} (overbar) as x, ^{x} and _{x} as x at 0.8 of the size; on the strings measured at font sizes 1.27 and 2.54 the estimate is within 0.3 mm or 3
@@ -5550,7 +5550,7 @@ def build(mcp: MCPServer) -> list[str]:
         box shrunk by 0.25 mm on every side (issue 809). The lines are the polylines, rectangle edges, circles, arcs, bezier control
         polygons and visible pin lines of the placed unit and body style in the sheet file, turned and mirrored with the
         symbol. Lines, not the body box: a text inside the body that no line crosses is not reported (also one wholly
-        inside a solid filled shape, which it may not be readable on). A graze is not reported either: a line that only enters the outer 0.25 mm of the box. Items: the text and its symbol; length_inside in
+        inside a solid filled shape, which it may not be readable on). A graze is not reported either: a line that only enters the outer 0.25 mm of the box, or has 0.1 mm or less inside the shrunk one. Items: the text and its symbol; length_inside in
         mm. Sheet symbols are not read. Measured with kicad-cli svg 10.0.9 (the glyph strokes against the drawn lines)
         on a FET (also mirrored), a resistor, +3V3 and GND.
         text_over_pin_text (issue 225): a label, free text or visible property text (also a part's own Reference
@@ -5571,12 +5571,13 @@ def build(mcp: MCPServer) -> list[str]:
         What a reader sees as one thing over another comes first; the wiring kinds (pin_on_wire, short_stub_to_power, pin_on_pin,
         label_on_pin) come after and are counted apart in wiring_counts. In a cut list each kind still gets its turn, the wiring kinds
         after the others in each round. status incomplete (ok false, findings and counts still given, reason names the kinds that may miss findings) when
-        something could not be judged: a symbol whose library symbol is not in the sheet file (no_library_data, every kind), an
-        unreadable paper or unknown frame (outside_page), and for the kinds that compare texts a text box, table, directive label or
-        unknown sheet item (item_not_read), a visible Description, Footprint or Datasheet of a symbol (property_not_read) and a text
-        with a variable or a shown field name (drawn_text_unknown). not_compared names, per sheet with a count, what is left out on
-        purpose: graphic lines and shapes, images, buses, bus entries, no-connect markers, sheet pin names and the texts inside
-        library symbols. kinds_not_run names the kinds you did not ask for.
+        something should have been compared and could not: a symbol whose library symbol is not in the sheet file (no_library_data, every kind), an
+        unreadable paper or unknown frame (outside_page), and for the kinds that compare texts an unknown sheet item
+        (item_not_read), a visible field with no measured place, such as a label's own field (field_not_placed), and a text
+        with a variable or a shown field name (drawn_text_unknown). What no kind looks at by design does not change the status:
+        never_compared lists those pairs in every answer (a wire over a body, junction dots, the drawing sheet and title block,
+        drawn shapes and buses, text boxes, tables and directive flags, sheet pin names, texts inside library symbols, a power
+        symbol's body against another body), not_compared counts such items per sheet. kinds_not_run names the kinds you did not ask for.
 
         Returns found, found_overlaps, found_wiring, counts (per kind, the full numbers, without the wiring kinds), wiring_counts, findings (each: kind, sheet, at, items with
         their uuid and box or points or text, estimated, fix, and the numbers behind it: overlap in mm,

@@ -152,13 +152,13 @@ _LOOK = '(stroke (width 0) (type default)) (fill (type none))'
 _FONT = '(effects (font (size 1.27 1.27)))'
 
 
-def test_an_unread_text_makes_the_text_kinds_incomplete_and_leaves_the_pin_kinds_ok(tmp_path):
+def test_left_out_items_are_counted_and_leave_the_answer_ok(tmp_path):
     tools, sch = _wired(tmp_path)
     _add(sch, f'(text_box "TB" (exclude_from_sim no) (at 180 100 0) (size 20 10) (margins 1 1 1 1) {_LOOK} {_FONT} (uuid "00000000-0000-0000-0000-000000000901"))')
     out = _find(tools, sch)
-    assert out["status"] == "incomplete" and out["ok"] is False and "text_text" in out["reason"] and "pin_on_wire" not in out["reason"]
-    assert out["found"] > 0 and {"reason": "item_not_read", "item": "text_box", "count": 1, "sheet": "demo.kicad_sch"} in out["skipped"]
-    assert _find(tools, sch, ["pin_on_wire"])["status"] == "ok"
+    assert out["status"] == "ok" and out["skipped"] == [] and {"sheet": "demo.kicad_sch", "item": "text_box", "count": 1} in out["not_compared"]
+    assert any("wire over the body" in line for line in out["never_compared"]) and any("junction" in line for line in out["never_compared"])
+    assert any("title block" in line for line in out["never_compared"])
 
 
 def test_drawn_lines_are_named_as_not_compared_and_leave_the_answer_ok(tmp_path):
@@ -168,15 +168,12 @@ def test_drawn_lines_are_named_as_not_compared_and_leave_the_answer_ok(tmp_path)
     assert out["status"] == "ok" and {"sheet": "demo.kicad_sch", "item": "polyline", "count": 1} in out["not_compared"]
 
 
-def test_a_visible_footprint_is_one_entry_per_sheet_and_makes_the_text_kinds_incomplete(tmp_path):
+def test_a_visible_footprint_is_compared_like_a_value(tmp_path):
     tools, sch = _wired(tmp_path)
-    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 127.0, "y": 130.0, "ref": "R2", "value": "1k"}])["status"] == "ok"
-    for ref in ("R1", "R2"):
-        _set_shown(tools, sch, ref)
+    _set_shown(tools, sch, "R1")
+    _set(tools, sch, "R1", "Footprint", [48.4, -1.6])
     out = _find(tools, sch, ["text_text"])
-    entries = [s for s in out["skipped"] if s["reason"] == "property_not_read"]
-    assert out["status"] == "incomplete" and len(entries) == 1
-    assert entries[0]["property"] == "Footprint" and entries[0]["count"] == 2 and entries[0]["references"] == ["R1", "R2"]
+    assert out["status"] == "ok" and any("R_0603" in i["text"] for f in out["findings"] for i in f["items"]), out
 
 
 def _set_shown(tools: dict, sch: Path, ref: str) -> None:
@@ -196,3 +193,74 @@ def test_a_text_drawn_otherwise_than_stored_is_incomplete(tmp_path):
     assert tools["add_text"](str(sch), [{"x": 180.0, "y": 140.0, "text": "${REVISION}"}], snap=False)["status"] == "ok"
     out = _find(tools, sch, ["text_text"])
     assert out["status"] == "incomplete" and out["skipped"][0]["reason"] == "drawn_text_unknown"
+
+
+_FIELD = '(property "Note" "LABELFIELD" (at 150 100 0) (show_name no) (effects (font (size 1.27 1.27))))'
+
+
+def test_a_labels_own_visible_field_is_incomplete(tmp_path):
+    tools, sch = _wired(tmp_path)
+    _add(sch, f'(global_label "G" (shape input) (at 180 120 0) {_FONT} (uuid "00000000-0000-0000-0000-000000000903") {_FIELD})')
+    out = _find(tools, sch, ["text_text"])
+    assert out["status"] == "incomplete"
+    assert {"reason": "field_not_placed", "owner": "global_label", "property": "Note", "count": 1, "sheet": "demo.kicad_sch"} in out["skipped"]
+
+
+def test_a_visible_ki_field_is_compared(tmp_path):
+    tools, sch = _wired(tmp_path)
+    root = write_layer.load(sch)
+    symbol = sheet_overlaps.se._kids(root, "symbol")[0]
+    symbol.append(parse_string('(property "ki_keywords" "KIWORDS" (at 150 100 0) (effects (font (size 1.27 1.27))))'))
+    write_layer.save(root, sch)
+    out = _find(tools, sch, ["text_text"])
+    assert any(i["text"] == "KIWORDS" for f in out["findings"] for i in f["items"]), out
+
+
+def test_sheet_pin_names_and_library_texts_are_counted(tmp_path):
+    tools, sch = _wired(tmp_path)
+    assert tools["create_sheets"](str(sch), [{"file": "a.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "a.kicad_sch", "x": 30.48, "y": 30.48, "name": "A",
+                                                  "pins": [{"name": "X", "direction": "input"}]}])["status"] == "ok"
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Timer:NE555P", "x": 200.66, "y": 150.0, "ref": "U1", "value": "555"}])["status"] == "ok"
+    root = write_layer.load(sch)
+    lib = next(s for s in sheet_overlaps.se._kids(sheet_overlaps.se._kids(root, "lib_symbols")[0], "symbol") if "555" in s.get_string(0))
+    sheet_overlaps.se._kids(lib, "symbol")[0].append(parse_string('(text "T" (at 0 0 0) (effects (font (size 1.27 1.27))))'))
+    write_layer.save(root, sch)
+    items = {e["item"]: e["count"] for e in _find(tools, sch, ["text_text"])["not_compared"] if e["sheet"] == "demo.kicad_sch"}
+    assert items["sheet_pin_name"] == 1 and items["library_symbol_text"] == 1
+
+
+@pytest.mark.parametrize("owner", ["symbol_shown", "symbol_variable", "sheet_variable", "label", "global_label", "hierarchical_label"])
+def test_every_source_of_an_unknown_drawn_text_is_incomplete(tmp_path, owner):
+    tools, sch = _wired(tmp_path)
+    if owner == "sheet_variable":
+        assert tools["create_sheets"](str(sch), [{"file": "a.kicad_sch"}])["status"] == "ok"
+        assert tools["add_sheet_symbols"](str(sch), [{"file": "a.kicad_sch", "x": 30.48, "y": 30.48, "name": "A", "pins": [{"name": "X", "direction": "input"}]}])["status"] == "ok"
+    root = write_layer.load(sch)
+    if owner.startswith("symbol"):
+        text, shown = ("X", "(show_name yes)") if owner == "symbol_shown" else ("${V}", "")
+        sheet_overlaps.se._kids(root, "symbol")[0].append(parse_string(f'(property "Note" "{text}" (at 180 130 0) {shown} {_FONT})'))
+    elif owner == "sheet_variable":
+        sheet_overlaps.se._kids(root, "sheet")[0].append(parse_string(f'(property "Note" "${{V}}" (at 180 130 0) {_FONT})'))
+    else:
+        shape = "" if owner == "label" else "(shape input)"
+        root.append(parse_string(f'({owner} "${{V}}" {shape} (at 180 130 0) {_FONT} (uuid "00000000-0000-0000-0000-000000000904"))'))
+    write_layer.save(root, sch)
+    out = _find(tools, sch, ["text_text"])
+    assert out["status"] == "incomplete" and [s["reason"] for s in out["skipped"]] == ["drawn_text_unknown"], out
+
+
+def test_overlaps_come_before_wiring_kinds_that_the_kind_order_puts_first(tmp_path, monkeypatch):
+    tools, sch = _wired(tmp_path)
+    found = [{"kind": kind, "sheet": "demo.kicad_sch", "at": [0, 0], "items": [{"uuid": kind}]}
+             for kind in ("pin_on_wire", "text_over_own_graphics")]
+    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a, **_k: (found, []))
+    assert [f["kind"] for f in _find(tools, sch)["findings"]] == ["text_over_own_graphics", "pin_on_wire"]
+    assert [f["kind"] for f in _find(tools, sch, max_findings=1)["findings"]] == ["text_over_own_graphics"]
+
+
+def test_check_project_names_why_a_pin_count_did_not_run(tmp_path, monkeypatch):
+    tools, sch = _wired(tmp_path)
+    monkeypatch.setattr(sheet_overlaps.se, "_lib_symbol", lambda root, node: None)
+    out = tools["check_project"](str(sch))
+    assert "no_library_data on demo.kicad_sch" in out["checks_not_run"]["pin_on_wire"], out["checks_not_run"]
