@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import changed_copper, gerber_openings, kicad_cli, output_detail, raw_geometry, testpoint_distance, write_layer
+from boardproof import changed_copper, gerber_openings, kicad_cli, output_detail, raw_geometry, testpoint_distance, via_tenting, write_layer
 from boardproof.connector_pin_labels import effective_mask_margin
 
 SIDES = testpoint_distance.SIDES  # copper layer: mask layer
@@ -85,35 +85,6 @@ def _grown(piece: tuple[Any, float], margin: float) -> Any:
 # --- openings read from tokens ------------------------------------------------------------------
 
 
-def _tented(via: Any, setup: Any, side: str) -> bool:
-    """Whether the mask covers ``via`` on ``side`` ("front"/"back"): its own yes or no, else the board's, else covered.
-    Per side ``(tenting (front yes|no|none) ...)`` as KiCad 10 writes, or the older word list, which covers the named sides."""
-
-    def read(node: Any, what: str, board: bool) -> bool | None:
-        found = _kids(node, "tenting") if node is not None else []
-        if not found:
-            return None
-        words = [str(c.value) for c in found[0].children if c.is_atom]
-        parts = [c for c in found[0].children if not c.is_atom]
-        if len(found) > 1 or (words and parts) or any(c.name not in ("front", "back") for c in parts) or set(words) - {"front", "back", "none"}:
-            raise raw_geometry.RawGeometryError(f"{what}: a (tenting ...) that is not read")
-        if parts:
-            values = [str(v) for c in parts if c.name == side for v in c.values]
-            if not values or values == ["none"]:
-                return None
-            if values not in (["yes"], ["no"]):
-                raise raw_geometry.RawGeometryError(f"{what}: (tenting ({side} {' '.join(values)})) is not one yes, no or none")
-            return values == ["yes"]
-        if side in words:
-            return True
-        return False if board else None
-
-    own = read(via, "via", False)
-    if own is None:
-        own = read(setup, "board setup", True)
-    return True if own is None else own
-
-
 class _Opening:
     def __init__(self, label: dict, net: str, area: Any, copper: tuple[Any, float] | None, margin: float | None) -> None:
         self.label, self.net, self.area, self.copper, self.margin = label, net, area, copper, margin
@@ -153,6 +124,7 @@ def _read_openings(root: Any, board: Any) -> tuple[dict[str, list[_Opening]], li
             except (ValueError, TypeError, IndexError, AttributeError) as exc:
                 miss(label, exc)
 
+    tenting = via_tenting.board_tenting(root)
     for node in _kids(root, "via"):
         label = {"kind": "via", "uuid": raw_geometry.direct_uuid(node)}
         try:
@@ -163,7 +135,12 @@ def _read_openings(root: Any, board: Any) -> tuple[dict[str, list[_Opening]], li
                 raise raw_geometry.RawGeometryError(f"it names layers {span} that the board lacks")
             own = {str(entry.values[0]): _kids(entry, "size") for stack in _kids(node, "padstack") for entry in _kids(stack, "layer")}
             for side in SIDES:
-                if side not in (span[0], span[-1]) or _tented(node, setup, _SIDE_NAME[side]):
+                if side not in (span[0], span[-1]):
+                    continue
+                covered, unknown = via_tenting.covers(node, tenting, _SIDE_NAME[side])
+                if unknown:
+                    miss(label, f"{unknown}: counted as open on {side}")
+                if covered:
                     continue
                 size = raw_geometry.num((own.get(side) or _kids(node, "size"))[0].values[0], "via size")
                 margin = effective_mask_margin(setup)

@@ -965,6 +965,7 @@ def _changes(plan: dict) -> bool:
     return bool(plan["removed"]) or any(row["action"] != "kept" for row in plan["labels"])
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 @checkpoint.reads_before_issue
 def propose_connector_pin_labels(
     pcb_path: str | Path,
@@ -1118,6 +1119,7 @@ def _verify(state: dict, entry: dict) -> dict:
     return {**plan, "drc_new_findings": 0, "drc_findings_before": sum(len(state["before"][s]) for s in drc_compare.SECTIONS)}
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 def confirm_connector_pin_labels(pcb_path: str | Path, revision_token: str, *, netlist_exporter: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new board revision, verified from a fresh reload and by DRC before it is moved into place."""
     src = Path(pcb_path)

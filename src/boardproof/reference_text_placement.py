@@ -43,7 +43,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
-from boardproof import _self_check, checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, write_layer
+from boardproof import _self_check, checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, via_tenting, write_layer
 from boardproof import input_prep as ip
 from boardproof import verify_board as gate
 
@@ -223,17 +223,6 @@ def _mask_margin(*nodes: Any) -> float:
     return max([0.0, *(raw_geometry.num(f.values[0], "mask margin") for f in found if f is not None and f.values)])
 
 
-def _tented(node: Any | None, side: str) -> bool | None:
-    """Whether ``(tenting ...)`` of a via or the setup covers ``side`` ("front"/"back"); None when it does not say."""
-    own = node.find_child("tenting") if node is not None else None
-    if own is None:
-        return None
-    part = own.find_child(side)
-    if part is not None and part.values:
-        return {"yes": True, "no": False}.get(str(part.values[0]))
-    return side in [str(v) for v in own.values]
-
-
 def _pad_geoms(fp: Any, pose: tuple, copper: Any, layer: str, setup: Any) -> list[Any]:
     out = []
     for node in (c for c in fp.children if not c.is_atom and c.name == "pad"):
@@ -275,11 +264,12 @@ class _Scene:
         self.by_ref: dict[str, list[str]] = {}
         setup, copper = root.find_child("setup"), raw_geometry.board_copper_layers(root)
         self.repeated = silk_text_proof.repeated_uuids(root)
+        tenting = via_tenting.board_tenting(root)
         for node in root.children:
             if node.is_atom or node.name in ("footprint", "setup"):
                 continue
             if node.name == "via":
-                self._via(node, setup)
+                self._via(node, setup, tenting)
             else:
                 self._item(root, node, -1, (0.0, 0.0, 0.0), "", "", setup)
         self._plot(root)
@@ -329,13 +319,16 @@ class _Scene:
             self.not_measured.append({"reference": "", "item": node.name, "uuid": raw_geometry.direct_uuid(node),
                                       "layer": str(node.find_child("layer").values[0]), "reason": text["reason"]})
 
-    def _via(self, node: Any, setup: Any) -> None:
+    def _via(self, node: Any, setup: Any, tenting: via_tenting.BoardTenting) -> None:
         at, size = raw_geometry.at_of(node, "via"), node.find_child("size")
         r = raw_geometry.num(size.values[0], "via size") / 2 + _mask_margin(setup)
         for layer, side in (("F.SilkS", "front"), ("B.SilkS", "back")):
-            own = _tented(node, side)
-            if not (_tented(setup, side) if own is None else own):
+            covered, unknown = via_tenting.covers(node, tenting, side)
+            if not covered:
                 self.blocked[layer].append(Point(at[:2]).buffer(r))
+            if unknown:
+                self.not_measured.append({"reference": "", "item": "via", "uuid": raw_geometry.direct_uuid(node), "layer": layer,
+                                          "reason": f"{unknown}: counted as open, so silk keeps away from it"})
 
     def _item(self, owner: Any, node: Any, index: int, pose: tuple, ref: str, value: str, setup: Any) -> None:
         if node.name == "zone" and node.find_child("keepout") is not None:
@@ -872,6 +865,7 @@ def _bad_input(refs: Any, clearance: Any, show_hidden: Any = False, allow_rotate
     return None
 
 
+@drc_compare.names_checks_off(judged=silk_text_proof.SILK_CODES)
 @checkpoint.reads_before_issue
 def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | None = None, output_dir: str | Path | None = None,
                                      clearance_mm: float = DEFAULT_CLEARANCE_MM, show_hidden: bool = False,
@@ -971,6 +965,7 @@ def _verify(state: dict, entry: dict) -> dict:
     return {"moved": entry["moved"], "drc": drc}
 
 
+@drc_compare.names_checks_off(judged=silk_text_proof.SILK_CODES)
 def confirm_reference_text_placement(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new revision, verified from a fresh reload before it is moved into place."""
     src = Path(pcb_path)

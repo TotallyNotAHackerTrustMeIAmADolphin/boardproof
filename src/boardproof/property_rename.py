@@ -153,7 +153,7 @@ def _class_changes(tree: Any, changed: dict[Path, Any]) -> dict[str, Any]:
     except (SheetAuthoringError, write_layer.WriteLayerError, OSError) as exc:
         if not getattr(exc, "scratch_copy", False):
             raise
-        return sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({exc})")  # the write and its self-check answer
+        return sheet_rename.not_compared(f"{sheet_rename.SCRATCH_NOT_WRITTEN} ({sheet_authoring.why_of(exc)})")  # the write and its self-check answer
     if lost:
         raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
     return report

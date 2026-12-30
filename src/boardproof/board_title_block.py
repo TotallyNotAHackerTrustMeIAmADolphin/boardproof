@@ -19,7 +19,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, spec_check, title_block, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, spec_check, title_block, write_layer
 from boardproof import verify_board as gate
 from boardproof.drc_limits import truncated_codes
 from boardproof.sheet_authoring import SheetAuthoringError
@@ -116,6 +116,7 @@ def _rows(before: dict[str, str], want: dict[str, str], given: dict, copied: dic
     return rows
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 @checkpoint.reads_before_issue
 def propose_board_title_block(
     pcb_path: str | Path, fields: dict | None = None, copy_from_root_sheet: bool = False, schematic_path: str | Path | None = None,
@@ -217,6 +218,7 @@ def _verify(state: dict, entry: dict) -> dict:
     return {"fields": entry["fields"], "drc": drc}
 
 
+@drc_compare.names_checks_off(warnings=True, links=True)
 def confirm_board_title_block(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new board revision, verified before it is moved into place."""
     src = Path(pcb_path)

@@ -233,6 +233,7 @@ def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tupl
     return problems, shown
 
 
+@drc_compare.names_checks_off(links=True)
 @checkpoint.reads_before_issue
 def propose_track_end_snaps(pcb_path: str | Path, nets: list[str] | None = None, max_miss_mm: float = DEFAULT_MAX_MISS_MM,
                             min_piece_mm: float = DEFAULT_MIN_PIECE_MM, output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
@@ -300,6 +301,7 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
             "note": "creates a new board revision; the original is untouched. Call confirm_track_end_snaps to apply."}
 
 
+@drc_compare.names_checks_off(links=True)
 def confirm_track_end_snaps(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
     """Apply a propose_track_end_snaps proposal onto a new revision, read back and DRC-checked before it is kept."""
     src = Path(pcb_path)

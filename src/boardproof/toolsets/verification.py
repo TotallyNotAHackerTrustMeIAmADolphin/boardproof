@@ -57,8 +57,11 @@ from typing import Any
 import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
+from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
+from kicad_tools.placement.conflict import ConflictType
+
 from boardproof import board_rules, dru, rule_files, write_layer
-from boardproof import passive_distance
+from boardproof import passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -92,6 +95,36 @@ _COLLISION_TYPES = {
     "silkscreen_pad",
     "off_board",
 }
+
+def _edge_verdict(doubt: str | None, result: dict) -> dict:
+    """``result`` as it is where the edge was checked; else incomplete, with the one reason (issue 838). A verdict
+    field (``passed``, ``is_valid``) stays false where the other checks found something, null where they did not."""
+    if doubt is None:
+        return result
+    verdicts = {k: None if result[k] else False for k in ("passed", "is_valid") if k in result}
+    return {
+        **result, **verdicts, "status": "incomplete",
+        "not_checked": [t.value for t in placement_edge.EDGE_TYPES],
+        "reason": f"the board edge was not checked: {doubt}. The results of the other checks stand.",
+    }
+
+
+def _run_checks(board: Any, rules: dict) -> tuple[dict, str | None]:
+    """What ``PCB.run_drc`` answers, with the edge rows of ``placement_edge``, and why the edge was not checked."""
+    found, doubt = placement_edge.conflicts(board, DesignRules(
+        min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
+        min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
+    kinds = [c.type for c in found]
+    return {
+        "passed": not found,
+        "violation_count": len(found),
+        "clearance_count": kinds.count(ConflictType.PAD_CLEARANCE),
+        "courtyard_count": kinds.count(ConflictType.COURTYARD_OVERLAP),
+        "edge_clearance_count": kinds.count(ConflictType.EDGE_CLEARANCE),
+        "hole_to_hole_count": kinds.count(ConflictType.HOLE_TO_HOLE),
+        "violations": [_to_jsonable(DRCViolation.from_conflict(c)) for c in found],
+    }, doubt
+
 
 # Issue 354: listed findings and groups per call unless detail=true (one 233-footprint board gave
 # 2079 findings and about 735,000 characters).
@@ -712,6 +745,16 @@ def build(mcp: MCPServer) -> list[str]:
         Default net class and `.kicad_dru` rules without a condition or
         layer; a conditioned custom rule never sets the board-wide limit.
 
+        The edge rules (edge_clearance, off_board, edge_connector_placement)
+        are judged against the board's area read from Edge.Cuts (arcs,
+        cut-outs, several pieces), comparing each footprint's courtyard and
+        pad boxes; a footprint with neither is not measured. Where there is
+        no such area (no outline, one that does not close or crosses itself,
+        a bezier curve, a rectangle with a corner radius) `status` is
+        `incomplete` with `reason` and `not_checked`, no edge finding is
+        listed, and `passed` is never true (false with another finding,
+        else null); the other checks' results stand.
+
         Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
         list at most 50 items each (`truncated` says so); `detail=true`
@@ -773,15 +816,9 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            result = board.run_drc(
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-                edge_clearance=rules["edge_clearance_mm"],
-                hole_to_hole=rules["hole_to_hole_mm"],
-            )
+            found, doubt = _run_checks(board, rules)
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"placement check could not complete: {exc}")
-        found = _to_jsonable(result)
         violations, dependent = _split_rule_dependent(
             found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
         )
@@ -802,7 +839,7 @@ def build(mcp: MCPServer) -> list[str]:
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
         if manufacturability is not None:
             out["manufacturability"] = manufacturability
-        return out
+        return _edge_verdict(doubt, out)
 
     def sch_run_erc(sch_path: str) -> dict:
         """Run KiCad's electrical rule check (`kicad-cli sch erc`, all severities) on a
@@ -899,7 +936,10 @@ def build(mcp: MCPServer) -> list[str]:
         never a conditioned custom rule > `manufacturer` capability floor >
         built-in default) and reported with their source in `rules_applied`.
         Without `edge_clearance_mm`, the board's `min_copper_edge_clearance`
-        applies.
+        applies. The edge rules are judged as in `pcb_check_placement`: where
+        the board has no area to judge them against, `status` is `incomplete`
+        with `reason` and `not_checked`, and a `collision_count` of 0 says
+        nothing about the edge.
 
         Output: `collision_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `collisions`
@@ -995,21 +1035,16 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            result = board.run_drc(
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-                edge_clearance=rules["edge_clearance_mm"],
-                hole_to_hole=rules["hole_to_hole_mm"],
-            )
+            found, doubt = _run_checks(board, rules)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"collision check could not complete: {exc}")
 
-        all_violations = _to_jsonable(result)["violations"]
+        all_violations = found["violations"]
         collisions, dependent = _split_rule_dependent(
             [v for v in all_violations if v["type"] in _COLLISION_TYPES],
             lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
         )
-        return {
+        return _edge_verdict(doubt, {
             "status": "complete",
             "collision_count": len(collisions),
             **_bounded_findings(collisions, "collisions", detail),
@@ -1022,7 +1057,7 @@ def build(mcp: MCPServer) -> list[str]:
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
             "rule_precedence": resolved["rule_precedence"],
-        }
+        })
 
     def pcb_validate_proposed_placements(
         pcb_path: str,
@@ -1053,7 +1088,12 @@ def build(mcp: MCPServer) -> list[str]:
         may change is counted in `rule_dependent_count`, not in
         `collision_count`, and listed in `rule_dependent` with the rule names
         in `may_be_overridden_by`, as in `pcb_check_placement`. `is_valid`
-        still counts every collision, rule-dependent ones included.
+        still counts every collision, rule-dependent ones included. Edge
+        clearance and hole-to-hole are the board's own too, and the edge rules
+        are judged as in `pcb_check_placement`: where the board has no area to
+        judge them against, `status` is `incomplete` with `reason` and
+        `not_checked`, and `is_valid` is never true (false with a collision,
+        else null).
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -1067,7 +1107,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"file not found: {pcb_path}")
         resolved = _resolve_rules(
             path,
-            {"clearance_mm": clearance_mm, "courtyard_margin_mm": courtyard_margin_mm},
+            {"clearance_mm": clearance_mm, "courtyard_margin_mm": courtyard_margin_mm,
+             "edge_clearance_mm": None, "hole_to_hole_mm": None},
             manufacturer,
             layer_count,
             copper_weight_oz,
@@ -1089,19 +1130,20 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
-            typed_placements = {ref: (xyr[0], xyr[1], xyr[2]) for ref, xyr in placements.items()}
-            result = board.validate_placements(
-                typed_placements,
-                clearance=rules["clearance_mm"],
-                courtyard_margin=rules["courtyard_margin_mm"],
-            )
+            for ref, (x, y, rotation) in placements.items():  # this copy of the board is only checked
+                footprint = board.get_footprint(ref)
+                footprint.position, footprint.rotation = (x, y), rotation
+            conflicts, doubt = placement_edge.conflicts(board, DesignRules(
+                min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
+                min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"placement validation could not complete: {exc}")
-        found = _to_jsonable(result)
+        found = {"is_valid": not conflicts, "total_placements": len(placements),
+                 "collisions": [_to_jsonable(PlacementCollision.from_conflict(c)) for c in conflicts]}
         collisions, dependent = _split_rule_dependent(
             found.pop("collisions"), lambda c: [c.get("ref1"), c.get("ref2")], resolved["conditioned_rules"], board, path
         )
-        return {
+        return _edge_verdict(doubt, {
             "status": "complete",
             **found,
             "collision_count": len(collisions),
@@ -1110,7 +1152,7 @@ def build(mcp: MCPServer) -> list[str]:
             "rule_dependent": [_with_which(c) for c in dependent],
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
-        }
+        })
 
     def get_manufacturer_design_rules(
         manufacturer: str,

@@ -137,9 +137,10 @@ class _Fit:
         else:
             why = (f"known from file version {since} on, and the sheet is of version {self.version}: the KiCad of that version would not load the sheet or would read the symbol "
                    "otherwise, and without it the drawing or the netlist would change")
-        return SheetAuthoringError(
+        return SheetAuthoringError.unwritten(
             "symbol_needs_newer_sheet",
-            f"{self.lib_id} has {what}, {why}; nothing was written. kicad-cli sch upgrade <sheet> brings the sheet to this KiCad's version "
+            f"{self.lib_id} has {what}, {why}",
+            ". kicad-cli sch upgrade <sheet> brings the sheet to this KiCad's version "
             "(an older KiCad cannot open it afterwards).",
             lib_id=self.lib_id, needs=what, needs_version=since, sheet_version=self.version)
 
@@ -337,7 +338,7 @@ def fit(symbol: SExp, version: int | None, lib_id: str) -> SExp:
     if version is not None and version >= POS_FILES:
         return symbol
     if version is None:
-        raise SheetAuthoringError("symbol_needs_newer_sheet", f"the sheet has no file version that can be read, so whether it can hold {lib_id} is not known; nothing was written", lib_id=lib_id)
+        raise SheetAuthoringError.unwritten("symbol_needs_newer_sheet", f"the sheet has no file version that can be read, so whether it can hold {lib_id} is not known", lib_id=lib_id)
     if version < OLDEST:
         _Fit(symbol, version, lib_id).check()
         return symbol

@@ -630,7 +630,7 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
         except se.Unverifiable as exc:
             classed = scope != "nothing" or any(c != "Default" for side in sides for c in side.classes.values())
             return {**proof, "changes": [{"type": "not_checked", "reason": str(exc)}], "unverifiable": exc,
-                    "lost": [], "classes": sheet_rename.not_compared(str(exc)) if classed else {}}
+                    "lost": [], "classes": sheet_rename.not_compared(exc) if classed else {}}
         if scope == "unprovable":
             lost, classes = [], sheet_rename.not_compared(why)
         else:

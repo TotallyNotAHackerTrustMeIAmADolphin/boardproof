@@ -474,9 +474,11 @@ def test_a_part_under_the_new_spot_is_avoided_or_named(tmp_path):
 
 
 @pytest.mark.parametrize(("setup", "own", "blocked"), [
-    ("(tenting (front yes) (back yes))", "", (0, 0)), ("(tenting front back)", "", (0, 0)), ("", "", (1, 1)),
+    ("(tenting (front yes) (back yes))", "", (0, 0)), ("(tenting front back)", "", (0, 0)), ("", "", (0, 0)),
     ("(tenting (front yes) (back yes))", "(tenting (front no) (back yes))", (1, 0)),
     ("(tenting (front yes) (back yes))", "(tenting (front none) (back none))", (0, 0)),
+    ("", "(tenting none)", (0, 0)), ("", "(tenting front)", (0, 0)), ("(tenting none)", "(tenting front)", (0, 1)),  # issue 779
+    ("(pcbplotparams (viasonmask yes))", "", (1, 1)),
 ])
 def test_only_an_open_via_is_an_obstacle(tmp_path, setup, own, blocked):
     pcb = _board(tmp_path, "via", [])
@@ -489,6 +491,16 @@ def test_only_an_open_via_is_an_obstacle(tmp_path, setup, own, blocked):
     root.append(parse_string(f'(via (at 150 85) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") {own} (net 0) (uuid "{_uid("v")}"))'))
     now = rtp._Scene(root).blocked
     assert tuple(len(now[layer]) - base[layer] for layer in ("F.SilkS", "B.SilkS")) == blocked
+
+
+def test_a_via_whose_tenting_is_not_read_is_kept_away_from_and_named(tmp_path):
+    root = write_layer.load(_board(tmp_path, "odd", []))
+    base = {layer: len(g) for layer, g in rtp._Scene(root).blocked.items()}
+    root.append(parse_string(f'(via (at 150 85) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (tenting (front maybe)) (net 0) (uuid "{_uid("v")}"))'))
+    scene = rtp._Scene(root)
+    assert [len(scene.blocked[layer]) - base[layer] for layer in ("F.SilkS", "B.SilkS")] == [1, 1]
+    [first, second] = [n for n in scene.not_measured if n["item"] == "via"]
+    assert [first["layer"], second["layer"]] == ["F.SilkS", "B.SilkS"] and first["uuid"] == _uid("v") and "counted as open" in first["reason"]
 
 
 def test_the_stackups_silk_layer_is_not_a_silk_item(tmp_path):
