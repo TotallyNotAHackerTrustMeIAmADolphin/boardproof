@@ -882,8 +882,8 @@ note = "Issue 75: copies the project file and the two library tables into the sa
 file = "sheet_authoring.py"
 function = "_add_sheet_symbols"
 kind = "shutil.copyfile"
-code = '''shutil.copyfile(p['file'], alone)'''
-note = "Issue 75: copies one child sheet, alone, into the scratch directory so kicad-cli's ERC can measure the violations the child already has unattached (the baseline the staged check compares against); the child is only read and the copy is deleted."
+code = '''shutil.copyfile(file, held)'''
+note = "Issues 75 and 825: copies one child sheet, and the sheets below it, without the project, into the scratch directory so kicad-cli's ERC can measure the violations the child already has unattached (the baseline the staged check compares against); the sheets are only read and the copies are deleted."
 
 [[commit]]
 file = "part_adoption.py"

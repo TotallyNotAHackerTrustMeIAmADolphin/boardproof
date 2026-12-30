@@ -3282,8 +3282,8 @@ def build(mcp: MCPServer) -> list[str]:
         A child that has sheets of its own is added with them. Refused (sheet_tree_incomplete),
         naming the file: one of them does not read, leaves the project folder, is reached
         through a link, or the child holds the parent or a sheet above it. Symbols in those
-        lower sheets are not re-attached, so instance data that no longer matches refuses the
-        call (write_not_verified).
+        lower sheets are not re-attached: where their instance data is stale, the call is refused
+        by the same check as above.
 
         Before any file is written the change is built on a scratch copy and checked: the sheet
         tree must be whole (no missing file, no unreferenced sheet), every pin must have its label
