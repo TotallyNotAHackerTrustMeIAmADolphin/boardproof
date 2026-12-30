@@ -274,3 +274,13 @@ def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, p
         done = kdp.confirm_decoupling_placement(board, found["revision_token"])
         assert done["unrecognised_voltage_nets"] == ["+5V_ESP"] and done["coverage_complete"] is False
         assert "unrecognised_voltage_nets" in done["coverage_gaps"]
+
+
+def test_a_placer_pose_in_a_cut_away_corner_is_refused(board, placer, monkeypatch):
+    """Issue 839: the box of a rounded board holds its corners; the cut-outs say what is not board."""
+    cut = (RULE_C3[0] - 0.1, RULE_C3[1] - 0.1, RULE_C3[0] + 0.1, RULE_C3[1] + 0.1)
+    outline = placement_anchor.Outline((0.0, 0.0, 1000.0, 1000.0), (cut,))
+    monkeypatch.setattr(placement_anchor, "outline_rect", lambda root: (outline, None))
+    placer({"C3": RULE_C3})
+    found = _propose(board)
+    assert found["code"] == "placer_result_illegal" and "C3 overlaps a cut-out" in found["reason"]

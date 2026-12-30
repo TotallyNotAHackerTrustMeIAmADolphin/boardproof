@@ -1500,6 +1500,7 @@ def _width(node: Any) -> float:
     return num(width.values[0], "stroke width") if width is not None and width.values else 0.0
 
 
+_KICAD_END_MM = 2147.0
 _SHARP_MM = 0.001  # a smaller corner radius is read as none: at most 0.4 um of the corner, within the arc chord error
 
 
@@ -1514,13 +1515,19 @@ def rounded_corners(node: Any, start: Point, end: Point) -> tuple[float, tuple[t
     if len(radius.values) != 1:
         raise RawGeometryError("its (radius) is not one number")
     (x0, x1), (y0, y1) = (sorted((_nanometres(start[i]), _nanometres(end[i]))) for i in (0, 1))
-    r = min(_nanometres(num(radius.values[0], "(radius)")), (x1 - x0) // 2, (y1 - y0) // 2) / 1e6
-    if r < _SHARP_MM:
+    wanted = num(radius.values[0], "(radius)")
+    if wanted > _KICAD_END_MM:
+        raise RawGeometryError(f"its (radius) is above {_KICAD_END_MM:g} mm, where KiCad's numbers end")
+    r = min(_nanometres(max(wanted, 0.0)), (x1 - x0) // 2, (y1 - y0) // 2)
+    if r < _nanometres(_SHARP_MM):
         return None
-    x0, x1, y0, y1 = x0 / 1e6, x1 / 1e6, y0 / 1e6, y1 / 1e6
-    k = r * (1 - math.sqrt(0.5))  # from the sharp corner's sides to the middle of the arc
-    return r, (((x0, y0 + r), (x0 + k, y0 + k), (x0 + r, y0)), ((x1 - r, y0), (x1 - k, y0 + k), (x1, y0 + r)),
-               ((x1, y1 - r), (x1 - k, y1 - k), (x1 - r, y1)), ((x0 + r, y1), (x0 + k, y1 - k), (x0, y1 - r)))
+    # in whole nanometres and divided once: two arcs that meet without a straight side between them end on the same point
+    left, right, top, bottom = (v / 1e6 for v in (x0, x1, y0, y1))
+    in_left, in_right, in_top, in_bottom = ((v / 1e6) for v in (x0 + r, x1 - r, y0 + r, y1 - r))
+    k = r / 1e6 * (1 - math.sqrt(0.5))  # from the sharp corner's sides to the middle of the arc
+    return r / 1e6, (((left, in_top), (left + k, top + k), (in_left, top)), ((in_right, top), (right - k, top + k), (right, in_top)),
+                     ((right, in_bottom), (right - k, bottom - k), (in_right, bottom)),
+                     ((in_left, bottom), (left + k, bottom - k), (left, in_bottom)))
 
 
 def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: float, rounded: bool = False) -> OutlineItem:

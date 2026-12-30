@@ -34,6 +34,7 @@ file, so placing them is the same rotation and translation.
 from __future__ import annotations
 
 import math
+from dataclasses import astuple
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,7 @@ _TEXT = {"fp_text", "property", "fp_text_box"}
 _EPS = 1e-9
 # mm: Edge.Cuts ends this close are one point, KiCad's DEFAULT_CHAINING_EPSILON_MM (pcbnew/board.h).
 # An end moves only onto an unmoved end, so no point moves further than this.
+_JOIN = 1e-6  # mm, KiCad's unit: where two arcs of a rounded rectangle meet
 _SNAP = 0.01
 
 
@@ -289,7 +291,13 @@ def _edge_lines(outline: Any) -> list:
             pts = []
             for c in item.contour.items:
                 arc = isinstance(c, raw_geometry.Arc)
-                pts += footprint_silk._three_point_arc(c.start, c.mid, c.end) if arc else [c]
+                part = footprint_silk._three_point_arc(c.start, c.mid, c.end) if arc else [c]
+                if item.corner_radius_mm:  # the computed ends are off in the last bits, and two arcs can meet end to end
+                    part[0], _, part[-1] = astuple(c)
+                    part = part[1:] if pts and math.dist(pts[-1], part[0]) <= _JOIN else part
+                pts += part
+            if item.corner_radius_mm and math.dist(pts[-1], pts[0]) <= _JOIN:
+                pts.pop()
             pts.append(pts[0])
         else:  # a bezier curve: not measured, so the edge is unknown
             raise ValueError(f"Edge.Cuts {item.kind} {item.uuid or '?'} is not measured by this check")

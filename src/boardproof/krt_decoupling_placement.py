@@ -137,6 +137,8 @@ def _place(src: Path, trial: Path, run_dir: Path, refs: list[str], batch: list[s
         raise _RunFailed("placer_result_unreadable", f"the placer's poses could not be applied to the board: {exc}", run=run) from exc
     if outline is not None and outline_problem is None:
         problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not placement_anchor.inside(b, outline.box)]
+        problems += [f"{r} overlaps a cut-out of the outline" for r, b in boxes.items()
+                     if any(placement_anchor.overlap(b, cut) for cut in outline.cutouts)]
     if problems:
         raise _RunFailed("placer_result_illegal", "; ".join(problems[:8]), problems=problems, run=run)
     return delta, run, root_after

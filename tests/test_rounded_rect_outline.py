@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
 import re
 import subprocess
 from pathlib import Path
@@ -112,8 +113,29 @@ def test_without_a_radius_the_rectangle_stays_two_corners(tmp_path, radius):
 
 
 def test_the_box_is_exactly_the_rectangles(tmp_path):
-    pcb = _rounded(tmp_path, [], [_edge_rect(A, C, "(radius 5.7)")])
-    assert raw_geometry.read_board_outline(write_layer.load(pcb)).bbox_mm == (*A, *C)
+    a, c = (114.3, 80.01), (214.3, 160.01)  # here the circles fitted to the arcs are off in the last bits
+    pcb = _rounded(tmp_path, [], [_edge_rect(a, c, "(radius 3.3)")])
+    assert raw_geometry.read_board_outline(write_layer.load(pcb)).bbox_mm == (*a, *c)
+
+
+@pytest.mark.parametrize("angle", [0, 30])
+def test_a_radius_of_half_the_side_or_more_closes_on_any_coordinates(angle):
+    """Where a straight side has no length two arcs meet, and they must meet exactly."""
+    rng = random.Random(839)
+    for _ in range(150):
+        x, y = (round(rng.uniform(20, 200), 2) for _ in range(2))
+        end = (round(x + rng.uniform(5, 100), 2), round(y + rng.uniform(5, 100), 2))
+        rect = _edge_rect((x, y), end, "(radius 100)", "fp_rect")
+        root = parse_string(f'(kicad_pcb (version 20260206) (footprint "T:E" (layer "F.Cu") (at 100 100 {angle}) {rect}))')
+        area = copper_edge._board_area(root)
+        assert area.geom_type == "Polygon" and area.is_valid, rect
+
+
+def test_a_radius_beyond_what_kicad_holds_is_a_problem(tmp_path):
+    root = write_layer.load(_rounded(tmp_path, [], []))
+    root.append(parse_string(_edge_rect(A, C, "(radius 1e303)")))
+    assert "radius" in raw_geometry.read_board_outline(root).problems[0]
+    assert "radius" in edge_loops.classify(root).problems[0]
 
 
 @pytest.mark.parametrize("radius", ["(radius 3) (radius 8)", "(radius 3 4)"])
