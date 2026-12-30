@@ -1715,6 +1715,26 @@ def test_a_stale_instance_path_keeps_the_refusal_where_a_reference_is_shared(she
     _unverifiable(sheet, tools, items, "stale or unproven")
 
 
+@pytest.mark.parametrize("named, helps", [("R1", True), ("R7", False)])
+def test_annotation_is_offered_beside_stale_instance_data_only_where_it_helps(sheet, tools, named, helps):
+    """The stale entry of R1 names ``named``. As R1 it leaves R1 out of doubt, and giving the second C1 a reference of its own
+    makes the write work; as R7 kicad-cli reads R1 as that, and it does not (issue 831)."""
+    items = _twin_sheet_with_an_extra_resistor(sheet, tools)
+
+    def change(root, symbols):
+        path = symbols["R1"].find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
+        write_layer.set_string(path.find_children("reference")[0], 0, named)
+
+    _edit_sheet(sheet, change)
+    reason = tools["set_properties"](str(sheet), items)["reason"]
+    assert "stale or unproven" in reason and ("fix_annotation" in reason) is helps, reason
+    twin = [s for s in write_layer.load(sheet).find_children("symbol") if sheet_editing._ref(s) == "C1"][-1]
+    _rename(sheet, sheet_editing._uuid(twin), "C9")
+    result = tools["set_properties"](str(sheet), items)
+    assert result["ok"] is helps, result
+
+
 def test_a_symbol_without_instance_data_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):
     items = _twin_sheet_with_an_extra_resistor(sheet, tools)
     _edit_sheet(sheet, lambda root, symbols: sheet_editing._remove(symbols["R1"], symbols["R1"].find_children("instances")))
