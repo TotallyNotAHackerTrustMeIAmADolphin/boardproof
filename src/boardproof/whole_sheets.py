@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,15 @@ class _Reads(dict):
             self.caller[key] = value
 
 
+class NoAnswer(str):
+    """The reason of ``problem`` when KiCad gave no answer: that says nothing about a sheet (issue 829)."""
+
+
+def _cannot_load(exc: BaseException | None) -> bool:
+    """KiCad's own answer that it cannot load a file, which is the one failure of the check that is about a sheet."""
+    return getattr(exc, "code", "") == "parse_check_failed" and not isinstance(exc.__cause__, subprocess.TimeoutExpired)
+
+
 def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: dict[Path, Any] | None = None) -> str | None:
     """Why kicad-cli would not read the whole project from ``sheet``, or None. ``without_file_is_whole`` accepts a
     sheet symbol whose file does not exist or is not named: for a caller that reports those sheets itself. ``parsed``
@@ -60,11 +70,12 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: d
                 shown = top if top.suffix == ".kicad_sch" else top.with_name(top.name + ".kicad_sch")
                 write_layer.parse_check(top, "sch", target=shown, sub_sheets=False)
             else:
-                return f"top-level sheet {top.name}: {found}"
+                return found if isinstance(found, NoAnswer) else f"top-level sheet {top.name}: {found}"
     except ValueError as exc:  # a project file that does not say: its own words
         return str(exc)
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
-        return f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+        reason = f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+        return reason if _cannot_load(exc) else NoAnswer(reason)
     return None
 
 
@@ -72,8 +83,9 @@ def _below(sheet: Path, without_file_is_whole: bool, parsed: dict[Path, Any] | N
     with tempfile.TemporaryDirectory(prefix="boardproof-whole-") as tmp:
         try:
             _copy, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp), None, _Reads(parsed))
-        except sheet_tree.SheetsNotWhole as exc:
-            return str(exc)
+        except sheet_tree.SheetsNotWhole as exc:  # the tree's own finding (no cause), or a load check that failed
+            cause = exc.__cause__
+            return str(exc) if cause is None or _cannot_load(cause) else NoAnswer(str(cause))
     # What is left of the tree's problems after that call is only the sheets without a file.
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
 

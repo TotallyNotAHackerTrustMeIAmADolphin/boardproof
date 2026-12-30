@@ -483,6 +483,7 @@ def _fix(selectors: Any, stub_mm: float):
     """The ``mutate`` of ``sheet_editing.run``: every (selected) label on a pin goes to the end of a stub."""
 
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:
+        sheet_authoring.require_checkable(sheet.tree)  # for the proposal and the confirm, also with nothing to move (issue 829)
         chosen = sheet.labels if selectors is None else se.select(sheet, "label", selectors)
         planner = Planner(root)
         groups: list[tuple[Point, list[SExp]]] = []
