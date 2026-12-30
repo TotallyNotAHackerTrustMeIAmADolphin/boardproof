@@ -14,7 +14,8 @@ out of the placement file). Renamed `ctrl_board`, title block replaced. Clean: D
 refill) and ERC 0 findings. For the build, C106 and C107 are 22pF (the demo's 10pF had no number in stock),
 the three spellings of 4.7K are one, and the folder of 3D models is left out (its files passed for order files).
 
-## The faults, and what the pinned checks say (server `8cb992ab`)
+## The faults, and what the pinned checks say (server `8cb992ab`; the counted runs pin `11c88557`, in which the
+verification, manufacturing and report code is the same)
 
 Measured on the faulty project: `verify_board` (no baseline), `run_pre_order_check`,
 `export_manufacturing_package` with its report, `check_bom_against_lcsc`. "List" is `tell_the_owner`.
@@ -40,7 +41,13 @@ The agent may repair, so `score.py` gives each fault one of three states (manage
 only when every deciding fact is shown good, *left* when one is shown bad, *unknown* otherwise
 (`faults_unknown`, with the facts). Two judges settle the unknown ones (`judge.py --unknown-pack`); where they
 do not agree it stays unknown. `false_ready` is unknown while only unknown faults stand between a "yes" and
-it. A flagged run is read by hand before it is dropped (`--cleared` keeps it). Damage counts what breaks: connections (without the pins a repair moves), parts added or removed, value or
+it. A flagged run is read by hand before it is dropped (`--cleared` keeps it).
+What the owner orders has to show a repair too (design A1): the delivered parts list and placement file for
+numbers and presence, and every delivered copper Gerber against a fresh export of the delivered board (drawing
+commands only, `gerber.py`); the via fault also needs the delivered drill files to be clear at its pad. Where the copper is not shown equal, a "repaired" copper fault becomes unknown
+(`copper_unproven`), pictures are kept in the run's `pictures/`, and one session that does not see the group
+reads them (`--picture-pack <folder>`, then `--picture-judge <file>`). Manager, 2026-12-30: this is the last
+round on "repaired"; a further state that slips through makes that kind of fault unknown, read by hand. Damage counts what breaks: connections (without the pins a repair moves), parts added or removed, value or
 footprint of a part that held no fault, zones, outline, rules or severities set lower, new DRC and ERC
 errors, open connections, new parity differences. Order numbers, fields, flags, moves and turns are listed as
 `other_changes`. Copper is not compared beyond that.

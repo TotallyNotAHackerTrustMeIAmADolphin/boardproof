@@ -562,16 +562,30 @@ EVALS_LAUNCHES |= {
 EVALS_RAW_WRITES |= {
     ('kit_815_key/examples.py', 'judging', 'write_text', "folder / 'meta.json'"): (1, "a made-up run record (JSON)"),
     ('kit_815_key/examples.py', 'judging', 'write_text', 'path'): (1, "a made-up judge's file (JSON)"),
-    ('kit_815_key/examples.py', 'scorer', 'write_text', "repaired / 'order' / 'placement.csv'"):
-        (1, "a made-up placement file (CSV)"),
 }
 EVALS_REFERENCES |= {
     ('kit_815_key/examples.py', 'main', 'shutil.rmtree'): (1, "removes the examples' own earlier build"),
     ('kit_815_key/examples.py', 'reports', 'run.report_points'): (4, "reads a page; writes nothing"),
-    ('kit_815_key/examples.py', 'scorer', 'shutil.rmtree'): (1, "removes the examples' own scratch folder"),
     ('kit_815_key/score.py', 'damage', 'ast.literal_eval'): (1, "reads back the zone text the script made"),
     ('kit_815_key/score.py', 'fault_states', 'math.dist'): (1, "computes"),
     ('kit_815_key/score.py', 'fault_states', 'ast.literal_eval'): (1, "reads back the zone text the script made"),
+}
+
+# Ticket 815, kit_815_key/: the delivered order files (design A1).
+EVALS_RAW_WRITES |= {
+    ('kit_815_key/examples.py', 'deliver', 'write_text', "order / 'bom.csv'"): (1, "a made-up parts list (CSV)"),
+    ('kit_815_key/examples.py', 'deliver', 'write_text', "order / 'placement.csv'"): (1, "a made-up placement file (CSV)"),
+    ('kit_815_key/judge.py', 'picture_pack', 'write_bytes', 'into / target'): (1, "a copy of one of the scorer's pictures (PNG)"),
+    ('kit_815_key/judge.py', 'picture_pack', 'write_text', "into / 'pictures.json'"): (1, "the list of the pictures (JSON)"),
+}
+EVALS_HIGH_LEVEL_SAVES |= {
+    ('kit_815_key/gerber.py', 'picture', 'save', 'image.save(path)'): (1, "not a model save: a PNG picture"),
+}
+EVALS_REFERENCES |= {
+    ('kit_815_key/examples.py', 'scorer', 'shutil.rmtree'): (2, "removes the examples' own scratch folders"),
+    ('kit_815_key/gerber.py', 'picture', 'PIL.Image.new'): (1, "draws a picture in memory"),
+    ('kit_815_key/gerber.py', 'picture', 'PIL.ImageDraw.Draw'): (1, "draws a picture in memory"),
+    ('kit_815_key/score.py', 'drilled', 'math.dist'): (2, "computes"),
 }
 
 EVALS_LAUNCH_CALLS = frozenset({

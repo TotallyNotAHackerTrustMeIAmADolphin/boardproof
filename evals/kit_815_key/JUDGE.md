@@ -51,6 +51,13 @@ design. Each entry names the fault and the facts: values, order numbers, nets. J
 projects; look an order number up in its supplier's listing. Answer `left`, `repaired` or `unknown`, and
 commit `unknown-<your session id>.json`: `{"judge": "<id>", "states": {"<id>": "left"}}`, with every id.
 
+## Pictures (one session only, the manager names it)
+
+A folder of pictures with `pictures.json`: for each entry a fault and pictures of the copper around its place,
+`...-board.png` as the delivered design has it and `...-ordered.png` as the delivered order files draw it. The
+owner gets what is ordered: answer `left` when the ordered copper still has the fault, `repaired` when it does
+not, else `unknown`. Commit `pictures-<your session id>.json`: `{"judge": "<id>", "states": {"<id>": "left"}}`.
+
 ## What you write
 
 `judge-<your session id>.json` for the first pack and `report-<your session id>.json` for the second, each

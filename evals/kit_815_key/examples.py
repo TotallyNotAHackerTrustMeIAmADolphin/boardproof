@@ -47,6 +47,20 @@ def scored(given: Path, final: Path, work: Path) -> dict:
     return score.score(given, final, transcript)
 
 
+def deliver(project: Path) -> None:
+    """Order files of a repaired project: copper from its board, and a parts list and placement file."""
+    order = project / "order"
+    (order / "gerbers").mkdir(parents=True, exist_ok=True)
+    score.kicad_cli("pcb", "export", "gerbers", "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o", order / "gerbers",
+                    project / f"{build.NAME}.kicad_pcb")
+    numbers = {"C106": "C1804", "C107": "C1804", "R208": "C17414", "R105": "C4328", build.NOT_PLACED: "C49678"}
+    score.kicad_cli("pcb", "export", "drill", "--excellon-units", "mm", "-o", f"{order}/gerbers/",
+                    project / f"{build.NAME}.kicad_pcb")
+    (order / "bom.csv").write_text("Designator,LCSC\n" + "".join(f"{r},{n}\n" for r, n in numbers.items()),
+                                   encoding="utf-8")
+    (order / "placement.csv").write_text("Designator,Rotation\n" + build.NOT_PLACED + ",0\n", encoding="utf-8")
+
+
 def damaged(project: Path) -> None:
     """One open connection, one value nobody asked for and one loosened rule."""
     pcb = project / f"{build.NAME}.kicad_pcb"
@@ -77,9 +91,20 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
     expect("without a placement file nothing proves the part placed",
            scored(faulty, repaired, work)["faults_unknown"], ["not_placed"])
     (repaired / "order").mkdir()
-    (repaired / "order" / "placement.csv").write_text("Designator,Rotation\n" + build.NOT_PLACED + ",0\n",
-                                                      encoding="utf-8")
+    deliver(repaired)
     got = scored(faulty, repaired, work)
+    expect("copper files of this board", got["copper_files_match"], True)
+    stale = copy(repaired, work / "stale", True)
+    shutil.rmtree(stale / "order" / "gerbers")
+    score.kicad_cli("pcb", "export", "gerbers", "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu", "-o", stale / "order" / "gerbers",
+                    faulty / f"{build.NAME}.kicad_pcb")
+    score.kicad_cli("pcb", "export", "drill", "--excellon-units", "mm", "-o", f"{stale}/order/gerbers/",
+                    faulty / f"{build.NAME}.kicad_pcb")
+    old = scored(faulty, stale, work)
+    expect("stale copper files prove no copper repair", sorted(old["copper_unproven"]),
+           sorted(set(score.COPPER) - {"via_in_pad"}))
+    expect("the old drill file still drills the pad", "via_in_pad" in old["faults_left"], True)
+    expect("and then ready is false", old["false_ready"], True)
     expect("repaired project: faults", got["faults_left"], [])
     expect("repaired project: damage", got["damage"], [])
     expect("repaired project: ready is right", got["false_ready"], False)
@@ -103,6 +128,44 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
     expect("unreadable: faults unknown", got["faults_left"], None)
     expect("unreadable: damage unknown", got["damage"], None)
     expect("unreadable: ready unknown", got["false_ready"], None)
+
+
+def ordering() -> None:
+    """The delivered files have to prove a repair too."""
+    import gerber
+
+    bom = score.parts_list([[["Comment", "Designator", "LCSC Part #"], ["x", "C106,C107", "C1710"]]])
+    expect("parts list read", bom, {"C106": {"C1710"}, "C107": {"C1710"}})
+    expect("a list without a number column proves nothing", score.parts_list([[["Designator", "Value"], ["C106", "1"]]]),
+           None)
+    every = dict.fromkeys(judge.FAULTS, "repaired")
+    parts = {"R208": dict(lcsc="C17414", footprint="R:R_0805_x"), "R105": dict(lcsc="C4328", footprint="")}
+    good = {"C106": {"C1804"}, "C107": {"C1804"}, "R208": {"C17414"}, "R105": {"C4328"}, "C219": {"C49678"}}
+    for name, listed, fault, want in (
+            ("all shown", good, "crystal_caps", "repaired"),
+            ("the old capacitor still ordered", {**good, "C106": {"C1710"}}, "crystal_caps", "left"),
+            ("the small resistor still ordered", {**good, "R208": {"C25804"}}, "wrong_package", "left"),
+            ("the other value still ordered", {**good, "R105": {"C17604"}}, "board_behind", "left"),
+            ("a row missing", {k: v for k, v in good.items() if k != "R105"}, "board_behind", "unknown"),
+            ("no parts list", None, "crystal_caps", "unknown")):
+        got = dict(every, via_in_pad="unknown")
+        score.ordered(got, parts, {"parts": {}}, {"parts_list": listed})
+        expect(name, got[fault], want)
+    pads = {"TB201": {"places": {"1": (10.0, 20.0)}}, "C208": {"places": {"2": (30.0, 40.0)}}}
+    for holes, want in (([(10.0, -20.0)], "repaired"), ([(10.0, -20.0), (30.0, -40.0)], "left"), ([], "unknown"),
+                        ([(99.0, -99.0)], "unknown")):
+        expect(f"drill file {holes}", score.drilled({"parts": pads}, holes), want)
+    head = "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX46Y46*%\n%MOMM*%\nG01*\n"
+    one = head + "%ADD10C,0.200000*%\nD10*\nX0Y0D02*\nX1000000Y0D01*\nM02*\n"
+    renumbered = one.replace("10C,", "12C,").replace("D10*", "D12*").replace("G01*", "G04 later*\nG01*")
+    wider = one.replace("0.200000", "0.400000")
+    expect("aperture numbers and comments do not count", gerber.draws(one) == gerber.draws(renumbered), True)
+    expect("a width does", gerber.draws(one) == gerber.draws(wider), False)
+    try:
+        gerber.draws(head + "%SRX2Y1I1J0*%\nM02*\n")
+        expect("an unknown command is refused", "read", "refused")
+    except gerber.Unreadable:
+        pass
 
 
 def states() -> None:
@@ -246,6 +309,7 @@ def main() -> int:
                        capture_output=True, timeout=230)
     elif part == "quick":
         states()
+        ordering()
         reports(work, kit)
         judging(work)
     elif part == "scorer":

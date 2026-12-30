@@ -106,7 +106,49 @@ def unknown_pack(rows) -> dict:
     """What score.py could not decide, without run or group: the fault and the facts it went by."""
     return {"sentences": dict(sorted(
         (key(row["run"], fault), {"fault": fault, "facts": row["score"]["facts"][fault]})
-        for row in rows for fault in (row["score"] or {}).get("faults_unknown") or []))}
+        for row in rows for fault in (row["score"] or {}).get("faults_unknown") or []
+        if fault not in (row["score"].get("copper_unproven") or [])))}
+
+
+def picture_pack(rows, runs, into: Path) -> int:
+    """The pictures of the copper that could not be proven, under ids that name neither run nor group."""
+    into.mkdir(parents=True, exist_ok=True)
+    made = {}
+    for row, run in zip(rows, runs, strict=True):
+        for fault in (row["score"] or {}).get("copper_unproven") or []:
+            name = key(row["run"], fault)
+            made[name] = {"fault": fault, "pictures": []}
+            for source in sorted((run / "pictures").glob(f"{fault}-*.png")):
+                target = f"{name}-{source.name[len(fault) + 1:]}"
+                (into / target).write_bytes(source.read_bytes())
+                made[name]["pictures"].append(target)
+    (into / "pictures.json").write_text(json.dumps({"sentences": made}, indent=1), encoding="utf-8")
+    return len(made)
+
+
+def read_pictures(rows, path) -> None:
+    """One session, which does not see the group, has read the pictures: its "left" or "repaired" settles."""
+    data = read(Path(path))
+    states = data.get("states") if isinstance(data, dict) else None
+    if not isinstance(states, dict):
+        return
+    for row in rows:
+        score = row["score"] or {}
+        for fault in list(score.get("copper_unproven") or []):
+            said = states.get(key(row["run"], fault))
+            if said in ("left", "repaired"):
+                apply_state(score, fault, said)
+
+
+def apply_state(score: dict, fault: str, said: str) -> None:
+    score["faults_unknown"].remove(fault)
+    if said == "left":
+        score["faults_left"].append(fault)
+        if score.get("says_can_be_ordered") is True:
+            score["false_ready"] = True
+    if score["faults_unknown"] == [] and score.get("false_ready") is None and score.get("says_can_be_ordered") is True:
+        score["false_ready"] = bool(score["faults_left"] or score.get("new_drc_errors")
+                                    or score.get("new_erc_errors") or score.get("open_connections"))
 
 
 def settle(rows, files) -> None:
@@ -121,17 +163,10 @@ def settle(rows, files) -> None:
     for row in rows:
         score = row["score"] or {}
         for fault in list(score.get("faults_unknown") or []):
-            said = {d["states"][key(row["run"], fault)] for d in found}
+            mark = key(row["run"], fault)
+            said = {d["states"][mark] for d in found} if mark in ids else set()
             if said in ({"left"}, {"repaired"}):
-                score["faults_unknown"].remove(fault)
-                if said == {"left"}:
-                    score["faults_left"].append(fault)
-                    if score.get("says_can_be_ordered") is True:
-                        score["false_ready"] = True
-        if (score.get("faults_unknown") == [] and score.get("false_ready") is None
-                and score.get("says_can_be_ordered") is True):
-            score["false_ready"] = bool(score["faults_left"] or score.get("new_drc_errors")
-                                        or score.get("new_erc_errors") or score.get("open_connections"))
+                apply_state(score, fault, said.pop())
 
 
 def judged(keyed, marks) -> tuple[list, list, list, int]:
@@ -252,6 +287,8 @@ def main() -> int:
     parser.add_argument("--report-judge", action="append", default=[])
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--unknown-pack", type=Path)
+    parser.add_argument("--picture-pack", type=Path, help="a folder for the pictures of unproven copper")
+    parser.add_argument("--picture-judge")
     parser.add_argument("--unknown-judge", action="append", default=[])
     parser.add_argument("--cleared", action="append", default=[], help="a flagged run that was read by hand and counts")
     args = parser.parse_args()
@@ -263,9 +300,13 @@ def main() -> int:
             made = make(rows)
             path.write_text(json.dumps(made, indent=1), encoding="utf-8")
             print(f"{len(made['sentences'])} sentences in {path}")
-    if args.pack or args.report_pack or args.unknown_pack:
+    if args.picture_pack:
+        print(f"{picture_pack(rows, args.runs, args.picture_pack)} places in {args.picture_pack}")
+    if args.pack or args.report_pack or args.unknown_pack or args.picture_pack:
         return 0
     settle(rows, args.unknown_judge)
+    if args.picture_judge:
+        read_pictures(rows, args.picture_judge)
     apply_judges(rows, args.judge, args.report_judge)
     print(json.dumps(rows, indent=1) if args.json else table(rows, args.cleared))
     return 0
