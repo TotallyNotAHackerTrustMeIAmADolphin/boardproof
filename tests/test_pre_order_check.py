@@ -1043,11 +1043,11 @@ def test_a_local_view_file_kicad_writes_during_the_run_is_no_change_of_the_proje
     prl = pcb.with_suffix(".kicad_prl")
     prl.unlink(missing_ok=True)
     if view_file == "changed":
-        prl.write_text("{}", encoding="utf-8")
+        write_layer.save_project({}, prl)
     good = mf.export_manufacturing_package
 
     def export(*a, **k):
-        prl.write_text('{"meta": {}}', encoding="utf-8")
+        write_layer.save_project({"meta": {}}, prl)
         return good(*a, **k)
 
     monkeypatch.setattr(mf, "export_manufacturing_package", export)
@@ -1063,7 +1063,7 @@ def test_a_local_view_file_kicad_writes_during_the_run_is_no_change_of_the_proje
 def test_a_view_file_that_goes_away_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed):
     pcb = _project(tmp_path)
     prl = pcb.with_suffix(".kicad_prl")
-    prl.write_text("{}", encoding="utf-8")
+    write_layer.save_project({}, prl)
 
     def gone(*_a, **_k):
         prl.unlink()
@@ -1080,3 +1080,16 @@ def test_the_first_real_call_on_a_project_without_a_view_file_equals_the_second(
     assert pcb.with_suffix(".kicad_prl").is_file()  # the case: KiCad created it
     second = _run(pcb, tmp_path / "o2")
     assert (first["order"], first["states"]) == (second["order"], second["states"])
+
+
+@pytest.mark.parametrize(("given", "skipped", "unlooked"), [
+    ({}, [], True), ({"declared": "no IC"}, [], True), ({"power_nets": ["A"]}, [], False), ({}, ["C1"], False),
+])
+def test_decoupling_is_not_looked_at_only_when_nothing_was_given_to_it(tmp_path, monkeypatch, given, skipped, unlooked):
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": skipped, "capacitors": {}, "summary": {},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [{"net": "N"}],
+                                 "unrecognised_voltage_nets": [], "capacitors": []}}
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
+    item = poc._decoupling(tmp_path / "b.kicad_pcb", given.get("power_nets"), given.get("declared"))
+    assert item["state"] == "incomplete"
+    assert poc._order({"d": item}, "PASS").endswith("not looked at: d" if unlooked else "open: d")

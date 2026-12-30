@@ -71,9 +71,8 @@ NOT_CHECKED = (
     "stock and prices of the parts, and part rotations against the fab's placement preview",
     "what is ordered beside the files: stackup, impedance, surface finish, panel, fiducials and assembly options",
     Said("whether the circuit does what it is meant to do (no simulation, no spec_check), and how the parts fit mechanically", owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
-    Said("the findings and settings that ERC and DRC do not report: an item's lowered_checks and excluded_count say which there are", owner="the findings and settings that ERC and DRC do not report"),
-    "file names in subfolders of the project, except the order files compared, and a version letter in a file name that stands alone "
-    "or behind a ver glued into other letters without a change of case",
+    Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
+    "file names in subfolders, except the order files compared, and some version letters in file names",
 )
 
 
@@ -414,7 +413,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                                          "declare decoupling_distance in not_applicable when the board has none",
                                          owner="no capacitor on a supply net shared with an IC was found, so none was judged; the "
                                          "supply nets have to be named, or it has to be said that the board has none",
-                                         kind=None if result["skipped"] or shown["unclassified_shared_nets"] or named else _NOT_GIVEN)], **shown)
+                                         kind=None if result["skipped"] or power_nets or named else _NOT_GIVEN)], **shown)
     parts = []
     undecided, flagged, checked = summary["counts_by_status"]["incomplete"], summary["flagged"], summary["checked"]
     if named or result["capacitors"].get("truncated"):
@@ -1099,7 +1098,7 @@ def _snapshot(pcb: Path, root: Path) -> list[tuple[str | None, str | None, str |
 def _same_design(before: list[tuple], after: list[tuple]) -> bool:
     """Whether nothing but the content of ``.kicad_prl`` files (KiCad's local view settings, which ``kicad-cli`` creates and
     rewrites) differs between two ``_snapshot`` results. One that is gone counts as a change."""
-    return len(before) == len(after) and all(b[0] == a[0] and b[2] == a[2] and b[3] <= a[3] for b, a in zip(before, after))
+    return len(before) == len(after) and all(b[0] == a[0] and b[2] == a[2] and b[3] <= a[3] for b, a in zip(before, after, strict=True))
 
 
 def run_pre_order_check(
