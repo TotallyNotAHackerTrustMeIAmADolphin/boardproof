@@ -438,3 +438,28 @@ def test_what_is_remembered_is_the_parse_of_the_bytes_that_were_read(root, tmp_p
     assert sheet_tree.read_of(sheet) is None, "bytes that were never parsed have an entry"
     shutil.copyfile(root, sheet)
     assert len(sheet_tree.read_of(sheet).find_children("sheet")) == 2
+
+
+@pytest.mark.parametrize("exporter", ["export_netlist", "import"])
+def test_the_question_is_asked_at_every_call_of_a_process(root, tmp_path, exporter):
+    """One process, the same project asked again and again: whole, child gone, whole; and after an export of the broken
+    project by a caller that had asked itself (the suite's netlist memo replayed that one without asking: full run 21)."""
+    export = {
+        "export_netlist": lambda: kicad_cli.export_netlist(root, tmp_path / "n.net"),
+        "import": lambda: schematic_import._kicad_cli_export(root, tmp_path / "n.net"),
+    }[exporter]
+    child, kept = root.parent / CHILD, tmp_path / "kept"
+    export()
+    child.rename(kept)
+    with pytest.raises(kicad_cli.SheetsNotWholeError):
+        export()
+    kept.rename(child)
+    export()
+    child.rename(kept)
+    if exporter == "export_netlist":
+        with kicad_cli.sheets_asked_by_the_caller():
+            export()
+    with pytest.raises(kicad_cli.SheetsNotWholeError):
+        export()
+    kept.rename(child)
+    export()

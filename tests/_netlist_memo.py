@@ -239,8 +239,11 @@ def export_netlist(sch_path, out_path, timeout=None):
     # an explicit timeout may be a test's probe of the time limit: only the real call can answer it
     key = None if timeout is not None else key_for(Path(sch_path), Path(out_path), "kicad_cli")
     out = Path(out_path)
-    if _lookup(key, Path(sch_path), out, "kicad_cli"):
+    if key in _cache:  # issue 821: a replay asks what the real export asks, or an answer would depend on the calls before it
+        with kicad_cli.whole_sheets_first(sch_path):
+            _lookup(key, Path(sch_path), out, "kicad_cli")
         return out
+    _lookup(key, Path(sch_path), out, "kicad_cli")  # counts the miss or the bypass
     result = _REAL_EXPORT(sch_path, out_path, timeout)
     _store(key, Path(sch_path), out, "kicad_cli")
     return result
@@ -248,6 +251,8 @@ def export_netlist(sch_path, out_path, timeout=None):
 
 def si_export(sch_path, out_path):
     key = key_for(Path(sch_path), Path(out_path), "schematic_import")
+    if key in _cache:  # issue 821: as above, with the sheets the running import has read
+        kicad_cli.require_whole_sheets(sch_path, si._CALL_SHEETS.get())
     if _lookup(key, Path(sch_path), Path(out_path), "schematic_import"):
         return None
     _REAL_SI_EXPORT(sch_path, out_path)
