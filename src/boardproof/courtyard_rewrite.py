@@ -230,6 +230,7 @@ def _problem(library_name: str, library_dir: str, names: Any) -> str | None:
     return footprint_courtyard._library_problem(library_name, library_dir) or _names_problem(names)
 
 
+@drc_compare.names_checks_off()
 @checkpoint.reads_before_issue
 def propose_courtyard_rewrite(
     pcb_path: str | Path,
@@ -375,6 +376,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     return {"footprints_rewritten": [d["footprint"] for d in state["done"]], "short_copies": short, "unmeasured_copies": unmeasured}
 
 
+@drc_compare.names_checks_off()
 def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new project revision, reload it and verify before it is moved into place."""
     src = Path(pcb_path)
@@ -532,6 +534,7 @@ def _board_digest(plan: dict) -> str:
     return hashlib.sha256(repr([(e["index"], e["courtyard_layer"], e["courtyard_after"]) for e in plan["rewrite"]]).encode()).hexdigest()
 
 
+@drc_compare.names_checks_off()
 @checkpoint.reads_before_issue
 def propose_board_courtyard_rewrite(pcb_path: str | Path, references: list[str], output_dir: str | Path | None = None) -> dict:
     """Dry run: per named footprint the courtyard before and after. Writes nothing."""
@@ -686,6 +689,7 @@ def _courtyard_problem_as_read(read: Any, item: dict, fit: dict) -> tuple[str, A
     return None
 
 
+@drc_compare.names_checks_off()
 def confirm_board_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a board-only proposal onto a new project revision, verify it and run DRC before it is moved into place."""
     src = Path(pcb_path)

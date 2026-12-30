@@ -16,12 +16,14 @@ The limits of KiCad's lists are in ``drc_limits``.
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import inspect
 import json
 import re
 import secrets
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,75 @@ def _a_rule_gives_error(pcb: Path) -> bool:
         return rules.is_file() and bool(_RULE_GIVES_ERROR.search(rules.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError):
         return True  # not readable: it may
+
+
+def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warnings: bool = False, links: bool = False,
+               judged: Collection[str] = (), unaffected: Collection[str] = (), rules: Collection[str] | None = None,
+               shorts: bool = True) -> list[str]:
+    """The DRC checks of the kind a tool judges that the project of ``pcb`` has switched off, one short text each (issue 784):
+    a tool that compares a DRC before and after says nothing about them. Read from the .kicad_pro and the .kicad_dru
+    (``muted_checks.drc_settings``), so it holds without a DRC run.
+
+    ``kinds`` names the only checks the tool judges, ``rules`` then the .kicad_dru constraints that can hide one (None: every).
+    Without ``kinds`` the tool judges errors, or with ``warnings`` every finding: an error check lowered to warning is off for a
+    tool that judges errors only, except the ``judged`` ones, which it judges at any severity. ``unaffected`` are checks its change
+    cannot break. ``links``: the unconnected items are judged. ``shorts``: False for a tool that looks for shorts in its own run.
+    Settings that cannot be judged give a ``not known: ...`` entry."""
+    from boardproof import muted_checks  # imports the write layer and the rules parser
+
+    try:
+        board = Path(pcb)
+        if not board.is_file():
+            return []  # the tool refuses it
+        settings = muted_checks.drc_settings(board, {"ignored_checks": []}, board.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:  # noqa: BLE001 - never silent about what cannot be read
+        return [f"not known: the project's rule settings could not be judged ({type(exc).__name__}: {exc})"]
+    errors_only = kinds is None and not warnings
+    out = []
+    for entry in settings["lowered_checks"]:
+        check, severity, default = entry["check"], entry["severity"], entry["kicad_default"]
+        if entry["set_by"] != "project":
+            if (rules is None or check in rules) and (severity == "ignore" or errors_only):
+                out.append(f"{check} ({severity}, {entry['set_by']} of the .kicad_dru)")
+            continue
+        if check in unaffected:
+            continue
+        if check == "unconnected_items":
+            wanted = links and severity == "ignore"
+        elif kinds is not None:
+            wanted = check in kinds and severity == "ignore"
+        elif check in judged or warnings:
+            wanted = severity == "ignore"
+        else:
+            wanted = default == "error"
+        if wanted:
+            out.append(check if severity == "ignore" else f"{check} ({severity})")
+    if shorts and kinds is None and settings.get("shorts_not_ruled_out"):
+        out.append(f"shorts: {'; '.join(settings['shorts_not_ruled_out'])}")
+    return out + [f"not known: {reason}" for reason in settings.get("incomplete_reasons", [])]
+
+
+def names_checks_off(board: Callable[[Any], Any] = lambda path: path, **judges: Any) -> Callable:
+    """Decorator of a propose or confirm function: its answer gets ``checks_off`` (``checks_off`` with ``judges``) when there is
+    one. ``board`` gives the board file for the first argument; it is read before the call, which may rename the files."""
+
+    def wrap(function: Callable) -> Callable:
+        first = next(iter(inspect.signature(function).parameters))
+
+        @functools.wraps(function)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                pcb = board(args[0] if args else kwargs[first])
+            except Exception:  # noqa: BLE001 - an argument that names no board: the tool refuses it
+                pcb = None
+            off = checks_off(pcb, **judges) if pcb is not None else []
+            result = function(*args, **kwargs)
+            return {**result, "checks_off": off} if off and isinstance(result, dict) else result
+
+        run.judges = judges  # what the tests pin per function
+        return run
+
+    return wrap
 
 
 def judged_run(report: dict, pcb: Path, root: Any, *, kinds: Collection[str] | None = None, warnings: bool = False, links: bool = False,

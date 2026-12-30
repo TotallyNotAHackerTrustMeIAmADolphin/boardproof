@@ -893,7 +893,9 @@ def _exempt(pcb: Path) -> tuple[str, ...]:
 
 def _ignored(report: dict) -> list[str]:
     """The checks ``report`` did not run and that copper can violate."""
-    listed = report.get("ignored_checks") or []
+    listed = report.get("ignored_checks")
+    if not isinstance(listed, list):
+        raise checkpoint.Failed("incomplete", "the DRC report does not say which checks the project ignores, so the copper cannot be proven")
     keys = [str(c.get("key")) if isinstance(c, dict) else str(c) for c in listed]
     return sorted(k for k in keys if k not in _FOOTPRINT_CHECKS)
 

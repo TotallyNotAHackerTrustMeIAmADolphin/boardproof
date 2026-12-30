@@ -624,6 +624,16 @@ def _answer(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return {"status": "incomplete", "ok": False, "written": False, "code": exc.code, "reason": str(exc), **exc.details}
 
 
+def _board_of(path: str) -> Path:
+    """The board of the project ``path`` (a folder or the project file) names."""
+    given = Path(path)
+    if not given.is_dir():
+        return given.with_suffix(".kicad_pcb")
+    (project,) = given.glob("*.kicad_pro")
+    return project.with_suffix(".kicad_pcb")
+
+
+@drc_compare.names_checks_off(_board_of, warnings=True, links=True)
 @checkpoint.reads_before_issue
 def propose_rename_project(path: str, new_name: Any) -> dict[str, Any]:
     return _answer(lambda: _propose(path, new_name))
@@ -666,6 +676,7 @@ def _propose(path: str, new_name: Any) -> dict[str, Any]:
     return {"status": "ok", "ok": True, "written": False, "revision_token": token, **_result(plan, changes), "proof": proof, **payload["mentions"]}
 
 
+@drc_compare.names_checks_off(_board_of, warnings=True, links=True)
 def confirm_rename_project(path: str, revision_token: str) -> dict[str, Any]:
     return _answer(lambda: _confirm(path, revision_token))
 

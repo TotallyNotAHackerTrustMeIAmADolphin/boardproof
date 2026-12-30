@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, checkpoint, input_prep, output_detail, raw_geometry, spec_check, write_layer
+from boardproof import checkpoint, drc_compare, input_prep, output_detail, raw_geometry, _self_check, spec_check, write_layer
 from boardproof import verify_board as gate
 
 for _name in ("_top_level", "_parse"):
@@ -889,6 +889,8 @@ def propose_board_outline(
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}", "revision_token": None}
+    if reason := _outline_unprovable(src):
+        return _refused(reason)
     plan_args = copy.deepcopy((outline, mounting_holes, origin, bool(allow_overlap)))
     cache: dict = {}
     plan, refusal = _plan(src, *plan_args, cache=cache)
@@ -1118,6 +1120,16 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
     return {"outline_drc": outline_drc, "write_check": _self_check.bounded(write_check)}
 
 
+def _outline_unprovable(src: Path) -> str | None:
+    """Why KiCad's DRC cannot say whether an outline of this project is valid, or None. The check of the revision rests on
+    ``invalid_outline`` alone, so with it switched off the tool refuses (issue 784)."""
+    off = drc_compare.checks_off(src, ("invalid_outline",), rules=())
+    if not off:
+        return None
+    return (f"KiCad's DRC cannot check an outline of this project ({', '.join(off)}): set invalid_outline to error or warning first; "
+            "nothing was written")
+
+
 def _outline_drc(pcb: Path, drc: Any) -> dict:
     try:
         if drc is None:
@@ -1137,6 +1149,8 @@ def confirm_board_outline(pcb_path: str | Path, revision_token: str, *, drc: Any
     outline errors, move it into place. ``drc`` replaces the kicad-cli call (tests only). The token
     is consumed only by success or by detected source drift."""
     src = Path(pcb_path)
+    if reason := _outline_unprovable(src):
+        return {"status": "error", "reason": reason, "note": "the revision_token is kept"}
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused
