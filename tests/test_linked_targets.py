@@ -1,0 +1,262 @@
+"""No writer replaces or writes through a symbolic link (issue 811).
+
+The write layer refuses a linked target by name: ``linked_board`` for a board, ``linked_file`` for
+any other file. A file that a call read through a link is refused under its own name too, because
+the sheet walk resolves paths and a write of the result would change a file the caller did not name.
+A linked folder above the file is not a linked target.
+
+Creating a link needs a right on Windows (Developer Mode or an elevated process) that a test may not
+have; without it these tests skip.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from kicad_tools.sexp import SExp
+from mcp.client.client import Client
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import apply_revision, checkpoint, write_layer, zone_refill
+from boardproof.sourcing import footprint_gen
+from boardproof.toolsets import placement as placement_toolset
+from boardproof.toolsets import project as project_toolset
+from boardproof.toolsets import schematic as schematic_toolset
+from tests import test_check_symbol_fields as _check
+from tests._fixture_copy import copy_fixture
+
+OLD = b"the content of the file the link points to\n"
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("this process may not create symbolic links")
+
+
+def _linked_file(tmp_path: Path, name: str, where: str) -> tuple[Path, Path]:
+    """``(link, target)``: ``proj/<name>`` linking to a file inside or outside ``proj``."""
+    folder = tmp_path / "proj"
+    other = folder / "real" if where == "inside" else tmp_path / "other"
+    other.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(exist_ok=True)
+    target = other / name
+    target.write_bytes(OLD)
+    link = folder / name
+    _link(link, target)
+    return link, target
+
+
+def _accept(temp: Path) -> None:
+    pass
+
+
+KINDS = {
+    "b.kicad_pcb": lambda p: write_layer.save(SExp("kicad_pcb"), p),
+    "s.kicad_sch": lambda p: write_layer.save(SExp("kicad_sch"), p),
+    "p.kicad_pro": lambda p: write_layer.save_project({"meta": {"version": 3}}, p),
+    "r.kicad_dru": lambda p: write_layer.save_bytes(b"(version 1)\n", p, verify=_accept),
+    "f.kicad_mod": lambda p: write_layer.save(SExp("footprint"), p),
+    "y.kicad_sym": lambda p: write_layer.save(SExp("kicad_symbol_lib"), p),
+}
+
+
+def _code(name: str) -> str:
+    return "linked_board" if name.endswith(".kicad_pcb") else "linked_file"
+
+
+def _untouched(link: Path, target: Path) -> None:
+    assert link.is_symlink() and target.read_bytes() == OLD
+    assert not [p for p in link.parent.iterdir() if p.name.endswith(".tmp")], "no temporary file is left"
+
+
+@pytest.mark.parametrize("where", ["inside", "outside"])
+@pytest.mark.parametrize("name", list(KINDS))
+def test_the_layer_refuses_a_linked_target_of_every_kind(tmp_path, name, where):
+    link, target = _linked_file(tmp_path, name, where)
+    with pytest.raises(write_layer.WriteLayerError) as caught:
+        KINDS[name](link)
+    assert caught.value.code == _code(name) and str(link) in str(caught.value)
+    _untouched(link, target)
+
+
+def test_a_dangling_link_is_refused(tmp_path):
+    link = tmp_path / "b.kicad_pcb"
+    _link(link, tmp_path / "gone.kicad_pcb")
+    with pytest.raises(write_layer.WriteLayerError) as caught:
+        KINDS["b.kicad_pcb"](link)
+    assert caught.value.code == "linked_board" and link.is_symlink() and not (tmp_path / "gone.kicad_pcb").exists()
+
+
+def test_a_linked_folder_above_the_file_is_not_a_linked_target(tmp_path):
+    (tmp_path / "real").mkdir()
+    _link(tmp_path / "folder", tmp_path / "real")
+    KINDS["p.kicad_pro"](tmp_path / "folder" / "p.kicad_pro")
+    KINDS["r.kicad_dru"](tmp_path / "folder" / "r.kicad_dru")
+    assert (tmp_path / "real" / "p.kicad_pro").is_file() and (tmp_path / "real" / "r.kicad_dru").is_file()
+
+
+def test_a_target_that_becomes_a_link_while_the_checks_run_is_refused_before_the_move(tmp_path):
+    path, elsewhere = tmp_path / "r.kicad_dru", tmp_path / "elsewhere"
+    path.write_bytes(OLD)
+    elsewhere.write_bytes(OLD)
+
+    def swap(temp: Path) -> None:
+        path.unlink()
+        _link(path, elsewhere)
+
+    with pytest.raises(write_layer.WriteLayerError) as caught:
+        write_layer.save_bytes(b"(version 1)\n", path, verify=swap)
+    assert caught.value.code == "linked_file"
+    _untouched(path, elsewhere)
+
+
+def test_a_file_read_through_a_link_is_refused_under_its_own_name(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "real"), "demo")
+    sheet = Path(made["schematic_path"])
+    (tmp_path / "proj").mkdir()
+    link = tmp_path / "proj" / "demo.kicad_sch"
+    _link(link, sheet)
+    root = write_layer.load(link)
+    before = sheet.read_bytes(), sheet.with_suffix(".kicad_pro").read_bytes()
+    for write in (lambda: write_layer.save(root, sheet.resolve()),
+                  lambda: write_layer.save_project({}, sheet.with_suffix(".kicad_pro"))):  # the project of the file behind the link
+        with pytest.raises(write_layer.WriteLayerError) as caught:
+            write()
+        assert caught.value.code == "linked_file" and str(link) in str(caught.value)
+    assert (sheet.read_bytes(), sheet.with_suffix(".kicad_pro").read_bytes()) == before
+
+
+def _tools(*modules) -> dict:
+    mcp = MCPServer("test")
+    for module in modules:
+        module.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+@pytest.fixture(scope="module")
+def _template(tmp_path_factory) -> Path:
+    return _check.build_template(tmp_path_factory)
+
+
+@pytest.fixture
+def project(_template, tmp_path) -> Path:
+    """The root sheet of a project whose sheet ``connectors.kicad_sch`` carries the field LCSC."""
+    copy_fixture(_template.parent, tmp_path / "proj")
+    return tmp_path / "proj" / _template.name
+
+
+def _move_behind_a_link(path: Path, folder: Path) -> Path:
+    folder.mkdir(exist_ok=True)
+    target = folder / path.name
+    shutil.move(path, target)
+    _link(path, target)
+    return target
+
+
+def _sheets(project: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in project.parent.glob("*.kicad_*")}
+
+
+@pytest.mark.parametrize("where", ["inside", "outside"])
+def test_a_linked_child_sheet_refuses_the_propose_and_nothing_is_written(project, where):
+    folder = project.parent / "shared" if where == "inside" else project.parent.parent / "shared"
+    link = project.parent / "connectors.kicad_sch"
+    target = _move_behind_a_link(link, folder)
+    before = _sheets(project), target.read_bytes()
+    tools = _tools(schematic_toolset)
+    result = tools["propose_rename_property"](str(project), "LCSC", "LCSC Part")
+    assert result.get("code") == "linked_file" and not result.get("revision_token"), result
+    assert str(link) in result["reason"], result
+    assert (_sheets(project), target.read_bytes()) == before
+
+
+def test_a_link_made_after_the_proposal_refuses_the_confirm_and_leaves_every_sheet(project):
+    tools = _tools(schematic_toolset)
+    proposal = tools["propose_rename_property"](str(project), "LCSC", "LCSC Part")
+    assert proposal["ok"] is True, proposal
+    target = _move_behind_a_link(project.parent / "connectors.kicad_sch", project.parent / "shared")
+    before = _sheets(project), target.read_bytes()
+    result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
+    assert result["ok"] is False and result.get("code") == "linked_file", result
+    assert (_sheets(project), target.read_bytes()) == before
+
+
+@pytest.mark.parametrize("linked", ["demo.kicad_pcb", "demo.kicad_sch"])
+def test_the_propose_of_a_revision_pair_refuses_a_linked_first_argument(tmp_path, linked):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    link = Path(made["project_path"]).with_name(linked)
+    target = _move_behind_a_link(link, tmp_path / "other")
+    before = target.read_bytes()
+    if linked.endswith(".kicad_pcb"):
+        result = zone_refill.propose_zone_refill(link)
+        assert result["code"] == "linked_board", result
+    else:
+        result = _tools(schematic_toolset)["propose_label_stubs"](str(link), [{"reference": "R1"}])
+        assert result["code"] == "linked_file", result
+    assert result["status"] == "error" and not result["revision_token"], result
+    assert link.is_symlink() and target.read_bytes() == before and not list((tmp_path / "proj").parent.glob("proj_*"))
+
+
+def test_apply_revision_still_names_the_link(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    link = Path(made["pcb_path"])
+    _move_behind_a_link(link, tmp_path / "other")
+    result = apply_revision.propose_apply_revision(link, link)
+    assert result["code"] == "linked_board" and "symbolic link" in result["reason"], result
+
+
+def test_every_pair_refuses_a_linked_first_argument(tmp_path):
+    """The wrapper every ``Pending`` propose carries refuses before the function runs."""
+    link, target = _linked_file(tmp_path, "b.kicad_pcb", "outside")
+
+    @checkpoint.reads_before_issue
+    def propose(pcb_path):
+        raise AssertionError("not reached")
+
+    assert propose(link)["code"] == "linked_board"
+    assert propose(pcb_path=str(link))["code"] == "linked_board"
+
+
+def test_add_footprint_writers_refuse_a_linked_board(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    link = Path(made["pcb_path"])
+    target = _move_behind_a_link(link, tmp_path / "other")
+    before = target.read_bytes()
+    with pytest.raises(write_layer.WriteLayerError) as caught:
+        write_layer.save_pcb(write_layer.load_pcb(link), link)
+    assert caught.value.code == "linked_board"
+    result = _tools(placement_toolset)["lock_footprints"](str(link), ["R1"])
+    assert result.get("ok") is not True and link.is_symlink() and target.read_bytes() == before, result
+
+
+def test_generate_footprint_refuses_a_linked_output(tmp_path):
+    link, target = _linked_file(tmp_path, "f.kicad_mod", "outside")
+    result = footprint_gen.generate_footprint("chip", link, prefix="R", size="0603")
+    assert result["code"] == "linked_file", result
+    _untouched(link, target)
+
+
+@pytest.mark.anyio
+async def test_the_real_file_can_be_written_in_its_own_project_in_the_next_call(tmp_path):
+    """What one call read through a link must not stick to the server: the refusal names the file behind
+    the link as the way out, so the next call on it works."""
+    from boardproof.server import build_server
+
+    made = project_toolset._project_create(str(tmp_path / "real"), "demo")
+    sheet = Path(made["schematic_path"])
+    (tmp_path / "proj").mkdir()
+    link = tmp_path / "proj" / "demo.kicad_sch"
+    _link(link, sheet)
+    spec = {"specs": [{"name": "NET1", "x": 50.8, "y": 50.8}]}
+    async with Client(build_server()) as client:
+        await client.call_tool("load_toolset", {"name": "schematic"})
+        refused = await client.call_tool("add_labels", {"sch_path": str(link), **spec})
+        assert "linked_file" in refused.content[0].text, refused
+        written = await client.call_tool("add_labels", {"sch_path": str(sheet), **spec})
+        assert "linked_file" not in written.content[0].text and not written.is_error, written
+    assert link.is_symlink() and "NET1" in sheet.read_text(encoding="utf-8")
