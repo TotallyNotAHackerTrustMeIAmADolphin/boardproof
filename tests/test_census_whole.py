@@ -112,6 +112,12 @@ def _files(folder: Path) -> dict[str, bytes]:
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
+def _as_kicad_reads(sheet: Path) -> list[str]:
+    """The references kicad-cli itself exports, past our own refusal of a project that is not whole (issue 821)."""
+    with kicad_cli.sheets_asked_by_the_caller():
+        return [c["ref"] for c in sheet_tree.netlist_components(sheet)]
+
+
 def _census_refs(sheet: Path) -> list[str]:
     return sorted(schematic_toolset._netlist_census(sheet)["refs"])
 
@@ -169,7 +175,7 @@ def test_a_child_whose_file_does_not_exist_is_accepted_and_named(mid, tools, too
 @pytest.mark.parametrize("name", ["", "../../../../../gone/shared.kicad_sch", "/gone/shared.kicad_sch"])
 def test_a_sheet_symbol_without_a_file_is_accepted_and_named(mid, tools, name):
     _name_child(mid, name)
-    assert [c["ref"] for c in sheet_tree.netlist_components(mid)] == ["R3"]
+    assert _as_kicad_reads(mid) == ["R3"]
     result = _ok(tools["add_wires"](str(mid), HARMLESS["add_wires"], dry_run=True))
     assert result["sheets_without_file"] == [{"sheet": "Below", "in": "mid.kicad_sch", "file": name}]
 
@@ -187,7 +193,7 @@ def test_a_label_with_a_stub_beside_a_child_without_a_file_is_accepted(mid, tool
 def test_a_file_kicad_finds_under_a_name_we_do_not_is_not_taken_for_absent(mid, tools, monkeypatch, name, why):
     monkeypatch.setenv("HOME", str(mid.parent.parent))
     _name_child(mid, name)
-    assert sorted(c["ref"] for c in sheet_tree.netlist_components(mid)) == ["R1", "R3"]
+    assert sorted(_as_kicad_reads(mid)) == ["R1", "R3"]
     _refused(tools, mid, why, "add_wires")
 
 
@@ -199,7 +205,7 @@ def test_a_child_kicad_does_not_load_refuses_the_write(mid, tools, tmp_path, dam
     good = child.read_bytes()
     _kicad_faults.rewrite_bytes(child, damage)
     assert child.read_bytes() != good
-    assert [c["ref"] for c in sheet_tree.netlist_components(mid)] == ["R3"]  # what kicad-cli itself does with it
+    assert _as_kicad_reads(mid) == ["R3"]  # what kicad-cli itself does with it
     _refused(tools, mid, "shared.kicad_sch", "add_wires")
 
 
@@ -212,7 +218,7 @@ def test_a_name_kicad_rewrites_refuses_the_write(mid, tools, name, there):
         file.parent.mkdir(exist_ok=True)
         shutil.copyfile(mid.parent.parent / "shared.kicad_sch", file)
     _name_child(mid, name)
-    assert [c["ref"] for c in sheet_tree.netlist_components(mid)] == ["R3"]
+    assert _as_kicad_reads(mid) == ["R3"]
     for tool in HARMLESS if there and name == "~/x.kicad_sch" else ["add_junctions"]:
         _refused(tools, mid, "KiCad may look for another file", tool)
 
@@ -220,7 +226,7 @@ def test_a_name_kicad_rewrites_refuses_the_write(mid, tools, name, there):
 @pytest.mark.parametrize("end", ["/", "//", "/.", "\\"])
 def test_a_name_that_ends_in_a_separator_refuses_the_write(mid, tools, end):
     _name_child(mid, "../shared.kicad_sch" + end)
-    assert [c["ref"] for c in sheet_tree.netlist_components(mid)] == ["R3"]
+    assert _as_kicad_reads(mid) == ["R3"]
     _refused(tools, mid, "KiCad may look for another file", "add_junctions")
 
 
@@ -239,7 +245,7 @@ def test_a_file_property_we_do_not_read_is_not_a_sheet_without_a_file(mid, tools
     else:
         write_layer.set_string(prop, 0, key)
     write_layer.save(root, mid)
-    assert sorted(c["ref"] for c in sheet_tree.netlist_components(mid)) == ["R1", "R3"]
+    assert sorted(_as_kicad_reads(mid)) == ["R1", "R3"]
     for tool in HARMLESS if key == "SheetFile" else ["add_junctions"]:
         if tool == "add_symbols":  # refused before the census, by the project's tree
             assert tools[tool](str(mid), HARMLESS[tool])["code"] == "unproven_instance_data"
@@ -338,7 +344,7 @@ def test_the_census_reads_the_file_kicad_reads_however_it_is_named(mid):
         pass
     for name in names:
         _name_child(mid, name)
-        assert sorted(c["ref"] for c in sheet_tree.netlist_components(mid)) == ["R1", "R3"], name
+        assert sorted(_as_kicad_reads(mid)) == ["R1", "R3"], name
         assert _census_refs(mid) == ["R1", "R3"], name
 
 

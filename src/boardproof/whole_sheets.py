@@ -22,7 +22,7 @@ from boardproof import sheet_tree, write_layer
 
 def problem(sheet: str | Path, *, without_file_is_whole: bool = False) -> str | None:
     """Why kicad-cli would not read the whole project from ``sheet``, or None. ``without_file_is_whole`` accepts a
-    sheet symbol whose file does not exist or is not named: for a before-and-after comparison only, never an answer."""
+    sheet symbol whose file does not exist or is not named: for a caller that reports those sheets itself."""
     sheet = Path(sheet)
     try:
         found = _below(sheet, without_file_is_whole)

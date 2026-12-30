@@ -561,7 +561,8 @@ def test_every_sub_sheet_is_load_checked_down_the_tree(tmp_path: Path) -> None:
     sheet = pcb.with_name("led.kicad_sch")
     assert _clean_gate(pcb)["verdict"] == "PASS"
     _break_after_the_last_symbol(sheet)
-    assert len(sheet_tree.netlist_components(pcb.with_suffix(".kicad_sch"))) == 3  # the count alone cannot see it
+    with kicad_cli.sheets_asked_by_the_caller():  # kicad-cli's own reading, past the refusal of issue 821
+        assert len(sheet_tree.netlist_components(pcb.with_suffix(".kicad_sch"))) == 3  # the count alone cannot see it
 
     result = _clean_gate(pcb)
 

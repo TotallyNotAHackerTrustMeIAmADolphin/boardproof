@@ -27,7 +27,7 @@ from typing import Any, Literal, get_args
 
 from boardproof import (
     drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, owner_report, own_warnings, raw_geometry, rule_files, rule_loosening,
-    schematic_parity, write_layer,
+    schematic_parity, whole_sheets, write_layer,
 )
 from boardproof.drc_limits import truncated_codes as _truncated_codes
 
@@ -966,7 +966,9 @@ def _netlist_count_problems(
             ]
         all_records = sheet_tree.placed_instances(tree)
         records = [r for r in all_records if r["on_board"] == "yes"]
-        components = sheet_tree.netlist_components(root_sheet, timeout)
+        unwhole = whole_sheets.problem(root_sheet)  # issue 821: reported below, beside what the count shows
+        with kicad_cli.sheets_asked_by_the_caller():
+            components = sheet_tree.netlist_components(root_sheet, timeout)
         disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components], records=all_records)
     except Exception as exc:  # noqa: BLE001 - the guard fails closed, never raises
         return [
@@ -1033,6 +1035,8 @@ def _netlist_count_problems(
         )
     problems.extend(f"{_GUARD}: {p}" for p in disagreement)
     problems.extend(_sheet_load_problems(tree, timeout))
+    if unwhole:
+        problems.append(f"{_GUARD}: {unwhole}")
     return problems
 
 

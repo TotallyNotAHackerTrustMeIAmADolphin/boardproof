@@ -871,7 +871,7 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
         except sheet_tree.SheetsNotWhole as exc:
             raise CensusNotWhole(f"kicad-cli's netlist of {sheet.name} would not hold every sheet below it, so the change cannot be "
                                  f"checked: {exc}; nothing was written", [], {}, None) from exc
-        with kicad_cli.sheets_without_file_tolerated():  # compared before and after; named as sheets_without_file
+        with kicad_cli.sheets_asked_by_the_caller():  # copy_as_kicad_reads above proved it; no file: sheets_without_file
             parsed = write_layer.load(kicad_cli.export_netlist(root, Path(tmp) / "check.net"))
     refs = [
         str(comp.find("ref").children[0].value)

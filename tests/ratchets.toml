@@ -1475,7 +1475,19 @@ reaches = ["sourcing/datasheet.py | _write_png_without_replacing | open"]
 
 [not_a_file_writer.export_manufacturing_package]
 reason = "Writes gerbers, drill, BOM and CPL exports, not KiCad source files (ticket 07). Issue 810: the tool also writes the owner's report (HTML) beside them."
-reaches = ["export_checks.py | run | open", "export_checks.py | run | write_text", "order_report.py | publish | os.fdopen", "order_report.py | publish | os.replace", "order_report.py | publish | shutil.copyfile", "toolsets/manufacturing.py | _bom_from_root | write_text", "toolsets/manufacturing.py | _cpl_from_board | write_text", "verify_board.py | _copy_project | shutil.copytree"]
+reaches = [
+    "export_checks.py | run | open",
+    "export_checks.py | run | write_text",
+    "order_report.py | publish | os.fdopen",
+    "order_report.py | publish | os.replace",
+    "order_report.py | publish | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "toolsets/manufacturing.py | _bom_from_root | write_text",
+    "toolsets/manufacturing.py | _cpl_from_board | write_text",
+    "verify_board.py | _copy_project | shutil.copytree",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
 # Issue 320: the stale-fill refusal refills a scratch copy (verify_board.stored_fill_comparison); the board is never written.
 
 [not_a_file_writer.copilot_connect]
@@ -1519,6 +1531,9 @@ reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad conf
 reaches = [
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
 ]
 
 [read_only_tool_writes.report_board_tidiness]
@@ -1535,6 +1550,9 @@ reaches = [
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
 ]
 
 [read_only_tool_writes.propose_library_footprint_update]
@@ -1549,6 +1567,7 @@ reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
     "write_layer.py | _write_temp | open",
@@ -1581,6 +1600,9 @@ reason = "Issues 98 and 125: rebuilds a git revision's sheet files into a Tempor
 reaches = [
     "schematic_diff.py | materialise | write_bytes",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
 ]
 
 [read_only_tool_writes.verify_board]
@@ -1588,6 +1610,7 @@ reason = "Copies the project into scratch directories for its kicad-cli DRC runs
 reaches = [
     "output_detail.py | _write_complete | os.replace",
     "output_detail.py | _write_complete | write_text",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "verify_board.py | _copy_project | shutil.copytree",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
@@ -1598,7 +1621,12 @@ reaches = [
 
 [read_only_tool_writes.propose_schematic_import]
 reason = "Issue 390: the net-rename island check refills a scratch copy of the project (verify_board.stored_fill_comparison) to detect a stale zone fill; the board's own files are never written (tests/test_import_net_rename.py::_zone_rename compares the source bytes)."
-reaches = ["verify_board.py | _copy_project | shutil.copytree"]
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "verify_board.py | _copy_project | shutil.copytree",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
 
 [read_only_tool_writes.report_measured_clearances]
 reason = "Issue 360: copies the project into a scratch directory (tempfile.mkdtemp), writes one probe clearance rule plus the dru.PROBE_RULES sentinels there as its .kicad_dru through write_layer.save_bytes and runs kicad-cli DRC on that copy per pair; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_measured_clearance.py::test_a_lowered_rule_does_not_hide_the_real_distance compares the source bytes)."
@@ -1631,7 +1659,15 @@ reaches = [
 
 [not_a_file_writer.pin_rule_baseline]
 reason = "One DRC run on a scratch copy of the project (a second one when it fails), a netlist export and a schematic upgrade per sub-sheet that rewrites only the sheets of that copy, then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363). Issue 792: an answer over the size limit writes the complete one (JSON) to the server's data directory, never into the project."
-reaches = ["output_detail.py | _write_complete | os.replace", "output_detail.py | _write_complete | write_text", "verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "verify_board.py | _copy_project | shutil.copytree",
+    "verify_board.py | pin_baseline_file | write_text",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
 
 [read_only_tool_writes.list_board_courtyard_errors]
 reason = "A library footprint is copied into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 533)."
@@ -1641,6 +1677,7 @@ reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
 reason = "Issue 640: kicad-cli plots the board texts whose size does not follow from their characters from a scratch board in a TemporaryDirectory (drawn_text._plot, saved through write_layer.save with the parse check's own copies); the caller's folder is only read (tests/test_drawn_text.py::test_a_board_text_with_a_variable_no_longer_blocks_the_pin_labels compares it)."
 reaches = [
     "drawn_text.py | _plot | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
     "write_layer.py | _write_temp | open",
@@ -1726,7 +1763,12 @@ reaches = [
 
 [read_only_tool_writes.render_schematic_diagnostic]
 reason = "Optional PNG raster of the schematic in the caller's output directory (build ticket 83); no KiCad file is written."
-reaches = ["png_render.py | render_pdf_pages | shutil.move"]
+reaches = [
+    "png_render.py | render_pdf_pages | shutil.move",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
 
 [read_only_tool_writes.render_board_region]
 reason = "Issue 381: copies the board into a TemporaryDirectory for the kicad-cli PDF export and writes the region PNGs into the caller's output directory; no KiCad file is written."
@@ -1740,6 +1782,9 @@ reason = "Issue 98: copies the sheet tree into a TemporaryDirectory for the kica
 reaches = [
     "render_region.py | render_region | write_bytes",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
 ]
 
 # ============================================================================================
@@ -3729,18 +3774,19 @@ note = "Issue 414; reload checks that only the kept nets' tracks and vias change
 [read_only_tool_writes.propose_via_reduction]
 reason = "Issue 414: plans on scratch copies of the project in a temporary directory (checkpoint.copy_project, the locks and the candidate written through write_layer.save, the KRT fab-overrides file, verify_board's graded copy); the caller's board is only read (tests/test_via_reduction.py::test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched). Issue 610: net_groups.groups_of refills and saves scratch copies with kicad-cli to read the fill the gate judged; they are thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
 reaches = [
-    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "checkpoint.py | copy_project | shutil.copytree",
     "kicad_cli.py | refill_and_save | --save-board",
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
     "routers/kicad_routing_tools.py | net_clearance_flags | write_text",
     "routers/kicad_routing_tools.py | write_fab_overrides | write_text",
-    "write_layer.py | _write_temp | open",
-    "checkpoint.py | copy_project | shutil.copytree",
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "verify_board.py | _copy_project | shutil.copytree",
-    "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | reserve_temp | os.open",
 ]
 
@@ -4212,3 +4258,48 @@ kind = "open"
 code = '''self.errors.open('wb')'''
 kicad_file = false
 note = "Issue 781: the child's own error output, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[test_kicad_fault_call]]
+file = "test_whole_sheets.py"
+function = "_not_a_schematic"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, lambda _: b'hello\n')'''
+note = "Issue 821: a child sheet file that is not a schematic at all; a save only writes schematics."
+
+[[test_kicad_fault_call]]
+file = "test_whole_sheets.py"
+function = "_unknown_token"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
+note = "Issue 821: a child our parser reads and KiCad does not load; a save refuses to write it."
+
+[[test_kicad_fault_call]]
+file = "test_whole_sheets.py"
+function = "test_a_project_file_that_cannot_be_read_is_not_proven"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(root.with_suffix('.kicad_pro'), lambda _: b'{')'''
+note = "Issue 821: a project file that cannot be read; the write layer only saves valid JSON."
+
+[read_only_tool_writes.find_floating_connections]
+reason = "Issue 821: before kicad-cli reads a schematic, its sheets are copied into a TemporaryDirectory and load-checked there (whole_sheets); the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
+
+[read_only_tool_writes.propose_orphan_footprint_removal]
+reason = "Issue 821: before kicad-cli reads a schematic, its sheets are copied into a TemporaryDirectory and load-checked there (whole_sheets); the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]
+
+[read_only_tool_writes.render_board_diagnostic]
+reason = "Issue 821: before kicad-cli reads a schematic, its sheets are copied into a TemporaryDirectory and load-checked there (whole_sheets); the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]

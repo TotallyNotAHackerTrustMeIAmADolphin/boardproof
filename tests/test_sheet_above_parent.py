@@ -137,7 +137,7 @@ def test_a_parent_the_project_reaches_through_a_folder_link_is_refused(root):
         pytest.skip("this system does not let the test make links")
     before = _files(project)
     result = sheet_authoring.add_sheet_symbols(str(project / "hw" / "mid.kicad_sch"), [_spec("../../../shared.kicad_sch", "Shared")], str(root))
-    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert result["ok"] is False and result["code"] == "kicad_cli_failed", result  # no netlist of it (issue 821)
     assert "sheet file missing: hw/mid.kicad_sch" in result["reason"]
     assert _files(project) == before
 

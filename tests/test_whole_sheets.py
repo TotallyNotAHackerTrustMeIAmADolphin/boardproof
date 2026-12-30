@@ -9,12 +9,13 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, schematic_import, write_layer
+from boardproof import assembly_variants, kicad_cli, project_check, schematic_import, write_layer
 from boardproof.toolsets import diagnostics, verification
 from tests import _kicad_faults
 
@@ -82,7 +83,7 @@ def test_every_schematic_call_of_kicad_cli_refuses(root, tmp_path, broken):
         lambda: kicad_cli.export_netlist(root, tmp_path / "n.net"),
         lambda: kicad_cli.export_sch_pdf(root, tmp_path / "s.pdf"),
         lambda: kicad_cli.export_svg(root, tmp_path / "svg"),
-        lambda: kicad_cli._run(["sch", "export", "bom", "-o", str(tmp_path / "b.csv"), str(root)]),
+        lambda: assembly_variants._bom(root, None, [], tmp_path),
         lambda: schematic_import._kicad_cli_export(root, tmp_path / "import.net"),
     ]
     for call in calls:
@@ -97,6 +98,11 @@ def test_the_tools_that_read_the_netlist_or_draw_say_so(root, tmp_path):
     assert floating["status"] == "incomplete" and CHILD in floating["reason"], floating
     render = _tools(diagnostics)["render_schematic_diagnostic"](str(root), str(tmp_path / "svg"))
     assert render["status"] == "incomplete" and CHILD in render["reason"], render
+
+
+def test_a_schematic_call_that_did_not_ask_is_not_run(root, tmp_path):
+    with pytest.raises(kicad_cli.KicadCliError, match="whole_sheets_first"):
+        kicad_cli._run(["sch", "export", "bom", "-o", str(tmp_path / "b.csv"), str(root)])
 
 
 def test_a_whole_project_answers_as_before(root, tmp_path):
@@ -122,7 +128,7 @@ def test_a_further_top_level_sheet_must_be_whole_too(root, tmp_path):
     with pytest.raises(kicad_cli.SheetsNotWholeError, match="other.kicad_sch"):
         kicad_cli.run_erc(root)
     other = root.parent / "other.kicad_sch"
-    other.write_bytes((root.parent / CHILD).read_bytes())
+    shutil.copyfile(root.parent / CHILD, other)
     kicad_cli.export_netlist(root, tmp_path / "n.net")
     _unknown_token(other)
     with pytest.raises(kicad_cli.SheetsNotWholeError, match="other.kicad_sch"):
@@ -144,27 +150,41 @@ def test_a_check_that_could_not_run_refuses(root, tmp_path, monkeypatch):
         kicad_cli.export_netlist(root, tmp_path / "n.net")
 
 
-def test_the_tolerance_covers_a_sheet_without_a_file_only(root, tmp_path):
+def test_a_caller_that_asked_is_not_asked_again(root, tmp_path):
     _missing(root.parent / CHILD)
-    with kicad_cli.sheets_without_file_tolerated():
+    with kicad_cli.sheets_asked_by_the_caller():
         kicad_cli.export_netlist(root, tmp_path / "n.net")
     with pytest.raises(kicad_cli.SheetsNotWholeError):
         kicad_cli.run_erc(root)
-    (root.parent / CHILD).write_bytes(b"hello\n")
-    with kicad_cli.sheets_without_file_tolerated(), pytest.raises(kicad_cli.SheetsNotWholeError):
-        kicad_cli.export_netlist(root, tmp_path / "n.net")
 
 
-def test_who_may_tolerate_a_sheet_without_a_file_is_frozen():
-    """A new caller is added here, for the reviewer: its export is compared and thrown away, never an answer."""
+def test_check_project_runs_erc_beside_a_missing_sheet_only(root):
+    def check() -> dict:
+        return project_check.check_project(str(root), None, ["erc"], lambda _: {"status": "ok"})
+
+    _unknown_token(root.parent / CHILD)
+    result = check()
+    assert result["status"] == "incomplete" and CHILD in result["checks_not_run"]["erc"], result
+    _missing(root.parent / CHILD)
+    result = check()
+    assert result["status"] == "incomplete" and "erc" not in result["checks_not_run"], result
+
+
+def test_who_may_say_it_asked_is_frozen():
+    """A new caller is added here, for the reviewer: it must have asked the question, or proved the same, and say what
+    it found."""
     package = Path(kicad_cli.__file__).parent
     found = sorted(
         (path.relative_to(package).as_posix(), function.name)
         for path in package.rglob("*.py")
         for function in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(function, ast.FunctionDef)
+        if isinstance(function, ast.FunctionDef) and function.name != "sheets_asked_by_the_caller"
         for node in ast.walk(function)
         if isinstance(node, (ast.Attribute, ast.Name))
-        and getattr(node, "attr", getattr(node, "id", "")) == "sheets_without_file_tolerated"
+        and getattr(node, "attr", getattr(node, "id", "")) == "sheets_asked_by_the_caller"
     )
-    assert found == [("toolsets/schematic.py", "_netlist_census")]
+    assert found == [
+        ("project_check.py", "_check_tree"),
+        ("toolsets/schematic.py", "_netlist_census"),
+        ("verify_board.py", "_netlist_count_problems"),
+    ]

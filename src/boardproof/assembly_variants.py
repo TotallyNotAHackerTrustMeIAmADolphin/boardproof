@@ -529,7 +529,8 @@ def _bom(root_file: Path, variant: str | None, fields: list[str], scratch: Path,
             "--group-by", "", *extra, "--output", str(out), str(root_file)]
     if variant is not None:
         args[3:3] = ["--variant", variant]
-    proc = kicad_cli._run(args, timeout=300)
+    with kicad_cli.whole_sheets_first(root_file):
+        proc = kicad_cli._run(args, timeout=300)
     if proc.returncode != 0 or not out.is_file():
         raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} exited {proc.returncode}: {proc.stderr.strip()}")
     rows = {}
