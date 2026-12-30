@@ -954,20 +954,35 @@ def _silent_position_flag(tree: Any) -> set[str]:
     return {ref for ref, values in by_ref.items() if None in values or len(values) > 1}
 
 
+def _listed_tops(project: Path) -> list[str]:
+    """The file names of the project file's ``top_level_sheets``; raises when it does not read as a project file."""
+    tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
+    return [re.split(r"[/\\]", str(entry["filename"]))[-1] for entry in tops]
+
+
 def _other_projects_sheet(sch_path: Path) -> str | None:
     """Why ``sch_path`` is not to be read as a project of its own (issue 840): another project file of its folder names it
-    as one of several top-level sheets. Alone it reads as complete, and every part of the other sheets would be an orphan."""
-    if sch_path.with_suffix(".kicad_pro").is_file():
+    as one of several top-level sheets, and its own does not. Alone it reads as complete, and every part of the other sheets
+    would be an orphan."""
+    own = sch_path.with_suffix(".kicad_pro")
+    try:
+        names = _listed_tops(own) if own.is_file() else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        names = []  # an own project file that does not read says nothing; ``read_project`` refuses it below
+    if len(names) > 1 and sch_path.name in names:
         return None
     for project in sorted(sch_path.parent.glob("*.kicad_pro")):
+        if project == own:
+            continue
         try:
-            tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
-            names = [str(entry["filename"]) for entry in tops]
+            names = _listed_tops(project)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if own.is_file():
+                continue  # a broken file beside a project with its own
             return f"{project.name} cannot be read as a project file, so it is not known whether {sch_path.name} is one of its sheets"
-        if len(names) > 1 and sch_path.name in (re.split(r"[/\\]", name)[-1] for name in names):
+        if len(names) > 1 and sch_path.name in names:
             return (f"{project.name} names {sch_path.name} as one of several top-level sheets, so it is not the whole project: "
-                    "give the schematic that has the project's name")
+                    f"give {project.stem}.kicad_sch as the schematic")
     return None
 
 

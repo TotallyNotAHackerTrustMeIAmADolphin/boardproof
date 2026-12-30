@@ -298,14 +298,24 @@ def test_each_broken_shape_blocks_all_three_by_name(imported, tmp_path, shape):
     assert pcb.read_bytes() == before
 
 
-def test_a_further_top_given_as_the_schematic_is_refused(two):
+@pytest.mark.parametrize("own_project", [False, True])
+def test_a_further_top_given_as_the_schematic_is_refused(two, own_project):
     """top2 alone reads as a whole project: every part of the root's sheet would be an orphan."""
     out = _import(two)
     _with_orphan(out)
     top = out.parent / "top2.kicad_sch"
+    if own_project:  # as KiCad writes one when the sheet is opened on its own
+        write_layer.save_project({"meta": {"version": 1}}, top.with_suffix(".kicad_pro"))
     for result in (si.propose_schematic_import(out, top), orphans.propose_orphan_footprint_removal(out, top),
                    cpl.propose_connector_pin_labels(out, refs=["J9"], schematic_path=top)):
         assert result["status"] == "blocked" and not result.get("revision_token") and "demo.kicad_pro" in result["reason"], result
+        assert "give demo.kicad_sch" in result["reason"], result
+
+
+def test_a_copied_project_file_beside_the_root_changes_nothing(two):
+    """A second project file that lists the same sheets must not block the root."""
+    shutil.copyfile(two.with_suffix(".kicad_pro"), two.parent / "demo_old.kicad_pro")
+    assert si.propose_schematic_import(two.with_suffix(".kicad_pcb"), two)["status"] == "proposed"
 
 
 def test_a_project_with_one_root_is_read_as_before(tmp_path):
