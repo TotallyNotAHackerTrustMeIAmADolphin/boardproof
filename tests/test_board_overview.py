@@ -147,3 +147,41 @@ async def test_only_a_pass_of_the_tool_says_that_looks_are_not_judged(tmp_path: 
     assert result["verdict"] == verdict
     assert result.get("looks") == (verify_board.LOOKS_NOT_JUDGED if verdict == "PASS" else None)
     assert "report_board_tidiness(overview=true)" in verify_board.LOOKS_NOT_JUDGED
+
+
+def test_a_pad_with_an_unproven_outline_makes_the_answer_incomplete(tmp_path: Path) -> None:
+    pad = part("U1", 150, 80, pads=((0, 0),)).replace("smd rect", "smd trapezoid").replace('(layers "F.Cu") ', '(layers "F.Cu") (net 1 "VCC") ', 1)
+    out = look(board(tmp_path, pad, seg(140, 80, 150, 80)))
+    assert out["status"] == "incomplete" and "outline is not proven" in " ".join(out["incomplete_reasons"])
+
+
+def test_a_board_that_changes_while_it_is_read_gives_no_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = board(tmp_path, *TABLE)
+    real = track_width_changes.find_track_width_changes
+
+    def finder(src, **kw):
+        out = real(src, **kw)
+        Path(src).write_bytes(Path(src).read_bytes() + b"\n")  # someone else saved meanwhile
+        return out
+
+    monkeypatch.setattr(track_width_changes, "find_track_width_changes", finder)
+    out = look(pcb)
+    assert out["status"] == "error" and "changed" in out["reason"] and "rows" not in out
+
+
+def test_an_item_missing_in_the_tiles_makes_the_answer_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    read = board_routing_view.read_board
+
+    def one_unread(root):
+        out = read(root)
+        out.not_read.append({"item": "gr_poly", "reason": "boom"})
+        return out
+
+    monkeypatch.setattr(board_routing_view, "read_board", one_unread)
+    out = look(board(tmp_path, *TABLE))
+    assert out["status"] == "incomplete" and "missing in the tiles" in " ".join(out["incomplete_reasons"])
+
+
+def test_long_net_names_keep_their_end() -> None:
+    one, two = (board_overview._short_name("/sheet/" + "x" * 90 + end) for end in ("/DATA0", "/DATA1"))
+    assert one != two and len(one) == board_overview.NAME_MAX and one.endswith("/DATA0")

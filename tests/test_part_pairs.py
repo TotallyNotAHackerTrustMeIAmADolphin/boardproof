@@ -370,3 +370,10 @@ def test_the_grid_limit_names_the_parts_of_a_pattern_too(tmp_path: Path) -> None
     assert [(f["kind"], f["parts"]) for f in out["checks"]["part_pairs"]["findings"]] == [("pair_off_grid", ["J1"])]
     [said] = [text for text in out["limits"] if "grid_checked" in text]
     assert "another part of their pair group (equal parts, or one of pair_patterns)" in said and "an equal one" not in said
+
+
+def test_a_mirrored_near_pair_of_a_large_group_is_counted_and_not_listed(tmp_path: Path) -> None:
+    parts = conn("J1", 139, 80), conn("J2", 156, 80), conn("J3", 130, 95)
+    out = report(tmp_path, *parts, pair_group_max=2)
+    assert [f["kind"] for f in out["checks"]["part_pairs"]["findings"]] == []
+    assert "1 near line(s) among more than 2 equal parts are not listed" in out["not_measured"][0]["reasons"][0]

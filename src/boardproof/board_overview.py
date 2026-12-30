@@ -36,6 +36,12 @@ NOT_MEASURED = [
 ]
 
 
+def _short_name(name: str) -> str:
+    """At most ``NAME_MAX`` characters, cut in the middle: long hierarchical names differ at their end."""
+    tail = NAME_MAX // 2 + 7
+    return name if len(name) <= NAME_MAX else f"{name[:NAME_MAX - tail - 3]}...{name[-tail:]}"
+
+
 def _net_of(node: Any, table: dict) -> str | None:
     try:
         return raw_geometry.net_name(node, table)
@@ -133,7 +139,7 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
         if net not in unread and len(have) <= 1 and not any(figures):
             omitted[have[0] if have else "no track"] += 1
             continue
-        label = _cut(" ".join(net.split()) if net else NO_NET, NAME_MAX)
+        label = _short_name(" ".join(net.split()) if net else NO_NET)
         line = "\t".join((label, "/".join(have) or "-", *map(str, figures)))
         if net in unread:
             line += "\tnot fully read"
