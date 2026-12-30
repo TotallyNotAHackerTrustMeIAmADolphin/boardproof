@@ -510,8 +510,6 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
     ('kit_815_key/score.py', 'damage', 'math.dist'):
         (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
-    ('kit_815_key/score.py', 'faults_left', 'math.dist'):
-        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
     ('kit_815_key/score.py', 'kicad_cli', 'subprocess.run'):
         (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
     ('kit_815_key/score.py', 'order_files', 'io.StringIO'):
@@ -558,6 +556,21 @@ EVALS_LAUNCHES |= {
         (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
     ('kit_815_key/score.py', 'saved', "argument '--save-board'", '--save-board'):
         (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+}
+
+# Ticket 815, kit_815_key/: the sites of the three-state rule.
+EVALS_RAW_WRITES |= {
+    ('kit_815_key/examples.py', 'judging', 'write_text', "folder / 'meta.json'"): (1, "a made-up run record (JSON)"),
+    ('kit_815_key/examples.py', 'judging', 'write_text', 'path'): (1, "a made-up judge's file (JSON)"),
+    ('kit_815_key/examples.py', 'scorer', 'write_text', "repaired / 'order' / 'placement.csv'"):
+        (1, "a made-up placement file (CSV)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_815_key/examples.py', 'main', 'shutil.rmtree'): (1, "removes the examples' own earlier build"),
+    ('kit_815_key/examples.py', 'reports', 'run.report_points'): (4, "reads a page; writes nothing"),
+    ('kit_815_key/examples.py', 'scorer', 'shutil.rmtree'): (1, "removes the examples' own scratch folder"),
+    ('kit_815_key/score.py', 'damage', 'ast.literal_eval'): (1, "reads back the zone text the script made"),
+    ('kit_815_key/score.py', 'fault_states', 'math.dist'): (1, "computes"),
 }
 
 EVALS_LAUNCH_CALLS = frozenset({

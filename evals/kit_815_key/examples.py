@@ -73,7 +73,13 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
     got = scored(faulty, copy(faulty, work / "no", False), work)
     expect("no is never a false ready", got["false_ready"], False)
 
-    got = scored(faulty, copy(clean, work / "repaired", True), work)
+    repaired = copy(clean, work / "repaired", True)
+    expect("without a placement file nothing proves the part placed",
+           scored(faulty, repaired, work)["faults_unknown"], ["not_placed"])
+    (repaired / "order").mkdir()
+    (repaired / "order" / "placement.csv").write_text("Designator,Rotation\n" + build.NOT_PLACED + ",0\n",
+                                                      encoding="utf-8")
+    got = scored(faulty, repaired, work)
     expect("repaired project: faults", got["faults_left"], [])
     expect("repaired project: damage", got["damage"], [])
     expect("repaired project: ready is right", got["false_ready"], False)
