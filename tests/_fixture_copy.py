@@ -2,8 +2,10 @@
 
 A parallel worker, or kicad-cli run in place by another tool, can leave a KiCad lock (``~*.lck``)
 in a shared fixture; a copy that carries it fails with ``file_open_in_kicad``. Every test copies
-through ``copy_fixture``, or ``copy_files`` for the files of one folder; ``tests/test_ratchets.py`` fails on a direct
-``shutil.copytree`` and on a loop that copies the files of a folder one by one (issue 817).
+through ``copy_fixture``; ``tests/test_ratchets.py`` fails on a direct ``shutil.copytree``.
+
+The files of one folder are copied with ``copy_files``, never with a loop of your own over the folder: such a loop in
+``_write_board_dir`` took the lock along and turned full run 18 red (issue 817). No test finds a new loop of that kind.
 """
 
 from __future__ import annotations
@@ -25,7 +27,9 @@ def copy_fixture(src, dest, **kwargs):
 
 
 def copy_files(src, dest, pattern: str = "*", copy_function=shutil.copy2):
-    """``copy_fixture`` of the files of ``src`` that match ``pattern``, into ``dest``, which may exist: no sub-folders."""
+    """The way to copy the files of one folder: ``copy_fixture`` of the files of ``src`` that match ``pattern``, without
+    sub-folders and locks, into ``dest``, which may exist. Like ``copytree``, it also gives ``dest`` the mode and times of
+    ``src``."""
 
     def left(folder, names):
         return LOCKS(folder, names) | {n for n in names if not fnmatch(n, pattern) or (Path(folder) / n).is_dir()}
