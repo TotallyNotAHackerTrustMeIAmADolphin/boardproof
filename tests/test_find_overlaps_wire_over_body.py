@@ -222,6 +222,40 @@ def test_a_corner_clipped_by_less_than_the_threshold_is_none():
         assert len(sheet_overlaps._wires_over_bodies(None, [body], [wire], ())[0]) == expected
 
 
+def test_a_wire_from_one_sheet_pin_to_another_along_the_edge_is_one():
+    body = sheet_overlaps._Body("sheet", parse_string('(sheet (uuid "s"))'), "S", (50.8, 50.8, 60.0, 60.0), [(50.8, 53.34), (50.8, 58.42)], False)
+    wire = (parse_string('(wire (uuid "w"))'), (50.8, 53.34), (50.8, 58.42))
+    assert len(sheet_overlaps._wires_over_bodies(None, [body], [wire], ())[0]) == 1
+
+
+def _part(pins: str) -> tuple:
+    """A sheet holding one symbol at the origin: a 2 by 2 mm square with ``pins``."""
+    root = parse_string(f'(kicad_sch (lib_symbols (symbol "L:X" (symbol "X_1_1" (rectangle (start -1 -1) (end 1 1)) {pins}))))')
+    return root, parse_string('(symbol (lib_id "L:X") (at 0 0 0) (uuid "p"))')
+
+
+def _pin(x: float, y: float, length: float, more: str = "") -> str:
+    return f'(pin passive line (at {x} {y} 0) (length {length}) {more} (name "~") (number "1"))'
+
+
+def test_only_a_visible_pin_of_length_0_is_excepted():
+    root, node = _part(_pin(0.5, 0, 2.54) + _pin(0, 0, 0) + _pin(-0.5, 0, 0, "(hide yes)"))
+    [(_hull, pins, bare)], readable = sheet_overlaps._bodies(root, node, ())
+    assert readable and len(pins) == 3 and bare == [(0.0, 0.0)]
+
+
+def test_a_wire_from_a_bare_pin_to_another_pin_of_the_part_is_one_however_short():
+    root, node = _part(_pin(0, 0, 0) + _pin(5, 0, 2.54))
+    body = sheet_overlaps._Body("symbol", node, "X1", (-1, -1, 5, 1), [], False)
+    wire = (parse_string('(wire (uuid "w"))'), (0.0, 0.0), (5.0, 0.0))  # 1 mm of it in the square
+    assert len(sheet_overlaps._wires_over_bodies(root, [body], [wire], ())[0]) == 1
+
+
+def test_a_pin_less_than_1_27_mm_outside_the_body_excepts_nothing():
+    square = sheet_overlaps._hull([(0.3, -0.5), (0.8, -0.5), (0.8, 0.5), (0.3, 0.5)])
+    assert not sheet_overlaps._reaches_own_pin((0.0, 0.0), (5.0, 0.0), square, [(0.0, 0.0)])
+
+
 _A, _B = "/aaaaaaaa-0000-0000-0000-000000000001", "/bbbbbbbb-0000-0000-0000-000000000002"
 
 

@@ -168,7 +168,7 @@ COMPARED = {
     "text_over_own_graphics": "a field of a symbol against the drawn lines of that same symbol",
     "label_on_pin": "a label against the visible pins of parts",
     "wire_over_body": "a wire against the body of a part (the convex hull of its drawn shapes, pins and texts left out; the last "
-                      "1.27 mm or less of a wire to the part's own pin of length 0 excepted; a power symbol and a symbol whose shapes span no area have no body)",
+                      "1.27 mm or less of a wire coming from outside to the part's own visible pin of length 0 excepted; a wire from one of its pins to another counts along the edge too; a power symbol and a symbol whose shapes span no area have no body)",
 }
 MAX_MAX = 5000
 NOT_PROOF = ("The search reads the usual visible items only; an empty result is no proof that nothing overlaps, so look at a picture "
@@ -499,7 +499,7 @@ def _wires_over_bodies(root: Any, bodies: list[_Body], wires: list, use_keys: tu
             continue
         if body.kind == "sheet":
             x0, y0, x1, y1 = body.box
-            drawn: list[_Drawn] = [(_hull([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]), [], [])]
+            drawn: list[_Drawn] = [(_hull([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]), body.pins, [])]
         else:
             drawn, readable = _bodies(root, body.node, use_keys)
             if not readable:

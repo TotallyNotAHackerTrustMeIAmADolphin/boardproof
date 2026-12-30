@@ -5628,7 +5628,8 @@ def build(mcp: MCPServer) -> list[str]:
         and mirrored (pins and texts are no part of it): a wire past the corner of a triangle, beside a pin line or along an
         edge is none; one between the two plates of a capacitor is one. A sheet symbol's body is its rectangle. Power symbols
         and symbols whose shapes span no area have no body. A wire from one pin of a part to another of its pins that touches the
-        body is one, along the hull's edge too (the two pins of a coil). Limits: a wire from outside to the part's own visible pin
+        body is one, along the hull's edge too (the two pins of a coil; two sheet pins of one sheet symbol). Limits: two wires
+        that together join such pins along the edge are not reported; a wire from outside to the part's own visible pin
         of length 0 (a test point) is not reported when 1.27 mm or less of it lies in the body, so that much can be hidden; a
         part whose pins with lines lie inside its own hull (a dual potentiometer) gets a finding also for a wire that in the
         picture ends there from outside; the hull can cover more than the ink of a sparse symbol. Items: the part and the wire;
