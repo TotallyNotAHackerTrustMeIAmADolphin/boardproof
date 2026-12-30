@@ -461,5 +461,7 @@ def test_the_question_is_asked_at_every_call_of_a_process(root, tmp_path, export
             export()
     with pytest.raises(kicad_cli.SheetsNotWholeError):
         export()
+    if exporter == "export_netlist":
+        assert not (tmp_path / "n.net").exists(), "a refused export left an earlier netlist behind"
     kept.rename(child)
     export()
