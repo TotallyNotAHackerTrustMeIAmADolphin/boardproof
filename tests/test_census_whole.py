@@ -721,6 +721,39 @@ def test_a_conflict_beside_an_unannotated_part_on_a_further_top_level_sheet_refu
     assert two_tops.read_bytes() == before
 
 
+@pytest.mark.parametrize("fault, why", [("two_nets", "a pin is on two nets"), ("topology", "does not reproduce")])
+def test_a_renamed_netlist_that_is_wrong_names_the_sheets_of_the_parts(two_tops, tools, monkeypatch, fault, why):
+    real = sheet_editing.nets_from
+
+    def wrong(root, capture=None):
+        nets = real(root, capture)
+        renamed = sorted(node for nodes in nets.values() for node in nodes if node[0].startswith(sheet_editing._UNIQUE_PREFIX))
+        if renamed and fault == "two_nets":
+            nets["extra"] = frozenset(renamed[:1])
+        elif renamed:
+            nets = {name: nodes - set(renamed[:1]) for name, nodes in nets.items()}
+        return nets
+
+    args = _onto_netx(tools, two_tops, "add_wires")
+    _unannotate(two_tops.parent / "top2.kicad_sch", "R900")
+    monkeypatch.setattr(sheet_editing, "nets_from", wrong)
+    reason = tools["add_wires"](str(two_tops), args)["reason"]
+    assert why in reason and "parts on " in reason and ".kicad_sch)" in reason, reason
+
+
+def test_no_annotation_is_offered_where_a_unit_draws_a_pin_number_twice(two_tops, tools):
+    """Such a pin is on two nets whatever the references are, so annotating is not seen to end the doubt."""
+    top = two_tops.parent / "top2.kicad_sch"
+    for sheet, ref in ((two_tops, "U1"), (top, "U2")):
+        _ok(tools["add_symbols"](str(sheet), [{"lib_id": "Video:TDA1950", "x": 101.6, "y": 127.0, "ref": ref, "value": "TDA1950"}]))
+    _refer_one(top, "U2", "U1")
+    root = write_layer.load(top)  # written directly: with these parts in place every tool write already asks
+    write_layer.set_string(root.find_children("global_label")[0], 0, "V_${FOO}")
+    write_layer.save(root, top)
+    reason = tools["add_junctions"](str(two_tops), [[12.7, 12.7]])["reason"]
+    assert "U1" in reason and "give every part a reference of its own" not in reason, reason
+
+
 @pytest.mark.parametrize("tool", ["add_wires", "add_junctions", "move_symbols"])
 def test_annotating_the_parts_as_the_refusal_says_makes_the_write_work(two_tops, tools, tool):
     top = two_tops.parent / "top2.kicad_sch"
