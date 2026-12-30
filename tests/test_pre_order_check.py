@@ -1034,7 +1034,7 @@ def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypat
     assert "change needed: order_files" in order and "change needed for assembly: bom_fields" in order, order
     assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
     not_looked = order.split("not looked at: ")[1]
-    assert "revision_marking" in not_looked and "order_files_match" in not_looked, order
+    assert not_looked == "order_files_match", order  # the root sheet states a revision, the board none
 
 
 @pytest.mark.parametrize("view_file", ["created", "changed"])
@@ -1082,14 +1082,54 @@ def test_the_first_real_call_on_a_project_without_a_view_file_equals_the_second(
     assert (first["order"], first["states"]) == (second["order"], second["states"])
 
 
-@pytest.mark.parametrize(("given", "skipped", "unlooked"), [
-    ({}, [], True), ({"declared": "no IC"}, [], True), ({"power_nets": ["A"]}, [], False), ({}, ["C1"], False),
-])
-def test_decoupling_is_not_looked_at_only_when_nothing_was_given_to_it(tmp_path, monkeypatch, given, skipped, unlooked):
-    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": skipped, "capacitors": {}, "summary": {},
-              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [{"net": "N"}],
+@pytest.mark.parametrize(("unclassified", "power_nets"), [([], None), ([{"net": "/RAIL_A"}], None), ([], ["A"])])
+def test_decoupling_that_judged_nothing_stays_open(tmp_path, monkeypatch, unclassified, power_nets):
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": [], "capacitors": {}, "summary": {},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": unclassified,
                                  "unrecognised_voltage_nets": [], "capacitors": []}}
     monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
-    item = poc._decoupling(tmp_path / "b.kicad_pcb", given.get("power_nets"), given.get("declared"))
-    assert item["state"] == "incomplete"
-    assert poc._order({"d": item}, "PASS").endswith("not looked at: d" if unlooked else "open: d")
+    item = poc._decoupling(tmp_path / "b.kicad_pcb", power_nets, None)
+    assert poc._order({"d": item}, "PASS") == "not yet: open: d"
+
+
+def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
+    for detail in (False, True):
+        assert next(iter(poc.tool_answer(result, detail=detail, project=pcb.parent))) == "order"
+
+
+@pytest.mark.parametrize("which", [".kicad_pro", ".kicad_dru"])
+def test_a_rules_file_edited_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed, which):
+    pcb = _project(tmp_path)
+
+    def edits(*_a, **_k):
+        if which == ".kicad_pro":
+            _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_clearance=0.01))
+        else:
+            write_layer.save_project({"x": 1}, pcb.with_suffix(which))
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", edits)
+    assert "changed during the run" in _run(pcb, tmp_path / "order")["items"]["board_gate"]["reasons"][0]
+
+
+def test_an_unused_given_position_is_a_change_needed(tmp_path, stubbed, monkeypatch):
+    good = mf.export_manufacturing_package
+    monkeypatch.setattr(mf, "export_manufacturing_package", lambda *a, **k: {**good(*a, **k), "position": {"unused_keys": ["X9"]}})
+    assert "change needed: order_files" in _run(_project(tmp_path), tmp_path / "order")["order"]
+
+
+def test_an_edge_rule_of_zero_says_that_the_project_allows_it(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.0))
+    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in _run(pcb, tmp_path / "order")["order"]
+
+
+@pytest.mark.parametrize(("sheet_rev", "unlooked"), [("", True), ("1.4", False)])
+def test_a_revision_only_the_root_sheet_states_is_not_nothing_given(tmp_path, stubbed, sheet_rev, unlooked):
+    pcb = _project(tmp_path)
+    _title(pcb, "")
+    _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
+    item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
+    assert poc._order({"r": item}, "PASS").endswith("not looked at: r" if unlooked else "open: r")

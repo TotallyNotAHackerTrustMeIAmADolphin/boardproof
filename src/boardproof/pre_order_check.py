@@ -412,8 +412,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
         return _item("incomplete", [Said("no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or "
                                          "declare decoupling_distance in not_applicable when the board has none",
                                          owner="no capacitor on a supply net shared with an IC was found, so none was judged; the "
-                                         "supply nets have to be named, or it has to be said that the board has none",
-                                         kind=None if result["skipped"] or power_nets or named else _NOT_GIVEN)], **shown)
+                                         "supply nets have to be named, or it has to be said that the board has none")], **shown)
     parts = []
     undecided, flagged, checked = summary["counts_by_status"]["incomplete"], summary["flagged"], summary["checked"]
     if named or result["capacitors"].get("truncated"):
@@ -591,7 +590,9 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     if not stated:
         missing = "" if board.find_children("title_block") else (
             "; the board has no title block: propose_board_title_block and confirm_board_title_block (placement toolset) set one")
-        return _item("incomplete", [Said("the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing, owner="the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it", kind=_NOT_GIVEN)],
+        return _item("incomplete", [Said("the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing, owner="the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it",
+                                  kind=None if root.is_file() and title_block.read_fields(write_layer.load(root), root.name).get("rev", "").strip()
+                                  else _NOT_GIVEN)],
                      revision=None)
     if _VARIABLE.search(stated):
         return _item("incomplete", [f"the title block revision {stated!r} holds a text variable the project does not set"], revision=stated)

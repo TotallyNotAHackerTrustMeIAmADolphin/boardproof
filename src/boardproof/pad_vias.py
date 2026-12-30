@@ -622,7 +622,8 @@ def check_vias_in_pads(
         gaps["unknown_patterns"] += len(unknown_patterns)
     status = ("findings" if open_findings else "incomplete" if gaps else "findings_accepted" if findings else "none_found")
     # nothing at all that could be an SMD pad: not one that was read, not one whose copper could not be (issue 842)
-    no_smd = {} if board["pieces"] or board["unread_copper"] or unmeasured else {"no_smd_pad": True}
+    pasted = any(openings[paste].parts for _cu, _mask, paste in _SIDES.values())  # paste solders something, pad or not
+    no_smd = {} if board["pieces"] or board["unread_copper"] or unmeasured or pasted else {"no_smd_pad": True}
     return {
         "status": status,
         "summary": {
