@@ -1124,6 +1124,8 @@ def _outline_unprovable(src: Path) -> str | None:
     """Why KiCad's DRC cannot say whether an outline of this project is valid, or None. The check of the revision rests on
     ``invalid_outline`` alone, which only the project file switches off (no .kicad_dru constraint does), so with it off the
     tool refuses (issue 784)."""
+    if not src.is_file():
+        return None  # the token claim refuses it
     project = src.with_suffix(".kicad_pro")
     try:
         data = muted_checks._project_json(project)

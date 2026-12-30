@@ -16,10 +16,11 @@ from boardproof.manufacturing_profiles.compare import compare_to_profile
 from tests import test_board_outline as _outline
 from tests.test_track_merge import CLEAN, NET, _board, _seg
 from tests import test_track_width_edit as _width
+from tests import test_track_edit as _edit
 from tests import test_track_widening as _widening
 from tests.test_zone_outline_edit import A, TAB, _two
 
-board, demo, narrow = _outline.board, _widening.demo, _width.board  # fixtures
+board, demo, narrow, short = _outline.board, _widening.demo, _width.board, _edit.board  # fixtures
 
 
 def _project(tmp_path: Path, severities: dict, *, rules: str = "", clearance: float | None = None) -> Path:
@@ -241,3 +242,22 @@ def test_the_checks_are_read_before_the_call_which_may_rename_the_files(tmp_path
 def test_a_rule_is_named_only_for_a_kind_the_tool_judges(tmp_path: Path, constraint: str, severity: str, judges: dict, named: bool) -> None:
     pcb = _project(tmp_path, {}, rules=f'(version 1)\n(rule "r" (severity {severity}) (constraint {constraint} (min 0.5mm)))')
     assert bool([e for e in drc_compare.checks_off(pcb, shorts=False, **judges) if constraint in e]) is named
+
+
+@pytest.mark.parametrize("raised_by", ["project", "rule"])
+def test_a_rule_is_named_where_the_project_or_a_rule_makes_its_check_an_error(tmp_path: Path, raised_by: str) -> None:
+    raising = '(rule "up" (severity error) (constraint hole_to_hole (min 0.5mm)))\n' if raised_by == "rule" else ""
+    pcb = _project(tmp_path, {"hole_to_hole": "error"} if raised_by == "project" else {},
+                   rules=f'(version 1)\n{raising}(rule "r" (severity ignore) (constraint hole_to_hole (min 0.5mm)))')
+    assert drc_compare.checks_off(pcb) == ['hole_to_hole (ignore, rule "r" of the .kicad_dru)']
+
+
+def test_the_confirm_of_another_track_edit_names_nothing(short: Path) -> None:
+    _off(short, {"solder_mask_bridge": "ignore"})
+    proposal = track_edit.propose_track_window_clear(short, [{**_edit.WINDOW, "expected": 2}])
+    done = track_edit.confirm_track_edit(short, proposal["revision_token"])
+    assert done["status"] == "edited" and "checks_off" not in done, done
+
+
+def test_the_outline_confirm_of_no_board_is_refused_not_raised(tmp_path: Path) -> None:
+    assert board_outline.confirm_board_outline("", "no-token")["status"] == "error"

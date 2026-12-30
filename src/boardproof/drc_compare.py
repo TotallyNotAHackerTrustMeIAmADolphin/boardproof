@@ -113,7 +113,7 @@ def checks_off(pcb: str | Path, kinds: Collection[str] | None = None, *, warning
                 hidden = _FAB_CHECKS.get(check)
                 wanted = (severity == "ignore" or errors_only) if not hidden else any(
                     c not in unaffected and (severity == "ignore" or (errors_only and c not in judged))
-                    and (warnings or c in judged or muted_checks.KICAD_DEFAULTS[c] == "error") for c in hidden)
+                    and (warnings or c in judged or not _only_warnings(board, c)) for c in hidden)
             else:
                 wanted = check in rules and (severity == "ignore" or errors_only or lowered)
             if wanted:
