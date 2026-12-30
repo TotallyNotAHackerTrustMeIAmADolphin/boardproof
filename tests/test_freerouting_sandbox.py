@@ -28,6 +28,7 @@ import pytest
 
 from boardproof import rung_backends
 from boardproof.toolsets import routing as routing_toolset
+from tests._fixture_copy import copy_files
 from tests.test_pcbnew_specctra import _GOOD, _fake_freerouting, _session, _tools, needs_kicad_python
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -56,8 +57,7 @@ def board_dir(tmp_path_factory) -> Path:
     """A copy of ``FIXTURE``'s project: the export never runs on ``tests/fixtures/`` itself
     (kicad-tools 0.24.0's exporter wrote a sidecar beside the board; build ticket 71)."""
     proj = tmp_path_factory.mktemp("proj")
-    for sibling in FIXTURE.parent.glob(f"{FIXTURE.stem}.*"):
-        shutil.copy(sibling, proj / sibling.name)
+    copy_files(FIXTURE.parent, proj, f"{FIXTURE.stem}.*", shutil.copy)
     return proj
 
 

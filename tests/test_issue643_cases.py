@@ -13,6 +13,8 @@ import pytest
 from boardproof import kicad_cli
 from boardproof.verify_board import pin_baseline_file, verify_board
 
+from tests._fixture_copy import copy_files
+
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "tests" / "fixtures" / "issue643_cases"
 DOC = ROOT / "docs" / "research-issue34-comparison.md"
@@ -48,8 +50,7 @@ def _sums() -> dict[str, str]:
 
 def _copy(folder: Path, case: str, *, judge: bool = False) -> Path:
     folder.mkdir()
-    for source in (CASES / "judge" / case if judge else CASES / case).iterdir():
-        shutil.copyfile(source, folder / source.name)
+    copy_files(CASES / "judge" / case if judge else CASES / case, folder, copy_function=shutil.copyfile)
     board = folder / f"{case}.kicad_pcb"
     shutil.copyfile(CASES / case / board.name, board)
     return board

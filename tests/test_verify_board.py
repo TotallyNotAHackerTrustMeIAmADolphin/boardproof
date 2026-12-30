@@ -12,7 +12,6 @@ from re-deriving them with the code under test.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -23,6 +22,7 @@ from mcp.client.client import Client
 from boardproof import kicad_cli
 from boardproof.server import build_server
 from boardproof.verify_board import snapshot_rules, verify_board
+from tests._fixture_copy import copy_files, copy_fixture
 from tests.test_report_nets import _board
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -201,9 +201,7 @@ def test_a_check_silently_added_to_ignored_checks_is_incomplete() -> None:
 
 def test_a_dru_severity_ignore_rule_added_after_pinning_is_incomplete(tmp_path: Path) -> None:
     """kicad-cli reports nothing about a `.kicad_dru` ``(severity ignore)`` rule."""
-    for source in GOLDEN_PCB.parent.iterdir():
-        if source.is_file():
-            shutil.copy2(source, tmp_path / source.name)
+    copy_files(GOLDEN_PCB.parent, tmp_path)
     board = tmp_path / GOLDEN_PCB.name
     baseline = snapshot_rules(board, drc=_FakeDrc(_report()))
 
@@ -336,9 +334,7 @@ def test_unconnected_entries_with_unparseable_nets_stay_distinct_and_are_flagged
 
 
 def test_a_multiline_dru_severity_clause_is_detected(tmp_path: Path) -> None:
-    for source in GOLDEN_PCB.parent.iterdir():
-        if source.is_file():
-            shutil.copy2(source, tmp_path / source.name)
+    copy_files(GOLDEN_PCB.parent, tmp_path)
     board = tmp_path / GOLDEN_PCB.name
     baseline = snapshot_rules(board, drc=_FakeDrc(_report()))
     (tmp_path / "golden_attiny1616_board.kicad_dru").write_text(
@@ -383,10 +379,25 @@ def test_kicad_cli_non_zero_exit_is_an_error_even_when_a_report_file_exists(monk
 
 
 def _write_board_dir(tmp_path: Path) -> Path:
-    for source in GOLDEN_PCB.parent.iterdir():
-        if source.is_file():
-            shutil.copy2(source, tmp_path / source.name)
+    copy_files(GOLDEN_PCB.parent, tmp_path)
     return tmp_path / GOLDEN_PCB.name
+
+
+def test_a_lock_in_the_shared_fixture_does_not_reach_the_copy(tmp_path: Path, monkeypatch) -> None:
+    """Issue 817: kicad-cli open on the golden board on another worker leaves its lock beside it."""
+    source = copy_fixture(GOLDEN_PCB.parent, tmp_path / "source")
+    lock = f"~{GOLDEN_PCB.with_suffix('.kicad_pro').name}.lck"
+    (source / lock).write_bytes(b"{}")
+    monkeypatch.setitem(globals(), "GOLDEN_PCB", source / GOLDEN_PCB.name)
+    (tmp_path / "copy").mkdir()
+
+    board = _write_board_dir(tmp_path / "copy")
+
+    assert board.is_file()
+    assert sorted(p.name for p in board.parent.iterdir()) == sorted(
+        p.name for p in source.iterdir() if p.is_file() and p.name != lock)
+    copy_files(source, tmp_path / "copy" / "one", "*.kicad_pro*")  # a pattern that matches the lock too
+    assert [p.name for p in (tmp_path / "copy" / "one").iterdir()] == [GOLDEN_PCB.with_suffix(".kicad_pro").name]
 
 
 def test_an_excluded_error_reported_with_severity_exclusion_still_fails() -> None:
