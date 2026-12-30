@@ -19,6 +19,8 @@ yet.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import glob
 import json
 import os
@@ -27,7 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from boardproof import rule_files
@@ -49,6 +51,37 @@ PRL_SENTENCE = (
 
 class KicadCliError(RuntimeError):
     """Raised when kicad-cli can't be found, or exits nonzero."""
+
+
+class SheetsNotWholeError(KicadCliError):
+    """A sheet of the project is missing or cannot be read, so kicad-cli was not run (issue 821)."""
+
+
+_NO_FILE_IS_WHOLE = contextvars.ContextVar("boardproof_sheets_without_file", default=False)
+
+
+@contextlib.contextmanager
+def sheets_without_file_tolerated() -> Iterator[None]:
+    """For a before-and-after comparison only, never an answer: a sheet symbol whose file does not exist holds no
+    part to lose. A sheet that is there and cannot be read is still refused. Its callers are frozen in
+    tests/test_whole_sheets.py."""
+    token = _NO_FILE_IS_WHOLE.set(True)
+    try:
+        yield
+    finally:
+        _NO_FILE_IS_WHOLE.reset(token)
+
+
+def require_whole_sheets(sch_path: str | Path) -> None:
+    """Raise ``SheetsNotWholeError`` when kicad-cli would leave a sheet of the project of ``sch_path`` out of its
+    answer: it does so with exit 0 (issue 821, ``whole_sheets``)."""
+    from boardproof import whole_sheets  # it uses modules that import this one
+
+    why = whole_sheets.problem(sch_path, without_file_is_whole=_NO_FILE_IS_WHOLE.get())
+    if why:
+        raise SheetsNotWholeError(
+            f"sheets not whole: kicad-cli was not run, because it leaves out a sheet it cannot read without saying so: {why}"
+        )
 
 
 def _version_sort_key(path: str) -> tuple:
@@ -113,6 +146,8 @@ MAX_TIMEOUT_SECONDS = 3600  # the largest per-run limit a verify_board caller ma
 
 def _run(args: list[str], timeout: float | None = None, *, config_home: Path | None = None) -> subprocess.CompletedProcess[str]:
     cli = find_kicad_cli()
+    if args[:2] == ["sch", "erc"] or args[:2] == ["sch", "export"]:  # every answer about a schematic; the input is last
+        require_whole_sheets(args[-1])
     limit = _TIMEOUT_SECONDS if timeout is None else timeout
     locks_before = _project_locks_present(args)
     try:

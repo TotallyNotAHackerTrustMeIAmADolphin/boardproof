@@ -211,9 +211,10 @@ class _Blocked(Exception):
 def _kicad_cli_export(sch_path: Path, out_path: Path) -> None:
     """Write the kicadsexpr netlist with kicad-cli only, under a timeout. No Python fallback
     extractor: it mislabels PWR_FLAG and no-connect pins."""
-    from boardproof.kicad_cli import ensure_kicad_cli_on_path
+    from boardproof.kicad_cli import ensure_kicad_cli_on_path, require_whole_sheets
 
     cli = ensure_kicad_cli_on_path()
+    require_whole_sheets(sch_path)  # this call does not pass kicad_cli._run
     # the real folder: kicad-cli sees the real current directory, and a path through a link gave (sheetfile "../link/x.kicad_sch")
     sch_path, out_path = Path(os.path.realpath(Path(sch_path).parent)) / Path(sch_path).name, Path(os.path.abspath(out_path))
     cmd = [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)]

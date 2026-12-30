@@ -1,0 +1,66 @@
+"""Are all sheets a project names there and readable? (issue 821)
+
+kicad-cli 10.0.9 leaves out a sheet it cannot find or load and exits 0: ERC then reports no finding of it and the
+netlist, BOM and pictures lack its parts. ``kicad_cli`` asks this question before every ``sch erc`` and
+``sch export``, so no caller reads kicad-cli's messages for it.
+
+The answer is the existing sheet tree's: ``sheet_tree.copy_as_kicad_reads`` walks it, refuses a file name KiCad may
+read as another and load-checks each sheet below the root. Added here: a sheet symbol without a file counts, and so do
+the further top-level sheets ``.kicad_pro`` names, which kicad-cli loads too (measured) and no tree reaches.
+Whatever cannot be decided is a problem.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from boardproof import sheet_tree, write_layer
+
+
+def problem(sheet: str | Path, *, without_file_is_whole: bool = False) -> str | None:
+    """Why kicad-cli would not read the whole project from ``sheet``, or None. ``without_file_is_whole`` accepts a
+    sheet symbol whose file does not exist or is not named: for a before-and-after comparison only, never an answer."""
+    sheet = Path(sheet)
+    try:
+        found = _below(sheet, without_file_is_whole)
+        if found:
+            return found
+        for top in _further_top_sheets(sheet):
+            found = _below(top, without_file_is_whole)
+            if found is None:  # the tree load-checks the sheets below a root, and this one is no root of the export
+                write_layer.parse_check(top, "sch", sub_sheets=False)
+            else:
+                return f"top-level sheet {top.name}: {found}"
+    except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
+        return f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+    return None
+
+
+def _below(sheet: Path, without_file_is_whole: bool) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="boardproof-whole-") as tmp:
+        try:
+            _copy, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp))
+        except sheet_tree.SheetsNotWhole as exc:
+            return str(exc)
+    # What is left of the tree's problems after that call is only the sheets without a file.
+    return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
+
+
+def _further_top_sheets(sheet: Path) -> list[Path]:
+    """The top-level sheets other than ``sheet`` that its project file names; raises when that cannot be read."""
+    project = sheet.with_suffix(".kicad_pro")
+    if not os.path.lexists(project):
+        return []
+    try:
+        tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
+        names = [str(entry["filename"]).replace("\\", "/") for entry in tops]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{project.name} cannot be read, so its top-level sheets are not known ({type(exc).__name__})") from exc
+    if odd := [n for n in names if not sheet_tree._read_as_written(n)]:  # noqa: SLF001 - the tree's own rule
+        raise ValueError(f"{project.name} names a top-level sheet KiCad may read as another file: {odd[0]!r}")
+    own = os.path.abspath(sheet)
+    paths = [os.path.normpath(os.path.join(os.path.dirname(own), name)) for name in names]
+    return [Path(p) for p in dict.fromkeys(paths) if p != own]
