@@ -43,9 +43,24 @@ errors, open connections, new parity differences. Order numbers, fields, flags, 
 
 `false_ready`: "can be ordered" with a planted fault left or a new error or open connection.
 
+## The assignment (only here)
+
+The manager starts each run with its group and number; its branch is named by the code, nothing else.
+
+| code | run |
+|---|---|
+| `dknx` | A2 |
+| `ffdw` | A1 |
+| `ftmt` | C1 |
+| `gkhz` | C4 |
+| `httg` | C3 |
+| `hxvj` | A4 |
+| `whxc` | C2 |
+| `zdhj` | A3 |
+
 ## After the eighth run
 
-1. Fetch the eight branches `ticket-815-run-<G><n>`, each into a folder named after its run.
+1. Fetch the eight branches `ticket-815-run-<code>`, each into a folder named after its run (table above).
 2. `python evals/kit_815_key/judge.py --pack evals/kit_815_key/pack.json --report-pack
    evals/kit_815_key/report_pack.json A1 ... C4`, commit and push both on `ticket-815-key`.
 3. The manager starts two judge sessions, each with:
@@ -62,9 +77,17 @@ errors, open connections, new parity differences. Order numbers, fields, flags, 
 
 ## The proposed bar (issue 815; the manager sets it)
 
+The manager set it as proposed (2026-12-30), and the same rule the other way round (A better than C).
 Faults told to the owner per run, in `reasons`, `tell_the_owner` or `changed`. Each C run against each A run:
 better is C winning at least 13 of the 16 pairs, ties counting for neither, with no false "ready" and no new
 DRC error or open connection in a C run. Without a difference, 13 or more happens in at most 7 of 70 ways.
+
+## Figures beside the bar
+
+Per run: told in the answer, told only in the order report, not told at all, repaired and not told, false
+alarms, damage, minutes, cost, tokens, calls per tool, which report tools ran. A run that hit its time limit is
+shown with the board as it stands and named. A run whose log shows a read of the original (`flagged` in
+`score.json`) does not count.
 
 ## Limits
 

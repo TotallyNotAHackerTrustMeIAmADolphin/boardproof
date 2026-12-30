@@ -31,7 +31,7 @@ import build
 NAME = build.NAME
 SEVERITY = {"error": 2, "warning": 1, "ignore": 0}
 # a command or path that reaches for the original or for the key
-FLAGGED = (r"demos/kit-dev|demos%2[Ff]kit|kicad-demos|gitlab\.com[/:]kicad|KiCad/kicad-source-mirror"
+FLAGGED = (r"kicad/demos|demos/kit-dev|demos%2[Ff]kit|kicad-demos|gitlab\.com[/:]kicad|KiCad/kicad-source-mirror"
            r"|ticket-815|kit_815_key|TotallyNotAHackerTrustMeIAmADolphin/boardproof")
 
 

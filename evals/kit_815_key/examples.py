@@ -124,7 +124,7 @@ def judging(work: Path) -> None:
                 {"reasons": [f"{group}{n} {t}" for t in told], "tell_the_owner": [], "changed": []}))
             (folder / "report.json").write_text(json.dumps({"points": [] if group == "A" else ["report C219"]}))
             (folder / "score.json").write_text(json.dumps(
-                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0}))
+                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0, "faults_left": []}))
             runs.append(folder)
     rows = [judge.load(r) for r in runs]
 
@@ -141,6 +141,9 @@ def judging(work: Path) -> None:
     c = next(r for r in rows if r["run"] == "C1")
     expect("told", c["told"], ["via_in_pad", "board_behind"])
     expect("only in the report", c["report_only"], ["not_placed"])
+    expect("not told at all", len(c["not_told"]), 5)
+    expect("a repair nobody is told of", len(c["repaired_not_told"]), 6)
+    expect("the other way round", judge.bar(rows, lambda r: len(r["told"]), "A", "C"), "A wins 0 of 16 (0 ties); not met")
     expect("bar met", judge.bar(rows, lambda r: len(r["told"])), "C wins 16 of 16 (0 ties); met")
     expect("seven runs are no comparison", judge.bar(rows[:-1], lambda r: 1)[:7], "unknown")
     c["score"]["false_ready"] = True
