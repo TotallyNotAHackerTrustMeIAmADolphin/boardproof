@@ -372,7 +372,7 @@ def test_decoupling_is_not_applicable_only_when_declared_and_uncontradicted(tmp_
         return poc._decoupling(pcb, None, "no IC")["state"]
 
     assert state() == "not_applicable"
-    assert state(shared=[{"net": "/A", "capacitors": ["C1"], "ics": ["U1"]}]) == "incomplete"
+    assert state(shared=[{"net": "/A", "capacitors": ["C1"], "ics": ["U1"]}]) == "warnings"  # the manager, issue 842: a declaration is a warning that names them
     assert state(skipped=[{"reference": "C1", "reason": "duplicate_reference"}]) == "incomplete"
     assert state(excluded=["KC1"]) == "warnings"
 
@@ -983,3 +983,207 @@ def test_the_bom_item_is_incomplete_when_the_parts_index_cannot_be_read(tmp_path
                         lambda *a, **k: {**real(*a, **k), "status": "incomplete", "ok": False, "reason": "1 part(s) not checked: no index"})
     item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
     assert item["state"] == "incomplete" and "1 part(s) not checked: no index" in item["reasons"] and "line_count" in item
+
+
+# --------------------------------------------------------------------------- the word on the order (issue 842)
+
+
+def _it(state: str, *reasons: str) -> dict:
+    return {"state": state, "reasons": list(reasons)}
+
+
+_GIVEN = poc.Said("no folder", kind="not_given")
+_NOTHING = "nothing found against it (no yes: see not_checked)"
+_SEE = "(no yes: see not_checked)"
+
+
+@pytest.mark.parametrize(("verdict", "items", "said"), [
+    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (INCOMPLETE)"),
+    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none)"),
+    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: open: board_gate"),
+    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: open: a, b, c"),
+    ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", poc.Said("x", kind="judge"), "it also raised")}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
+    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"no blocker found; judge the warnings of: w; not looked at: a {_SEE}"),
+    ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), "other")},
+     f"nothing found against ordering the bare board; for assembly, change needed: bom_fields {_SEE}"),
+    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change"))}, "not yet: change needed: order_files"),
+    ("FAIL", {"copper_to_edge": _it("findings", poc.Said("looser", kind="looser_edge"))},
+     "not yet: no verify_board PASS (FAIL); open: copper_to_edge (the project allows copper closer to the edge than the fab)"),
+])
+def test_the_word_on_the_order(verdict, items, said):
+    assert poc._order(items, verdict) == said
+
+
+def test_the_answer_says_the_order_first_and_has_no_note(tmp_path, stubbed):
+    result = _run(_project(tmp_path), tmp_path / "order")
+    assert next(iter(result)) == "order" and "note" not in result
+    assert result["order"].startswith("not yet: ") and "bom_fields" in result["order"]
+    refused = _run(tmp_path / "none.kicad_pcb", tmp_path / "o2")
+    assert (refused["status"], refused["order"]) == ("refused", "not yet: the check did not run")
+
+
+def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypatch):
+    good = mf.export_manufacturing_package
+    monkeypatch.setattr(mf, "export_manufacturing_package",
+                        lambda *a, **k: {**good(*a, **k), "parts_without_part_number": ["R1"], "lcsc_overrides_unmatched": ["X9"]})
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.01))
+    order = _run(pcb, tmp_path / "order")["order"]
+    assert "change needed: order_files" in order and "for assembly, change needed: bom_fields" in order, order
+    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
+    not_looked = order.split("not looked at: ")[1]
+    assert not_looked == "order_files_match", order  # the root sheet states a revision, the board none
+
+
+@pytest.mark.parametrize("view_file", ["created", "changed"])
+def test_a_local_view_file_kicad_writes_during_the_run_is_no_change_of_the_project(tmp_path, monkeypatch, stubbed, view_file):
+    pcb = _project(tmp_path)
+    prl = pcb.with_suffix(".kicad_prl")
+    prl.unlink(missing_ok=True)
+    if view_file == "changed":
+        write_layer.save_project({}, prl)
+    good = mf.export_manufacturing_package
+
+    def export(*a, **k):
+        write_layer.save_project({"meta": {}}, prl)
+        return good(*a, **k)
+
+    monkeypatch.setattr(mf, "export_manufacturing_package", export)
+    first = _run(pcb, tmp_path / "o1")
+    second = _run(pcb, tmp_path / "o2")
+    assert "changed during the run" not in json.dumps(first)
+    assert (first["order"], first["states"]) == (second["order"], second["states"])
+    state = gate_state.GateState()
+    recorded = first[gate_state.GRADED_KEY]
+    assert recorded["project_sha"] == state.begin_grading(pcb).project_sha  # the gate field after it is not stale
+
+
+def test_a_view_file_that_goes_away_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed):
+    pcb = _project(tmp_path)
+    prl = pcb.with_suffix(".kicad_prl")
+    write_layer.save_project({}, prl)
+
+    def gone(*_a, **_k):
+        prl.unlink()
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", gone)
+    assert "changed during the run" in _run(pcb, tmp_path / "order")["items"]["board_gate"]["reasons"][0]
+
+
+def test_the_first_real_call_on_a_project_without_a_view_file_equals_the_second(tmp_path):
+    pcb = _project(tmp_path)
+    pcb.with_suffix(".kicad_prl").unlink(missing_ok=True)
+    first = _run(pcb, tmp_path / "o1")
+    assert pcb.with_suffix(".kicad_prl").is_file()  # the case: KiCad created it
+    second = _run(pcb, tmp_path / "o2")
+    assert (first["order"], first["states"]) == (second["order"], second["states"])
+
+
+@pytest.mark.parametrize(("unclassified", "power_nets"), [([], None), ([{"net": "/RAIL_A"}], None), ([], ["A"])])
+def test_decoupling_that_judged_nothing_stays_open(tmp_path, monkeypatch, unclassified, power_nets):
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": [], "capacitors": {}, "summary": {},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": unclassified,
+                                 "unrecognised_voltage_nets": [], "capacitors": []}}
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
+    item = poc._decoupling(tmp_path / "b.kicad_pcb", power_nets, None)
+    assert poc._order({"d": item}, "PASS") == "not yet: open: d"
+
+
+def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
+    for detail in (False, True):
+        assert next(iter(poc.tool_answer(result, detail=detail, project=pcb.parent))) == "order"
+
+
+@pytest.mark.parametrize("which", [".kicad_pro", ".kicad_dru"])
+def test_a_rules_file_edited_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed, which):
+    pcb = _project(tmp_path)
+
+    def edits(*_a, **_k):
+        if which == ".kicad_pro":
+            _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_clearance=0.01))
+        else:
+            write_layer.save_project({"x": 1}, pcb.with_suffix(which))
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", edits)
+    assert "changed during the run" in _run(pcb, tmp_path / "order")["items"]["board_gate"]["reasons"][0]
+
+
+def test_an_unused_given_position_is_a_change_needed(tmp_path, stubbed, monkeypatch):
+    good = mf.export_manufacturing_package
+    monkeypatch.setattr(mf, "export_manufacturing_package", lambda *a, **k: {**good(*a, **k), "position": {"unused_keys": ["X9"]}})
+    assert "change needed: order_files" in _run(_project(tmp_path), tmp_path / "order")["order"]
+
+
+def test_an_edge_rule_of_zero_says_that_the_project_allows_it(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.0))
+    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in _run(pcb, tmp_path / "order")["order"]
+
+
+@pytest.mark.parametrize(("board_rev", "sheet_rev", "said"), [
+    ("", "", "no blocker found; not looked at: r (no yes: see not_checked)"),
+    ("", "1.4", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+    ("1.5", "1.4", "not yet: open: r"),
+    ("1.4", "", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+])
+def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, said):
+    pcb = _project(tmp_path)
+    _title(pcb, board_rev)
+    _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
+    item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
+    assert poc._order({"r": item}, "PASS") == said, item
+
+
+@pytest.mark.parametrize(("skipped", "unrecognised", "state"), [([], [], "warnings"), (["C1"], [], "incomplete"), ([], ["VX"], "incomplete")])
+def test_a_declaration_over_unclassed_nets_is_a_warning_that_names_them(tmp_path, monkeypatch, skipped, unrecognised, state):
+    answer = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": skipped, "capacitors": {}, "summary": {},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [{"net": "/RAIL_A"}],
+                                 "unrecognised_voltage_nets": unrecognised, "capacitors": []}}
+    monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
+    item = poc._decoupling(tmp_path / "b.kicad_pcb", None, "tube amplifier")
+    assert item["state"] == state, item
+    if state == "warnings":
+        assert "/RAIL_A" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
+        assert poc._order({"d": item}, "PASS") == "no blocker found; judge the warnings of: d (no yes: see not_checked)"
+
+
+@pytest.mark.parametrize(("declared", "gaps", "state"), [
+    ("pin in paste", ["nothing_checked"], "warnings"),
+    (None, ["nothing_checked"], "incomplete"),
+    ("pin in paste", ["nothing_checked", "unmeasured"], "incomplete"),
+])
+def test_a_declaration_settles_vias_in_pads_only_when_nothing_could_be_checked(tmp_path, monkeypatch, declared, gaps, state):
+    from boardproof import pad_vias
+
+    summary = {"coverage_gaps": gaps, "pads_not_judged": ["J1.1", "Q1.9"]}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
+    item = poc._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False, None, declared)
+    assert item["state"] == state, item
+    if state == "warnings":
+        assert "J1.1, Q1.9" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
+
+
+def test_the_call_takes_a_declaration_for_vias_in_pads(tmp_path, stubbed, monkeypatch):
+    from boardproof import pad_vias
+
+    answer = {"status": "incomplete", "summary": {"coverage_gaps": ["nothing_checked"]}, "findings": []}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: answer)
+    result = _run(_project(tmp_path), tmp_path / "order", not_applicable={"vias_in_pads": "looked at"})
+    assert result["states"]["vias_in_pads"] == "warnings", result
+
+
+def test_a_long_list_of_unjudged_pads_is_cut_with_its_count(tmp_path, monkeypatch):
+    from boardproof import pad_vias
+
+    summary = {"coverage_gaps": ["nothing_checked"], "pads_not_judged": [f"J{n}.1" for n in range(50)]}
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
+    reason = poc._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False, None, "looked")["reasons"][0]
+    assert reason.endswith("J19.1 and 30 more"), reason
