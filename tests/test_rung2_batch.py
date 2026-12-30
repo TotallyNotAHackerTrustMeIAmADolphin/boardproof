@@ -436,6 +436,130 @@ EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it w
     ("agent_runs/user_series.py", "run", "tempfile.mkdtemp"): (1, "a new folder for the run, outside the repository"),
     ("agent_runs/user_series.py", "run", "uuid.uuid4"): (1, "a random session id"),
 }
+# Ticket 815, kit_815_key/ (the comparison's key; not on main): reviewed entries, one for each site.
+EVALS_RAW_WRITES |= {
+    ('kit_815_key/examples.py', 'copy', 'write_text', "target / 'answer.json'"):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'judging', 'write_text', "folder / 'answer.json'"):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'judging', 'write_text', "folder / 'report.json'"):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'judging', 'write_text', "folder / 'score.json'"):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'judging.marks', 'write_text', 'path'):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'reports', 'write_text', "side / 'work' / run.REPORT"):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/examples.py', 'scored', 'write_text', 'transcript'):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/judge.py', 'main', 'write_text', 'path'):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+    ('kit_815_key/score.py', 'main', 'write_text', 'out'):
+        (1, "the kit's own record, pack or a file of the examples (no KiCad file)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_815_key/build.py', '<module>', 'asyncio.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', '<module>', 'logging.INFO'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', '<module>', 'logging.disable'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'build', 'mcp.Client'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'build', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'build', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'build.confirmed', 'shutil.rmtree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'kicad_cli', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'pad_place', 'math.cos'):
+        (2, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'pad_place', 'math.radians'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/build.py', 'pad_place', 'math.sin'):
+        (2, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'copy', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'copy', 'shutil.rmtree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'judging', 'shutil.rmtree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'main', 'logging.INFO'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'main', 'logging.disable'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'main', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'reports', 'run.REPORT'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'reports', 'run.read_reports'):
+        (3, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'reports', 'run.report_points'):
+        (3, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/examples.py', 'reports', 'shutil.rmtree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/judge.py', 'main', 'argparse.ArgumentParser'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/judge.py', 'main', 'argparse.RawDescriptionHelpFormatter'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'checks', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'checks', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'damage', 'math.dist'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'faults_left', 'math.dist'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'kicad_cli', 'subprocess.run'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'order_files', 'io.StringIO'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'order_files', 'zipfile.ZipFile'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'order_files', 'zipfile.is_zipfile'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'saved', 'shutil.copytree'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'score', 'shutil.copytree'):
+        (2, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'score', 'shutil.ignore_patterns'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'score', 'tempfile.TemporaryDirectory'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+    ('kit_815_key/score.py', 'score', 'zipfile.BadZipFile'):
+        (1, 'computes, parses arguments, reads, or is the copy or launch listed above'),
+}
+EVALS_COPIES |= {
+    ('kit_815_key/build.py', 'build', 'shutil.copytree', 'out'):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/examples.py', 'copy', 'shutil.copytree', 'target'):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/score.py', 'checks', 'shutil.copytree', 'copy'):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/score.py', 'saved', '--save-board', "'--save-board'"):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/score.py', 'saved', 'shutil.copytree', 'copy'):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/score.py', 'score', 'shutil.copytree', "scratch / 'final'"):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+    ('kit_815_key/score.py', 'score', 'shutil.copytree', "scratch / 'given'"):
+        (1, "copies KiCad's demo or a built project into a scratch folder, unchanged"),
+}
+EVALS_LAUNCHES |= {
+    ('kit_815_key/build.py', 'build', "argument 'upgrade'", 'upgrade'):
+        (2, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+    ('kit_815_key/build.py', 'kicad_cli', 'subprocess.run', "['kicad-cli', *map(str, args)] with cwd=cwd"):
+        (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+    ('kit_815_key/examples.py', 'main', 'subprocess.run', '<no key: work is bound by a Tuple>'):
+        (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+    ('kit_815_key/score.py', 'kicad_cli', 'subprocess.run', "['kicad-cli', *map(str, args)]"):
+        (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+    ('kit_815_key/score.py', 'saved', "argument '--save-board'", '--save-board'):
+        (1, "kicad-cli on a copy (exports and checks) or the key's own build.py"),
+}
+
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
