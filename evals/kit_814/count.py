@@ -16,7 +16,7 @@ from itertools import combinations
 from pathlib import Path
 
 BAR = 13
-COLUMNS = ("minutes", "cost_usd", "tokens_in", "tokens_out", "calls", "failed_calls", "trouble", "timed_out", "flagged")
+COLUMNS = ("wall_seconds", "minutes", "cost_usd", "tokens_in", "tokens_out", "calls", "failed_calls", "trouble", "timed_out", "flagged")
 SAME = ("kit_commit", "server_commit", "given_sha256", "model", "effort", "limit_s")
 
 

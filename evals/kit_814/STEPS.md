@@ -52,7 +52,8 @@ New session, `source_revision` `ticket-814`, `outcome_branch` `ticket-814-run-<n
 If `run.py` fails before the agent starts, or says `the agent did not start`, the run has not happened: post its
 last lines and start a new session. If it breaks after the agent ended, keep the container:
 `python3 evals/kit_814/run.py --group <G> --n <n> --evaluate-only` judges the kept files and starts no agent. If
-`meta.json` says `checked: false`, post a `QUESTION`: the checker failed, the project is kept.
+`meta.json` says `checked: false`, post a `QUESTION`: the checker failed, the project is kept, and after the repair
+the same `--evaluate-only` judges it.
 
 A run is thrown away only for a kit fault that shows in `meta.json` (`server_status`, `certificates_ok`,
 `checked`) or in the lines above, decided before anybody looks at its `check.json`, and named in the summary. A

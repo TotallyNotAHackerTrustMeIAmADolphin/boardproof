@@ -240,7 +240,8 @@ def main() -> int:
     if os.geteuid() != 0 or REPO.parent == Path("/"):
         sys.exit("kit: needs root and a checkout in a folder of its own")
     if args.evaluate_only:
-        if not (private / "transcript.jsonl").is_file() or (private / "out" / "meta.json").exists():
+        kept = private / "out" / "meta.json"
+        if not (private / "transcript.jsonl").is_file() or (kept.exists() and json.loads(kept.read_text()).get("checked")):
             sys.exit("kit: nothing kept that is left to evaluate")
         run_dir = Path((private / "run_dir.txt").read_text(encoding="utf-8"))
         meta = json.loads((private / "started.json").read_text(encoding="utf-8")) | {"evaluated_again": True}
@@ -313,7 +314,8 @@ def finish(private: Path, run_dir: Path, meta: dict) -> int:
     meta |= {key: seen[key] for key in ("server_status", "flagged", "calls", "failed_calls", "trouble")}
     meta |= seen["result"] or {"minutes": None, "cost_usd": None, "tokens_in": None, "tokens_out": None}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    shutil.move(run_dir, private / "agent")  # out of the next trial's sight
+    if meta["probe"] or meta["checked"]:
+        shutil.move(run_dir, private / "agent")  # out of the next trial's sight
     print(json.dumps(meta))
     print(f"kit: result in {out}")
     return 0

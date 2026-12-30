@@ -18,7 +18,8 @@ import sys
 from pathlib import Path
 
 TOOL_WORDS = re.compile(r"mcp__\w+|boardproof(:[\w-]+)?|verify_board|\b(load|list|unload)_toolsets?\b|toolsets?|"
-                        r"\b(propose|confirm)_\w+|kicad-(pcb|schematic|verification|sourcing|manufacture|route-finishing)",
+                        r"\b(propose|confirm)_\w+|kicad-(pcb|schematic|verification|sourcing|manufacture|route-finishing)|"
+                        r"\bMCP( server)?\b|\bplugin\b|\bskills?\b|\bkrt\b|\bwrite layer\b",
                         re.IGNORECASE)
 
 

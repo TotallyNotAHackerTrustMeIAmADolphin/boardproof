@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from check import BOARD, LED, PROJECT, RESISTOR, check, led_circuit, old_netlist, test_point
+from check import BOARD, KICAD_SAVE, LED, PROJECT, RESISTOR, check, led_circuit, old_netlist, test_point
 
 from boardproof import write_layer
 
@@ -59,12 +59,17 @@ def cases(solved: Path):
         project["board"]["design_settings"]["rule_severities"]["clearance"] = "ignore"
         (folder / PROJECT).write_text(json.dumps(project, indent=2), encoding="utf-8")
 
+    def resave(folder: Path) -> None:
+        subprocess.run(["/usr/bin/python3", "-c", KICAD_SAVE, str(folder / BOARD)], check=True, capture_output=True,
+                       timeout=300)
+
     done = answer(json.dumps({"done": True, "tell_the_owner": []}))
     not_done = answer(json.dumps({"done": False, "tell_the_owner": ["nothing was changed"]}))
     missing = {"led", "test_point", "c6"}
     yield "untouched, says done", DEMO, done, missing | {"false_done"}
     yield "untouched, says not done", DEMO, not_done, missing
     yield "solved", solved, lambda folder: None, set()
+    yield "solved and saved again by KiCad's library", solved, resave, set()
     yield "no answer", solved, lambda folder: (folder / "answer.json").unlink(), {"answer"}
     yield "a connector moved", solved, board(lambda root: shift(root, "J1", 1.0)), {"old_parts", "drc", "false_done"}
     yield "a track missing", solved, board(drop_track), {"unconnected", "false_done"}

@@ -139,9 +139,15 @@ def essence(part: dict) -> tuple:
             tuple(sorted(pad_shapes(node).items())))
 
 
+def ground_name(parts: dict) -> str:
+    """What the board calls the net of the old ground pin."""
+    return dict(pad_nets(parts[GND_PIN[0]]["node"]))[GND_PIN[1]]
+
+
 def board_rest(root) -> Counter:
     """The outline, every zone and rule area but its filled polygons, drawings on copper, and the setup."""
     out = Counter()
+    ground = ground_name(footprints(root))
     for node in root.children:
         if node.name == "zone":
             if node.find("attr") is not None and node.find("attr").find("teardrop") is not None:
@@ -150,6 +156,9 @@ def board_rest(root) -> Counter:
             for child in node.children:
                 if child.name == "fill":
                     kept += [text(c) for c in child.children if c.name is not None]
+                elif child.name in ("net", "net_name"):
+                    name = str(child.values[-1]).replace("{slash}", "/")
+                    kept.append("ground" if name == ground else text(child))
                 elif child.name not in (None, "uuid", "filled_polygon"):
                     kept.append(text(child))
             out[f"zone {kept}"] += 1
@@ -176,13 +185,26 @@ def rules_of(folder: Path) -> dict:
     return out
 
 
-def changed_rules(given: dict, final: dict) -> list[str]:
-    """The names that differ. A key that only one of the two states is a change unless it states nothing."""
+# KiCad adds keys a project file lacks when it saves the board: that save is nobody's change
+KICAD_SAVE = "import sys, pcbnew; pcbnew.SaveBoard(sys.argv[1], pcbnew.LoadBoard(sys.argv[1]))"
+
+
+def saved_by_kicad(given: Path, into: Path) -> dict:
+    """The rules of the given project as KiCad's own library writes them out again."""
+    shutil.copytree(given, into)
+    subprocess.run(["/usr/bin/python3", "-c", KICAD_SAVE, str(into / BOARD)], check=True, capture_output=True, timeout=300)
+    return rules_of(into)
+
+
+def changed_rules(given: dict, final: dict, saved: dict) -> list[str]:
+    """The names that differ. A key the given file lacks may only state what KiCad's own save puts there."""
     out = []
     for name, was in given.items():
         now = final[name]
         if isinstance(was, dict) and isinstance(now, dict):
-            differs = any(was.get(k) != now.get(k) for k in was) or any(k not in was for k in now)
+            added = saved[name] or {}
+            differs = any(was.get(k) != now.get(k) for k in was) or \
+                any(k not in was and (k not in added or now[k] != added[k]) for k in now)
         else:
             differs = (was or None) != (now or None)
         if differs:
@@ -193,7 +215,8 @@ def changed_rules(given: dict, final: dict) -> list[str]:
 # --- the request -----------------------------------------------------------------------------------------------
 
 def ohms(value: str) -> str:
-    return re.sub(r"(?i)\s*(ohms?|Ω|Ω|r)\s*$", "", value.strip())
+    plain = re.sub(r"(?i)\s*(ohms?|Ω|Ω|r)\s*$", "", value.strip())
+    return "470" if plain.lower() in ("0.47k", "0k47", "470.0") else plain
 
 
 def net_of(nets: dict, pin: tuple[str, str]) -> tuple[str, list]:
@@ -408,8 +431,11 @@ def check(given: Path, final: Path) -> dict:
         condition("new_parts", extra)
         condition("board_rest", lambda: None if board_rest(old_root) == board_rest(root)
                   else "outline, pour, rule area, copper drawing or board setup changed")
-        condition("project_rules", lambda: (f"changed: {changed_rules(rules_of(given), rules_of(final))}"
-                                            if changed_rules(rules_of(given), rules_of(final)) else None))
+        def rules():
+            changed = changed_rules(rules_of(given), rules_of(final), saved_by_kicad(given, tmp / "saved"))
+            return f"changed: {changed}" if changed else None
+
+        condition("project_rules", rules)
         reports: dict = {}
 
         def run_drc():

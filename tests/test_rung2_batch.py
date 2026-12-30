@@ -488,6 +488,10 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/check.py', 'resaved', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
+    ('kit_814/check.py', 'saved_by_kicad', 'shutil.copytree'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_814/check.py', 'saved_by_kicad', 'subprocess.run'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copy'):
         (2, 'see EVALS_COPIES'),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copytree'):
@@ -498,6 +502,8 @@ EVALS_REFERENCES |= {
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_814/examples.py', 'cases', 'shutil.copy'):
         (1, 'see EVALS_COPIES'),
+    ('kit_814/examples.py', 'cases.resave', 'subprocess.run'):
+        (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_814/examples.py', 'main', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),
     ('kit_814/examples.py', 'main', 'subprocess.DEVNULL'):
@@ -560,6 +566,8 @@ EVALS_REFERENCES |= {
 EVALS_COPIES |= {
     ('kit_814/check.py', 'resaved', 'shutil.copytree', 'into'):
         (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
+    ('kit_814/check.py', 'saved_by_kicad', 'shutil.copytree', 'into'):
+        (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copy', 'scratch / PROJECT'):
         (1, "copies the demo, a run's project or the kit's own files into a scratch or run folder"),
     ('kit_814/check.py', 'under_given_rules', 'shutil.copy', 'scratch / RULES'):
@@ -596,7 +604,11 @@ EVALS_LAUNCHES |= {
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
     ('kit_814/check.py', 'resaved', "argument 'upgrade'", 'upgrade'):
         (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
-    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: solved is used as Subscript on line 120>'):
+    ('kit_814/check.py', 'saved_by_kicad', 'subprocess.run', '<no key: BOARD is bound by a Tuple>'):
+        (1, 'kicad-cli resaves, checks or exports from scratch copies of the two projects'),
+    ('kit_814/examples.py', 'cases.resave', 'subprocess.run', "['/usr/bin/python3', '-c', KICAD_SAVE, str(folder / BOARD)]"):
+        (1, 'solve.py builds a solution in a scratch folder'),
+    ('kit_814/examples.py', 'main', 'subprocess.Popen', '<no key: solved is used as Subscript on line 125>'):
         (1, 'solve.py builds a solution in a scratch folder'),
     ('kit_814/run.py', 'finish', 'subprocess.run', '<no key: keyword env= is not a reviewed launch keyword>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
