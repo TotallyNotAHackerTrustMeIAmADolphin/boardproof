@@ -157,10 +157,10 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
                    f'Date on the board: {e(facts["date"] or "(none stated)")}</p>')
     out.append(f'<p>Report written: {e(when)}</p>')
     if not checked:
-        verdict = "Not run."
+        said_result = "Not run."
     else:
-        verdict = _VERDICTS.get(content.verdict or "", f"{content.verdict or 'Not run or failed'}. This is no pass.")
-    out.append(f'<h2>Result of the main check</h2><p>{e(verdict)}</p>')
+        said_result = _VERDICTS.get(content.verdict or "", f"{content.verdict or 'Not run or failed'}. This is no pass.")
+    out.append(f'<h2>Result of the main check</h2><p>{e(said_result)}</p>')
     for notice in content.notices:
         out.append(f'<p class="first">{e(notice)}</p>')
     if content.problems:

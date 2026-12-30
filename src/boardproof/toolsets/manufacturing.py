@@ -229,7 +229,7 @@ def _export_manufacturing_package(
                 f"The checks did not finish: {checked.stopped}. Finished: {', '.join(checked.finished) or 'none'}. Not finished: "
                 f"{', '.join(checked.unfinished)}. Ask your assistant to run the checks before an order, which have no such "
                 "limit, and open the report that this run writes.")
-            said["checks_not_finished"] = content.first
+            said["checks_incomplete"] = content.first
     files = [result[key] for key in ("gerbers", "bom", "placement") if result.get(key)]
     written = _report(pcb_path, output_dir, board_sha, files, content, [schematic_path])
     result = {**result, **said}
@@ -518,7 +518,7 @@ def build(mcp: MCPServer) -> list[str]:
             "After the files it runs the checks of run_pre_order_check on them and on the board (tell_the_owner in the answer: "
             "pass on every entry; no finding stops the export or changes its status) and writes boardproof_report.html beside "
             "the files, a page for the owner: report names it: tell the owner to open it. The checks end after 5 minutes; "
-            "then checks_not_finished says which did not run, and run_pre_order_check runs them all. run_checks=false skips "
+            "then checks_incomplete names what did not run; run_pre_order_check has no such limit. run_checks=false skips "
             "them, and the page says that nothing was checked. "
             "check_report=true takes no other option, leaves the folder as it is and says whether that page is for this board file and these order files: "
             "matches, does_not_match or incomplete, by file name; matches is no statement about the board. "

@@ -5,6 +5,7 @@ reaches = [
     "order_report.py | publish | os.fdopen",
     "order_report.py | publish | os.replace",
     "order_report.py | publish | shutil.copyfile",
+    "pre_order_check.py | _collected | shutil.copy2",
     "project_check.py | _copy_libraries | shutil.copyfile",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",

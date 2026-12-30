@@ -48,6 +48,30 @@ note = "Issue 213: reads a symbol library file (.kicad_sym), not a board or sche
 # Ticket 07: 18 sites; this scan finds 19 (os.open in rung_runner._append_line, below).
 
 [[raw_write]]
+file = "export_checks.py"
+function = "main"
+kind = "open"
+code = '''(folder / 'parts.jsonl').open('a', encoding='utf-8')'''
+kicad_file = false
+note = "Issue 810: the child's finished checks (JSON lines) in the parent's TemporaryDirectory; never a KiCad file."
+
+[[raw_write]]
+file = "export_checks.py"
+function = "run"
+kind = "open"
+code = '''(folder / 'errors.txt').open('wb')'''
+kicad_file = false
+note = "Issue 810: the child's output in the call's own TemporaryDirectory; never a KiCad file."
+
+[[raw_write]]
+file = "export_checks.py"
+function = "run"
+kind = "write_text"
+code = '''(folder / 'request.json').write_text(json.dumps(request, default=str), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 810: the child's request (JSON) in the call's own TemporaryDirectory; never a KiCad file."
+
+[[raw_write]]
 file = "order_report.py"
 function = "publish"
 kind = "os.fdopen"
@@ -692,6 +716,13 @@ note = "kicad_tools CLI writer, in place; the sheets are copied outside the proj
 # round 2). They put a file in place without writing it, so a changed target (shutil.copy(trial,
 # pcb_path)) could overwrite the caller's board from a read-only path; the reach lists key
 # commits by function only, and this list pins each call.
+
+[[commit]]
+file = "pre_order_check.py"
+function = "_collected"
+kind = "shutil.copy2"
+code = '''shutil.copy2(export[key], Path(scratch) / Path(export[key]).name)'''
+note = "Issue 810: copies the order files just exported INTO a TemporaryDirectory, to read them without the other files of the folder."
 
 [[commit]]
 file = "order_report.py"
@@ -1444,7 +1475,7 @@ reaches = ["sourcing/datasheet.py | _write_png_without_replacing | open"]
 
 [not_a_file_writer.export_manufacturing_package]
 reason = "Writes gerbers, drill, BOM and CPL exports, not KiCad source files (ticket 07). Issue 810: the tool also writes the owner's report (HTML) beside them."
-reaches = ["order_report.py | publish | os.fdopen", "order_report.py | publish | os.replace", "order_report.py | publish | shutil.copyfile", "toolsets/manufacturing.py | _bom_from_root | write_text", "toolsets/manufacturing.py | _cpl_from_board | write_text", "verify_board.py | _copy_project | shutil.copytree"]
+reaches = ["export_checks.py | run | open", "export_checks.py | run | write_text", "order_report.py | publish | os.fdopen", "order_report.py | publish | os.replace", "order_report.py | publish | shutil.copyfile", "toolsets/manufacturing.py | _bom_from_root | write_text", "toolsets/manufacturing.py | _cpl_from_board | write_text", "verify_board.py | _copy_project | shutil.copytree"]
 # Issue 320: the stale-fill refusal refills a scratch copy (verify_board.stored_fill_comparison); the board is never written.
 
 [not_a_file_writer.copilot_connect]

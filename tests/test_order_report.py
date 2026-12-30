@@ -172,7 +172,7 @@ def test_an_export_runs_the_checks_on_its_own_files_and_a_finding_does_not_stop_
     pcb, out = _project(tmp_path), tmp_path / "order"
     before = _tree(pcb.parent)
     result = mf._export_manufacturing_package(pcb, out)
-    assert result["status"] == "ok" and "checks_not_finished" not in result, result
+    assert result["status"] == "ok" and "checks_incomplete" not in result, result
     entries = result["tell_the_owner"]["entries"]
     page = _page(out)
     assert entries and all(html.escape(e) in page for e in entries)
@@ -187,7 +187,7 @@ def test_checks_over_the_time_limit_leave_the_files_and_say_so_first(tmp_path, m
     pcb, out = _project(tmp_path), tmp_path / "order"
     result = mf._export_manufacturing_package(pcb, out)
     assert result["status"] == "ok" and (out / "bom_jlcpcb.csv").is_file()
-    said = result["checks_not_finished"]
+    said = result["checks_incomplete"]
     assert "time limit" in said and "Main board check" in said.split("Not finished:")[1]
     first = re.search(r'<p class="first">(.*?)</p>', _page(out)).group(1)
     assert first == html.escape(said)
