@@ -116,7 +116,7 @@ class PowerValues:
                 row["other_values"] = dict(others.most_common(MAX_VALUES))
                 if len(others) > MAX_VALUES:
                     row["other_values_count"] = len(others)
-            # ``compared`` starts at this sheet; a root above it reads others, and it can leave further top-level sheets out
+            # ``compared`` starts at this sheet; a root above it reads others
             if sheets_read != compared:
                 row["sheets_read"] = sheets_read
             groups.setdefault(repr(row), row)["specs"].append(i)

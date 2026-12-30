@@ -2937,7 +2937,7 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             power = power_values.PowerValues(
                 path, before_uuids, [(i, s["text"], s.get("value")) for i, s in enumerate(specs) if s["kind"] == "power"],
-                lambda root, further: _compared(root, further, (), None)) if power_ids else None
+                lambda root, further: _compared(root, further, None)) if power_ids else None
             instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids, power=power,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
                                                   label_justify=label_justify, old_label_uuids=before_labels, proven=proven, notice=notice,
