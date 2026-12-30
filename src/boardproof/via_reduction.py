@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, copper_shorts, net_groups, rule_files, write_layer
+from boardproof import checkpoint, copper_shorts, drc_compare, net_groups, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -261,6 +261,7 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
     return {"results": results, "kept": kept, "baseline_verdict": baseline.get("verdict")}
 
 
+@drc_compare.names_checks_off(links=True, shorts=False)
 @checkpoint.reads_before_issue
 def propose_via_reduction(
     pcb_path: str | Path,
@@ -360,6 +361,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     return {"nets_changed": sorted(state["kept"])}
 
 
+@drc_compare.names_checks_off(links=True, shorts=False)
 def confirm_via_reduction(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new revision, reload it and verify before it is moved into place."""
     src = Path(pcb_path)

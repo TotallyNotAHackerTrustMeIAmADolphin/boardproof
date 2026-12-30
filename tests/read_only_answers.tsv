@@ -3,7 +3,7 @@ check_bom_against_lcsc	ok or a list	nothing: partial, no_results and sheet_probl
 check_changed_copper	no findings on the changed items	nothing: says it is a pre-check of the changed items; own geometry, no severity is read	code
 check_connectivity	status ok, empty lists	nothing: a narrow check that says it is no ERC; no severity applies	tool text
 check_decoupling_placement	none_found or all_checked_within_bound	nothing: coverage fields and skipped rows	tool text
-check_fab_rules	matches or meets_fab_floor true	a DRC check the project ignores or lowers is not named (follow-up)	tool text
+check_fab_rules	matches or meets_fab_floor true	nothing: checks_off names the ignored or lowered DRC check of each compared value	code
 check_footprint_silk	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
 check_ground_copper_paths	measured or all_checked_paths_ok	nothing: incomplete rows and reasons	tool text
 check_net_voltage_limits	none_found or equal	nothing: unreadable or unmatched items make it incomplete or are listed	tool text
@@ -57,65 +57,65 @@ list_part_filters	ok or a list	nothing: partial, no_results and sheet_problems	t
 list_sourcing_providers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 lookup_jlcpcb_part_tiers	ok or a list	nothing: partial, no_results and sheet_problems	tool text
 pcb_check_collisions	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
-pcb_check_manufacturability	matches or meets_fab_floor true	a DRC check the project ignores or lowers is not named (follow-up)	tool text
+pcb_check_manufacturability	matches or meets_fab_floor true	nothing: each board's checks_off names the ignored or lowered DRC check of each compared value	code
 pcb_check_placement	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
 pcb_get_design_rules	rules listed	nothing: no verdict word	tool text
 pcb_run_drc	status complete, violation_count 0	nothing: lowered_checks, off_by_default, excluded counts, shorts_not_ruled_out (782)	measured
 pcb_validate_proposed_placements	passed true or no collision	nothing: own geometry; not_applied, not_checked, rule_dependent	tool text
 project_open	data or a picture	nothing: no verdict word	tool text
-propose_add_or_merge_zones	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_add_or_merge_zones	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_adopt_parts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_apply_revision	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_assembly_variants	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_autoplacement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_board_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_board_outline	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_board_courtyard_rewrite	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_board_outline	proposed: the DRC before and after shows nothing new	nothing: refuses with invalid_outline ignored	code
 propose_board_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_board_texts	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_board_title_block	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_bundle_pitch	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_connector_pin_labels	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_courtyard_rewrite	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_dangling_copper_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_board_texts	proposed or nothing to do	nothing: checks_off names every check the project ignores	code
+propose_board_title_block	proposed: the DRC before and after shows nothing new	nothing: checks_off names every check the project ignores	code
+propose_bundle_pitch	proposed or nothing to do	nothing: judges only open links and refuses an ignored unconnected_items	code
+propose_connector_pin_labels	proposed: the DRC before and after shows nothing new	nothing: checks_off names every check the project ignores	code
+propose_courtyard_rewrite	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_dangling_copper_removal	proposed or nothing to do	nothing: refuses an ignored dangling check or unconnected_items	code
 propose_decoupling_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_fab_rules	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_guided_route	proposed	a DRC report without ignored_checks counts as none ignored (follow-up 784); else an ignored check is set to warning on a scratch copy, a rule with severity ignore refuses, silk and footprint checks that copper cannot change are exempt	code
+propose_guided_route	proposed	nothing: sets an ignored check to warning on a scratch copy and refuses a report without ignored_checks or a rule of severity ignore	code
 propose_input_preparation	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_jog_straightening	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_keepouts_and_slots	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_jog_straightening	proposed or nothing to do	nothing: refuses an ignored check the change could break; checks_off names a .kicad_dru rule that hides one	code
+propose_keepouts_and_slots	proposed or nothing to do	nothing: checks_off names an ignored outline, edge clearance or keepout check	code
 propose_label_stubs	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_library_footprint_update	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_library_footprint_update	proposed or nothing to do	nothing: judges only open links and refuses an ignored unconnected_items; the violation counts it shows are not judged and leave ignored checks out	code
 propose_library_model_paths	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_library_pad_sizes	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_library_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_move_region	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_orphan_footprint_removal	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_pad_stitching_vias	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_passive_placement	proposed or nothing_to_do	an ignored check outside placement_drc_gate.HARD_CHECKS is not named (follow-up 784); else not_moved, coverage_gaps, not_checked, connections incomplete	code
+propose_pad_stitching_vias	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning) and an ignored via_dangling	code
+propose_passive_placement	proposed or nothing_to_do	nothing: checks_off names every check the project ignores	code
 propose_placement_optimization	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_pour_step	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_reference_text_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_rename_project	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_pour_step	proposed: the DRC before and after shows nothing new	nothing: checks_off names every check the project ignores	code
+propose_reference_text_placement	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning) and an ignored silk check	code
+propose_rename_project	proposed: the DRC before and after shows nothing new	nothing: checks_off names every check the project ignores	code
 propose_rename_property	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_route_with_freerouting	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_route_with_retry	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_schematic_import	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_schematic_import	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_silk_trim	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 propose_silkscreen_minimums	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_stitching_vias	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_testpoint_placement	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_stitching_vias	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_testpoint_placement	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_thermal_via_pads	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_track_cleanup	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_track_cleanup	proposed: the DRC before and after shows nothing new	nothing: checks_off names an ignored track_dangling	code
 propose_track_end_moves	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_track_end_snaps	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_track_widening	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
-propose_track_width_edits	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
+propose_track_end_snaps	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_track_widening	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_track_width_edits	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_track_window_clear	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_via_edits	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_via_fill_moves	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_via_grid	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_via_reduction	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
-propose_zone_outline_edits	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
+propose_via_edits	proposed or nothing to do	nothing: judges only open links and refuses an ignored unconnected_items	code
+propose_via_fill_moves	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning) and an ignored via_dangling	code
+propose_via_grid	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning) and an ignored via_dangling	code
+propose_via_reduction	proposed or nothing to do	nothing: checks_off names a switched-off error check (ignore or warning)	code
+propose_zone_outline_edits	proposed: the DRC before and after shows nothing new	nothing: checks_off names a switched-off error check (ignore or warning)	code
 propose_zone_refill	proposed or nothing to do	not examined: a proposal, the confirm writes (follow-up)	not read
 query_board_window	listed	nothing: no verdict word	tool text
 render_board_diagnostic	data or a picture	nothing: no verdict word	tool text

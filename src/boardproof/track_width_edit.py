@@ -294,6 +294,7 @@ def _prove(src: Path, plan: dict, rows: list[dict], fill: Any) -> dict:
         return {"cut_fills": cut, "cut_off": net_groups.opened(*links), "necks": _necks(*paths, narrowed), "refill_needed": has_zones}
 
 
+@drc_compare.names_checks_off(judged=_COPPER_KINDS)
 @checkpoint.reads_before_issue
 def propose_track_width_edits(pcb_path: str | Path, edits: list[dict], output_dir: str | Path | None = None, *, fill: Any = None) -> dict:
     """Dry run: each edit ``{width_mm, uuids}`` or ``{width_mm, net, layer, x_min, y_min, x_max, y_max, expected}`` sets a width. Writes nothing."""

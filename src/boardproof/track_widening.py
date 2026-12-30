@@ -217,6 +217,7 @@ def _rule_names(row: dict) -> list[str]:
     return sorted({c["source"] for c in row.get("candidates") or [] if c["source"].startswith("custom rule")}) or [row.get("reason") or "unknown"]
 
 
+@drc_compare.names_checks_off()
 @checkpoint.reads_before_issue
 def propose_track_widening(pcb_path: str | Path, nets: list[str], target_width_mm: float, step_mm: float = 0.05,
                            output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
@@ -304,6 +305,7 @@ def _verify(src: Path, drc: Any, tmp: Path, state: dict) -> dict:
     return {"segments_widened": len(uuids), "gate": "not_a_gate"}
 
 
+@drc_compare.names_checks_off()
 def confirm_track_widening(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
     """Apply a propose_track_widening proposal onto a new revision, verified before it is moved into place."""
     src = Path(pcb_path)

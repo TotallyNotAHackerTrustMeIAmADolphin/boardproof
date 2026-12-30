@@ -530,6 +530,10 @@ def compare_to_profile(
         "board_rules_status": board.get("status"),
         "board_rules_warnings": board.get("warnings", []),
     }
+    from boardproof import drc_compare  # imports the write layer's users
+
+    if off := drc_compare.fab_checks_off(pcb_path, [f["rule"] for f in findings if f["verdict"] not in ("not_published_by_fab", "not_compared")]):
+        result["checks_off"] = off
     if status != "complete":
         reasons = []
         if unspecified:
