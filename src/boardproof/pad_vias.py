@@ -621,9 +621,12 @@ def check_vias_in_pads(
     if unknown_patterns:
         gaps["unknown_patterns"] += len(unknown_patterns)
     status = ("findings" if open_findings else "incomplete" if gaps else "findings_accepted" if findings else "none_found")
+    # nothing at all that could be an SMD pad: not one that was read, not one whose copper could not be (issue 842)
+    no_smd = {} if board["pieces"] or board["unread_copper"] or unmeasured else {"no_smd_pad": True}
     return {
         "status": status,
         "summary": {
+            **no_smd,
             "smd_pads_checked": len(pieces) - unopened, "copper_without_an_opening": unopened, "pads_with_holes": len(rows), "findings": len(open_findings),
             "accepted": len(findings) - len(open_findings), "holes_marked_filled_or_capped": marked_total,
             "coverage_complete": not gaps, "coverage_gaps": sorted(gaps),

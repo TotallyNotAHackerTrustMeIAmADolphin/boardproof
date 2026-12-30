@@ -60,7 +60,7 @@ def capped(name: str, items: list, detail: bool, kind_key: str | None = "kind") 
 # Characters of the answer as indented JSON. Claude Code refuses an MCP result over 25,000 tokens by default and moves a
 # text result over 50,000 characters to a file (its MCP documentation); 40,000 is under both at 1.6 characters a token or more.
 ANSWER_LIMIT = 40_000
-NEVER_CUT = frozenset({"verdict", "incomplete_reasons", "reasons", "status", "states", "state", "counts", "truncated", "full_lists", "tell_the_owner"})
+NEVER_CUT = frozenset({"verdict", "incomplete_reasons", "reasons", "status", "states", "state", "counts", "truncated", "full_lists", "tell_the_owner", "order"})
 CUT_KEY = "cut_by_size_limit"  # in every section the size guard cut: what, and what the rest of the section describes
 CUT_NOTE = "the other counts and flags of this section describe it before the size limit"
 _COMPLETENESS = ("all_listed", "returned", "truncated")  # they speak of a list as it was before the cut: absent beside one

@@ -983,3 +983,100 @@ def test_the_bom_item_is_incomplete_when_the_parts_index_cannot_be_read(tmp_path
                         lambda *a, **k: {**real(*a, **k), "status": "incomplete", "ok": False, "reason": "1 part(s) not checked: no index"})
     item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
     assert item["state"] == "incomplete" and "1 part(s) not checked: no index" in item["reasons"] and "line_count" in item
+
+
+# --------------------------------------------------------------------------- the word on the order (issue 842)
+
+
+def _it(state: str, *reasons: str) -> dict:
+    return {"state": state, "reasons": list(reasons)}
+
+
+_GIVEN = poc.Said("no folder", kind="not_given")
+_NOTHING = "nothing found against it (this is no yes; not_checked lists what nobody looked at)"
+
+
+@pytest.mark.parametrize(("verdict", "items", "said"), [
+    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (INCOMPLETE)"),
+    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none)"),
+    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: open: board_gate"),
+    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: open: a, b, c"),
+    ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
+    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
+    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"{_NOTHING}; judge the warnings of: w; not looked at: a"),
+    ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), "other")},
+     f"{_NOTHING}; change needed for assembly: bom_fields"),
+    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change"))}, "not yet: change needed: order_files"),
+    ("FAIL", {"copper_to_edge": _it("findings", poc.Said("looser", kind="looser_edge"))},
+     "not yet: no verify_board PASS (FAIL); open: copper_to_edge (the project allows copper closer to the edge than the fab)"),
+])
+def test_the_word_on_the_order(verdict, items, said):
+    assert poc._order(items, verdict) == said
+
+
+def test_the_answer_says_the_order_first_and_has_no_note(tmp_path, stubbed):
+    result = _run(_project(tmp_path), tmp_path / "order")
+    assert next(iter(result)) == "order" and "note" not in result
+    assert result["order"].startswith("not yet: ") and "bom_fields" in result["order"]
+    refused = _run(tmp_path / "none.kicad_pcb", tmp_path / "o2")
+    assert (refused["status"], refused["order"]) == ("refused", "not yet: the check did not run")
+
+
+def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypatch):
+    good = mf.export_manufacturing_package
+    monkeypatch.setattr(mf, "export_manufacturing_package",
+                        lambda *a, **k: {**good(*a, **k), "parts_without_part_number": ["R1"], "lcsc_overrides_unmatched": ["X9"]})
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.01))
+    order = _run(pcb, tmp_path / "order")["order"]
+    assert "change needed: order_files" in order and "change needed for assembly: bom_fields" in order, order
+    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
+    not_looked = order.split("not looked at: ")[1]
+    assert "revision_marking" in not_looked and "order_files_match" in not_looked, order
+
+
+@pytest.mark.parametrize("view_file", ["created", "changed"])
+def test_a_local_view_file_kicad_writes_during_the_run_is_no_change_of_the_project(tmp_path, monkeypatch, stubbed, view_file):
+    pcb = _project(tmp_path)
+    prl = pcb.with_suffix(".kicad_prl")
+    prl.unlink(missing_ok=True)
+    if view_file == "changed":
+        prl.write_text("{}", encoding="utf-8")
+    good = mf.export_manufacturing_package
+
+    def export(*a, **k):
+        prl.write_text('{"meta": {}}', encoding="utf-8")
+        return good(*a, **k)
+
+    monkeypatch.setattr(mf, "export_manufacturing_package", export)
+    first = _run(pcb, tmp_path / "o1")
+    second = _run(pcb, tmp_path / "o2")
+    assert "changed during the run" not in json.dumps(first)
+    assert (first["order"], first["states"]) == (second["order"], second["states"])
+    state = gate_state.GateState()
+    recorded = first[gate_state.GRADED_KEY]
+    assert recorded["project_sha"] == state.begin_grading(pcb).project_sha  # the gate field after it is not stale
+
+
+def test_a_view_file_that_goes_away_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed):
+    pcb = _project(tmp_path)
+    prl = pcb.with_suffix(".kicad_prl")
+    prl.write_text("{}", encoding="utf-8")
+
+    def gone(*_a, **_k):
+        prl.unlink()
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", gone)
+    assert "changed during the run" in _run(pcb, tmp_path / "order")["items"]["board_gate"]["reasons"][0]
+
+
+def test_the_first_real_call_on_a_project_without_a_view_file_equals_the_second(tmp_path):
+    pcb = _project(tmp_path)
+    pcb.with_suffix(".kicad_prl").unlink(missing_ok=True)
+    first = _run(pcb, tmp_path / "o1")
+    assert pcb.with_suffix(".kicad_prl").is_file()  # the case: KiCad created it
+    second = _run(pcb, tmp_path / "o2")
+    assert (first["order"], first["states"]) == (second["order"], second["states"])
