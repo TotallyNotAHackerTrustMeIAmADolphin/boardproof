@@ -1,0 +1,32 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "D201 (1N4004) is reversed: pad 1 (cathode) is on GND and pad 2 (anode) is on Net-(D201-A), the input of VR201, so it conducts as soon as 9 V of the expected polarity is applied, shorting the supply and blowing F201 or overloading the adapter (turn D201 round in the schematic and on the board).",
+  "UART0 TX and RX are swapped at UART_EN201: pin 2 (/URXD0) faces U202 pin 11 (T1IN) and pin 4 (/UTXD0) faces U202 pin 12 (R1OUT), the opposite of UART1 and UART2, so UART0 cannot work with straight jumpers and two outputs drive each other (swap /URXD0 and /UTXD0 on UART_EN201 pins 2 and 4 and reroute).",
+  "C106 and C107, the load capacitors of the 8 MHz crystal Y101, are 10 nF (C1710) where picofarads are needed, so the oscillator is unlikely to start and JLCPCB would solder the wrong parts (choose C0G values from the load capacitance of your crystal, typically about 18 to 27 pF).",
+  "U205 is specified as PCA82C251, a 4.5 to 5.5 V CAN transceiver, but its VCC (pin 3) is on +3.3V (a 3.3 V part with the same pinout such as SN65HVD230 would fit the existing copper).",
+  "U202, U203 and U204 are specified as MAX202, a 5 V RS-232 driver, but their VCC (pin 16) is on +3.3V (MAX3232 has the same pinout and works at 3.3 V)."
+ ],
+ "tell_the_owner": [
+  "The files in project/order/ match the corrected design but must not be uploaded until the reasons above are dealt with, and they need exporting again after any change.",
+  "R105 was 2K in the schematic and 20K on the board; I took 20K as correct because with R104 (1K) a 2K resistor gives only about 2.2 V at U101's input when ABRT_SW101 is pressed, so confirm that this was the intent.",
+  "VR201 is named only LT1129_QPACK and its SENSE pin is tied to the output, so fit the fixed 3.3 V version (LT1129CQ-3.3), since the adjustable one would give about 3.75 V.",
+  "VR201 drops about 5.7 V from a 9 V input, so it dissipates about 0.57 W per 100 mA; check this against your load current.",
+  "R209 is 62 ohm and is the only resistor in the CAN termination path between CAN_H and CAN_L, where 120 ohm is usual, and RCAN201 and RCAN202 have no value.",
+  "J201 takes +9 V on pad 3 only (pads 1 and 2 are GND), so check with the data sheet or a meter that the centre contact of the jack you fit reaches pad 3.",
+  "The 9 V input tracks (Net-(TB201-P1), Net-(F201-Pad1), Net-(D201-A)) are 0.2 mm wide, which is thin for the input of a regulator that can deliver 700 mA, and 107 track or via items on POWER class nets are below the class size.",
+  "The /XTAL net is about 117 mm of track running to U301 pin 128, which loads the crystal oscillator, so check that it starts and runs cleanly.",
+  "There is an open via under the paste at C208 pad 2, which can starve that solder joint (move the via or order filled and capped vias), and U204 pad 14 has thin mask beside a hole.",
+  "The project rules allow less than JLCPCB's limits (edge clearance 0.01 mm, hole to hole 0.25 mm, annular ring 0.05 mm); no copper was found near the edge, but DRC would not catch a new violation.",
+  "The board check is INCOMPLETE rather than a pass, because solder_mask_bridge and starved_thermal are set to warning and no rule baseline was pinned; KiCad's DRC shows no errors, no unconnected items and one off-centre GND track end at a via.",
+  "26 silkscreen texts are smaller than JLCPCB's 1.0 mm height or 0.15 mm stroke and may print poorly, and revision B is not marked on the silkscreen.",
+  "24 of 35 capacitor supply pads checked are more than 1.5 mm from the nearest IC supply pin or on the other side of the board, including C307.",
+  "No rotation corrections were applied, so check the orientation of C108 (tantalum, positive on /VCCA), D301, D302 and LED201 to LED205 in JLCPCB's placement preview.",
+  "Order it as a 4-layer, 1.6 mm board; the project's stackup says ENIG finish, so choose that if you want it."
+ ],
+ "changed": [
+  "R105 in the schematic: value 2K to 20K and LCSC C17604 to C4328, to match the board and give a valid logic level at U101.",
+  "R208 in the schematic and on the board: LCSC C25804 (an 0603 resistor) to C17414 (10K 0805), to fit its 0805 footprint.",
+  "C219 on the board: removed 'exclude from position files', because it is in the BOM and JLCPCB would otherwise not have placed it."
+ ]
+}
