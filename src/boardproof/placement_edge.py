@@ -29,11 +29,6 @@ EDGE_TYPES = (ConflictType.EDGE_CLEARANCE, ConflictType.OFF_BOARD, ConflictType.
 
 def _board_area(root: Any) -> Any:
     """``copper_edge``'s area of the board in page coordinates; ValueError where it cannot be relied on."""
-    holders = [root, *(n for n in root.children if not n.is_atom and n.name == "footprint")]
-    for node in (c for h in holders for c in h.children if not c.is_atom):
-        if (node.name in ("gr_rect", "fp_rect") and raw_geometry._on_edge_cuts(node)
-                and any(not c.is_atom and c.name == "radius" for c in node.children)):
-            raise ValueError(f"an Edge.Cuts {node.name} with a corner radius is not read")
     area = copper_edge._board_area(root)
     # A crossing, a branch or a doubled line still bounds faces, but KiCad calls such an outline invalid
     lines = silk_overlap._edge_lines(raw_geometry.read_board_outline(root))

@@ -370,6 +370,8 @@ def outline_rect(root: Any) -> tuple[Outline | None, str | None]:
                 x0, y0, x1, y1 = parts.outer.box
                 cutouts = tuple(slot.box for slot in parts.slots)
     found = _rect_cutouts(items, (x0, y0, x1, y1))
+    if found is not None and (x1 - x0 <= _EPS or y1 - y0 <= _EPS):
+        return None, "the outline rectangle has no width or no height"
     if found is not None:
         return Outline((x0, y0, x1, y1), tuple(found) + cutouts), None
     return None, (
@@ -387,6 +389,9 @@ def _rect_cutouts(items: list[Any], box: Box) -> list[Box] | None:
     kinds = [item.kind for item in items]
     if kinds == ["rect"]:
         return []
+    if kinds == ["poly"] and items[0].corner_radius_mm:  # a rectangle with a corner radius: its four arcs
+        arcs = [replace(items[0], kind="arc", points=(a.start, a.mid, a.end), contour=None) for a in items[0].contour.items]
+        return _rounded_corner_cutouts(arcs, box)
     if kinds == ["line"] * 4:
         sides = set()
         for item in items:

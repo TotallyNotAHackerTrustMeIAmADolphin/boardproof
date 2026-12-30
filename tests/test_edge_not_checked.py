@@ -74,11 +74,10 @@ def _assert_not_checked(pcb: str, why: str) -> None:
     (_loop(A, B, C, D)[:3], "not closed"),
     (_loop(A, C, B, D), "crosses, branches or lies on itself"),
     ([*_loop(A, B, C, D), _line(A, B, 31)], "crosses, branches or lies on itself"),
-    ([_rect(A, C, "(radius 5)")], "corner radius"),
     ([_rect(A, B)], "not closed"),
     ([*_loop(A, B, C, D)[:3], '(gr_curve (pts (xy 136 97.5) (xy 135 90) (xy 135 85) (xy 136 77.5))'
       ' (stroke (width 0.05) (type solid)) (layer "Edge.Cuts"))'], "curve"),
-], ids=["empty", "open", "bowtie", "doubled", "corner_radius", "flat", "bezier"])
+], ids=["empty", "open", "bowtie", "doubled", "flat", "bezier"])
 def test_an_outline_without_a_reliable_area_is_not_passed(tmp_path, edges, why):
     _assert_not_checked(_board(tmp_path, edges), why)
 
@@ -91,16 +90,6 @@ def test_a_failing_area_reader_is_not_a_check(tmp_path, monkeypatch):
 
     monkeypatch.setattr(copper_edge, "_board_area", boom)
     _assert_not_checked(pcb, "boom")
-
-
-def test_a_corner_radius_inside_a_footprint_is_not_passed(tmp_path):
-    pcb = _board(tmp_path, _loop(A, B, C, D))
-    root = write_layer.load(pcb)
-    footprint = next(c for c in root.children if not c.is_atom and c.name == "footprint")
-    footprint.append(parse_string('(fp_rect (start -1 -1) (end 1 1) (radius 0.8) (stroke (width 0.05) (type solid))'
-                                  ' (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000098"))'))
-    write_layer.save(root, pcb)
-    _assert_not_checked(pcb, "corner radius")
 
 
 def test_the_other_checks_keep_their_results(tmp_path):
