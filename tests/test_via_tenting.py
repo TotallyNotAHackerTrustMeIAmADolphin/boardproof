@@ -58,7 +58,7 @@ def test_the_reader_says_what_kicad_plots(tmp_path: Path, setup: str) -> None:
 
 @pytest.mark.parametrize("form", [
     "(tenting (front))", "(tenting (front maybe))", "(tenting (front yes no))", "(tenting yes)", "(tenting front (back no))",
-    "(tenting (inner no))", "(tenting (front maybe)) (tenting front)",
+    "(tenting (inner no))", "(tenting (front maybe)) (tenting front)", '(tenting "front" "back")', '(tenting (front "yes"))',
 ])
 def test_an_unknown_form_on_a_via_counts_as_open_and_is_named(form: str) -> None:
     covered, reason = via_tenting.covers(parse_string(f"(via {form})"), via_tenting.board_tenting(parse_string("(kicad_pcb)")), "front")
@@ -67,7 +67,7 @@ def test_an_unknown_form_on_a_via_counts_as_open_and_is_named(form: str) -> None
 
 @pytest.mark.parametrize("setups", [
     "(setup (tenting side))", "(setup (pcbplotparams (viasonmask maybe)))", "(setup (pcbplotparams (viasonmask)))",
-    "(setup (tenting front)) (setup (tenting back))",
+    "(setup (tenting front)) (setup (tenting back))", '(setup (tenting "front" "back"))', '(setup (pcbplotparams (viasonmask "no")))',
 ])
 def test_an_unknown_board_setup_counts_as_open_unless_the_via_says_itself(setups: str) -> None:
     tenting = via_tenting.board_tenting(parse_string(f"(kicad_pcb {setups})"))

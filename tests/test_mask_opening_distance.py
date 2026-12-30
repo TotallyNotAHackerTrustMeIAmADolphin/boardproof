@@ -315,6 +315,12 @@ def test_a_via_whose_tenting_is_not_read_is_measured_as_open_and_incomplete() ->
     assert [u["kind"] for u in unread] == ["via", "via"] and all("counted as open" in u["reason"] for u in unread)
 
 
+def test_each_side_of_a_via_is_asked_for_itself() -> None:
+    root = parse_string('(kicad_pcb (via (at 1 2) (size 0.6) (layers "F.Cu" "B.Cu") (tenting (front yes) (back no)) (net 0)))')
+    openings, unread = mask_opening_distance._read_openings(root, SimpleNamespace(footprints=[], table={0: ""}, stack=["F.Cu", "B.Cu"]))
+    assert unread == [] and [len(openings[side]) for side in ("F.Cu", "B.Cu")] == [0, 1]
+
+
 def test_the_old_plot_option_opens_the_vias(tmp_path: Path) -> None:
     """Issue 779: without it the read openings differ from KiCad's plot."""
     pcb = make(tmp_path, [CASES[4], CASES[5]], "(pcbplotparams (viasonmask yes))")

@@ -12,8 +12,9 @@ vias open. Of the two, the later one counts.
 
 In one token, and between several ``(tenting ...)`` tokens, the last one counts; a later token replaces the whole.
 
-Anything else is not known: the side counts as open and the reason says why. kicad-cli loads no board with such a form
-that was tried.
+Any other content of a ``(tenting ...)`` or ``(viasonmask ...)`` is not known, a quoted word too, and so is a second
+``(setup ...)``: the side counts as open and the reason says why. kicad-cli loads no board with such a content that was
+tried; it does load a second setup. Tokens of other names are not looked at.
 """
 
 from __future__ import annotations
@@ -33,10 +34,20 @@ def _lists(node: Any, name: str) -> list[Any]:
     return [c for c in node.children if not c.is_atom and c.name == name]
 
 
+def _word(node: Any) -> str:
+    """The atom ``node``, or "" for a list or a quoted word: kicad-cli loads none of those here."""
+    return str(node.value) if node.is_atom and not node._originally_quoted else ""
+
+
+def _value(node: Any) -> str:
+    """The one word ``node`` holds, or ""."""
+    return _word(node.children[0]) if len(node.children) == 1 else ""
+
+
 def _token(node: Any) -> dict[str, bool | None] | None:
     """One ``(tenting ...)``: per side True, False or None (it does not say); None for a form that is not known."""
     said: dict[str, bool | None] = dict.fromkeys(SIDES)
-    words = [str(c.value) for c in node.children if c.is_atom]
+    words = [_word(c) for c in node.children if c.is_atom]
     parts = [c for c in node.children if not c.is_atom]
     if words and parts:
         return None
@@ -48,7 +59,7 @@ def _token(node: Any) -> dict[str, bool | None] | None:
         else:
             return None
     for part in parts:
-        value = str(part.children[0].value) if len(part.children) == 1 and part.children[0].is_atom else ""
+        value = _value(part)
         if part.name not in SIDES or value not in ("yes", "no", "none"):
             return None
         said[part.name] = {"yes": True, "no": False, "none": None}[value]
@@ -69,7 +80,7 @@ def board_tenting(root: Any) -> BoardTenting:
             covered = {side: said[side] is True for side in SIDES}
         elif node.name == "pcbplotparams":
             for option in _lists(node, "viasonmask"):
-                value = str(option.children[0].value) if len(option.children) == 1 and option.children[0].is_atom else ""
+                value = _value(option)
                 if value not in _PLOT_OPTION:
                     return BoardTenting(covered, "the (viasonmask ...) of the board setup is not read")
                 covered = dict.fromkeys(SIDES, _PLOT_OPTION[value])
