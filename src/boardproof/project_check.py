@@ -237,7 +237,7 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
                 problems.append(f"{table}: {uri} leaves the project folder; not copied")
                 continue
             spelled = Path(os.path.normpath(base / rest))
-            if any(_is_link(p) for p in (spelled, *spelled.parents) if base in p.parents):
+            if os.path.normcase(source) != os.path.normcase(spelled) or os.path.islink(spelled):  # a link in the row itself
                 problems.append(f"{table}: {uri} is or passes through a link; not copied")  # under the target's name it is not found (issue 818)
                 continue
             if not source.exists():

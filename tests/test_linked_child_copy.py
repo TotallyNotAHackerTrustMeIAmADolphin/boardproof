@@ -21,6 +21,8 @@ from boardproof import project_check, sheet_authoring, sheet_editing, sheet_tree
 from boardproof.toolsets import diagnostics, schematic as schematic_toolset
 from tests import test_check_symbol_fields as _check
 from tests._fixture_copy import copy_fixture
+from tests.test_check_project import _lib_table
+from tests.test_symbol_libs import _write_lib
 
 CHILD = "connectors.kicad_sch"
 
@@ -195,7 +197,7 @@ def test_sheets_below_a_linked_sheet_and_a_sheet_used_twice(_template, tmp_path)
     assert done["status"] == "ok", done
     _rename_sheet_file(project, "mcu.kicad_sch", CHILD)  # the root now uses the linked sheet twice, each time with its leaf
     _file_link(project)
-    (folder / "shared" / "leaf.kicad_sch").write_bytes(b"")  # a decoy beside the file behind the link: KiCad does not read it
+    shutil.copyfile(folder / "mcu.kicad_sch", folder / "shared" / "leaf.kicad_sch")  # a decoy beside the file behind the link: KiCad does not read it
     copied = _copy(project, tmp_path / "scratch")
     assert (copied.parent / "leaf.kicad_sch").read_bytes() == (folder / "leaf.kicad_sch").read_bytes()
     assert not sheet_tree.walk(copied).problems
@@ -262,7 +264,7 @@ def test_a_linked_file_beside_the_root_is_followed_or_refused(plain, tmp_path, n
     name = plain.with_suffix(".kicad_pro").name if name.endswith(".kicad_pro") else name
     path = plain.parent / name
     if not path.exists():
-        path.write_text("(lib_table)\n", encoding="utf-8")
+        _lib_table(path, name.replace("-", "_"), '"${KIPRJMOD}/lib"')
     (tmp_path / "other").mkdir()
     shutil.move(path, tmp_path / "other" / "behind")
     _link(path, tmp_path / "other" / "behind")
@@ -280,10 +282,9 @@ def test_a_library_table_row_that_is_a_link_is_reported(tmp_path, dead):
     (project / "real").mkdir(parents=True)
     scratch.mkdir()
     if not dead:
-        (project / "real" / "x.kicad_sym").write_text("x", encoding="utf-8")
+        _write_lib(project / "real" / "x.kicad_sym")
     _link(project / "lib.kicad_sym", project / "real" / "x.kicad_sym")
-    (project / "sym-lib-table").write_text(
-        '(sym_lib_table (lib (name "a")(type "KiCad")(uri "${KIPRJMOD}/lib.kicad_sym")(options "")(descr "")))\n', encoding="utf-8")
+    _lib_table(project / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib.kicad_sym"')
     problems = project_check._copy_project_libraries(project, scratch)
     assert len(problems) == 1 and "lib.kicad_sym" in problems[0] and "link" in problems[0], problems
 
