@@ -24,7 +24,7 @@ from boardproof.copper_path_check import ellipse, node_layer, node_num, node_xy,
 NOT_CHECKED = [
     "The fill is the stored one (filled_polygon): the figures are as of the last fill; a fill older than the last board change is not detected here.",
     "Tracks are not counted: a piece reached only by a track of its net is listed with no via and no pad.",
-    "A pad counts where the copper that is surely there touches the piece; one that is only known by a box (an odd chamfer, a curve) and may touch makes the result incomplete. A zone inside a footprint is not read and makes the result incomplete.",
+    "A pad counts where the copper that is surely there touches the piece; one that is only known by a box (an odd chamfer, a curve) and may touch makes the result incomplete. A zone on a net inside a footprint is not read and makes the result incomplete.",
     "Not DRC, not a verdict on the board and not verify_board.",
 ]
 

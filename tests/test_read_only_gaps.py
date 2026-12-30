@@ -184,6 +184,6 @@ def test_floating_connections_is_incomplete_when_the_left_out_parts_cannot_be_to
     def broken(*_args):
         raise KeyError("unreadable")
 
-    monkeypatch.setattr(net_voltage_limits, "_outside_the_netlist", broken)
+    monkeypatch.setattr(net_voltage_limits, "outside_the_netlist", broken)
     result = floating_connections.check(sheet)
     assert result["status"] == "incomplete" and "parts_left_out_unknown" in result["incomplete"][-1]["reason"], result

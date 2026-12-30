@@ -119,5 +119,5 @@ def _parts_left_out(sch_path: str, netlist: Any) -> list[dict]:
         tree = sheet_tree.walk(sheet)
         if tree.problems:
             raise ValueError("; ".join(tree.problems))
-        left += net_voltage_limits._outside_the_netlist(tree, nodes)[1]
+        left += net_voltage_limits.outside_the_netlist(tree, nodes)[1]
     return left

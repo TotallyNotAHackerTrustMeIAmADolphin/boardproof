@@ -28,7 +28,7 @@ copilot_get_schematic_state	data or a picture	nothing: no verdict word; sections
 copilot_get_selection	data or a picture	nothing: data only; unsupported or error by name	code
 copilot_propose_moves	data or a picture	nothing: skipped, unknown references refused, locked warned	code
 copilot_status	data or a picture	nothing: a connection state	code
-diagnose_placement_congestion	no congestion listed	nothing: not_suggested counts every parsed pair of the log without a listed suggestion and names the nets without a footprint; a blocker item the parser does not match is not counted (836)	measured
+diagnose_placement_congestion	no congestion listed	a blocker item of the log that the parser does not match (only N pad or N track) is dropped and not counted; else not_suggested counts every parsed pair without a listed suggestion (836)	measured
 diff_schematic	none_found or equal	no_symbol_or_net_differences true after a value changed on a further top-level sheet; its symbols are not compared and not_compared does not say so (nets do include them) (finding on 836)	measured
 filter_parts	ok or a list	nothing: skipped_unreadable_rows, has_more, unknown attribute refused	code
 find_alignment_offsets	none_found or listed	nothing: not_checked names what is read; unreadable and incomplete_reasons	code
