@@ -459,7 +459,7 @@ _ITEMS: dict[str, tuple[str, str | None]] = {
     "vias_in_pads": ("Holes in solder pads", "solder can run into a hole and the joint fails"),
     "bom_fields": ("Parts list", "a wrong or missing part number means a wrong part or none is fitted"),
     "silkscreen_minimums": ("Silkscreen texts", None),
-    "decoupling_distance": ("Decoupling capacitors", "a capacitor far from its part filters badly"),
+    "decoupling_distance": ("Decoupling capacitors", "a capacitor far from its part, or not measured, may filter badly"),
     "copper_to_edge": ("Copper to board edge", "copper at the edge may be exposed or damaged"),
     "revision_marking": ("Revision marking", None),
     "order_files": ("Order files", "they are what the fab would build"),

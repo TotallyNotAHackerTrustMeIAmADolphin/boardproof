@@ -1456,6 +1456,7 @@ class OutlineItem:
     contour: Contour | None = None
     footprint_uuid: str | None = None  # set for an fp_* item inside a footprint
     footprint_reference: str | None = None
+    corner_radius_mm: float = 0.0  # above 0: a rectangle with rounded corners, read as a poly of its four arcs
 
 
 @dataclass(frozen=True)
@@ -1499,7 +1500,39 @@ def _width(node: Any) -> float:
     return num(width.values[0], "stroke width") if width is not None and width.values else 0.0
 
 
-def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: float) -> OutlineItem:
+_KICAD_END_MM = 2147.0
+_SHARP_MM = 0.001  # a smaller corner radius is read as none: at most 0.4 um of the corner, within the arc chord error
+
+
+def rounded_corners(node: Any, start: Point, end: Point) -> tuple[float, tuple[tuple[Point, Point, Point], ...]] | None:
+    """The radius and the four corner arcs, each as (start, mid, end) in the node's own frame, of a ``gr_rect`` or ``fp_rect`` whose ``(radius ...)``
+    KiCad rounds (measured, kicad-cli 10.0.9, issue 839: at most half the shorter side, none when it is zero or negative).
+    None for a sharp rectangle. The straight sides are what joins one arc to the next. Raises for a radius that is
+    repeated or is not one number."""
+    radius = _one(node, "radius")
+    if radius is None:
+        return None
+    if len(radius.values) != 1:
+        raise RawGeometryError("its (radius) is not one number")
+    (x0, x1), (y0, y1) = (sorted((_nanometres(start[i]), _nanometres(end[i]))) for i in (0, 1))
+    wanted = num(radius.values[0], "(radius)")
+    if wanted > _KICAD_END_MM:
+        raise RawGeometryError(f"its (radius) is above {_KICAD_END_MM:g} mm, where KiCad's numbers end")
+    r = min(_nanometres(max(wanted, 0.0)), (x1 - x0) // 2, (y1 - y0) // 2)
+    if r < _nanometres(_SHARP_MM):
+        return None
+    # in whole nanometres and divided once: two arcs that meet without a straight side between them end on the same point
+    left, right, top, bottom = (v / 1e6 for v in (x0, x1, y0, y1))
+    in_left, in_right, in_top, in_bottom = ((v / 1e6) for v in (x0 + r, x1 - r, y0 + r, y1 - r))
+    k = r / 1e6 * (1 - math.sqrt(0.5))  # from the sharp corner's sides to the middle of the arc
+    return r / 1e6, (((left, in_top), (left + k, top + k), (in_left, top)), ((in_right, top), (right - k, top + k), (right, in_top)),
+                     ((right, in_bottom), (right - k, bottom - k), (in_right, bottom)),
+                     ((in_left, bottom), (left + k, bottom - k), (left, in_bottom)))
+
+
+def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: float, rounded: bool = False) -> OutlineItem:
+    """``rounded``: give a rectangle with a corner radius its real shape; without it the two corners, for a caller
+    that wants the box or reads the radius itself."""
     kind = node.name[len(prefix):]
     what = f"{node.name} {_uuid(node) or '?'}"
 
@@ -1509,7 +1542,7 @@ def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: fl
     def pt(tag: str) -> Point:
         return move(_point(node.find(tag), f"{what} ({tag})"))
 
-    contour = None
+    contour, corner_radius = None, 0.0
     if kind == "line":
         points: tuple[Point, ...] = (pt("start"), pt("end"))
     elif kind == "arc":
@@ -1521,7 +1554,15 @@ def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: fl
     elif kind == "rect":
         start = _point(node.find("start"), f"{what} (start)")
         end = _point(node.find("end"), f"{what} (end)")
-        if owner is not None and fp_angle % 90:
+        try:
+            found = rounded_corners(node, start, end) if rounded else None
+        except RawGeometryError as exc:
+            raise RawGeometryError(f"{what}: {exc}") from exc
+        if found is not None:
+            corner_radius, arcs = found
+            kind, points = "poly", ()
+            contour = Contour(tuple(Arc(*(move(p) for p in arc)) for arc in arcs))
+        elif owner is not None and fp_angle % 90:
             # A rectangle turned off the axes is no longer a rectangle: its four corners.
             corners = [start, (end[0], start[1]), end, (start[0], end[1])]
             kind, points = "poly", ()
@@ -1540,12 +1581,14 @@ def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: fl
         kind=kind, uuid=_uuid(node), points=points, width_mm=_width(node), contour=contour,
         footprint_uuid=_uuid(owner) if owner is not None else None,
         footprint_reference=reference_of(owner) if owner is not None else None,
+        corner_radius_mm=corner_radius,
     )
 
 
 def read_board_outline(board: Any) -> BoardOutline:
     """Every Edge.Cuts shape: the board's ``gr_*`` items and, placed on the page, the ``fp_*``
-    items of every footprint (KiCad's board outline includes both). ``bbox_mm`` is the exact
+    items of every footprint (KiCad's board outline includes both). A rectangle with a corner radius
+    is a ``poly`` of four arcs with ``corner_radius_mm`` set. ``bbox_mm`` is the exact
     centre-line extent: arc bulges, circles and curve extremes included. A ``gr_*``/``fp_*``
     item on Edge.Cuts this reader cannot measure (text, a legacy arc without a mid point, a
     collinear arc) is named in ``problems``, and then the box is not KiCad's. A ``dimension``
@@ -1562,7 +1605,7 @@ def read_board_outline(board: Any) -> BoardOutline:
             problems.append(f"{node.name}{where} on Edge.Cuts is not an outline shape")
             return
         try:
-            items.append(_outline_item(node, prefix, owner, at, angle))
+            items.append(_outline_item(node, prefix, owner, at, angle, rounded=True))
         except RawGeometryError as exc:
             problems.append(f"{exc}{where}")
 
@@ -1652,7 +1695,10 @@ def extent(item: OutlineItem) -> list[Point] | None:
         return [(center[0] - r, center[1] - r), (center[0] + r, center[1] + r)]
     if item.kind == "curve":
         return _curve_extent(*item.points)
-    return contour_extent(item.contour)
+    found = contour_extent(item.contour)
+    if item.corner_radius_mm and found is not None:  # the fitted circles add float noise to a side KiCad has exactly
+        return [(round(x, 9), round(y, 9)) for x, y in found]
+    return found
 
 
 def contour_extent(contour: Contour | None) -> list[Point] | None:

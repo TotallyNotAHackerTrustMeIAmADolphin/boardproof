@@ -519,3 +519,65 @@ def test_a_machined_hole_without_a_size_is_unmeasured(tmp_path: Path, monkeypatc
     next(c for c in root.children if c.name == "via").append(parse_string("(front_post_machining counterbore)"))
     monkeypatch.setattr(pad_vias.write_layer, "load", lambda _path: root)
     assert check(pcb)["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(("pads", "no_smd"), [
+    ((hole(0, 0),), True),
+    ((hole(0, 0), ep()), None),
+    ((hole(0, 0), ep(layers='"F.Paste" "F.Mask"', at="20 20")), None),  # paste without a pad on copper: what it solders is not known
+])
+def test_a_board_without_any_smd_pad_is_said_to_have_none_and_an_unread_pad_is_not_none(tmp_path: Path, pads, no_smd) -> None:
+    report = check(board(tmp_path, part("J1", *pads)))
+    assert report["summary"].get("no_smd_pad") is no_smd, report
+
+
+@pytest.mark.parametrize(("summary", "state"), [
+    ({"no_smd_pad": True, "coverage_gaps": ["nothing_checked"]}, "not_applicable"),
+    ({"no_smd_pad": True, "coverage_gaps": ["nothing_checked", "unmeasured"]}, "incomplete"),
+    ({"coverage_gaps": ["nothing_checked"]}, "incomplete"),
+])
+def test_the_pre_order_item_does_not_apply_only_when_there_is_no_smd_pad(monkeypatch, tmp_path: Path, summary, state) -> None:
+    from boardproof import pre_order_check
+
+    monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
+    assert pre_order_check._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False)["state"] == state
+
+
+@pytest.mark.parametrize("why", ["unread", "unmeasured"])
+def test_what_could_not_be_read_is_never_no_smd_pad(tmp_path: Path, monkeypatch, why: str) -> None:
+    pcb = board(tmp_path, part("J1", hole(0, 0)))
+    read = pad_vias._read
+
+    def with_a_gap(root):
+        out = read(root)
+        if why == "unread":
+            out["unread_copper"] = [{"item": "U1.1", "reference": "U1", "side": "front", "centre": (10.0, 10.0), "reach": 0.1, "reason": "x"}]
+        else:
+            out["unmeasured"] = [{"item": "via", "reason": "x"}]
+        return out
+
+    monkeypatch.setattr(pad_vias, "_read", with_a_gap)
+    report = check(pcb)
+    assert "no_smd_pad" not in report["summary"], report
+
+
+@pytest.mark.parametrize(("pads", "named"), [
+    ((hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"'),), ["J1.9"]),  # pin in paste
+    ((ep(layers='"F.Cu"'),), ["J1.9"]),  # SMD copper without an opening
+])
+def test_pads_that_nothing_judged_are_named(tmp_path: Path, pads, named) -> None:
+    report = check(board(tmp_path, part("J1", *pads)))
+    assert report["summary"]["coverage_gaps"] == ["nothing_checked"] and report["summary"]["pads_not_judged"] == named, report
+
+
+def test_the_unjudged_pads_keep_to_the_references_asked_for(tmp_path: Path) -> None:
+    pin = hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"')
+    report = check(board(tmp_path, part("J1", pin), part("K1", pin, at="120 80")), references=["J*"])
+    assert report["summary"]["pads_not_judged"] == ["J1.9"], report
+
+
+def test_an_unread_pad_of_another_reference_is_not_named(tmp_path: Path) -> None:
+    unread = ep(shape="trapezoid", extra="(rect_delta 0.5 0)", at="20 20")
+    pin = hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"')
+    report = check(board(tmp_path, part("J1", pin), part("U1", unread, at="120 80")), references=["J*"])
+    assert report["summary"]["pads_not_judged"] == ["J1.9"], report

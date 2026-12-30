@@ -19,6 +19,8 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from boardproof import raw_geometry
+
 Point = tuple[float, float]
 
 SNAP = 1e-4  # endpoints closer than this (mm) are the same point
@@ -233,6 +235,16 @@ def _item(node: Any) -> tuple[list[Point] | None, bool, str | None]:
         a, b = _xy(node, "start"), _xy(node, "end")
         if not (a and b):
             return None, True, f"{what} has no readable start and end"
+        try:
+            rounded = raw_geometry.rounded_corners(node, a, b)
+        except raw_geometry.RawGeometryError as exc:
+            return None, True, f"{what}: {exc}"
+        if rounded is not None:
+            ring: list[Point] = []
+            for arc in rounded[1]:  # where two arcs meet without a straight side, the point is taken once
+                pts = arc_points(*arc)
+                ring += pts[1:] if ring and math.dist(ring[-1], pts[0]) <= SNAP else pts
+            return ring[:-1] if math.dist(ring[-1], ring[0]) <= SNAP else ring, True, None
         return [(a[0], a[1]), (b[0], a[1]), (b[0], b[1]), (a[0], b[1])], True, None
     if node.name == "gr_circle":
         c, e = _xy(node, "center"), _xy(node, "end")

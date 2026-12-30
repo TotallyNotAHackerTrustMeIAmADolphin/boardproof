@@ -185,7 +185,7 @@ def composite_hash(pcb_path: str | Path) -> tuple[str | None, str | None]:
 
 def _design_hash(pcb_path: str | Path) -> str | None:
     """``composite_hash`` without ``.kicad_prl`` (KiCad's view settings of one user), for
-    ``Pending.issue`` only: whether anything else changed since a proposal began."""
+    ``Pending.issue`` and ``run_pre_order_check``: whether anything else changed meanwhile."""
     path = Path(pcb_path)
     scan = gate_state._scan(path.parent)
     scan.inputs = [entry for entry in scan.inputs if not entry[0].lower().endswith(".kicad_prl")]

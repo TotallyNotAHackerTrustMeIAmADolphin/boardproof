@@ -43,7 +43,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
@@ -55,11 +55,16 @@ from boardproof.owner_report import Said
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
 ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
          "revision_marking", "order_files", "order_files_match")
-MAY_NOT_APPLY = ("schematic_check", "decoupling_distance", "order_files_match")
+MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
-NOTE = ("status is the state of the worst item, not a verdict on the board: only a verify_board PASS (item board_gate) "
-        "counts for the board. no_findings means only that the listed checks found nothing.")
+NOT_RUN = "not yet: the check did not run"
+_NOT_GIVEN = "not_given"  # a reason: the item is incomplete only because nothing was given to it
+_ASSEMBLY = "assembly"  # a warning the tool knows to stand against an assembly order only (a bare board needs no parts)
+_CHANGE = "change"  # a warning the tool knows to need another setting
+_LOOSER_EDGE = "looser_edge"
+_JUDGE = "judge"  # a reason that stands against no order by itself: a person judges it
+_OPEN = "open"  # a warning that does stand against the order
 NOT_CHECKED = (
     Said("the board's other rules against the fab's limits: pcb_check_manufacturability",
          owner="the board's other rules against the fab's limits"),
@@ -68,9 +73,8 @@ NOT_CHECKED = (
     "stock and prices of the parts, and part rotations against the fab's placement preview",
     "what is ordered beside the files: stackup, impedance, surface finish, panel, fiducials and assembly options",
     Said("whether the circuit does what it is meant to do (no simulation, no spec_check), and how the parts fit mechanically", owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
-    Said("the findings and settings that ERC and DRC do not report: an item's lowered_checks and excluded_count say which there are", owner="the findings and settings that ERC and DRC do not report"),
-    "file names in subfolders of the project, except the order files compared, and a version letter in a file name that stands alone "
-    "or behind a ver glued into other letters without a change of case",
+    Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
+    "file names in subfolders, except the order files compared, and some version letters in file names",
 )
 
 
@@ -99,6 +103,38 @@ _GAPS = {"nothing_checked": "nothing was checked", "openings_not_read": "the ope
 def _gaps(gaps: Any) -> str:
     """The keys of a check's ``coverage_gaps`` as words; an unknown key loses only its underscores."""
     return ", ".join(_GAPS.get(g, str(g).replace("_", " ")) for g in gaps or [])
+
+
+def _order(items: dict[str, dict], verdict: Any) -> str:
+    """What the items say against ordering the board, in one line; never a plain yes (issue 842)."""
+    blocked, open_, change, assembly, judge, unlooked = [], [], [], [], [], []
+    if verdict != "PASS":
+        blocked.append(f"no verify_board PASS ({verdict or 'none'})")
+    for name, item in items.items():
+        state, reasons = item["state"], item["reasons"]
+        kinds = {getattr(r, "kind", None) for r in reasons}
+        if state in ("no_findings", "not_applicable") or (name == "board_gate" and verdict != "PASS"):
+            continue
+        if state == "incomplete" and reasons and all(getattr(r, "kind", None) == _NOT_GIVEN for r in reasons):
+            unlooked.append(name)
+        elif state == "incomplete" and reasons and all(getattr(r, "kind", None) == _JUDGE for r in reasons):
+            judge.append(name)
+        elif state != "warnings" or _OPEN in kinds:  # findings, incomplete and every unknown state
+            open_.append(name + (" (the project allows copper closer to the edge than the fab)" if _LOOSER_EDGE in kinds else ""))
+        elif _CHANGE in kinds:
+            change.append(name)
+        elif _ASSEMBLY not in kinds:
+            judge.append(name)
+        if _ASSEMBLY in kinds:
+            assembly.append(name)
+    blocked += [f"{what}: {', '.join(names)}" for what, names in (("open", open_), ("change needed", change)) if names]
+    rest = [f"{what}: {', '.join(names)}" for what, names in (
+        ("for assembly, change needed", assembly), ("judge the warnings of", judge), ("not looked at", unlooked)) if names]
+    if blocked:
+        return "; ".join([f"not yet: {blocked[0]}", *blocked[1:], *rest])
+    head = ("nothing found against ordering the bare board" if assembly else "no blocker found" if rest
+            else "nothing found against it")
+    return "; ".join([head, *rest]) + " (no yes: see not_checked)"
 
 
 def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -216,7 +252,8 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
                    **listing("erc_errors", errors, detail))
 
 
-def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None) -> dict[str, Any]:
+def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None,
+                  declared: str | None = None) -> dict[str, Any]:
     layers, copper, config = choice()
     every = detail or _RAN.get() is not None  # formatted twice: run with every item, cut here as the check cuts them
     result = _once("vias_in_pads", lambda: pad_vias.check_vias_in_pads(
@@ -225,6 +262,13 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
     findings = result.get("findings", [])
     shown = {"summary": summary, "findings": findings if detail else findings[:output_detail.FINDINGS_LIMIT]}
     states = {"none_found": "no_findings", "findings_accepted": "warnings", "findings": "findings"}
+    if status == "incomplete" and summary.get("no_smd_pad") is True and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
+        return _item("not_applicable", ["the board has no SMD pad to judge"], **shown)
+    if declared and status == "incomplete" and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
+        names = summary.get("pads_not_judged") or []
+        pads = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") or "none that could be named"
+        return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                  f"no pad was judged for holes, among them: {pads}"], **shown)
     if status not in states:
         why = result.get("reason") or ", ".join(summary.get("coverage_gaps") or []) or f"status {status!r}"
         said = result.get("reason") or _gaps(summary.get("coverage_gaps")) or "no result"
@@ -265,7 +309,7 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
     if without is None:
         parts.append(("incomplete", "empty MPN fields were not checked: the export wrote no BOM"))
     elif without:
-        parts.append(("warnings", f"neither an LCSC number nor an MPN: {', '.join(without)}"))
+        parts.append(("warnings", Said(f"neither an LCSC number nor an MPN: {', '.join(without)}", kind=_ASSEMBLY)))
     no_mpn = [ln["reference"] for ln in result["lines"] if ln["lcsc"] and ln.get("name_check", {}).get("status") == "no_name_field"]
     if no_mpn:
         parts.append(("warnings", f"an LCSC number but no MPN field: {', '.join(no_mpn)}"))
@@ -366,10 +410,17 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if named:  # their measured rows are added below, when anything was measured
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
-        if declared and not result["skipped"] and not shown["unclassified_shared_nets"] and not shown["unrecognised_voltage_nets"]:
+        if declared and not result["skipped"] and not shown["unrecognised_voltage_nets"]:
+            doubts = []  # what a declaration cannot settle by measuring: it then stays a warning (issue 842)
+            if unclassed := shown["unclassified_shared_nets"]:
+                doubts.append("these shared nets could not be classed and no distance was measured: "
+                              + ", ".join(str(n["net"]) for n in unclassed))
             if shown["not_judged_on_supply_nets"]:
-                return _item("warnings", [f"declared not applicable by the caller ({declared}), but parts on supply nets that are neither U<digits> "
-                                          f"nor C<digits> were not judged: {', '.join(shown['not_judged_on_supply_nets'])}"], **shown)
+                doubts.append("parts on supply nets that are neither U<digits> nor C<digits> were not judged: "
+                              + ", ".join(shown["not_judged_on_supply_nets"]))
+            if doubts:
+                return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                          + "; ".join(doubts)], **shown)
             return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
         if unrecognised := shown["unrecognised_voltage_nets"]:
             found_none = ("no capacitor on a supply net shared with an IC was found, and these voltage nets are not recognised "
@@ -439,10 +490,11 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
     if rule is None:
         parts.append(("incomplete", f"the board's edge rule was not compared with the fab's figure: {compared.get('reason')}"))
     elif rule["verdict"] == "below_fab_floor":
-        parts.append(("findings", f"the board's copper to edge rule is {rule['board_value_mm']} mm, below the fab's {rule['fab_floor_mm']} mm: "
-                                  "KiCad does not report copper between the two"))
+        parts.append(("findings", Said(f"the board's copper to edge rule is {rule['board_value_mm']} mm, below the fab's {rule['fab_floor_mm']} mm: "
+                                       "KiCad does not report copper between the two", kind=_LOOSER_EDGE)))
     elif rule["verdict"] != "ok":
-        parts.append(("incomplete", Said(f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}", owner=f"the board's edge rule could not be compared with the fab's figure: {rule['verdict'].replace('_', ' ')}")))
+        parts.append(("incomplete", Said(f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}", owner=f"the board's edge rule could not be compared with the fab's figure: {rule['verdict'].replace('_', ' ')}",
+                                         kind=_LOOSER_EDGE if rule["verdict"] == "board_rule_zero" else None)))
     elif compared["board_rules_status"] != "complete":
         parts.append(("incomplete", f"not all of the board's own rules are known: {'; '.join(compared['board_rules_warnings'])}"))
     if rule and rule["fab_floor_mm"] is not None:  # issue 803: measured on the file's own copper, whatever the board's rule says
@@ -557,7 +609,9 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     if not stated:
         missing = "" if board.find_children("title_block") else (
             "; the board has no title block: propose_board_title_block and confirm_board_title_block (placement toolset) set one")
-        return _item("incomplete", [Said("the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing, owner="the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it")],
+        return _item("incomplete", [Said("the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it" + missing, owner="the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it",
+                                  kind=_JUDGE if root.is_file() and title_block.read_fields(write_layer.load(root), root.name).get("rev", "").strip()
+                                  else _NOT_GIVEN)],
                      revision=None)
     if _VARIABLE.search(stated):
         return _item("incomplete", [f"the title block revision {stated!r} holds a text variable the project does not set"], revision=stated)
@@ -588,7 +642,8 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     if root.is_file():
         sheet = _expand(title_block.read_fields(write_layer.load(root), root.name).get("rev", ""), variables).strip()
         if normal_revision(sheet) != revision:
-            parts.append(("warnings", f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}"))
+            parts.append(("warnings", Said(f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}",
+                                           kind=_OPEN if sheet else None)))
 
     other: dict[str, list[str]] = {}
     undecided: dict[str, list[str]] = {}
@@ -938,9 +993,10 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
                       ("spreadsheet_formula_values", "value(s) a spreadsheet reads as a formula")):
         if export.get(key):
             parts.append(("warnings", Said(f"{len(export[key])} {what} ({key})",
-                                           owner=f"{len(export[key])} {what.replace('lcsc_overrides', 'given part number(s)')}")))
+                                           owner=f"{len(export[key])} {what.replace('lcsc_overrides', 'given part number(s)')}",
+                                           kind=_CHANGE if key == "lcsc_overrides_unmatched" else None)))
     if unused := (export.get("position") or {}).get("unused_keys"):
-        parts.append(("warnings", Said(f"position_offsets without a part: {', '.join(unused)}", owner=f"given positions without a part: {', '.join(unused)}")))
+        parts.append(("warnings", Said(f"position_offsets without a part: {', '.join(unused)}", owner=f"given positions without a part: {', '.join(unused)}", kind=_CHANGE)))
     return _judged(parts, export=export)
 
 
@@ -977,7 +1033,7 @@ def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any
                        owner=f"files that are or may be order files were found in the project and were not compared (for example {places[0]})")
         else:
             why = Said("no order_files_dir was given: name the folder of the existing order files, or declare order_files_match in not_applicable when there are none",
-                       owner="it is not known where existing order files are, or whether there are any")
+                       owner="it is not known where existing order files are, or whether there are any", kind=None if found["problems"] else _NOT_GIVEN)
         return _item("incomplete", [why, *found["problems"]], **listing("found", places, detail))
     path = Path(folder)
     if not path.is_dir():
@@ -1047,11 +1103,23 @@ def _shared_tree(pcb: Path, sha: str | None) -> tuple[Any, bool]:
         return None, changed
 
 
-def _snapshot(pcb: Path, root: Path) -> list[tuple[str | None, str | None]]:
-    """The hashes of the board's project and, when it lies elsewhere, of the schematic's."""
+def _snapshot(pcb: Path, root: Path) -> list[tuple[str | None, str | None, str | None, set[str]]]:
+    """Of the board's project and, when it lies elsewhere, of the schematic's: the file's hash, the project's hash, the
+    project's hash without ``.kicad_prl`` and the names of its ``.kicad_prl`` files."""
     state = gate_state.GateState()
     paths = [pcb] if root.parent.resolve() == pcb.parent.resolve() or not root.is_file() else [pcb, root]
-    return [(s.sha, s.project_sha) for s in map(state.begin_grading, paths)]
+    found = []
+    for path in paths:
+        taken = state.begin_grading(path)
+        views = {name for name, _, _ in gate_state._scan(path.parent).inputs if name.lower().endswith(".kicad_prl")}
+        found.append((taken.sha, taken.project_sha, checkpoint._design_hash(path), views))
+    return found
+
+
+def _same_design(before: list[tuple], after: list[tuple]) -> bool:
+    """Whether nothing but the content of ``.kicad_prl`` files (KiCad's local view settings, which ``kicad-cli`` creates and
+    rewrites) differs between two ``_snapshot`` results. One that is gone counts as a change."""
+    return len(before) == len(after) and all(b[0] == a[0] and b[2] == a[2] and b[3] <= a[3] for b, a in zip(before, after, strict=True))
 
 
 def run_pre_order_check(
@@ -1096,7 +1164,7 @@ def run_pre_order_check(
     problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling, order_file_names) if exported is None else (
         None if pcb.is_file() else f"file not found: {pcb}")
     if problem:
-        return {"status": "refused", "reason": problem, "written": False}
+        return {"order": NOT_RUN, "status": "refused", "reason": problem, "written": False}
     declared = not_applicable or {}
     before = _snapshot(pcb, root)
 
@@ -1152,7 +1220,7 @@ def run_pre_order_check(
             return {
                 "board_gate": gate_item,
                 "schematic_check": step("schematic_check", _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board)))),
-                "vias_in_pads": step("vias_in_pads", _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board))),
+                "vias_in_pads": step("vias_in_pads", _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board, declared.get("vias_in_pads")))),
                 "bom_fields": step("bom_fields", _guarded(lambda: _bom_fields(pcb, root, export, detail, board))),
                 "silkscreen_minimums": step("silkscreen_minimums", _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board))),
                 "decoupling_distance": step("decoupling_distance", _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board))),
@@ -1169,19 +1237,20 @@ def run_pre_order_check(
     finally:
         _RAN.reset(record)
     after = _snapshot(pcb, root)
-    unchanged = not changed and before == after and all(None not in pair for pair in before)
+    same = _same_design(before, after)
+    unchanged = not changed and same and all(None not in taken for taken in [*before, *after])
     if not unchanged:
-        why = ("the project's files changed during the run: the items may describe different boards, run it again" if changed or before != after
+        why = ("the project's files changed during the run: the items may describe different boards, run it again" if changed or not same
                else "the project's files could not be hashed, so a change during the run would go unseen")
         for item in {id(i): i for i in [*items.values(), *short.values()]}.values():  # order_files is one dict in both
             item["state"] = worst([item["state"], "incomplete"])
             item["reasons"].insert(0, why)
     states = {name: item["state"] for name, item in items.items()}
     result: dict[str, Any] = {
+        "order": _order(items, graded.get("verdict")),
         "status": worst(list(states.values())),
         owner_report.KEY: _guarded_owner(graded, items, pcb, manufacturer, layer_count, copper_weight_oz, config_id, board),
         "states": states,
-        "note": NOTE,
         "output_dir": str(out),
         "items": items,
         "not_checked": list(NOT_CHECKED),
@@ -1189,7 +1258,7 @@ def run_pre_order_check(
     if also_short:
         result[_SHORT] = short
     if unchanged and graded.get("verdict"):  # popped by gate_state.attach_gate_field, which records the run
-        result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": before[0][0], "project_sha": before[0][1]}
+        result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": after[0][0], "project_sha": after[0][1]}
     return result
 
 
