@@ -1,4 +1,4 @@
-"""Issue 840: schematic import, orphan removal and connector pin labels on a project with a further top-level sheet.
+"""Issue 840: schematic import and connector pin labels on a project with a further top-level sheet.
 
 kicad-cli 10.0.9 gives a part on any top-level sheet the sheet tstamps ``/`` (no top-sheet uuid) and the sheet name
 ``/<top file name>/``. KiCad's parity check ignores a footprint's path and sheet name, so the values are compared with
@@ -17,7 +17,6 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import connector_pin_labels as cpl
 from boardproof import kicad_cli, sheet_authoring, write_layer
-from boardproof import orphan_footprints as orphans
 from boardproof import schematic_import as si
 from boardproof.toolsets import project as project_toolset
 from tests._fixture_copy import copy_fixture
@@ -159,17 +158,6 @@ def test_the_import_links_each_footprint_as_kicads_netlist_does(templates, tmp_p
     assert again["status"] == "proposed" and again["sheet_changes_count"] == 0, again
 
 
-def _with_orphan(pcb: Path, ref: str = "R999") -> None:
-    """A further footprint without copper and without a symbol."""
-    root = write_layer.load(pcb)
-    copy_of = write_layer.load(pcb).find_children("footprint")[0]
-    copy_of.find_children("property")[0].set_value(1, ref)
-    copy_of.find_children("uuid")[0].set_value(0, "00000000-0000-4000-8000-000000000999")
-    copy_of.find_children("path")[0].set_value(0, "/00000000-0000-4000-8000-000000000998")
-    root.append(copy_of)
-    write_layer.save(root, pcb)
-
-
 def test_a_part_with_units_on_two_top_sheets_is_imported(tmp_path):
     """Both tops have the sheet tstamps ``/``, so kicad-cli lists one unit's uuid and the other is proven by its pins."""
     tools = make_tools()
@@ -181,16 +169,6 @@ def test_a_part_with_units_on_two_top_sheets_is_imported(tmp_path):
     _name_tops(root, "demo.kicad_sch", "top2.kicad_sch")
     out = _import(root)
     assert _sheet_values(out) == _netlist_values(root, tmp_path) and _parity(out) == []
-
-
-def test_the_orphan_removal_takes_the_orphan_and_no_part_of_a_further_top(two, tmp_path):
-    out = _import(two)
-    _with_orphan(out)
-    proposal = orphans.propose_orphan_footprint_removal(out)
-    assert proposal["status"] == "proposed" and proposal["orphans_removed"] == ["R999"] and not proposal["orphans_kept"], proposal
-    done = orphans.confirm_orphan_footprint_removal(out, proposal["revision_token"])
-    assert done["status"] == "removed", done
-    assert set(_sheet_values(Path(done["output_pcb"]))) == {"R800", "R900", "J9"}
 
 
 def _with_outline(pcb: Path) -> None:
@@ -274,217 +252,22 @@ BROKEN = {
 
 @pytest.fixture(scope="module")
 def imported(templates, tmp_path_factory) -> Path:
-    """The two-tops project imported, with the orphan R999 on its board."""
-    out = _import(_copy(templates, "two", tmp_path_factory.mktemp("imported")))
-    _with_orphan(out)
-    return out.parent
+    """The two-tops project imported."""
+    return _import(_copy(templates, "two", tmp_path_factory.mktemp("imported"))).parent
 
 
 @pytest.mark.parametrize("shape", sorted(BROKEN))
-def test_each_broken_shape_blocks_all_three_by_name(imported, tmp_path, shape):
+def test_each_broken_shape_blocks_both_by_name(imported, tmp_path, shape):
     copy_fixture(imported, tmp_path / "proj")
     sch = tmp_path / "proj" / "demo.kicad_sch"
     pcb = sch.with_suffix(".kicad_pcb")
     break_it, named = BROKEN[shape]
     break_it(sch)
     before = pcb.read_bytes()
-    for result in (si.propose_schematic_import(pcb, sch), orphans.propose_orphan_footprint_removal(pcb, sch),
-                   cpl.propose_connector_pin_labels(pcb, refs=["J9"], schematic_path=sch)):
+    for result in (si.propose_schematic_import(pcb, sch), cpl.propose_connector_pin_labels(pcb, refs=["J9"], schematic_path=sch)):
         assert result["status"] == "blocked" and not result.get("revision_token") and named in result["reason"], result
-        assert "orphans_removed" not in result and "labels" not in result, result
+        assert "labels" not in result, result
     assert pcb.read_bytes() == before
-
-
-# --- the orphan removal asks the sheet files, not the project files ---------------------------------------------------
-
-
-@pytest.fixture
-def board(two) -> Path:
-    """The imported two-tops board with the orphan R999."""
-    out = _import(two)
-    _with_orphan(out)
-    return out
-
-
-def _assert_only_the_orphan(pcb: Path, sch: Path | None = None) -> dict:
-    """Proposal and confirm take R999 and no part; returns the proposal."""
-    proposal = orphans.propose_orphan_footprint_removal(pcb, sch)
-    assert proposal["status"] == "proposed" and proposal["orphans_removed"] == ["R999"], proposal
-    done = orphans.confirm_orphan_footprint_removal(pcb, proposal["revision_token"])
-    assert done["status"] == "removed", done
-    assert set(_sheet_values(Path(done["output_pcb"]))) == {"R800", "R900", "J9"}
-    return proposal
-
-
-def _multi_list(project: Path, *names: str) -> None:
-    write_layer.save_project({"meta": {"version": 1}, "schematic": {"top_level_sheets": [
-        {"filename": n, "name": n, "uuid": "00000000-0000-0000-0000-000000000000"} for n in names]}}, project)
-
-
-def _bare(board: Path) -> None:
-    pass
-
-
-def _own_project(board: Path) -> None:
-    write_layer.save_project({"meta": {"version": 1}}, board.parent / "top2.kicad_pro")
-
-
-def _own_list(board: Path) -> None:
-    """Reviewer finding 1: the sheet given has a project of its own with several sheets."""
-    shutil.copyfile(_new(board.parent.parent / "x", "extra"), board.parent / "extra.kicad_sch")
-    _multi_list(board.parent / "top2.kicad_pro", "top2.kicad_sch", "extra.kicad_sch")
-
-
-def _spelled(board: Path) -> None:
-    _own_project(board)
-    _multi_list(board.parent / "demo.kicad_pro", "demo.kicad_sch", "top2.kicad_sch ")
-
-
-def _broken_project(board: Path) -> None:
-    write_layer.save_project({"schematic": {"top_level_sheets": 5}}, board.parent / "demo.kicad_pro")
-
-
-@pytest.mark.parametrize("shape", [_bare, _own_project, _own_list, _spelled, _broken_project])
-def test_a_further_top_given_as_the_schematic_takes_no_part_of_the_others(board, shape):
-    shape(board)
-    proposal = _assert_only_the_orphan(board, board.parent / "top2.kicad_sch")
-    assert proposal["orphans_kept"]["R800"] and "demo.kicad_sch" in proposal["orphans_kept"]["R800"][0], proposal
-    assert any(name.endswith("demo.kicad_sch") for name in proposal["scanned"]["keeping_footprints"]), proposal
-    assert proposal["scanned"]["sheet_files"] >= 2 and proposal["scanned"]["folders"]
-
-
-def test_a_linked_schematic_in_another_folder_takes_no_part(board, tmp_path):
-    """Reviewer finding 2a."""
-    (tmp_path / "linked").mkdir()
-    link = tmp_path / "linked" / "demo.kicad_sch"
-    link.symlink_to(board.parent / "demo.kicad_sch")
-    result = orphans.propose_orphan_footprint_removal(board, link)
-    assert set(result.get("orphans_removed", ["?"])) <= {"R999"} and {"R900", "J9"} <= set(result["orphans_kept"]), result
-
-
-def test_a_board_beside_a_linked_schematic_takes_no_part(board, tmp_path):
-    """Reviewer finding 2b: a folder with a copy of the board and a link to the root sheet only."""
-    folder = tmp_path / "linked"
-    folder.mkdir()
-    shutil.copyfile(board, folder / "demo.kicad_pcb")
-    (folder / "demo.kicad_sch").symlink_to(board.parent / "demo.kicad_sch")
-    result = orphans.propose_orphan_footprint_removal(folder / "demo.kicad_pcb")
-    assert set(result.get("orphans_removed", ["?"])) <= {"R999"} and {"R900", "J9"} <= set(result["orphans_kept"]), result
-
-
-def test_a_left_over_project_file_blocks_nothing(tmp_path):
-    """Reviewer finding 3: a plain project beside a project file that lists its root and a sheet that is gone."""
-    tools = make_tools()
-    sch = _new(tmp_path / "proj", "demo")
-    _add(tools, sch, "R800")
-    out = _import(sch)
-    _with_orphan(out)
-    _multi_list(out.parent / "demo_old.kicad_pro", "demo.kicad_sch", "gone.kicad_sch")
-    proposal = orphans.propose_orphan_footprint_removal(out)
-    assert proposal["status"] == "proposed" and proposal["orphans_removed"] == ["R999"] and not proposal["orphans_kept"], proposal
-
-
-def _left_over(board: Path, ref: str, folder: str = "old") -> Path:
-    """A sheet file that no project reads, holding one resistor ``ref``."""
-    sheet = _new(board.parent.parent / f"src_{ref.strip('?')}_{folder.strip('.')}", "left")
-    _add(make_tools(), sheet, ref)
-    (board.parent / folder).mkdir(exist_ok=True)
-    return Path(shutil.copyfile(sheet, board.parent / folder / "left.kicad_sch"))
-
-
-def test_a_sheet_file_that_holds_the_reference_keeps_the_footprint(board):
-    left = _left_over(board, "R999")
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "nothing_to_do" and str(left) in result["orphans_kept"]["R999"][0], result
-    assert list(result["scanned"]["keeping_footprints"]) == [str(left)]
-
-
-def test_a_sheet_file_that_holds_the_symbol_keeps_the_footprint(board):
-    """By uuid, although its reference there is another one."""
-    left = _left_over(board, "R5")
-    symbol = write_layer.load(left).find_children("symbol")[0].find_children("uuid")[0].get_string(0)
-    root = write_layer.load(board)
-    stray = next(f for f in root.find_children("footprint") if si._reference_of(f) == "R999")
-    stray.find_children("path")[0].set_value(0, f"/{symbol.upper()}")
-    write_layer.save(root, board)
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "nothing_to_do" and str(left) in result["orphans_kept"]["R999"][0], result
-
-
-def test_a_sheet_used_from_outside_the_folders_keeps_the_footprint(board):
-    """A sheet file that is not read uses one above the project's folder: what that holds is kept too."""
-    far = _left_over(board, "R999")
-    outside = Path(shutil.move(far, board.parent.parent / "outside.kicad_sch"))
-    shell = _new(board.parent.parent / "shell", "shell")
-    _ok(sheet_authoring.create_sheets(str(shell), [{"file": "outside.kicad_sch"}]))
-    _ok(make_tools()["add_labels"](str(shell.parent / "outside.kicad_sch"), [{"kind": "hier", "text": "A", "x": 101.6, "y": 50.8, "stub": False}]))
-    pins = [{"name": "A", "direction": "input"}]
-    _ok(sheet_authoring.add_sheet_symbols(str(shell), [{"file": "outside.kicad_sch", "name": "Out", "x": 101.6, "y": 101.6, "pins": pins}]))
-    user = write_layer.load(shell)
-    prop = next(p for p in user.find_children("sheet")[0].find_children("property") if p.get_string(0) == "Sheetfile")
-    write_layer.set_string(prop, 1, "../../outside.kicad_sch")
-    write_layer.save(user, board.parent / "old" / "user.kicad_sch", sub_sheets=False)
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "nothing_to_do" and str(outside) in result["orphans_kept"]["R999"][0], result
-    outside.unlink()
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "blocked" and "outside.kicad_sch" in result["reason"], result
-
-
-@pytest.mark.parametrize("ref, folder", [("R?", "old"), ("R999", "demo-backups"), ("R999", ".git")])
-def test_what_vetoes_nothing(board, ref, folder):
-    _left_over(board, ref, folder)
-    _assert_only_the_orphan(board)
-
-
-def _empty_sheet(board: Path) -> str:
-    (board.parent / "broken.kicad_sch").touch()
-    return "broken.kicad_sch"
-
-
-def _unloadable_sheet(board: Path) -> str:
-    _top_unloadable(_left_over(board, "R5"))
-    return "left.kicad_sch"
-
-
-def _dead_link(board: Path) -> str:
-    (board.parent / "dead.kicad_sch").symlink_to(board.parent / "nowhere")
-    return "dead.kicad_sch"
-
-
-@pytest.mark.parametrize("shape", [_empty_sheet, _unloadable_sheet, _dead_link])
-def test_a_sheet_file_that_cannot_be_read_offers_nothing(board, shape):
-    name = shape(board)
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "blocked" and name in result["reason"].split(":")[0] and "orphans_removed" not in result, result
-
-
-@pytest.mark.parametrize("bound", ["_MAX_SHEET_FILES", "_MAX_SHEET_BYTES", "_MAX_FOLDERS"])
-def test_a_bound_reached_offers_nothing(board, monkeypatch, bound):
-    _left_over(board, "R5")
-    monkeypatch.setattr(orphans, bound, 1)
-    result = orphans.propose_orphan_footprint_removal(board)
-    assert result["status"] == "blocked" and "nothing is offered" in result["reason"], result
-
-
-@pytest.mark.parametrize("change", ["added", "changed"])
-def test_a_sheet_file_added_or_changed_after_the_proposal_makes_it_stale(board, tmp_path, change):
-    """In the folder a link leads to, where only this scan looks."""
-    sheet = board.parent / "left.kicad_sch"
-    if change == "changed":
-        shutil.copyfile(_left_over(board, "R5"), sheet)
-        shutil.rmtree(board.parent / "old")
-    folder = tmp_path / "linked"
-    folder.mkdir()
-    pcb = Path(shutil.copyfile(board, folder / "demo.kicad_pcb"))
-    (folder / "demo.kicad_sch").symlink_to(board.parent / "demo.kicad_sch")
-    proposal = orphans.propose_orphan_footprint_removal(pcb)
-    assert proposal["status"] == "proposed", proposal
-    shutil.copyfile(_left_over(board, "R6"), sheet)
-    shutil.rmtree(board.parent / "old")
-    done = orphans.confirm_orphan_footprint_removal(pcb, proposal["revision_token"])
-    assert done["status"] != "removed" and "sheet file was added, changed" in done["reason"], done
-    assert not (tmp_path / "linked_orphans_removed").exists()
 
 
 def test_the_import_of_a_further_top_alone_touches_no_footprint_of_the_others(two):
@@ -506,17 +289,6 @@ def test_the_import_of_a_further_top_alone_touches_no_footprint_of_the_others(tw
     assert done["status"] == "imported", done
     after = next(f for f in write_layer.load(done["output_pcb"]).find_children("footprint") if si._reference_of(f) == "R800")
     assert write_layer.serialise(after) == before
-
-
-def test_a_schematic_of_another_board_is_said_first(two, tmp_path):
-    """Most footprints having no symbol is said before anything else; the board's own sheets keep them."""
-    out = _import(two)
-    other = _new(tmp_path / "elsewhere", "other")
-    _add(make_tools(), other, "R800")
-    result = orphans.propose_orphan_footprint_removal(out, other)
-    assert next(iter(result)) == "warning" and result["warning"].startswith("2 of 3 footprints have no symbol in other.kicad_sch"), result
-    assert result["status"] == "nothing_to_do" and {"R900", "J9"} <= set(result["orphans_kept"])
-    assert "warning" not in orphans.propose_orphan_footprint_removal(out)
 
 
 def test_a_copied_project_file_beside_the_root_changes_nothing(two):

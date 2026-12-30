@@ -78,7 +78,6 @@ NON_REPORTING_META_AND_WRITERS: frozenset[str] = frozenset({
     "confirm_board_rules",
     "confirm_input_preparation",
     "confirm_keepouts_and_slots",
-    "confirm_orphan_footprint_removal",
     "confirm_pour_step",
     "confirm_schematic_import",
     "confirm_silkscreen_minimums",

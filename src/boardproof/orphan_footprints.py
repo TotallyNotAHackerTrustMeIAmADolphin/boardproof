@@ -17,8 +17,6 @@ keyword of the Python functions only; the tool layer must not expose it.
 
 from __future__ import annotations
 
-import hashlib
-import os
 import time
 from collections import Counter
 from pathlib import Path
@@ -29,7 +27,6 @@ from boardproof import checkpoint, write_layer
 from boardproof import schematic_import as si
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
-from boardproof.sheet_tree import _read_as_written, property_parts, sheet_file_property
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -37,22 +34,12 @@ _DRIFT = "the board or schematic changed since the proposal was made: re-run pro
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _COPPER = ("segment", "arc", "via", "zone")
-# bounds of the scan for sheet files: reaching one offers nothing, it never stops the scan quietly
-_MAX_FOLDERS = 5000
-_MAX_SHEET_FILES = 500
-_MAX_SHEET_BYTES = 256 * 1024 * 1024
 
 ORPHAN_SENTENCE = (
     "Orphans are footprints whose reference has no symbol in the schematic. Only an unlocked "
     "footprint that is not a group member and none of whose pad nets carries a track, via or zone, "
     "also one inside another footprint (and that holds no zone of its own) is removed; every other orphan stays, listed with its reason. Net declarations are not "
-    "touched: the schematic import drops unused ones. A footprint also stays when a .kicad_sch file that is not a sheet of "
-    "the schematic read holds its reference or the symbol its path names: every such file below the board's folder, the "
-    "schematic's folder and the folders links lead to (not VCS, cache or *-backups folders) is looked at. Nothing is offered "
-    "when KiCad cannot load one of them or there are too many to look at. scanned names the folders, the number of sheet "
-    "files and those that keep a footprint. The judgement is only as good as the sheet files that lie there: copy a board "
-    "and one sheet alone into a folder and the parts of the other sheets read as orphans; warning, when present, says that "
-    "more than half of the footprints have no symbol here."
+    "touched: the schematic import drops unused ones."
 )
 
 
@@ -60,127 +47,9 @@ def _footprints(root: Any) -> list[Any]:
     return [n for n in root.children if n.name == "footprint"]
 
 
-def _sheet_files(pcb: Path, sch: Path, exclude: Path | None = None) -> tuple[list[str], dict[str, str]]:
-    """``(folders, {sheet file: digest})`` of every ``.kicad_sch`` below the board's and the schematic's folder and where
-    their links lead. Whatever cannot be listed or read raises ``_Blocked``, its name first."""
-    pending = list(dict.fromkeys(Path(os.path.abspath(p)).parent for p in (pcb, sch, pcb.resolve(), sch.resolve())))
-    folders = [str(f) for f in pending]
-    seen: set[str] = set()
-    found: dict[str, str] = {}
-    size = 0
-
-    def too_many(what: str) -> si._Blocked:
-        return si._Blocked(f"{', '.join(folders)}: more than {what} to look at for sheets that may hold a footprint's symbol, "
-                           "so nothing is offered")
-
-    def unlisted(exc: OSError) -> None:
-        raise si._Blocked(f"{exc.filename}: the folder cannot be listed ({exc.strerror}), so nothing is offered")
-
-    while pending:
-        for current, dirs, files in os.walk(pending.pop(0), followlinks=True, onerror=unlisted):
-            real = os.path.realpath(current)
-            if real in seen or (exclude is not None and Path(real) == exclude.resolve()):
-                dirs[:] = []
-                continue
-            seen.add(real)
-            if len(seen) > _MAX_FOLDERS:
-                raise too_many(f"{_MAX_FOLDERS} folders")
-            dirs[:] = sorted(d for d in dirs if d not in checkpoint._SKIP_DIRS and not d.endswith("-backups"))  # noqa: SLF001
-            for name in sorted(files):
-                if not name.lower().endswith(".kicad_sch") or name.startswith(("_autosave-", "~")):
-                    continue
-                path = Path(current) / name
-                if path.is_symlink():  # the folder a linked sheet lies in is one of the project's too
-                    pending.append(path.resolve().parent)
-                if not path.is_file():
-                    raise si._Blocked(f"{path}: not a readable sheet file, so nothing is offered")
-                key = str(path.resolve())
-                if key in found:
-                    continue
-                if len(found) >= _MAX_SHEET_FILES:
-                    raise too_many(f"{_MAX_SHEET_FILES} sheet files")
-                size += path.stat().st_size
-                if size > _MAX_SHEET_BYTES:
-                    raise too_many(f"{_MAX_SHEET_BYTES} bytes of sheet files")
-                found[key] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return folders, found
-
-
-def _symbol_id(text: str) -> str:
-    """The last id of a footprint's path, or a symbol's uuid, in one spelling."""
-    return text.rstrip("/").rsplit("/", 1)[-1].strip("{}").replace("-", "").lower()
-
-
-def _used_sheets(path: str, root: Any) -> list[Path]:
-    """The sheet files ``root`` (of ``path``) uses. One that is not there, or that KiCad may read as another file, raises."""
-    used = []
-    for sheet in root.find_children("sheet"):
-        name = sheet_file_property(sheet)[0]
-        if not name:
-            continue
-        child = Path(path).parent / name.replace("\\", "/")
-        if not _read_as_written(name) or not child.is_file():
-            raise si._Blocked(f"{path}: the sheet file {name!r} it uses cannot be read, so what it holds is not known and "
-                              "nothing is offered")
-        used.append(child)
-    return used
-
-
-def _held_by(path: str) -> tuple[set[str], set[str], list[Path]]:
-    """``(references, symbol ids, sheet files used)`` of one sheet file that is not part of the schematic read: every instance's reference
-    and the property's, and the KiCad 6 table's. An unannotated reference (``R?``) names no part."""
-    try:
-        shown = path if path.endswith(".kicad_sch") else f"{path}.kicad_sch"  # kicad-cli upgrades no other name
-        write_layer.parse_check(path, "sch", target=shown, sub_sheets=False)  # the sheets it uses are looked at here too
-        root = write_layer.load(path)
-    except Exception as exc:  # noqa: BLE001 - what cannot be read may hold anything
-        raise si._Blocked(f"{path}: KiCad cannot load this sheet file, or it cannot be read, so what it holds is not known "
-                          f"and nothing is offered ({exc})") from exc
-    refs: set[str] = set()
-    ids: set[str] = set()
-    for symbol in root.find_children("symbol"):
-        ids.update(_symbol_id(u.get_string(0) or "") for u in symbol.find_children("uuid"))
-        refs.update(value for name, value, _ in map(property_parts, symbol.find_children("property")) if name == "Reference")
-        for instances in symbol.find_children("instances"):
-            for project in instances.find_children("project"):
-                for entry in project.find_children("path"):
-                    refs.update(r.get_string(0) or "" for r in entry.find_children("reference"))
-    for table in root.find_children("symbol_instances"):
-        for entry in table.find_children("path"):
-            ids.add(_symbol_id(entry.get_string(0) or ""))
-            refs.update(r.get_string(0) or "" for r in entry.find_children("reference"))
-    return {r for r in refs if r and "?" not in r}, ids - {""}, _used_sheets(path, root)
-
-
-def _outside_the_schematic(sheets: dict[str, str], read: set[str]) -> dict[str, tuple[set[str], set[str]]]:
-    """``{sheet file: (references, symbol ids)}`` of every file of ``sheets`` whose content is not one of ``read``, and of
-    the files these use, wherever they lie (added to ``sheets``)."""
-    held: dict[str, tuple[set[str], set[str]]] = {}
-    pending = [path for path, digest in sheets.items() if digest not in read]
-    while pending:
-        path = pending.pop(0)
-        refs, ids, used = _held_by(path)
-        held[path] = (refs, ids)
-        for child in used:
-            key = str(child.resolve())
-            if key in sheets:
-                continue
-            if len(sheets) >= _MAX_SHEET_FILES:
-                raise si._Blocked(f"{path}: more than {_MAX_SHEET_FILES} sheet files to look at, so nothing is offered")
-            sheets[key] = hashlib.sha256(child.read_bytes()).hexdigest()
-            if sheets[key] not in read:
-                pending.append(key)
-    return held
-
-
-def _plan(pcb: Path, sch: Path, netlist_exporter: Any, originals: tuple[Path, Path] | None = None, exclude: Path | None = None) -> dict:
-    """``originals``: the board and schematic whose folders are scanned, where ``pcb`` and ``sch`` are copies."""
+def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     netlist, raw, nodes = si._load_netlist(sch, netlist_exporter)
-    tree = si._check_schematic(sch, netlist, raw, nodes)
-    folders, sheets = _sheet_files(*(originals or (pcb, sch)), exclude=exclude)
-    read = {hashlib.sha256(f.read_bytes()).hexdigest() for f in tree.files}  # by content: a copy holds nothing more
-    others = _outside_the_schematic(sheets, read)
-    keeping: dict[str, list[str]] = {}
+    si._check_schematic(sch, netlist, raw, nodes)
     root = write_layer.load(pcb)  # a full parse: the locked token and the copper must all be there
     components = {c.reference for c in netlist.components}
     fps = _footprints(root)
@@ -202,12 +71,10 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any, originals: tuple[Path, Pa
     pads = si._pad_nets(root)  # raises RawGeometryError on a net form it does not know
     removable: list[str] = []
     kept: dict[str, list[str]] = {}
-    unknown = 0  # footprints the schematic should have a symbol for and has none
     for fp in fps:
         ref = si._reference_of(fp)
         if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
-        unknown += 1
         why: list[str] = []
         if not ref:
             why.append("it has no readable reference")
@@ -218,12 +85,6 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any, originals: tuple[Path, Pa
         uuid = fp.find("uuid")
         if uuid is not None and uuid.values and str(uuid.values[0]) in members:
             why.append("it is a group member")
-        links = {_symbol_id(c.get_string(0) or "") for c in fp.children if c.name == "path"} - {""}
-        holding = [path for path, (refs, ids) in others.items() if ref in refs or links & ids]
-        if holding:
-            why.append(f"a sheet file outside the schematic read holds its reference or symbol: {', '.join(holding[:5])}")
-            for path in holding:
-                keeping.setdefault(path, []).append(ref or "(no reference)")
         if any(c.name == "zone" for c in fp.children):
             why.append("it holds a zone of its own")
         nets = {n for (r, _), ns in pads.items() if r == ref for n in ns} - {""}
@@ -235,11 +96,7 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any, originals: tuple[Path, Pa
         else:
             removable.append(ref)
     removable.sort(key=si._natural_key)
-    listed = sum(not si._is_board_only(f) for f in fps)
-    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components), "sheets": sheets,
-            "scanned": {"folders": folders, "sheet_files": len(sheets), "keeping_footprints": keeping},
-            "doubt": f"{unknown} of {listed} footprints have no symbol in {sch.name}: is this the schematic of this board?"
-            if 2 * unknown > listed else ""}
+    return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components)}
 
 
 @checkpoint.reads_before_issue
@@ -271,18 +128,15 @@ def propose_orphan_footprint_removal(
         return {"status": "blocked", "revision_token": None, "reason": f"the net names on the board cannot be read: {exc}"}
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the removal: {exc}"}
-    base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"], "scanned": plan["scanned"]}
-    warning = {"warning": plan["doubt"]} if plan["doubt"] else {}  # first: it is to be read before the lists
+    base = {"orphans_removed": plan["removable"], "orphans_kept": plan["kept"]}
     if not plan["removable"]:
-        return {**warning, "status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
-    payload = {"sch": str(Path(os.path.abspath(sch))), "out_dir": str(out_dir), "removable": plan["removable"],
-               "sheets": plan["sheets"]}
+        return {"status": "nothing_to_do", "revision_token": None, "reason": "no removable orphaned footprint", **base}
+    payload = {"sch": si._norm(sch), "out_dir": str(out_dir), "removable": plan["removable"]}
     try:
         token = _PENDING.issue(src, payload, extra_files=(sch,))
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
-        **warning,
         "status": "proposed",
         "revision_token": token,
         "output_pcb": str(out_dir / src.name),
@@ -303,17 +157,7 @@ def _write(src: Path, sch: Path, entry: dict, tmp: Path, netlist_exporter: Any) 
     tmp_pcb = checkpoint.copy_project(
         src, tmp, outputs=(f"{src.parent.name}_orphans_removed",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES
     )
-    try:  # against the copy: one consistent snapshot; the sheet files are looked for again where they lie
-        plan = _plan(tmp_pcb, tmp / sch.name, netlist_exporter, originals=(src, sch), exclude=tmp)
-    except si._Blocked as exc:
-        raise checkpoint.Failed("blocked", str(exc)) from exc
-    if plan["sheets"] != entry["sheets"]:
-        raise checkpoint.Failed(
-            "error",
-            "a sheet file was added, changed or removed since the proposal was made: re-run propose_orphan_footprint_removal",
-            note="nothing was written; the proposal is stale and its revision_token is spent",
-            stale=True,
-        )
+    plan = _plan(tmp_pcb, tmp / sch.name, netlist_exporter)  # against the copy: one consistent snapshot
     if plan["removable"] != entry["removable"]:
         raise checkpoint.Failed(
             "error",

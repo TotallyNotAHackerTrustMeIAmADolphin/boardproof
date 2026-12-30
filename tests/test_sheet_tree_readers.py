@@ -754,11 +754,6 @@ _LISTING_ALLOWED = {
         "a removal is allowed only when every file that can name the entry was read (except in the folders reported as folders_not_searched), "
         "so sheets outside the sheet tree count too: "
         "test_library_removal.py, test_a_use_in_a_sheet_outside_the_tree_keeps_the_entry"),
-    ("orphan_footprints.py", "_sheet_files"): (
-        "os.walk(pending.pop(0), followlinks=True, onerror=unlisted)",
-        "a footprint is offered for removal only when no sheet file nearby holds it, so sheets outside the sheet tree count: "
-        "they only ever keep a footprint, and the parts come from kicad-cli's netlist and sheet_tree (issue 840): "
-        "test_import_further_tops.py, test_a_sheet_file_that_holds_the_reference_keeps_the_footprint"),
 }
 _LISTING_CALLS = {"iterdir", "scandir", "listdir"}
 _GLOB_CALLS = {"glob", "rglob", "iglob"}
