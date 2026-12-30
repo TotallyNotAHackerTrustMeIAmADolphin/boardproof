@@ -7,6 +7,7 @@ holds R900 (with a footprint and a field ``Manuf``).
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
 
@@ -14,9 +15,12 @@ import pytest
 
 from kicad_tools.sexp import SExp
 
-from boardproof import whole_sheets, write_layer
+from boardproof import sheet_authoring, whole_sheets, write_layer
+from boardproof.toolsets import project as project_toolset
 from tests import test_project_sheets_readers as readers
+from tests._fixture_copy import copy_fixture
 from tests._helpers_837 import call
+from tests.test_census_whole import _ok, make_tools
 
 mcp, template, root = readers.mcp, readers.template, readers.root
 tools, two_tops_template = readers.tools, readers.two_tops_template
@@ -198,7 +202,8 @@ def test_variants_are_refused_when_an_unread_sheet_states_the_reference(mcp, roo
     _list(root, "demo.kicad_sch", "top2.kicad_sch", stated=str(uuid.uuid4()))
     answer = _propose(mcp, root)
     assert answer["code"] == "part_on_further_sheet" and "top2.kicad_sch" in answer["reason"], answer
-    assert "not read" in answer["reason"], answer
+    assert "not read" in answer["reason"] and "top_level_sheets list of demo.kicad_pro" in answer["reason"], answer
+    assert "set these in KiCad" not in answer["reason"], answer
     assert "revision_token" in _propose(mcp, root, "R800")
 
 
@@ -241,3 +246,64 @@ def test_check_project_is_incomplete_when_the_list_does_not_name_the_root(mcp, r
     _list(root, "top2.kicad_sch")
     answer = call(mcp, "check_project", {"sch_path": str(root)})
     assert answer["status"] == "incomplete" and not answer["covered"] and "top2.kicad_sch" in answer["reason"], answer
+
+
+def test_variants_of_a_root_listed_twice_name_the_list_and_no_sheet(mcp, root):
+    (root.parent / "top2.kicad_sch").unlink()
+    _list(root, "demo.kicad_sch", "demo.kicad_sch")
+    answer = _propose(mcp, root, "R800")
+    assert answer["code"] == "sheet_tree_incomplete" and "top_level_sheets list" in answer["reason"], answer
+    assert "demo.kicad_pro" in answer["reason"] and "Repair that sheet" not in answer["reason"], answer
+
+
+# a child sheet below a further top-level sheet ----------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def child_template(template, tmp_path_factory) -> Path:
+    """``template`` with child.kicad_sch (R901, field ``Manuf``) below top2.kicad_sch, built where top2 is a root."""
+    folder, work = tmp_path_factory.mktemp("child") / "proj", tmp_path_factory.mktemp("top-as-root")
+    copy_fixture(template, folder)
+    make = make_tools()
+    as_root = Path(project_toolset._project_create(str(work / "p"), "top2")["schematic_path"])
+    shutil.copyfile(folder / "top2.kicad_sch", as_root)
+    _ok(sheet_authoring.create_sheets(str(as_root), [{"file": "child.kicad_sch"}]))
+    _ok(make["add_symbols"](str(as_root.parent / "child.kicad_sch"), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R901", "value": "1k", "properties": {"Manuf": "acme"}}]))
+    added = make["add_sheet_symbols"](str(as_root), [{"file": "child.kicad_sch", "x": 101.6, "y": 101.6,
+                                                      "pins": [{"name": "A", "direction": "passive"}]}])
+    assert added.get("ok"), added
+    for name in ("top2.kicad_sch", "child.kicad_sch"):
+        shutil.copyfile(as_root.parent / name, folder / name)
+    return folder
+
+
+@pytest.fixture
+def with_child(child_template, tmp_path) -> Path:
+    copy_fixture(child_template, tmp_path / "proj")
+    return tmp_path / "proj" / "demo.kicad_sch"
+
+
+def test_set_properties_writes_a_child_below_a_further_top_level_sheet(mcp, with_child):
+    child = with_child.parent / "child.kicad_sch"
+    before = _files(with_child)
+    answer = call(mcp, "set_properties", {"sch_path": str(child), "root_sch": str(with_child),
+                                          "items": [{"reference": "R901", "set": {"Manuf": "other"}}]})
+    assert answer["ok"] and answer["written"], answer
+    after = _files(with_child)
+    assert [name for name in before if before[name] != after[name]] == ["child.kicad_sch"]
+    read = call(mcp, "get_properties", {"sch_path": str(with_child), "references": ["R901"], "properties": ["Manuf"]})
+    assert "other" in json.dumps(read), read
+
+
+def test_variants_of_a_part_on_a_child_below_a_further_sheet_name_that_child(mcp, with_child):
+    answer = _propose(mcp, with_child, "R901")
+    assert answer["code"] == "part_on_further_sheet" and "R901 on child.kicad_sch" in answer["reason"], answer
+
+
+def test_check_project_groups_under_a_child_below_a_further_sheet(mcp, with_child):
+    answer = call(mcp, "check_project", {"sch_path": str(with_child), "detail": True})
+    assert answer["covered"], answer
+    child = {s["sheet"]: s for s in answer["sheets"]}["child.kicad_sch"]
+    assert {p["reference"] for p in child["connectivity"]["unconnected_pins"]} == {"R901"}, child
+    assert child["erc"]["reported"] and child["erc"]["count"], child
+    assert not any(answer["connectivity_unattributed"].values()) and not answer["erc_unmapped"], answer

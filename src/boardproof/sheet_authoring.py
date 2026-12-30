@@ -712,6 +712,13 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
     from boardproof import kicad_cli
 
     try:
+        whole_sheets.further_top_sheets(tree.root)
+    except whole_sheets.ListedTwice as exc:  # no sheet is at fault (issue 843)
+        raise SheetAuthoringError.unwritten("sheet_tree_incomplete", f"{exc}. Repair the top_level_sheets list of that project file, "
+                                            "then call again", **tree.report()) from exc
+    except ValueError:
+        pass  # said below, with the other sheets' problems
+    try:
         kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
     except kicad_cli.SheetsNotWholeError as exc:
         if exc.no_answer:
