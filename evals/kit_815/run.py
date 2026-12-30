@@ -32,7 +32,7 @@ PRIVATE = Path("/tmp/kit815")  # key, server, transcript: /tmp is empty for the 
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
 SERVER_COMMIT = "8cb992abcd3b29a349c86793898bb14321868245"  # ticket 810, reviewed CLEAN; for the trials
-KEY_COMMIT = "5dd22b677d5777bb9c9adeccd4c51f2cbe99c4bf"  # the key branch's commit that builds and scores
+KEY_COMMIT = "4142f51057ae91c8136dba4de20987eff72f9cb9"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TRIAL_LIMIT_S = 3600  # manager: 60 minutes at most for a trial
@@ -210,7 +210,7 @@ def figures(transcript: Path, digested: Path) -> dict:
 def report_points(page: str) -> list[str] | None:
     """The sentences of one order report, each in its longest form; [] when the page says nothing was checked,
     None when the page cannot be read."""
-    listed = re.search(r'<ul class="counts">.*?</ul>(.*?)<h2>What was not checked</h2>', page, re.DOTALL)
+    listed = re.search(r'<ul class="counts">.*?</ul><p>.*?</p>(.*?)<h2>What was not checked</h2>', page, re.DOTALL)
     if not listed:
         return [] if re.search(r'<p class="first">Nothing was checked', page) else None
     points = []
