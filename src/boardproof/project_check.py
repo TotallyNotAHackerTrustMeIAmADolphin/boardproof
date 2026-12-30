@@ -318,11 +318,12 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     for kind in ("pin_on_wire", "short_stub_to_power", "pin_on_pin", "label_on_pin"):
         pins = sheet_overlaps.find_overlaps(str(root_file), [kind], max_findings=sheet_overlaps.MAX_MAX)
         if pins.get("status") != "ok":
-            not_run[kind] = str(pins.get("reason", "find_overlaps did not complete"))
+            gaps = sorted({f"{s['reason']} on {s['sheet']}" for s in pins.get("skipped", [])})
+            not_run[kind] = str(pins.get("reason", "find_overlaps did not complete")) + (f": {', '.join(gaps)}" if gaps else "")
         else:
             for rel in rels:
                 sheets[rel][kind] = {"severity": "warning", "count": sum(1 for f in pins["findings"] if f["sheet"] == rel)}
-            totals[kind] = pins["counts"][kind]
+            totals[kind] = pins["wiring_counts"][kind]
 
     erc_unreported: list[str] = []
     erc_sheet_check: dict[str, Any] | None = None
