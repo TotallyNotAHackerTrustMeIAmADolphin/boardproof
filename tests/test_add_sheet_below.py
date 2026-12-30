@@ -232,3 +232,12 @@ def test_an_added_sheet_that_is_a_further_top_level_sheet_is_refused(root, child
         _below(mid, "leaf.kicad_sch")
     _top_level(root, "mid.kicad_sch")
     _refused(root, "a top-level sheet of this project", code="sheet_already_referenced")
+
+
+def test_a_sheet_below_that_a_top_level_sheet_is_under_another_name_is_refused(root):
+    """A hard link: one file under two paths that no resolving makes equal."""
+    mid, leaf = _sheets(root, "mid.kicad_sch", "leaf.kicad_sch")
+    os.link(leaf, root.parent / "second.kicad_sch")
+    _below(mid, "leaf.kicad_sch")
+    _top_level(root, "second.kicad_sch")
+    _refused(root, "it holds leaf.kicad_sch", "already a sheet of this project")
