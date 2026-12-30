@@ -53,7 +53,9 @@ def _of_other_roots(tree: sheet_tree.SheetTree, parent: Path) -> tuple[list[str]
 def plan(tree: sheet_tree.SheetTree, parent: Path, names: dict[str, str]) -> Change:
     """What the project file needs when the sheet symbols ``names`` (uuid -> new name) of ``parent`` have these names. The names a sheet
     already had belong in ``names`` too: the list may still hold an older one. Writes nothing."""
-    pro = tree.named(tree.root.resolve().with_suffix(".kicad_pro"))
+    pro = tree.root.resolve().with_suffix(".kicad_pro")
+    if (named := tree.named(pro)).suffix == ".kicad_pro":  # a linked root names its sheet here, which is no list to read
+        pro = named
     names = {uid.lower(): name for uid, name in names.items()}
 
     def left(why: str) -> Change:

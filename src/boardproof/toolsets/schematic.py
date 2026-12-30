@@ -398,8 +398,8 @@ def _check_repair_writes(module: Any, tree: Any):
 
 
 _LINK_SENTENCE = (
-    "A file this call (for a propose: its confirm) would write that is a symbolic link is refused with linked_file, "
-    "nothing written, in a dry run too."
+    "A file this call (for a propose: its confirm) would write that is a symbolic link is refused, nothing written, also in a "
+    "dry run: linked_file (linked_board for a board), or the code of a check that comes first (sheet_tree_incomplete, drift_detected)."
 )
 
 

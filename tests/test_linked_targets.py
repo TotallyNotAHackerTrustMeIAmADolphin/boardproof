@@ -14,12 +14,13 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import apply_revision, checkpoint, sheet_tree, write_layer, zone_refill
+from boardproof import apply_revision, checkpoint, sheet_list, sheet_tree, write_layer, zone_refill
 from boardproof.sourcing import asset_fetch, footprint_gen
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
@@ -337,3 +338,24 @@ def test_fix_annotation_refuses_a_linked_sheet_it_would_renumber(reused):
     result = _tools(schematic_toolset)["fix_annotation"](str(root))
     assert result.get("code") == "linked_file" and str(sub) in result["reason"], result
     assert sub.is_symlink() and (root.read_bytes(), target.read_bytes()) == before
+
+
+def test_fix_annotation_checks_the_renumbered_sheet_before_the_library_writes(reused):
+    """The repair writes in two phases. Before the first, which may touch only unlinked sheets, the
+    sheets of the second are checked too."""
+    root, sub = reused
+    _move_behind_a_link(sub, root.parent / "shared")
+    library = SimpleNamespace(_apply_plan_to_texts=lambda: [root])  # its repair would write the root only
+    with schematic_toolset._check_repair_writes(library, sheet_tree.walk(root)):
+        with pytest.raises(write_layer.LinkedFileError):
+            library._apply_plan_to_texts()
+
+
+def test_the_sheet_list_of_a_linked_root_is_looked_for_in_a_project_file(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    root = Path(made["schematic_path"])
+    target = root.with_name("v2.kicad_sch")
+    shutil.move(root, target)
+    _link(root, target)
+    change = sheet_list.plan(sheet_tree.walk(root), target.resolve(), {})
+    assert change.pro.name == "v2.kicad_pro", change.report
