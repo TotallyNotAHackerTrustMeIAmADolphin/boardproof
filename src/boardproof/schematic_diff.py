@@ -381,6 +381,10 @@ def _load(label: str, path: str, root_sch: str | None, revision: str | None, scr
             state.problems.append(f"the root sheet {root_file.name} does not exist at revision {revision!r}")
             return state
         walked = sheet_tree.walk(state.root)
+        # without the project file in the revision nothing says which top-level sheets it had
+        if not state.root.with_suffix(".kicad_pro").is_file() and whole_sheets.read_project(sheet_tree.walk(root_file)).keys():
+            state.problems.append(f"revision {revision!r} holds no project file, and the project now has further top-level sheets, "
+                                  "so those of the revision are not known")
     state.project = whole_sheets.read_project(walked)  # both states read the further top-level sheets (issue 837)
     walked = state.project.tree
     state.tree = walked

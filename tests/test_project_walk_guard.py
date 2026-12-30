@@ -7,7 +7,9 @@ tree walk must reach ``whole_sheets.read_project``; a writing tool, whose netlis
 
 What this cannot see: a tool with one branch that walks without asking while another branch asks; whether what was read
 reaches the answer (``test_project_sheets_readers.py`` holds that for the tools of issue 837); a call by a computed name,
-through a value (a function handed over in a table of another module) or on an object of another class.
+through a value (a function handed over in a table of another module) or on an object of another class; a walk that does
+not go through ``sheet_tree`` (kicad_tools' own hierarchy and file collection). A writing tool that reaches
+``further_top_sheets`` passes unclassified, although it may leave the further sheets out (``fix_annotation`` does).
 """
 
 from __future__ import annotations

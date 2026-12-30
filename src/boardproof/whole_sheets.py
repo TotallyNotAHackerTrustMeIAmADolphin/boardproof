@@ -117,6 +117,7 @@ def read_project(tree: sheet_tree.SheetTree) -> Project:
         tops = further_top_sheets(tree.root)
     except ValueError as exc:
         return Project(tree, not_read=(str(exc),))
+    uuids = _named_uuids(tree.root) if tops else {}
     read: list[Path] = []
     trees: list[sheet_tree.SheetTree] = []
     not_read: list[str] = []
@@ -131,11 +132,17 @@ def read_project(tree: sheet_tree.SheetTree) -> Project:
                 raise ValueError("; ".join(other.problems))
             if sheet_tree.parsed_sheet(other, other.files[0]).find_children("symbol_instances"):
                 raise ValueError("it holds a KiCad 6 symbol_instances table, which is read for the root only")
+            _same_uuid(other, uuids)
         except Exception as exc:  # noqa: BLE001 - whatever could not be read is named
             not_read.append(f"{top.name}: {exc}")
             continue
         read.append(top)
         trees.append(other)
+    if trees and tree.root.name in uuids:  # the root's references are read by its entry's uuid too
+        try:
+            _same_uuid(tree, uuids)
+        except ValueError as exc:
+            not_read.append(f"{tree.root.name}: {exc}")
     if trees:
         every = [tree, *trees]
         files = tuple(dict.fromkeys(f for one in every for f in one.files))
@@ -150,6 +157,20 @@ def read_project(tree: sheet_tree.SheetTree) -> Project:
             names={key: names for one in reversed(every) for key, names in one.names.items()},
             unfollowed=tuple(dict.fromkeys(p for one in every for p in one.unfollowed)))
     return Project(tree, tuple(top.name for top in read), tuple(not_read))
+
+
+def _named_uuids(root: Path) -> dict[str, Any]:
+    """File name -> the uuid its ``top_level_sheets`` entry states. Asked after ``further_top_sheets`` has read the file."""
+    project = json.loads(root.with_suffix(".kicad_pro").read_bytes())
+    return {str(entry["filename"]): entry.get("uuid") for entry in project["schematic"]["top_level_sheets"]}
+
+
+def _same_uuid(tree: sheet_tree.SheetTree, uuids: dict[str, Any]) -> None:
+    """kicad-cli reads the instance paths of a top-level sheet by its entry's uuid, ``sheet_tree.walk`` by the sheet's own."""
+    named = uuids.get(tree.root.name)
+    own = tree.uses[0][1].lstrip("/") if tree.uses else ""
+    if not own or str(named).lower() != own.lower():
+        raise ValueError("the project file names it under a uuid other than the sheet's own, so KiCad may read other references for it")
 
 
 def further_top_sheets(sheet: Path) -> list[Path]:

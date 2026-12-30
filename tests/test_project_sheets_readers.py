@@ -17,6 +17,7 @@ from boardproof.toolsets import project as project_toolset
 from tests._helpers_837 import FOOTPRINT, call, server
 from tests import test_census_whole as census
 from tests._fixture_copy import copy_fixture
+from tests._hermetic_git import apply_hermetic_env, run_git
 from tests.test_census_whole import _ok, _pins, make_tools
 
 tools, two_tops_template = census.tools, census.two_tops_template  # its fixtures
@@ -189,3 +190,108 @@ def test_a_rename_refuses_by_name_a_further_sheet_kicad_loads_and_this_reader_do
     write_layer.save(sheet, root.parent / "top2.kicad_sch", verify=lambda _temp: None)
     answer = call(mcp, "propose_rename_property", _args("propose_rename_property", root))
     assert answer["code"] == "top_level_sheet_not_read" and "top2.kicad_sch" in answer["reason"], answer
+
+
+def _netclass(root: Path, pattern: str) -> None:
+    data = json.loads(root.with_suffix(".kicad_pro").read_bytes())
+    data.setdefault("net_settings", {})["netclass_patterns"] = [{"netclass": "Fast", "pattern": pattern}]
+    write_layer.save_project(data, root.with_suffix(".kicad_pro"))
+
+
+def _label_on_pin_2(sheet: Path, ref: str, text: str) -> None:
+    tools = make_tools()
+    x, y = _pins(tools, sheet, ref)[1]
+    _ok(tools["add_labels"](str(sheet), [{"kind": "label", "text": text, "x": x, "y": y, "snap": False, "stub": False}]))
+
+
+def test_a_rename_does_not_count_a_further_sheet_twice(mcp, root):
+    """The net-class comparison of a rename gets the joined tree, and ``project_trees`` walks the further sheets itself."""
+    _set_fields = {"reference": "R800", "set": {"Manuf": "acme"}}
+    _ok(make_tools()["set_properties"](str(root), [_set_fields], root_sch=str(root)))
+    _label_on_pin_2(root, "R800", "N_${R800:Manuf}")
+    _netclass(root, "NETX")
+    proposal = call(mcp, "propose_rename_property", _args("propose_rename_property", root))
+    assert proposal["ok"], proposal
+    done = call(mcp, "confirm_rename_property", {"sch_path": str(root), "revision_token": proposal["revision_token"]})
+    assert done["ok"], done
+
+
+def test_a_class_lost_by_a_rename_on_a_further_sheet_is_told(mcp, root, tmp_path):
+    sheet = _second_sheet(tmp_path / "labelled")
+    _label_on_pin_2(sheet, "R900", "N_${R900:Manuf}")
+    shutil.copyfile(sheet, root.parent / "top2.kicad_sch")
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_bytes())
+    data["schematic"]["top_level_sheets"][1]["uuid"] = write_layer.load(sheet).find_children("uuid")[0].get_string(0)
+    write_layer.save_project(data, project)
+    _netclass(root, "*N_acme")
+    proposal = call(mcp, "propose_rename_property", _args("propose_rename_property", root))
+    token = proposal.get("revision_token")
+    answer = call(mcp, "confirm_rename_property", {"sch_path": str(root), "revision_token": token}) if token else proposal
+    assert answer["code"] == "net_rule_orphaned", answer
+
+
+def test_a_further_sheet_under_another_uuid_than_its_own_is_not_read(mcp, root):
+    """kicad-cli takes the instance paths of a further top-level sheet from the project file's uuid."""
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_bytes())
+    data["schematic"]["top_level_sheets"][1]["uuid"] = "12345678-1234-1234-1234-123456789012"
+    write_layer.save_project(data, project)
+    answer = call(mcp, "get_properties", {"sch_path": str(root)})
+    assert answer["status"] == "incomplete" and "uuid" in answer["reason"] and not answer["all_found"], answer
+
+
+def test_properties_of_a_project_with_an_unread_sheet_are_not_all_found(mcp, root):
+    (root.parent / "top2.kicad_sch").unlink()
+    answer = call(mcp, "get_properties", {"sch_path": str(root), "references": ["R800"]})
+    assert not answer["not_found"]["references"] and answer["all_found"] is False, answer
+
+
+def test_the_netlist_check_of_a_further_sheet_reaches_the_answer(mcp, root, monkeypatch):
+    from kicad_tools.cli import sch_find_unconnected as engine
+
+    real = engine.analyze_schematic
+
+    def analyze(schematic, **kwargs):
+        unconnected, issues, missing = real(schematic, **kwargs)
+        if kwargs.get("root_path") and Path(kwargs["root_path"]).name == "top2.kicad_sch":
+            missing = [engine.MissingFromNetlist(reference="R900", pin_number="1", pin_name="", pin_type="passive",
+                                                 symbol_value="1k", lib_id="Device:R", position=(0.0, 0.0), sheet="")]
+        return unconnected, issues, missing
+
+    monkeypatch.setattr(engine, "analyze_schematic", analyze)
+    answer = call(mcp, "check_connectivity", _args("check_connectivity", root))
+    assert [(m["reference"], m["sheet"]) for m in answer["missing_from_netlist"]] == [("R900", "top2.kicad_sch")], answer
+
+
+def test_the_confirm_of_a_rename_locks_the_further_sheet(mcp, root, monkeypatch):
+    locked = []
+    real = write_layer.path_lock
+
+    def lock(paths):
+        locked.append([Path(p).name for p in (paths if isinstance(paths, list) else [paths])])
+        return real(paths)
+
+    proposal = call(mcp, "propose_rename_property", _args("propose_rename_property", root))
+    monkeypatch.setattr(write_layer, "path_lock", lock)
+    assert call(mcp, "confirm_rename_property", {"sch_path": str(root), "revision_token": proposal["revision_token"]})["ok"]
+    assert any({"demo.kicad_sch", "top2.kicad_sch"} <= set(names) for names in locked), locked
+
+
+def test_a_further_sheet_beside_a_linked_root_is_not_read(root, tmp_path):
+    from boardproof import sheet_tree
+
+    (tmp_path / "away").mkdir()
+    root.rename(tmp_path / "away" / root.name)
+    root.symlink_to(tmp_path / "away" / root.name)
+    project = whole_sheets.read_project(sheet_tree.walk(root))
+    assert not project.read and "folder of the root" in project.not_read[0], project
+
+
+def test_a_diff_of_a_revision_without_the_project_file_does_not_pass_over_the_further_sheet(mcp, root, monkeypatch):
+    apply_hermetic_env(monkeypatch, identity=True)
+    run_git("init", "-q", cwd=root.parent)
+    run_git("add", "demo.kicad_sch", cwd=root.parent)
+    run_git("commit", "-q", "-m", "one", cwd=root.parent)
+    answer = call(mcp, "diff_schematic", {"before": str(root), "before_revision": "HEAD"})
+    assert answer["compared"] is False and "project file" in answer["reason"], answer
