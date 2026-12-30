@@ -465,3 +465,20 @@ def test_the_question_is_asked_at_every_call_of_a_process(root, tmp_path, export
         assert not (tmp_path / "n.net").exists(), "a refused export left an earlier netlist behind"
     kept.rename(child)
     export()
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("assign_footprints", [{"RV201": "Lib:FP", "RV301": "Lib:FP"}]),
+    ("check_connectivity", []),
+    ("fix_annotation", []),
+])
+def test_a_tool_that_refuses_for_an_unreadable_sheet_says_so_with_the_writers_code(root, tmp_path, monkeypatch, tool, arguments):
+    """The code and the sheet report of the other writers (``sheet_tree_incomplete``), with nothing written."""
+    monkeypatch.setenv("BOARDPROOF_BACKUP_DIR", str(tmp_path / "backups"))
+    _unknown_token(root.parent / CHILD)
+    before = {p: p.read_bytes() for p in root.parent.glob("*.kicad_sch")}
+    result = _tools(schematic)[tool](str(root), *arguments)
+    assert result["status"] == "incomplete" and result["error"] == "sheet_tree_incomplete", result
+    assert CHILD in result["reason"] and result["sheets"] == [root.name, CHILD] and result["sheet_problems"] == [], result
+    assert not (tmp_path / "backups").exists()
+    assert {p: p.read_bytes() for p in root.parent.glob("*.kicad_sch")} == before

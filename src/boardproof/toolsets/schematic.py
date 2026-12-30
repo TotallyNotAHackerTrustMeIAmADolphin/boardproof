@@ -2160,7 +2160,10 @@ def _connectivity_of(sch_path: str) -> dict:
         tree = sheet_tree.walk(path)
         if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
             return refused
-        kicad_cli.require_whole_sheets(path)  # analyze_schematic runs kicad-cli past our wrappers (issue 821)
+        try:  # analyze_schematic runs kicad-cli past our wrappers (issue 821)
+            kicad_cli.require_whole_sheets(path)
+        except kicad_cli.SheetsNotWholeError as exc:
+            return _incomplete(f"connectivity check could not complete: {exc}", error="sheet_tree_incomplete", **tree.report())
         schematic = write_layer.load_model(Schematic, path)
         unconnected, issues, missing_from_netlist = analyze_schematic(schematic, root_path=path)
         # kicad_tools walks the tree itself but follows only "Sheetfile": a sheet reached
@@ -3037,6 +3040,14 @@ def build(mcp: MCPServer) -> list[str]:
                 backup_dir=str(backup_dir),
                 **tree.report(),
             )
+        except kicad_cli.SheetsNotWholeError as exc:  # the netlist was refused: the other writers' code (issue 821)
+            return _incomplete(
+                f"could not assign footprints: {exc}",
+                error="sheet_tree_incomplete",
+                written_sheets=[tree.rel(s) for s in written],
+                backup_dir=str(backup_dir) if backup_dir is not None else None,
+                **tree.report(),
+            )
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             # after a write the backup is the way back: never drop it from the answer
             extra = {"backup_dir": str(backup_dir)} if backup_dir is not None else {}
@@ -3119,8 +3130,8 @@ def build(mcp: MCPServer) -> list[str]:
                 return refused
             try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
                 kicad_cli.require_whole_sheets(path)
-            except kicad_cli.KicadCliError as exc:
-                return _incomplete(str(exc), **tree.report())
+            except kicad_cli.SheetsNotWholeError as exc:
+                return _incomplete(str(exc), error="sheet_tree_incomplete", **tree.report())
             # run_fix_annotation's own "net-neutrality gate" shells out to
             # kicad-cli internally and, like Schematic.run_erc() before it
             # (archived backlog P1-14's fix), only checks bundled KiCad 7/8
