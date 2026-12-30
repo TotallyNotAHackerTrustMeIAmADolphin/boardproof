@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, spec_check, write_layer
+from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, spec_check, whole_sheets, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 
@@ -566,6 +566,13 @@ def _bom_copy(root_file: Path, scratch: Path) -> tuple[Path, dict[str, str]]:
     a part out of the BOM there, and every placed symbol instance has a reference of its own: KiCad makes one row of all units of a
     reference, and ``--exclude-dnp`` keeps that row while any of them is fitted. The project is not written."""
     folder = scratch / "as-read"
+    try:
+        tops = whole_sheets.further_top_sheets(root_file)
+    except ValueError as exc:
+        raise SheetAuthoringError("sheet_tree_incomplete", str(exc)) from exc
+    if tops:  # the copy below holds the root's tree only (issue 821)
+        raise SheetAuthoringError("sheet_tree_incomplete", "DNP and parts kept out of the BOM are not checked: the project file names further "
+                                  f"top-level sheets ({', '.join(t.name for t in tops)}), which the copy for kicad-cli's BOM does not hold")
     try:
         copy_root, _tree = sheet_tree.copy_as_kicad_reads(root_file, folder)
     except sheet_tree.SheetsNotWhole as exc:

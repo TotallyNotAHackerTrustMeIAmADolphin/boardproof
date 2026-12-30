@@ -4303,3 +4303,11 @@ reaches = [
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | parse_check | shutil.copyfile",
 ]
+
+[read_only_tool_writes.check_connectivity]
+reason = "Issue 821: check_connectivity asks whether the sheets are whole before kicad_tools runs kicad-cli: they are copied into a TemporaryDirectory and load-checked there; the project is only read."
+reaches = [
+    "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | parse_check | shutil.copyfile",
+]

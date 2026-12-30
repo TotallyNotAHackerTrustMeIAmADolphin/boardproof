@@ -16,7 +16,16 @@ import kicad_tools
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import assembly_variants, kicad_cli, project_check, schematic_import, verify_board, write_layer
+from boardproof import (
+    assembly_variants,
+    kicad_cli,
+    project_check,
+    schematic_import,
+    sheet_authoring,
+    sheet_tree,
+    verify_board,
+    write_layer,
+)
 from boardproof.toolsets import diagnostics, schematic, verification
 from tests import _kicad_faults
 
@@ -88,7 +97,7 @@ def test_every_schematic_call_of_kicad_cli_refuses(root, tmp_path, broken):
         lambda: schematic_import._kicad_cli_export(root, tmp_path / "import.net"),
     ]
     for call in calls:
-        with pytest.raises(kicad_cli.SheetsNotWholeError, match="ampli_ht"):
+        with pytest.raises((kicad_cli.SheetsNotWholeError, sheet_authoring.SheetAuthoringError), match="ampli_ht"):
             call()
     assert not [p for p in tmp_path.rglob("*") if p.suffix in (".net", ".pdf", ".svg", ".csv")]
 
@@ -285,3 +294,61 @@ def test_no_call_runs_the_librarys_own_erc():
         and not (isinstance(node.func.value, ast.Name) and node.func.value.id == "kicad_cli")
     ]
     assert calls == []
+
+
+# --- the scratch copy holds every sheet kicad-cli reads from the originals, or there is no copy --------------------
+
+
+def _copy(root: Path, scratch: Path) -> Path:
+    return sheet_authoring._copy_project(sheet_tree.walk(root), [], scratch)
+
+
+def test_the_copy_holds_the_further_top_level_sheets_and_what_is_below_them(root, tmp_path):
+    other = root.parent / "other.kicad_sch"
+    shutil.copyfile(root, other)  # a second tree that shares the child
+    _top_sheets(root, root.name, other.name)
+    copied = _copy(root, tmp_path / "copy")
+    assert sorted(p.name for p in copied.parent.glob("*.kicad_sch")) == sorted([root.name, other.name, CHILD])
+    kicad_cli.require_whole_sheets(copied)
+
+
+def test_a_writer_works_on_a_whole_project_with_a_further_top_level_sheet(root):
+    _other_top_sheet(root)
+    result = _tools(schematic)["add_junctions"](str(root), [[25.4, 25.4]])
+    assert result["status"] == "ok", result
+    result = _tools(schematic)["set_paper"](str(root), [{"size": "A3"}])
+    assert result["status"] == "ok", result
+
+
+def test_no_copy_where_a_further_top_level_sheet_cannot_be_held(root, tmp_path):
+    other = _other_top_sheet(root)
+    _not_a_schematic(other)
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="other.kicad_sch"):
+        _copy(root, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@pytest.mark.parametrize("spelling", ["../{folder}/{child}", "{absolute}"])
+def test_no_copy_of_a_sheet_named_by_leaving_the_project_folder(root, tmp_path, spelling):
+    """Issue 823: KiCad reads it from the originals, and a copy elsewhere would not hold it where the name leads."""
+    name = spelling.format(folder=root.parent.name, child=CHILD, absolute=(root.parent / CHILD).as_posix())
+    tree = write_layer.load(root)
+    for node in tree.find_children("sheet"):
+        prop = next(p for p in node.find_children("property") if p.get_string(0) == "Sheetfile")
+        write_layer.set_string(prop, 1, name)
+    write_layer.save(tree, root)
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match=CHILD):
+        _copy(root, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+def test_the_bom_copy_of_the_variants_says_it_does_not_hold_a_further_top_level_sheet(root):
+    _other_top_sheet(root)
+    result = assembly_variants.list_assembly_variants(str(root))
+    reasons = str(result.get("incomplete_reasons", result.get("reason")))
+    assert result["status"] == "incomplete" and "other.kicad_sch" in reasons and "missing" not in reasons, result
+
+
+def test_the_refusal_of_a_writer_does_not_say_kicad_cli_failed():
+    result = sheet_authoring.kicad_cli_refusal(kicad_cli.SheetsNotWholeError("sheets not whole: x"), "a.kicad_sch")
+    assert result["code"] == "sheet_tree_incomplete" and "failed" not in result["reason"], result

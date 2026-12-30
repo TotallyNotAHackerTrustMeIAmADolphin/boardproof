@@ -28,7 +28,7 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False) -> str | 
         found = _below(sheet, without_file_is_whole)
         if found:
             return found
-        for top in _further_top_sheets(sheet):
+        for top in further_top_sheets(sheet):
             found = _below(top, without_file_is_whole)
             if found is None:  # the tree load-checks the sheets below a root, and this one is no root of the export
                 write_layer.parse_check(top, "sch", sub_sheets=False)
@@ -49,7 +49,7 @@ def _below(sheet: Path, without_file_is_whole: bool) -> str | None:
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
 
 
-def _further_top_sheets(sheet: Path) -> list[Path]:
+def further_top_sheets(sheet: Path) -> list[Path]:
     """The top-level sheets other than ``sheet`` that its project file names; raises when that cannot be read."""
     project = sheet.with_suffix(".kicad_pro")
     if not os.path.lexists(project):

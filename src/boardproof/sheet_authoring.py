@@ -33,7 +33,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, checkpoint, kicad_cli, sheet_tree, spec_check, write_layer
+from boardproof import _self_check, checkpoint, kicad_cli, sheet_tree, spec_check, whole_sheets, write_layer
 
 SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli sch upgrade`
 # the first schematic file version whose KiCad reads the token (its parsers at 6.0.11, 7.0.11, 8.0.9 and 9.0.0, and sch_file_versions.h)
@@ -86,6 +86,9 @@ def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:
     """The refusal of a sheet tool whose staged check failed in kicad-cli (an unloadable sheet among others, issue 183):
     every netlist and ERC export runs on a scratch copy before the save, so nothing was written."""
     name = Path(sheet).name
+    if isinstance(exc, kicad_cli.SheetsNotWholeError):  # kicad-cli did not run (issue 821)
+        return {"status": "incomplete", "ok": False, "code": "sheet_tree_incomplete", "written": False, "sheet": name,
+                "reason": f"the change to {name} could not be checked, so nothing was written: {exc}"}
     return {"status": "incomplete", "ok": False, "code": "kicad_cli_failed", "written": False, "sheet": name,
             "reason": f"kicad-cli failed while the change to {name} was being checked, so nothing was written: {exc}"}
 
@@ -548,6 +551,59 @@ def add_sheet_symbols(parent_sch: str, specs: list[dict], root_sch: str | None =
         return kicad_cli_refusal(exc, parent_sch)
 
 
+def _leaves_folder(folder: Path, name: str) -> bool:
+    """Whether the sheet file ``name``, read in ``folder`` of the project, is absolute or goes above the project folder on
+    its way, also when it comes back: from a copy elsewhere it then names another place (issue 823)."""
+    name = name.replace("\\", "/")
+    if name.startswith("/") or name[1:2] == ":":
+        return True
+    depth = len(folder.parts)
+    for part in name.split("/"):
+        depth += -1 if part == ".." else 0 if part in ("", ".") else 1
+        if depth < 0:
+            return True
+    return False
+
+
+def _sheets_to_copy(tree: sheet_tree.SheetTree, extra: list[Path]) -> set[tuple[Path, str]]:
+    """``(file, its name in the copy)`` of every sheet kicad-cli reads for the project of ``tree``, those of the further
+    top-level sheets of its project file included (issue 821). Refused where a copy could not hold one of them: the copy
+    holds every such sheet, or there is no copy. A sheet whose file does not exist is none kicad-cli reads."""
+    base = tree.project_dir
+
+    def refused(why: str) -> SheetAuthoringError:
+        return SheetAuthoringError("sheet_tree_incomplete", f"the project cannot be copied whole for a check: {why}; nothing was written",
+                                   **tree.report())
+
+    trees = [(tree, Path())]
+    try:
+        tops = whole_sheets.further_top_sheets(tree.root)
+    except ValueError as exc:
+        raise refused(str(exc)) from exc
+    for top in tops:
+        if not os.path.lexists(top):
+            continue  # nothing to hold; kicad-cli reads none, and the copy's project file still names it
+        if not top.parent.resolve().is_relative_to(base):
+            raise refused(f"the top-level sheet {top.name} lies outside the project folder")
+        other = sheet_tree.walk(top)
+        missing = {f[0] for f in other.fileless}
+        if unread := [p for p in (*other.unfollowed, *other.problems) if p not in missing]:
+            raise refused(f"top-level sheet {top.name}: " + "; ".join(unread))
+        trees.append((other, top.parent.resolve().relative_to(base)))
+    found = {(e.resolve(), name) for e in extra for name in tree.copy_names(e.resolve())}
+    for one, folder in trees:
+        for file in one.files:
+            for name in one.copy_names(file):
+                held = folder / name
+                for node in sheet_tree.parsed_sheet(one, file).find_children("sheet"):
+                    child = sheet_tree.sheet_file_property(node)[0] or ""
+                    if _leaves_folder(held.parent, child):
+                        raise refused(f"sheet file {child} (in {held.as_posix()}) is absolute or leaves the project folder, so the copy "
+                                      "would not hold the sheet KiCad reads; name it by a path inside the folder")
+                found.add((file.resolve(), held.as_posix()))
+    return found
+
+
 def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) -> Path:
     """Copy the sheets of ``tree`` (and ``extra``), the project file and the library tables into
     ``scratch`` keeping their layout; returns the copy of the root. kicad-cli writes beside the
@@ -564,11 +620,10 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
     if broken:
         raise SheetAuthoringError("sheet_tree_incomplete", "the project cannot be copied for a check, because of a symbolic link: "
                                   + "; ".join(broken) + "; nothing was written", **tree.report())
-    for source in {*(f.resolve() for f in tree.files), *(e.resolve() for e in extra)}:
-        for name in tree.copy_names(source):
-            dest = scratch / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
+    for source, name in _sheets_to_copy(tree, extra):
+        dest = scratch / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
     for sibling in siblings:
         if sibling.is_file():
             shutil.copyfile(sibling, scratch / sibling.name)
