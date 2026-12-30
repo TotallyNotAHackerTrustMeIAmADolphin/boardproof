@@ -954,40 +954,6 @@ def _silent_position_flag(tree: Any) -> set[str]:
     return {ref for ref, values in by_ref.items() if None in values or len(values) > 1}
 
 
-def _listed_tops(project: Path) -> list[str]:
-    """The file names of the project file's ``top_level_sheets``; raises when it does not read as a project file."""
-    tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
-    return [re.split(r"[/\\]", str(entry["filename"]))[-1] for entry in tops]
-
-
-def _other_projects_sheet(sch_path: Path) -> str | None:
-    """Why ``sch_path`` is not to be read as a project of its own (issue 840): another project file of its folder names it
-    as one of several top-level sheets, or cannot be read, and its own list does not. Alone it reads as complete, and every
-    part of the other sheets would be an orphan. Names are compared without case: in doubt it is the same file."""
-    unreadable = (OSError, ValueError, KeyError, TypeError, AttributeError)
-    for sheet in dict.fromkeys((Path(os.path.abspath(sch_path)), sch_path.resolve())):  # a link: both folders
-        own = sheet.with_suffix(".kicad_pro")
-        try:
-            names = _listed_tops(own) if own.is_file() else []
-        except unreadable:
-            names = []
-        if len(names) > 1 and sheet.name in names:
-            continue  # its own list makes it one of the sheets of its own project
-        beside = f", which has its own {own.name}," if own.is_file() else ""
-        for project in sorted(sheet.parent.glob("*.kicad_pro")):
-            if project == own:
-                continue
-            try:
-                names = _listed_tops(project)
-            except unreadable:
-                return (f"{project.name} cannot be read as a project file, so it is not known whether {sheet.name}{beside} is one "
-                        "of its sheets")
-            if len(names) > 1 and sheet.name.casefold() in (name.casefold() for name in names):
-                return (f"{project.name} names {sheet.name}{beside} as one of several top-level sheets, so it is not known to be "
-                        f"a whole project: give {project.stem}.kicad_sch as the schematic")
-    return None
-
-
 def _shared_paths(raw: list[dict]) -> list[str]:
     """The netlist's parts whose footprint path is the same: it holds no top-level sheet's uuid, so sheets copied from one
     another can give one path to two parts."""
@@ -1006,8 +972,6 @@ def _check_schematic(
     ambiguous import: unannotated or duplicate references, missing sub-sheets, empty netlist.
     Returns the walked sheet tree, the further top-level sheets of the project joined to it
     (issue 840), so the caller does not walk (and parse) the sheets again."""
-    if other := _other_projects_sheet(sch_path):
-        raise _Blocked(other)
     refs = [c.reference for c in netlist.components]
     unannotated = sorted(r for r in refs if "?" in r)
     # this call's parsed sheets, shared by the question before the export, the annotation check and the walk
