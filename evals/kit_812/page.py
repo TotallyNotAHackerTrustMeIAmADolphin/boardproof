@@ -1,12 +1,12 @@
 """The page the owner judges with, and the count afterwards.
 
-    python3 page.py build <before pictures> <out folder> <run folder>...   (the eight run folders, A1..A4 B1..B4)
+    python3 page.py build <out folder> <run folder>...   (the eight run folders, A1..A4 B1..B4)
     python3 page.py count <key.json> <choices.txt>
 
 `build` writes `page.html` (one self-contained file: the sixteen pairs of one A run and one B run, order and
 sides random, pictures under random names) and `key.json` (which name is which run, with check.py's results
 and the figures). The page holds no group, run or figure. A run folder is what run.py published: meta.json,
-check.json, pictures/. A run whose board breaks a hard condition is marked so on the page; a run without
+check.json, pictures/, before/ (the board it was given, the same for all, which the page shows). A run whose board breaks a hard condition is marked so on the page; a run without
 check.json or a picture is marked as broken, never shown as fine.
 """
 
@@ -139,7 +139,7 @@ def encoded(folder: Path) -> dict:
             for key in PICTURES if (folder / f"{key}.png").is_file()}
 
 
-def build(before: Path, out: Path, folders: list[Path], trial: bool = False) -> None:
+def build(out: Path, folders: list[Path], trial: bool = False) -> None:
     runs = {}
     for folder in folders:
         loaded = load_run(folder)
@@ -153,8 +153,11 @@ def build(before: Path, out: Path, folders: list[Path], trial: bool = False) -> 
         sys.exit(f"page: the runs A1 to A4 and B1 to B4 are needed, missing {sorted(NEEDED - set(runs))}")
     if len({r["meta"]["server_commit"] for r in runs.values()}) != 1:
         sys.exit("page: the runs did not all use one server commit")
-    if len(encoded(before)) != len(PICTURES):
-        sys.exit(f"page: {before} does not hold the pictures of the board before")
+    if len({r["meta"].get("given_sha256") for r in runs.values()}) != 1 or not folders or runs[min(runs)]["meta"].get("given_sha256") is None:
+        sys.exit("page: the runs were not all given the same board")
+    before = encoded(runs[min(runs)]["folder"] / "before")
+    if len(before) != len(PICTURES):
+        sys.exit("page: the pictures of the board before are missing")
     names = {}
     for which in runs:
         while (name := secrets.token_hex(3)) in names or name == "before":
@@ -167,7 +170,7 @@ def build(before: Path, out: Path, folders: list[Path], trial: bool = False) -> 
         dice.shuffle(pair)
     shown = sorted(names)  # the order of the data says nothing about the group
     data = {"titles": PICTURES, "pairs": pairs, "broken": {n: runs[names[n]]["broken"] for n in shown},
-            "pictures": {"before": encoded(before)} | {n: encoded(runs[names[n]]["folder"] / "pictures") for n in shown}}
+            "pictures": {"before": before} | {n: encoded(runs[names[n]]["folder"] / "pictures") for n in shown}}
     out.mkdir(parents=True, exist_ok=True)
     (out / "page.html").write_text(PAGE.replace("__DATA__", json.dumps(data)), encoding="utf-8")
     key = {"pairs": pairs, "runs": {n: {"group": w[0], "n": w[1], **{k: runs[w][k] for k in ("broken", "check", "meta", "tidiness")}}
@@ -203,8 +206,8 @@ def count(key: dict, choices: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) >= 4 and argv[0] in ("build", "build-trial"):
-        build(Path(argv[1]), Path(argv[2]), [Path(a) for a in argv[3:]], trial=argv[0] == "build-trial")
+    if len(argv) >= 3 and argv[0] in ("build", "build-trial"):
+        build(Path(argv[1]), [Path(a) for a in argv[2:]], trial=argv[0] == "build-trial")
         return 0
     if len(argv) == 3 and argv[0] == "count":
         key = json.loads(Path(argv[1]).read_text(encoding="utf-8"))

@@ -28,13 +28,30 @@ def main(folder: Path, pictures: Path) -> int:
     for group, n in sorted(page.NEEDED):
         run = folder / f"{group}{n}"
         shutil.copytree(pictures, run / "pictures")
-        meta = {"group": group, "n": n, "trial": False, "server_commit": "x"}
+        shutil.copytree(pictures, run / "before")
+        meta = {"group": group, "n": n, "trial": False, "server_commit": "x", "given_sha256": "y"}
         (run / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
         checked = {"broken": ["DRC: 1 DRC errors"] if (group, n) == ("A", 1) else []}
         (run / "check.json").write_text(json.dumps(checked), encoding="utf-8")
         runs.append(run)
     expect(page.chance() == (7, 70), f"chance: {page.chance()}")
-    page.build(pictures, folder / "out", runs)
+    page.build(folder / "out", runs)
+
+    def refused(folders: list, trial: bool = False) -> bool:
+        try:
+            page.build(folder / "refused", folders, trial)
+        except SystemExit:
+            return True
+        return False
+
+    expect(refused(runs[1:]), "built with a run missing")
+    expect(refused(runs + runs[:1]), "built with a run twice")
+    for field, value in {"given_sha256": "z", "server_commit": "z", "trial": True}.items():
+        meta = runs[0] / "meta.json"
+        kept = meta.read_text(encoding="utf-8")
+        meta.write_text(json.dumps(json.loads(kept) | {field: value}), encoding="utf-8")
+        expect(refused(runs), f"built with another {field}")
+        meta.write_text(kept, encoding="utf-8")
     html = (folder / "out" / "page.html").read_text(encoding="utf-8")
     key = json.loads((folder / "out" / "key.json").read_text(encoding="utf-8"))
     expect('"group"' not in html and "Boardproof" not in html, "the page names a group")

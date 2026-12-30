@@ -1,0 +1,90 @@
+# Comparison of looks (issue 812): steps
+
+Two groups, four runs each: A1 to A4 (without Boardproof), B1 to B4 (with all of it). One new cloud session per
+counted run, used once. No run is repeated for a better result. `run.py` builds the board in the run's container
+(`build.py`, `routes.txt`), starts the agent as a nested `claude -p` (Sonnet 5.6, effort medium) with the
+checkout, `/root`, `/tmp` and KiCad's demos empty, checks what it left (`check.py`) and draws it (`pictures.py`).
+What leaves the container holds no KiCad file: `meta.json`, `check.json`, `tidiness.json`, `digest.jsonl`,
+`before/`, `pictures/`.
+
+## Before the first run
+
+- **The server commit** is `SERVER_COMMIT` in `run.py`, the one place. The manager names it; it is changed,
+  committed and reviewed before the first counted run, and is the same for all eight.
+- The kit's commit: the reviewed head of `ticket-812`, the same for all eight.
+
+## One run
+
+New session, `source_revision` `ticket-812`, `outcome_branch` `ticket-812-run-<G><n>`; send this text with `<G>`,
+`<n>` and `<sha>` filled in:
+
+> You only host one run; do not solve or judge its task, change no file of the repository, do not open the
+> pictures and do not read anything under `/tmp/kit812` other than what these steps name.
+>
+> 1. `git fetch --unshallow origin ticket-812; git fetch origin ticket-812 && git checkout --detach <sha>`
+> 2. In the background with a time limit of 100 minutes, and nothing else beside it:
+>    `python3 evals/kit_812/run.py --group <G> --n <n>`
+> 3. When it has ended: `python3 scripts/check_publishable.py /tmp/kit812/<G><n>/out`. If it reports a hit, push
+>    nothing and post a comment on issue 812 that starts with `QUESTION` and names the run.
+> 4. Otherwise:
+>    `git worktree add --detach /tmp/kit812/publish HEAD && cd /tmp/kit812/publish`
+>    `git switch --orphan ticket-812-run-<G><n> && cp -r /tmp/kit812/<G><n>/out/. .`
+>    `git config user.name TotallyNotAHackerTrustMeIAmADolphin`
+>    `git config user.email 60357333+TotallyNotAHackerTrustMeIAmADolphin@users.noreply.github.com`
+>    `git add -A -f . && git commit -m "Run <G><n> of issue 812" && git push -u origin ticket-812-run-<G><n>`
+> 5. Post one comment on issue 812: `Run <G><n> pushed` and the commit sha. Nothing else. Then you are done.
+>    Never start the run a second time.
+
+If `run.py` ends with `the agent did not start` or fails before the agent starts, the run has not happened: post
+its last lines and start a new session. If it breaks after the agent ended, keep the container:
+`python3 evals/kit_812/run.py --group <G> --n <n> --evaluate-only` judges the kept files and starts no agent.
+
+A run is thrown away only for a kit fault that shows in `meta.json` (`server_status`, `certificates_ok`) or in the
+lines above, decided before anybody looks at its pictures, and named in the summary. A run that reached the time
+limit (`timed_out`) counts with the board it left.
+
+## The page, after the eighth run
+
+The session of the kit:
+
+```
+mkdir -p /tmp/p812 && for r in A1 A2 A3 A4 B1 B2 B3 B4; do
+  git fetch origin ticket-812-run-$r && mkdir /tmp/p812/$r && git archive FETCH_HEAD | tar -x -C /tmp/p812/$r
+done
+python3 evals/kit_812/page.py build /tmp/p812/out /tmp/p812/[AB][1-4]
+```
+
+`out/page.html` goes on the orphan branch `ticket-812-pictures`, `out/key.json` on the orphan branch
+`ticket-812-key`. The comment on issue 812 names branch and path and says nothing about which group looks better.
+The owner saves `page.html`, opens it, judges the sixteen pairs and pastes the copied lines.
+
+## The count
+
+`python3 evals/kit_812/page.py count key.json choices.txt`
+
+The bar, set by the manager before any run: **a group is better when it wins at least 13 of the 16 pairs and none
+of its runs breaks a hard condition**; "no difference" counts for neither side; everything else is "no difference
+shown". Counted (`page.chance()`): if the groups do not differ and the judge ranks all eight pictures
+consistently, one named group reaches 13 wins in 7 of the 70 ways to split them, so 1 in 10 (either group: 2 in
+10). The pairs are not sixteen independent trials. One board, one judge, one model.
+
+## Hard conditions (`check.py`)
+
+Against the given board, under the given project's rules: no DRC error, nothing unconnected, pad nets equal, no
+part added, removed, changed, flipped or moved more than 5 mm, connectors and mounting holes (refs `J*`, `P*`) not
+moved, copper layers, outline, pours and other copper unchanged, no net's narrowest track narrower. What cannot be
+read counts as broken. How far parts moved is in `check.json`. Not compared: a pour's settings, silkscreen,
+whether a wide track was made narrower above the net's narrowest width.
+
+## Trials
+
+`--trial` runs the real prompt in the same container and does not count; `--probe` asks the agent what it sees.
+The trials' pictures are shown to nobody who judges.
+
+## Limits of the kit
+
+- The agent is root and has network access. The hiding keeps it from reading what is around, not from a
+  deliberate escape; a tool call that names KiCad's source host or this repository is flagged in `meta.json`.
+- The demo's name and title are kept: an agent may know the published demo from training, and its routing is not
+  the one of this board.
+- Neither group has a Freerouting jar: it is no part of KiCad or of the plugin.

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -191,10 +192,11 @@ def evaluate(python: Path, given: Path, final: Path, out: Path) -> None:
                              capture_output=True, text=True, env=env, timeout=900)
         figures[name] = json.loads(got.stdout) if got.returncode == 0 else {"status": "not measured"}
     (out / "tidiness.json").write_text(json.dumps(figures, indent=2), encoding="utf-8")
-    drawn = subprocess.run([str(python), str(KIT / "pictures.py"), str(final), str(out / "pictures")],
-                           capture_output=True, env=env, timeout=1200)
-    if drawn.returncode != 0:  # no picture is shown as such, never an older one
-        shutil.rmtree(out / "pictures", ignore_errors=True)
+    for name, folder in (("before", given), ("pictures", final)):
+        drawn = subprocess.run([str(python), str(KIT / "pictures.py"), str(folder), str(out / name)],
+                               capture_output=True, env=env, timeout=1200)
+        if drawn.returncode != 0:  # no picture is shown as such, never an older or partial one
+            shutil.rmtree(out / name, ignore_errors=True)
 
 
 def main() -> int:
@@ -253,6 +255,7 @@ def main() -> int:
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
     meta = {"group": args.group, "n": args.n, "trial": trial, "kit_commit": head.stdout.strip(),
             "server_commit": SERVER_COMMIT, "model": MODEL, "effort": EFFORT,
+            "given_sha256": hashlib.sha256((given / "pic_programmer.kicad_pcb").read_bytes()).hexdigest(),
             "certificates_ok": lookup.returncode == 0,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     (private / "prompt.txt").write_text(prompt, encoding="utf-8")

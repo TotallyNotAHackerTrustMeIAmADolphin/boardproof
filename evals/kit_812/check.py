@@ -168,13 +168,13 @@ def check(given: Path, final: Path) -> dict:
             after = resaved(final, Path(tmp) / "final")
             old, new = footprints(before), footprints(after)
         except Exception as exc:  # noqa: BLE001 - an unreadable board is no board that holds
-            return {"broken": [f"the board cannot be read: not proven ({type(exc).__name__})"], "figures": {}}
+            return {"broken": [f"the board cannot be read: not proven, {exc}"[:200]], "figures": {}}
 
         def condition(name: str, run) -> None:
             try:
                 reason = run()
             except Exception as exc:  # noqa: BLE001 - what cannot be decided is not held
-                reason = f"not proven ({type(exc).__name__})"
+                reason = f"not proven, {exc}"[:200]
             if reason:
                 broken.append(f"{name}: {reason}")
 
@@ -211,8 +211,9 @@ def check(given: Path, final: Path) -> dict:
             return "; ".join(wrong) or None
 
         def copper_layers():
-            names = lambda root: [str(n.values[0]) for n in root.find("layers").children if str(n.values[0]).endswith(".Cu")]
-            return None if names(before) == names(after) else "the copper layers of the board changed"
+            was, now = ([str(n.values[0]) for n in root.find("layers").children if str(n.values[0]).endswith(".Cu")]
+                        for root in (before, after))
+            return None if was == now else "the copper layers of the board changed"
 
         def widths():
             was, now = narrowest(before), narrowest(after)
