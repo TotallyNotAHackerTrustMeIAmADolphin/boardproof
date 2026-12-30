@@ -313,9 +313,11 @@ def propose_pour_step(
     src = Path(pcb_path)
     if not src.is_file():
         return _no_token("error", f"file not found: {pcb_path}")
+    state, refusal = checkpoint.bind_project(src)  # before the board is read, so an edit since then is seen (issues 772, 776)
+    if refusal is not None:
+        return {**refusal, "revision_token": None}
     if refused := rule_files.refusal(src, "the pour step (it fills zones)"):
         return {**refused, "revision_token": None}
-    read_sha = _sha256(src)  # before the board is read, so an edit since then is drift (issue 772)
     try:
         root = input_prep._parse(src)
         raw_geometry.copper_stack(root)  # raises where the names of the table are not KiCad's
@@ -369,7 +371,7 @@ def propose_pour_step(
     token = checkpoint.register_token(secrets.token_hex(8), "pour", lambda: _clock(), _PENDING_TTL_SECONDS)
     _PENDING[token] = {
         "src": input_prep._norm(src),
-        "sha": read_sha,
+        "state": state,
         "pours": wanted,
         "out_dir": str(out_dir),
         "expiry": _clock() + _PENDING_TTL_SECONDS,
@@ -1323,20 +1325,23 @@ def confirm_pour_step(
     the zone outline the fill must cover. The token is consumed only by a
     poured revision or by detected source drift; every other outcome leaves it usable.
     """
+    if os.path.islink(pcb_path):  # named as that, before anything behind the link is judged
+        return checkpoint.binding_refusal(pcb_path, "")
     if refused := rule_files.refusal(pcb_path, "the pour step (it fills zones)"):
         return refused
     _evict_stale()
     entry = _PENDING.get(revision_token)
     if entry is None:
-        from boardproof import checkpoint
-
         return _result("error", checkpoint.no_proposal_reason(revision_token, "pour"))
     src = Path(pcb_path)
     if input_prep._norm(src) != entry["src"]:
         return _result("error", "pcb_path does not match the path this proposal was made for")
-    if not src.is_file() or _sha256(src) != entry["sha"]:
-        del _PENDING[revision_token]
-        return _result("error", "the board changed since the proposal was made: re-run propose_pour_step")
+    if (stale := checkpoint.binding_refusal(src, entry["state"])) is not None:
+        if stale["code"] == "proposal_stale":
+            del _PENDING[revision_token]
+            return _result("error", "the board or another project file changed since the proposal was made: "
+                                    "re-run propose_pour_step", code=stale["code"])
+        return stale
     if baseline is None:
         return _result(
             "incomplete",

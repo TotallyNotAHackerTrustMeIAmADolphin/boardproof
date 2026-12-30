@@ -407,6 +407,7 @@ def build_server() -> MCPServer:
         Refuses with project_file_missing, writing nothing, unless a .kicad_pro of the board's own
         name beside it is readable and states the clearance of its Default net class (KiCad may
         otherwise use its default net classes and rules).
+        A board that is a symbolic link is refused (linked_board).
         This tool gives no verdict: only verify_board does."""
         from boardproof import pour_step
 
@@ -429,7 +430,9 @@ def build_server() -> MCPServer:
     ) -> dict:
         """Run the plane router on a scratch copy of the board, grade its candidate, and only if
         accepted write a NEW board revision with the zone (plus any vias/tracks the plane script
-        added); the source is untouched. The revision_token is single use.
+        added); the source is untouched. The revision_token is single use. Refused when the board or
+        another project file changed since the propose read it (.kicad_prl apart: propose again), and
+        for a board that is a symbolic link (linked_board).
 
         baseline: the dict from pin_rule_baseline, REQUIRED (this step never pins silently; an
         empty baseline is refused as incomplete). Input preparation (propose_input_preparation) must have run first: a board

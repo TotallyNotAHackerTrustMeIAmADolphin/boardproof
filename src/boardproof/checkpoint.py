@@ -192,6 +192,45 @@ def _design_hash(pcb_path: str | Path) -> str | None:
     return gate_state.GateState()._fingerprint(path, {path.parent: scan}).project_sha
 
 
+BINDING_SENTENCE = (
+    "Refused, nothing written, when the board or another project file changed since the propose read it "
+    "(.kicad_prl apart; proposal_stale: propose again), and for a board that is a symbolic link (linked_board)."
+)
+
+
+def bind_project(pcb_path: str | Path) -> tuple[str, dict | None]:
+    """For a propose of a pair with a store of its own (issue 776), BEFORE it reads anything:
+    ``(state, None)``, the state to keep with the proposal for ``binding_refusal``, or
+    ``("", refusal)`` for a board that is a symbolic link or a project that cannot be hashed."""
+    if os.path.islink(pcb_path):
+        return "", _linked(pcb_path)
+    state = _design_hash(pcb_path)
+    if state is None:
+        return "", {"status": "error", "ok": False, "code": "project_unhashable",
+                    "reason": f"no proposal: the project of {pcb_path} cannot be hashed, so a later change would go unseen: "
+                              f"{composite_hash(pcb_path)[1]}; nothing was written"}
+    return state, None
+
+
+def binding_refusal(pcb_path: str | Path, state: str) -> dict | None:
+    """Why the confirm of a proposal bound to ``state`` (``bind_project``) must write nothing, or None:
+    the board is a symbolic link now (a replace would turn the link into a file), or the project is not
+    what the propose read, ``.kicad_prl`` apart (a project that cannot be hashed now included)."""
+    if os.path.islink(pcb_path):
+        return _linked(pcb_path)
+    if _design_hash(pcb_path) == state:
+        return None
+    return {"status": "error", "ok": False, "code": "proposal_stale",
+            "reason": "the board or another project file changed since the proposal (or the project cannot be hashed now): "
+                      "nothing was written. Propose again."}
+
+
+def _linked(pcb_path: str | Path) -> dict:
+    return {"status": "error", "ok": False, "code": "linked_board",
+            "reason": f"{pcb_path} is a symbolic link, which a write would turn into a file and which may belong to another "
+                      "project: give the path of the file it links to, in that file's own project; nothing was written"}
+
+
 def token_project_hash(token: str) -> str | None:
     """The composite project hash a revision token carries, or ``None`` for a malformed token."""
     match = _TOKEN.fullmatch(token or "")

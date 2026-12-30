@@ -13,6 +13,7 @@ import time
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import checkpoint
 from boardproof.toolsets import placement
 
 LONG_DECIMALS = re.compile(r"\.\d{7,}")
@@ -76,7 +77,8 @@ def test_confirm_placement_optimization_writes_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
     token = "t341-opt"
     # A proposal as propose_placement_optimization stores it (board-local poses); C1 keeps its angle.
-    placement._PENDING_PLACEMENTS[token] = (str(ecc83), {"C1": (20.2, 9.525, 90.0)}, time.time() + 600)
+    placement._PENDING_PLACEMENTS[token] = (str(ecc83), {"C1": (20.2, 9.525, 90.0)}, time.time() + 600,
+                                          checkpoint.bind_project(ecc83)[0])
     result = _tools()["confirm_placement_optimization"](token)
     assert result["status"] == "confirmed", result
     assert _moved(ecc83, before) == {"C1": "141.485 99.695 90"}
