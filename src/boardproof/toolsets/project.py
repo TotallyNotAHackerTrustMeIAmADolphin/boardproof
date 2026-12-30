@@ -203,23 +203,38 @@ def _project_open(path: str) -> dict[str, Any]:
         "schematic_path": None,
         "pcb_path": None,
     }
+    if input_path.is_dir() and len(candidates) > 1:  # issue 837: which of them was opened is never left unsaid
+        result["project_files"] = [c.name for c in candidates]
+        result["project_files_note"] = f"the folder holds {len(candidates)} .kicad_pro files; {project_path.name} was opened"
+
+    from boardproof import sheet_tree, whole_sheets
 
     if schematic_path.exists():
-        from boardproof import sheet_tree
-
         # The whole sheet tree from the root, never the root file alone and never a glob
         # (build ticket 26): symbol_count counts every placed instance, power symbols included.
         write_layer.load_model(SchematicFile, schematic_path)  # the root must load
-        tree = sheet_tree.walk(schematic_path)
+        project = whole_sheets.read_project(sheet_tree.walk(schematic_path))
+        tree = project.tree
         placed = sheet_tree.placed_references(tree)
         result["schematic_path"] = str(schematic_path)
         result["symbol_count"] = len(placed)
         result["references"] = sorted({ref for ref, _ in placed if not ref.startswith("#")})
         result.update(tree.report())
+        result.update(project.keys())
         result.update(_version_findings(tree))
-        if tree.problems:  # a sheet the walk could not read: the summary is not the project's
+        problems = [*tree.problems, *([project.unread_reason] if project.not_read else [])]
+        if problems:  # a sheet that could not be read: the summary is not the project's
             result["status"] = "incomplete"
-            result["reason"] = "the sheet tree is incomplete: " + "; ".join(tree.problems)
+            result["reason"] = "the sheet tree is incomplete: " + "; ".join(problems)
+    else:  # no sheet of the project's name: further top-level sheets may still be there, and they are not counted
+        try:
+            tops = whole_sheets.further_top_sheets(schematic_path)
+            unread = f"{schematic_path.name} does not exist, so these top-level sheets were not read: " + ", ".join(t.name for t in tops) if tops else ""
+        except ValueError as exc:
+            unread = str(exc)
+        if unread:
+            result["status"] = "incomplete"
+            result["reason"] = unread
     if pcb_path.exists():
         pcb = write_layer.load_pcb(pcb_path)
         result["pcb_path"] = str(pcb_path)

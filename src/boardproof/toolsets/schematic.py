@@ -2170,7 +2170,7 @@ def _connectivity_of(sch_path: str) -> dict:
         ensure_kicad_cli_on_path()
         from kicad_tools.cli.sch_set_footprint import _collect_schematic_files
 
-        from boardproof import sheet_tree
+        from boardproof import sheet_tree, whole_sheets
 
         tree = sheet_tree.walk(path)
         if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
@@ -2190,6 +2190,15 @@ def _connectivity_of(sch_path: str) -> dict:
                 + ", ".join(sorted(str(p) for p in walked - set(tree.files))),
                 **tree.report(),
             )
+        project = whole_sheets.read_project(tree)  # issue 837: the further top-level sheets are analysed too
+        if project.not_read:
+            return _incomplete(f"connectivity check could not complete: {project.unread_reason}", error="sheet_tree_incomplete",
+                               **tree.report(), **project.keys())
+        tree = project.tree
+        for name in project.read:  # their parts against the netlist KiCad exports with that sheet as root
+            top = path.with_name(name)
+            _u, _i, missed = analyze_schematic(write_layer.load_model(Schematic, top), root_path=top)
+            missing_from_netlist += [dataclasses.replace(m, sheet=m.sheet or name) for m in missed]
         analysed = [tree.rel(f) for f in tree.files if f in walked]
         own: tuple[list, list] = ([], [])
         for sheet in tree.files:
@@ -2208,6 +2217,7 @@ def _connectivity_of(sch_path: str) -> dict:
         return _incomplete(f"connectivity check could not complete: {exc}")
     return {
         **tree.report(),
+        **project.keys(),
         "analysed_sheets": analysed,
         "status": "ok",
         "unconnected_pins": _to_jsonable(unconnected),

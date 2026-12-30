@@ -32,7 +32,7 @@ from pathlib import Path
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from boardproof import connectivity_check, output_detail, sheet_authoring, sheet_editing, sheet_tree
+from boardproof import connectivity_check, output_detail, sheet_authoring, sheet_editing, sheet_tree, whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 DEFAULT_FIELDS = ("Footprint", "LCSC", "Datasheet")
@@ -126,6 +126,18 @@ def _resolve(sch_path: str, root_sch: str | None) -> tuple[Path, Any]:
     return root_file, tree
 
 
+def _resolve_project(sch_path: str, root_sch: str | None) -> tuple[Path, whole_sheets.Project]:
+    """``_resolve`` for a tool whose answer is about the project: its further top-level sheets are read too (issue 837)."""
+    file = Path(sch_path)
+    if not file.is_file():
+        raise SheetAuthoringError("file_not_found", f"sheet not found: {file}")
+    root_file = sheet_authoring.find_root(file, root_sch)
+    project = whole_sheets.read_project(sheet_authoring._require_tree(root_file))
+    if file.resolve() not in {f.resolve() for f in project.tree.files}:
+        raise SheetAuthoringError("parent_not_in_tree", f"{file.name} is not reached from the root sheet {root_file.name}", **project.tree.report())
+    return root_file, project
+
+
 def _walk(tree: Any) -> Iterator[tuple[str, list[Placed]]]:
     """Per sheet file of the tree (each once): its relative name and every symbol node on it."""
     by_symbol: dict[tuple[str, str], list[dict[str, str]]] = {}
@@ -187,7 +199,8 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
     try:
         required = _fields(required_fields)
         included = _include(include)
-        root_file, tree = _resolve(sch_path, root_sch)
+        root_file, project = _resolve_project(sch_path, root_sch)
+        tree = project.tree
         sheets: list[dict[str, Any]] = []
         skipped: dict[str, list[dict[str, Any]]] = {reason: [] for reason in _SKIP_ORDER}
         placed = 0
@@ -263,6 +276,9 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
             "skipped_note": "power symbols, off-board symbols and DNP symbols are not checked; each is counted in skipped_counts by its first matching reason (power, off_board, dnp), detail=true lists them under skipped, and a symbol node with no lib_id is always listed under skipped, no_lib_id",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
         }
+        result.update(project.keys())
+        if project.not_read:
+            result.update(status="incomplete", ok=False, no_gaps=False, reason=project.unread_reason)
         return result if detail else _sum_up(result, per_sheet)
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
@@ -339,7 +355,8 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
         refs_wanted = _names(references, "references")
         uuids_wanted = _names(uuids, "uuids")
         asked = _names(properties, "properties") or list(DEFAULT_READ)
-        root_file, tree = _resolve(sch_path, root_sch)
+        root_file, project = _resolve_project(sch_path, root_sch)
+        tree = project.tree
         selecting = refs_wanted is not None or uuids_wanted is not None
         want_refs, want_uuids = set(refs_wanted or ()), {u.lower() for u in uuids_wanted or ()}
         found_refs: set[str] = set()
@@ -399,7 +416,7 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
             cut = {"symbols_truncated": True, "symbols_listed": output_detail.LIMIT,
                    "detail_note": f"{output_detail.LIMIT} of {returned} symbols are listed (symbols_count per sheet); pass detail=true for every symbol, "
                                   "or select with references or uuids"}
-        return {
+        out = {
             **cut,
             "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file), "properties_asked": asked,
             "placed_symbols": placed, "returned": returned, "absent_count": absent_total,
@@ -412,6 +429,10 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
                     "symbol has no property of, with case_variant when one exists under a name that differs only in case; flags marks power, "
                     "off_board, dnp and no_lib_id symbols, which are returned too",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
+            **project.keys(),
         }
+        if project.not_read:
+            out.update(status="incomplete", ok=False, all_found=False, reason=project.unread_reason)
+        return out
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)

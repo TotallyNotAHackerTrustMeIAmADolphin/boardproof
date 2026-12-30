@@ -75,8 +75,17 @@ def _rename(root: Any, old: str, new: str) -> tuple[list[dict], list[dict]]:
     return done, conflicts
 
 
+def _require_read(project: Any) -> None:
+    """A rename that cannot reach a further top-level sheet of the project would leave the old name there (issue 837)."""
+    if project.not_read:
+        raise SheetAuthoringError("top_level_sheet_not_read", f"{project.unread_reason}; the rename would not reach it, so nothing was written",
+                                  **project.keys())
+
+
 def _plan(sch_path: str, old: str, new: str, root_sch: str | None) -> tuple[Any, Any, list[dict]]:
-    root_file, tree = field_check._resolve(sch_path, root_sch)
+    root_file, project = field_check._resolve_project(sch_path, root_sch)
+    _require_read(project)
+    tree = project.tree
     sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
     plan, conflicts = [], []
     for path in tree.files:
@@ -200,8 +209,8 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> tuple[list[str], 
 def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any]:
     try:
         root_file = sheet_authoring.find_root(Path(sch_path), None)
-        _, locked_tree = field_check._resolve(sch_path, str(root_file))
-        with write_layer.path_lock(sorted({f.resolve() for f in locked_tree.files})):  # claim, plan and write under one lock
+        _, locked = field_check._resolve_project(sch_path, str(root_file))
+        with write_layer.path_lock(sorted({f.resolve() for f in locked.tree.files})):  # claim, plan and write under one lock
             payload, refusal = _PENDING.claim(revision_token, root_file, drift_reason=_DRIFT)
             if refusal is not None:
                 return {**refusal, "ok": False, "written": False}

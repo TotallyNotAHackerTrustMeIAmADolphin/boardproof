@@ -12,12 +12,13 @@ Whatever cannot be decided is a problem.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from boardproof import sheet_tree, write_layer
 
@@ -88,6 +89,67 @@ def _below(sheet: Path, without_file_is_whole: bool, parsed: dict[Path, Any] | N
             return str(exc) if cause is None or _cannot_load(cause) else NoAnswer(str(cause))
     # What is left of the tree's problems after that call is only the sheets without a file.
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
+
+
+class Project(NamedTuple):
+    """What a reader of a whole project reads (issue 837). ``tree``: the root's sheet tree joined with those of the further
+    top-level sheets (files and sheet uses of all of them; ``tree`` itself where there are none). ``read``: the names of
+    the further top-level sheets in it. ``not_read``: "name: why" of each one that is not, which a reader has to name."""
+
+    tree: sheet_tree.SheetTree
+    read: tuple[str, ...] = ()
+    not_read: tuple[str, ...] = ()
+
+    @property
+    def unread_reason(self) -> str:
+        return "top-level sheet(s) of the project not read: " + "; ".join(self.not_read) if self.not_read else ""
+
+    def keys(self) -> dict[str, list[str]]:
+        """The keys an answer gets; none for a project with one root."""
+        found = {"top_level_sheets_read": list(self.read), "top_level_sheets_not_read": list(self.not_read)}
+        return {key: value for key, value in found.items() if value}
+
+
+def read_project(tree: sheet_tree.SheetTree) -> Project:
+    """THE question of every tool that walks a project from its root: which further top-level sheets does the project file
+    name, and what do they hold. ``tree`` is the root's walk. Whatever cannot be read whole is in ``not_read``."""
+    try:
+        tops = further_top_sheets(tree.root)
+    except ValueError as exc:
+        return Project(tree, not_read=(str(exc),))
+    read: list[Path] = []
+    trees: list[sheet_tree.SheetTree] = []
+    not_read: list[str] = []
+    for top in tops:
+        try:
+            if not top.is_file():
+                raise ValueError("there is no such file")
+            if top.parent.resolve() != tree.project_dir:
+                raise ValueError("it does not lie in the folder of the root sheet's file")
+            other = sheet_tree.walk(top, dict(tree.parsed))
+            if other.problems:
+                raise ValueError("; ".join(other.problems))
+            if sheet_tree.parsed_sheet(other, other.files[0]).find_children("symbol_instances"):
+                raise ValueError("it holds a KiCad 6 symbol_instances table, which is read for the root only")
+        except Exception as exc:  # noqa: BLE001 - whatever could not be read is named
+            not_read.append(f"{top.name}: {exc}")
+            continue
+        read.append(top)
+        trees.append(other)
+    if trees:
+        every = [tree, *trees]
+        files = tuple(dict.fromkeys(f for one in every for f in one.files))
+        reached = {tree.rel(f) for f in files}
+        tree = dataclasses.replace(
+            tree, files=files,
+            legacy_files=tuple(dict.fromkeys(f for one in every for f in one.legacy_files)),
+            uses=tuple(dict.fromkeys(u for one in every for u in one.uses)),
+            unreferenced=tuple(name for name in tree.unreferenced if name not in reached),
+            parsed={key: node for one in reversed(every) for key, node in one.parsed.items()},
+            links={key: link for one in reversed(every) for key, link in one.links.items()},
+            names={key: names for one in reversed(every) for key, names in one.names.items()},
+            unfollowed=tuple(dict.fromkeys(p for one in every for p in one.unfollowed)))
+    return Project(tree, tuple(top.name for top in read), tuple(not_read))
 
 
 def further_top_sheets(sheet: Path) -> list[Path]:

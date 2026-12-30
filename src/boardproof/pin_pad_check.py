@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from boardproof import field_check, raw_geometry, sheet_editing, sheet_tree, write_layer
+from boardproof import field_check, raw_geometry, sheet_editing, sheet_tree, whole_sheets, write_layer
 
 
 def _pins(lib_symbol: Any) -> set[str]:
@@ -90,6 +90,8 @@ def check(sch_path: str, pcb_path: str) -> dict:
         board = write_layer.load(pcb_path)
         if board.name != "kicad_pcb":
             return {"status": "error", "reason": f"not a kicad_pcb: {pcb_path}"}
+        project = whole_sheets.read_project(tree)
+        tree = project.tree
         parts: list[tuple[str, Any]] = []
         for _rel, rows in field_check._walk(tree):
             for sym in rows:
@@ -103,4 +105,6 @@ def check(sch_path: str, pcb_path: str) -> dict:
     out = compare(parts, board)
     if tree.problems:
         out["status"] = "incomplete"
-    return {**out, **tree.report()}
+    if project.not_read:
+        out.update(status="incomplete", reason=project.unread_reason)
+    return {**out, **tree.report(), **project.keys()}
