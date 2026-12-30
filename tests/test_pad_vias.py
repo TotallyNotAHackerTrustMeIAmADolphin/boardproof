@@ -574,3 +574,10 @@ def test_the_unjudged_pads_keep_to_the_references_asked_for(tmp_path: Path) -> N
     pin = hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"')
     report = check(board(tmp_path, part("J1", pin), part("K1", pin, at="120 80")), references=["J*"])
     assert report["summary"]["pads_not_judged"] == ["J1.9"], report
+
+
+def test_an_unread_pad_of_another_reference_is_not_named(tmp_path: Path) -> None:
+    unread = ep(shape="trapezoid", extra="(rect_delta 0.5 0)", at="20 20")
+    pin = hole(0, 0, layers='"*.Cu" "F.Paste" "F.Mask"')
+    report = check(board(tmp_path, part("J1", pin), part("U1", unread, at="120 80")), references=["J*"])
+    assert report["summary"]["pads_not_judged"] == ["J1.9"], report
