@@ -652,3 +652,26 @@ def test_every_writing_schematic_tool_is_judged_or_listed_with_the_reason():
     schematic_toolset.build(mcp)
     writing = {t.name for t in mcp._tool_manager.list_tools() if not (t.annotations and t.annotations.read_only_hint)}
     assert writing == set(WRITING_TOOLS)
+
+
+def test_a_call_that_wrote_never_says_that_nothing_was_written(root, tools):
+    """Issue 834: a further top-level sheet with a text variable, a new child sheet with R?, a class on the global net."""
+    other, child = root.parent / "other.kicad_sch", root.parent / "join.kicad_sch"
+    assert tools["create_sheets"](str(root), [{"file": other.name}, {"file": child.name}])["status"] == "ok"
+    pro = root.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data.setdefault("schematic", {})["top_level_sheets"] = [
+        {"filename": p.name, "name": p.stem, "uuid": write_layer.load(p).find_children("uuid")[0].get_string(0)} for p in (root, other)]
+    data["text_variables"] = {"BUS": "DATA"}
+    write_layer.save_project(data, pro)
+    _rules(root, "VCC")
+    for sheet, at, text in ((other, 101.6, "${BUS}"), (child, 50.8, "VCC")):
+        assert tools["add_labels"](str(sheet), [{"kind": "global", "x": at, "y": at, "text": text, "stub": False}])["status"] == "ok"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 76.2, "y": 76.2, "ref": "R?"}])["status"] == "ok"
+    before = root.read_bytes()
+    result = tools["add_sheet_symbols"](str(root), [{"file": child.name, "name": "J", "x": 152.4, "y": 101.6,
+                                                     "pins": [{"name": "P", "direction": "passive"}]}])
+    assert result["status"] == "ok" and root.read_bytes() != before, result
+    note = result["net_class_note"]
+    assert result["net_classes_checked"] is False and "cannot be compared" in note and "${BUS}" in note, result
+    assert "nothing was written" not in note, note

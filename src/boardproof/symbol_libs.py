@@ -345,9 +345,9 @@ def parent_of(symbol: Any, nickname: str = "") -> str:
     if not found:
         return ""
     if len(found) != 1 or len(found[0].children) != 1 or not found[0].children[0].is_atom or not isinstance(found[0].children[0].value, str):
-        raise SheetAuthoringError(
+        raise SheetAuthoringError.unwritten(
             "library_symbol_unproven", f"the symbol {symbol.get_string(0)!r} has an extends token that is not one text ({' '.join(write_layer.serialise(c, compact=True) for c in found)}), "
-            "so what it extends is not known; nothing was written")
+            "so what it extends is not known")
     name = found[0].children[0].value
     return "" if nickname and name == f"{nickname}:" else name
 
@@ -380,9 +380,9 @@ def require_whole_copy(entry: Any, lib_id: str) -> None:
     from boardproof.sheet_authoring import SheetAuthoringError
 
     if parent_of(entry, lib_id.split(":", 1)[0]):
-        raise SheetAuthoringError(
-            "library_symbol_unproven", f"the sheet's copy of {lib_id} still extends another symbol, so KiCad gives a part that uses it no pin; nothing was written. "
-            f"Repair the copy first: refresh_lib_symbols with lib_ids [{lib_id!r}] and allow_connectivity_change true, because its parts gain their pins", lib_id=lib_id)
+        raise SheetAuthoringError.unwritten(
+            "library_symbol_unproven", f"the sheet's copy of {lib_id} still extends another symbol, so KiCad gives a part that uses it no pin",
+            f". Repair the copy first: refresh_lib_symbols with lib_ids [{lib_id!r}] and allow_connectivity_change true, because its parts gain their pins", lib_id=lib_id)
 
 
 def _library_version(file: Path) -> int | None:
@@ -455,7 +455,7 @@ def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib
             continue
         nodes = embeddable_nodes(definition)
         if len(nodes) != 1:
-            raise SheetAuthoringError("library_symbol_unproven", f"{lib_id} gives {len(nodes)} symbols to embed, not one; nothing was written", lib_id=lib_id)
+            raise SheetAuthoringError.unwritten("library_symbol_unproven", f"{lib_id} gives {len(nodes)} symbols to embed, not one", lib_id=lib_id)
         file = path or next((d / f"{nick}.kicad_sym" for d in kicad_symbol_dirs() if (d / f"{nick}.kicad_sym").is_file()), None)
         if needs_proof(nodes[0], file, version):
             derived.append(lib_id)
