@@ -610,8 +610,8 @@ def test_a_write_or_os_error_that_is_not_the_scratch_copy_ends_the_call(root, to
     def fail(*_a, **_kw):
         raise error
 
-    # the sheet question copies the project first and refuses there (issue 829, tests/test_proposals_sheets.py): not this branch
-    monkeypatch.setattr(sheet_authoring, "require_checkable", lambda _tree: None)
+    # the proposal copies the project first and refuses there (issue 829, tests/test_proposals_sheets.py): not this branch
+    monkeypatch.setattr(sheet_authoring, "require_copyable", lambda _tree: None)
     monkeypatch.setattr(sheet_authoring, "_copy_project", fail)
     before = F.snapshot(root)
     try:

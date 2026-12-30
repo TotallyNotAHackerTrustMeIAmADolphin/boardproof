@@ -21,7 +21,6 @@ the result back through ``kicad-cli sch export bom --variant``, for DNP and a pa
 
 from __future__ import annotations
 
-import copy
 import csv
 import json
 import shutil
@@ -499,19 +498,38 @@ def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, 
     scan = _scan(tree, root_file)
     found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)} | _sheet_variant_names(tree, root_file)
     _check_names(spec, registry, found)
-    changed, plan = _apply(scan, spec)
     _refuse_unread_top_sheets(root_file, tree, scan, spec)
+    changed, plan = _apply(scan, spec)
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
+
+
+def _out_of_bom(node: SExp, use: SExp | None, variant: str) -> bool:
+    """Whether the symbol or sheet symbol ``node`` may keep its parts out of the BOM of ``variant``. An ``in_bom`` of that
+    variant in ``use`` (the instance path) counts whatever it says: its meaning depends on the file version."""
+    rows = [] if use is None else [v for v in _kids(use, "variant") if any(n.get_string(0) == variant for n in _kids(v, "name"))]
+    return any(_kids(v, "in_bom") for v in rows) or any(n.get_string(0) == "no" for n in _kids(node, "in_bom"))
 
 
 def _refuse_unread_top_sheets(root_file: Path, tree: Any, scan: dict, spec: list[dict]) -> None:
     """The read-back takes DNP, and the values of a part kept out of the BOM, from the copy of ``_bom_copy``, which holds no
     further top-level sheet: what would be refused after the write is refused before it (issue 829)."""
-    named = [s for v in spec for s in v["symbols"]]
-    kept_out = any(_all_in_bom(copy.deepcopy(node)) for s in named for _f, _root, node, _p in scan.get(s["reference"], [])) or any(
-        _all_in_bom(copy.deepcopy(sheet)) for f in tree.files for sheet in _kids(sheet_tree.parsed_sheet(tree, f), "sheet"))
-    if kept_out or any("dnp" in s for s in named):
+    if any("dnp" in s for v in spec for s in v["symbols"]):
         _further_tops_refused(root_file)
+        return
+    sheets = {sheet_editing._uuid(node): node for f in tree.files for node in _kids(sheet_tree.parsed_sheet(tree, f), "sheet")}
+    for v in spec:
+        for s in v["symbols"]:
+            for _file, _root, symbol, path in scan.get(s["reference"], []):
+                chain = [(symbol, path)]
+                steps = (path.get_string(0) or "").split("/")  # "", the root's uuid, then one per sheet symbol
+                for i in range(2, len(steps)):
+                    if (sheet := sheets.get(steps[i])) is not None:
+                        above = "/".join(steps[:i])
+                        uses = [p for i_ in _kids(sheet, "instances") for pr in _kids(i_, "project") for p in _kids(pr, "path")]
+                        chain.append((sheet, next((p for p in uses if p.get_string(0) == above), None)))
+                if any(_out_of_bom(node, use, v["name"]) for node, use in chain):
+                    _further_tops_refused(root_file)
+                    return
 
 
 def _further_tops_refused(root_file: Path) -> None:

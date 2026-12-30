@@ -46,19 +46,12 @@ class _Reads(dict):
 
 
 class NoAnswer(str):
-    """The reason of ``problem`` when kicad-cli gave no answer (it is not there, or did not finish): that says nothing about a
-    sheet (issue 829)."""
+    """The reason of ``problem`` when KiCad gave no answer: that says nothing about a sheet (issue 829)."""
 
 
-def _no_answer(exc: BaseException | None) -> NoAnswer | None:
-    said = exc  # the outermost error that states the failure itself
-    while exc is not None:
-        if getattr(exc, "code", "") == "kicad_cli_unavailable":
-            return NoAnswer(exc)
-        if isinstance(exc, subprocess.TimeoutExpired):
-            return NoAnswer(said)
-        said, exc = exc, exc.__cause__
-    return None
+def _cannot_load(exc: BaseException | None) -> bool:
+    """KiCad's own answer that it cannot load a file, which is the one failure of the check that is about a sheet."""
+    return getattr(exc, "code", "") == "parse_check_failed" and not isinstance(exc.__cause__, subprocess.TimeoutExpired)
 
 
 def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: dict[Path, Any] | None = None) -> str | None:
@@ -81,7 +74,8 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: d
     except ValueError as exc:  # a project file that does not say: its own words
         return str(exc)
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
-        return _no_answer(exc) or f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+        reason = f"the sheets could not be checked ({type(exc).__name__}: {exc})"
+        return reason if _cannot_load(exc) else NoAnswer(reason)
     return None
 
 
@@ -89,8 +83,9 @@ def _below(sheet: Path, without_file_is_whole: bool, parsed: dict[Path, Any] | N
     with tempfile.TemporaryDirectory(prefix="boardproof-whole-") as tmp:
         try:
             _copy, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp), None, _Reads(parsed))
-        except sheet_tree.SheetsNotWhole as exc:
-            return _no_answer(exc) or str(exc)
+        except sheet_tree.SheetsNotWhole as exc:  # the tree's own finding (no cause), or a load check that failed
+            cause = exc.__cause__
+            return str(exc) if cause is None or _cannot_load(cause) else NoAnswer(str(cause))
     # What is left of the tree's problems after that call is only the sheets without a file.
     return None if without_file_is_whole or not tree.problems else "; ".join(tree.problems)
 

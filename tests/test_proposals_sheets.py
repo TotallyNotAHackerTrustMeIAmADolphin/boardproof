@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
 from boardproof import assembly_variants, kicad_cli, label_stubs, project_rename, sheet_authoring, write_layer
 from boardproof.toolsets import schematic
@@ -218,3 +219,71 @@ def test_a_scratch_copy_that_cannot_be_written_is_a_refusal_not_an_exception(roo
     result = PROPOSALS["rename_property"](tools, root)
     assert result["ok"] is False and result["code"] == getattr(error, "code", "copy_failed"), result
     assert "stand-in" in result["reason"] and not result.get("revision_token"), result
+
+
+def _leaving_and_back(root: Path) -> None:
+    tree = write_layer.load(root)
+    for node in tree.find_children("sheet"):
+        file = next(p for p in node.find_children("property") if p.get_string(0) == "Sheetfile")
+        write_layer.set_string(file, 1, f"../{root.parent.name}/{ws.CHILD}")
+    write_layer.save(tree, root)
+
+
+@pytest.mark.parametrize("proposal", ["variants", "variants_field"])
+def test_what_the_confirm_writes_is_not_refused(root, tools, proposal):
+    """The variants' confirm makes no scratch copy of the project, so what only such a copy refuses is no refusal."""
+    _leaving_and_back(root)
+    result = PROPOSALS[proposal](tools, root)
+    assert result["ok"], result
+    assert tools["confirm_assembly_variants"](str(root), result["revision_token"])["written"]
+
+
+def test_label_stubs_with_nothing_to_move_need_no_copy(root, tools):
+    _leaving_and_back(root)
+    assert PROPOSALS["label_stubs"](tools, root)["ok"]
+
+
+def _sheets_out_of_the_bom(root: Path) -> None:
+    tree = write_layer.load(root)
+    for node in tree.find_children("sheet"):
+        node.children[node.children.index(node.find_children("in_bom")[0])] = SExp.list("in_bom", write_layer.symbol("no"))
+    write_layer.save(tree, root)
+
+
+def test_a_sheet_that_does_not_hold_the_part_keeps_nothing_out(root, tools):
+    ws._other_top_sheet(root)
+    _sheets_out_of_the_bom(root)
+    result = PROPOSALS["variants_field"](tools, root)
+    assert result["ok"], result
+
+
+def test_a_part_kept_out_of_the_bom_beside_further_top_sheets_is_refused(root, tools):
+    flagged = tools["set_symbol_flags"](str(root), [{"reference": REF, "in_bom": False}])
+    assert flagged.get("written"), flagged
+    ws._other_top_sheet(root)
+    result = PROPOSALS["variants_field"](tools, root)
+    assert result["ok"] is False and "other.kicad_sch" in result["reason"], result
+
+
+def test_a_part_below_a_sheet_kept_out_of_the_bom_is_refused_too(root, tools):
+    child = write_layer.load(root.parent / ws.CHILD)
+    symbol = next(s for s in child.find_children("symbol") if any(
+        p.get_string(0) == "Reference" and p.get_string(1).startswith("R") for p in s.find_children("property")))
+    path = symbol.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+    ref = path.find_children("reference")[0].get_string(0)
+    value = next(p.get_string(1) for p in symbol.find_children("property") if p.get_string(0) == "Value")
+    ws._other_top_sheet(root)
+    _sheets_out_of_the_bom(root)
+    result = tools["propose_assembly_variants"](str(root), [{"name": "V1", "symbols": [{"reference": ref, "fields": {"Value": value + "x"}}]}])
+    assert result["ok"] is False and "other.kicad_sch" in result["reason"], result
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), RuntimeError("anything else")])
+def test_whatever_is_not_an_answer_of_kicad_is_not_told_as_a_sheet(root, tools, monkeypatch, error):
+    def fails(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(write_layer, "parse_check", fails)
+    result = PROPOSALS["rename_property"](tools, root)
+    assert (result["ok"], result["code"]) == (False, "kicad_cli_failed"), result
+    assert "no answer" in result["reason"] and "put it back" not in result["reason"], result

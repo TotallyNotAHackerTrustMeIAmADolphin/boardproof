@@ -104,6 +104,19 @@ def _summary(plan: list[dict]) -> dict[str, Any]:
     return out
 
 
+def _require_what_the_comparison_copies(tree: Any, plan: list[dict], old: str, new: str) -> None:
+    """The confirm compares net classes on scratch copies where ``class_scope`` says so (``_class_changes``)."""
+    from boardproof import sheet_rename
+
+    changed = {}
+    for item in plan:
+        file = Path(item["path"])
+        changed[file.resolve()] = write_layer.load(file)
+        _rename(changed[file.resolve()], old, new)
+    if sheet_rename.class_scope(tree, "", changed)[0] not in ("nothing", "unprovable"):
+        sheet_authoring.require_copyable(tree)
+
+
 @checkpoint.reads_before_issue
 def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sch: str | None = None) -> dict[str, Any]:
     try:
@@ -111,6 +124,7 @@ def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sc
         root_file, tree, plan = _plan(sch_path, old, new, root_sch)
         if not plan:
             raise SheetAuthoringError("property_not_found", f"no placed symbol or library symbol of the project has a field {old!r}")
+        _require_what_the_comparison_copies(tree, plan, old, new)
         try:  # the sheets the confirm would write: refused now, not after the user confirmed (issue 811)
             write_layer.check_not_linked(*(tree.named(f) for f in tree.files if tree.rel(f) in {row["sheet"] for row in plan}))
         except write_layer.LinkedFileError as exc:

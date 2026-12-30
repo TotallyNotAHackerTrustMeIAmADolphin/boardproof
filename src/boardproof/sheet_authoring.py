@@ -631,17 +631,10 @@ def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) 
 
 
 def require_checkable(tree: sheet_tree.SheetTree) -> None:
-    """Refuse, by the sheet's name, a project on which a checked write would be refused for a sheet (issue 829): the scratch
-    copy cannot hold every sheet, or kicad-cli would leave one out. A proposal asks it where its confirm asks it, so the two
-    refuse the same."""
+    """Refuse, by the sheet's name, a project of which kicad-cli would leave a sheet out (issue 829). A proposal asks it
+    where its confirm asks it, so the two refuse the same."""
     from boardproof import kicad_cli
 
-    try:
-        with tempfile.TemporaryDirectory(prefix="boardproof-checkable-") as tmp:
-            _copy_project(tree, [], Path(tmp) / "p")  # thrown away: only its refusal is asked for
-    except (OSError, write_layer.WriteLayerError) as exc:  # a proposal refuses, it does not raise
-        raise SheetAuthoringError(getattr(exc, "code", "copy_failed"),
-                                  f"the project could not be copied for the check ({exc}); nothing was written") from exc
     try:
         kicad_cli.require_whole_sheets(tree.root, parsed=dict(tree.parsed))
     except kicad_cli.SheetsNotWholeError as exc:
@@ -649,6 +642,17 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
             raise SheetAuthoringError("kicad_cli_failed", f"{exc}; nothing was written") from exc
         raise SheetAuthoringError("sheet_tree_incomplete", f"{exc}. Repair that sheet or put it back, then call again; nothing was written",
                                   **tree.report()) from exc
+
+
+def require_copyable(tree: sheet_tree.SheetTree) -> None:
+    """For a proposal whose confirm compares netlists of scratch copies while the proposal does not: refuse here what
+    ``_copy_project`` will refuse there. The copy is thrown away."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="boardproof-copyable-") as tmp:
+            _copy_project(tree, [], Path(tmp) / "p")
+    except (OSError, write_layer.WriteLayerError) as exc:  # a proposal refuses, it does not raise
+        raise SheetAuthoringError(getattr(exc, "code", "copy_failed"),
+                                  f"the project could not be copied for the check ({exc}); nothing was written") from exc
 
 
 def _save_in_copy(tree: sheet_tree.SheetTree, scratch: Path, file: Path, node: SExp) -> None:
