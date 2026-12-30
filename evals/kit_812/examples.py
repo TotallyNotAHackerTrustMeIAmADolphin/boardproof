@@ -23,10 +23,11 @@ def footprint(root, ref: str):
     return check.footprints(root)[ref]
 
 
-def shift(ref: str, dx: float):
+def shift(ref: str, dx: float, dy: float = 0.0):
     def change(root):
         at = footprint(root, ref).find("at")
-        write_layer.set_number(at, 0, round(float(at.values[0]) + dx, 6))
+        for i, step in enumerate((dx, dy)):
+            write_layer.set_number(at, i, round(float(at.values[i]) + step, 6))
     return change
 
 
@@ -56,6 +57,51 @@ def outline(root):
     write_layer.set_number(line.find("start"), 0, float(line.find("start").values[0]) + 1)
 
 
+def turn(ref: str, degrees: float, dx: float = 0.0, dy: float = 0.0):
+    """Turn a part about its anchor as KiCad stores it (pad angles are the board's), and shift it."""
+    def change(root):
+        part = footprint(root, ref)
+        for node in [part, *part.find_all("pad")]:
+            at = node.find("at")
+            if len(at.values) < 3:
+                at.children.append(write_layer.number(0))
+            write_layer.set_number(at, 2, (float(at.values[2]) + degrees) % 360)
+        shift(ref, dx, dy)(root)
+    return change
+
+
+def flip(root):
+    write_layer.set_string(footprint(root, "R1").find("layer"), 0, "B.Cu")
+
+
+def pad_size(root):
+    write_layer.set_number(footprint(root, "R1").find("pad").find("size"), 0, 2.2)
+
+
+def value(root):
+    part = next(p for p in footprint(root, "R1").find_all("property") if str(p.values[0]) == "Value")
+    write_layer.set_string(part, 1, "47")
+
+
+def into(ref: str, line: str):
+    return lambda root: footprint(root, ref).children.append(parse_string(line))
+
+
+def pour_setting(root):
+    zone = next(c for c in root.children if c.name == "zone")
+    write_layer.set_number(zone.find("connect_pads").find("clearance"), 0, 0.01)
+
+
+def inner_layers(root):
+    for line in ('(4 "In1.Cu" signal)', '(6 "In2.Cu" signal)'):
+        root.find("layers").children.insert(1, parse_string(line))
+
+
+def drawing(layer: str):
+    return ('(gr_line (start 90 45) (end 100 45) (stroke (width 0.5) (type solid)) '
+            f'(layer "{layer}") (uuid "22222222-2222-4222-8222-222222222222"))')
+
+
 GRAPHIC = ('(gr_line (start 90 45) (end 100 45) (stroke (width 0.5) (type solid)) (layer "F.Cu") '
            '(uuid "11111111-1111-4111-8111-111111111111"))')
 
@@ -69,7 +115,20 @@ CASES = {  # name: (change, the conditions that must be named, one that may be n
     "net changed": (renet, {"nets"}, {"DRC", "parts"}),
     "outline": (outline, {"outline"}, {"DRC"}),
     "pour removed": (drop("zone"), {"pours"}, {"DRC"}),
-    "drawn copper": (add(GRAPHIC), {"other copper"}, {"DRC"}),
+    "drawn copper": (add(GRAPHIC), {"other items"}, {"DRC"}),
+    "drawn mask opening": (add(drawing("F.Mask")), {"other items"}, {"DRC"}),
+    "drawn silkscreen": (add(drawing("F.SilkS")), set(), {"DRC"}),
+    "a part turned by 90 about its middle": (turn("R1", 90, 5.08, 5.08), set(), {"DRC"}),
+    "a part end for end in place": (turn("R1", 180, 10.16), set(), {"DRC"}),
+    "a part turned about its end": (turn("U2", 180), {"parts"}, {"DRC"}),
+    "a connector turned": (turn("P101", 90), {"parts"}, {"DRC"}),
+    "a part flipped": (flip, {"parts"}, {"DRC"}),
+    "a pad resized": (pad_size, {"parts"}, {"DRC"}),
+    "a value changed": (value, {"parts"}, set()),
+    "a net tie added": (into("R1", '(net_tie_pad_groups "1,2")'), {"parts"}, {"DRC"}),
+    "a clearance on a part": (into("R1", "(clearance 0.01)"), {"parts"}, {"DRC"}),
+    "a pour setting": (pour_setting, {"pours"}, {"DRC"}),
+    "inner layers": (inner_layers, {"copper layers"}, {"DRC"}),
 }
 
 

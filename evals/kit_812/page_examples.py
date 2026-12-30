@@ -46,7 +46,7 @@ def main(folder: Path, pictures: Path) -> int:
 
     expect(refused(runs[1:]), "built with a run missing")
     expect(refused(runs + runs[:1]), "built with a run twice")
-    for field, value in {"given_sha256": "z", "server_commit": "z", "trial": True}.items():
+    for field, value in {"given_sha256": "z", "server_commit": "z", "kit_commit": "z", "model": "z", "effort": "z", "trial": True}.items():
         meta = runs[0] / "meta.json"
         kept = meta.read_text(encoding="utf-8")
         meta.write_text(json.dumps(json.loads(kept) | {field: value}), encoding="utf-8")

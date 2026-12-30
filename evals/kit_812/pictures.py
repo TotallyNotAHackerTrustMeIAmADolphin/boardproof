@@ -22,6 +22,7 @@ import check
 KIT = Path(__file__).resolve().parent
 SIDES = {"front": "F.Cu", "back": "B.Cu"}
 # the part outlines (courtyards, no text), under the copper, so that one sees why a track goes round something
+EDGE, DARK = "#D0D2CD", "#404040"  # the outline, KiCad's own colour is hardly seen on white
 OUTLINES, THEIR_COLOURS, PALE = "F.CrtYd,B.CrtYd", ("#FF26E2", "#26E9FF"), "#ABABAB"
 ORIGIN = (73.66, 40.64)  # the top left of the outline: what the plot's own (0, 0) is
 PLACES = {"close1": (76.0, 101.0, 56.0, 34.0), "close2": (112.0, 45.0, 56.0, 62.0)}  # x, y, width, height on the board
@@ -57,6 +58,7 @@ def render(project: Path, out: Path) -> list[str]:
             text = svg.read_text(encoding="utf-8")
             # a courtyard line is 0.05 mm, too thin to be seen at this scale
             text = re.sub(rf"stroke:({'|'.join(THEIR_COLOURS)}); stroke-width:[\d.]+", f"stroke:{PALE}; stroke-width:0.1800", text)
+            text = text.replace(EDGE, DARK)
             for colour in THEIR_COLOURS:
                 text = text.replace(colour, PALE)
             for place in ("whole", *PLACES):

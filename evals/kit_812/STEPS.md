@@ -56,7 +56,7 @@ python3 evals/kit_812/page.py build /tmp/p812/out /tmp/p812/[AB][1-4]
 
 `out/page.html` goes on the orphan branch `ticket-812-pictures`, `out/key.json` on the orphan branch
 `ticket-812-key`. The comment on issue 812 names branch and path and says nothing about which group looks better.
-The owner saves `page.html`, opens it, judges the sixteen pairs and pastes the copied lines.
+The owner is told to open no run branch and no commit of one (their names say the group). The owner saves `page.html`, opens it, judges the sixteen pairs and pastes the copied lines.
 
 ## The count
 
@@ -71,10 +71,11 @@ consistently, one named group reaches 13 wins in 7 of the 70 ways to split them,
 ## Hard conditions (`check.py`)
 
 Against the given board, under the given project's rules: no DRC error, nothing unconnected, pad nets equal, no
-part added, removed, changed, flipped or moved more than 5 mm, connectors and mounting holes (refs `J*`, `P*`) not
-moved, copper layers, outline, pours and other copper unchanged, no net's narrowest track narrower. What cannot be
-read counts as broken. How far parts moved is in `check.json`. Not compared: a pour's settings, silkscreen,
-whether a wide track was made narrower above the net's narrowest width.
+part added, removed, changed, flipped or moved more than 5 mm (the middle of its pads), connectors and mounting
+holes (refs `J*`, `P*`) not moved or turned, copper layers, outline, pours and every other item unchanged, no
+net's narrowest track narrower. What cannot be read counts as broken. How far parts moved is in `check.json`.
+Not compared: where a part's texts stand, locks, groups, the title block, drawings on silkscreen, fabrication,
+courtyard and user layers, plot settings, and whether a wide track was made narrower above the net's narrowest width.
 
 ## Trials
 

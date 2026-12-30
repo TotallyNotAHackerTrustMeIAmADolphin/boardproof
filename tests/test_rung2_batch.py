@@ -486,10 +486,16 @@ EVALS_REFERENCES |= {
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/build.py', 'unrouted', 'shutil.copytree'):
         (1, 'see EVALS_COPIES'),
+    ('kit_812/check.py', 'centre', 'math.cos'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/check.py', 'centre', 'math.radians'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/check.py', 'centre', 'math.sin'):
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/check.py', 'check', 'tempfile.TemporaryDirectory'):
         (1, 'makes or removes scratch and run folders'),
     ('kit_812/check.py', 'check.parts', 'math.dist'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+        (2, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/check.py', 'drc', 'shutil.copy'):
         (2, 'see EVALS_COPIES'),
     ('kit_812/check.py', 'drc', 'shutil.copytree'):
@@ -503,6 +509,10 @@ EVALS_REFERENCES |= {
     ('kit_812/check.py', 'resaved', 'subprocess.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/examples.py', 'add', 'kicad_tools.sexp.parse_string'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/examples.py', 'inner_layers', 'kicad_tools.sexp.parse_string'):
+        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/examples.py', 'into', 'kicad_tools.sexp.parse_string'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/examples.py', 'main', 'shutil.copytree'):
         (2, 'see EVALS_COPIES'),

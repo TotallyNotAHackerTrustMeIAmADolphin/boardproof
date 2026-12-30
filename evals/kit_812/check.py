@@ -5,8 +5,8 @@ mere save differs in nothing), from the raw tokens. Each condition is checked on
 read or decided is reported as broken ("not proven"), never as held. The DRC judges the final board under the
 given project's rules, with refilled zones.
 
-A pour's settings (thermals, clearance, priority) are not compared, only its net, layers and outline; what
-such a change does to the copper is left to the DRC. Silkscreen and fabrication drawings are not looked at.
+Parts, pours and the rest of the board are compared whole, except a named list of what cannot change what
+the board does (shape_of, pours, other_items); anything else that differs is broken.
 """
 
 from __future__ import annotations
@@ -76,17 +76,38 @@ def place(footprint) -> tuple[float, float, float]:
     return at[0], at[1], (at[2] if len(at) > 2 else 0.0)
 
 
+def atoms(node) -> list[str]:
+    return [str(v) for v in node.values if not hasattr(v, "children")]
+
+
+def centre(footprint) -> tuple[float, float]:
+    """The middle of the box round the pad centres, on the board; a part without pads: its anchor."""
+    x, y, angle = place(footprint)
+    turn = math.radians(angle)
+    at = [[float(v) for v in pad.find("at").values[:2]] for pad in footprint.find_all("pad")]
+    if not at:
+        return x, y
+    xs = [x + px * math.cos(turn) + py * math.sin(turn) for px, py in at]
+    ys = [y - px * math.sin(turn) + py * math.cos(turn) for px, py in at]
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+
+
 def shape_of(footprint) -> Counter:
-    """What makes the part electrically: library name, pads relative to the part, copper and edge drawings, zones."""
+    """The whole footprint except: where it is, how it is turned, whether it is locked, its uuids, and where
+    and how its texts off copper stand. Pads are compared with their angle relative to the part."""
     turned = place(footprint)[2]
-    out = Counter([f"library {footprint.values[0]}"])
+    out = Counter([f"library {atoms(footprint)}"])
     for node in footprint.children:
+        if node.name in (None, "at", "uuid", "locked"):
+            continue
         if node.name == "pad":
             at = [float(v) for v in node.find("at").values]
             angle = round(((at[2] if len(at) > 2 else 0.0) - turned) % 360, 3)
             rest = [text(c) for c in node.children if c.name not in (None, "at", "uuid")]
-            out[f"pad {[str(v) for v in node.values]} {at[:2]} {angle} {rest}"] += 1
-        elif node.name == "zone" or "Edge.Cuts" in layers_of(node) or ((node.name or "").startswith("fp_") and on_copper(node)):
+            out[f"pad {atoms(node)} {at[:2]} {angle} {rest}"] += 1
+        elif node.name in ("property", "fp_text") and not on_copper(node):
+            out[f"{node.name} {atoms(node)}"] += 1
+        else:
             out[text(node)] += 1
     return out
 
@@ -128,12 +149,17 @@ def is_teardrop(zone) -> bool:
 
 
 def pours(root) -> Counter:
+    """Every zone but rule areas and teardrops, whole except its filled polygons and whether it is filled."""
     out = Counter()
     for node in root.children:
         if node.name == "zone" and node.find("keepout") is None and not is_teardrop(node):
-            net = node.find("net")
-            outline = [text(p) for p in node.find_all("polygon")]
-            out[("" if net is None else str(net.values[-1]), tuple(layers_of(node)), tuple(outline))] += 1
+            parts = []
+            for child in node.children:
+                if child.name == "fill":
+                    parts += [text(c) for c in child.children if c.name is not None]
+                elif child.name not in (None, "uuid", "filled_polygon"):
+                    parts.append(text(child))
+            out[tuple(parts)] += 1
     return out
 
 
@@ -141,9 +167,25 @@ def outline(root) -> Counter:
     return Counter(text(n) for n in root.children if n.name != "footprint" and "Edge.Cuts" in layers_of(n))
 
 
-def other_copper(root) -> Counter:
-    handled = ("segment", "arc", "via", "zone", "footprint", "layers", "setup")
-    return Counter(text(n) for n in root.children if n.name not in handled and on_copper(n))
+def other_items(root) -> Counter:
+    """Every top-level item that is not compared elsewhere and not on the named list of what cannot change
+    what the board does: tracks and vias (the run's work), groups, the file's header and title, and drawings on
+    silkscreen, fabrication, courtyard and user layers. An item of an unknown kind is compared."""
+    elsewhere = ("segment", "arc", "via", "footprint", "zone", "layers")
+    harmless = ("version", "generator", "generator_version", "paper", "title_block", "group", "embedded_fonts")
+    out = Counter()
+    for node in root.children:
+        if node.name in (None, *elsewhere, *harmless):
+            continue
+        layers = layers_of(node)
+        if "Edge.Cuts" in layers or (layers and all(
+                x.endswith((".SilkS", ".Fab", ".CrtYd", ".User")) or x.startswith("User.") for x in layers)):
+            continue
+        if node.name == "setup":
+            out[str([text(c) for c in node.children if c.name not in (None, "pcbplotparams")])] += 1
+        else:
+            out[text(node)] += 1
+    return out
 
 
 def drc(given: Path, final: Path, scratch: Path) -> dict:
@@ -195,17 +237,18 @@ def check(given: Path, final: Path) -> dict:
             moved, wrong = {}, []
             for ref in old:
                 a, b = place(old[ref]), place(new[ref])
-                distance = math.dist(a[:2], b[:2])
+                distance = math.dist(centre(old[ref]), centre(new[ref]))
+                anchor = math.dist(a[:2], b[:2])
                 turned = round((b[2] - a[2]) % 360, 3)
-                if distance > SAME_MM or turned:
+                if distance > SAME_MM or anchor > SAME_MM or turned:
                     moved[ref] = {"mm": round(distance, 3), "turned": turned}
                 if layers_of(old[ref]) != layers_of(new[ref]):
                     wrong.append(f"{ref} changed sides")
                 elif shape_of(old[ref]) != shape_of(new[ref]):
-                    wrong.append(f"{ref} has another footprint or other pads")
+                    wrong.append(f"{ref} was changed (footprint, pads, value or settings)")
                 if distance > MOVE_LIMIT_MM:
                     wrong.append(f"{ref} moved {distance:.1f} mm")
-                if FIXED.fullmatch(ref) and (distance > SAME_MM or turned):
+                if FIXED.fullmatch(ref) and (anchor > SAME_MM or turned):
                     wrong.append(f"{ref} (connector or mounting hole) moved")
             figures["moved"] = moved
             return "; ".join(wrong) or None
@@ -228,9 +271,9 @@ def check(given: Path, final: Path) -> dict:
         condition("parts", parts)
         condition("copper layers", copper_layers)
         condition("outline", lambda: None if outline(before) == outline(after) else "the outline changed")
-        condition("pours", lambda: None if pours(before) == pours(after) else "a pour was added, removed or redrawn")
-        condition("other copper", lambda: None if other_copper(before) == other_copper(after)
-                  else "copper that is no track, via or pour was added or removed")
+        condition("pours", lambda: None if pours(before) == pours(after) else "a pour was added, removed or changed")
+        condition("other items", lambda: None if other_items(before) == other_items(after)
+                  else "something that is no track, via, pour, part or silkscreen drawing was added, removed or changed")
         condition("track width", widths)
     return {"broken": broken, "figures": figures}
 

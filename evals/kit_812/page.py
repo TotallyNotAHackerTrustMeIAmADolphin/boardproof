@@ -151,8 +151,9 @@ def build(out: Path, folders: list[Path], trial: bool = False) -> None:
         runs[which] = loaded | {"folder": folder}
     if set(runs) != NEEDED and not trial:
         sys.exit(f"page: the runs A1 to A4 and B1 to B4 are needed, missing {sorted(NEEDED - set(runs))}")
-    if len({r["meta"]["server_commit"] for r in runs.values()}) != 1:
-        sys.exit("page: the runs did not all use one server commit")
+    for field in ("server_commit", "kit_commit", "model", "effort"):
+        if len({r["meta"].get(field) for r in runs.values()}) != 1:
+            sys.exit(f"page: the runs did not all have one {field}")
     if len({r["meta"].get("given_sha256") for r in runs.values()}) != 1 or not folders or runs[min(runs)]["meta"].get("given_sha256") is None:
         sys.exit("page: the runs were not all given the same board")
     before = encoded(runs[min(runs)]["folder"] / "before")

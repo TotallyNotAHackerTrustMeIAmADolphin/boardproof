@@ -180,7 +180,7 @@ async def tidiness(board: str) -> dict:
     return json.loads(answer.content[0].text)
 
 
-def evaluate(python: Path, given: Path, final: Path, out: Path) -> None:
+def evaluate(python: Path, given: Path, final: Path, out: Path) -> dict:
     """check.py, pictures.py and the tidiness figures of the finished board, all with the pinned server."""
     env = os.environ | {"PYTHONPATH": str(KIT)}
     run(python, KIT / "check.py", given, final, out / "check.json", env=env, capture_output=True, timeout=1200)
@@ -193,11 +193,14 @@ def evaluate(python: Path, given: Path, final: Path, out: Path) -> None:
                              capture_output=True, text=True, env=env, timeout=900)
         figures[name] = json.loads(got.stdout) if got.returncode == 0 else {"status": "not measured"}
     (out / "tidiness.json").write_text(json.dumps(figures, indent=2), encoding="utf-8")
+    failures = {}
     for name, folder in (("before", given), ("pictures", final)):
         drawn = subprocess.run([str(python), str(KIT / "pictures.py"), str(folder), str(out / name)],
                                capture_output=True, env=env, timeout=1200)
         if drawn.returncode != 0:  # no picture is shown as such, never an older or partial one
             shutil.rmtree(out / name, ignore_errors=True)
+            failures[name] = drawn.stderr.decode("utf-8", errors="replace")[-600:]
+    return failures
 
 
 def main() -> int:
@@ -288,7 +291,7 @@ def finish(private: Path, run_dir: Path, meta: dict) -> int:
         answer = seen["result"]
     else:
         answer = None
-        evaluate(private / "venv" / "bin" / "python", private / "given", run_dir / "work" / "project", out)
+        meta["picture_errors"] = evaluate(private / "venv" / "bin" / "python", private / "given", run_dir / "work" / "project", out)
     meta |= {"server_status": seen["server_status"], "flagged": seen["flagged"], "calls": seen["calls"],
              **(seen["result"] or {"minutes": None, "cost_usd": None, "tokens_in": None, "tokens_out": None})}
     (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
