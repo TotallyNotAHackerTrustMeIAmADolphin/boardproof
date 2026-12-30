@@ -111,3 +111,9 @@ nothing else failed. Recorded and not a failed check: warnings, parity notes, mo
   footprint and the BOM and DNP flags, track widths, and of a new footprint its own clearance or zone settings, its
   courtyard and its drawings (a courtyard taken away would silence that DRC error).
 - The judges see only the machine's findings, so a sentence about something the findings do not hold stays unmarked.
+
+## The larger request and the routers: unfinished, no counted runs
+
+`--task large` (`prompt_large.md`, `check_large.py`) has no examples and no review; `solve_large.py` builds a
+schematic with the right connections, but its routed board still has DRC errors. `--routers` installs the routing
+programs for both groups, for one trial per group (manager, issue 814). Nothing above depends on either.

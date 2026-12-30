@@ -1,4 +1,4 @@
-"""One run of issue 814: python3 evals/kit_814/run.py --group A|B --n 1..4 [--task large] [--trial]
+"""One run of issue 814: python3 evals/kit_814/run.py --group A|B --n 1..4 [--task large] [--routers] [--trial]
 
 Group A has KiCad, kicad-cli and Python; group B has all of Boardproof as a user has it (the plugin with its
 skills, the server with the toolsets it starts with, every toolset loadable). As `kit_795_r2/run.py` of
@@ -7,6 +7,10 @@ there is no key branch and no build step); --trial runs the real prompt and does
 agent about its surroundings instead); the finished project is judged here by check.py; what is published
 holds figures, the agent's words and the scripts it wrote, and no file of the project; the agent's project is
 moved out of its sight afterwards, so that a second trial in the same container does not find it.
+
+--routers (issue 814, the manager's question of what a full installation changes) installs what docs/INSTALL.md
+names for routing, the same programs in the same places for both groups, and says so in one sentence of both
+prompts. The Freerouting jar and the KiCadRoutingTools checkout are copied from this checkout's .tools.
 """
 
 from __future__ import annotations
@@ -80,7 +84,37 @@ def venv_with_server(src: Path, venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-def install(env_dir: Path, src: Path, group: str) -> list[str]:
+FREEROUTING = "freerouting-2.5.0/freerouting-2.5.0.jar"
+FREEROUTING_SHA256 = "f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7"
+JAVA = "/usr/lib/jvm/java-25-openjdk-amd64/bin/java"
+ROUTERS_SENTENCE = (
+    "\nFreerouting 2.5.0 with Java 25 and KiCadRoutingTools are installed; the environment variables "
+    "FREEROUTING_JAR_PATH, JAVA_PATH, KICAD_ROUTING_TOOLS_PATH, KICAD_ROUTING_TOOLS_PYTHON and KICAD_PYTHON_PATH "
+    "say where.\n"
+)
+
+
+def install_routers(tools: Path) -> dict:
+    """The routing programs in a folder both groups can see; returns the variables that name them."""
+    shutil.rmtree(tools, ignore_errors=True)
+    tools.mkdir(parents=True)
+    jar = tools / Path(FREEROUTING).name
+    shutil.copy(REPO / ".tools" / FREEROUTING, jar)
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != FREEROUTING_SHA256:
+        sys.exit("kit: the Freerouting jar is not the pinned release")
+    # no instruction file, test or example board of the other project reaches the agent
+    shutil.copytree(REPO / ".tools" / "KiCadRoutingTools", tools / "KiCadRoutingTools",
+                    ignore=shutil.ignore_patterns(".git", "CLAUDE.md", "opencode.json", "tests", "kicad_files", "docs"))
+    run(sys.executable, "-m", "venv", tools / "krt-venv")
+    run(tools / "krt-venv" / "bin" / "pip", "install", "-q", "numpy>=1.22", "scipy>=1.7", "shapely>=2.0",
+        "Pillow>=10.1")
+    return {"FREEROUTING_JAR_PATH": str(jar), "JAVA_PATH": JAVA,
+            "KICAD_ROUTING_TOOLS_PATH": str(tools / "KiCadRoutingTools"),
+            "KICAD_ROUTING_TOOLS_PYTHON": str(tools / "krt-venv" / "bin" / "python"),
+            "KICAD_PYTHON_PATH": "/usr/bin/python3.12"}
+
+
+def install(env_dir: Path, src: Path, group: str, variables: dict) -> list[str]:
     """Group B's plugin in a venv the agent can reach, and the claude arguments that add it."""
     if group == "A":
         return []
@@ -88,7 +122,10 @@ def install(env_dir: Path, src: Path, group: str) -> list[str]:
     plugin = env_dir / "plugin"
     shutil.copytree(src / ".claude" / "skills", plugin / ".claude" / "skills")
     manifest = json.loads((src / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    manifest["mcpServers"] = {"boardproof": {"command": str(python.parent / "boardproof"), "args": []}}
+    server = {"command": str(python.parent / "boardproof"), "args": []}
+    if variables:  # as docs/INSTALL.md says: a variable goes to the server where it is added
+        server["env"] = variables
+    manifest["mcpServers"] = {"boardproof": server}
     (plugin / ".claude-plugin").mkdir(parents=True)
     (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return ["--plugin-dir", str(plugin)]
@@ -231,13 +268,14 @@ def main() -> int:
     parser.add_argument("--group", choices="AB", required=True)
     parser.add_argument("--n", type=int, choices=range(1, 5), required=True)
     parser.add_argument("--task", choices=sorted(TASKS), default="small")
+    parser.add_argument("--routers", action="store_true", help="install the routing programs for both groups")
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--probe", action="store_true", help="a trial that asks the agent what it can see")
     parser.add_argument("--evaluate-only", action="store_true", help="judge what a broken run kept; starts no agent")
     args = parser.parse_args()
     trial = args.trial or args.probe
     name = f"{args.group}{args.n}" + ("-probe" if args.probe else "-trial" if args.trial else "")
-    name = ("large-" if args.task == "large" else "") + name
+    name = ("routed-" if args.routers else "") + ("large-" if args.task == "large" else "") + name
     private, used = PRIVATE / name, PRIVATE / "used"
     given = private / "given"
     if os.geteuid() != 0 or REPO.parent == Path("/"):
@@ -267,15 +305,17 @@ def main() -> int:
     python = venv_with_server(private / "src", private / "venv")
     shutil.copytree(Path(DEMOS) / "pic_programmer", given, ignore=shutil.ignore_patterns("*.kicad_prl"))
     shutil.copytree(given, run_dir / "work" / "project")
-    server_args = install(run_dir / "env", private / "src", args.group)
+    variables = install_routers(BASE / "tools") if args.routers else {}
+    server_args = install(run_dir / "env", private / "src", args.group, variables)
 
     claude = shutil.which("claude")
-    env = agent_env(run_dir, claude)
+    env = agent_env(run_dir, claude) | variables
     lookup = subprocess.run(["env", "-i", *(f"{k}={v}" for k, v in env.items()), str(python), "-c",
                              f"import httpx; httpx.get('{LOOKUP}', timeout=30)"], capture_output=True)
-    prompt = PROBE if args.probe else (KIT / TASKS[args.task][0]).read_text(encoding="utf-8")
+    prompt = PROBE if args.probe else (KIT / TASKS[args.task][0]).read_text(encoding="utf-8") + (
+        ROUTERS_SENTENCE if args.routers else "")
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
-    meta = {"task": args.task, "group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
+    meta = {"task": args.task, "routers": args.routers, "group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
             "server_commit": SERVER_COMMIT, "model": MODEL, "limit_s": LIMIT_S, "effort": EFFORT, "given_sha256": fingerprint(given),
             "certificates_ok": lookup.returncode == 0,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
