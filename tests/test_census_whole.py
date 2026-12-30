@@ -556,15 +556,20 @@ def test_a_top_level_sheet_named_with_a_folder_refuses_the_write(two_tops, tools
 
 def _unannotate(sheet: Path, reference: str) -> None:
     """Make the one symbol ``reference`` of ``sheet`` an unannotated one."""
+    _refer_one(sheet, reference, "R?")
+
+
+def _refer_one(sheet: Path, reference: str, new: str) -> None:
+    """Give the one symbol ``reference`` of ``sheet`` the reference ``new``."""
     root = write_layer.load(sheet)
     node = next(n for n in root.find_children("symbol")
                 if any(p.get_string(0) == "Reference" and p.get_string(1) == reference for p in n.find_children("property")))
     for prop in node.find_children("property"):
         if prop.get_string(0) == "Reference":
-            write_layer.set_string(prop, 1, "R?")
+            write_layer.set_string(prop, 1, new)
     for ref in (r for i in node.find_children("instances") for p in i.find_children("project")
                 for path in p.find_children("path") for r in path.find_children("reference")):
-        write_layer.set_string(ref, 0, "R?")
+        write_layer.set_string(ref, 0, new)
     write_layer.save(root, sheet)
 
 
@@ -634,7 +639,8 @@ def test_where_the_further_top_level_sheet_cannot_be_proven_the_write_is_refused
     before = two_tops.read_bytes()
     result = tools[tool](str(two_tops), args)
     assert result.get("code") == "connectivity_unverifiable", result
-    assert "on top2.kicad_sch holds a text variable" in result["reason"], result
+    assert "on top2.kicad_sch holds a text variable (${FOO})" in result["reason"] and "R?" in result["reason"], result
+    assert "give every part a reference of its own first" in result["reason"], result
     assert two_tops.read_bytes() == before
 
 
@@ -711,6 +717,45 @@ def test_a_conflict_beside_an_unannotated_part_on_a_further_top_level_sheet_refu
                                                      {"reference": "R801", "set": {"Value": "2k"}}])
     assert result.get("code") == "part_spans_sheets", result
     assert two_tops.read_bytes() == before
+
+
+@pytest.mark.parametrize("tool", ["add_wires", "add_junctions", "move_symbols"])
+def test_annotating_the_parts_as_the_refusal_says_makes_the_write_work(two_tops, tools, tool):
+    top = two_tops.parent / "top2.kicad_sch"
+    _variable_label(tools, top)
+    _unannotate(top, "R900")
+    args = (_onto_netx(tools, two_tops, tool) if tool != "move_symbols" else [{"references": ["R800"], "offset": [2.54, 0]}])
+    assert tools[tool](str(two_tops), args).get("code") == "connectivity_unverifiable"
+    _refer(top, "R900")
+    _ok(tools[tool](str(two_tops), args))
+
+
+@pytest.mark.parametrize("unannotated", [False, True])
+def test_set_properties_treats_a_further_top_level_sheet_as_a_child_sheet(two_tops, tools, tmp_path, unannotated):
+    """R800 is also on the other sheet, so its item conflicts; an unannotated part there decides between the item and the call."""
+    child_root = Path(project_toolset._project_create(str(tmp_path / "child"), "demo")["schematic_path"])
+    _ok(sheet_authoring.create_sheets(str(child_root), [{"file": "below.kicad_sch"}]))
+    _ok(tools["add_labels"](str(child_root.parent / "below.kicad_sch"), [{"kind": "hier", "text": "A", "x": 50.8, "y": 50.8, "stub": False}]))
+    _ok(sheet_authoring.add_sheet_symbols(str(child_root), [{"file": "below.kicad_sch", "name": "Below", "x": 101.6, "y": 101.6,
+                                                             "pins": [{"name": "A", "direction": "input"}]}]))
+    answers = []
+    for root, other in ((two_tops, two_tops.parent / "top2.kicad_sch"), (child_root, child_root.parent / "below.kicad_sch")):
+        if root == child_root:
+            _ok(tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R800", "value": "1k"}]))
+        _ok(tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 76.2, "y": 101.6, "ref": "R801", "value": "1k"}]))
+        _ok(tools["add_symbols"](str(other), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R901", "value": "1k"}]))
+        if root == two_tops:
+            _refer_one(other, "R900", "R800")
+        else:
+            _ok(tools["add_symbols"](str(other), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": "1k"}]))
+            _refer_one(other, "R900", "R800")
+        if unannotated:
+            _refer_one(other, "R901", "R?")
+        result = tools["set_properties"](str(root), [{"reference": "R800", "set": {"Value": "2k"}},
+                                                     {"reference": "R801", "set": {"Value": "2k"}}])
+        answers.append((result["status"], result.get("code"), [c["code"] for c in result.get("skipped", [])], result.get("written")))
+    assert answers[0] == answers[1], answers
+    assert (answers[0][1] == "part_spans_sheets") is unannotated, answers
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):

@@ -1008,8 +1008,11 @@ def _renamed_nets(tree: sheet_tree.SheetTree, changed: dict[Path, SExp], names: 
             sheet_authoring._save_in_copy(tree, scratch, file, node)
         sheets = {source: write_layer.load(scratch / tree.rel(source)) for source in tree.files}
         if _net_name_may_hold_a_reference(list(sheets.values())):
-            where = ", ".join(tree.rel(source) for source, parsed in sheets.items() if any("${" in text for text in _net_naming_texts(parsed)))
-            raise _CannotRename(f"a text that can name a net on {where} holds a text variable (${{...}}), which may depend on a reference")
+            held = {tree.rel(source): [v for text in _net_naming_texts(parsed) for v in re.findall(r"\$\{[^${}]*\}|\$\{", text)]
+                    for source, parsed in sheets.items()}
+            where = ", ".join(rel for rel, found in held.items() if found)
+            variables = ", ".join(sorted({v for found in held.values() for v in found})[:10])
+            raise _CannotRename(f"a text that can name a net on {where} holds a text variable ({variables}), which may depend on a reference")
         for source, parsed in sheets.items():
             for table in parsed.find_children("lib_symbols"):
                 for entry in _kids(table, "symbol"):
@@ -1165,8 +1168,9 @@ def tell_apart(tree: sheet_tree.SheetTree, sides: list[tuple[dict[Path, SExp], d
             "(a reference is shared by symbols that are not one part, unannotated, or read differently by kicad-cli, "
             f"or a pin is on two nets), and {exc}"
             + (f" (top-level sheets read: {', '.join(t.root.name for t in trees[0])})" if len(trees[0]) > 1 else ""))
+        # annotating is named only where it ends the doubt: with every reference its own, the project's netlists are compared
         if any(_shared_references(r) or _unaccounted(r, {c["ref"] for c in components or []})
-               for r, (_c, _nets, components) in zip(records, sides, strict=True)):
+               for r, (_c, _nets, components) in zip(records, sides, strict=True)) and not any(_on_two_nets(nets) for _c, nets, _k in sides):
             failure.advice = _ANNOTATE
         raise failure from exc
     return told
