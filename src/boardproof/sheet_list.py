@@ -53,7 +53,7 @@ def _of_other_roots(tree: sheet_tree.SheetTree, parent: Path) -> tuple[list[str]
 def plan(tree: sheet_tree.SheetTree, parent: Path, names: dict[str, str]) -> Change:
     """What the project file needs when the sheet symbols ``names`` (uuid -> new name) of ``parent`` have these names. The names a sheet
     already had belong in ``names`` too: the list may still hold an older one. Writes nothing."""
-    pro = tree.root.resolve().with_suffix(".kicad_pro")
+    pro = tree.named(tree.root.resolve().with_suffix(".kicad_pro"))
     names = {uid.lower(): name for uid, name in names.items()}
 
     def left(why: str) -> Change:
@@ -96,10 +96,10 @@ def plan(tree: sheet_tree.SheetTree, parent: Path, names: dict[str, str]) -> Cha
 
 def save_names(change: Change) -> None:
     """Write the planned project file; refuses (``write_not_verified``) when it is no longer the file that was read.
-    A symbolic link stays one: the file it points to is written."""
+    A symbolic link is refused by the write layer (``linked_file``, issue 811)."""
 
     def unchanged(_temp: Path) -> None:
         if change.pro.read_bytes() != change.raw:
             raise write_layer.WriteLayerError("write_not_verified", f"check project_file_unchanged: {change.pro.name} was changed by another program meanwhile")
 
-    write_layer.save_project(change.data, change.pro.resolve(), verify=unchanged)
+    write_layer.save_project(change.data, change.pro, verify=unchanged)

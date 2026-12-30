@@ -115,6 +115,7 @@ def test_a_link_replaced_while_its_file_is_hashed_is_not_a_change(tmp_path: Path
 
     def slow(p: str | Path) -> str | None:
         monkeypatch.setattr(outside_changes, "_digest", real_digest)
+        link.unlink()
         _project({"meta": {}}, link)
         return real_digest(p)
 
@@ -351,12 +352,13 @@ def test_a_writer_through_a_link_records_the_file_behind_it(tmp_path: Path) -> N
     assert not link.is_symlink() and _state(link) == _state(real) == SAME
 
 
-def test_a_save_onto_a_link_replaces_it_and_leaves_the_entry_behind_it(tmp_path: Path) -> None:
+def test_a_save_onto_a_link_is_refused_and_leaves_the_entry_behind_it(tmp_path: Path) -> None:
     (tmp_path / "real").mkdir()
     real, link = _saved(tmp_path / "real"), tmp_path / "a.kicad_pro"
     link.symlink_to(real)
-    _project({"meta": {}}, link)
-    assert not link.is_symlink() and _state(link) == _state(real) == SAME
+    with pytest.raises(write_layer.LinkedFileError):
+        _project({"meta": {}}, link)
+    assert link.is_symlink() and _state(real) == SAME
 
 
 def test_a_write_with_the_record_off_or_elsewhere_drops_the_default_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

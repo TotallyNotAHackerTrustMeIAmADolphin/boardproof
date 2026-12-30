@@ -20,7 +20,7 @@ from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import apply_revision, checkpoint, sheet_tree, write_layer, zone_refill
-from boardproof.sourcing import footprint_gen
+from boardproof.sourcing import asset_fetch, footprint_gen
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
@@ -281,3 +281,35 @@ def test_a_new_sheet_is_not_created_through_a_dangling_link(tmp_path):
     result = _tools(schematic_toolset)["create_sheets"](made["schematic_path"], [{"file": "sub.kicad_sch"}])
     assert result.get("code") == "linked_file", result
     assert link.is_symlink() and not (tmp_path / "proj" / "gone.kicad_sch").exists()
+
+
+def test_fetch_part_assets_refuses_a_linked_symbol_library(tmp_path):
+    link, target = _linked_file(tmp_path, "C2040.kicad_sym", "outside")
+    result = asset_fetch.fetch_part_assets("C2040", link.parent)
+    assert result.get("code") == "linked_file", result
+    _untouched(link, target)
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("assign_footprints", [{"R10": "Resistor_SMD:R_0603_1608Metric"}]),
+    ("fix_annotation", []),
+    ("propose_assembly_variants", [[{"name": "A", "symbols": [{"reference": "R10", "dnp": True}]}]]),
+    ("add_sheet_pins", [[{"sheet": "Connectors", "pins": [{"name": "NEW", "direction": "input"}]}]]),
+])
+def test_the_other_sheet_writers_refuse_a_linked_child(project, tool, args):
+    tools = _tools(schematic_toolset)
+    link = project.parent / "connectors.kicad_sch"
+    if tool == "fix_annotation":  # it writes only a sheet it has something to fix on
+        placed = tools["add_symbols"](str(link), [{"lib_id": "Device:R", "x": 76.2, "y": 76.2, "ref": "R?"}],)
+        assert placed["status"] == "ok", placed
+    target = _move_behind_a_link(link, project.parent / "shared")
+    before = _sheets(project), target.read_bytes()
+    result = tools[tool](str(project), *args)
+    assert result.get("code") == "linked_file" and str(link) in result["reason"], result
+    assert (_sheets(project), target.read_bytes()) == before
+
+
+def test_the_hint_covers_a_caller_who_named_the_file_behind_the_link(tmp_path):
+    link, _target = _linked_file(tmp_path, "p.kicad_pro", "inside")
+    with pytest.raises(write_layer.LinkedFileError, match="replace the link with a regular file"):
+        write_layer.save_project({}, link)

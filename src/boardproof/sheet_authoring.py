@@ -195,12 +195,12 @@ def _sheet_path(parent_dir: Path, project_dir: Path, value: Any, where: str) -> 
         raise SheetAuthoringError("invalid_spec", f"{where} must be a relative path with forward slashes ending in .kicad_sch, got {name!r}")
     if (why := _degenerate(name)) is not None:
         raise SheetAuthoringError("invalid_spec", f"{where}: {why}")
-    write_layer.check_not_linked(parent_dir / name)  # the link itself, before it is resolved (issue 811)
     target = (parent_dir / name).resolve()
     try:
         target.relative_to(project_dir)
     except ValueError:
         raise SheetAuthoringError("sheet_outside_project", f"{where} {name!r} is outside the project directory {project_dir}") from None
+    write_layer.check_not_linked(parent_dir / name)  # the link itself, not what it resolves to (issue 811)
     return target
 
 

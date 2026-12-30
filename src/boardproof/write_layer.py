@@ -185,7 +185,7 @@ class LinkedFileError(WriteLayerError):
     carries ``file`` and ``hint``."""
 
     def __init__(self, path: str | Path) -> None:
-        hint = "Give the path of the file it links to, in that file's own project."
+        hint = "Give the path of the file it links to, in that file's own project, or replace the link with a regular file."
         super().__init__(
             "linked_board" if os.fspath(path).lower().endswith(".kicad_pcb") else "linked_file",
             f"{path} is a symbolic link, which a write would turn into a file and which may belong to another project: "
