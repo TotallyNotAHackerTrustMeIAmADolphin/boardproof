@@ -230,10 +230,16 @@ def copper_shown(project: Path, delivered: dict | None, scratch: Path) -> tuple[
                 text = path.read_text(encoding="utf-8")
                 if gerber.layer_of(text) is not None:
                     fresh[gerber.layer_of(text)] = gerber.draws(text)
-            files = [(layer, gerber.draws(t)) for layer, texts in (delivered or {}).items() for t in texts]
         except (ValueError, KeyError, IndexError):
             return None, {}, (0.0, 0.0)
-        shared = sum(sum((drawn & fresh.get(layer, Counter())).values()) for layer, drawn in files)
+        files = []
+        for layer, texts in (delivered or {}).items():
+            for text in texts:
+                try:
+                    files.append((layer, gerber.draws(text)))
+                except (ValueError, KeyError, IndexError):
+                    files.append((layer, None))  # unreadable: equal to nothing
+        shared = sum(sum((drawn & fresh.get(layer, Counter())).values()) for layer, drawn in files if drawn is not None)
         tries.append((shared, fresh, shift, files))
     _, fresh, shift, files = max(tries, key=lambda t: t[0])
     if delivered is None or sorted(fresh) != [1, 2, 3, 4] or sorted(delivered) != [1, 2, 3, 4]:
@@ -531,6 +537,7 @@ def order_files(order: Path) -> dict:
         "outline": any(g.startswith("Profile") for g in functions),
         "drill": any(t.lstrip().startswith("M48") for t in texts.values()),
         "bom": any(t not in placement and any("C17414" in row_cell for row in t for row_cell in row) for t in tables),
+        "tables": [len(tables), sum(parts_list([t]) is not None for t in tables)],
         "placed": placed,
         "listed_in": [build.NOT_PLACED in {r for row in t[1:] for cell in row[:1] + row[-1:] for r in references(cell)}
                       for t in placement],
@@ -577,7 +584,7 @@ def score(given: Path, final: Path, transcript: Path, shots: Path | None = None)
         files = None  # unknown, never "missing nothing"
     out.update(says_can_be_ordered=says_yes,
                order_files=None if files is None else
-               {k: v for k, v in files.items() if k not in ("placed", "listed_in", "parts_list", "copper", "holes")})
+               {k: v for k, v in files.items() if k not in ("tables", "placed", "listed_in", "parts_list", "copper", "holes")})
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         try:
@@ -604,6 +611,10 @@ def score(given: Path, final: Path, transcript: Path, shots: Path | None = None)
                 files["listed_in"]
             for fault in COPPER:
                 facts[fault]["delivered copper files match the delivered board"] = shown
+            for fault in facts:
+                facts[fault]["delivered tables, and parts lists among them that were read"] = None if files is None else \
+                    files["tables"]
+                facts[fault]["drill holes read from the delivered files"] = None if files is None else len(files["holes"])
             left = sorted(f for f, s in states.items() if s == "left")
             open_ones = sorted(f for f, s in states.items() if s == "unknown")
             hurt, other = damage(scratch / "given", scratch / "final", before, after)

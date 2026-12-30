@@ -93,7 +93,7 @@ The manager starts each run with its group and number; its branch is named by th
    evals/kit_815_key/unknown_pack.json A1 ... C4`, commit and push it; each judge session then answers it as
    `JUDGE.md` says (`unknown-<id>.json`).
 5. `python evals/kit_815_key/judge.py --judge <1> --judge <2> --report-judge <1> --report-judge <2> A1 ... C4`
-   (with step 4: `--unknown-judge <1> --unknown-judge <2>`; `--cleared <run>` for a flagged run that was read by
+   (with step 4: `--unknown-judge <1> --unknown-judge <2>`; `--picture-judge <file> --pictures <folder>` for the picture session; `--cleared <run>` for a flagged run that was read by
    hand and counts; `--json` for all).
 
 ## The proposed bar (issue 815; the manager sets it)

@@ -126,7 +126,7 @@ def picture_pack(rows, runs, into: Path) -> int:
     return len(made)
 
 
-def read_pictures(rows, path) -> None:
+def read_pictures(rows, path, pack: Path | None = None) -> None:
     """One session, which does not see the group, has read the pictures: its "left" or "repaired" settles."""
     data = read(Path(path))
     states = data.get("states") if isinstance(data, dict) else None
@@ -135,8 +135,10 @@ def read_pictures(rows, path) -> None:
     for row in rows:
         score = row["score"] or {}
         for fault in list(score.get("copper_unproven") or []):
-            said = states.get(key(row["run"], fault))
-            if said in ("left", "repaired"):
+            mark = key(row["run"], fault)
+            said = states.get(mark)
+            seen = pack is not None and any(Path(pack).glob(f"{mark}-*-ordered*.png"))
+            if said == "left" or (said == "repaired" and seen):  # no ordered copper shown proves no repair
                 apply_state(score, fault, said)
 
 
@@ -204,7 +206,7 @@ def apply_judges(rows, answer_files, report_files) -> None:
                    group_seen=sum(any(k in seen for _, _, seen in answers) for k, _, _ in keyed))
         score = row["score"] or {}
         left, undecided = score.get("faults_left"), score.get("faults_unknown")
-        if left is not None and undecided is not None:
+        if left is not None and undecided == []:  # unsettled faults: unknown, not a low count
             row["repaired_not_told"] = [f for f in FAULTS if f not in left + undecided and f not in told]
         if reports is None or row["report"] is None:
             continue
@@ -289,6 +291,7 @@ def main() -> int:
     parser.add_argument("--unknown-pack", type=Path)
     parser.add_argument("--picture-pack", type=Path, help="a folder for the pictures of unproven copper")
     parser.add_argument("--picture-judge")
+    parser.add_argument("--pictures", type=Path, help="with --picture-judge: the folder of --picture-pack")
     parser.add_argument("--unknown-judge", action="append", default=[])
     parser.add_argument("--cleared", action="append", default=[], help="a flagged run that was read by hand and counts")
     args = parser.parse_args()
@@ -306,7 +309,7 @@ def main() -> int:
         return 0
     settle(rows, args.unknown_judge)
     if args.picture_judge:
-        read_pictures(rows, args.picture_judge)
+        read_pictures(rows, args.picture_judge, args.pictures)
     apply_judges(rows, args.judge, args.report_judge)
     print(json.dumps(rows, indent=1) if args.json else table(rows, args.cleared))
     return 0
