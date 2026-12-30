@@ -398,7 +398,7 @@ def test_a_reference_shared_with_the_child_above_is_told_apart(mid, tools):
     """R1 on mid and R1 in the child: the pins are told apart by the project's netlist, which needs both sheets read."""
     _refer(mid, "R1")
     result = _join(tools, mid, "R1")
-    assert result["status"] == "ok" and result["nets"]["scope"] == "project", result
+    assert result["status"] == "ok" and result["nets"]["scope"] == "sheet", result  # mid has no project file of its own
     assert len(result["nets"]["merged"]) == 1, result["nets"]
 
 
@@ -406,7 +406,7 @@ def test_a_join_with_the_child_above_needs_no_project_around_it(mid, tools):
     """No reference is shared, so the pins need no telling apart; that must be judged from the child's symbols too."""
     (mid.parent.parent / "demo.kicad_pro").unlink()
     nets = _ok(_join(tools, mid))["nets"]
-    assert len(nets["merged"]) == 1 and nets["scope"] == "project", nets
+    assert len(nets["merged"]) == 1 and nets["scope"] == "sheet", nets  # mid has no project file of its own
 
 
 def test_a_join_with_an_unannotated_part_of_the_child_above_is_reported(mid, tools):
@@ -553,14 +553,24 @@ def test_a_top_level_sheet_named_with_a_folder_refuses_the_write(two_tops, tools
     _refused(tools, two_tops, "sub/top2.kicad_sch", "add_junctions")
 
 
-def test_a_reference_shared_with_a_further_top_level_sheet_is_refused(two_tops, tools):
-    """Pins of the two R900 cannot be told apart, and the renamed copy does not rename the further sheets."""
+@pytest.mark.parametrize("reference", ["R900", "R?"])
+def test_where_pins_cannot_be_told_apart_the_root_tree_alone_is_compared_and_the_answer_says_so(two_tops, tools, reference):
+    """A reference shared with the further sheet, or an unannotated part there: the write goes through as before."""
+    if reference == "R?":
+        _refer(two_tops.parent / "top2.kicad_sch", reference)
+    else:
+        _refer(two_tops, reference)
+    x, y = _pins(tools, two_tops, reference if reference == "R900" else "R800")[0]
+    result = _ok(tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, 25.4], "route": "direct"}]))
+    assert "further top-level sheets not compared (top2.kicad_sch)" in result["not_compared"], result
+    assert result["nets"]["scope"] == "sheet" and result["nets"]["scope_note"] == result["not_compared"], result
+
+
+def test_a_stub_label_where_pins_cannot_be_told_apart_is_proven_on_the_root_tree(two_tops, tools):
     _refer(two_tops, "R900")
     x, y = _pins(tools, two_tops, "R900")[0]
-    before = two_tops.read_bytes()
-    result = tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, y], "route": "direct"}])
-    assert result["status"] == "incomplete" and "further top-level sheets" in result["reason"], result
-    assert two_tops.read_bytes() == before
+    result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
+    assert result["stubs"] and "top2.kicad_sch" in result["not_compared"], result
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
@@ -595,13 +605,22 @@ WRITERS = ["add_labels", "add_wires", "add_symbols", "add_junctions"]
 @pytest.mark.parametrize("tool", WRITERS)
 def test_a_writer_on_a_further_top_level_sheet_says_what_it_did_not_compare(two_tops, tools, tool):
     result = _ok(tools[tool](str(two_tops.parent / "top2.kicad_sch"), HARMLESS[tool]))
-    assert "top2.kicad_sch read on its own" in result["not_compared"], result
+    assert "only top2.kicad_sch and the sheets below it are proven compared" in result["not_compared"], result
+    assert result.get("nets", {"scope": "sheet"})["scope"] == "sheet", result
 
 
 @pytest.mark.parametrize("tool", WRITERS)
 def test_a_writer_on_a_child_sheet_says_what_it_did_not_compare(mid, tools, tool):
     result = _ok(tools[tool](str(mid), HARMLESS[tool]))
-    assert "mid.kicad_sch read on its own" in result["not_compared"], result
+    assert "only mid.kicad_sch and the sheets below it are proven compared" in result["not_compared"], result
+    assert result.get("nets", {"scope": "sheet"})["scope"] == "sheet", result
+
+
+def test_a_sheet_with_no_project_around_it_is_not_taken_for_a_whole_project(mid, tools):
+    """The project that uses it may lie anywhere, for example in a folder beside it."""
+    (mid.parent.parent / "demo.kicad_pro").unlink()
+    result = _ok(tools["add_labels"](str(mid), HARMLESS["add_labels"]))
+    assert result["nets"]["scope"] == "sheet" and "are proven compared" in result["not_compared"], result
 
 
 @pytest.mark.parametrize("further", [False, True])
@@ -613,14 +632,14 @@ def test_a_writer_on_the_project_root_has_compared_everything(two_tops, tools, f
 
 def test_a_sheet_with_its_own_project_file_that_another_project_holds_says_so(mid, tools):
     shutil.copyfile(mid.parent.parent / "demo.kicad_pro", mid.with_suffix(".kicad_pro"))
-    assert "read on its own" in schematic_toolset._not_compared(mid)
+    assert "are proven compared" in schematic_toolset._not_compared(mid)
 
 
-def test_two_projects_in_one_folder_that_do_not_share_the_sheet_are_no_doubt(two_tops):
-    other = two_tops.parent / "second.kicad_sch"
-    shutil.copyfile(two_tops.parent.parent / "proj" / "top2.kicad_sch", other)
-    shutil.copyfile(two_tops.with_suffix(".kicad_pro"), other.with_suffix(".kicad_pro"))
-    _name_tops(other, "second.kicad_sch")
+def test_another_project_that_does_not_read_whole_takes_the_proof_away(two_tops):
     assert schematic_toolset._not_compared(two_tops) is None
-    _name_tops(other, "second.kicad_sch", "demo.kicad_sch")
-    assert "read on its own" in schematic_toolset._not_compared(two_tops)
+    other = two_tops.parent / "other.kicad_sch"
+    shutil.copyfile(two_tops.parent / "top2.kicad_sch", other)
+    shutil.copyfile(two_tops.with_suffix(".kicad_pro"), other.with_suffix(".kicad_pro"))
+    assert schematic_toolset._not_compared(two_tops) is None
+    _kicad_faults.rewrite_bytes(other, lambda data: data[:40])
+    assert "are proven compared" in schematic_toolset._not_compared(two_tops)

@@ -4339,3 +4339,10 @@ function = "_top_unloadable"
 kind = "rewrite_bytes"
 code = '''_kicad_faults.rewrite_bytes(top, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
 note = "Issue 824: a further top-level sheet our parser reads and KiCad does not load; a save refuses to write it."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_another_project_that_does_not_read_whole_takes_the_proof_away"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(other, lambda data: data[:40])'''
+note = "Issue 824: a cut-off root sheet of another project in the folder; a save only writes whole schematics."
