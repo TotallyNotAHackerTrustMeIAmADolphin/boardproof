@@ -164,6 +164,18 @@ def test_an_overhang_and_a_near_edge_on_a_shaped_board(tmp_path):
     assert edge_rows(12.2, 15.0) == {("edge_clearance", "board edge clearance 0.050mm (min 0.300mm)")}
 
 
+@pytest.mark.parametrize(("x", "severity"), [(12.4, "warning"), (13.5, "error")])
+def test_an_overhang_is_a_warning_and_a_pad_off_the_board_an_error(tmp_path, x, severity):
+    pcb = _board(tmp_path, SHAPES["l_shape"][0])
+    root = write_layer.load(pcb)
+    r1 = [c for c in root.children if not c.is_atom and c.name == "footprint"][1]  # the fixture's R1
+    write_layer.set_number(r1.find("at"), 0, 136 + x)
+    write_layer.set_number(r1.find("at"), 1, 77.5 + 15)
+    write_layer.save(root, pcb)
+    rows = _tool("pcb_check_placement")(pcb, detail=True)["violations"]
+    assert [v["severity"] for v in rows if v["type"] == "off_board" and v["components"][0] == "R1"] == [severity]
+
+
 def test_validate_uses_the_boards_own_edge_and_hole_values(tmp_path):
     pcb = _board(tmp_path, _loop(A, B, C, D))
     write_layer.save_project({
