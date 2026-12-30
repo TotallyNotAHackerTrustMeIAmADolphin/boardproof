@@ -2247,6 +2247,7 @@ def _propose_with_kicad_routing_tools(
     escalation: str,
     manufacturer: str,
     config_id: str | None = None,
+    bound: dict[str, str],
 ) -> dict:
     """The KRT attempt loop. Same contract as the Freerouting loop in
     `propose_route_with_retry`: never writes `path`; every attempt routes a
@@ -2425,7 +2426,7 @@ def _propose_with_kicad_routing_tools(
                            router_availability=availability)
 
     best_flags = attempts[best["attempt"] - 1].get("router_flags") or []
-    token = _register_proposal(path, best["trace_specs"], best["via_specs"], router_flags=best_flags)
+    token = _register_proposal(path, best["trace_specs"], best["via_specs"], router_flags=best_flags, bound=bound)
     best_record = attempts[best["attempt"] - 1]
     clearance_policy["net_clearances_passed"] = best_record["parameters"]["net_clearances_passed"]
     result = {
@@ -2544,15 +2545,17 @@ def _register_proposal(
     router_flags: list[str] | None = None,
     *,
     expected_copper: list | None = None,
+    bound: dict[str, str],
 ) -> str:
     """Park a proposal behind a fresh revision token (shared by every backend).
     `router_flags` makes confirm_route refuse without an explicit acknowledgement;
     `expected_copper` (Freerouting, build ticket 46) is what confirm_route's self-check
-    compares the written board with."""
+    compares the written board with. `bound` is the project state from before the propose read
+    anything (`checkpoint.bind_project`), which confirm_route compares."""
     _evict_stale_pending_routes()
     token = checkpoint.register_token(uuid.uuid4().hex, "route", time.time, _PENDING_ROUTE_TTL_SECONDS)
     proposal = {"pcb_path": str(path), "trace_specs": trace_specs, "via_specs": via_specs,
-                "router_flags": list(router_flags or []), "expected_copper": expected_copper}
+                "router_flags": list(router_flags or []), "expected_copper": expected_copper, "bound": bound}
     _PENDING_ROUTES[token] = (proposal, time.time() + _PENDING_ROUTE_TTL_SECONDS)
     return token
 
@@ -2811,6 +2814,9 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(pcb_path)
         if not path.is_file():
             return _incomplete(f"file not found: {pcb_path}")
+        bound, refusal = checkpoint.bind_project(path)  # before anything is read
+        if refusal is not None:
+            return refusal
         try:
 
             board = write_layer.load_pcb(path)
@@ -2836,7 +2842,7 @@ def build(mcp: MCPServer) -> list[str]:
         unrouted_before = len(board.get_ratsnest())
         flags = _freerouting_flags(attempt)
         token = _register_proposal(path, attempt["trace_specs"], attempt["via_specs"], flags,
-                                   expected_copper=attempt["expected_copper"])
+                                   expected_copper=attempt["expected_copper"], bound=bound)
 
         return {
             "status": "pending_confirmation",
@@ -2968,6 +2974,9 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(pcb_path)
         if not path.is_file():
             return _incomplete(f"file not found: {pcb_path}")
+        bound, refusal = checkpoint.bind_project(path)  # before anything is read
+        if refusal is not None:
+            return refusal
         if refused := rule_files.refusal(path, "autorouting"):
             return refused
         if backend not in ROUTING_BACKENDS:
@@ -3045,6 +3054,7 @@ def build(mcp: MCPServer) -> list[str]:
                 escalation=escalation,
                 manufacturer=manufacturer,
                 config_id=config_id,
+                bound=bound,
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
@@ -3136,7 +3146,7 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete("no attempt produced a usable route", attempts=attempts)
 
         token = _register_proposal(path, best["trace_specs"], best["via_specs"], best["router_flags"],
-                                   expected_copper=best["expected_copper"])
+                                   expected_copper=best["expected_copper"], bound=bound)
 
         best_record = attempts[best["attempt"] - 1]
         result = {
@@ -3192,6 +3202,11 @@ def build(mcp: MCPServer) -> list[str]:
         `code: write_not_verified`; the board is unchanged and the token stays
         valid.
 
+        Refuses, nothing written, when the board or another project file changed
+        since the propose read it, .kicad_prl apart (`proposal_stale`: propose
+        again), and for a board that is a symbolic link (`linked_board`); the
+        propose tools refuse such a link too.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
@@ -3204,6 +3219,10 @@ def build(mcp: MCPServer) -> list[str]:
         if proposal["pcb_path"] != str(Path(pcb_path)):
             _PENDING_ROUTES[revision_token] = entry  # put back -- caller mismatch, not a decision to discard
             return {"status": "error", "reason": "pcb_path does not match the path this proposal was made for"}
+
+        if (stale := checkpoint.binding_refusal(pcb_path, proposal["bound"])) is not None:
+            _PENDING_ROUTES[revision_token] = entry  # usable again only when the files are what the propose read
+            return stale
 
         router_flags = list(proposal.get("router_flags") or [])
         if router_flags and not acknowledge_router_flags:
@@ -3340,7 +3359,7 @@ def build(mcp: MCPServer) -> list[str]:
             "wires, added more copper than the session holds, or a count was unreadable), "
             "arcs_not_applied (the router's arcs are not applied; those connections stay open), "
             "existing_copper_removed. "
-            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+            + checkpoint.BINDING_SENTENCE + " " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )

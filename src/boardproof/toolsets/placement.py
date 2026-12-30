@@ -136,14 +136,15 @@ _TEST_POINT_RULE = (
 # revision-token pattern for a real mutating operation, not just describe
 # it (docs/ARCHITECTURE.md's "Status honesty" note on this).
 _MAX_REPORTED_ILLEGAL = 50  # the placer's own 'illegal' list is passed on only up to this many entries, with the full count beside it
-_PENDING_PLACEMENTS: dict[str, tuple[str, dict[str, tuple[float, float, float]], float]] = {}
+# token -> (pcb_path, proposed poses, expiry, project state from before the propose read: checkpoint.bind_project)
+_PENDING_PLACEMENTS: dict[str, tuple[str, dict[str, tuple[float, float, float]], float, dict[str, str]]] = {}
 _PENDING_PLACEMENT_TTL_SECONDS = 60 * 60
 _PENDING_PLACEMENT_MAX_ENTRIES = 1000
 
 
 def _evict_stale_pending_placements() -> None:
     now = time.time()
-    expired = [t for t, (_, _, exp) in _PENDING_PLACEMENTS.items() if exp <= now]
+    expired = [t for t, (_, _, exp, _) in _PENDING_PLACEMENTS.items() if exp <= now]
     for t in expired:
         del _PENDING_PLACEMENTS[t]
     if len(_PENDING_PLACEMENTS) > _PENDING_PLACEMENT_MAX_ENTRIES:
@@ -1240,6 +1241,9 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(pcb_path)
         if not path.exists():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+        state, refusal = checkpoint.bind_project(path)  # before anything is read
+        if refusal is not None:
+            return refusal
         try:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
@@ -1333,7 +1337,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
-        _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS)
+        _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
         return {
             "status": "pending_confirmation",
             "revision_token": token,
@@ -1356,7 +1360,9 @@ def build(mcp: MCPServer) -> list[str]:
         Before writing it measures the proposal again against the board as it is now: a
         footprint that is locked since, has another rotation, no longer fits inside the
         outline or would overlap another courtyard refuses the call (proposal_stale or
-        locked_footprint) and the token stays valid. Only each footprint's (at x y) is
+        locked_footprint) and the token stays valid. It also refuses (proposal_stale: propose again) when the
+        board or another project file changed since the propose read it, .kicad_prl apart, and for a board that is
+        a symbolic link (linked_board). Only each footprint's (at x y) is
         written; the reloaded file must hold exactly those positions and nothing else changed,
         else write_not_verified and the board is untouched.
         A footprint on the board with neither courtyard nor pad (a logo) is listed under not_measured and left out of the collision check; that check says nothing about it.
@@ -1369,10 +1375,12 @@ def build(mcp: MCPServer) -> list[str]:
         entry = _PENDING_PLACEMENTS.get(revision_token)  # consumed only once the board is safe
         if entry is None:
             return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "placement")}
-        pcb_path, proposed, _ = entry
+        pcb_path, proposed, _, state = entry
 
         path = Path(pcb_path)
         fields: dict = {}
+        if os.path.islink(path):  # before the board behind the link is judged
+            return checkpoint.binding_refusal(path, state)
         try:
             board = write_layer.load_pcb(path)
             root = write_layer.load(path)  # the one raw tree of the checks, only read; write_positions reads its own
@@ -1419,8 +1427,10 @@ def build(mcp: MCPServer) -> list[str]:
                     problems.append("courtyards would overlap: " + str(overlaps[:5]))
             if problems:
                 return {"status": "error", "code": "locked_footprint" if locked_now else "proposal_stale",
-                        "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved, the token stays valid",
+                        "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved. Propose again.",
                         **fields}
+            if (stale := checkpoint.binding_refusal(path, state)) is not None:  # after the checks that name a footprint
+                return {**stale, **fields}
             write_layer.check_writable(path)  # before the token is spent: closing KiCad makes it usable again
             _PENDING_PLACEMENTS.pop(revision_token, None)
             try:
@@ -1466,6 +1476,9 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(pcb_path)
         if not path.is_file():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+        state, refusal = checkpoint.bind_project(path)  # before anything is read
+        if refusal is not None:
+            return refusal
         locked_now = _locked_references(path)  # fail closed before the run if the lock state cannot be read
         if (problem := kicad_placer_tools.placer_problem()) is not None:
             return {"status": "error", "code": "placer_unavailable", "reason": problem}
@@ -1526,7 +1539,7 @@ def build(mcp: MCPServer) -> list[str]:
         proposed = {r: (round(x - origin[0], 6), round(y - origin[1], 6), round(a, 6)) for r, (x, y, a) in delta.items()}
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
-        _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS)
+        _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
         collision = placement_anchor.collision_fields(placement_anchor.collision_report(
@@ -1555,7 +1568,9 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_placement_optimization(revision_token: str, detail: bool = False) -> dict:
         """Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures
         the proposal again against the board as it is now (a footprint locked since, outside the outline,
-        in a slot or overlapping another courtyard refuses the call, the token stays valid), writes each
+        in a slot or overlapping another courtyard refuses the call, the token stays valid; so does a board or
+        another project file changed since the propose read it, .kicad_prl apart (proposal_stale: propose again), and
+        a board that is a symbolic link is refused as linked_board), writes each
         footprint's position and angle (pad, text and property angles turn with it) and checks the reloaded
         file, then reports kicad-cli DRC counts before and after as measurements (drc_before, drc_after).
         Those two runs are not the acceptance gate.
@@ -1569,9 +1584,11 @@ def build(mcp: MCPServer) -> list[str]:
         entry = _PENDING_PLACEMENTS.get(revision_token)
         if entry is None:
             return {"status": "error", "reason": checkpoint.no_proposal_reason(revision_token, "placement")}
-        pcb_path, proposed, _ = entry
+        pcb_path, proposed, _, state = entry
         path = Path(pcb_path)
         fields = _frame_fields(path)
+        if os.path.islink(path):  # before the board behind the link is judged
+            return checkpoint.binding_refusal(path, state)
         try:
             board = write_layer.load_pcb(path)
             root = write_layer.load(path)
@@ -1609,10 +1626,12 @@ def build(mcp: MCPServer) -> list[str]:
                 problems.append("courtyards would overlap: " + str(overlaps[:5]))
             if problems:
                 return {"status": "error", "code": "locked_footprint" if locked_refs else "proposal_stale",
-                        "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved, the token stays valid",
+                        "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved. Propose again.",
                         **fields}
             write_layer.check_writable(path)  # before the token is spent: closing KiCad makes it usable again
             drc_before = _drc_counts(path)
+            if (stale := checkpoint.binding_refusal(path, state)) is not None:  # as late as it can be: after that DRC
+                return {**stale, **fields}
             _PENDING_PLACEMENTS.pop(revision_token, None)
             try:
                 placement_anchor.write_poses(path, targets)
@@ -1741,7 +1760,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         confirm_autoplacement,
         name="confirm_autoplacement",
-        description=("Apply a previously proposed autoplacement by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, rotated, outside the outline or overlapping refuses with the token kept) and writes only each footprint's (at x y), which the reloaded file must hold exactly (else the write is refused and the board file is untouched)." + " " + _NOT_MEASURED_RULE + " " + _RELATIVE_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Apply a previously proposed autoplacement by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, rotated, outside the outline or overlapping refuses with the token kept) and writes only each footprint's (at x y), which the reloaded file must hold exactly (else the write is refused and the board file is untouched)." + " " + checkpoint.BINDING_SENTENCE + " " + _NOT_MEASURED_RULE + " " + _RELATIVE_RULE + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -1753,7 +1772,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         confirm_placement_optimization,
         name="confirm_placement_optimization",
-        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + checkpoint.BINDING_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import write_layer
+from boardproof import checkpoint, write_layer
 from boardproof.toolsets import routing as routing_toolset
 from tests._dsn_pins import kids, misplaced_pins, one, parse
 from tests._self_check_helpers import corrupt_writes, sexp_edit, top_nodes
@@ -514,7 +514,8 @@ def test_confirm_route_self_check_fires_on_a_corrupted_write_and_keeps_the_token
     ses.write_text(_session(_GOOD), encoding="utf-8")
     imported = _import(stress_board, ses, tmp_path / "routed")
     token = routing_toolset._register_proposal(stress_board, imported["trace_specs"], imported["via_specs"],
-                                               expected_copper=imported["expected_copper"])
+                                               expected_copper=imported["expected_copper"],
+                                               bound=checkpoint.bind_project(stress_board)[0])
     mcp = MCPServer("test")
     routing_toolset.build(mcp)
     confirm = {t.name: t.fn for t in mcp._tool_manager.list_tools()}["confirm_route"]  # type: ignore[attr-defined]

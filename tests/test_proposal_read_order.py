@@ -24,13 +24,12 @@ tools = test_rename_property.tools
 board = test_pour_step.board
 
 # Registered propose tools that keep their own store, not ``checkpoint.Pending``, and what their confirm looks at.
-# Only the pour step compares a hash of what was read. What the others leave open: issue 776.
+# Each binds its proposal with ``checkpoint.bind_project`` before it reads, and its confirm compares the
+# digest of every project file, .kicad_prl apart (tests/test_own_store_binding.py, issue 776).
 OWN_STORE = {
-    "propose_pour_step": "hashes the board before reading it (tested below)",
-    "propose_route_with_freerouting": "no hash at the confirm: it only adds copper",
-    "propose_route_with_retry": "no hash at the confirm: it only adds copper",
-    "propose_autoplacement": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
-    "propose_placement_optimization": "no hash: the confirm checks lock, outline and overlap, not whether the footprint was moved",
+    name: "bind_project at the propose, binding_refusal at the confirm"
+    for name in ("propose_pour_step", "propose_route_with_freerouting", "propose_route_with_retry",
+                 "propose_autoplacement", "propose_placement_optimization")
 }
 CORE_NAME = {"propose_label_stubs": "boardproof.label_stubs.propose"}
 
