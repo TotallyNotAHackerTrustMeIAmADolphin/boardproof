@@ -189,14 +189,14 @@ def read_of(path: Path) -> Any:
 
 
 def _parse(path: Path) -> Any:
-    before = _digest(path)
-    root = write_layer.load(path)
+    with write_layer.read_digests() as seen:
+        root = write_layer.load(path)
     if getattr(root, "tag", None) != "kicad_sch":
         raise ValueError("root node is not kicad_sch")
-    if before is not None and _digest(path) == before:  # a file that changed during the read is not remembered
+    if len(seen) == 1:  # the digest of the very bytes this node was parsed from
         if len(_READ) >= _READ_MAX:
             _READ.clear()
-        _READ[before] = SExp.list("kicad_sch", *(copy.deepcopy(c) for c in root.children if not c.is_atom and c.name in ("uuid", "sheet")))
+        _READ[seen[0]] = SExp.list("kicad_sch", *(copy.deepcopy(c) for c in root.children if not c.is_atom and c.name in ("uuid", "sheet")))
     return root
 
 

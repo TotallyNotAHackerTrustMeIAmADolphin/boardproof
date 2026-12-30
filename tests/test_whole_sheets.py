@@ -420,3 +420,21 @@ def test_a_sheet_that_changed_after_it_was_read_is_not_remembered_as_read(root, 
     copied = sheet_authoring._copy_project(tree, [], tmp_path / "copy")
     assert "gone.kicad_sch" in str(whole_sheets.problem(root))
     assert "gone.kicad_sch" in str(whole_sheets.problem(copied))
+
+
+def test_what_is_remembered_is_the_parse_of_the_bytes_that_were_read(root, tmp_path, monkeypatch):
+    """An editor saves while the sheet is being parsed: the entry belongs to the bytes that were read, no others."""
+    sheet = tmp_path / "s.kicad_sch"
+    shutil.copyfile(root, sheet)
+    real = write_layer.parse_string
+
+    def saved_meanwhile(text):
+        shutil.copyfile(root.parent / CHILD, sheet)
+        return real(text)
+
+    sheet_tree._READ.clear()
+    monkeypatch.setattr(write_layer, "parse_string", saved_meanwhile)
+    sheet_tree._parse(sheet)
+    assert sheet_tree.read_of(sheet) is None, "bytes that were never parsed have an entry"
+    shutil.copyfile(root, sheet)
+    assert len(sheet_tree.read_of(sheet).find_children("sheet")) == 2
