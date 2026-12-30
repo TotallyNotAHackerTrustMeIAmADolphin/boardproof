@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -108,14 +107,10 @@ def test_autoplacement_counts_the_footprints_without_a_reference(project):
     propose = _tool(placement_toolset, "propose_autoplacement")
     assert "without_reference_not_placed" not in propose(str(pcb))
     _add(pcb, _footprint("", 130))
+    origin = _tool(placement_toolset, "propose_autoplacement")(str(pcb))["origin_mm"]
     result = propose(str(pcb))
-    assert result["without_reference_not_placed"] == 1 and list(result["proposed_positions"]) == ["R1"], result
+    left = result["without_reference_not_placed"]
+    assert left["count"] == 1 and len(left["at_mm"]) == 1 and list(result["proposed_positions"]) == ["R1"], result
+    assert left["at_mm"] == [[pytest.approx(130 - origin[0]), pytest.approx(80 - origin[1])]]
     assert "without_reference_not_placed" not in propose(str(pcb), refs=["R1"])
 
-
-def test_project_open_names_the_other_project_files_of_a_folder(project):
-    pro = Path(project["project_path"])
-    assert "other_project_files" not in project_toolset._project_open(str(pro.parent))
-    write_layer.save_project(json.loads(pro.read_text(encoding="utf-8")), pro.parent / "zzz.kicad_pro")
-    assert project_toolset._project_open(str(pro.parent))["other_project_files"] == ["zzz.kicad_pro"]
-    assert "other_project_files" not in project_toolset._project_open(str(pro))

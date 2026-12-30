@@ -62,7 +62,7 @@ pcb_check_placement	passed true or no collision	a board without an outline: pass
 pcb_get_design_rules	rules listed	nothing: partial, with the reason per board	code
 pcb_run_drc	status complete, violation_count 0	nothing: lowered_checks, off_by_default, excluded counts, shorts_not_ruled_out (782)	measured
 pcb_validate_proposed_placements	passed true or no collision	a board without an outline: is_valid true for a footprint placed anywhere (finding on 836)	measured
-project_open	data or a picture	symbol_count and references leave out further top-level sheets the project file names are not read and not named (finding on 836); a folder with several .kicad_pro opens the first one by name and does not say so	measured
+project_open	data or a picture	symbol_count and references leave out further top-level sheets; a folder with several .kicad_pro opens the first by name and does not say so (finding on 836)	measured
 propose_add_or_merge_zones	proposed: the DRC before and after shows nothing new	a check the project ignores gives no finding and is not named (follow-up)	grep
 propose_adopt_parts	proposed or nothing to do	nothing: per part problems, asked_but_not_checked	code
 propose_apply_revision	proposed or nothing to do	nothing: replaces the whole board file; nothing is selected or skipped	code

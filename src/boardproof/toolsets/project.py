@@ -178,14 +178,12 @@ def _project_open(path: str) -> dict[str, Any]:
     from kicad_tools.schema import Schematic as SchematicFile
 
     input_path = Path(path)
-    others: list[str] = []
 
     if input_path.is_dir():
         candidates = sorted(input_path.glob("*.kicad_pro"))
         if not candidates:
             return {"error": f"no .kicad_pro file found in directory: {path}"}
         project_path = candidates[0]
-        others = [c.name for c in candidates[1:]]
     elif input_path.suffix == ".kicad_pro":
         project_path = input_path
     else:
@@ -204,7 +202,6 @@ def _project_open(path: str) -> dict[str, Any]:
         "project_path": str(project_path),
         "schematic_path": None,
         "pcb_path": None,
-        **({"other_project_files": others} if others else {}),
     }
 
     if schematic_path.exists():
