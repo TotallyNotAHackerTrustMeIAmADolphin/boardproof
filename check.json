@@ -1,0 +1,9 @@
+{
+  "broken": [],
+  "figures": {
+    "drc_errors": 0,
+    "unconnected": 0,
+    "drc_types": {},
+    "moved": {}
+  }
+}
