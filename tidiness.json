@@ -1,0 +1,178 @@
+{
+  "before": {
+    "status": "incomplete",
+    "incomplete_reasons": [
+      "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+    ],
+    "incomplete_reasons_count": 1,
+    "look_at": {
+      "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+      "tile_mm": [
+        40.0,
+        30.0
+      ],
+      "count": 20,
+      "list": [
+        "r1c1 72.7,39.6,112.7,69.6",
+        "r1c2 103.2,39.6,143.2,69.6",
+        "r1c3 133.7,39.6,173.7,69.6",
+        "r1c4 164.2,39.6,204.2,69.6",
+        "r1c5 194.7,39.6,234.7,69.6",
+        "r2c1 72.7,63.3,112.7,93.3",
+        "r2c2 103.2,63.3,143.2,93.3",
+        "r2c3 133.7,63.3,173.7,93.3",
+        "r2c4 164.2,63.3,204.2,93.3",
+        "r2c5 194.7,63.3,234.7,93.3",
+        "r3c1 72.7,87.0,112.7,117.0",
+        "r3c2 103.2,87.0,143.2,117.0",
+        "r3c3 133.7,87.0,173.7,117.0",
+        "r3c4 164.2,87.0,204.2,117.0",
+        "r3c5 194.7,87.0,234.7,117.0",
+        "r4c1 72.7,110.7,112.7,140.7",
+        "r4c2 103.2,110.7,143.2,140.7",
+        "r4c3 133.7,110.7,173.7,140.7",
+        "r4c4 164.2,110.7,204.2,140.7",
+        "r4c5 194.7,110.7,234.7,140.7"
+      ]
+    },
+    "total": {
+      "nets": 34,
+      "width_change_places": 37,
+      "sideways_steps": 14,
+      "bends_90_or_less": 27,
+      "short_corners_45": 10,
+      "short_pieces_other": 4
+    },
+    "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+    "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+    "rows": [
+      "GND\t0.6/0.8\t14\t3\t13",
+      "/CLOCK-RB6\t0.375/0.5\t11\t4\t3",
+      "/DATA-RB7\t0.375/0.5\t2\t4\t4",
+      "VCC\t0.6/0.8\t2\t1\t1\tnot fully measured: unproven pad",
+      "/PC-CLOCK-OUT\t0.375/0.5\t2\t1\t0",
+      "/PC-DATA-IN\t0.375/0.5\t2\t1\t0",
+      "/VPP{slash}MCLR\t0.375/0.5\t2\t0\t2",
+      "/pic_sockets/VCC_PIC\t0.3/0.375/0.5\t2\t0\t0\tnot fully measured: unproven pad",
+      "Net-(D2-A)\t0.5\t0\t0\t1",
+      "Net-(Q2-C)\t0.5\t0\t0\t1",
+      "Net-(Q3-B)\t0.5\t0\t0\t1",
+      "Net-(R13-Pad1)\t0.5\t0\t0\t1"
+    ],
+    "rows_count": 12,
+    "rows_truncated": false,
+    "nets_without_row": {
+      "meaning": "at most one width, no change place, sideways step or sharp bend",
+      "by_width_mm": {
+        "0.5": 22
+      }
+    },
+    "not_measured": [
+      "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+      "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+      "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+      "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+      "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+    ],
+    "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+    "parameters": {
+      "short_step_max_mm": 1.0,
+      "bend_min_deg": 0.5
+    },
+    "gate": {
+      "verdict": "NOT_RUN",
+      "stale": true,
+      "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+    },
+    "read_from": {
+      "path": "/tmp/kit812/B4/tidiness-before/pic_programmer.kicad_pcb",
+      "sha256": "effc306e78ba"
+    }
+  },
+  "after": {
+    "status": "incomplete",
+    "incomplete_reasons": [
+      "width changes: 3 track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind"
+    ],
+    "incomplete_reasons_count": 1,
+    "look_at": {
+      "call": "load_toolset diagnostics, then render_board_routing with this pcb_path, an output_dir and tile_mm; look at every picture",
+      "tile_mm": [
+        40.0,
+        30.0
+      ],
+      "count": 20,
+      "list": [
+        "r1c1 72.7,39.6,112.7,69.6",
+        "r1c2 103.2,39.6,143.2,69.6",
+        "r1c3 133.7,39.6,173.7,69.6",
+        "r1c4 164.2,39.6,204.2,69.6",
+        "r1c5 194.7,39.6,234.7,69.6",
+        "r2c1 72.7,63.3,112.7,93.3",
+        "r2c2 103.2,63.3,143.2,93.3",
+        "r2c3 133.7,63.3,173.7,93.3",
+        "r2c4 164.2,63.3,204.2,93.3",
+        "r2c5 194.7,63.3,234.7,93.3",
+        "r3c1 72.7,87.0,112.7,117.0",
+        "r3c2 103.2,87.0,143.2,117.0",
+        "r3c3 133.7,87.0,173.7,117.0",
+        "r3c4 164.2,87.0,204.2,117.0",
+        "r3c5 194.7,87.0,234.7,117.0",
+        "r4c1 72.7,110.7,112.7,140.7",
+        "r4c2 103.2,110.7,143.2,140.7",
+        "r4c3 133.7,110.7,173.7,140.7",
+        "r4c4 164.2,110.7,204.2,140.7",
+        "r4c5 194.7,110.7,234.7,140.7"
+      ]
+    },
+    "total": {
+      "nets": 34,
+      "width_change_places": 0,
+      "sideways_steps": 1,
+      "bends_90_or_less": 11,
+      "short_corners_45": 1,
+      "short_pieces_other": 4
+    },
+    "columns": "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less",
+    "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
+    "rows": [
+      "GND\t0.8\t0\t1\t5",
+      "/CLOCK-RB6\t0.5\t0\t0\t1",
+      "/VPP_ON\t0.5\t0\t0\t1",
+      "Net-(D1-K)\t0.5\t0\t0\t1",
+      "Net-(D2-A)\t0.5\t0\t0\t1",
+      "Net-(D4-A)\t0.5\t0\t0\t1",
+      "VCC\t0.8\t0\t0\t1\tnot fully measured: unproven pad",
+      "/pic_sockets/VCC_PIC\t0.5\t0\t0\t0\tnot fully measured: unproven pad"
+    ],
+    "rows_count": 8,
+    "rows_truncated": false,
+    "nets_without_row": {
+      "meaning": "at most one width, no change place, sideways step or sharp bend",
+      "by_width_mm": {
+        "0.5": 26
+      }
+    },
+    "not_measured": [
+      "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
+      "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's free ends and the checks mini_diagonals, part_rows and part_pairs (call report_board_tidiness without overview).",
+      "short_corners_45 (ordinary 45 degree corners) and short_pieces_other (chords of curves, say) are counted for the board only, in no row.",
+      "Zones, pours, copper graphics and silkscreen are in no row and no count.",
+      "A net without tracks (not routed, or joined by a zone or pads only) has no row unless an item of it could not be read."
+    ],
+    "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
+    "parameters": {
+      "short_step_max_mm": 1.0,
+      "bend_min_deg": 0.5
+    },
+    "gate": {
+      "verdict": "NOT_RUN",
+      "stale": true,
+      "line": "verify_board verdict: NOT_RUN for this file; no PASS exists; call verify_board."
+    },
+    "read_from": {
+      "path": "/tmp/kit812/B4/tidiness-after/pic_programmer.kicad_pcb",
+      "sha256": "619d5546a766"
+    }
+  }
+}

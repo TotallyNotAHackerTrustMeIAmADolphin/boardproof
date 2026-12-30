@@ -1,0 +1,85 @@
+{"tool": "Skill", "status": "answered"}
+{"tool": "ToolSearch", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__list_toolsets", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__load_toolset", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__load_toolset", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__load_toolset", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__load_toolset", "status": "answered"}
+{"tool": "ToolSearch", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__report_board_tidiness", "status": "answered"}
+{"tool": "ToolSearch", "status": "answered"}
+{"said": "I'm rendering the current routing and reading the design rules before I change anything."}
+{"tool": "mcp__plugin_boardproof_boardproof__render_board_routing", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__pcb_run_drc", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__pcb_get_design_rules", "status": "answered"}
+{"tool": "Read", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__render_board_region", "status": "answered"}
+{"tool": "ToolSearch", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"said": "I wrote a router that favours straight runs and bundles; its first full plan routed every net, and I'm checking it by eye now."}
+{"tool": "Read", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Read", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Read", "status": "answered"}
+{"said": "My plan is ready and looks much cleaner. Next I'll pin the rule baseline, move three parts slightly, and swap the old tracks for the new ones."}
+{"tool": "mcp__plugin_boardproof_boardproof__pin_rule_baseline", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__place_footprints", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_track_window_clear", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_track_edit", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_apply_revision", "status": "answered"}
+{"said": "The old tracks are cleared, and I'm now writing the new routing into the board in batches."}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__add_traces", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__add_traces", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__add_traces", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__add_traces", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__add_traces", "status": "answered"}
+{"said": "All 283 new segments are in. Now I'm refilling the ground pour and running the full acceptance check."}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_zone_refill", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_zone_refill", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__verify_board", "status": "answered"}
+{"said": "The only failures are two clearance errors at solder jumper JP1, where one pad's tip reaches towards the other. I'll shift that net's track ends 0.1 mm away, still inside their own pad."}
+{"tool": "ToolSearch", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_track_end_moves", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_track_edit", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_zone_refill", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_zone_refill", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__propose_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__confirm_apply_revision", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__verify_board", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__render_board_region", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__render_board_routing", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__check_ground_copper_paths", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__check_ground_copper_paths", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__report_board_tidiness", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__report_board_tidiness", "status": "answered"}
+{"said": "The board now passes the acceptance check with no violations, no warnings and no open connections. I'm looking over the rendered result before I report."}
+{"tool": "Read", "status": "answered"}
+{"tool": "Read", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "ToolSearch", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__find_zone_fill_pieces", "status": "answered"}
+{"tool": "mcp__plugin_boardproof_boardproof__find_zone_fill_pieces", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"tool": "Bash", "status": "answered"}
+{"said": "I re-routed the whole board and saved it in `project/pic_programmer.kicad_pcb`. It passes a full DRC with zone refill and schematic parity: 0 violations, 0 warnings, 0 unconnected. Pads, nets and the board outline are the same as before.\n\n| | Before | After |\n|---|---|---|\n| Track segments | 422 | 283 |\n| Total track length | 2087 mm | 1959 mm |\n| Track on the back (ground pour side) | 1374 mm | 609 mm |\n| Places where width changes mid-run | 12 | 0 |\n| Small jogs and zero-length pieces | 18 | 1 |\n| Long detours flagged | 8 | 2 |\n| Ground pour | 5 pieces, 12,089 mm\u00b2 | 1 piece, 12,532 mm\u00b2 |\n\n**What changed**\n- **All tracks are new.** I replaced them rather than patching the old ones, using mostly straight runs, 45\u00b0 bends and side-by-side bundles where possible. Most are now on the front, which leaves the ground pour much less cut up.\n- **Widths are uniform:** 0.8 mm for GND and VCC and 0.5 mm for everything else. Some short sections had been narrower (0.3\u20130.6 mm).\n- **No parts moved and no vias added.** I wanted to nudge R5 and R6 by 0.127 mm and C1 by a similar amount, but the placement tool couldn't read the outline as a plain rectangle, so I left them.\n- **Jumper JP1:** the `VCC_PIC` tracks meet its pad slightly off-centre, to keep clearance from the other pad's pointed tip.\n\n**What's still not perfect**\n- Some branches join the middle of a track rather than an end point. They are connected, but may not follow if you drag that track in KiCad.\n- One small jog remains on `CLOCK-RB6`, and some runs near the sockets still take a long way round.\n- The back view still has a triangular gap in the ground pour above the 74HC125 (U2), where tracks enclose the area.\n\n**Before you order boards**\nThese come from the project's settings and were not changed by this work:\n- The project allows a 0.05 mm annular ring, 0.25 mm hole-to-hole spacing and 0.01 mm copper-to-edge distance. These are looser than JLCPCB's limits (my assumed fab).\n- Two courtyard checks are set to warning instead of error.\n- I didn't run the schematic electrical check or verify any part numbers.\n\nYour original board is saved as `pic_programmer.before_tidy.kicad_pcb`, next to the `project` folder. If the board is open in KiCad, reload it without saving, or the old routing will overwrite the new."}
