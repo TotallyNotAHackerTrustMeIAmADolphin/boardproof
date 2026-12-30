@@ -3148,7 +3148,7 @@ def build(mcp: MCPServer) -> list[str]:
         it would write; close the file in KiCad, then retry.
         Refuses with file_read_only, changing no sheet, when a sheet it would write is read-only.
         Refuses, changing no sheet, a project whose project file names further top-level sheets (further_top_level_sheets);
-        annotate such a project in KiCad's Schematic Editor.
+        annotate such a project in KiCad's Schematic Editor, over the whole project.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3167,7 +3167,7 @@ def build(mcp: MCPServer) -> list[str]:
             if project.read or project.not_read:
                 names = ", ".join([*project.read, *project.not_read])
                 return _incomplete(f"the project has further top-level sheets ({names}), which this tool does not repair or count; "
-                                   "nothing was written; annotate it in KiCad's Schematic Editor instead", error="further_top_level_sheets", **tree.report(), **project.keys())
+                                   "nothing was written; annotate it in KiCad's Schematic Editor, over the whole project", error="further_top_level_sheets", **tree.report(), **project.keys())
             try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
                 kicad_cli.require_whole_sheets(path)
             except kicad_cli.SheetsNotWholeError as exc:

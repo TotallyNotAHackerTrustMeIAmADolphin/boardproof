@@ -523,8 +523,11 @@ def _refuse_further_parts(tree: Any, spec: list[dict]) -> None:
     else:
         return
     if found:
+        here = {path for _file, path in tree.uses}
+        twice = {ref for ref, _sheet in found}
+        found += sorted({(r["ref"], r["sheet"]) for r in sheet_tree.placed_instances(tree) if r["ref"] in twice and r["path"] in here})
         raise SheetAuthoringError(
-            "part_on_further_sheet", "placed below a further top-level sheet of the project: "
+            "part_on_further_sheet", "placed below a further top-level sheet of the project (every sheet that holds it is named): "
             + ", ".join(f"{ref} on {sheet}" for ref, sheet in found) + "; variants are written for parts of the root sheet's tree only "
             "(set these in KiCad instead); nothing was written", parts=[{"reference": ref, "sheet": sheet} for ref, sheet in found])
 

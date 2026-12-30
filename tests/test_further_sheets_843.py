@@ -46,7 +46,7 @@ def _list(root: Path, *names: str, stated: str | None = None) -> None:
 def test_fix_annotation_refuses_and_says_what_to_do_instead(mcp, root):
     before = _files(root)
     answer = call(mcp, "fix_annotation", {"sch_path": str(root)})
-    assert answer["error"] == "further_top_level_sheets" and "annotate it in KiCad" in answer["reason"], answer
+    assert answer["error"] == "further_top_level_sheets" and "annotate it in KiCad's Schematic Editor, over the whole project" in answer["reason"], answer
     assert _files(root) == before
 
 
@@ -197,3 +197,14 @@ def test_variants_are_refused_when_an_unread_sheet_states_the_reference(mcp, roo
     answer = _propose(mcp, root)
     assert answer["code"] == "part_on_further_sheet" and "top2.kicad_sch" in answer["reason"], answer
     assert "revision_token" in _propose(mcp, root, "R800")
+
+
+def test_variants_of_a_reference_on_both_name_both_sheets(mcp, root):
+    top = root.parent / "top2.kicad_sch"
+    sheet = write_layer.load(top)  # no tool places a reference the project already holds
+    symbol = sheet.find_children("symbol")[0]
+    for entry in symbol.find("instances").find_all("reference"):
+        write_layer.set_string(entry, 0, "R800")
+    write_layer.save(sheet, top)
+    answer = _propose(mcp, root, "R800")
+    assert "R800 on demo.kicad_sch" in answer["reason"] and "R800 on top2.kicad_sch" in answer["reason"], answer
