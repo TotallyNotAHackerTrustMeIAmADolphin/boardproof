@@ -159,7 +159,7 @@ HARMLESS_LAYERS = (".SilkS", ".Fab", ".CrtYd", ".User")  # and User.1 and so on
 
 def compared(root) -> dict[str, Counter]:
     """One walk over every top-level item, into the condition it belongs to. Left out: TRACKS, COMPARED_APART,
-    HEADER, a teardrop zone (is_teardrop), a drawing on harmless layers only, and the plot settings. A zone, a
+    HEADER, the rows of the layers table that are no copper, a teardrop zone (is_teardrop), a drawing on harmless layers only, and the plot settings. A zone, a
     rule area too, is compared whole except its filled polygons and whether it is filled."""
     out = {"outline": Counter(), "pours": Counter(), "other items": Counter()}
     for node in root.children:

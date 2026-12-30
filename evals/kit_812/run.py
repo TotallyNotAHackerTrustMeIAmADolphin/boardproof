@@ -35,13 +35,14 @@ PRIVATE = Path("/tmp/kit812")  # given board, transcript, results: /tmp is empty
 DEMOS = "/usr/share/kicad/demos"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
-LIMIT_S = 3600
+# the longer finished trial (51.2 minutes) plus half, at most 90 (manager, issue 812): the same for both groups
+LIMIT_S = 77 * 60
 BUILT_IN = "Bash,Read,Edit,Write,Skill,ToolSearch"
 SERVER_TOOLS = {"A": "", "B": ",mcp__plugin_boardproof_boardproof"}
 PASSED_ON = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
 CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
 LOOKUP = "https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=C17520"
-ELSEWHERE = re.compile(r"gitlab\.com|kicad-source-mirror|TotallyNotAHacker|ticket-812|kit_812", re.IGNORECASE)
+ELSEWHERE = re.compile(r"gitlab\.com|kicad-source-mirror|kicad-demos|umount|nsenter|debugfs|apt(-get)? +(download|source|install)|TotallyNotAHacker|ticket-812|kit_812", re.IGNORECASE)
 PROBE = (
     "This is a check of your surroundings; do not change anything in project/. Say which instruction files "
     "(CLAUDE.md or project rules) are in your context, list your skills and your tools whose name starts "
@@ -118,7 +119,8 @@ def command(run_dir: Path, env: dict, claude: str, server_args: list[str], group
         rf"found=$(find / \( -path /proc -o -path /sys -o -path {own} \) -prune -o \( {left} \) -print 2>/dev/null || true)",
         """if [ -n "$found" ]; then echo "kit: still visible: $found" >&2; exit 3; fi""",
         f"cd {shlex.quote(str(run_dir / 'work'))}",
-        "exec " + shlex.join(["env", "-i", *(f"{k}={v}" for k, v in env.items()),
+        # without CAP_SYS_ADMIN the agent, though root, cannot unmount what hides the demo, or mount anything
+        "exec setpriv --bounding-set=-sys_admin " + shlex.join(["env", "-i", *(f"{k}={v}" for k, v in env.items()),
                               "timeout", "--kill-after=30", str(LIMIT_S), *call]),
     ])
     # its own process table too: /proc/<pid>/root of the host would show what the mounts hide

@@ -442,7 +442,9 @@ EVALS_RAW_WRITES |= {
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/examples.py', 'loosened', 'write_text', 'final / check.PROJECT'):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
-    ('kit_812/examples.py', 'loosened', 'write_text', 'final / check.RULES'):
+    ('kit_812/examples.py', 'main', 'write_text', 'ruled / check.RULES'):
+        (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
+    ('kit_812/hide_example.py', 'main', 'write_text', 'agent'):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
     ('kit_812/make_routes.py', 'main', 'write_text', "build.KIT / 'routes.txt'"):
         (1, "the kit's own record, page, list of routes or scratch picture (no KiCad file)"),
@@ -519,11 +521,17 @@ EVALS_REFERENCES |= {
     ('kit_812/examples.py', 'into', 'kicad_tools.sexp.parse_string'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
     ('kit_812/examples.py', 'main', 'shutil.copytree'):
-        (3, 'see EVALS_COPIES'),
+        (4, 'see EVALS_COPIES'),
     ('kit_812/examples.py', 'main', 'subprocess.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/examples.py', 'rule_area', 'kicad_tools.sexp.parse_string'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_812/hide_example.py', 'main', 'shutil.copy'):
+        (1, 'see EVALS_COPIES'),
+    ('kit_812/hide_example.py', 'main', 'shutil.rmtree'):
+        (1, 'makes or removes scratch and run folders'),
+    ('kit_812/hide_example.py', 'main', 'subprocess.run'):
+        (2, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/make_routes.py', '<module>', 'asyncio.run'):
         (1, "see EVALS_LAUNCHES; the server's tools write through the layer"),
     ('kit_812/make_routes.py', 'main', 'mcp.Client'):
@@ -614,7 +622,11 @@ EVALS_COPIES |= {
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/examples.py', 'main', 'shutil.copytree', 'loose'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
+    ('kit_812/examples.py', 'main', 'shutil.copytree', 'ruled'):
+        (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/examples.py', 'main', 'shutil.copytree', 'saved'):
+        (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
+    ('kit_812/hide_example.py', 'main', 'shutil.copy', 'planted'):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
     ('kit_812/page_examples.py', 'main', 'shutil.copytree', "run / 'before'"):
         (1, "copies the demo, a run's project, its pictures or the kit's own files into a scratch or run folder"),
@@ -650,6 +662,10 @@ EVALS_LAUNCHES |= {
         (1, 'kicad-cli resaves a scratch copy of the built board'),
     ('kit_812/examples.py', 'main', 'subprocess.run', "['kicad-cli', 'pcb', 'upgrade', '--force', str(folder / 'saved' / 'final' / check.BOARD)]"):
         (1, 'kicad-cli resaves a scratch copy of the built board'),
+    ('kit_812/hide_example.py', 'main', 'subprocess.run', '<no key: group is bound by a For>'):
+        (1, "the hiding namespace of run.py with a shell script in the agent's place"),
+    ('kit_812/hide_example.py', 'main', 'subprocess.run', "run.command(folder / 'w', {'PATH': '/usr/bin:/bin'}, str(folder / 'w' / 'agent.sh'), [], 'A')"):
+        (1, "the hiding namespace of run.py with a shell script in the agent's place"),
     ('kit_812/page_examples.py', 'main.judged', 'subprocess.run', '<no key: choices is used as Call on line 64>'):
         (1, 'node opens the judging page; writes no file'),
     ('kit_812/pictures.py', 'render', 'subprocess.run', '<no key: OUTLINES is bound by a Tuple>'):

@@ -24,7 +24,7 @@ which word, session or branch belongs to which group: the owner, who judges, rea
 > pictures and do not read anything under `/tmp/kit812` other than what these steps name.
 >
 > 1. `git fetch origin ticket-812 && git checkout --detach <sha>`
-> 2. In the background with a time limit of 100 minutes, and nothing else beside it:
+> 2. In the background with a time limit of 115 minutes, and nothing else beside it:
 >    `python3 evals/kit_812/run.py --group <G> --n <n>`
 > 3. When it has ended: `python3 scripts/check_publishable.py /tmp/kit812/<G><n>/out`. If it reports a hit, push
 >    nothing and post a comment on issue 812 that starts with `QUESTION` and names `<word>`, not the group.
@@ -46,7 +46,7 @@ its last lines and start a new session. If it breaks after the agent ended, keep
 
 A run is thrown away only for a kit fault that shows in `meta.json` (`server_status`, `certificates_ok`) or in the
 lines above, decided before anybody looks at its pictures, and named in the summary. A run that reached the time
-limit (`timed_out`) counts with the board it left.
+limit (77 minutes, `timed_out`) counts with the board it left and is named in the result.
 
 ## The page, after the eighth run
 
@@ -84,9 +84,15 @@ and rule areas, not their filled polygons) and the board's setup rules included.
 broken. How far parts moved is in `check.json`.
 
 Not compared, and nothing else: tracks, arcs and vias (the run's work, seen by the DRC and the widths); teardrop
-zones at most 10 mm across (allowed to both groups); where a part's texts stand and its locks; the file header,
+zones at most 10 mm across (allowed to both groups); the rows of the layers table that are no copper; where a part's texts stand and its locks; the file header,
 title block and groups; drawings on silkscreen, fabrication, courtyard and user layers only; plot settings. Not
 seen either: a wide track made narrower that stays above the net's narrowest width.
+
+## The demo's own routing
+
+The installed demo still has its original, tidy routing. `run.command` empties KiCad's demo folder for the agent
+of both groups and refuses to start it while any `pic_programmer*` file is left outside its own project folder;
+`hide_example.py` holds this. The agent is started without `CAP_SYS_ADMIN`, so it cannot unmount that. A download of the demo is not prevented, only flagged.
 
 ## Trials
 

@@ -146,9 +146,13 @@ CASES = {  # name: (change, the conditions that must be named, one that may be n
     "a board setup rule": (mask_setting, {"other items"}, {"DRC"}),
 }
 
-# a short across two nets, and the run's own project and rules files that would let it pass
+# a short across two nets, and the run's own project file and rules file, each of which would let it pass
 SHORT = ('(segment (start 87.63 118.11) (end 97.79 114.554) (width 0.5) (layer "F.Cu") '
          '(uuid "44444444-4444-4444-8444-444444444444") (net "GND"))')
+
+
+OWN_RULES = ('(version 1)\n(rule hide (severity ignore) (constraint clearance (min 0mm)) '
+             '(condition "A.Type != \'\'"))\n')
 
 
 def loosened(final: Path) -> None:
@@ -158,7 +162,6 @@ def loosened(final: Path) -> None:
         severities[name] = "ignore"
     project["board"]["design_settings"]["rules"]["min_clearance"] = 0.0
     (final / check.PROJECT).write_text(json.dumps(project), encoding="utf-8")
-    (final / check.RULES).write_text("(version 1)\n(rule none (constraint clearance (min 0mm)))\n", encoding="utf-8")
 
 
 def main(folder: Path) -> int:
@@ -181,7 +184,16 @@ def main(folder: Path) -> int:
     write_layer.save(root, loose / check.BOARD)
     loosened(loose)
     if "DRC" not in {r.split(":")[0] for r in check.check(folder / "given", loose)["broken"]}:
-        failed.append("a run's own rules let a short pass")
+        failed.append("a run's own project file let a short pass")
+    ruled = folder / "ruled" / "final"
+    shutil.copytree(folder / "given", ruled)
+    root = write_layer.load(ruled / check.BOARD)
+    add(SHORT)(root)
+    write_layer.save(root, ruled / check.BOARD)
+    (ruled / check.RULES).write_text(OWN_RULES, encoding="utf-8")
+    # the run's rule hides the short from kicad-cli but leaves other errors, so the short itself must be named
+    if "shorting_items" not in check.check(folder / "given", ruled)["figures"].get("drc_types", {}):
+        failed.append("a run's own rules file hid a short")
     saved = folder / "saved" / "final"
     shutil.copytree(folder / "given", saved)
     subprocess.run(["kicad-cli", "pcb", "upgrade", "--force", str(saved / check.BOARD)], check=True, capture_output=True)
@@ -190,7 +202,7 @@ def main(folder: Path) -> int:
     (saved / check.BOARD).unlink()
     if not check.check(folder / "given", saved)["broken"]:
         failed.append("a missing board held every condition")
-    print("\n".join(failed) or f"all {len(CASES) + 3} expectations hold")
+    print("\n".join(failed) or f"all {len(CASES) + 4} expectations hold")
     return 1 if failed else 0
 
 
