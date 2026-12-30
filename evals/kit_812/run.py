@@ -29,7 +29,7 @@ KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
 # THE ONE PLACE of the server commit: what group B gets, and what builds, checks and measures for both groups.
 # The manager names it before the counted runs.
-SERVER_COMMIT = "368e701144b1ee393268e831926a861262d13ef0"  # the full id: it is fetched by it
+SERVER_COMMIT = "11c88557b0cf4907d4b20434148153058d838626"  # the full id: it is fetched by it
 BASE = Path("/srv/kit812")  # the agent's side
 PRIVATE = Path("/tmp/kit812")  # given board, transcript, results: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
