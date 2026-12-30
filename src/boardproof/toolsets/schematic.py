@@ -1876,7 +1876,7 @@ def _write_schematic_utf8(
         if deferred is not None:
             raise deferred
         if power is not None:
-            power.tell(content)
+            power.tell(content, (notice or {}).get("compared"))
         if report is not None:
             report["nets"], report["content"] = nets, content
         if not dry_run:
@@ -2787,9 +2787,8 @@ def build(mcp: MCPServer) -> list[str]:
         The result's `power` has one entry per lib_id, value and net: lib_id, value, specs (their indexes), nets (the net kicad-cli's netlist
         gives the symbol, one per use of the sheet; null when it is not known; empty for a symbol that names no net, such as PWR_FLAG), other_values
         ({value: count} of the same lib_id on the other symbols of the sheets read: check which one is meant), library_value (the library's own
-        value when it differs and you gave none), note, and sheets_read, worded as compared: the sheets that nets and other_values
-        come from, each with the sheets below it. It does not say that they are the whole project: a sheet not named there, or
-        a project that uses them elsewhere, may hold other values and names.
+        value when it differs and you gave none) and note. nets and other_values come from the sheets `compared` names, not surely the
+        whole project; a row read from other sheets (the project root's, for a sheet below it) names them in sheets_read.
 
         STUB (issue 523): a net label never sits directly on a pin. A label that lands on a visible pin of a part or of a sheet
         symbol goes 2.54 mm outward along the pin's axis (1.27 mm when that is not free) and a wire joins it to the pin; a pin that

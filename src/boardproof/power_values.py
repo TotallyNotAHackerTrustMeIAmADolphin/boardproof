@@ -42,8 +42,8 @@ def value_fault(value: str) -> str | None:
 
 class PowerValues:
     """The power symbols of one ``add_labels`` call. ``wanted`` holds ``(index of the spec, lib_id, value or None)`` in spec order,
-    None for the value the symbol has without one. ``name_sheets(root, further top-level sheets)`` words the sheets read, as the
-    answer's ``compared`` does."""
+    None for the value the symbol has without one. ``name_sheets(root, further top-level sheets)`` words sheets as the answer's
+    ``compared`` does."""
 
     def __init__(self, path: Path, old_uuids: set[str], wanted: list[tuple[int, str, str | None]],
                  name_sheets: Callable[[Path, tuple[str, ...]], str]) -> None:
@@ -80,9 +80,10 @@ class PowerValues:
 
     # ----------------------------------------------------------------------- what the result says
 
-    def tell(self, content: str) -> None:
+    def tell(self, content: str, compared: str | None) -> None:
         """Fill ``report``: one entry per library symbol, value and net, from kicad-cli's netlist of a scratch copy that has a test
-        pin on each new power pin (a power symbol alone is in no netlist) and from the symbols of the project."""
+        pin on each new power pin (a power symbol alone is in no netlist) and from the symbols of the sheets that netlist is read from.
+        ``compared``: the sheets the answer names; a row says its own only where they are others (issue 832)."""
         root = write_layer.parse_string(content)
         nodes = self._nodes(root)
         tree, _why = se._tree_for(self.path, None)  # add_labels refuses a power spec in a tree that does not read whole
@@ -113,7 +114,9 @@ class PowerValues:
                 row["other_values"] = dict(others.most_common(MAX_VALUES))
                 if len(others) > MAX_VALUES:
                     row["other_values_count"] = len(others)
-            row["sheets_read"] = sheets_read
+            # ``compared`` starts at this sheet; a root above it reads others, and it can leave further top-level sheets out
+            if tree.root.resolve() != self.path.resolve() or sheets_read != compared:
+                row["sheets_read"] = sheets_read
             groups.setdefault(repr(row), row)["specs"].append(i)
         self.report = list(groups.values())
 
