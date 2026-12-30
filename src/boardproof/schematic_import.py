@@ -109,8 +109,8 @@ DRC_SENTENCE = (
     "(the note of the result then begins by saying so). Where the import swaps or renets a pad, the real boards are "
     "compared too: two other pads that were joined and are not any more refuse it, naming them, and so does a net on which "
     "that cannot be told (what only the copper of remove_conflicting_copper joined is no such loss: it is compared with "
-    "the source without that copper); accept_broken_by of the proposal takes such a loss where every swapped pad that was joined "
-    "with them is of a named part, and needs_routing lists it (no_longer_joined, was_joined_through). A track, arc or via touching, or not proven clear of, a swapped footprint's "
+    "the source without that copper); accept_broken_by of the proposal takes such a loss where added, swapped or renetted pads "
+    "were joined with them and all are of named parts, and needs_routing lists it (no_longer_joined, was_joined_through). A track, arc or via touching, or not proven clear of, a swapped footprint's "
     "pads that KiCad loads on another net than the file says (a foreign track under a new pad) refuses it too; "
     "this fails closed, so it also refuses when a swapped pad is renetted and a track touches only that pad, "
     "and when the source already had that file-versus-KiCad net difference."
@@ -169,7 +169,8 @@ STAGING_SENTENCE = (
     "New footprints are staged on a grid (columns, spacing in mm) on which a cell is skipped where the new part's courtyard "
     "or pads would meet those of another part or, without staging_origin, the outline's box; a footprint whose size cannot "
     "be read blocks the proposal. accept_broken_by (references of swapped footprints) lets the confirm take a connection "
-    "lost between other pads where every swapped pad that was joined with them is of a named part, which it otherwise refuses."
+    "lost between other pads where added, swapped or renetted pads were joined with them and all are of named parts; "
+    "otherwise it refuses."
 )
 # Issue 433: a new library footprint whose origin sits elsewhere than the old one's would move the part.
 ALIGN_SENTENCE = (
