@@ -37,7 +37,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import field_check, sheet_authoring, sheet_editing, sheet_tree
+from boardproof import field_check, sheet_authoring, sheet_editing, sheet_tree, whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 DEFAULT_LIMIT = 200
@@ -327,7 +327,9 @@ def materialise(project_dir: Path, revision: str, dest: Path) -> str:
 class _State:
     def __init__(self, label: str, source: str) -> None:
         self.label, self.source = label, source
-        self.tree: sheet_tree.SheetTree | None = None
+        self.tree: sheet_tree.SheetTree | None = None  # the whole project's (``project.tree``)
+        self.project: whole_sheets.Project | None = None
+        self.tops_unknown = ""  # why the further top-level sheets of this state are not known
         self.root: Path | None = None  # the root sheet file the netlist is read from
         self.scratch = False
         self.problems: list[str] = []
@@ -343,6 +345,8 @@ class _State:
             out["commit"] = self.commit[:12]
         if self.tree is not None:
             out.update(root=self.tree.rel(self.root) if self.root else "", sheets=len(self.tree.files))
+        if self.project is not None:
+            out.update(self.project.keys())
         if self.problems:
             out["problems"] = self.problems
         return out
@@ -378,11 +382,20 @@ def _load(label: str, path: str, root_sch: str | None, revision: str | None, scr
             state.problems.append(f"the root sheet {root_file.name} does not exist at revision {revision!r}")
             return state
         walked = sheet_tree.walk(state.root)
+        # without the project file in the revision nothing says which top-level sheets it had
+        if not state.root.with_suffix(".kicad_pro").is_file():
+            unknown = f"revision {revision!r} holds no project file, so it is not known which further top-level sheets it had"
+            if whole_sheets.read_project(sheet_tree.walk(root_file)).keys():  # one side would hold sheets the other cannot
+                state.problems.append(unknown + ", and the project now has some")
+            else:
+                state.tops_unknown = unknown
+    state.project = whole_sheets.read_project(walked)  # both states read the further top-level sheets (issue 837)
+    walked = state.project.tree
     state.tree = walked
     if not walked.files:
         state.problems.append("the root sheet cannot be loaded: " + "; ".join(walked.problems))
-    elif walked.problems:
-        state.problems += list(walked.problems)
+    else:
+        state.problems += [*walked.problems, *([state.project.unread_reason] if state.project.not_read else [])]
     return state
 
 
@@ -441,6 +454,8 @@ def diff_schematic(
             nets = diff_nets(_read_nets(old), _read_nets(new), ref_map, cap)
         except Exception as exc:  # noqa: BLE001 - evidence-gated: a failed netlist is reported, never read as "no net changes"
             not_run["nets"] = f"kicad-cli netlist of a state did not complete: {exc}"
+        if unknown := [s.tops_unknown for s in states if s.tops_unknown]:
+            not_run["top_level_sheets"] = "; ".join(unknown)
         complete = not not_run
         has_diff = bool(symbol_totals["sheets_changed"] or (nets and any(nets["counts"].values())))
         truncated = list(symbol_totals["truncated_lists"]) + ([f"nets:{k}" for k in nets["truncated_lists"]] if nets else [])

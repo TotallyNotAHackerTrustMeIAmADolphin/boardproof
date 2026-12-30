@@ -2170,7 +2170,7 @@ def _connectivity_of(sch_path: str) -> dict:
         ensure_kicad_cli_on_path()
         from kicad_tools.cli.sch_set_footprint import _collect_schematic_files
 
-        from boardproof import sheet_tree
+        from boardproof import sheet_tree, whole_sheets
 
         tree = sheet_tree.walk(path)
         if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=False)) is not None:
@@ -2190,6 +2190,15 @@ def _connectivity_of(sch_path: str) -> dict:
                 + ", ".join(sorted(str(p) for p in walked - set(tree.files))),
                 **tree.report(),
             )
+        project = whole_sheets.read_project(tree)  # issue 837: the further top-level sheets are analysed too
+        if project.not_read:
+            return _incomplete(f"connectivity check could not complete: {project.unread_reason}", error="sheet_tree_incomplete",
+                               **tree.report(), **project.keys())
+        tree = project.tree
+        for name in project.read:  # their parts against the netlist KiCad exports with that sheet as root
+            top = path.with_name(name)
+            _u, _i, missed = analyze_schematic(write_layer.load_model(Schematic, top), root_path=top)
+            missing_from_netlist += [dataclasses.replace(m, sheet=m.sheet or name) for m in missed]
         analysed = [tree.rel(f) for f in tree.files if f in walked]
         own: tuple[list, list] = ([], [])
         for sheet in tree.files:
@@ -2208,6 +2217,7 @@ def _connectivity_of(sch_path: str) -> dict:
         return _incomplete(f"connectivity check could not complete: {exc}")
     return {
         **tree.report(),
+        **project.keys(),
         "analysed_sheets": analysed,
         "status": "ok",
         "unconnected_pins": _to_jsonable(unconnected),
@@ -3137,6 +3147,7 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         Refuses with file_read_only, changing no sheet, when a sheet it would write is read-only.
+        Refuses, changing no sheet, a project whose project file names further top-level sheets (further_top_level_sheets).
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3146,11 +3157,16 @@ def build(mcp: MCPServer) -> list[str]:
             from kicad_tools.cli import sch_fix_annotation as fix_annotation_module
             from kicad_tools.cli.sch_fix_annotation import run_fix_annotation
 
-            from boardproof import sheet_tree
+            from boardproof import sheet_tree, whole_sheets
 
             tree = sheet_tree.walk(path)
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
                 return refused
+            project = whole_sheets.read_project(tree)  # issue 837: a number given here could be one a further sheet holds
+            if project.read or project.not_read:
+                names = ", ".join([*project.read, *project.not_read])
+                return _incomplete(f"the project has further top-level sheets ({names}), which this tool does not repair or count; "
+                                   "nothing was written", error="further_top_level_sheets", **tree.report(), **project.keys())
             try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
                 kicad_cli.require_whole_sheets(path)
             except kicad_cli.SheetsNotWholeError as exc:
