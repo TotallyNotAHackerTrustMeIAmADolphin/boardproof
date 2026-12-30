@@ -3147,7 +3147,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         Refuses with file_read_only, changing no sheet, when a sheet it would write is read-only.
-        Refuses, changing no sheet, a project whose project file names further top-level sheets (further_top_level_sheets).
+        Refuses, changing no sheet, a project whose project file names further top-level sheets (further_top_level_sheets);
+        annotate such a project in KiCad's Schematic Editor.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3166,7 +3167,7 @@ def build(mcp: MCPServer) -> list[str]:
             if project.read or project.not_read:
                 names = ", ".join([*project.read, *project.not_read])
                 return _incomplete(f"the project has further top-level sheets ({names}), which this tool does not repair or count; "
-                                   "nothing was written", error="further_top_level_sheets", **tree.report(), **project.keys())
+                                   "nothing was written; annotate it in KiCad's Schematic Editor instead", error="further_top_level_sheets", **tree.report(), **project.keys())
             try:  # its netlist gate runs kicad-cli past our wrappers (issue 821): asked before the backup
                 kicad_cli.require_whole_sheets(path)
             except kicad_cli.SheetsNotWholeError as exc:
@@ -4824,7 +4825,8 @@ def build(mcp: MCPServer) -> list[str]:
         found, several holding it, a project that does not read whole, a project root sheet without a .kicad_pro
         file, a project more than 12 levels up, a sheet no sheet symbol uses yet) the call is refused with
         root_not_found and writes nothing; a root_sch whose tree does not reach the sheet is refused
-        with parent_not_in_tree. standalone true (not with root_sch) is the explicit way out: the sheet
+        with parent_not_in_tree. With root_sch, a sheet of a further top-level sheet the project file names is reached too;
+        a further sheet that cannot be read then refuses the call (sheet_tree_incomplete). standalone true (not with root_sch) is the explicit way out: the sheet
         is then edited without looking for units on other sheets, and the result says so (part_checked_standalone
         true and a note); it changes nothing when one project holds the sheet. What it costs: KiCad may keep
         reading the copy of the other unit, so the netlist may not follow the edit, and the call is then refused
@@ -5473,7 +5475,8 @@ def build(mcp: MCPServer) -> list[str]:
         the instance reference as stored in the file; a file saved by a newer KiCad can store a multi-unit part's
         reference with its unit suffix (U1A), and then U1 is refused with symbol_not_found. Refusals (nothing is written): symbol_not_found
         (a reference matches no placed symbol), field_not_found (the symbol has no such field; add it first with
-        set_properties), variant_name_case (the name differs only in case from an existing variant), invalid_spec
+        set_properties), part_on_further_sheet (a requested reference is placed below a further top-level sheet the project file
+        names; variants are written for the root sheet's tree only), sheet_tree_incomplete (a sheet cannot be read), variant_name_case (the name differs only in case from an existing variant), invalid_spec
         (empty or edge-white-space names, line breaks, the name "< Default >", the Reference field, a name or
         reference given twice), file_not_found, parent_not_in_tree, project_not_found. The result lists registry
         (the new schematic.variants) and symbols (variant, reference, dnp, fields, units).
@@ -5722,7 +5725,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         sch_path: any sheet of the project; the check always starts at the project's root sheet (root_sch,
         optional when sch_path is the root or the only .kicad_pro of its folder names it) and follows the
-        sheet symbols. checks: a non-empty list drawn from "connectivity" and "erc"; omitted, both. The
+        sheet symbols, then the further top-level sheets the project file names (top_level_sheets_read; one that cannot be
+        read is named under top_level_sheets_not_read and makes status incomplete). checks: a non-empty list drawn from "connectivity" and "erc"; omitted, both. The
         connectivity part is check_connectivity's own engine run once over the tree; the ERC part is ONE
         kicad-cli ERC run on the root sheet (all severities), whose report is split per sheet, so the
         cost does not grow with the number of sheets.

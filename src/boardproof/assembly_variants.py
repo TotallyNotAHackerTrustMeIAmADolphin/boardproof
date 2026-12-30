@@ -496,11 +496,32 @@ def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, 
     sheet_authoring.require_checkable(tree)  # for the proposal and the confirm alike (issue 829)
     registry = _registry(pro)
     scan = _scan(tree, root_file)
+    _refuse_further_parts(tree, spec)
     found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)} | _sheet_variant_names(tree, root_file)
     _check_names(spec, registry, found)
     _refuse_unread_top_sheets(root_file, tree, scan, spec)
     changed, plan = _apply(scan, spec)
     return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
+
+
+def _refuse_further_parts(tree: Any, spec: list[dict]) -> None:
+    """Variants are written into the root's tree only. A requested reference that a further top-level sheet holds too is refused
+    by that reason, not as ``symbol_not_found`` or half written (issue 843)."""
+    project = whole_sheets.read_project(tree)
+    if project.not_read:
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; a requested part could be on one of them; "
+                                  "nothing was written")
+    if not project.read:
+        return
+    here = {path for _file, path in tree.uses}
+    asked = {s["reference"] for v in spec for s in v["symbols"]}
+    found = sorted({(r["ref"], r["sheet"]) for r in sheet_tree.placed_instances(project.tree, tree.root.stem)
+                    if r["ref"] in asked and r["path"] not in here})
+    if found:
+        raise SheetAuthoringError(
+            "part_on_further_sheet", "placed below a further top-level sheet of the project: "
+            + ", ".join(f"{ref} on {sheet}" for ref, sheet in found) + "; variants are written for parts of the root sheet's tree only "
+            "(set these in KiCad instead); nothing was written", parts=[{"reference": ref, "sheet": sheet} for ref, sheet in found])
 
 
 def _out_of_bom(node: SExp, use: SExp | None, variant: str) -> bool:

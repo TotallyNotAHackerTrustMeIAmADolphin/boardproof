@@ -212,6 +212,9 @@ def further_top_sheets(sheet: Path) -> list[Path]:
     own = os.path.abspath(sheet)
     paths = [os.path.normpath(os.path.join(os.path.dirname(own), name)) for name in names]
     further = [Path(p) for p in dict.fromkeys(paths) if p != own]
+    if not further and paths.count(own) > 1:  # measured, kicad-cli 10.0.9 (issue 843)
+        raise ValueError(f"{project.name} names {sheet.name} more than once among its top-level sheets, and kicad-cli then lists "
+                         "its parts twice")
     if other := [p for p in further if os.path.lexists(p) and (os.path.islink(p) or not os.path.isfile(p))]:
         raise ValueError(f"{project.name} names the top-level sheet {other[0].name}, which is a link or not a file, so it is not "
                          "known what KiCad reads for it")
