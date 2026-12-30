@@ -398,7 +398,7 @@ def test_a_reference_shared_with_the_child_above_is_told_apart(mid, tools):
     """R1 on mid and R1 in the child: the pins are told apart by the project's netlist, which needs both sheets read."""
     _refer(mid, "R1")
     result = _join(tools, mid, "R1")
-    assert result["status"] == "ok" and result["nets"]["scope"] == "sheet", result  # mid has no project file of its own
+    assert result["status"] == "ok" and "from the project netlist of demo.kicad_sch" in result["compared"], result
     assert len(result["nets"]["merged"]) == 1, result["nets"]
 
 
@@ -406,7 +406,7 @@ def test_a_join_with_the_child_above_needs_no_project_around_it(mid, tools):
     """No reference is shared, so the pins need no telling apart; that must be judged from the child's symbols too."""
     (mid.parent.parent / "demo.kicad_pro").unlink()
     nets = _ok(_join(tools, mid))["nets"]
-    assert len(nets["merged"]) == 1 and nets["scope"] == "sheet", nets  # mid has no project file of its own
+    assert len(nets["merged"]) == 1, nets
 
 
 def test_a_join_with_an_unannotated_part_of_the_child_above_is_reported(mid, tools):
@@ -562,15 +562,14 @@ def test_where_pins_cannot_be_told_apart_the_root_tree_alone_is_compared_and_the
         _refer(two_tops, reference)
     x, y = _pins(tools, two_tops, reference if reference == "R900" else "R800")[0]
     result = _ok(tools["add_wires"](str(two_tops), [{"p1": [x, y], "p2": [101.6, 25.4], "route": "direct"}]))
-    assert "further top-level sheets not compared (top2.kicad_sch)" in result["not_compared"], result
-    assert result["nets"]["scope"] == "sheet" and result["nets"]["scope_note"] == result["not_compared"], result
+    assert "not read: further top-level sheets top2.kicad_sch" in result["compared"], result
 
 
 def test_a_stub_label_where_pins_cannot_be_told_apart_is_proven_on_the_root_tree(two_tops, tools):
     _refer(two_tops, "R900")
     x, y = _pins(tools, two_tops, "R900")[0]
     result = _ok(tools["add_labels"](str(two_tops), [{"kind": "global", "text": "NETX", "x": x, "y": y, "snap": False}]))
-    assert result["stubs"] and "top2.kicad_sch" in result["not_compared"], result
+    assert result["stubs"] and "not read: further top-level sheets top2.kicad_sch" in result["compared"], result
 
 
 def test_a_sheet_without_a_file_on_a_further_top_level_sheet_is_listed(two_tops, tools):
@@ -602,44 +601,34 @@ def test_no_copy_of_a_top_level_sheet_that_does_not_lie_beside_the_root(two_tops
 WRITERS = ["add_labels", "add_wires", "add_symbols", "add_junctions"]
 
 
+def _alone(name: str) -> str:
+    return f"netlists before and after of {name} as root, with the sheets below it; no other sheet was read for nets"
+
+
 @pytest.mark.parametrize("tool", WRITERS)
-def test_a_writer_on_a_further_top_level_sheet_says_what_it_did_not_compare(two_tops, tools, tool):
+def test_a_writer_on_a_further_top_level_sheet_says_which_sheets_it_read(two_tops, tools, tool):
     result = _ok(tools[tool](str(two_tops.parent / "top2.kicad_sch"), HARMLESS[tool]))
-    assert "only top2.kicad_sch and the sheets below it are proven compared" in result["not_compared"], result
-    assert result.get("nets", {"scope": "sheet"})["scope"] == "sheet", result
+    assert result["compared"] == _alone("top2.kicad_sch") and "scope" not in result.get("nets", {}), result
 
 
 @pytest.mark.parametrize("tool", WRITERS)
-def test_a_writer_on_a_child_sheet_says_what_it_did_not_compare(mid, tools, tool):
+def test_a_writer_on_a_child_sheet_says_which_sheets_it_read(mid, tools, tool):
     result = _ok(tools[tool](str(mid), HARMLESS[tool]))
-    assert "only mid.kicad_sch and the sheets below it are proven compared" in result["not_compared"], result
-    assert result.get("nets", {"scope": "sheet"})["scope"] == "sheet", result
+    assert result["compared"] == _alone("mid.kicad_sch") and "scope" not in result.get("nets", {}), result
 
 
-def test_a_sheet_with_no_project_around_it_is_not_taken_for_a_whole_project(mid, tools):
-    """The project that uses it may lie anywhere, for example in a folder beside it."""
-    (mid.parent.parent / "demo.kicad_pro").unlink()
-    result = _ok(tools["add_labels"](str(mid), HARMLESS["add_labels"]))
-    assert result["nets"]["scope"] == "sheet" and "are proven compared" in result["not_compared"], result
+def test_a_further_top_level_sheet_with_a_project_file_of_its_own_claims_no_more(two_tops, tools):
+    """Review 2: its own project file does not make it a whole project."""
+    top = two_tops.parent / "top2.kicad_sch"
+    shutil.copyfile(two_tops.with_suffix(".kicad_pro"), top.with_suffix(".kicad_pro"))
+    _name_tops(top, "top2.kicad_sch")
+    result = _ok(tools["add_labels"](str(top), HARMLESS["add_labels"]))
+    assert result["compared"] == _alone("top2.kicad_sch"), result
 
 
 @pytest.mark.parametrize("further", [False, True])
-def test_a_writer_on_the_project_root_has_compared_everything(two_tops, tools, further):
+def test_a_writer_on_the_project_root_says_which_sheets_it_read(two_tops, tools, further):
     if not further:
         _name_tops(two_tops, "demo.kicad_sch")
-    assert "not_compared" not in _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))
-
-
-def test_a_sheet_with_its_own_project_file_that_another_project_holds_says_so(mid, tools):
-    shutil.copyfile(mid.parent.parent / "demo.kicad_pro", mid.with_suffix(".kicad_pro"))
-    assert "are proven compared" in schematic_toolset._not_compared(mid)
-
-
-def test_another_project_that_does_not_read_whole_takes_the_proof_away(two_tops):
-    assert schematic_toolset._not_compared(two_tops) is None
-    other = two_tops.parent / "other.kicad_sch"
-    shutil.copyfile(two_tops.parent / "top2.kicad_sch", other)
-    shutil.copyfile(two_tops.with_suffix(".kicad_pro"), other.with_suffix(".kicad_pro"))
-    assert schematic_toolset._not_compared(two_tops) is None
-    _kicad_faults.rewrite_bytes(other, lambda data: data[:40])
-    assert "are proven compared" in schematic_toolset._not_compared(two_tops)
+    compared = _ok(tools["add_junctions"](str(two_tops), [[12.7, 12.7]]))["compared"]
+    assert ("further top-level sheets its project file names (top2.kicad_sch)" in compared) is further, compared

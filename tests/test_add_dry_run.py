@@ -295,14 +295,14 @@ def test_on_a_sub_sheet_the_net_change_says_it_is_read_with_the_sheet_as_root(tm
     sub = root.parent / "sub.kicad_sch"
     placed = tools["add_symbols"](str(sub), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R5"}], detail=True)
     assert placed["status"] == "ok", placed
-    assert placed["nets"]["scope"] == "sheet" and "parent" in placed["nets"]["scope_note"]
+    assert "of sub.kicad_sch as root" in placed["compared"] and "no other sheet" in placed["compared"], placed
     pin = next(p for p in placed["symbols"][0]["pins"] if p["number"] == "1")
     label = [{"kind": "global", "text": "GG", "x": pin["x"], "y": pin["y"]}]
     dry = tools["add_labels"](str(sub), label, dry_run=True)
-    assert dry["nets"]["scope"] == "sheet"
+    assert dry["compared"] == placed["compared"]
     assert dry["nets"] == tools["add_labels"](str(sub), label)["nets"]
     top = tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1"}])
-    assert top["nets"]["scope"] == "project"  # a root sheet no parent uses: the tree below it is the project
+    assert "of demo.kicad_sch as root" in top["compared"], top
 
 
 def test_connect_pins_reads_the_net_change_from_the_project_root(work):
@@ -402,35 +402,3 @@ def test_add_wires_without_specs_in_dry_run_says_it_would_add_nothing(work):
 
 
 # ---------------------------------------------------------------- unknown or unproven means "sheet" (delta review N1)
-
-
-def _two_subs(tmp_path) -> tuple[Path, Path, list]:
-    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
-    tools = _tools()
-    assert sheet_authoring.create_sheets(str(root), [{"file": "sub.kicad_sch"}, {"file": "other.kicad_sch"}])["status"] == "ok"
-    for name, y in (("sub.kicad_sch", 50.8), ("other.kicad_sch", 101.6)):
-        assert sheet_authoring.add_sheet_symbols(
-            str(root), [{"file": name, "name": name[:3].upper(), "x": 101.6, "y": y, "pins": PIN}])["status"] == "ok"
-    sub = root.parent / "sub.kicad_sch"
-    placed = tools["add_symbols"](str(sub), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R5"}], detail=True)
-    pin = next(p for p in placed["symbols"][0]["pins"] if p["number"] == "1")
-    return root, sub, [{"kind": "global", "text": "GG", "x": pin["x"], "y": pin["y"]}]
-
-
-def test_a_project_that_does_not_read_whole_gives_scope_sheet(tmp_path):
-    root, sub, label = _two_subs(tmp_path)
-    (root.parent / "other.kicad_sch").unlink()  # the root names a sheet file that is gone
-    assert sheet_tree.walk(root).problems
-    nets = _tools()["add_labels"](str(sub), label, dry_run=True)["nets"]
-    assert nets["scope"] == "sheet" and nets["scope_note"]
-
-
-def test_a_failing_project_lookup_gives_scope_sheet(tmp_path, monkeypatch):
-    _root, sub, _label = _two_subs(tmp_path)
-
-    def boom(_path):
-        raise RuntimeError("lookup failed")
-
-    monkeypatch.setattr(sheet_authoring, "discover_projects", boom)
-    scope = schematic_toolset._net_scope(sub)
-    assert scope["scope"] == "sheet" and scope["scope_note"]
