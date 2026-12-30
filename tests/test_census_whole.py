@@ -689,7 +689,9 @@ def test_a_renamed_copy_that_is_not_whole_refuses(two_tops, tools, monkeypatch):
 
 
 def test_a_further_top_level_tree_with_an_unreadable_sheet_is_refused_by_name(two_tops):
-    _kicad_faults.rewrite_bytes(_give_top_a_child(two_tops.parent / "top2.kicad_sch"), lambda b: b[:40])
+    child = _give_top_a_child(two_tops.parent / "top2.kicad_sch")
+    child.unlink()
+    child.mkdir()  # a sheet file that is there and cannot be read
     with pytest.raises(sheet_editing.Unverifiable, match="top-level sheet top2.kicad_sch"):
         sheet_editing.project_trees(sheet_tree.walk(two_tops))
 
