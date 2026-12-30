@@ -29,7 +29,7 @@ KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
 # THE ONE PLACE of the server commit: what group B gets, and what builds, checks and measures for both groups.
 # The manager names it before the counted runs.
-SERVER_COMMIT = "368e7011"
+SERVER_COMMIT = "368e701144b1ee393268e831926a861262d13ef0"  # the full id: it is fetched by it
 BASE = Path("/srv/kit812")  # the agent's side
 PRIVATE = Path("/tmp/kit812")  # given board, transcript, results: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
@@ -59,6 +59,7 @@ def export_server(into: Path) -> None:
     into.mkdir(parents=True)
     tar = into.with_suffix(".tar")
     paths = ["src", "pyproject.toml", "LICENSE", ".claude/skills", ".claude-plugin"]
+    run("git", "-C", REPO, "fetch", "-q", "origin", SERVER_COMMIT)
     run("git", "-C", REPO, "archive", "--format=tar", "-o", tar, SERVER_COMMIT, "--", *paths)
     run("tar", "-xf", tar, "-C", into)
     tar.unlink()

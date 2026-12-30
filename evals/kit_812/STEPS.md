@@ -21,7 +21,7 @@ New session, `source_revision` `ticket-812`, `outcome_branch` `ticket-812-run-<G
 > You only host one run; do not solve or judge its task, change no file of the repository, do not open the
 > pictures and do not read anything under `/tmp/kit812` other than what these steps name.
 >
-> 1. `git fetch --unshallow origin ticket-812; git fetch origin ticket-812 && git checkout --detach <sha>`
+> 1. `git fetch origin ticket-812 && git checkout --detach <sha>`
 > 2. In the background with a time limit of 100 minutes, and nothing else beside it:
 >    `python3 evals/kit_812/run.py --group <G> --n <n>`
 > 3. When it has ended: `python3 scripts/check_publishable.py /tmp/kit812/<G><n>/out`. If it reports a hit, push
