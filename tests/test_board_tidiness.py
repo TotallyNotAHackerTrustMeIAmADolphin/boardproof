@@ -116,7 +116,7 @@ def test_each_wrapped_check_states_the_limits_of_its_tool(tmp_path: Path) -> Non
 async def test_the_tool_hands_on_every_argument(tmp_path: Path, monkeypatch) -> None:
     seen = {}
     monkeypatch.setattr(bt, "report_board_tidiness", lambda *a, **k: seen.update(zip(NAMES, a, strict=False)) or seen.update(k) or {"status": "x"})
-    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"], True, 0.7), strict=True))
+    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"], True, 0.7, True), strict=True))
     mcp = MCPServer("t")
     verification.build(mcp)
     await mcp.call_tool("report_board_tidiness", given)

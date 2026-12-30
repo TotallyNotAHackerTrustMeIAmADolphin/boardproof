@@ -87,11 +87,9 @@ def test_widths_that_could_not_be_measured_give_no_table(tmp_path: Path, monkeyp
 
 
 def test_the_answer_is_capped_and_says_how_many_rows_are_left_out(tmp_path: Path) -> None:
-    nets = "".join(f'(net {n} "/a_rather_long_net_name_of_bus_{n}")' for n in range(10, 410))
-    pcb = board(tmp_path, *[seg(140, n / 2, 145, n / 2, net=n) for n in range(10, 410)],
+    nets = [f'(net {n} "/a_rather_long_net_name_of_bus_{n}")' for n in range(10, 410)]
+    pcb = board(tmp_path, *nets, *[seg(140, n / 2, 145, n / 2, net=n) for n in range(10, 410)],
                 *[seg(145, n / 2, 145, n / 2 + 0.2, net=n) for n in range(10, 410)])
-    text = pcb.read_text(encoding="utf-8").replace('(net 1 "VCC")', f'(net 1 "VCC"){nets}', 1)
-    pcb.write_text(text, encoding="utf-8")  # a test-local net table, not a board anyone keeps
     short, full = look(pcb), look(pcb, detail=True)
     assert len(json.dumps(short, indent=2)) <= board_overview.SIZE_CAP_BYTES
     assert short["rows_truncated"] is True and short["rows_count"] == 400 > len(short["rows"]) > 100
