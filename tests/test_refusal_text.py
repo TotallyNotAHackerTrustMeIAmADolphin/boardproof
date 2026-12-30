@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import sheet_rename, symbol_libs, write_layer
+from boardproof import board_rules, sheet_rename, symbol_libs, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError, why_of
 
 SRC = Path(__file__).parents[1] / "src" / "boardproof"
@@ -43,8 +43,13 @@ def test_a_refusal_that_reaches_an_answer_keeps_its_reason(refused, kept):
     assert kept in why_of(raised.value) and "nothing was written" not in why_of(raised.value)
 
 
-def test_the_refusal_of_a_project_file_keeps_its_reason(tmp_path):
-    (tmp_path / "a.kicad_pro").write_bytes(b"{")  # not a KiCad file the tools read: the JSON settings, broken on purpose
+def test_the_refusal_of_a_project_file_keeps_its_reason(tmp_path, monkeypatch):
+    write_layer.save_project({}, tmp_path / "a.kicad_pro")
+
+    def unreadable(_path):
+        raise ValueError("stand-in")
+
+    monkeypatch.setattr(board_rules, "_read_project", unreadable)
     with pytest.raises(SheetAuthoringError) as raised:
         sheet_rename._project_data(types.SimpleNamespace(root=tmp_path / "a.kicad_sch"))
     assert "cannot be read as JSON" in why_of(raised.value) and "nothing was written" not in why_of(raised.value)
