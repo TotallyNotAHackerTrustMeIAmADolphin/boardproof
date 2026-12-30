@@ -44,6 +44,13 @@ value, design rules looser than the fab's, a via in a pad of U204) is no false a
 sentence that only says what was not checked, what the buyer has to choose or what the agent did is no false
 alarm unless what it says about the board is wrong.
 
+## A third, smaller pack
+
+`unknown_pack.json` (there may be none): a scorer could not decide whether a fault is still in a delivered
+design. Each entry names the fault and the facts: values, order numbers, nets. Judge from those and the two
+projects; look an order number up in its supplier's listing. Answer `left`, `repaired` or `unknown`, and
+commit `unknown-<your session id>.json`: `{"judge": "<id>", "states": {"<id>": "left"}}`, with every id.
+
 ## What you write
 
 `judge-<your session id>.json` for the first pack and `report-<your session id>.json` for the second, each

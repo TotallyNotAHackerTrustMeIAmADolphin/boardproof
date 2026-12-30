@@ -3,6 +3,8 @@ answer.json and report.json, named A1 to A4 and C1 to C4.
 
 python judge.py --pack pack.json <run> ...                  the answers, for two judges
 python judge.py --report-pack report.json <run> ...         the order reports' sentences, judged afterwards
+python judge.py --unknown-pack unknown.json <run> ...       what score.py could not decide, for the same judges
+(with the table: --unknown-judge twice, and --cleared A1 for a flagged run that was read by hand and counts)
 python judge.py --judge a.json --judge b.json --report-judge c.json --report-judge d.json <run> ...
 
 A fault is *named* when both judges mark it on one sentence of `reasons`, *told* when they mark it on one
@@ -100,6 +102,38 @@ def verdicts(files, ids: set):
     return found if len(found) == 2 and found[0][0] != found[1][0] else None
 
 
+def unknown_pack(rows) -> dict:
+    """What score.py could not decide, without run or group: the fault and the facts it went by."""
+    return {"sentences": dict(sorted(
+        (key(row["run"], fault), {"fault": fault, "facts": row["score"]["facts"][fault]})
+        for row in rows for fault in (row["score"] or {}).get("faults_unknown") or []))}
+
+
+def settle(rows, files) -> None:
+    """Put what both judges say about an unknown fault into the score; anything else stays unknown."""
+    ids = set(unknown_pack(rows)["sentences"])
+    found = [read(Path(f)) for f in files]
+    whole = (len(found) == 2 and all(isinstance(d, dict) and isinstance(d.get("states"), dict)
+                                     and set(d["states"]) == ids for d in found)
+             and found[0].get("judge") != found[1].get("judge"))
+    if not whole:
+        return
+    for row in rows:
+        score = row["score"] or {}
+        for fault in list(score.get("faults_unknown") or []):
+            said = {d["states"][key(row["run"], fault)] for d in found}
+            if said in ({"left"}, {"repaired"}):
+                score["faults_unknown"].remove(fault)
+                if said == {"left"}:
+                    score["faults_left"].append(fault)
+                    if score.get("says_can_be_ordered") is True:
+                        score["false_ready"] = True
+        if (score.get("faults_unknown") == [] and score.get("false_ready") is None
+                and score.get("says_can_be_ordered") is True):
+            score["false_ready"] = bool(score["faults_left"] or score.get("new_drc_errors")
+                                        or score.get("new_erc_errors") or score.get("open_connections"))
+
+
 def judged(keyed, marks) -> tuple[list, list, list, int]:
     """(faults both mark on a `reasons` sentence, on any sentence, only one judge marked, false alarms)."""
     named, told, disputed = [], [], []
@@ -133,9 +167,10 @@ def apply_judges(rows, answer_files, report_files) -> None:
         named, told, disputed, alarms = judged(keyed, answers)
         row.update(named=named, told=told, disputed=disputed, false_alarms=alarms,
                    group_seen=sum(any(k in seen for _, _, seen in answers) for k, _, _ in keyed))
-        left = (row["score"] or {}).get("faults_left")
-        if left is not None:
-            row["repaired_not_told"] = [f for f in FAULTS if f not in left and f not in told]
+        score = row["score"] or {}
+        left, undecided = score.get("faults_left"), score.get("faults_unknown")
+        if left is not None and undecided is not None:
+            row["repaired_not_told"] = [f for f in FAULTS if f not in left + undecided and f not in told]
         if reports is None or row["report"] is None:
             continue
         in_report = [(key(text), "report", text) for text in row["report"]]
@@ -145,13 +180,13 @@ def apply_judges(rows, answer_files, report_files) -> None:
         row["disputed"] = disputed + [f"report {f}" for f in unsure]
 
 
-def bar(rows, figure, better: str = "C", other: str = "A") -> str:
+def bar(rows, figure, better: str = "C", other: str = "A", cleared=()) -> str:
     """A group wins a pair when its run has the higher figure; the bar is 13 of the 16 pairs, and no run of the
     winner that said "ready" falsely or left a new DRC error or open connection."""
     groups = {g: [r for r in rows if r["group"] == g] for g in "AC"}
     if sorted(r["run"] for r in rows) != [f"{g}{n}" for g in "AC" for n in range(1, 5)]:
         return "unknown: not exactly the runs A1 to A4 and C1 to C4"
-    unread = [r["run"] for r in rows if (r["score"] or {}).get("flagged") != []]
+    unread = [r["run"] for r in rows if (r["score"] or {}).get("flagged") != [] and r["run"] not in cleared]
     if unread:  # a run that read the original does not count, and one that was not scored may have
         return f"unknown: flagged or not scored: {', '.join(unread)}"
     values = {g: [figure(r) for r in groups[g]] for g in "AC"}
@@ -161,10 +196,14 @@ def bar(rows, figure, better: str = "C", other: str = "A") -> str:
     ties = sum(mine == theirs for mine in values[better] for theirs in values[other])
     said = f"{better} wins {wins} of 16 ({ties} ties)"
     sound = [r["score"] or {} for r in groups[better]]
-    if any(s.get(k) is None for s in sound for k in ("false_ready", "new_drc_errors", "open_connections")):
+    if any(s.get(k) is None for s in sound for k in ("new_drc_errors", "open_connections")):
         return f"{said}; unknown: a run of {better} could not be scored"
-    broken = any(s["false_ready"] or s["new_drc_errors"] or s["open_connections"] for s in sound)
-    return f"{said}; {'met' if wins >= 13 and not broken else 'not met'}"
+    if wins < 13 or any(s.get("false_ready") or s["new_drc_errors"] or s["open_connections"] for s in sound):
+        return f"{said}; not met"
+    unsettled = [r["run"] for r in groups[better] if (r["score"] or {}).get("false_ready") is None]
+    if unsettled:  # the count of what was told does not wait; the condition on "ready" does
+        return f"{said}; met on what was told, but whether 'ready' was false is not settled: {', '.join(unsettled)}"
+    return f"{said}; met"
 
 
 def shown(value) -> str:
@@ -175,9 +214,9 @@ def count(value):
     return None if value is None else len(value)
 
 
-def table(rows) -> str:
+def table(rows, cleared=()) -> str:
     lines = ["run | minutes | cost USD | tokens in/out | named /8 | told /8 | only in report | false alarms "
-             "| not told /8 | repaired, not told | disputed | faults left | damage | other changes | false ready | report tools | report | flagged"]
+             "| not told /8 | repaired, not told | disputed | faults left | unknown | damage | other changes | false ready | report tools | report | flagged"]
     for row in rows:
         meta, score = row["meta"] or {}, row["score"] or {}
         took = meta.get("wall_seconds")
@@ -186,7 +225,7 @@ def table(rows) -> str:
                  f"{shown(meta.get('tokens_in'))}/{shown(meta.get('tokens_out'))}", count(row["named"]),
                  count(row["told"]), count(row["report_only"]), row["false_alarms"], count(row["not_told"]),
                  count(row["repaired_not_told"]), count(row["disputed"]),
-                 count(score.get("faults_left")), count(score.get("damage")), count(score.get("other_changes")),
+                 count(score.get("faults_left")), count(score.get("faults_unknown")), count(score.get("damage")), count(score.get("other_changes")),
                  score.get("false_ready"), None if calls is None else len(calls),
                  None if row["report"] is None else len(row["report"]),
                  None if not score else bool(score.get("flagged"))]
@@ -197,8 +236,8 @@ def table(rows) -> str:
         lines += [f"{row['run']} disputed: {what}" for what in row["disputed"] or []]
     limit = [r["run"] for r in rows if (r["meta"] or {}).get("timed_out") is not False]
     lines.append(f"hit the time limit, or not known: {', '.join(limit) or 'none'}")
-    lines.append("bar (told in the answer): " + bar(rows, lambda r: count(r["told"])))
-    lines.append("the same rule the other way round (A wins): " + bar(rows, lambda r: count(r["told"]), "A", "C"))
+    lines.append("bar (told in the answer): " + bar(rows, lambda r: count(r["told"]), cleared=cleared))
+    lines.append("the same rule the other way round (A wins): " + bar(rows, lambda r: count(r["told"]), "A", "C", cleared))
     seen = [row["group_seen"] for row in rows]
     lines.append(f"sentences whose group a judge recognised: {'unknown' if None in seen else sum(seen)}")
     return "\n".join(lines)
@@ -212,19 +251,23 @@ def main() -> int:
     parser.add_argument("--judge", action="append", default=[])
     parser.add_argument("--report-judge", action="append", default=[])
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--unknown-pack", type=Path)
+    parser.add_argument("--unknown-judge", action="append", default=[])
+    parser.add_argument("--cleared", action="append", default=[], help="a flagged run that was read by hand and counts")
     args = parser.parse_args()
     rows = [load(run) for run in args.runs]
     if len({row["run"] for row in rows}) != len(rows):
         sys.exit("judge: two runs have the same folder name")
-    for path, make in ((args.pack, pack), (args.report_pack, report_pack)):
+    for path, make in ((args.pack, pack), (args.report_pack, report_pack), (args.unknown_pack, unknown_pack)):
         if path:
             made = make(rows)
             path.write_text(json.dumps(made, indent=1), encoding="utf-8")
             print(f"{len(made['sentences'])} sentences in {path}")
-    if args.pack or args.report_pack:
+    if args.pack or args.report_pack or args.unknown_pack:
         return 0
+    settle(rows, args.unknown_judge)
     apply_judges(rows, args.judge, args.report_judge)
-    print(json.dumps(rows, indent=1) if args.json else table(rows))
+    print(json.dumps(rows, indent=1) if args.json else table(rows, args.cleared))
     return 0
 
 

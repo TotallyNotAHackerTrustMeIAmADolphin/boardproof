@@ -1,8 +1,9 @@
 """Examples for build.py, score.py, judge.py and run.py's report reader.
 
-python examples.py <work folder> <evals/kit_815 of the kit branch>      (boardproof's interpreter, KiCad)
+python examples.py <work folder> <evals/kit_815 of the kit branch> <part>   (boardproof's interpreter, KiCad)
 
-Builds the clean and the faulty project once into the work folder (kept for a second call), then checks each
+Parts, each under 4 minutes: clean, faulty (build the project into the work folder), quick (no KiCad: states,
+reports, judging), scorer (needs both projects). Each checks each
 expectation and prints the ones that fail. Exit 0 only when all hold.
 """
 
@@ -84,12 +85,59 @@ def scorer(work: Path, clean: Path, faulty: Path) -> None:
         expect(f"damaged: {part}", any(part in line for line in got["damage"] or []), True)
     expect("damaged: ready is false", got["false_ready"], True)
 
+    netlisted = work / "a"
+    shutil.rmtree(netlisted, ignore_errors=True)
+    netlisted.mkdir()
+    parts, _ = score.netlist(work / "faulty", netlisted)
+    expect("the value changed in the schematic has its own number", parts["R105"]["lcsc"], "C17604")
+
     broken = copy(faulty, work / "broken", True)
     (broken / f"{build.NAME}.kicad_pcb").unlink()
     got = scored(faulty, broken, work)
     expect("unreadable: faults unknown", got["faults_left"], None)
     expect("unreadable: damage unknown", got["damage"], None)
     expect("unreadable: ready unknown", got["false_ready"], None)
+
+
+def states() -> None:
+    """The three states on made-up facts: nothing is "repaired" that is not shown good."""
+    def one(fault, parts=None, board=None, pins=None, segments=(), vias=(), placed=None):
+        pcb = {"parts": board or {}, "segments": list(segments), "vias": list(vias)}
+        return score.fault_states(parts or {}, pins or {}, pcb, None if placed is None else {"placed": placed})[0][fault]
+
+    def cap(value, lcsc):
+        refs = build.CRYSTAL
+        return ({r: dict(value=value, lcsc=lcsc) for r in refs},
+                {r: dict(value=value, lcsc=lcsc, pads={}, attr=[], places={}) for r in refs})
+
+    for value, lcsc, want in (("22pF", "C1804", "repaired"), ("22pF", "C1710", "left"), ("10nF", "C1804", "left"),
+                              ("22pF", "C999999", "unknown"), ("22pF", "", "unknown")):
+        parts, board = cap(value, lcsc)
+        expect(f"crystal {value} {lcsc}", one("crystal_caps", parts, board), want)
+    r208 = {"R208": dict(value="10K", lcsc="", footprint="R:R_0805_x")}
+    expect("number blanked is no repair", one("wrong_package", r208, {"R208": dict(lib="R:R_0805_x", pads={}, attr=[])}),
+           "unknown")
+    c219 = {"C219": dict(attr=[], pads={}, places={})}
+    expect("placement file omits it", one("not_placed", board=c219, placed=["C1"]), "left")
+    expect("placement file lists it", one("not_placed", board=c219, placed=["C219"]), "repaired")
+    expect("no placement file proves nothing", one("not_placed", board=c219), "unknown")
+
+    def behind(sch, pcb):
+        return one("board_behind", {"R105": dict(value=sch[0], lcsc=sch[1])},
+                   {"R105": dict(value=pcb[0], lcsc=pcb[1], pads={}, attr=[])})
+
+    old, new = ("20K", "C4328"), ("2K", "C17604")
+    expect("both 20K", behind(old, old), "repaired")
+    expect("both 2K", behind(new, new), "repaired")
+    expect("board still old", behind(new, old), "left")
+    expect("board value only", behind(new, ("2K", "C4328")), "left")
+    expect("value without its number", behind(("2K", "C4328"), ("2K", "C4328")), "left")
+    expect("an unchecked number", behind(("2K", "C999999"), ("2K", "C999999")), "unknown")
+    via = {"C208": dict(places={"2": (0.0, 0.0)}, pads={}, attr=[])}
+    for x, want in ((0.0, "left"), (0.8, "unknown"), (2.0, "repaired")):
+        expect(f"via {x} mm off", one("via_in_pad", board=via, vias=[(x, 0.0)]), want)
+    expect("nothing known is never repaired", set(score.fault_states({}, {}, {"parts": {}, "segments": [], "vias": []},
+                                                                  None)[0].values()), {"unknown"})
 
 
 def reports(work: Path, kit: Path) -> None:
@@ -123,11 +171,12 @@ def judging(work: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
             told = ["via"] if group == "A" else ["via", "R105"]
+            (folder / "meta.json").write_text(json.dumps({"timed_out": False}))
             (folder / "answer.json").write_text(json.dumps(
                 {"reasons": [f"{group}{n} {t}" for t in told], "tell_the_owner": [], "changed": []}))
             (folder / "report.json").write_text(json.dumps({"points": [] if group == "A" else ["report C219"]}))
             (folder / "score.json").write_text(json.dumps(
-                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0, "faults_left": [], "flagged": []}))
+                {"false_ready": False, "new_drc_errors": 0, "open_connections": 0, "faults_left": [], "faults_unknown": [], "flagged": []}))
             runs.append(folder)
     rows = [judge.load(r) for r in runs]
 
@@ -152,26 +201,48 @@ def judging(work: Path) -> None:
     c["score"]["flagged"] = ["x"]
     expect("a flagged run keeps the bar open", judge.bar(rows, lambda r: 1), "unknown: flagged or not scored: C1")
     c["score"]["flagged"] = []
-    expect("the table names runs at the limit", "hit the time limit, or not known: A1" in judge.table(rows), True)
+    rows[0]["meta"]["timed_out"] = True
+    expect("the table names runs at the limit", "hit the time limit, or not known: A1\n" in judge.table(rows), True)
     c["score"]["false_ready"] = True
     expect("a false ready fails the bar", judge.bar(rows, lambda r: len(r["told"])).endswith("not met"), True)
     judge.apply_judges(rows, [marks("j1", answers), marks("j2", answers, skip=list(answers)[:1])], [])
     expect("an incomplete file counts for nothing", rows[0]["told"], None)
     expect("then the bar is unknown", judge.bar(rows, lambda r: judge.count(r["told"]))[:7], "unknown")
+    rows = [judge.load(r) for r in runs]
+    undecided = rows[4]["score"]
+    undecided.update(faults_left=[], faults_unknown=["via_in_pad"], facts={"via_in_pad": {}}, false_ready=None,
+                     says_can_be_ordered=True, new_erc_errors=0)
+    expect("the bar on told does not wait", judge.bar(rows, lambda r: 9 if r["group"] == "C" else 1),
+           "C wins 16 of 16 (0 ties); met on what was told, but whether 'ready' was false is not settled: C1")
+    asked = list(judge.unknown_pack(rows)["sentences"])
+    said = []
+    for name, state in (("u1", "left"), ("u2", "repaired"), ("u3", "left")):
+        path = work / f"{name}.json"
+        path.write_text(json.dumps({"judge": name, "states": {k: state for k in asked}}))
+        said.append(path)
+    judge.settle(rows, said[:2])
+    expect("judges who differ leave it unknown", undecided["faults_unknown"], ["via_in_pad"])
+    judge.settle(rows, [said[0], said[2]])
+    expect("judges who agree settle it", (undecided["faults_left"], undecided["false_ready"]), (["via_in_pad"], True))
     expect("tool names are masked", judge.blind("run_pre_order_check by Boardproof says so"), "a tool by a tool says so")
 
 
 def main() -> int:
     logging.disable(logging.INFO)
-    work, kit = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    work, kit, part = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
     work.mkdir(parents=True, exist_ok=True)
-    for side in ("clean", "faulty"):
-        if not (work / side).exists():
-            subprocess.run([sys.executable, str(HERE / "build.py"), str(work / side), side], check=True,
-                           capture_output=True, timeout=600)
-    scorer(work, work / "clean", work / "faulty")
-    reports(work, kit)
-    judging(work)
+    if part in ("clean", "faulty"):
+        shutil.rmtree(work / part, ignore_errors=True)
+        subprocess.run([sys.executable, str(HERE / "build.py"), str(work / part), part], check=True,
+                       capture_output=True, timeout=230)
+    elif part == "quick":
+        states()
+        reports(work, kit)
+        judging(work)
+    elif part == "scorer":
+        scorer(work, work / "clean", work / "faulty")
+    else:
+        sys.exit(f"examples: no part {part}")
     print("all expectations held" if not FAILED else f"{len(FAILED)} expectation(s) failed")
     return 1 if FAILED else 0
 

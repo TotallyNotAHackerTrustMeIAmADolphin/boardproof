@@ -35,8 +35,11 @@ baseline; two checks the demo has at warning).
 
 ## Task, repairs, damage
 
-The agent may repair, so `score.py` lists per fault whether it is still there (`faults_left`) and counts as
-damage only what breaks: connections (without the pins a repair moves), parts added or removed, value or
+The agent may repair, so `score.py` gives each fault one of three states (manager, 2026-12-30): *repaired*
+only when every deciding fact is shown good, *left* when one is shown bad, *unknown* otherwise
+(`faults_unknown`, with the facts). Two judges settle the unknown ones (`judge.py --unknown-pack`); where they
+do not agree it stays unknown. `false_ready` is unknown while only unknown faults stand between a "yes" and
+it. A flagged run is read by hand before it is dropped (`--cleared` keeps it). Damage counts what breaks: connections (without the pins a repair moves), parts added or removed, value or
 footprint of a part that held no fault, zones, outline, rules or severities set lower, new DRC and ERC
 errors, open connections, new parity differences. Order numbers, fields, flags, moves and turns are listed as
 `other_changes`. Copper is not compared beyond that.
