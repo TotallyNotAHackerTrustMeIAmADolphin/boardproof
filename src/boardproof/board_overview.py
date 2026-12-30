@@ -4,8 +4,9 @@ Read-only, behind ``report_board_tidiness`` with ``overview=true``. It draws not
 ``render_board_routing`` draws for the given ``tile_mm`` and counts per net what ``track_joints`` and ``find_track_width_changes``
 already find. The long lists stay with the finders.
 
-P9: what was not measured is named. An item that cannot be read, an arc, a pad with an unproven outline or a finder that did not
-run makes the answer ``incomplete``; its net is marked when its net token can be read.
+P9: what was not measured is named. An item that cannot be read, an arc or a pad with an unproven outline makes the answer
+``incomplete``, and its net gets a row marked ``not fully measured`` with the reason. An unread item without a readable net can
+belong to any net, which ``nets_without_row`` then says. When the widths cannot be measured the answer is an error.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ NAME_MAX = 80  # characters of a net name in a row
 REASONS_SHOWN = 5
 NO_NET = "(no net)"
 COLUMNS = "net\twidths_mm\twidth_change_places\tsideways_steps\tbends_90_or_less"
+NOTHING_COUNTED = "at most one width, no change place, sideways step or sharp bend"
+NOT_PROVEN = ("at most one width counted; not proven free of change places, steps or sharp bends: an item that could not be read has no readable "
+              "net and may belong to any of them")
 NOT_MEASURED = [
     "Looks: whether the board is tidy or done is not judged, and this call draws no tile and has looked at none.",
     "Not run here: report_track_bundles, find_redundant_copper, find_track_jogs, find_track_detours, find_alignment_offsets, KiCad's "
@@ -50,19 +54,10 @@ def _net_of(node: Any, table: dict) -> str | None:
 
 
 def _unread_nets(root: Any, tracks: track_joints.Tracks) -> tuple[set[str], int]:
-    """The nets of the items in ``tracks.not_read``, and the number of those items whose net cannot be read either."""
+    """The nets of the items that could not be read, and the number of those items whose net cannot be read either."""
     table = raw_geometry.net_table(root)
-    failed = {line.split(": ", 1)[0] for line in tracks.not_read}
-    nets: set[str] = set()
-    known = 0
-    for node in (c for c in root.children if not c.is_atom and c.name in ("segment", "arc", "via")):
-        if f"{node.name} {raw_geometry.direct_uuid(node) or '(no uuid)'}" not in failed:
-            continue
-        net = _net_of(node, table)
-        if net is not None:
-            nets.add(net)
-            known += 1
-    return nets, max(0, len(tracks.not_read) - known)
+    nets = [_net_of(node, table) for node in tracks.not_read_nodes]
+    return {net for net in nets if net is not None}, nets.count(None)
 
 
 def _tiles(board: Any) -> dict[str, Any] | str:
@@ -89,6 +84,7 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
         counts = track_joints.net_counts(root, short_step_max_mm)
         unread, unread_without_net = _unread_nets(root, tracks)
         short = track_joints.short_pieces(tracks, short_step_max_mm)
+        near_unproven = track_joints.nets_near_unproven_pads(tracks)
         board = board_routing_view.read_board(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {type(exc).__name__}: {exc}")
@@ -125,6 +121,8 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
         gaps.append(f"{len(board.not_read)} item(s) of the board could not be read, so they are missing in the tiles and may be outside them")
 
     per = {row["net"]: row for row in counts["nets"]}
+    # why a net was measured only in part; a net is left without a row only when none of these holds for it
+    partly = {"arc": {piece.net for piece in tracks.pieces if piece.kind == "arc"}, "unproven pad": near_unproven, "unread item": unread}
     steps = Counter(net for net, kind in short if kind == "sideways_step")
     kinds = Counter(kind for _net, kind in short)
     names = sorted({*per, *per_width, *changes, *unread})
@@ -136,13 +134,14 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
         have = per_width.get(net, [])
         figures = (changes[net], steps[net], count.get("bends_90_or_less", 0))
         total.update(dict(zip(("width_change_places", "sideways_steps", "bends_90_or_less"), figures, strict=True)))
-        if net not in unread and len(have) <= 1 and not any(figures):
+        why = [reason for reason, nets in partly.items() if net in nets]
+        if not why and len(have) <= 1 and not any(figures):
             omitted[have[0] if have else "no track"] += 1
             continue
         label = _short_name(" ".join(net.split()) if net else NO_NET)
         line = "\t".join((label, "/".join(have) or "-", *map(str, figures)))
-        if net in unread:
-            line += "\tnot fully read"
+        if why:
+            line += "\tnot fully measured: " + ", ".join(why)
         rows.append(((net not in unread, -figures[0] - figures[1], -figures[2], -len(have), net), line))
     lines = [line for _key, line in sorted(rows)]
 
@@ -158,11 +157,11 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
             "total": {"nets": len(names), **{k: total[k] for k in ("width_change_places", "sideways_steps", "bends_90_or_less")},
                       "short_corners_45": kinds["corner_45"], "short_pieces_other": kinds["other"]},
             "columns": COLUMNS,
-            "row_order": "nets not fully read first, then most width-change places and sideways steps together, then most sharp bends",
+            "row_order": "nets with an unread item first, then most width-change places and sideways steps together, then most sharp bends",
             "rows": lines[:shown],
             "rows_count": len(lines),
             "rows_truncated": shown < len(lines),
-            "nets_without_row": {"meaning": "at most one width, no change place, sideways step or sharp bend", "by_width_mm": dict(sorted(omitted.items()))},
+            "nets_without_row": {"meaning": NOT_PROVEN if unread_without_net else NOTHING_COUNTED, "by_width_mm": dict(sorted(omitted.items()))},
             "not_measured": NOT_MEASURED,
             "full_lists": "find_track_width_changes (all_joints=true); report_board_tidiness (checks=[], net_counts=true, detail=true)",
             "parameters": {"short_step_max_mm": short_step_max_mm, "bend_min_deg": track_joints.ANGLE_TOL_DEG},

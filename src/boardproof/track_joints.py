@@ -89,6 +89,7 @@ class Tracks:
     vias: list[Any]  # board_routing_view._Copper
     pads: dict[str, list[tuple[str, rg.PadGeometry]]]  # net -> (name, pad)
     not_read: list[str]
+    not_read_nodes: list[Any] = dataclasses.field(default_factory=list)  # the nodes of ``not_read``: ids can be absent or repeated
 
 
 @dataclasses.dataclass
@@ -122,6 +123,7 @@ def read_tracks(root: Any, nets: Iterable[str] | None = None) -> Tracks:
                 length = _arc_length(*(rg._pair(rg._one(node, n), n) for n in ("start", "mid", "end")))
         except (rg.RawGeometryError, ValueError, IndexError, TypeError, AttributeError) as exc:
             out.not_read.append(f"{node.name} {rg.direct_uuid(node) or '(no uuid)'}: {exc}")
+            out.not_read_nodes.append(node)
             continue
         if wanted is not None and track.net not in wanted:
             continue
@@ -241,9 +243,9 @@ class _Place:
     pieces: set[int]
 
 
-def _places(tracks: Tracks) -> tuple[list[_Place], int]:
-    """The vias and pads with the ends and pieces on them, joined where they are one place, and the number of pieces near a pad whose
-    outline is not proven."""
+def _places(tracks: Tracks) -> tuple[list[_Place], set[int]]:
+    """The vias and pads with the ends and pieces on them, joined where they are one place, and the pieces near a pad whose outline is
+    not proven."""
     by_net: dict[str, list[int]] = {}
     for i, piece in enumerate(tracks.pieces):
         by_net.setdefault(piece.net, []).append(i)
@@ -300,7 +302,12 @@ def _places(tracks: Tracks) -> tuple[list[_Place], int]:
     for group in joined.values():
         first = min(group, key=lambda p: (p.kind != "pad", p.name, p.at))  # a pad gives the place its name
         out.append(_Place(first.kind, first.at, first.name, set().union(*(p.ends for p in group)), set().union(*(p.pieces for p in group))))
-    return out, len({i for i, _ in unproven - set(owner)})
+    return out, {i for i, _ in unproven - set(owner)}
+
+
+def nets_near_unproven_pads(tracks: Tracks) -> set[str]:
+    """The nets with a piece near a pad whose copper outline is not proven."""
+    return {tracks.pieces[i].net for i in _places(tracks)[1]}
 
 
 def _different(widths: Iterable[float]) -> list[float]:
@@ -361,7 +368,7 @@ def width_changes(root: Any, nets: list[str] | None, listed: list[dict], detail:
     if tracks.not_read:
         reasons.append(f"{len(tracks.not_read)} track(s) or via(s) could not be read: they are in no figure here (see not_read)")
     if unproven:
-        reasons.append(f"{unproven} track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind")
+        reasons.append(f"{len(unproven)} track piece(s) lie near a pad whose copper outline is not proven: a change across that pad may be missing, and one at an end there may have the wrong kind")
     return {
         **output_detail.capped("changes", rows, detail),
         **output_detail.listing("nets", table, detail),

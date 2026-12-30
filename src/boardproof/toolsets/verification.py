@@ -2372,9 +2372,11 @@ def build(mcp: MCPServer) -> list[str]:
         row per net (columns: net, widths_mm, width_change_places incl. bends, branches, vias and pads, sideways_steps, bends_90_or_less as in net_counts). A sideways_step is
         a short step of net_counts whose two neighbours run in the same direction; the other short steps are counted for the board only, in total: short_corners_45
         (45 degrees the same way at both ends) and short_pieces_other (neither, a chord of a curve say). Rows come in the order of row_order: width changes and sideways steps first. Nets with
-        at most one width and none of the three have no row and are counted in nets_without_row. Only detail and short_step_max_mm go with it. At most 15000 bytes:
+        at most one width and none of the three have no row and are counted in nets_without_row, unless measured only in part: such a net has a row ending "not fully measured: arc",
+        "unproven pad" and/or "unread item" (a serpentine drawn with arcs is marked and is no fault). An unread item without a readable net can belong to any net, and
+        nets_without_row.meaning then says the nets there are not proven clear. Only detail and short_step_max_mm go with it. At most 15000 bytes:
         rows that do not fit are counted (rows_count, rows_truncated); detail=true lists all. status: listed, incomplete (incomplete_reasons: unread items,
-        their rows marked "not fully read" where the net is readable, arcs, unproven pads, items missing in the tiles) or nothing_checked. It draws and judges
+        arcs, unproven pads, items missing in the tiles) or nothing_checked. It draws and judges
         nothing; not_measured names what it leaves out.
 
         net_counts=true adds the field net_counts, to compare a board before and after: in total and per net segments, arcs, vias, bends (two segments of one layer

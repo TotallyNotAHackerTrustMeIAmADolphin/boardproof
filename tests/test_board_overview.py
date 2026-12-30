@@ -79,7 +79,8 @@ def test_a_net_that_could_not_be_read_is_marked_and_the_answer_incomplete(tmp_pa
     no_net = seg(140, 130, 145, 130).replace("(net 1)", "(net 99)")
     out = look(board(tmp_path, *TABLE, no_width, no_net))
     assert out["status"] == "incomplete"
-    assert out["rows"][0] == "LED_ANODE\t0.25\t0\t0\t0\tnot fully read"
+    assert out["rows"][0] == "LED_ANODE\t0.25\t0\t0\t0\tnot fully measured: unread item"
+    assert "not proven" in out["nets_without_row"]["meaning"]
     reasons = " ".join(out["incomplete_reasons"])
     assert "2 track(s) or via(s) could not be read" in reasons and "1 of them have no readable net" in reasons
 
@@ -89,6 +90,7 @@ def test_an_arc_is_named_as_an_unmeasured_angle_only(tmp_path: Path) -> None:
     assert out["status"] == "incomplete"
     reasons = " ".join(out["incomplete_reasons"])
     assert "1 arc(s): the angle" in reasons and "is not found" not in reasons
+    assert [row for row in out["rows"] if row.endswith("not fully measured: arc")] == [out["rows"][0]]
 
 
 @pytest.mark.parametrize("fails", ["raises", "refuses", "all_joints"])
@@ -153,6 +155,7 @@ def test_a_pad_with_an_unproven_outline_makes_the_answer_incomplete(tmp_path: Pa
     pad = part("U1", 150, 80, pads=((0, 0),)).replace("smd rect", "smd trapezoid").replace('(layers "F.Cu") ', '(layers "F.Cu") (net 1 "VCC") ', 1)
     out = look(board(tmp_path, pad, seg(140, 80, 150, 80)))
     assert out["status"] == "incomplete" and "outline is not proven" in " ".join(out["incomplete_reasons"])
+    assert out["rows"] == ["VCC\t0.25\t0\t0\t0\tnot fully measured: unproven pad"]
 
 
 def test_a_board_that_changes_while_it_is_read_gives_no_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,3 +188,16 @@ def test_an_item_missing_in_the_tiles_makes_the_answer_incomplete(tmp_path: Path
 def test_long_net_names_keep_their_end() -> None:
     one, two = (board_overview._short_name("/sheet/" + "x" * 90 + end) for end in ("/DATA0", "/DATA1"))
     assert one != two and len(one) == board_overview.NAME_MAX and one.endswith("/DATA0")
+
+
+def test_a_one_width_net_with_an_arc_has_a_marked_row_below_the_nets_with_places(tmp_path: Path) -> None:
+    out = look(board(tmp_path, *TABLE, arc((160, 90), (161, 91), (162, 92), net=2)))
+    assert out["rows"][-1] == "LED_ANODE\t0.25\t0\t0\t0\tnot fully measured: arc"
+    assert "LED_ANODE" not in out["rows"][0] and "not proven" not in out["nets_without_row"]["meaning"]
+
+
+def test_tracks_without_a_uuid_do_not_mark_each_others_nets(tmp_path: Path) -> None:
+    good = [seg(140, 80 + 10 * net, 145, 80 + 10 * net, net=net) for net in (1, 2, 3)]
+    bad = seg(140, 130, 145, 130).replace("(net 1)", "(net 99)")
+    out = look(board(tmp_path, *[item.replace("(uuid ", "(tstamp ") for item in (*good, bad)]))
+    assert out["rows"] == [] and "1 of them have no readable net" in " ".join(out["incomplete_reasons"])
