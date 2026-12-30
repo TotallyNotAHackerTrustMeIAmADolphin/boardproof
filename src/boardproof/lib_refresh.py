@@ -274,7 +274,7 @@ def _erc(sheet: se.Sheet, sheet_file: Path, replacement: SExp | None) -> tuple[C
         copied = sheet_authoring._copy_project(tree, [], scratch)
         problems = project_check._copy_project_libraries(tree.project_dir, scratch)
         if replacement is not None:
-            sheet_authoring._save(replacement, scratch / sheet_file.resolve().relative_to(tree.project_dir))
+            sheet_authoring._save_in_copy(tree, scratch, sheet_file.resolve(), replacement)
         from boardproof import kicad_cli
 
         report = kicad_cli.run_erc(copied)

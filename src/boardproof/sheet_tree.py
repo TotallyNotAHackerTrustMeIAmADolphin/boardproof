@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
@@ -59,6 +60,11 @@ class SheetTree:
     # resolved file -> the symbolic link the tree reaches it through (issue 811); for a linked root also the
     # project and rules file beside the file behind it, which the same link leads to
     links: dict[Path, Path] = dataclass_field(default_factory=dict, compare=False)
+    # resolved sheet -> every name the project reaches it by, relative to the root's folder, for a sheet that one of them reaches
+    # through a link to another place (a file or folder link; issue 818). A sheet not listed has one name: its resolved one.
+    names: dict[Path, tuple[str, ...]] = dataclass_field(default_factory=dict, compare=False)
+    # Of those names, the ones under which the project's content cannot be copied, each with the reason
+    unfollowed: tuple[str, ...] = ()
 
     def named(self, path: str | Path) -> Path:
         """``path`` as the project names it: the link, where the tree reaches it through one, else ``path``
@@ -70,11 +76,18 @@ class SheetTree:
         return self.root.resolve().parent
 
     def rel(self, path: Path) -> str:
-        """``path`` relative to the root's directory (POSIX), or as given when outside it."""
+        """``path`` relative to the root's directory (POSIX), or as given when outside it. A sheet reached through a link has
+        the name the project uses (``names``)."""
+        if names := self.names.get(_real(path)):
+            return names[0]
         try:
             return Path(path).resolve().relative_to(self.project_dir).as_posix()
         except ValueError:
             return Path(path).as_posix()
+
+    def copy_names(self, path: Path) -> tuple[str, ...]:
+        """Where a copy of the project holds ``path`` (issue 818): under every name the project uses for it."""
+        return self.names.get(_real(path)) or (Path(path).relative_to(self.project_dir).as_posix(),)
 
     def report(self) -> dict[str, Any]:
         """The fields every reader adds to its output."""
@@ -83,6 +96,34 @@ class SheetTree:
             "unreferenced_sheets": list(self.unreferenced),
             "sheet_problems": list(self.problems),
         }
+
+
+def _real(path: str | Path) -> Path:
+    """``Path.resolve`` that does not raise on a link loop (Python 3.11 and 3.12 do)."""
+    return Path(os.path.realpath(path))
+
+
+_Chain = tuple[tuple[str, bool], ...]  # path components, each with whether it is a link
+
+
+def _is_junction(path: Path) -> bool:
+    """A Windows junction. ``os.path.isjunction`` exists from Python 3.12 only (pyproject allows 3.11): there, a
+    mount-point reparse tag that is not a symlink is the same test (as in scripts/check_publishable.py)."""
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (
+        not stat.S_ISLNK(info.st_mode)
+        and getattr(info, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    )
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or _is_junction(path)
 
 
 def _atom(node: Any, index: int = 0) -> str:
@@ -166,13 +207,61 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
     fileless: list[tuple[str, str, str, str]] = []
     parsed_files: dict[Path, Any] = {}  # None: missing or unparseable (already reported)
     links: dict[Path, Path] = {}
+    spelled_names: dict[Path, dict[str, str]] = {}  # resolved sheet -> {name as the file system compares it: name}
+    linked: set[Path] = set()
+    unfollowed: list[str] = []
+
+    def refuse(reason: str) -> None:
+        unfollowed.append(reason)
+        problems.append(reason)
+
+    def follow(folder: _Chain | None, written: str) -> tuple[_Chain | None, str]:
+        """The components of ``written``, a sheet file name in a sheet of ``folder``, below the root's folder, each with whether
+        it is a link, and ``written`` itself when a '..' follows a link there, else "". So only what the project writes decides what is reached through a
+        link: a link above the root's folder never does. None for an absolute name, which is not one below that folder."""
+        if folder is None or written.startswith("/") or Path(written).is_absolute():
+            return None, ""
+        chain, climbed = list(folder), False
+        for part in written.split("/"):
+            if part in ("", "."):
+                continue
+            if part == ".." and chain and chain[-1][0] != "..":
+                climbed = chain.pop()[1] or climbed
+            else:
+                chain.append((part, part != ".." and _is_link(root.parent.joinpath(*(c for c, _ in chain), part))))
+        return tuple(chain), written if climbed else ""
+
+    def record(sheet: Path, key: Path, chain: _Chain | None, climbed: str) -> bool:
+        """Note the name ``sheet`` is reached by, only when it can be followed; False when it cannot (issue 818)."""
+        through = any(link for _, link in chain or ()) or (chain is None and os.path.islink(sheet))
+        written = "/".join(c for c, _ in chain) if chain else label(sheet)
+        if climbed:
+            refuse(f"sheet file {climbed}: a '..' follows a link there, so KiCad may read another file; give the sheet a name without '..'")
+            return False
+        if not sheet.is_file():
+            if through:
+                refuse(f"sheet file {written}: it is reached through a link, and there is no regular file there")
+            return not through
+        if chain is None or root.is_symlink():  # no name below the root's folder to hold it by
+            return True
+        if written.startswith("../"):
+            if through and not anywhere:
+                refuse(f"sheet file {written} leaves the root's folder and is a link, so a copy of the project cannot hold it under that name")
+                return False
+            return True
+        name = written if through else Path(os.path.relpath(key, project_dir)).as_posix()
+        spelled_names.setdefault(key, {}).setdefault(os.path.normcase(name), name)
+        if through:
+            linked.add(key)
+        return True
+
     if root.is_symlink():
         for suffix in (".kicad_pro", ".kicad_dru"):
             links[root.resolve().with_suffix(suffix)] = root
 
     def label(path: Path) -> str:
         try:
-            return path.resolve().relative_to(project_dir).as_posix()
+            return _real(path).relative_to(project_dir).as_posix()
         except ValueError:
             return path.as_posix()
 
@@ -198,8 +287,10 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
                 legacy.append(key)
         return parsed
 
-    def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None) -> None:
-        key = sheet.resolve()
+    def visit(sheet: Path, ancestors: tuple[Path, ...], via_legacy: bool, path: str | None, chain: _Chain | None, climbed: str) -> None:
+        key = _real(sheet)
+        if not record(sheet, key, chain, climbed):
+            chain = None  # nothing below a sheet that is not followed gets a name
         if sheet.is_symlink():
             links[key] = sheet
         if key in ancestors:
@@ -222,15 +313,22 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
             normalized = name.replace("\\", "/")
             target = sheet.parent / normalized
             if not anywhere and (normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":") or not _inside(
-                target.resolve(), project_dir
+                _real(target), project_dir
             )):
                 problems.append(f"sheet file outside the project: {name} (in {label(sheet)})")
                 continue
             if _no_file(target):
                 fileless.append((f"sheet file missing: {label(target)}", sheet_name_property(node) or "<unnamed>", label(sheet), name))
-            visit(target, (*ancestors, key), prop_key == _LEGACY_FILE_KEY, f"{path}/{_uuid(node)}")
+            below = follow(None if chain is None else chain[:-1], normalized)
+            visit(target, (*ancestors, key), prop_key == _LEGACY_FILE_KEY, f"{path}/{_uuid(node)}", *below)
 
-    visit(root, (), False, None)
+    visit(root, (), False, None, ((root.name, False),), "")
+    if linked:
+        owners: dict[str, Path] = {}
+        for key, names in spelled_names.items():
+            for folded, name in names.items():
+                if owners.setdefault(folded, key) != key:
+                    refuse(f"sheet file {name}: the project reaches two different files by this name")
     reached = set(files)
     unreferenced: list[str] = []
     if project_dir.is_dir():
@@ -239,7 +337,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
             for name in names:
                 if not name.endswith(".kicad_sch"):
                     continue
-                path = (Path(current) / name).resolve()
+                path = _real(Path(current) / name)
                 if path not in reached:
                     unreferenced.append(label(path))
     return SheetTree(
@@ -252,6 +350,8 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: b
         parsed=memo,
         fileless=tuple(dict.fromkeys(fileless)),
         links=links,
+        names={key: tuple(spelled_names[key].values()) for key in spelled_names if key in linked},
+        unfollowed=tuple(dict.fromkeys(unfollowed)),
     )
 
 

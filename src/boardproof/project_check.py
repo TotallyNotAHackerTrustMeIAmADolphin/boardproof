@@ -21,7 +21,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
 import tempfile
 from collections import Counter
 from collections.abc import Callable
@@ -30,8 +29,10 @@ from typing import Any
 
 from boardproof import erc_sheets, output_detail, sheet_authoring, sheet_extents, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
+from boardproof.sheet_tree import _is_link
 
 CHECKS = ("connectivity", "erc")
+_is_junction = sheet_tree._is_junction  # what _is_link rests on beside is_symlink; the tests of the library copy call it
 _CONNECTIVITY_LISTS = ("unconnected_pins", "no_connect_pins", "connection_issues", "missing_from_netlist")
 
 
@@ -149,7 +150,10 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
     # Both engines write beside the schematic they are given (the connectivity engine a netlist, kicad-cli ERC a
     # .kicad_prl), so both run on a scratch copy of the tree and the project folder is never touched (issue 129 review).
     with tempfile.TemporaryDirectory(prefix="boardproof-check-project-") as scratch:
-        scratch_root = sheet_authoring._copy_project(tree, [], Path(scratch))
+        try:
+            scratch_root = sheet_authoring._copy_project(tree, [], Path(scratch))
+        except SheetAuthoringError as exc:
+            return sheet_authoring.refusal(exc)
         library_problems = _copy_project_libraries(tree.project_dir, Path(scratch))
         return _check_tree(wanted, root_file, scratch_root, tree, connectivity, library_problems, detail, board)
 
@@ -161,26 +165,6 @@ _KIPRJMOD_PREFIX = re.compile(r"^\$[({]KIPRJMOD[)}]")
 _LIB_MAX_FILES = 2000
 _LIB_MAX_DIRS = 2000
 _LIB_MAX_BYTES = 200 * 1024 * 1024
-
-
-def _is_junction(path: Path) -> bool:
-    """A Windows junction. ``os.path.isjunction`` exists from Python 3.12 only (pyproject allows 3.11): there, a
-    mount-point reparse tag that is not a symlink is the same test (as in scripts/check_publishable.py)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is not None:
-        return bool(isjunction(path))
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return (
-        not stat.S_ISLNK(info.st_mode)
-        and getattr(info, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
-    )
-
-
-def _is_link(path: Path) -> bool:
-    return path.is_symlink() or _is_junction(path)
 
 
 def _inside(path: Path, base: Path) -> bool:
@@ -232,6 +216,10 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
             source = (base / rest).resolve()
             if not _inside(source, base):
                 problems.append(f"{table}: {uri} leaves the project folder; not copied")
+                continue
+            spelled = Path(os.path.normpath(base / rest))
+            if os.path.normcase(source) != os.path.normcase(spelled) or os.path.islink(spelled):  # a link in the row itself
+                problems.append(f"{table}: {uri} is a link or lies behind one; not copied")  # under the target's name it is not found (issue 818)
                 continue
             if not source.exists():
                 continue  # the real folder lacks it too: ERC reports the same on the copy
