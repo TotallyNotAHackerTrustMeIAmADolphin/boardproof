@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import erc_sheets, output_detail, sheet_authoring, sheet_extents, sheet_tree, write_layer
+from boardproof import erc_sheets, output_detail, sheet_authoring, sheet_extents, sheet_tree, whole_sheets, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_tree import _is_link
 
@@ -142,6 +142,8 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
         if not tree.files:
             raise SheetAuthoringError(
                 "sheet_tree_incomplete", f"the root sheet {root_file.name} cannot be loaded: " + "; ".join(tree.problems), **tree.report())
+        project = whole_sheets.read_project(tree)  # the further top-level sheets are listed and grouped too (issue 843)
+        tree = project.tree
         if not tree.problems and file.resolve() not in {f.resolve() for f in tree.files}:
             raise SheetAuthoringError("parent_not_in_tree", f"{file.name} is not reached from the root sheet {root_file.name}", **tree.report())
     except SheetAuthoringError as exc:
@@ -155,7 +157,7 @@ def check_project(sch_path: str, root_sch: str | None, checks: Any, connectivity
         except SheetAuthoringError as exc:
             return sheet_authoring.refusal(exc)
         library_problems = _copy_project_libraries(tree.project_dir, Path(scratch))
-        return _check_tree(wanted, root_file, scratch_root, tree, connectivity, library_problems, detail, board)
+        return _check_tree(wanted, root_file, scratch_root, project, connectivity, library_problems, detail, board)
 
 
 _LIB_TABLES = ("sym-lib-table", "fp-lib-table")
@@ -258,8 +260,9 @@ def _copy_libraries(project_dir: Path, scratch: Path, problems: list[str]) -> No
                 shutil.copyfile(member, dest)
 
 
-def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: Any, connectivity: Callable[[str], dict], library_problems: list[str], detail: bool = False,
+def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, project: whole_sheets.Project, connectivity: Callable[[str], dict], library_problems: list[str], detail: bool = False,
                 shared: tuple[Path, Any] | None = None) -> dict[str, Any]:
+    tree = project.tree
     root_rel = tree.rel(root_file)
     rels = [tree.rel(f) for f in tree.files]
     uses_by_path = {path: tree.rel(f) for f, path in tree.uses}
@@ -317,7 +320,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     erc_sheet_check: dict[str, Any] | None = None
     settings: dict[str, Any] = {}
     if "erc" in wanted:
-        from boardproof import kicad_cli, whole_sheets
+        from boardproof import kicad_cli
 
         try:
             # A sheet without a file is in sheet_problems, so the answer is incomplete already and ERC still runs on
@@ -380,7 +383,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
             every = [v for vs in per_sheet.values() for v in vs] + [v for u in erc_unmapped for v in u["violations"]]
             totals.update({"erc_violations": len(every), "erc_by_severity": _severities(every)})
 
-    complete = not not_run and not tree.problems and not library_problems and not erc_unmapped and not erc_unreported and "incomplete_reasons" not in settings
+    complete = not project.not_read and not not_run and not tree.problems and not library_problems and not erc_unmapped and not erc_unreported and "incomplete_reasons" not in settings
     # issue 648: the 3D model paths of the project's board, read from the real folder (a scratch copy lacks the models)
     board = root_file.with_suffix(".kicad_pcb")
     board_root = shared[1] if shared is not None and shared[0].resolve() == board.resolve() else None
@@ -409,6 +412,8 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     reasons = []
     if tree.problems:
         reasons.append("sheets that cannot be loaded: " + "; ".join(tree.problems))
+    if project.not_read:
+        reasons.append(project.unread_reason)
     reasons += [f"{name} not run: {why}" for name, why in not_run.items()]
     if library_problems:
         reasons.append("project libraries could not be copied for the scratch run: " + "; ".join(library_problems))
@@ -434,4 +439,5 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         **({"detail_note": "no_connect_pins are counted only, error violations are never cut; " + output_detail.DETAIL_NOTE} if cut else {}),
         "connectivity_unattributed": unattributed, "erc_unmapped": erc_unmapped, "erc_unreported_paths": erc_unreported,
         **{k: v for k, v in tree.report().items() if k != "sheets"},
+        **project.keys(),
     }

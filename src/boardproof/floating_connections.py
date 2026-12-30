@@ -114,10 +114,10 @@ def _parts_left_out(sch_path: str, netlist: Any) -> list[dict]:
 
     nodes = [{"reference": _atom(n, "ref"), "pin": _atom(n, "pin")}
              for block in netlist.find_children("nets") for net in block.find_children("net") for n in net.find_children("node")]
-    left: list[dict] = []
-    for sheet in (Path(sch_path), *whole_sheets.further_top_sheets(Path(sch_path))):
-        tree = sheet_tree.walk(sheet)
-        if tree.problems:
-            raise ValueError("; ".join(tree.problems))
-        left += net_voltage_limits.outside_the_netlist(tree, nodes)[1]
-    return left
+    tree = sheet_tree.walk(Path(sch_path))
+    if tree.problems:
+        raise ValueError("; ".join(tree.problems))
+    project = whole_sheets.read_project(tree)  # the one question, its check of the list included (issue 843)
+    if project.not_read:
+        raise ValueError(project.unread_reason)
+    return net_voltage_limits.outside_the_netlist(project.tree, nodes)[1]

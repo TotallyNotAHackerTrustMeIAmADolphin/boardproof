@@ -50,6 +50,10 @@ class NoAnswer(str):
     """The reason of ``problem`` when KiCad gave no answer: that says nothing about a sheet (issue 829)."""
 
 
+class BadList(str):
+    """The reason of ``problem`` when the list of the project file is at fault (``ListedTwice``) and no sheet."""
+
+
 def _cannot_load(exc: BaseException | None) -> bool:
     """KiCad's own answer that it cannot load a file, which is the one failure of the check that is about a sheet."""
     return getattr(exc, "code", "") == "parse_check_failed" and not isinstance(exc.__cause__, subprocess.TimeoutExpired)
@@ -73,7 +77,7 @@ def problem(sheet: str | Path, *, without_file_is_whole: bool = False, parsed: d
             else:
                 return found if isinstance(found, NoAnswer) else f"top-level sheet {top.name}: {found}"
     except ValueError as exc:  # a project file that does not say: its own words
-        return str(exc)
+        return BadList(exc) if isinstance(exc, ListedTwice) else str(exc)
     except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
         reason = f"the sheets could not be checked ({type(exc).__name__}: {exc})"
         return reason if _cannot_load(exc) else NoAnswer(reason)
@@ -191,6 +195,10 @@ def _list_not_proven(tree: sheet_tree.SheetTree) -> _Unproven | None:
     return None
 
 
+class ListedTwice(ValueError):
+    """``further_top_sheets``: the list of the project file names the sheet itself twice. No sheet is at fault."""
+
+
 def further_top_sheets(sheet: Path) -> list[Path]:
     """The top-level sheets other than ``sheet`` that its project file names. Raises ``ValueError`` when it is not known
     what KiCad reads: the project file cannot be read, a name has a folder or is one KiCad may rewrite, or the sheet is
@@ -212,6 +220,9 @@ def further_top_sheets(sheet: Path) -> list[Path]:
     own = os.path.abspath(sheet)
     paths = [os.path.normpath(os.path.join(os.path.dirname(own), name)) for name in names]
     further = [Path(p) for p in dict.fromkeys(paths) if p != own]
+    if not further and paths.count(own) > 1:  # measured, kicad-cli 10.0.9 (issue 843)
+        raise ListedTwice(f"{project.name} names {sheet.name} more than once among its top-level sheets, and kicad-cli then lists "
+                         "its parts twice")
     if other := [p for p in further if os.path.lexists(p) and (os.path.islink(p) or not os.path.isfile(p))]:
         raise ValueError(f"{project.name} names the top-level sheet {other[0].name}, which is a link or not a file, so it is not "
                          "known what KiCad reads for it")

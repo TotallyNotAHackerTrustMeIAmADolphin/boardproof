@@ -716,7 +716,8 @@ def require_checkable(tree: sheet_tree.SheetTree) -> None:
     except kicad_cli.SheetsNotWholeError as exc:
         if exc.no_answer:
             raise SheetAuthoringError.unwritten("kicad_cli_failed", str(exc)) from exc
-        raise SheetAuthoringError.unwritten("sheet_tree_incomplete", f"{exc}. Repair that sheet or put it back, then call again",
+        advice = "Repair the top_level_sheets list of that project file" if exc.bad_list else "Repair that sheet or put it back"
+        raise SheetAuthoringError.unwritten("sheet_tree_incomplete", f"{exc}. {advice}, then call again",
                                             **tree.report()) from exc
 
 
