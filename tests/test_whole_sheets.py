@@ -259,6 +259,9 @@ NO_SCHEMATIC_RUN = {
     "PnPExportConfig", "SExp", "Schematic", "SymbolDef", "_collect_schematic_files", "backfill_footprints_from_pcb",
     "create_minimal_project", "expand_kicad_vars", "generators", "get_bom_formatter", "get_pnp_formatter",
     "parse_file", "parse_json_report", "parse_string", "project_file",
+    # issue 838, the placement checks on a loaded board: kicad_tools.placement and optim.edge_placement
+    "Conflict", "ConflictSeverity", "ConflictType", "DRCViolation", "PlacementAnalyzer", "PlacementCollision", "Point",
+    "_is_connector",
 }
 
 
