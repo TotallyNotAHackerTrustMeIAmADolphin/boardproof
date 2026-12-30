@@ -414,7 +414,8 @@ class SheetsNotWhole(ValueError):
 
 
 def copy_as_kicad_reads(
-    sheet: Path, folder: Path, replacement: Path | None = None, parsed: dict[Path, Any] | None = None
+    sheet: Path, folder: Path, replacement: Path | None = None, parsed: dict[Path, Any] | None = None,
+    further: Iterable[Path] = (),
 ) -> tuple[Path, SheetTree]:
     """Copy ``sheet`` and every sheet file below it into ``folder``, each where kicad-cli looks for it from the copy, with
     ``replacement``'s text standing in for ``sheet``; returns the copy of ``sheet`` and its tree (issue 616).
@@ -423,19 +424,26 @@ def copy_as_kicad_reads(
     not followed before ``..``), and an absolute one where it is. kicad-cli's netlist export leaves out a file it does not
     find or cannot load, and still exits 0. So ``SheetsNotWhole`` is raised unless every sheet file the tree names was read
     here under a name KiCad opens as it is written (``_read_as_written``), lies where the copy names it and is one KiCad loads (``write_layer.parse_check``). A sheet symbol with no file name, or
-    whose file does not exist, holds no part to lose: it is no refusal and is listed in the tree's ``fileless``."""
+    whose file does not exist, holds no part to lose: it is no refusal and is listed in the tree's ``fileless``.
+
+    ``further``: the other top-level sheets of the project (``whole_sheets.further_top_sheets``). Each is copied with every
+    sheet file below it, under the same conditions; one that is missing is a refusal. The returned tree is ``sheet``'s alone."""
     given, real = Path(os.path.abspath(sheet)), Path(sheet).resolve()
     top = given if given.resolve() == real else real
     if replacement is not None:
         parsed = {} if parsed is None else parsed
         parsed[real] = _parse(replacement)
     tree = walk(top, parsed, anywhere=True)
-    without_file = {f[0] for f in tree.fileless}
-    if unread := [p for p in tree.problems if p not in without_file]:
-        raise SheetsNotWhole("; ".join(unread))
-    copied, in_place, reached = {top}, set(), {top.parent}
+    further = list(further)
+    if beside := [t for t in further if t.parent != top.parent]:  # a linked root: KiCad takes them beside the link
+        raise SheetsNotWhole(f"the top-level sheet {beside[0].name} does not lie in the folder of the root sheet's file")
+    for one in (tree, *(walk(t, tree.parsed, anywhere=True) for t in further)):
+        without_file = {f[0] for f in one.fileless}
+        if unread := [p for p in one.problems if p not in without_file]:
+            raise SheetsNotWhole("; ".join(unread) if one is tree else f"top-level sheet {one.root.name}: " + "; ".join(unread))
+    copied, in_place, reached = {top, *further}, set(), {top.parent}
     named: list[tuple[Path, str, Path]] = []
-    todo = [(top, True)]
+    todo = [(t, True) for t in (top, *further)]
     while todo:
         holder, moved = todo.pop()
         for node in parsed_sheet(tree, holder).find_children("sheet"):

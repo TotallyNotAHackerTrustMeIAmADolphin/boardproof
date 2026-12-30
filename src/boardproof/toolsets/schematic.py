@@ -854,21 +854,28 @@ def _kept_nodes(root: Any) -> Any:
     return kept
 
 
-def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, Any]:
+def _netlist_census(sheet: Path, replacement: Path | None = None, *, further: bool = True) -> dict[str, Any]:
     """kicad-cli's netlist of ``sheet`` read as the root, exported from scratch copies of it and
     every sheet file below it (``sheet_tree.copy_as_kicad_reads``; the export writes a
     ``.kicad_prl`` beside the root, build ticket 77), with ``replacement``'s text standing in for
-    ``sheet``. Raises ``CensusNotWhole`` when kicad-cli would leave one of them out. Returns
+    ``sheet``. Where ``sheet``'s project file names further top-level sheets, kicad-cli reads those too (issue 824): they
+    and the sheets below them are copied, and the project file with them. Raises ``CensusNotWhole`` when kicad-cli would
+    leave one of all these out, or it is not known which they are. Returns
     ``components`` (count), ``refs`` (references, as a list), ``nets`` (each net's
-    ``(ref, pin)`` nodes, unannotated ``?`` references left out) and ``tree`` (the tree it read)."""
+    ``(ref, pin)`` nodes, unannotated ``?`` references left out), ``tree`` (the tree of ``sheet``) and ``further`` (the
+    trees of the further top-level sheets). ``further`` False leaves those sheets out (``_pins_doubtful``)."""
+    import shutil
     import tempfile
 
-    from boardproof import kicad_cli, sheet_tree
+    from boardproof import kicad_cli, sheet_tree, whole_sheets
 
     with tempfile.TemporaryDirectory(prefix="boardproof-sch-check-") as tmp:
         try:
-            root, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp) / "p", replacement)
-        except sheet_tree.SheetsNotWhole as exc:
+            tops = whole_sheets.further_top_sheets(sheet) if further else []
+            root, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp) / "p", replacement, further=tops)
+            if tops:  # without it kicad-cli reads none of them from the copy
+                shutil.copyfile(sheet.with_suffix(".kicad_pro"), root.with_suffix(".kicad_pro"))
+        except ValueError as exc:  # SheetsNotWhole, or a project file that does not say which sheets are top-level
             raise CensusNotWhole(f"kicad-cli's netlist of {sheet.name} would not hold every sheet below it, so the change cannot be "
                                  f"checked: {exc}; nothing was written", [], {}, None) from exc
         with kicad_cli.sheets_asked_by_the_caller():  # copy_as_kicad_reads above proved it; no file: sheets_without_file
@@ -894,7 +901,8 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
             named[str(net.find("name").children[0].value)] = frozenset(nodes)
     from boardproof import sheet_editing
 
-    return {"tree": tree, "components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
+    top_trees = [sheet_tree.walk(top, tree.parsed, anywhere=True) for top in tops]
+    return {"tree": tree, "further": top_trees, "components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
             "net_classes": sheet_editing.net_classes_of(parsed),
             "component_records": sheet_editing._components_of(parsed)}
 
@@ -933,18 +941,20 @@ def _describe_lost_node(label: str, source_root: Any, written_root: Any) -> tupl
     )
 
 
-def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tuple[Any, bool]:
-    """``(sheet_editing.Told, whether it covers the project)`` for a builder write, or ``(None, False)`` when the two
+def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tuple[Any, Path | None]:
+    """``(sheet_editing.Told, the root of another sheet whose project netlist it read, or None)`` of a builder write, or
+    ``(None, None)`` when the two
     censuses of ``path`` tell every pin apart (issue 567). Else the project's netlists are read, because a sheet that a
     parent uses has its instance data at the parent's path. Raises ``ConnectivityUnverifiable``."""
     from boardproof import sheet_authoring, sheet_editing
 
     here = path.resolve()
-    if not any(sheet_editing.doubtful_references(sheet_editing._records(census["tree"]), census["named_nets"], census["component_records"])
-               for census in (before, after)):
-        return None, False
+    if not any(sheet_editing.doubtful_references(
+            [r for tree in (census["tree"], *census.get("further", ())) for r in sheet_editing._records(tree)],
+            census["named_nets"], census["component_records"]) for census in (before, after)):
+        return None, None
     try:
-        tree, standalone = sheet_editing._tree_for(path, None)
+        tree, _why = sheet_editing._tree_for(path, None)
         sides = []
         for changed, census in (({}, before), ({here: written_root}, after)):
             if tree.root.resolve() == here:
@@ -952,12 +962,46 @@ def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tup
             else:
                 capture: dict = {}
                 sides.append((changed, sheet_editing.read_nets(tree, here, changed.get(here), capture), capture["components"]))
-        return sheet_editing.tell_apart(tree, sides), not standalone
+        root = tree.root if tree.root.resolve() != here else None
+        return sheet_editing.tell_apart(tree, sides), root
     except sheet_editing.Unverifiable as exc:
         raise ConnectivityUnverifiable(str(sheet_editing.unverifiable_refusal(exc)), [], {}, None) from exc
     except sheet_authoring.SheetAuthoringError as exc:
         raise ConnectivityUnverifiable(f"connectivity cannot be verified: the sheet holds a shared or unannotated reference, and its project "
                                        f"cannot be read ({exc}); nothing was written", [], {}, None) from exc
+
+
+def _pins_doubtful(census: dict) -> bool:
+    """Whether the further top-level sheets hold symbols and this netlist cannot tell every pin of the project apart: a
+    reference is shared, unannotated or read differently (issue 824). The renaming that would tell them apart covers the
+    root's tree only, so such a write is compared on that tree alone."""
+    from boardproof import sheet_editing
+
+    tops = [r for tree in census.get("further", ()) for r in sheet_editing._records(tree)]
+    return bool(tops) and bool(sheet_editing.doubtful_references(
+        sheet_editing._records(census["tree"]) + tops, census["named_nets"], census["component_records"]))
+
+
+def _control_census(path: Path, control: Path) -> dict[str, Any]:
+    """The census of the stub proof's control sheet, of the same sheets as the one of the written sheet: both hold the same
+    symbols."""
+    census = _netlist_census(path, control)
+    return _netlist_census(path, control, further=False) if _pins_doubtful(census) else census
+
+
+def _compared(path: Path, further: tuple[str, ...], left_out: tuple[str, ...], project_root: Path | None) -> str:
+    """The ``compared`` line of a writer's answer (issue 824; the tool texts explain it): the sheets read for its net
+    comparison, and nothing that would have to be inferred, such as whether ``path`` is a whole project. ``further``: the
+    further top-level sheets the census copied; ``left_out``: those it did not, because pins cannot be told apart;
+    ``project_root``: the other root whose netlist told pins apart."""
+    text = f"{path.name} as root"
+    if further:
+        text += f"; top-level sheets also read: {', '.join(further)}"
+    if left_out:
+        text += f"; not read, pins cannot be told apart: {', '.join(left_out)}"
+    if project_root is not None:
+        text += f"; nets from the project netlist of {project_root.name}"
+    return text
 
 
 def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
@@ -1005,8 +1049,13 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
         )
 
     before, after = _netlist_census(path), _netlist_census(path, written)
-    if notice is not None and before["tree"].fileless:
-        notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in before["tree"].fileless]
+    fileless = [f for tree in (before["tree"], *before.get("further", ())) for f in tree.fileless]
+    left_out: tuple[str, ...] = ()
+    if any(_pins_doubtful(census) for census in (before, after)):
+        left_out = tuple(tree.root.name for tree in before["further"])
+        before, after = (_netlist_census(path, further=False), _netlist_census(path, written, further=False))
+    if notice is not None and fileless:
+        notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in dict.fromkeys(fileless)]
     new_refs = sorted(r for r in added_refs if not r.startswith("#") and r not in before["refs"])
     expected = before["components"] + len(new_refs)
     netlist_check = {
@@ -1039,7 +1088,7 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",
                                "actual": ("no such field" if got is None else repr(got))
                                + ("" if cause == "elsewhere" else f" (likely cause: {sheet_editing._CAUSES[cause]})")})
-    told, whole_project = _told_apart(path, written_root, before, after) if tell_nets else (None, False)
+    told, project_root = _told_apart(path, written_root, before, after) if tell_nets else (None, None)
     nets_before, nets_after = [list(n.values()) for n in told.nets] if told else (before["nets"], after["nets"])
     net_of = {node: i for i, net in enumerate(nets_after) for node in net}
     split_refs: set[str] = set()
@@ -1066,9 +1115,10 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             f"write_not_verified: check stubs_keep_the_nets on {path.name}: " + "; ".join(unproven[:5]),
             [{"file": path.name, "check": "stubs_keep_the_nets", "expected": "the nets of the labels on their pins", "actual": u} for u in unproven],
             write_check, netlist_check)
-    if told:
-        return {**told.show(sheet_editing.net_change(*told.nets)), **({"scope": "project"} if whole_project else {})}
-    return sheet_editing.net_change(before["named_nets"], after["named_nets"])
+    if notice is not None:
+        further = tuple(tree.root.name for tree in before.get("further", ()))
+        notice["compared"] = _compared(path, further, left_out, project_root)
+    return told.show(sheet_editing.net_change(*told.nets)) if told else sheet_editing.net_change(before["named_nets"], after["named_nets"])
 
 
 def _power_reference(number: int, prefix: str = "#PWR") -> str:
@@ -1828,7 +1878,7 @@ def _write_schematic_utf8(
         if power is not None:
             power.tell(content)
         if report is not None:
-            report["nets"], report["content"] = nets if "scope" in nets else {**nets, **_net_scope(path)}, content
+            report["nets"], report["content"] = nets, content
         if not dry_run:
             write_layer.check_writable(path)  # KiCad may have opened the sheet while the checks ran
             write_layer.replace_file(tmp, path)  # retries a transient sharing denial, then file_busy
@@ -2074,28 +2124,6 @@ def _refine_connectivity(tree: Any, root_path: Path, unconnected: list, issues: 
     return found, marked, kept_issues, missing
 
 
-def _net_scope(path: Path) -> dict[str, str]:
-    """What the net change of an edit of ``path`` covers (GitHub issue 124, review): the census reads the netlist with
-    the edited sheet as root and walks the tree only downwards, so a sheet that a parent sheet uses is seen alone
-    (``scope`` "sheet": a join through the parent is not seen, a join may show as a rename); a sheet no parent uses
-    is the root of its tree (``scope`` "project"). A project lookup that fails counts as "sheet"."""
-    from boardproof import sheet_authoring
-
-    here = path.resolve()
-    try:
-        found = sheet_authoring.discover_projects(path)
-        parents = [r for r, _t in found["contains"] if Path(r).resolve() != here]
-        # a project around the sheet that does not read whole proves nothing about where the sheet is used; its own
-        # project (a .kicad_pro with this sheet as root) is no parent, as in _reattach_to_tree
-        unproven = [u for u in found["unreadable"] if not u.startswith(f"{here}: ")]
-    except Exception:  # noqa: BLE001 - unknown means the narrower claim
-        parents, unproven = [], ["lookup failed"]
-    if not parents and not unproven:
-        return {"scope": "project"}
-    return {"scope": "sheet", "scope_note": "the netlist was read with this sheet as root: a join through a parent sheet "
-            "(a global label also on the parent, a hierarchical pin) is not seen, and a join may show as a rename"}
-
-
 def _as_dry_run(result: dict, renames: dict[str, str]) -> dict:
     """A tool's result as a dry run's (GitHub issue 124): the result the real call would give, with the keys in
     ``renames`` renamed (``placed`` to ``would_place``, the repo's would_* convention), ``written`` false and
@@ -2321,6 +2349,9 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
         The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2341,10 +2372,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated and scope. `nets.scope` is "project" when no parent sheet uses the edited sheet (the
-        tree below it is read); when a parent uses it, `scope "sheet"` and `scope_note` say so: the netlist is read
-        with the edited sheet as root, so cross-sheet joins through a parent sheet are not seen (a global label that
-        also sits on the parent, a hierarchical pin) and a join may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 
@@ -2519,6 +2548,9 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2538,10 +2570,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated and scope. `nets.scope` is "project" when no parent sheet uses the edited sheet (the
-        tree below it is read); when a parent uses it, `scope "sheet"` and `scope_note` say so: the netlist is read
-        with the edited sheet as root, so cross-sheet joins through a parent sheet are not seen (a global label that
-        also sits on the parent, a hierarchical pin) and a join may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 
@@ -2686,6 +2716,9 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart. A join through
+        a sheet it does not name is not seen, apart from the sheets below the root.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
         net_class_changes (net, new_name, old_class, new_class); it is not refused. net_classes_checked false says that the
@@ -2789,6 +2822,9 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
         this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
         or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        compared names what the net comparison read: the sheet as root (with all sheets below it), then the further top-level
+        sheets of its own project file, if any. It also names those left out because pins could not be told apart, and another
+        root whose project netlist `nets` comes from.
         The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
 
         A net that joins another or gets another name by this call, and so changes its net class, is listed in
@@ -2809,10 +2845,8 @@ def build(mcp: MCPServer) -> list[str]:
         of scratch copies: nets_before and nets_after (counts), changed, and the lists created ({net, pins}: nets of
         new pins), merged ({nets, now, pins}: pins of several nets now on one), renamed ({net, now, pins}), extended
         ({net, added_pins}: an existing net that gained pins), split and removed (a refusal when they occur, as
-        before), truncated and scope. `nets.scope` is "project" when no parent sheet uses the edited sheet (the
-        tree below it is read); when a parent uses it, `scope "sheet"` and `scope_note` say so: the netlist is read
-        with the edited sheet as root, so cross-sheet joins through a parent sheet are not seen (a global label that
-        also sits on the parent, a hierarchical pin) and a join may show as a rename. Net names are kicad-cli's choice
+        before), truncated. The netlist is read with the edited sheet as root (`compared` says which sheets); unless it names a project netlist,
+        a join through any other sheet, such as a parent's global label or a hierarchical pin, is not seen and may show as a rename. Net names are kicad-cli's choice
         (a second label with another name on a net that already has one leaves the old name: no change is shown).
         Repeat the call without dry_run to write.
 
@@ -2919,7 +2953,7 @@ def build(mcp: MCPServer) -> list[str]:
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
                                                   label_justify=label_justify, old_label_uuids=before_labels, proven=proven, notice=notice,
                                                   stubs=label_stubs.SpecStubs(
-                                                      path, specs, stubs, lambda control: _netlist_census(path, control)) if stubs else None)
+                                                      path, specs, stubs, lambda control: _control_census(path, control)) if stubs else None)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
