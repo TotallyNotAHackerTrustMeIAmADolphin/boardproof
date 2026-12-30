@@ -74,7 +74,7 @@ The manager starts each run with its group and number; its branch is named by th
    > the two builds run. Commit `judge-<your session id>.json` and push it on a new branch
    > `ticket-815-judge-<1 or 2>` before you open `report_pack.json`; then commit and push
    > `report-<your session id>.json` there. Say on issue 815 that both are pushed (post only: read neither that
-   > issue nor others), and stop. Read no other branch.
+   > issue nor others), and wait: the manager may send you a third pack. Read no other branch.
 
 4. If a run's `score.json` has `faults_unknown`: `python evals/kit_815_key/judge.py --unknown-pack
    evals/kit_815_key/unknown_pack.json A1 ... C4`, commit and push it; each judge session then answers it as

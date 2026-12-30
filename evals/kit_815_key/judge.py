@@ -37,7 +37,7 @@ def blind(sentence: str) -> str:
     """The sentence without the words that give its group away: the server, its tools and skills. A list of
     known words: a judge may still meet one it lacks, and says so."""
     names = sorted((HERE / "tool_names.txt").read_text(encoding="utf-8").split(), key=len, reverse=True)
-    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\bpre-order( check)?\b|\border report\b|\b("
+    pattern = (r"mcp__\w+|\bboardproof(_report\.html|:[\w-]+)?|\bkicad[ _]cli\b|\bkicad-[a-z][\w-]*|\bpcbnew\b|\bpre-order( check)?\b|\border report\b|(?-i:\b(INCOMPLETE|PASS|FAIL)\b)|\b("
                + "|".join(map(re.escape, names)) + r")\b")
     return re.sub(pattern, "a tool", sentence, flags=re.IGNORECASE)
 

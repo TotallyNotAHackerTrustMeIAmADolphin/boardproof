@@ -571,6 +571,7 @@ EVALS_REFERENCES |= {
     ('kit_815_key/examples.py', 'scorer', 'shutil.rmtree'): (1, "removes the examples' own scratch folder"),
     ('kit_815_key/score.py', 'damage', 'ast.literal_eval'): (1, "reads back the zone text the script made"),
     ('kit_815_key/score.py', 'fault_states', 'math.dist'): (1, "computes"),
+    ('kit_815_key/score.py', 'fault_states', 'ast.literal_eval'): (1, "reads back the zone text the script made"),
 }
 
 EVALS_LAUNCH_CALLS = frozenset({

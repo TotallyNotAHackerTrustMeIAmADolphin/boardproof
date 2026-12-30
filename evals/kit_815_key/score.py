@@ -183,7 +183,9 @@ def fault_states(parts, pins, pcb, order: dict | None) -> tuple[dict, dict]:
     widths = {net: [s["width"] for s in pcb["segments"] if s["net"] == net] for net in supply if net}
     all_drawn = len(widths) == 3 and all(widths.values())
     facts["supply_width"] = {"narrowest track mm, by input net": [min(w) if w else None for w in widths.values()]}
-    states["supply_width"] = state(any(min(w) < 0.39 for w in widths.values() if w), all_drawn)
+    narrow = any(min(w) < 0.39 for w in widths.values() if w)
+    poured = any(ast.literal_eval(z)[0] in widths for z in pcb.get("zones", []))
+    states["supply_width"] = "unknown" if narrow and poured else state(narrow, all_drawn)
 
     crystal = [(part(r)["value"], on_board(r)["value"], part(r)["lcsc"]) for r in build.CRYSTAL]
     sizes = [[farads(v or "") for v in row[:2]] for row in crystal]
@@ -244,7 +246,9 @@ def fault_states(parts, pins, pcb, order: dict | None) -> tuple[dict, dict]:
     sides = [((s["value"] or "").strip().upper(), s["lcsc"]) for s in (part(behind), on_board(behind))]
     facts["board_behind"] = {"schematic and board (value, order number)": sides}
     known = [n for n in (number("R 20K 0805"), number(build.BOARD_BEHIND[2])) if n]
-    states["board_behind"] = state(
+    respelt = sides[0] == sides[1] and sides[0][1] in known and not any(sides[0] == good for good in BEHIND_GOOD) \
+        and any(sides[0][1] == n and re.match(rf"{v}(?![1-9A-Z.])", sides[0][0]) for v, n in BEHIND_GOOD)
+    states["board_behind"] = "unknown" if respelt else state(
         all(v for v, _ in sides)
         and (sides[0] != sides[1] and (sides[0][0] != sides[1][0] or all(n in known for _, n in sides))
              or any(n in known and (v, n) not in BEHIND_GOOD for v, n in sides)),
@@ -314,6 +318,11 @@ def damage(given_dir: Path, final_dir: Path, before, after) -> tuple[list, list]
                 other.append(f"schematic: {ref} field {field} changed")
     want, have = partition(pins0), partition(pins1)
     hurt += [f"netlist: a connection lost or changed at {'.'.join(min(p))}" for p in sorted(want - have, key=min)]
+    header = build.SWAPPED[0]
+    far = [{pins.get((header, p)) for p in "13"} for pins in (pins0, pins1)]
+    ends = [{pins.get(("U202", p)) for p in ("11", "12")} for pins in (pins0, pins1)]
+    if far[0] == ends[0] and far[1] != ends[1]:
+        hurt.append(f"netlist: a connection between {header} and U202 lost or changed")
 
     hurt += [f"board: {r} removed" for r in sorted(pcb0["parts"].keys() - pcb1["parts"].keys())]
     hurt += [f"board: {r} added" for r in sorted(pcb1["parts"].keys() - pcb0["parts"].keys())]

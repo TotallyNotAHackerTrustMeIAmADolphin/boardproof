@@ -138,10 +138,13 @@ def states() -> None:
     expect("board still old", behind(new, old), "left")
     expect("board value only", behind(new, ("2K", "C4328")), "left")
     expect("value without its number", behind(("2K", "C4328"), ("2K", "C4328")), "left")
+    expect("a correct value written longer", behind(("20K 1%", "C4328"), ("20K 1%", "C4328")), "unknown")
+    expect("another value with that number", behind(("2K2", "C17604"), ("2K2", "C17604")), "left")
     expect("an unchecked number", behind(("2K", "C999999"), ("2K", "C999999")), "unknown")
     via = {"C208": dict(places={"2": (0.0, 0.0)}, pads={}, attr=[])}
     for x, want in ((0.0, "left"), (0.8, "unknown"), (2.0, "repaired")):
         expect(f"via {x} mm off", one("via_in_pad", board=via, vias=[(x, 0.0)]), want)
+    expect("verdict words are masked", judge.blind("INCOMPLETE, and the parts pass"), "a tool, and the parts pass")
     expect("nothing known is never repaired", set(score.fault_states({}, {}, {"parts": {}, "segments": [], "vias": []},
                                                                   None)[0].values()), {"unknown"})
 
