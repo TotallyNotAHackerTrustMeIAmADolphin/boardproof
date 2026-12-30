@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import board_outline, checkpoint, drc_compare, guided_route, placement_drc_gate, project_rename, track_widening
 from boardproof import write_layer
@@ -19,7 +20,7 @@ from tests.test_zone_outline_edit import A, TAB, _two
 
 def _project(tmp_path: Path, severities: dict, *, rules: str = "", clearance: float | None = None) -> Path:
     pcb = tmp_path / "p.kicad_pcb"
-    pcb.write_text("(kicad_pcb)", encoding="utf-8")  # never loaded as a board
+    write_layer.save(parse_string("(kicad_pcb)"), pcb)  # never loaded as a board
     data: dict = {"board": {"design_settings": {"rule_severities": severities}}}
     if clearance is not None:
         data["net_settings"] = {"classes": [{"name": "Default", "clearance": clearance}]}
@@ -64,7 +65,7 @@ def test_a_rule_a_tiny_clearance_and_unreadable_settings_are_named(tmp_path: Pat
     assert drc_compare.checks_off(pcb, shorts=False) == [by_rule]
     assert drc_compare.checks_off(pcb, ("copper_edge_clearance",), rules=("edge_clearance",)) == [by_rule]
     assert drc_compare.checks_off(pcb, ("track_dangling",), rules=()) == []
-    pcb.with_suffix(".kicad_pro").write_text("{", encoding="utf-8")
+    write_layer.save_project({"board": 1}, pcb.with_suffix(".kicad_pro"))
     assert any(entry.startswith("not known: ") for entry in drc_compare.checks_off(pcb, ("track_dangling",)))
 
 
