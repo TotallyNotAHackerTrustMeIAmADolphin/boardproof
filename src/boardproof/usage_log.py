@@ -54,6 +54,8 @@ RESULT_WORDS = frozenset(
      "in_kicad_lists",
      # issue 545: score_part_rotations' top-level status; a fixed literal
      "scored",
+     # issue 810: the answer of export_manufacturing_package with check_report; fixed literals
+     "does_not_match",
      # issue 533: confirm_courtyard_rewrite wrote a revision whose copies are not proven fixed; a fixed literal
      "rewritten_copies_still_short",
      # issue 304: confirm_track_cleanup's success word; a fixed literal

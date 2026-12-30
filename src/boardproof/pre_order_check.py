@@ -34,6 +34,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
 import zipfile
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -912,6 +914,27 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
     return _judged(parts, export=export)
 
 
+def _collected(export: dict[str, Any]) -> dict[str, Any]:
+    """``collect`` over copies of the files ``export`` names, and only them."""
+    with tempfile.TemporaryDirectory(prefix="boardproof-exported-") as scratch:
+        for key in ("gerbers", "bom", "placement"):
+            if export.get(key):
+                shutil.copy2(export[key], Path(scratch) / Path(export[key]).name)
+        return collect(Path(scratch))
+
+
+def _just_written(pcb: Path, out: Path) -> dict[str, Any]:
+    """The order files of the export that runs this check were written from this board; other order files in the project
+    were compared with nothing."""
+    found = collect(pcb.parent, pcb.stem)
+    places = [p for p in sorted({*_order_file_places(found), *_undecided(found["other"])})
+              if not _inside(pcb.parent / p, out)]
+    if places or found["problems"]:
+        return _item("incomplete", ["files that are or may be order files were found in the project and were not compared "
+                                    f"with the board (for example {(places or found['problems'])[0]})"])
+    return _item("no_findings", ["the order files were written from this board in this call"])
+
+
 def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any], fresh: dict[str, Any], declared: str | None,
                        detail: bool, names: dict[str, str] | None = None) -> dict[str, Any]:
     if folder is None:
@@ -1024,19 +1047,31 @@ def run_pre_order_check(
     detail: bool = False,
     progress: Callable[[str], None] | None = None,
     also_short: bool = False,
+    exported: dict[str, Any] | None = None,
+    on_step: Callable[[str, Any], None] | None = None,
 ) -> dict[str, Any]:
     """Run every item once and return them with the worst state on top (see the module docstring). ``also_short`` (the MCP
     tool, with ``detail=True``): the result also holds, under ``_SHORT``, the items formatted with ``detail=False``. The
-    checks run once for both (``_once``); comparing the order files and reading file names happens once for each."""
+    checks run once for both (``_once``); comparing the order files and reading file names happens once for each.
+
+    ``exported`` (issue 810, the export's own checks, never a tool parameter): the answer of the export that has just written
+    the order files into ``output_dir``. They are the files checked, nothing is exported again, and the folder may be any.
+    ``on_step`` receives each finished check, by item name, and the gate's result as ``graded``."""
     from boardproof.toolsets import manufacturing
 
     pcb, out = Path(pcb_path), Path(output_dir)
     root = Path(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
-    problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling, order_file_names)
+    problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling, order_file_names) if exported is None else (
+        None if pcb.is_file() else f"file not found: {pcb}")
     if problem:
         return {"status": "refused", "reason": problem, "written": False}
     declared = not_applicable or {}
     before = _snapshot(pcb, root)
+
+    def step(name: str, value: Any) -> Any:
+        if on_step is not None:
+            on_step(name, value)
+        return value
 
     graded: dict[str, Any] = {}
 
@@ -1048,6 +1083,8 @@ def run_pre_order_check(
     record = _RAN.set({} if also_short else None)
     try:
         board_gate = _guarded(lambda: grade(detail))  # first: a change during it is caught by what is read after it
+        step("graded", graded)
+        step("board_gate", board_gate)
         export: dict[str, Any] = {}
 
         def build() -> dict[str, Any]:
@@ -1057,8 +1094,12 @@ def run_pre_order_check(
                 position_offsets=position_offsets, subtract_soldermask=subtract_soldermask))
             return _order_files(export, collect(out))
 
-        order_files = _guarded(build)
-        fresh = collect(out)
+        def take() -> dict[str, Any]:  # the files of the export that called, and no other file of its folder
+            export.update(exported or {})
+            return _order_files(export, _collected(export))
+
+        order_files = step("order_files", _guarded(build if exported is None else take))
+        fresh = collect(out) if exported is None else _collected(export)
 
         # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
         # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
@@ -1078,16 +1119,17 @@ def run_pre_order_check(
         def build_items(detail: bool, gate_item: dict[str, Any]) -> dict[str, Any]:
             return {
                 "board_gate": gate_item,
-                "schematic_check": _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board))),
-                "vias_in_pads": _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board)),
-                "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
-                "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
-                "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
-                "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
-                "revision_marking": _guarded(lambda: revision(detail)),
+                "schematic_check": step("schematic_check", _guarded(lambda: _schematic_check(root, declared.get("schematic_check"), detail, (pcb, board)))),
+                "vias_in_pads": step("vias_in_pads", _guarded(lambda: _vias_in_pads(pcb, manufacturer, choice, detail, board))),
+                "bom_fields": step("bom_fields", _guarded(lambda: _bom_fields(pcb, root, export, detail, board))),
+                "silkscreen_minimums": step("silkscreen_minimums", _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board))),
+                "decoupling_distance": step("decoupling_distance", _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board))),
+                "copper_to_edge": step("copper_to_edge", _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board))),
+                "revision_marking": step("revision_marking", _guarded(lambda: revision(detail))),
                 "order_files": order_files,
-                "order_files_match": _guarded(lambda: _order_files_match(
-                    order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)),
+                "order_files_match": step("order_files_match", _guarded(lambda: _order_files_match(
+                    order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)
+                    if exported is None else _just_written(pcb, out))),
             }
 
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}

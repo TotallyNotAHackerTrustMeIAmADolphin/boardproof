@@ -31,6 +31,8 @@ NOTE = ("This report is for the owner of the board, not for the assistant: tell 
         "a double click.")
 NOTHING_CHECKED = ("Nothing was checked: these order files were written without any check of the board. Ask your assistant to "
                    "run the checks before an order and open the report that this run writes.")
+SWITCHED_OFF = ("Nothing was checked: the checks were switched off for this export by the call that wrote the files. Ask your "
+                "assistant to run the checks before an order and open the report that this run writes.")
 NO_GO_AHEAD = "An empty or short list is no go-ahead for an order."
 _FINGERPRINT = re.compile(r'<script type="application/json" id="boardproof-fingerprint">(.*?)</script>', re.DOTALL)
 _SIDES = (("Top side", "F.Cu,F.SilkS,Edge.Cuts", False), ("Bottom side, seen from below", "B.Cu,B.SilkS,Edge.Cuts", True))
@@ -119,6 +121,7 @@ class Content:
     not_checked: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)  # what went wrong while the order files were made
     notices: list[str] = field(default_factory=list)
+    first: str | None = None  # the first line, where the standard one would not be true
 
 
 _VERDICTS = {
@@ -144,7 +147,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
            'img{max-width:100%;height:auto;border:1px solid #999}td,th{text-align:left;padding:.2em .6em;vertical-align:top}'
            'code{word-break:break-all}.full{color:#444;font-size:.9em}</style>',
            '</head>', '<body>']
-    first = NOTHING_CHECKED if not checked else "Read every point below before you order this board."
+    first = content.first or (NOTHING_CHECKED if not checked else "Read every point below before you order this board.")
     out.append(f'<p class="first">{e(first)}</p>')
     out.append(f'<h1>{e(name)}</h1>')
     if facts is None:

@@ -52,7 +52,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
+from boardproof import export_checks, fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -198,12 +198,14 @@ def _export_manufacturing_package(
     position_offsets: dict[str, _Offset] | None = None,
     subtract_soldermask: Annotated[bool, Field(strict=True)] = False,
     check_report: Annotated[bool, Field(strict=True)] = False,
+    run_checks: Annotated[bool, Field(strict=True)] = True,
 ) -> dict[str, Any]:
-    """The MCP tool ``export_manufacturing_package``: the export, then the owner's report beside the files, which says that
-    nothing was checked (issue 810). ``check_report``: write nothing, compare the report that is there with the files."""
+    """The MCP tool ``export_manufacturing_package``: the export, then the checks before an order on these files and the
+    owner's report beside them (issue 810). A finding neither stops the export nor changes its status. ``run_checks=False``:
+    no check. ``check_report``: write nothing, compare the report that is there with the files."""
     given = {"schematic_path": schematic_path, "lcsc_overrides": lcsc_overrides, "rotation_corrections": rotation_corrections,
              "position_offsets": position_offsets, "subtract_soldermask": subtract_soldermask or None,
-             "manufacturer": None if manufacturer == "jlcpcb" else manufacturer}
+             "manufacturer": None if manufacturer == "jlcpcb" else manufacturer, "run_checks": None if run_checks else False}
     if check_report:
         if extra := sorted(k for k, v in given.items() if v is not None):
             return {"status": "refused", "reason": f"check_report writes no file, so it takes no {', '.join(extra)}"}
@@ -214,9 +216,23 @@ def _export_manufacturing_package(
         rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask)
     if "gerbers" not in result:  # refused or failed: there are no order files to describe
         return {**result, "report": None, "report_note": "No report was written."}
-    content = order_report.Content(problems=[*result.get("errors", []), *result.get("warnings", [])])
+    content = order_report.Content(problems=[*result.get("errors", []), *result.get("warnings", [])],
+                                   first=None if run_checks else order_report.SWITCHED_OFF)
+    said: dict[str, Any] = {}
+    if run_checks:
+        checked = export_checks.run(pcb_path, output_dir, result, manufacturer=manufacturer, schematic_path=schematic_path)
+        content.verdict, content.entries, content.full = checked.verdict, checked.entries, checked.full
+        content.not_checked = [_said_not_checked(t) for t in checked.not_checked]
+        said[owner_report.KEY] = {"note": owner_report.NOTE, "count": len(checked.entries), "entries": checked.entries}
+        if checked.stopped:
+            content.first = owner_report.plain(
+                f"The checks did not finish: {checked.stopped}. Finished: {', '.join(checked.finished) or 'none'}. Not finished: "
+                f"{', '.join(checked.unfinished)}. Ask your assistant to run the checks before an order, which have no such "
+                "limit, and open the report that this run writes.")
+            said["checks_not_finished"] = content.first
     files = [result[key] for key in ("gerbers", "bom", "placement") if result.get(key)]
     written = _report(pcb_path, output_dir, board_sha, files, content, [schematic_path])
+    result = {**result, **said}
     if written["report"] is None:
         return {**result, **written, "status": "partial", "errors": [*result.get("errors", []), written["report_note"]]}
     return {**result, **written}
@@ -499,9 +515,12 @@ def build(mcp: MCPServer) -> list[str]:
             "position lists every part not at KiCad's position, and unused keys. An ambiguous key of either table writes no CPL. "
             "subtract_soldermask=true cuts the silkscreen where the solder mask is open; the result names the setting. "
             + kicad_cli.PRL_SENTENCE + " "
-            "It writes boardproof_report.html beside the files, a page for the owner: it says that nothing was checked "
-            "(run_pre_order_check writes the report with the findings); report names it: tell the owner to open it. "
-            "check_report=true writes nothing and says whether that page is for this board file and these order files: "
+            "After the files it runs the checks of run_pre_order_check on them and on the board (tell_the_owner in the answer: "
+            "pass on every entry; no finding stops the export or changes its status) and writes boardproof_report.html beside "
+            "the files, a page for the owner: report names it: tell the owner to open it. The checks end after 5 minutes; "
+            "then checks_not_finished says which did not run, and run_pre_order_check runs them all. run_checks=false skips "
+            "them, and the page says that nothing was checked. "
+            "check_report=true takes no other option, leaves the folder as it is and says whether that page is for this board file and these order files: "
             "matches, does_not_match or incomplete, by file name; matches is no statement about the board. "
             "Never call this once per output format. It refuses a board whose stored zone "
             "fill a fresh refill does not confirm; it checks nothing else: the "

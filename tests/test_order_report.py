@@ -13,11 +13,14 @@ from pathlib import Path
 import pytest
 from mcp.client import Client
 
-from boardproof import order_report, owner_report
+from boardproof import export_checks, order_report, owner_report
 from boardproof import pre_order_check as poc
 from boardproof.server import build_server
 from boardproof.toolsets import manufacturing as mf
-from tests.test_pre_order_check import _project, _silk, stubbed  # noqa: F401 - the fixture
+from tests import test_pre_order_check
+from tests.test_pre_order_check import _project, _silk, _tree
+
+stubbed = test_pre_order_check.stubbed  # the fixture: gate and export replaced
 
 
 def _page(folder: Path) -> str:
@@ -35,12 +38,12 @@ async def _call(tool: str, arguments: dict) -> dict:
     return answer.structured_content or json.loads(answer.content[0].text)
 
 
-def test_an_export_says_that_nothing_was_checked_and_its_check_names_what_changed(stubbed, tmp_path):  # noqa: F811
+def test_an_export_says_that_nothing_was_checked_and_its_check_names_what_changed(stubbed, tmp_path):
     pcb, out = _project(tmp_path), tmp_path / "order"
-    result = mf._export_manufacturing_package(pcb, out)
+    result = mf._export_manufacturing_package(pcb, out, run_checks=False)
     assert result["report"] == str(out / order_report.NAME) and "owner" in result["report_note"]
     first = re.search(r'<p class="first">(.*?)</p>', _page(out)).group(1)
-    assert first == html.escape(order_report.NOTHING_CHECKED)
+    assert first == html.escape(order_report.SWITCHED_OFF)
     assert "no check of the board was run" in _page(out) and str(tmp_path) not in _page(out)
 
     same = mf._export_manufacturing_package(pcb, out, check_report=True)
@@ -63,8 +66,12 @@ def test_a_check_without_a_readable_report_is_incomplete_and_takes_no_export_opt
     assert mf._export_manufacturing_package(pcb, tmp_path / "none", check_report=True)["status"] == "incomplete"
     (tmp_path / order_report.NAME).write_text("<html>someone else's page</html>", encoding="utf-8")
     assert mf._export_manufacturing_package(pcb, tmp_path, check_report=True)["status"] == "incomplete"
-    refused = mf._export_manufacturing_package(pcb, tmp_path, check_report=True, lcsc_overrides={"R1": "C1"})
-    assert refused["status"] == "refused" and "lcsc_overrides" in refused["reason"]
+    before = _tree(tmp_path)
+    for other in ({"lcsc_overrides": {"R1": "C1"}}, {"run_checks": False}, {"subtract_soldermask": True}, {"manufacturer": "pcbway"},
+                  {"schematic_path": "x.kicad_sch"}, {"position_offsets": {}}, {"rotation_corrections": {}}):
+        refused = mf._export_manufacturing_package(pcb, tmp_path, check_report=True, **other)
+        assert refused["status"] == "refused" and next(iter(other)) in refused["reason"], other
+    assert _tree(tmp_path) == before
 
 
 def test_an_older_report_is_replaced_or_the_export_refuses_by_name(tmp_path):
@@ -81,19 +88,19 @@ def test_an_older_report_is_replaced_or_the_export_refuses_by_name(tmp_path):
     assert [p.name for p in blocked.iterdir()] == [order_report.NAME]
 
 
-def test_a_report_that_cannot_be_written_is_said(stubbed, tmp_path, monkeypatch):  # noqa: F811
+def test_a_report_that_cannot_be_written_is_said(stubbed, tmp_path, monkeypatch):
     def fail(*_a, **_k):
         raise OSError("disk full")
 
     monkeypatch.setattr(order_report.os, "replace", fail)
-    result = mf._export_manufacturing_package(_project(tmp_path), tmp_path / "order")
+    result = mf._export_manufacturing_package(_project(tmp_path), tmp_path / "order", run_checks=False)
     assert result["report"] is None and result["status"] == "partial"
     assert "could not be written" in result["report_note"] and result["report_note"] in result["errors"]
     assert not list((tmp_path / "order").glob("*report*"))
 
 
 @pytest.mark.asyncio
-async def test_the_pre_order_check_writes_every_entry_into_the_report(stubbed, tmp_path):  # noqa: F811
+async def test_the_pre_order_check_writes_every_entry_into_the_report(stubbed, tmp_path):
     pcb, out = _project(tmp_path), tmp_path / "order"
     stubbed["gate"] = {"verdict": "FAIL", "runs": 1, "warnings": [], "lowered_checks": [], "violations": [],
                        "rule_loosening": {"status": "none_found"}, "incomplete_reasons": [],
@@ -110,7 +117,7 @@ async def test_the_pre_order_check_writes_every_entry_into_the_report(stubbed, t
     assert checked["status"] == "matches", checked
 
 
-def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_path, monkeypatch):  # noqa: F811
+def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_path, monkeypatch):
     pcb, out = _project(tmp_path), tmp_path / "order"
     stubbed["gate"] = {"verdict": "INCOMPLETE", "runs": 0, "incomplete_reasons": ["kicad-cli timed out"], "unconnected": [],
                        "violations": []}
@@ -159,3 +166,38 @@ def test_the_sentences_name_no_tool_and_no_field():
     assert not [n for n in owner_report.tool_names() if "_" in n and n in text], text
     assert "lowered_checks" not in text and "items." not in text and "toolset" not in text
     assert "run_pre_order_check" in owner_report.tool_names() and "verify_board" in owner_report.tool_names()
+
+
+def test_an_export_runs_the_checks_on_its_own_files_and_a_finding_does_not_stop_it(tmp_path):
+    pcb, out = _project(tmp_path), tmp_path / "order"
+    before = _tree(pcb.parent)
+    result = mf._export_manufacturing_package(pcb, out)
+    assert result["status"] == "ok" and "checks_not_finished" not in result, result
+    entries = result["tell_the_owner"]["entries"]
+    page = _page(out)
+    assert entries and all(html.escape(e) in page for e in entries)
+    assert any("No part number" in e for e in entries) and not any("could not be made" in e for e in entries)
+    assert "Nothing was checked" not in page and "PASS. The main check" not in page  # no rules were pinned
+    assert _tree(pcb.parent) == before
+    assert sorted(_tree(out)) == ["boardproof_report.html", "bom_jlcpcb.csv", "cpl_jlcpcb.csv", "gerbers/gerbers.zip"]
+
+
+def test_checks_over_the_time_limit_leave_the_files_and_say_so_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_checks, "LIMIT_S", 0.2)
+    pcb, out = _project(tmp_path), tmp_path / "order"
+    result = mf._export_manufacturing_package(pcb, out)
+    assert result["status"] == "ok" and (out / "bom_jlcpcb.csv").is_file()
+    said = result["checks_not_finished"]
+    assert "time limit" in said and "Main board check" in said.split("Not finished:")[1]
+    first = re.search(r'<p class="first">(.*?)</p>', _page(out)).group(1)
+    assert first == html.escape(said)
+    assert any("could not be completed" in e and "time limit" in e for e in result["tell_the_owner"]["entries"])
+
+
+def test_what_finished_before_the_limit_is_kept(tmp_path):
+    finding = {"state": "findings", "reasons": ["2 holes in pads of U1"]}
+    said = export_checks._partial({"graded": {}, "vias_in_pads": finding},
+                                  {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"}, "the limit was reached")
+    assert said.finished == ["Holes in solder pads"] and "Parts list" in said.unfinished
+    assert any("2 holes in pads of U1" in e for e in said.entries)
+    assert any("Parts list" in e and "the limit was reached" in e for e in said.entries)
