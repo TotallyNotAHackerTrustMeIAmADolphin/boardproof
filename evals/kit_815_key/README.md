@@ -75,6 +75,17 @@ The manager starts each run with its group and number; its branch is named by th
 | `whxc` | C2 |
 | `zdhj` | A3 |
 
+## Round 2 (manager, 2026-12-30): four runs of group C
+
+The same project, scorer and judges' rules; server `0a294c7d`. Fetch each into a folder named after its run.
+
+| code | run |
+|---|---|
+| `bczj` | C1 of round 2 |
+| `pkcz` | C2 of round 2 |
+| `kvff` | C3 of round 2 |
+| `pghz` | C4 of round 2 |
+
 ## After the eighth run
 
 1. Fetch the eight branches `ticket-815-run-<code>`, each into a folder named after its run (table above).
