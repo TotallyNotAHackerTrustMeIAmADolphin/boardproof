@@ -5,7 +5,7 @@ from a ``kicad_tools`` convenience property; coordinates are the stored page fra
 each routing or editing step, before the full DRC; it is not a DRC and not a ``verify_board`` verdict.
 
 * ``short``: copper of two nets touches or overlaps (gap 0) on a shared copper layer.
-* ``clearance``: the copper gap is above 0 and below the pair's clearance as KiCad applies it (``_limits_reader``, ``pair_clearance``), by
+* ``clearance``: the copper gap is above 0 and below the pair's clearance as KiCad applies it (``_limits_reader``, ``diff_pair``), by
   more than the 0.0005 mm KiCad's DRC allows.
 * ``clearance_within_curve_error``: the same, short by no more than KiCad's error for curves (``copper_edge``).
 
@@ -21,7 +21,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, output_detail, pair_clearance, raw_geometry, rule_files, write_layer
+from boardproof import board_rules, diff_pair, output_detail, raw_geometry, rule_files, write_layer
 from boardproof.edge_loops import point_segment_distance, shape_distance
 from boardproof.track_jogs import _box, _clearance_reader, _error, _fmt, _Grid, _pad_distance, _pt
 
@@ -48,21 +48,26 @@ NOT_CHECKED = [
 def _limits_reader(pcb: Path, root: Any) -> Any:
     """``limits(net_a, net_b) -> (low, high, why)``: the clearance KiCad applies lies in ``low``..``high``, the two equal
     where it is decided; ``(None, None, why)`` where it is not resolved at all. A custom rule comes first (not evaluated
-    here: not resolved); else the classes and the board minimum, the pair rule included (``pair_clearance.limits``)."""
+    here: not resolved); else the classes and the board minimum, the pair rule included (``diff_pair``)."""
     if any(not c.is_atom and c.name == "net_class" for c in root.children):
         said = "the board file carries its own net class, which KiCad applies in place of the project's"
         return lambda _a, _b: (None, None, said)
     required = _clearance_reader(pcb)
     data, _why = rule_files.load_clearances(pcb.with_suffix(".kicad_pro"))
 
+    def side(net: str) -> tuple[float, float | None, bool]:
+        names = [*board_rules._netclass_chain(data, net), "Default"]
+        return (board_rules._net_value(data, net, "clearance")[0], board_rules._net_value(data, net, "diff_pair_gap")[0],
+                any((board_rules._class_by_name(data, n) or {}).get("tuning_profile") for n in names))
+
     @functools.cache
     def limits(a: str, b: str) -> tuple[float | None, float | None, str | None]:
         need, why = required(a, b)
-        if need is None or data is None or not pair_clearance.is_pair(a, b):
+        if need is None or data is None or not diff_pair.coupled(a, b):
             return need, need, why
         floor = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
-        low, high = pair_clearance.limits(a, b, pair_clearance.net_values(data, a), pair_clearance.net_values(data, b), floor)
-        return low, high, None
+        paired = diff_pair.clearance(*side(a), *side(b), floor)
+        return (need, need, None) if paired is None else (*paired, None)
 
     return limits
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import copper_shorts, kicad_cli, pair_clearance, write_layer
+from boardproof import copper_shorts, diff_pair, kicad_cli, write_layer
 from tests.test_track_jogs import arc, board, seg, via
 
 RUNG1 = Path(__file__).resolve().parent / "fixtures" / "uw" / "r1krt" / "out" / "rung1_usbc_attiny1616.kicad_pcb"  # routed
@@ -325,13 +325,11 @@ def test_kicad_reports_the_same_pairs_at_the_same_gaps(tmp_path: Path) -> None:
 
 
 def test_the_pair_rule_stands_on_its_own() -> None:
-    values = pair_clearance.NetValues
-    plain, pair, other = values(0.2), values(0.2, 0.1), values(0.4, 0.15)
-    assert pair_clearance.limits("A_P", "A_N", pair, pair, 0.0) == (0.1, 0.1)
-    assert pair_clearance.limits("A_P", "C", pair, other, 0.0) == (0.4, 0.4)
-    assert pair_clearance.limits("A_P", "A_N", plain, other, 0.0) == (0.15, 0.15)
-    assert pair_clearance.limits("A_P", "A_N", pair, other, 0.12) == (0.12, 0.15)
-    assert pair_clearance.limits("A_P", "A_N", plain, values(0.2, 0.1, True), 0.05) == (0.05, 0.2)
-    assert pair_clearance.limits("A_P", "A_N", plain, values(None, 0.1), 0.0) == (None, None)
-    project = {"net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "diff_pair_gap": 0.1}]}}
-    assert pair_clearance.net_values(project, "A_P") == values(0.2, 0.1, False)
+    assert diff_pair.coupled("A_P1", "A_N1") and diff_pair.coupled("D-", "D+")
+    assert not diff_pair.coupled("A_P", "B_N") and not diff_pair.coupled("a_p", "a_n") and not diff_pair.coupled("", "")
+    plain, pair, other = (0.2, None, False), (0.2, 0.1, False), (0.4, 0.15, False)
+    assert diff_pair.clearance(*pair, *pair, 0.0) == (0.1, 0.1)
+    assert diff_pair.clearance(*plain, *other, 0.0) == (0.15, 0.15)
+    assert diff_pair.clearance(*pair, *other, 0.12) == (0.12, 0.15)
+    assert diff_pair.clearance(*plain, *plain, 0.0) is None
+    assert diff_pair.clearance(*plain, 0.2, 0.1, True, 0.05) == (0.05, 0.2)
