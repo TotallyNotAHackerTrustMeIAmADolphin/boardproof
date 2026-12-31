@@ -286,7 +286,8 @@ def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_sold
     preset = MANUFACTURER_PRESETS.get(fab_family)
     config = replace(preset.config if preset else GerberConfig(), subtract_soldermask=subtract_soldermask)
     # Audit 860: the exporter zips every file of the folder it writes to and then deletes them, so it gets an empty
-    # folder of its own.
+    # folder of its own; and an earlier package must not stay beside newer files when this export fails.
+    (folder / config.zip_name).unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".boardproof-gerbers-", dir=folder.parent) as scratch:
         made = GerberExporter(pcb_path).export(config, Path(scratch))

@@ -26,3 +26,18 @@ def test_files_already_in_the_gerber_folder_are_neither_zipped_nor_deleted(tmp_p
     assert sorted(p.name for p in folder.iterdir()) == sorted([*FOREIGN, "gerbers.zip"])
     [warning] = [w for w in result["warnings"] if "not part of this package" in w]
     assert all(name in warning for name in FOREIGN)
+
+
+def test_a_failed_gerber_export_leaves_no_earlier_package_behind(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    first = mf.export_manufacturing_package(pcb, tmp_path / "out")
+    assert Path(first["gerbers"]).is_file()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no drill file")
+
+    monkeypatch.setattr(GerberExporter, "export", broken)
+    result = mf.export_manufacturing_package(pcb, tmp_path / "out")
+    assert result["status"] == "partial" and result["gerbers"] is None
+    assert not Path(first["gerbers"]).exists()
+    assert list((tmp_path / "out" / "gerbers").iterdir()) == []
