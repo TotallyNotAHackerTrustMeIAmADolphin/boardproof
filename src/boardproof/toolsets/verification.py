@@ -2585,7 +2585,8 @@ def build(mcp: MCPServer) -> list[str]:
         the project's smaller max_error). required_mm: for the two nets of a differential pair (names ending +/- or P/N)
         the pair gap of a net class where it is below that class's clearance, else the larger of the two class
         clearances; never below the board minimum. Where two pair gaps differ or a class has a tuning profile, items
-        between the possible values are listed in not_decided (between_mm), and the result is incomplete. A custom
+        between the possible values are listed in not_decided (between_mm), and the result is incomplete; below both,
+        required_mm is the lower value and the kind is judged against the higher one. A custom
         clearance rule, or a net class stored in the board file, is not evaluated: only shorts are listed, incomplete. A
         pad under a local (clearance) on itself or its footprint gets no clearance finding, only shorts, and makes the
         result incomplete. Each finding: a and b (kind, net, uuid, raw-token position; a pad's ref), layer,

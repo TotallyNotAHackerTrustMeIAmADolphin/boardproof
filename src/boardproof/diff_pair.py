@@ -1,6 +1,6 @@
-"""KiCad's clearance rule inside a differential pair (ticket 890), measured with kicad-cli 10.0.9. Custom rules of a
-``.kicad_dru`` come before it and are not looked at here, and neither is a local clearance of a pad or footprint: the
-caller has to deal with both.
+"""KiCad's clearance rule inside a differential pair (ticket 890), measured with kicad-cli 10.0.9. Not looked at here,
+so the caller has to deal with them: custom rules of a ``.kicad_dru``, a net class stored in the board file (it replaces
+the project's) and a local clearance of a pad or footprint.
 """
 
 from __future__ import annotations

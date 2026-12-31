@@ -8,6 +8,7 @@ at (149.5, 85.5), D1.1 GND at (154.73, 87.5), D1.2 LED_ANODE at (157.27, 87.5). 
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import time
 from pathlib import Path
@@ -211,7 +212,8 @@ def _named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, st
     return find(pcb)
 
 
-def _project(pcb: Path, classes: dict | None = None, patterns: dict | None = None, min_clearance: float | None = None) -> None:
+def _project(pcb: Path, classes: dict | None = None, patterns: dict | None = None, min_clearance: float | None = None,
+             max_error: float | None = None) -> None:
     pro = pcb.with_suffix(".kicad_pro")
     data = json.loads(pro.read_text())
     listed = data["net_settings"]["classes"]
@@ -226,6 +228,8 @@ def _project(pcb: Path, classes: dict | None = None, patterns: dict | None = Non
     data["net_settings"]["netclass_patterns"] = [{"netclass": c, "pattern": p} for p, c in (patterns or {}).items()]
     if min_clearance is not None:
         data["board"]["design_settings"]["rules"]["min_clearance"] = min_clearance
+    if max_error is not None:
+        data["board"]["design_settings"]["rules"]["max_error"] = max_error
     write_layer.save_project(data, pro)
 
 
@@ -333,3 +337,42 @@ def test_the_pair_rule_stands_on_its_own() -> None:
     assert diff_pair.clearance(*pair, *other, 0.12) == (0.12, 0.15)
     assert diff_pair.clearance(*plain, *plain, 0.0) is None
     assert diff_pair.clearance(*plain, 0.2, 0.1, True, 0.05) == (0.05, 0.2)
+    assert diff_pair.clearance(0.2, -0.1, False, *plain, 0.0) == (0.0, 0.2)
+
+
+def test_the_chord_of_an_arc_does_not_hide_a_shortfall(tmp_path: Path) -> None:
+    """A via outside an arc, over the middle of a chord: the arc is 0.00055 mm short, its chord only 0.00045."""
+    radius, centre = 10.0, (170.0, 90.0)
+
+    def on(angle: float, r: float) -> tuple[float, float]:
+        return round(centre[0] + r * math.cos(angle), 6), round(centre[1] + r * math.sin(angle), 6)
+
+    ends = on(math.pi, radius), on(1.5 * math.pi, radius), on(2 * math.pi, radius)
+    points = copper_shorts._arc_points(*ends)
+    (ax, ay), (bx, by) = points[len(points) // 4], points[len(points) // 4 + 1]
+    angle = math.atan2((ay + by) / 2 - centre[1], (ax + bx) / 2 - centre[0])
+    chord = radius - math.dist(((ax + bx) / 2, (ay + by) / 2), centre)
+    assert chord > 0.00006  # else the case shows nothing
+    at = on(angle, radius + 0.125 + 0.3 + 0.2 - 0.00055)
+    report = find(board(tmp_path, arc(*ends), via(*at, net=3)))
+    assert _kinds(report) == [("clearance_within_curve_error", 0.2)], report
+
+
+def test_between_two_pair_gaps_the_kind_is_judged_against_the_larger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report = _named(tmp_path, monkeypatch, ("A_P", "A_N"), 0.097, classes={"X": {}, "Y": {"diff_pair_gap": 0.15}},
+                    patterns={"A_P": "X", "A_N": "Y"})
+    assert _kinds(report) == [("clearance", 0.1)], report
+
+
+def test_a_tuning_profile_of_a_class_that_is_not_default_leaves_the_pair_open(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report = _named(tmp_path, monkeypatch, ("A_P", "A_N"), 0.15, classes={"X": {"tuning_profile": "usb"}}, patterns={"A_P": "X"})
+    assert report["status"] == "incomplete" and report["not_decided_count"] == 1, report
+
+
+def test_a_smaller_error_for_curves_of_the_project_narrows_the_small_kind(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(160, 80, 170, 80), seg(160, 80.447, 170, 80.447, net=3))  # 0.003 mm short
+    assert _kinds(find(pcb)) == [("clearance_within_curve_error", 0.2)]
+    _project(pcb, max_error=0.001)
+    report = find(pcb)
+    assert _kinds(report) == [("clearance", 0.2)] and report["parameters"]["curve_error_mm"] == 0.001, report
