@@ -227,3 +227,101 @@ def further_top_sheets(sheet: Path) -> list[Path]:
         raise ValueError(f"{project.name} names the top-level sheet {other[0].name}, which is a link or not a file, so it is not "
                          "known what KiCad reads for it")
     return further
+
+
+class Holders(NamedTuple):
+    """Which projects hold a sheet below a further top-level sheet (issue 844). ``held``: (project file, top-level
+    sheet). ``unknown``: why it is not known for a project of the sheet itself. ``notes``: the same for a project file
+    further up whose tree does not hold the sheet, which says nothing about it."""
+
+    held: tuple[tuple[Path, Path], ...] = ()
+    unknown: tuple[tuple[Path, str], ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+MAX_FOLDERS_UP = 12
+
+
+def further_holders(sheet: str | Path, walked: dict[Path, Any] | None = None) -> Holders:
+    """THE question of every tool that writes (issue 844): is ``sheet`` below a top-level sheet other than a project's
+    own, so that a call given it does not see the whole project? Every project file in its folder and up to
+    ``MAX_FOLDERS_UP`` above is asked. One that lists fewer than two sheets has one top-level sheet and is not walked.
+    ``walked``: this call's memo (top-level sheet -> its tree)."""
+    given = Path(os.path.abspath(sheet))
+    here = given.resolve()
+    folders = dict.fromkeys(f for start in (given.parent, here.parent) for f in (start, *list(start.parents)[:MAX_FOLDERS_UP]))
+    memo = {} if walked is None else walked
+    held: list[tuple[Path, Path]] = []
+    unknown: list[tuple[Path, str]] = []
+    notes: list[str] = []
+    for folder in folders:
+        for project in sorted(folder.glob("*.kicad_pro")):
+            why = _ask_project(project, here, memo, held)
+            if why is None:
+                continue
+            if project.parent.resolve() == here.parent or _holds(project.with_suffix(".kicad_sch"), here, memo):
+                unknown.append((project, why))
+            else:
+                notes.append(f"{project}: {why}")
+    return Holders(tuple(held), tuple(unknown), tuple(notes))
+
+
+def _walked(top: Path, memo: dict[Path, Any]) -> sheet_tree.SheetTree:
+    if top not in memo:
+        memo[top] = sheet_tree.walk(top)
+    return memo[top]
+
+
+def _holds(top: Path, here: Path, memo: dict[Path, Any]) -> bool:
+    try:
+        return top.is_file() and here in {f.resolve() for f in _walked(top, memo).files}
+    except Exception:  # noqa: BLE001 - a tree that does not read holds nothing that is shown
+        return False
+
+
+def _ask_project(project: Path, here: Path, memo: dict[Path, Any], held: list[tuple[Path, Path]]) -> str | None:
+    """Add to ``held`` the further top-level sheets of ``project`` that hold ``here``; why it is not known, or None."""
+    root = project.with_suffix(".kicad_sch")
+    try:
+        data = project.read_bytes()
+        if not data.strip():  # an empty file lists nothing
+            return None
+        listed = (json.loads(data).get("schematic") or {}).get("top_level_sheets") or []
+        if len({str(entry["filename"]) for entry in listed}) < 2:
+            return None
+        tops = further_top_sheets(root)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"it cannot be read as a list of top-level sheets ({exc})"
+    why = None
+    for top in tops:
+        try:
+            if not os.path.lexists(top):  # holds nothing
+                continue
+            if top.resolve() == here:
+                held.append((project, top))
+                continue
+            tree = _walked(top, memo)
+            if here in {f.resolve() for f in tree.files}:
+                held.append((project, top))
+            elif unread := [p for p in tree.problems if p not in {f[0] for f in tree.fileless}]:
+                why = f"its top-level sheet {top.name} is not read whole: " + "; ".join(unread)
+        except Exception as exc:  # noqa: BLE001 - what cannot be checked is not proven
+            why = f"its top-level sheet {top.name} could not be read ({type(exc).__name__}: {exc})"
+    return why
+
+
+def beyond_root(root: Path, walked: sheet_tree.SheetTree | None = None) -> tuple[list[dict], str]:
+    """The placed symbols that only the further top-level sheets of ``root``'s project hold, and why they are not known
+    ("" when they are). A writer that gives or accepts a reference must not take the root's tree for the project
+    (issue 844). A project with one top-level sheet: nothing, and nothing is walked."""
+    try:
+        if not further_top_sheets(root):
+            return [], ""
+    except ValueError as exc:
+        return [], str(exc)
+    tree = walked if walked is not None else sheet_tree.walk(root)
+    project = read_project(tree)
+    if project.not_read:
+        return [], project.unread_reason
+    own = {(r["path"], r["uuid"]) for r in sheet_tree.placed_instances(tree)}
+    return [r for r in sheet_tree.placed_instances(project.tree) if (r["path"], r["uuid"]) not in own], ""

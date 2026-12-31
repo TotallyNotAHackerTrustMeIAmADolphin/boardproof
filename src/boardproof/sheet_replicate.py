@@ -77,6 +77,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
+from boardproof import whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_COPIES = 100
@@ -340,7 +341,10 @@ def _plan_references(root: SExp, tree: sheet_tree.SheetTree, path: Path, group: 
                 "replicate_group copies whole parts only; nothing was written")
     highest: dict[str, int] = {}
     existing: set[str] = set()
-    for rec in sheet_tree.placed_instances(tree):
+    beyond, unread = whole_sheets.beyond_root(tree.root, tree)  # issue 844: a number is free project-wide
+    if unread:
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
+    for rec in [*sheet_tree.placed_instances(tree), *beyond]:
         existing.add(rec["ref"])
         match = _NUMBERED.match(rec["ref"])
         if match and match.group(1) and "?" not in rec["ref"]:

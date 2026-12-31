@@ -63,6 +63,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import board_rules, dru, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
+from boardproof import whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
@@ -1236,6 +1237,12 @@ def rename_ref(sch_path: str, renames: list[dict], root_sch: str | None = None, 
         holders: dict[str, list[dict]] = {}
         for rec in records:
             holders.setdefault(rec["ref"], []).append(rec)
+        beyond, unread = whole_sheets.beyond_root(tree.root, tree)  # issue 844: a reference is taken project-wide
+        if unread:
+            raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
+        further: dict[str, list[dict]] = {}
+        for rec in beyond:
+            further.setdefault(rec["ref"], []).append(rec)
         news = [n for _o, n in specs]
         if len(set(news)) != len(news):
             raise SheetAuthoringError("invalid_spec", f"renames gives the same new reference to two parts: {sorted({n for n in news if news.count(n) > 1})}")
@@ -1255,6 +1262,14 @@ def rename_ref(sch_path: str, renames: list[dict], root_sch: str | None = None, 
             if old == new:
                 rows.append({"old": old, "new": new, "unchanged": True, "units": []})
                 continue
+            if old in further:
+                raise SheetAuthoringError(
+                    "part_on_further_sheet", f"{where}: {old!r} is also placed below a further top-level sheet of the project "
+                    f"({further[old][0]['sheet']}), which this rename does not reach; rename it in KiCad; nothing was written")
+            if new in further:
+                raise SheetAuthoringError(
+                    "reference_exists", f"{where}: {new!r} is already the reference of a part below a further top-level sheet of "
+                    f"the project ({further[new][0]['sheet']}); two parts cannot share a reference; nothing was written")
             if new in holders and new not in olds:
                 raise SheetAuthoringError(
                     "reference_exists", f"{where}: {new!r} is already the reference of {sorted({r['sheet'] for r in holders[new]})[0]} (uuid {holders[new][0]['uuid']}); "
