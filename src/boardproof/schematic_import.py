@@ -57,6 +57,7 @@ from typing import Any
 from boardproof import (
     board_rules,
     checkpoint,
+    copper_edge,
     courtyard_area,
     drc_compare,
     footprint_courtyard,
@@ -213,7 +214,8 @@ COPPER_SENTENCE = (
     "remove_conflicting_copper=true (only with replace_footprints; default false) lists in conflicting_copper every "
     "top-level track, arc and via whose copper touches an old or a new pad of a swapped footprint (raw pad and track "
     "geometry, a blind or buried via on the layers it spans) and the confirm removes them; locked copper, a group member "
-    "or copper near a pad whose shape is not measured blocks the proposal, naming each. On the nets that lost copper more unconnected items are "
+    "or copper near a pad whose shape is not measured blocks the proposal, naming each. A row carries drawing_contact where a copper "
+    "drawing, text or zone of a footprint touches or may touch it. On the nets that lost copper more unconnected items are "
     "allowed: the confirm lists the revision's unconnected items on those nets in unconnected_after_removal, and "
     "verify_board still counts every one of them. KiCad's own update never removes copper."
 )
@@ -2187,6 +2189,7 @@ def _conflicting_copper(pcb_path: Path, swaps: list[dict]) -> list[dict]:
                 members.update(str(v) for v in node.values)
             stack.extend(node.children)
     table = net_table(root)
+    contacts = copper_edge.DrawingContacts(root)
     found: list[dict] = []
     refused: list[str] = []
     for node in root.children:
@@ -2212,7 +2215,9 @@ def _conflicting_copper(pcb_path: Path, swaps: list[dict]) -> list[dict]:
         elif uid in members:
             refused.append(f"{node.name} {uid} is a group member")
         else:
-            found.append({"uuid": uid, **_describe(node, table), "reference": ", ".join(sorted(hit, key=_natural_key))})
+            why = contacts.node(node)
+            found.append({"uuid": uid, **_describe(node, table), "reference": ", ".join(sorted(hit, key=_natural_key)),
+                          **({"drawing_contact": why} if why else {})})
     if refused:
         raise _Blocked("remove_conflicting_copper refused, nothing was planned: " + "; ".join(refused))
     return sorted(found, key=lambda c: (c["net"], c["uuid"]))
