@@ -18,9 +18,10 @@ from boardproof.sourcing import parts_index_refresh as pir
 from boardproof.toolsets import sourcing as sourcing_toolset
 from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, build_fixture_v2, ignore_ancestors_of, use_default_place
 from tests._parts_index_zip import FakeOpener, single_files
+from tests._skill_texts import whole
 
 REPO = Path(__file__).resolve().parents[1]
-SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
+SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "bom-and-index.md").read_text(encoding="utf-8").split())
 
 
 @pytest.fixture
@@ -195,7 +196,7 @@ def test_skill_and_descriptions_agree_on_the_stale_days():
 
 def test_skill_does_not_claim_a_data_licence():
     for word in ("licen", "permitted", "legal"):
-        assert word not in SKILL.lower().split("7. **find parts by parameters")[1].split("never hand-write")[0]
+        assert word not in whole("kicad-sourcing").lower().split("7. **find parts by parameters", 1)[1]
     for text in _strings():
         if "jlcparts" in text:
             assert "licen" not in text.lower()
@@ -318,7 +319,7 @@ def test_refresh_description_says_what_a_dry_run_finds():
 
 def test_no_text_names_a_fixed_download_size_that_grows_out_of_date():
     """Issue 633: "about 316 MB" was wrong a month later; the dry run names the size."""
-    texts = [*_having("jlcparts"), pi.HOW_TO_GET, SKILL.split(" 8. **Getting or updating")[1].split("Never hand-write")[0]]
+    texts = [*_having("jlcparts"), pi.HOW_TO_GET, whole("kicad-sourcing")]
     assert len(texts) >= 4
     for text in texts:
         assert "316" not in text and "495" not in text

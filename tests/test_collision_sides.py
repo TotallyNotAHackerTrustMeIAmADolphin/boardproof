@@ -323,7 +323,7 @@ def test_a_part_without_any_courtyard_counts_by_its_pads_on_both_sides(tmp_path)
     path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, smd(0, 0), smd(0, 2, side="B")), fp("B", "B", 31, 30, *BACK))
     assert drc_pairs(path) == {}
     assert [c["between"] for c in _report(path, {"A"})["collisions"]] == [["A", "B"]]
-    skill = (Path(__file__).parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8")
+    skill = (Path(__file__).parents[1] / ".claude/skills/kicad-pcb/placement.md").read_text(encoding="utf-8")
     for text in (skill, placement_anchor.COLLISION_NOTE):
         assert "with no courtyard at all, pads there" in text
 

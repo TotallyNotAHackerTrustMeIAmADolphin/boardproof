@@ -694,7 +694,7 @@ def test_every_code_the_tool_text_names_exists_in_the_code():
 
 def test_the_schematic_skill_names_set_paper_with_what_it_does_and_does_not_measure():
     repo = Path(__file__).resolve().parent.parent
-    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "editing.md").read_text(encoding="utf-8").split())
     for phrase in ("use `set_paper`", "`dry_run` first", "outside the NEW page", "`outside_page`, a warning", "at most 50",
                    "`not_measured`", "not the extent of text", "moves nothing"):
         assert phrase in skill, phrase

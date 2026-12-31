@@ -33,7 +33,7 @@ def offenders(text: str) -> list[str]:
 
 def test_no_doc_says_a_changed_finder_returns_lines() -> None:
     files = (
-        sorted((ROOT / ".claude" / "skills").glob("**/SKILL.md"))
+        sorted((ROOT / ".claude" / "skills").glob("**/*.md"))
         + [ROOT / "docs/ARCHITECTURE.md"]
         + sorted((ROOT / "docs" / "known-facts").glob("*.md"))
     )

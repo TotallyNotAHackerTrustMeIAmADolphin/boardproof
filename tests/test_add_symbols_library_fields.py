@@ -245,7 +245,7 @@ def test_the_replace_symbols_text_names_the_library_fields_option_and_its_defaul
 
 
 def test_the_schematic_skill_names_the_field_copy():
-    skill = (_ROOT / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (_ROOT / ".claude" / "skills" / "kicad-schematic" / "building.md").read_text(encoding="utf-8")
     assert "takes over every field of the library symbol" in skill and "`properties` map" in skill and "`library_fields: true`" in skill
 
 

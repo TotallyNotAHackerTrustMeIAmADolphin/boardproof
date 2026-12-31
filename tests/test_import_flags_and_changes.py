@@ -240,7 +240,8 @@ def test_the_texts_name_the_lists_and_the_skill_names_the_swap() -> None:
     exception = "unless it also touches an old or new pad of a swapped footprint"
     assert exception in si.SWAP_SENTENCE
     skill = (Path(__file__).resolve().parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8")
-    head, body = skill.split("---", 2)[1:]
+    head = skill.split("---", 2)[1]
+    body = (Path(__file__).resolve().parents[1] / ".claude/skills/kicad-pcb/part-swap.md").read_text(encoding="utf-8")
     assert "replace a part on a routed board" in head
     assert exception in body and "`touches: null`" in body and "may import" in body
     assert "propose_schematic_import" in body and "replace_footprints=true" in body

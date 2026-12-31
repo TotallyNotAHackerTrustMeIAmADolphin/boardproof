@@ -216,7 +216,7 @@ def test_assignments_alone_are_resolved_with_an_old_version(board: Path, version
 
 def test_the_texts_name_the_old_versions_only_with_nets_or_patterns() -> None:
     root = Path(__file__).parents[1]
-    for file in ("src/boardproof/toolsets/verification.py", ".claude/skills/kicad-verification/SKILL.md"):
+    for file in ("src/boardproof/toolsets/verification.py", ".claude/skills/kicad-verification/clearance.md"):
         text = " ".join((root / file).read_text(encoding="utf-8").replace("`", "").split())
         assert "absent, negative or above 6, or is 0 to 2 with members in nets or netclass_patterns" in text, file
 
