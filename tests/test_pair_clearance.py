@@ -16,6 +16,7 @@ import pytest
 
 from boardproof import board_rules, dru, pair_clearance, raw_geometry, write_layer
 from boardproof.kicad_cli import run_drc
+from tests._kicad_faults import write_unchecked
 from tests.test_board_rules import _build, _read_pro, _write_pro
 
 NETS = ["GND", "Net-(D1-K)", "Net-(J2-Pin_2)", "Net-(U1-PA1)", "VCC"]
@@ -24,7 +25,8 @@ GND, D1, J2, PA1, VCC = NETS
 _UUID = "55555555-0000-4000-8000-{:06d}{:06d}"
 
 
-def _plant(dest: Path) -> Path:
+def _plant(dest: Path, renamed: dict[str, str] | None = None) -> Path:
+    """``renamed``: nets of the board under other names (the planted pairs keep their places)."""
     from kicad_tools.schema import PCB
     from kicad_tools.sexp import SExp
 
@@ -40,6 +42,21 @@ def _plant(dest: Path) -> Path:
                 seg.append(node)
             board._sexp.append(seg)
     write_layer.save_pcb(board, pcb)
+    if renamed:
+        root = write_layer.load(pcb)
+
+        def walk(node) -> None:
+            for child in node.children:
+                if child.is_atom:
+                    continue
+                if child.name == "net":
+                    for at, atom in enumerate(child.children):
+                        if atom.is_atom and atom.value in renamed:
+                            write_layer.set_string(child, at, renamed[atom.value])
+                walk(child)
+
+        walk(root)
+        write_layer.save(root, pcb)
     return pcb
 
 
@@ -163,13 +180,14 @@ def test_wildcards_in_a_net_name_are_read_as_kicad_reads_them(tmp_path: Path, pa
 # --- the named cases through propose and confirm ----------------------------------------
 
 
-def _named(entries: list[dict]) -> set[tuple[str, str]]:
+def _named(entries: list[dict], nets: list[str] = NETS) -> set[tuple[str, str]]:
     """The planted pairs that a list of entries names."""
     out = set()
     for entry in entries:
+        apart = [set(p) for p in entry.get("except_pairs", [])]
         for x, y in itertools.product(entry["nets_a"], entry["nets_b"]):
-            if x != y and x in NETS and y in NETS:
-                out.add(tuple(sorted((x, y), key=NETS.index)))
+            if x != y and x in nets and y in nets and {x, y} not in apart:
+                out.add(tuple(sorted((x, y), key=nets.index)))
     return out
 
 
@@ -381,7 +399,7 @@ def test_more_rules_than_can_be_walked_are_not_worked_out(tmp_path: Path) -> Non
     result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
     assert _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
     raised = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "up", netclasses=[{"name": "HV", "clearance": 0.8}])
-    assert raised["status"] == "refused", raised  # too many rules to prove that nothing falls
+    assert raised["status"] == "proposed" and raised["not_worked_out"] == [], raised  # the same rules over a higher value
 
 
 def test_a_clearance_of_its_own_on_a_footprint_is_warned_about(tmp_path: Path) -> None:
@@ -395,3 +413,77 @@ def test_a_clearance_of_its_own_on_a_footprint_is_warned_about(tmp_path: Path) -
     write_layer.save(root, pcb)
     result = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "clearance": 0.6}])
     assert any("clearance setting of their own" in w for w in result["warnings"]), result["warnings"]
+
+
+# --- differential pairs (issue 890's rule, in the comparison) ------------------------------
+
+_DIFF = {GND: "/D_P", D1: "/D_N"}
+_DIFF_NETS = [_DIFF.get(n, n) for n in NETS]
+
+
+def _diff_project(pcb: Path, classes: dict[str, tuple[float, float]], member: str) -> None:
+    """``classes``: name -> (clearance, pair gap); both nets of the pair are in ``member``."""
+    _project(pcb, {n: (c, i) for i, (n, (c, _gap)) in enumerate(classes.items())}, [(member, "/D_P"), (member, "/D_N")])
+    data = _read_pro(pcb)
+    for entry in data["net_settings"]["classes"]:
+        if entry["name"] in classes:
+            entry["diff_pair_gap"] = classes[entry["name"]][1]
+    _write_pro(pcb, data)
+
+
+def _diff_measured(pcb: Path) -> dict:
+    return {(_DIFF.get(a, a), _DIFF.get(b, b)): value for (a, b), value in _measured(pcb).items()}
+
+
+@pytest.mark.parametrize("rule_mm", [None, 0.6, 0.05])
+def test_a_differential_pair_is_held_by_its_gap_unless_a_rule_matches(tmp_path: Path, rule_mm: float | None) -> None:
+    pcb = _plant(tmp_path / "p", _DIFF)
+    _diff_project(pcb, {"HV": (0.5, 0.15)}, "HV")
+    if rule_mm:
+        _rules_file(pcb, _rule("pair", rule_mm, "A.NetName == '/D_P'"))
+    data = _read_pro(pcb)
+    rules = pair_clearance.read(dru.parse(pcb.with_suffix(".kicad_dru").read_text())[0]) if rule_mm else []
+    sides = board_rules._sides(data, set(_DIFF_NETS))
+    state = pair_clearance.state(rules, sides["/D_P"], sides["/D_N"], 0.0)
+    assert state.resolve(set())[0] == _diff_measured(pcb)["/D_P", "/D_N"] == (rule_mm or 0.15)
+
+
+def test_a_pair_moved_to_a_class_with_a_smaller_gap_is_a_loosening(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p", _DIFF)
+    _diff_project(pcb, {"Wide": (0.5, 0.5), "Narrow": (0.5, 0.1)}, "Wide")
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "Narrow", "priority": 0, "nets": ["/D_P", "/D_N"]}])
+    assert _named(_pair_entries(result), _DIFF_NETS) == {("/D_P", "/D_N")}
+    assert [(e["before"], e["after"]) for e in _pair_entries(result)] == [(0.5, 0.1)]
+
+
+def test_a_class_raised_does_not_reach_the_pair_gap(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p", _DIFF)
+    _diff_project(pcb, {"HV": (0.5, 0.25)}, "HV")
+    proposal = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "clearance": 3.0}])
+    assert proposal["status"] == "proposed", proposal
+    pair = [e for e in proposal["below_requested"] if ("/D_P", "/D_N") in _named([e], _DIFF_NETS)]
+    assert [(e["after"], e["wins"], e["certain"]) for e in pair] == [(0.25, "differential pair gap", True)]
+    assert ("/D_P", "/D_N") in _diff_measured(pcb) and _diff_measured(pcb)["/D_P", "/D_N"] == 0.25
+
+
+def test_a_net_class_in_the_board_file_leaves_every_change_open(tmp_path: Path) -> None:
+    from kicad_tools.sexp import SExp
+
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    root = write_layer.load(pcb)
+    root.append(SExp.list("net_class", "Default"))
+    write_unchecked(root, pcb)  # an old board's node, which kicad-cli does not load in this board's format
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
+    assert _pair_entries(result) == [] and _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
+
+
+@pytest.mark.parametrize("tail", [" # trailing words\n", "# comment\r(rule x (constraint clearance (min 1mm)))\n"])
+def test_a_file_kicad_may_read_differently_proves_nothing(tmp_path: Path, tail: str) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"Top": (0.2, 0), "HV": (0.6, 1)}, [("Top", GND), ("HV", GND), ("HV", VCC)])
+    # every condition here is certain: only the file as a whole is in doubt
+    _rules_file(pcb, _rule("a", 0.1, "A.NetName == 'VCC'").rstrip("\n") + tail)
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.8}])
+    assert _pair_entries(result) == [] and _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
+    assert result["below_requested"] and {e["certain"] for e in result["below_requested"]} == {False}

@@ -4,7 +4,7 @@ One answer to "which rule wins" for a pair of nets, measured with ``kicad-cli`` 
 of the matching clearance rules of the ``.kicad_dru`` the LAST one wins and replaces both net class clearances and the
 board minimum, downwards too; a winner of severity ``ignore`` or ``warning`` leaves no error, so it holds nothing apart;
 a rule without a ``min`` takes no part; with no matching rule the largest of the two nets' class clearances and the board
-minimum holds.
+minimum holds, or for the two nets of a differential pair the pair gap (``diff_pair``).
 
 A rule's verdict is certain only inside a closed list (``_tree``): ``A|B.NetClass`` and ``A|B.NetName`` compared with
 ``==`` or ``!=`` to a quoted text (``*`` and ``?`` are wildcards), ``A|B.hasNetclass('name')``, joined by ``&&``, ``||``
@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from itertools import product
+from itertools import combinations, product
 from typing import Any, Callable, Iterator
 
-from boardproof import dru
+from boardproof import diff_pair, dru
 
 _MAX_UNSURE = 10  # 2**10 cases per pair of classes; beyond it the two states are compared by their extremes
 _EPS = 1e-9
@@ -166,6 +166,15 @@ class Side:
     classes: tuple[str, ...]
     clearance: float
     source: str
+    gap: float | None = None  # the class's differential pair gap
+    profile: bool = False  # one of its classes has a tuning profile
+
+
+def pair_gap(a: Side, b: Side, board_min: float) -> tuple[float, float] | None:
+    """``(low, high)`` when KiCad holds the two nets by the rule of a differential pair, else None."""
+    if not diff_pair.coupled(a.net, b.net):
+        return None
+    return diff_pair.clearance(a.clearance, a.gap, a.profile, b.clearance, b.gap, b.profile, board_min)
 
 
 @dataclass(frozen=True)
@@ -207,6 +216,13 @@ def state(rules: list[_Rule], a: Side, b: Side, board_min: float, tag: str = "")
     """``tag`` separates the unsure rules of a pair whose classes changed: the items they hold for may then be others
     than before."""
     entries: list[_Entry] = []
+    base = base_clearance(a, b, board_min)
+    if (paired := pair_gap(a, b, board_min)) is not None:
+        low, high = paired
+        base = (high, "differential pair gap")
+        if low < high:  # not decided: the lower value may hold (it stands first, so every rule wins over it)
+            base = (high, "differential pair, pair gap not decided")
+            entries.append(_Entry(("differential pair gap", 0, tag), low, "differential pair gap not decided"))
     for read_rule in rules:
         rule, tree = read_rule.rule, read_rule.tree
         verdict = None
@@ -221,7 +237,7 @@ def state(rules: list[_Rule], a: Side, b: Side, board_min: float, tag: str = "")
         if rule.severity not in (None, "error"):
             value, name = 0.0, f"{name} (severity {rule.severity}: KiCad reports no error)"
         entries.append(_Entry((rule.text, read_rule.nth, tag) if unsure else None, value, name))
-    return State(tuple(entries), *base_clearance(a, b, board_min))
+    return State(tuple(entries), *base)
 
 
 def cases(states: list[State]) -> Iterator[set[tuple]] | None:
@@ -246,8 +262,8 @@ def drop(before: State, after: State) -> tuple[bool, dict] | None:
     when it is held apart by less in every case."""
     walk = cases([before, after])
     if walk is None:  # too many cases to walk: only the extremes can prove anything
-        if before == after:
-            return None
+        if before.entries == after.entries and after.base >= before.base - _EPS:
+            return None  # the same rules over a value that does not fall: nothing gets closer in any case
         was, now = _values(before), _values(after)
         if None not in was and None not in now:
             if min(now) >= max(was) - _EPS:
@@ -255,9 +271,10 @@ def drop(before: State, after: State) -> tuple[bool, dict] | None:
             if max(now) < min(was) - _EPS:
                 return True, {"before": min(was), "after": max(now), "before_source": "rules", "after_source": "rules"}
         names = _rule_names(before.variables() | after.variables(), [before, after])
-        return False, {"unproven_rules": names, "reason": f"more than {_MAX_UNSURE} rules that may apply"}
+        return False, {"unproven_rules": names, "reason": "too many rules that may apply to walk through every case"}
     total = smaller = 0
     first: dict | None = None
+    vary = False  # whether the cases differ in their figures
     worst: tuple[float, dict, set[tuple]] | None = None
     for assumed in walk:
         total += 1
@@ -273,13 +290,14 @@ def drop(before: State, after: State) -> tuple[bool, dict] | None:
         else:
             fall = was - now
             smaller += 1
+            vary = vary or (first is not None and (first["before"], first["after"]) != (was, now))
             first = first or figures
         if worst is None or fall > worst[0]:
             worst = (fall, figures, assumed)
     if worst is None:
         return None
     if smaller == total:
-        return True, first
+        return True, {**first, "figures_vary": True} if vary else first
     names = _rule_names(worst[2] or before.variables() | after.variables(), [before, after])
     return False, {**worst[1], "unproven_rules": names, "reason": "it depends on whether these rules apply to the items"}
 
@@ -342,52 +360,71 @@ def compare(
     groups: dict[tuple, list[str]] = {}
     for net in sorted(before):
         a, b = before[net], after[net]
-        key = (a.classes, a.clearance, a.source, b.classes, b.clearance, b.source,
+        key = (a.classes, a.clearance, a.source, a.gap, a.profile, b.classes, b.clearance, b.source, b.gap, b.profile,
                tuple(_same(p, net) for p in patterns), tuple(net in nets for nets in named))
         groups.setdefault(key, []).append(net)
     members = list(groups.values())
+    group_of = {net: i for i, group in enumerate(members) for net in group}
+    # a differential pair is a matter of two names, not of a group: each one that KiCad treats as one is judged alone
+    alone: dict[tuple[int, int], list[tuple[str, str]]] = {}
+    buckets: dict[str, list[str]] = {}
+    for net in sorted(before):
+        buckets.setdefault(net.translate(str.maketrans("-N", "+P")), []).append(net)
+    for bucket in buckets.values():
+        for x, y in combinations(bucket, 2):
+            if pair_gap(before[x], before[y], before_min) is None and pair_gap(after[x], after[y], after_min) is None:
+                continue
+            key = tuple(sorted((group_of[x], group_of[y])))
+            alone.setdefault(key, []).append((x, y))
     smaller: list[dict] = []
     unknown: list[dict] = []
     short: list[dict] = []
     known: dict[tuple, Any] = {}  # many pairs of groups hold the same two states
+
+    def judge(x: str, y: str, names: dict) -> None:
+        changed = (before[x].classes, before[y].classes) != (after[x].classes, after[y].classes)
+        states = [
+            (state(old, before[x], before[y], before_min, "before" if changed else ""),
+             state(new, after[x], after[y], after_min, "after" if changed else ""))
+            for old, new in read_rules
+        ]
+        if hidden:
+            if (before[x], before[y], before_min) != (after[x], after[y], after_min) or any(w != n for w, n in states):
+                unknown.append({**names, "reason": hidden})
+        else:
+            drops = []
+            for pair in states:
+                if pair not in known:
+                    known[pair] = drop(*pair)
+                drops.append(known[pair])
+            if all(d is not None and d[0] for d in drops):
+                smaller.append({**names, **drops[0][1]})
+            elif any(drops):
+                found = dict(next(d for d in drops if d)[1])
+                found.setdefault("reason", "the rules file is not read in full: it holds only if KiCad does not load it, or only if it does")
+                unknown.append({**names, **found})
+        for demand in demands:
+            if not demand.holds(after[x], after[y]):
+                continue
+            shorts = [short_of(now, demand.value) for _was, now in states]
+            if any(shorts):
+                proven = not hidden and all(s is not None and s[0] for s in shorts)
+                found = next(s for s in shorts if s)[1]
+                short.append({**names, "asked_by": demand.asked_by, "asked": demand.value, **found, "certain": proven})
+
     for i, first in enumerate(members):
-        for second in members[i:]:
-            if first is second and len(first) < 2 and first[0] != "":
-                continue  # the items of one net are not held apart (the no-net items are)
-            x, y = first[0], (second[1] if first is second and len(second) > 1 else second[0])
-            changed = (before[x].classes, before[y].classes) != (after[x].classes, after[y].classes)
-            states = [
-                (state(old, before[x], before[y], before_min, "before" if changed else ""),
-                 state(new, after[x], after[y], after_min, "after" if changed else ""))
-                for old, new in read_rules
-            ]
-            names = {
-                "a_class": ",".join(after[x].classes),
-                "b_class": ",".join(after[y].classes),
-                "nets_a": _listed([after[n] for n in first]),
-                "nets_b": _listed([after[n] for n in second]),
-            }
-            if hidden:
-                if (before[x], before[y], before_min) != (after[x], after[y], after_min) or any(w != n for w, n in states):
-                    unknown.append({**names, "reason": hidden})
-            else:
-                drops = []
-                for pair in states:
-                    if pair not in known:
-                        known[pair] = drop(*pair)
-                    drops.append(known[pair])
-                if all(d is not None and d[0] for d in drops):
-                    smaller.append({**names, **drops[0][1]})
-                elif any(drops):
-                    found = dict(next(d for d in drops if d)[1])
-                    found.setdefault("reason", "the rules file is not read in full: it holds only if KiCad does not load it, or only if it does")
-                    unknown.append({**names, **found})
-            for demand in demands:
-                if not demand.holds(after[x], after[y]):
-                    continue
-                shorts = [short_of(now, demand.value) for _was, now in states]
-                if any(shorts):
-                    proven = not hidden and all(s is not None and s[0] for s in shorts)
-                    found = next(s for s in shorts if s)[1]
-                    short.append({**names, "asked_by": demand.asked_by, "asked": demand.value, **found, "certain": proven})
+        for j in range(i, len(members)):
+            second = members[j]
+            apart = {frozenset(p) for p in alone.get((i, j), [])}
+            # the items of one net are not held apart (the no-net items are)
+            usual = next(
+                ((x, y) for x in first for y in second if (x != y or x == "") and frozenset((x, y)) not in apart), None
+            )
+            if usual is not None:
+                names = {"nets_a": _listed([after[n] for n in first]), "nets_b": _listed([after[n] for n in second])}
+                if apart:
+                    names["except_pairs"] = sorted(sorted(p) for p in apart)
+                judge(*usual, {"a_class": ",".join(after[usual[0]].classes), "b_class": ",".join(after[usual[1]].classes), **names})
+            for x, y in alone.get((i, j), []):
+                judge(x, y, {"a_class": ",".join(after[x].classes), "b_class": ",".join(after[y].classes), "nets_a": [x], "nets_b": [y]})
     return smaller, unknown, short

@@ -693,7 +693,11 @@ def _sides(data: dict, nets: set[str]) -> dict[str, pair_clearance.Side]:
     out = {}
     for net in {*nets, ""}:
         value, source = _net_value(data, net, "clearance")
-        out[net] = pair_clearance.Side(net, tuple(_netclass_chain(data, net)), value or 0.0, source or _DEFAULT_CLASS)
+        chain = tuple(_netclass_chain(data, net))
+        out[net] = pair_clearance.Side(
+            net, chain, value or 0.0, source or _DEFAULT_CLASS, _net_value(data, net, "diff_pair_gap")[0],
+            any((_class_by_name(data, n) or {}).get("tuning_profile") for n in (*chain, _DEFAULT_CLASS)),
+        )
     return out
 
 
@@ -758,6 +762,9 @@ def _net_pair_report(
             "part of the rules file is not read, so what it holds apart is not worked out in full and KiCad may "
             f"ignore all of it: {'; '.join(problems[:5])}"
         )
+    if any(not c.is_atom and c.name == "net_class" for c in root.children):
+        hidden = "the board file carries its own net class, which KiCad applies in place of the project's"
+        warnings.append(f"{hidden}: what changes for a pair of nets cannot be worked out")
     smaller, unknown, short = pair_clearance.compare(before, after, scenarios, *minimums, demands, hidden)
     loosened = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in smaller]
     unsure = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in unknown]
