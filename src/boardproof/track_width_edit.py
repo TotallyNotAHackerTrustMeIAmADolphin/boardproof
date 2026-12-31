@@ -310,7 +310,7 @@ def _propose(src: Path, edits: Any, output_dir: str | Path | None, fill: Any) ->
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the track edit"):
         return {"status": "error", "reason": problem}
     no_token = {"revision_token": None}
-    read = checkpoint.composite_hash(src)[0]
+    read = checkpoint._design_hash(src)
     try:
         root = write_layer.load(src)
         stack = raw_geometry.copper_stack(root)
@@ -336,7 +336,7 @@ def _propose(src: Path, edits: Any, output_dir: str | Path | None, fill: Any) ->
         token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan | {"refill_needed": proof["refill_needed"]}})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", **no_token, "reason": str(exc)}
-    if checkpoint.composite_hash(src)[0] != read:  # changed while it was proven: no token to hand out
+    if checkpoint._design_hash(src) != read:  # changed while it was proven: no token to hand out
         te._PENDING.spend(token)
         return {"status": "incomplete", **no_token, "reason": "the project changed while it was checked: run it again; nothing was written"}
     warnings = []
