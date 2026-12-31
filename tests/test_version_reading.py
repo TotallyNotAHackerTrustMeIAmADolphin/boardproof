@@ -91,24 +91,25 @@ def _entry_of(a: list):
 
 R123 = [["R1.1", "R2.1", "R3.1"]]
 R12 = [["R1.1", "R2.1"]]
+APART = [["R1.1", "R2.1"], ["R3.1"]]  # what 10 reads: R3.1 is open, and named as such
 POWER = {"lib_id": "power:VCC", "x": 50.8, "y": Y, "ref": "#PWR01", "value": "VCC"}
 
 # name: (symbols, nodes, kind, point, the nets only 10 reads, the nets only 11 reads)
 JOINED_IN_11 = {
-    "pin_under_wire": (THREE, [_wire(LEFT, RIGHT)], "wire_over_pin_end", MID, R12, R123),
-    "pin_with_marker": (THREE, [_wire(LEFT, RIGHT), _marker(MID)], "wire_over_pin_end", MID, R12, R123),
+    "pin_under_wire": (THREE, [_wire(LEFT, RIGHT)], "wire_over_pin_end", MID, APART, R123),
+    "pin_with_marker": (THREE, [_wire(LEFT, RIGHT), _marker(MID)], "wire_over_pin_end", MID, APART, R123),
     "two_pins_under_wire": ([*THREE, _r("R4", 76.2, 43.18)], [_wire(LEFT, RIGHT)], "wire_over_pin_end", MID,
                             [["R1.1", "R2.1"], ["R3.1", "R4.2"]], [["R1.1", "R2.1", "R3.1", "R4.2"]]),
     "diagonal": ([_r("R1", 50.8), _r("R2", 101.6, 101.6), _r("R3", 76.2, 76.2)], [_wire(LEFT, [101.6, 97.79])],
-                 "wire_over_pin_end", [76.2, 72.39], R12, R123),
+                 "wire_over_pin_end", [76.2, 72.39], APART, R123),
     "wire_end_on_wire": ([*ENDS, _r("R3", 76.2, 40.64)], [_wire(LEFT, RIGHT), _wire(MID, [76.2, 44.45])],
-                         "wire_end_on_wire", MID, R12, [["R1.1", "R2.1", "R3.2"]]),
+                         "wire_end_on_wire", MID, [["R1.1", "R2.1"], ["R3.2"]], [["R1.1", "R2.1", "R3.2"]]),
     "stub_with_label": (ENDS, [_wire(LEFT, RIGHT), _wire(MID, [76.2, 30.48]), _label("Q", [76.2, 30.48])],
                         "wire_end_on_wire", MID, R12, R12),  # the pins stay, the net is renamed
     "label_on_pin_under_wire": (THREE, [_wire(LEFT, RIGHT), _label("L", MID)], "wire_over_pin_end", MID,
                                 [["R1.1", "R2.1"], ["R3.1"]], R123),
     # review finding 1: a bus entry on a pin
-    "entry_on_pin_under_wire": (THREE, [_wire(LEFT, RIGHT), _entry_of(MID)], "wire_over_pin_end", MID, R12, R123),
+    "entry_on_pin_under_wire": (THREE, [_wire(LEFT, RIGHT), _entry_of(MID)], "wire_over_pin_end", MID, APART, R123),
 }
 
 
@@ -128,7 +129,7 @@ def test_wires_along_each_other_are_one_wire_in_11(tools, tmp_path, width):
     sch = _sheet(tools, tmp_path, ENDS, [_wire(LEFT, [81.28, Y]), _wire([71.12, Y], RIGHT, width=width)])
     found = _found(sch)  # two places, one at each inner end; each alone joins the two wires
     assert [e["places"][0]["kind"] for e in found] == ["wires_along_each_other"] * 2
-    assert [(_pins(e, "kicad_10"), _pins(e, "kicad_11")) for e in found] == [([], R12)] * 2
+    assert [(_pins(e, "kicad_10"), _pins(e, "kicad_11")) for e in found] == [([["R1.1"], ["R2.1"]], R12)] * 2
 
 
 def test_an_entry_on_a_wires_end_on_a_wire_is_named(tools, tmp_path):
@@ -176,6 +177,41 @@ def test_a_no_connect_pin_alone_under_a_wire_is_no_candidate(tools, tmp_path):
 def _global(name: str, p: list):
     return sa._n("global_label", sa._s(name), sa._n("shape", sa._y("input")), sa._n("at", sa._num(p[0]), sa._num(p[1]), sa._num(0)),
                  sa._effects("left"), sa._uuid())
+
+
+def _two_pieces(*extra) -> tuple[list, list]:
+    """Two pieces of one line that meet on the rail at MID; R3.2 is the far end of the upper one."""
+    return ([*ENDS, _r("R3", 76.2, 27.94)], [_wire(LEFT, RIGHT), _wire(MID, [76.2, 31.75]), _wire(MID, [76.2, 60.96]), *extra])
+
+
+# the second review's finding: something beside the two ends stops KiCad 11 merging them (measured)
+STOPS_THE_MERGE = {
+    "marker": [_marker(MID)],
+    "marker_and_label": [_marker(MID), _label("Q", [76.2, 60.96])],
+    "bus_end": [_wire(MID, [86.36, 57.15], "bus")],
+}
+
+
+@pytest.mark.parametrize("name", sorted(STOPS_THE_MERGE))
+def test_two_pieces_of_one_line_with_something_else_on_the_point_are_named(tools, tmp_path, name):
+    (entry,) = _found(_sheet(tools, tmp_path, *_two_pieces(*STOPS_THE_MERGE[name])))
+    assert ["R1.1", "R2.1", "R3.2"] in _pins(entry, "kicad_11")
+
+
+def test_drawn_things_on_the_point_do_not_stop_the_merge(tools, tmp_path):
+    note = sa._n("text", sa._s("n"), sa._n("at", sa._num(MID[0]), sa._num(MID[1]), sa._num(0)), sa._effects("left"), sa._uuid())
+    symbols, nodes = _two_pieces(note)
+    assert version_reading.candidates(write_layer.load(_sheet(tools, tmp_path, symbols, nodes))) == []
+
+
+def test_places_that_only_together_change_a_net_are_listed_together(tools, tmp_path):
+    """One pin under the rail shows by itself; the two ends of an open wire between two rails join them only together."""
+    symbols = [*THREE, _r("R4", 50.8, 100.33), _r("R5", 101.6, 100.33)]
+    sch = _sheet(tools, tmp_path, symbols,
+                 [_wire(LEFT, RIGHT), _wire([50.8, 96.52], [101.6, 96.52]), _wire([63.5, Y], [63.5, 96.52])])
+    (entry,) = _found(sch)
+    assert entry["place_count"] == 3
+    assert ["R1.1", "R2.1", "R3.1", "R4.1", "R5.1"] in _pins(entry, "kicad_11")
 
 
 SAME_IN_11 = {

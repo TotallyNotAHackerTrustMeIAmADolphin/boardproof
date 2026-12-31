@@ -899,7 +899,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool,
                 if _strictly_inside(a, b, pin):
                     add("wire_through_pin", pin, [body.item(), {"kind": "wire", "uuid": se._uuid(node), "points": [se._round_pt(*a), se._round_pt(*b)]}],
                         "split the wire at the pin (delete_wires and add_wires with an end on the pin) or move it clear: "
-                        "KiCad 10 joins a pin only to a wire end or a junction, KiCad 11 any pin under the wire", False, pin=se._round_pt(*pin))
+                        "KiCad 10 joins a pin only to a wire end or a junction, KiCad 11 also one under the wire unless its type is no_connect", False, pin=se._round_pt(*pin))
     over, unread = _wires_over_bodies(root, bodies, wires, use_keys)
     skipped += unread
     for body, wire, inside, middle in over:

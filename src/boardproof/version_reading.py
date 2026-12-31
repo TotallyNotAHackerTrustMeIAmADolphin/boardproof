@@ -1,7 +1,7 @@
 """Places of a project that KiCad 10 and KiCad 11 read as different connections (GitHub issue 879).
 
 The rule, read in the source and measured on small drawings (netlists of 10.0.9 and 11.0.0-rc1, issue 879):
-**KiCad 11 joins every pin, label, sheet pin and wire end that lies anywhere on a wire; KiCad 10 joins at ends
+**KiCad 11 joins every pin (not one of type no_connect), label, sheet pin and wire end that lies anywhere on a wire; KiCad 10 joins at ends
 and junction dots.** 11 reads with a new engine (``eeschema/connectivity/``, on by default).
 
 What KiCad 10 connects is not rebuilt here: ``kicad-cli`` 10 says it. Geometry only finds the **candidates**, the
@@ -30,6 +30,12 @@ UNCHECKED = "kicad_11_reading_not_checked"
 MAX_SINGLE_RUNS = 8  # above this the places are listed together, without a run for each
 MAX_NETS, MAX_PINS, MAX_PLACES = 20, 50, 50
 _LABELS = ("label", "global_label", "hierarchical_label")
+
+
+# top-level nodes of a sheet that KiCad never connects; every other node but a wire, bus, symbol or sheet (their
+# connection points are read by themselves) counts with all its points, a kind not known here included
+_DRAWING_ONLY = ("text", "text_box", "table", "image", "polyline", "rectangle", "circle", "arc", "bezier", "group",
+                 "title_block", "lib_symbols", "sheet_instances", "symbol_instances")
 
 
 class Candidate(NamedTuple):
@@ -61,13 +67,26 @@ def _collinear(a: tuple[Point, Point], b: tuple[Point, Point]) -> bool:
     return all(dx * (y - a[0][1]) == dy * (x - a[0][0]) for x, y in b)
 
 
+def _points_of(node: SExp) -> set[Point]:
+    """Every ``(at x y ..)`` and ``(xy x y)`` of ``node`` and below."""
+    found: set[Point] = set()
+    for child in node.children:
+        if child.is_atom:
+            continue
+        if child.name in ("at", "xy"):
+            found.add(_iu(child.get_float(0), child.get_float(1)))
+        else:
+            found |= _points_of(child)
+    return found
+
+
 def candidates(root: SExp) -> list[Candidate]:
     """The points of one sheet where KiCad 11 may join what KiCad 10 does not.
 
     On a wire: a pin or sheet pin, a label that shares its point with one (10 gives such a label to the pin alone),
     an end of a bus entry, a wire's end. On a bus: a bus's end only (a dot there would make 10 join a wire that
-    ends on a bus, which 11 does not). Two pieces of one line that only continue each other are merged by 11
-    before it joins anything, so their common point is none."""
+    ends on a bus, which 11 does not). One point is left out: where **exactly two ends** of one line's pieces meet and
+    **nothing else** is on it, 11 merges the pieces before it joins anything."""
     wires: list[tuple[str, tuple[Point, Point], str]] = []  # (layer, ends, stroke)
     entries: set[Point] = set()
     for node in root.children:
@@ -97,6 +116,10 @@ def candidates(root: SExp) -> list[Candidate]:
                 joining.add(point)
     labels = {_iu(*se._at(n)[:2]) for n in root.children if not n.is_atom and n.name in _LABELS}
     dots = {_iu(*se._at(n)[:2]) for n in se._kids(root, "junction")}
+    others = pins | entries  # what can sit on a point beside wire and bus ends
+    for node in root.children:
+        if not node.is_atom and node.name not in ("wire", "bus", "symbol", "sheet", *_DRAWING_ONLY):
+            others |= _points_of(node)
 
     found: dict[Point, str] = {}
     for points, kind in ((joining | (labels & pins), "wire_over_pin_end"), (entries, "bus_entry_on_wire")):
@@ -109,7 +132,8 @@ def candidates(root: SExp) -> list[Candidate]:
             if not under:
                 continue
             here = [w for w in wires if w[0] == layer and end in w[1]]
-            if (len(here) == 2 and end not in pins | labels | entries and here[0][2] == here[1][2]
+            other_layer = any(w[0] != layer and end in w[1] for w in wires)
+            if (len(here) == 2 and end not in others and not other_layer and here[0][2] == here[1][2]
                     and _collinear(here[0][1], here[1][1]) and max(min(here[0][1]), min(here[1][1])) == min(max(here[0][1]), max(here[1][1]))):
                 continue
             along = any(_collinear(w[1], ends) for w in under)
@@ -123,8 +147,8 @@ Nets = dict[str, tuple[tuple[str, str], ...]]  # net name -> its (reference, pin
 
 
 def _nets(root_sheet: Path, folder: Path) -> Nets:
-    """The nets of kicad-cli's netlist of ``root_sheet``, without the ``unconnected-(..)`` ones of one open pin (a
-    longer net can carry that name too: 10 gives it to one with a no-connect marker).
+    """The nets of kicad-cli's netlist of ``root_sheet``, the ``unconnected-(..)`` ones of open pins included, so
+    that a pin which one reading leaves open is named in that reading too.
     Raises unless a KiCad 10 wrote it: the dots stand for KiCad 11 only when KiCad 10 reads them."""
     netlist = write_layer.load(kicad_cli.export_netlist(root_sheet, folder / "netlist.net"))
 
@@ -138,9 +162,7 @@ def _nets(root_sheet: Path, folder: Path) -> Nets:
     nets: Nets = {}
     for net in (n for block in se._kids(netlist, "nets") for n in se._kids(block, "net")):
         name = text(net, "name")
-        pins = tuple(sorted((text(node, "ref"), text(node, "pin")) for node in se._kids(net, "node")))
-        if len(pins) > 1 or not name.startswith("unconnected-("):
-            nets[name] = pins
+        nets[name] = tuple(sorted((text(node, "ref"), text(node, "pin")) for node in se._kids(net, "node")))
     return nets
 
 
