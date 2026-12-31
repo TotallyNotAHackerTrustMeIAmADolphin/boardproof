@@ -286,7 +286,7 @@ def test_only_a_missing_key_means_all_layers(stickhub: Path, window: dict) -> No
     assert out["status"] == "error" and "windows" not in out, out
 
 
-@pytest.mark.parametrize("name", ["F.Mask", "Edge.Cuts", "F.Silkscreen", "Dwgs.User", "In40.Cu", "Inner1.Cu", "*.Mask"])
+@pytest.mark.parametrize("name", ["F.Mask", "Edge.Cuts", "F.Silkscreen", "Dwgs.User", "In40.Cu", "Inner1.Cu", "F&B.Cu", "*.Mask"])
 def test_an_own_name_that_kicad_uses_for_a_layer_without_a_row_is_refused(edited, name: str) -> None:
     def edit(root):
         _named({"F.Cu": name})(root)
