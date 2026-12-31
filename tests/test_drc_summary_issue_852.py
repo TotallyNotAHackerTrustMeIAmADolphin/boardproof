@@ -79,7 +79,7 @@ async def test_a_long_answer_is_short_counts_everything_and_lists_the_serious_fi
     assert out["manufacturability"]["manufacturer"] == "jlcpcb"
     complete = json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8"))
     assert len(complete["violations"]) == 343 and len(complete["unconnected_items"]) == 499
-    assert "detail=true" in out["left_out"]["how_to_see"]
+    assert "detail=true" in out["full_lists"]["how_to_see"]
 
 
 @pytest.mark.asyncio
@@ -151,7 +151,7 @@ async def test_long_fixed_fields_never_push_the_errors_out(server, monkeypatch) 
     assert out["serious_findings"]["shown"] >= 3 and out["open_connections_by_net"]["by_net"]
     for name, total in (("lowered_checks", 60), ("shorts_not_ruled_out", 30), ("incomplete_reasons", 60)):
         kept = out[name]
-        assert kept[-1].endswith("more in full_lists") and len(kept) - 1 + int(kept[-1].split()[1]) == total, name
+        assert kept[-1].endswith(" more") and len(kept) - 1 + int(kept[-1].split()[1]) == total, name
     assert out["open_connections_by_net"]["kicad_list_limit_reached"] is True
 
 
@@ -186,7 +186,7 @@ async def test_without_a_file_nothing_points_to_one(server, monkeypatch) -> None
     monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
     monkeypatch.setenv(output_detail.ENV_VAR, "relative/folder")
     out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE))
-    assert "full_lists.path" not in out["left_out"]["how_to_see"] and "detail=true" in out["left_out"]["how_to_see"]
+    assert "path" not in out["full_lists"] and "detail=true" in out["full_lists"]["how_to_see"]
 
 
 @pytest.mark.asyncio
@@ -206,3 +206,42 @@ def test_a_cut_line_says_so() -> None:
     long = _finding("clearance", "error", 1)
     long["description"] = "y" * 900
     assert drc_summary._line(long).endswith("[cut]") and len(drc_summary._line(long)) <= 600
+
+
+def _strings(node, path=()):
+    if isinstance(node, str):
+        yield path, node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield (*path, key), str(key)
+            yield from _strings(value, (*path, key))
+    elif isinstance(node, list):
+        for value in node:
+            yield from _strings(value, path)
+
+
+@pytest.mark.parametrize("folder", ["absolute", "relative/folder"])
+@pytest.mark.asyncio
+async def test_only_full_lists_speaks_of_the_file_and_safety_sentences_are_never_cut(server, monkeypatch, folder) -> None:
+    from boardproof import muted_checks
+
+    if folder != "absolute":
+        monkeypatch.setenv(output_detail.ENV_VAR, folder)
+    long = [f"entry {n} " + "x" * 300 for n in range(60)]
+    monkeypatch.setattr(muted_checks, "drc_settings", lambda *a, **k: {
+        "lowered_checks": long, "off_by_default": [], "shorts_not_ruled_out": long, "incomplete_reasons": long})
+    monkeypatch.setattr(verification, "read_board_design_rules", lambda *_a: {
+        "status": "incomplete", "reason": "the rules file is not read " * 20, "project_file": "p" * 200,
+        "custom_rules_file": None, "warnings": long})
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
+
+    named = [path for path, text in _strings(out)
+             if path[0] != "full_lists" and ("full_lists" in text or "answer-" in text)]
+    assert named == []
+    assert "detail=true" in out["full_lists"]["how_to_see"]
+    assert ("path" in out["full_lists"]) is (folder == "absolute")
+    assert out["incomplete_reasons"][-1].startswith("and ") and out["incomplete_reasons"][-1].endswith(" more")
+    assert out["not_the_gate"].endswith("only its PASS certifies the board.")
+    assert out["design_rules_not_known"].endswith("so a rule may be missing from this run")
+    assert out["design_rules"]["project_file"] == "p" * 200

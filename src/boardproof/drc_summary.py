@@ -24,10 +24,11 @@ _FIRST_TYPES = ("shorting_items", "tracks_crossing", "clearance", "hole_clearanc
                 "hole_to_hole", "zones_intersect", "track_dangling", "via_dangling")
 _SECTIONS = (("violations", "violation"), ("schematic_parity", "schematic_parity"))
 _NET = re.compile(r"\[(.*)\]")  # "Pad 1 [GND] of C21 on B.Cu"; greedy, for a net name that holds brackets
-_HOW = ("full_lists.path holds every finding and every open connection; detail=true returns them in the answer "
-        "when they fit one. There is no filter by type or net")
-_HOW_NO_FILE = ("there is no file for them (see full_lists.error): detail=true returns every finding and every open "
-                "connection. There is no filter by type or net")
+# Only full_lists speaks of the file: it holds the path or why there is none, and how to get everything.
+_HOW = "call again with detail=true: every finding and open connection, when they fit one answer or there is no file"
+# Sentences and names that a cut would turn into half a statement.
+_UNCUT = frozenset({"status", "not_the_gate", "design_rules_not_known", "rules_digest", "project_file",
+                    "custom_rules_file", "kicad_version", "manufacturer", "fab_config_id"})
 # Characters kept free for the nets and the findings: the other fields are cut until they leave this much.
 _ROOM = 2600
 _SQUEEZES = ((None, 600), (12, 300), (5, 200), (2, 120), (1, 80), (0, 60))  # items of a list, characters of a text
@@ -68,14 +69,14 @@ def _cut(text: str, keep: int) -> str:
 
 def _squeeze(node: Any, items: int | None, text: int) -> Any:
     """``node`` with every list cut to ``items`` entries, the last one saying how many more there are, and every long
-    text marked and cut. Numbers, verdict words and keys stay."""
+    text marked and cut. Numbers, keys and the fields of ``_UNCUT`` stay."""
     if isinstance(node, str):
         return _cut(node, text)
     if isinstance(node, list):
         kept = [_squeeze(item, items, text) for item in node[:items]]
-        return kept if len(kept) == len(node) else [*kept, f"and {len(node) - len(kept)} more in full_lists"]
+        return kept if len(kept) == len(node) else [*kept, f"and {len(node) - len(kept)} more"]
     if isinstance(node, dict):
-        return {k: _squeeze(v, items, text) for k, v in node.items()}
+        return {k: v if k in _UNCUT else _squeeze(v, items, text) for k, v in node.items()}
     return node
 
 
@@ -114,7 +115,7 @@ def _fab(audit: Any, tight: bool) -> Any:
     if tight:
         rows = [short.format(**row) for row in rows]
     return {**{k: v for k, v in audit.items() if k not in drop}, "findings": rows,
-            "findings_hold": ("the rules not met or not known" if tight else "every rule") + "; sources and notes are in full_lists"}
+            "findings_hold": ("the rules not met or not known" if tight else "every rule") + "; sources and notes are left out"}
 
 
 _LISTS = ("violations", "unconnected_items", "schematic_parity")
@@ -150,7 +151,7 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
     (output_detail.ANSWER_LIMIT) or when there is no file for it."""
     if "violations" not in complete or output_detail.size(complete) <= (output_detail.ANSWER_LIMIT if detail else BUDGET):
         return complete
-    full_lists = output_detail.keep_complete(complete, project)
+    full_lists = {**output_detail.keep_complete(complete, project), "how_to_see": _HOW}
     if detail:
         if "path" not in full_lists:
             return {**complete, "full_lists": {**full_lists, "note": "nothing is cut here"}}
@@ -181,7 +182,6 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
         return whole
 
     lines = [_line(e) for e in findings]
-    how = _HOW if "path" in full_lists else _HOW_NO_FILE
     fixed = {k: v for k, v in _fixed(complete, tight=True).items() if k not in head}
 
     def build(shown: int, shown_nets: int) -> dict:
@@ -196,8 +196,7 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
                 **({"kicad_list_limit_reached": True} if "unconnected_items" in at_limit else {}),
                 **({"net_not_read": unread} if unread else {}), "by_net": dict(by_count[:shown_nets])},
             "left_out": {"violations_by_type": dict(sorted(left.items())),
-                         "open_connections": {"nets": len(rest), "connections": sum(n for _, n in rest)},
-                         "how_to_see": how},
+                         "open_connections": {"nets": len(rest), "connections": sum(n for _, n in rest)}},
             **fixed,
         }
 

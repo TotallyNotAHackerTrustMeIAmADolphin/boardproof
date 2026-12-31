@@ -661,7 +661,8 @@ def build(mcp: MCPServer) -> list[str]:
         are not in the answer, which holds `counts` by severity and type of every finding, `serious_findings` (one line
         per finding with its places, errors first, as many as fit), `open_connections_by_net` (the number of open
         connections of each net) and `left_out`, what is not shown; a list of another field that is cut ends with the
-        number left out. `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
+        number left out. When the file cannot be written, `full_lists` says why and detail=true returns everything.
+        `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
         at least.
 
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
