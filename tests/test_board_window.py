@@ -306,3 +306,13 @@ def test_a_layer_that_is_not_copper_is_refused(edited, name: str) -> None:
 def test_the_names_that_work_leave_out_a_name_that_clashes(edited) -> None:
     out = _ask(edited(_named({"F.Cu": "B.Cu"})), layers=["nope"])
     assert out["reason"].endswith("names that work: ['F.Cu']"), out
+
+
+def test_an_own_name_in_cu_that_kicad_does_not_use_is_taken(edited) -> None:
+    pcb = edited(_named({"F.Cu": "Top.Cu", "B.Cu": "GND.Cu"}))
+    assert _ask(pcb, layers=["Top.Cu", "GND.Cu"])["windows"][0]["layers"] == ["F.Cu", "B.Cu"]
+
+
+def test_a_display_name_on_its_own_row_is_one_layer(edited) -> None:
+    out = _ask(edited(_named({"F.SilkS": "F.Silkscreen"})), layers=["F.Silkscreen"])
+    assert "unknown" in out["reason"] and "not guessed" not in out["reason"], out

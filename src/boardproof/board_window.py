@@ -10,6 +10,7 @@ rotated rectangle that holds its copper on every layer (``raw_geometry.pad_ring`
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -161,12 +162,12 @@ _DISPLAY_NAMES |= {f"User.{shown}": f"{filed}.User" for shown, filed in
 
 def _meanings(root: Any, name: str) -> set[str]:
     """The layers ``name`` could mean: the row of the board's layer table it names or is the own name of, and the
-    layer KiCad calls so (file or display name, a wildcard, any ``.Cu``), on the board or not. More than one is
+    layer KiCad calls so (file or display name, a wildcard, an inner layer also in its old spelling), on the board or not. More than one is
     never guessed."""
     table = rg.child(root, "layers")
     found = {str(row.values[0]) for row in table.children if not row.is_atom and row.values
              and name in (str(row.values[0]), str(row.values[2]) if len(row.values) > 2 else None)}
-    if name in dru._LAYERS or name.endswith(".Cu") or name.startswith("*."):
+    if name in dru._LAYERS or name == "F&B.Cu" or name.startswith("*") or re.fullmatch(r"(In|Inner)[0-9]+\.Cu", name):
         found.add(_DISPLAY_NAMES.get(name, name))
     return found
 
