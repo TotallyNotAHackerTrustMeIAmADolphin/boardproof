@@ -211,3 +211,14 @@ def test_track_cleanup_keeps_the_copper_shape_under_a_drawing(tmp_path: Path) ->
     assert done["status"] == "cleaned", done
     [kept] = [n for n in write_layer.load(Path(done["output_pcb"])).children if not n.is_atom and n.name == "segment"]
     assert (te.xy(kept, "start"), te.xy(kept, "end")) == ((140.0, 80.0), (150.0, 80.0))  # the two pieces, no more and no less
+
+
+@pytest.mark.parametrize("parts", [
+    "",  # a copper zone of which neither outline nor fill is stored
+    '(filled_polygon (layer "F.Cu") (pts (xy 144.2 79) (xy 147.8 81) (xy 147.8 79) (xy 144.2 81)))',  # a crossed fill: its hull is more
+])
+def test_a_footprint_zone_that_proves_no_copper_is_not_decided(tmp_path: Path, parts: str) -> None:
+    zone = f'(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{cd.uid("fz")}") (hatch edge 0.5) (fill yes) {parts})'
+    contacts = copper_edge.DrawingContacts(write_layer.load(board(tmp_path, cd.footprint(zone, 146, 80, ref="Z1"))))
+    why = contacts.line("F.Cu", [(140, 80), (145, 80)], 0.125)
+    assert why and why.startswith("not decided") and cd.uid("fz") in why
