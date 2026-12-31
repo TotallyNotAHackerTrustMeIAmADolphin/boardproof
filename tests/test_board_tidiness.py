@@ -7,7 +7,6 @@ Boards: the ``simple_led`` fixture plus nodes added through the write layer, far
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -564,8 +563,7 @@ def test_a_missing_or_unreadable_board_is_an_error(tmp_path: Path, monkeypatch) 
 
 def test_the_checks_share_one_read_of_the_board_and_do_not_change_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # issue 877: the tree is handed on as an argument; a check that changed it would change the next one's answer
-    pcb = tmp_path / "board" / "simple_led.kicad_pcb"
-    shutil.copytree(Path(__file__).parent / "fixtures", pcb.parent, ignore=lambda _d, names: [n for n in names if not n.startswith("simple_led")])
+    pcb = board(tmp_path, seg(140, 80, 150, 80), seg(140, 80.5, 150, 80.5, net=2), via(150, 80), via(150.05, 81.5))
     reads = []
     real = write_layer.load
     monkeypatch.setattr(write_layer, "load", lambda p: reads.append(real(p)) or reads[-1])
