@@ -535,7 +535,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def check_bom_against_lcsc(
         sch_path: str, references: list[str] | None = None, root_sch: str | None = None,
-        pcb_path: str | None = None, include_stock: bool = False, max_stock_lookups: int = 50,
+        pcb_path: str | None = None, include_stock: bool = False, max_stock_lookups: int = 50, detail: bool = False,
     ) -> dict:
         """Read-only, one call for the whole project: check the placed parts against LCSC data. Never loop
         it per part. It writes nothing and takes no write lock.
@@ -593,7 +593,18 @@ def build(mcp: MCPServer) -> list[str]:
         strict form).
 
         The totals give error_count, error_references, the stage counts
-        and the fit counts; nothing is truncated.
+        and the fit counts.
+
+        Size: a result of up to 7000 characters is returned whole. A longer one first loses the fixed rule texts under
+        data (package_rules, name_rules, value_rules: what this text says); if it is still longer, lines,
+        value_findings, skipped and error_references are replaced, and `full_lists.path` names a JSON file, outside the project, with the
+        complete answer (the newest 20 are kept): read it for the lines. The short answer holds status, ok, the counts,
+        findings_by_code (every finding, counted by severity and code), errors (each distinct error message with its
+        references), other_findings (each warning and info code once, with its references and one example message),
+        not_checked_by_reason and parts_not_checked_count in place of parts_not_checked, and not_found_count. What does
+        not fit is counted where it is left out (references_left_out, "and N more"), errors last: report it from the
+        file. full_lists.error: the file could not be written; detail=true then returns everything. detail=true returns
+        the whole result when it is at most 40,000 characters, else the short answer and the file.
 
         Offline behaviour, also stated in the result under data. Local data, no network: the stage and the
         part's package come from the vendored JLCPCB index (889 Basic, Preferred and a few Extended parts;
@@ -630,9 +641,13 @@ def build(mcp: MCPServer) -> list[str]:
         the BOM can be built. Refusals: invalid_spec, file_not_found, parent_not_in_tree, root_not_found,
         sheet_tree_incomplete, pcb_unreadable.
         """
-        from boardproof import bom_lcsc
+        from boardproof import bom_lcsc, bom_summary, field_check
 
-        return bom_lcsc.check_bom(sch_path, references, root_sch, pcb_path, include_stock, max_stock_lookups)
+        result = bom_lcsc.check_bom(sch_path, references, root_sch, pcb_path, include_stock, max_stock_lookups)
+        if "lines" not in result:  # a refusal
+            return result
+        root_file, _ = field_check._resolve_project(sch_path, root_sch)  # noqa: SLF001 - the file of the answer lies outside its folder
+        return bom_summary.answer(result, project=root_file.parent, detail=detail is True)
 
     def jlcpcb_library_status() -> dict:
         """Report what JLCPCB part data is available locally: the vendored
