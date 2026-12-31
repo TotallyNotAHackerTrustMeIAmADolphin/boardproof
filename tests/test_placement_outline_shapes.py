@@ -347,6 +347,21 @@ def test_a_hanging_part_may_not_move_into_a_rounded_corner(tmp_path, tools):
     assert pcb.read_bytes() == before
 
 
+def test_a_hanging_part_may_leave_a_rounded_corner_for_a_straight_edge(tmp_path, tools):
+    pcb = _rounded(tmp_path, 10.0)
+    placement_anchor.write_positions(pcb, {"R1": (X0, Y0 + 7)})  # over the left edge, partly on the board, into the corner cut
+    result = tools["place_footprints"](str(pcb), [_spec((X0, YM))])
+    assert result["status"] == "ok" and result["over_edge"] == ["R1"], result
+
+
+def test_a_part_only_within_the_band_of_a_curve_does_not_count_as_hanging(tmp_path):
+    pcb = _replace_outline(_golden(tmp_path), _arc_side())
+    area = edge_loops.proven_area(write_layer.load(pcb))
+    box = (XM - 1e-4, Y0 + 2 + 5e-4, XM + 1e-4, Y0 + 3)  # 0.5 um inside the true curve
+    assert not area.covers(box) and not area.hangs_over(box)
+    assert area.hangs_over((XM - 1e-4, Y0 + 1.9, XM + 1e-4, Y0 + 3))
+
+
 def test_a_box_between_a_chord_and_its_arc_is_outside(tmp_path):
     """The dip in the top side: its sampled chords lie up to 5 um on the far side of the true curve."""
     pcb = _replace_outline(_golden(tmp_path), _arc_side())
