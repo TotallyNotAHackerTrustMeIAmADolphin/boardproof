@@ -8,7 +8,7 @@ Measured with KiCad 10.0.9. Script: `docs/research-848-measure.py`. Figures and 
 Add none of the five kinds that the pre-order check does not already say, neither as something that stands against an order
 nor as a small point. In every kind most sampled findings are not worth acting on.
 
-Test points are the closest call: 8 of 20 sampled findings, but 7 of those risk no more than an indicator LED, and all come
+Test points are the closest call: 8 of 20 sampled findings are worth acting on, but 7 of those risk no more than an indicator LED, and all come
 from one board. If that harm is thought worth a line, `testpoint_distance` is the one kind to add, as a small point.
 
 A separate, cheap step for the later change of `pre_order_check.py`: name these five checks in its `not_checked` list, so that an
@@ -44,8 +44,8 @@ Why:
 
 - **Ground path.** The one case is two power ground pins of an FPGA, and it is arguable. 4 of the 11 compare two pads of one IC,
   and in 3 of those 4 at least one pad is a logic input tied low, not a supply ground. The other 7 are capacitor paths, and
-  the warning names the wrong part for them (issue 851). On the two densest boards of the 18 with rows to judge (225 and 43
-  rows) every row is unproven, so nothing was judged there. Every board's answer was `partly_read`, so an item made of this
+  the warning names the wrong part for them (issue 851). On `jetson` (225 rows) and `video` (43 rows) every
+  row is unproven, so nothing was judged there; on 6 further boards, `vme-wren` among them, nothing was judged either. Every board's answer was `partly_read`, so an item made of this
   check would not read clean on any of them.
 - **Cut-off areas.** 227 of the 280 have no place for a stitching via. 2 of the 20 sampled are no gap at all but the clearance
   ring of a mounting hole (issue 850). Only 2 of the 53 areas that have a via place are in the sample, so the sample says

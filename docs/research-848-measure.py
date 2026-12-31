@@ -68,7 +68,8 @@ SIZE = 20
 
 
 def judged(row: dict) -> bool:
-    """Whether the check judged at least one item of the board: unproven rows alone are not judged."""
+    """Whether the check judged at least one item of the board. Specific to the run of 848: a ground path board with no finding
+    and some unproven rows counts as not judged, because there every row was unproven; rows that passed are not in the output."""
     if row["status"] == "not_read" or str(row.get("reason", "")).startswith("nothing was judged"):
         return False
     # the ground path rows of these boards are all ``incomplete``
