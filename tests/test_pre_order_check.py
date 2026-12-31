@@ -1133,6 +1133,25 @@ def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
         assert next(iter(poc.tool_answer(result, detail=detail, project=pcb.parent))) == "order"
 
 
+def test_the_standard_answer_says_each_point_once_and_detail_says_it_at_the_item_too(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
+    short, full = (poc.tool_answer(result, detail=d, project=pcb.parent) for d in (False, True))
+    assert short["items"]["bom_fields"]["reasons"] == [] and full["items"]["bom_fields"]["reasons"]
+    assert any(p.startswith("Parts list: ") for p in short["small_or_to_judge"])
+    listed = short["order"] + json.dumps([short["small_or_to_judge"], short["not_known"]])
+    for name, item in full["items"].items():
+        for reason in item["reasons"]:
+            where = poc.owner_report.side(name, reason, item["state"])
+            assert where is None or str(reason) not in json.dumps(short["items"]) and (
+                str(reason) in listed or poc._point(reason) in listed), (name, reason)
+
+
+def test_a_reason_the_line_had_to_cut_stays_at_its_item(tmp_path):
+    long = poc._judged([("findings", "x" * 400)])
+    assert poc._listed_once({"a": long})["a"]["reasons"] == long["reasons"]
+
+
 @pytest.mark.parametrize("which", [".kicad_pro", ".kicad_dru"])
 def test_a_rules_file_edited_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed, which):
     pcb = _project(tmp_path)

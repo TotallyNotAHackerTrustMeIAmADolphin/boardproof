@@ -114,6 +114,28 @@ _POINTS_PER_ITEM = 5
 _POINT = 300
 
 
+def _point(reason: str) -> str:
+    """A reason as the line on the order says it: plain words and places."""
+    places = getattr(reason, "where", None)
+    return owner_report.owner_form(reason).rstrip(".") + (f" ({places})" if places else "")
+
+
+def _listed_once(items: dict[str, dict]) -> dict[str, dict]:
+    """``items`` for the standard answer: without the reasons that ``order``, ``small_or_to_judge`` or ``not_known`` hold, so that
+    each point is said once. A reason that is no point stays, and so does a standing one where the line had to cut."""
+    out = {}
+    for name, item in items.items():
+        if "reasons" not in item:  # the size guard kept only the states
+            out[name] = item
+            continue
+        placed = [(r, owner_report.side(name, r, item["state"])) for r in item["reasons"]]
+        standing = {_point(r) for r, where in placed if where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE)}
+        cut = len(standing) > _POINTS_PER_ITEM or any(len(t) > _POINT for t in standing)
+        out[name] = {**item, "reasons": [r for r, where in placed if getattr(r, "kind", None) != owner_report.HEADER and (
+            where is None or (cut and where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE)))]}
+    return out
+
+
 def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[str]]:
     """``(order, small_or_to_judge, not_known)``: what stands against ordering the board in one line, each point in plain
     words and never a plain yes (issues 842, 847), and every other point in one of the two lists."""
@@ -130,8 +152,11 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
                 continue
             unpinned = unpinned or (name == "board_gate" and getattr(reason, "kind", None) == owner_report.UNPINNED)
             if where := owner_report.side(name, reason, state):
-                places = getattr(reason, "where", None)
-                text = owner_report.owner_form(reason).rstrip(".") + (f" ({places})" if places else "")
+                if where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE):
+                    text = _point(reason)
+                else:  # the lists keep the full text, with the tool names that say what to do
+                    places = getattr(reason, "where", None)
+                    text = str(reason) + (f" ({places})" if places else "")
                 points[where].setdefault(title, []).append(text)
     stands, assembly, small, unknown = points.values()
     if verdict != "PASS":
@@ -143,9 +168,11 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
             stands = {missing: [], **stands}
 
     def said(found: dict[str, list[str]]) -> list[str]:
-        out = []
-        for title, texts in found.items():
-            texts = list(dict.fromkeys(texts))
+        out, same = [], {}
+        for title, texts in found.items():  # what several items say alike is said once, under all their titles
+            same.setdefault(tuple(dict.fromkeys(texts)), []).append(title)
+        for texts, titles in same.items():
+            title, texts = ", ".join(titles), list(texts)
             shown = [t if len(t) <= _POINT else f"{t[:_POINT].rsplit(' ', 1)[0]} [cut]" for t in texts[:_POINTS_PER_ITEM]]
             if len(texts) > len(shown):
                 shown.append(f"and {len(texts) - len(shown)} more reason(s) of this item")
@@ -1358,4 +1385,7 @@ def tool_answer(complete: dict[str, Any], *, detail: bool, project: Path) -> dic
     short = complete.get(_SHORT)
     complete = {k: v for k, v in complete.items() if k != _SHORT}
     view = complete if short is None else {**complete, "items": short}
-    return output_detail.limited(complete, view, detail=detail, project=project)
+    answer = output_detail.limited(complete, view, detail=detail, project=project)
+    if not detail:  # after the size guard, which would take the reasons left out here for a cut; its file keeps them all
+        answer = {**answer, "items": _listed_once(answer["items"])}
+    return answer
