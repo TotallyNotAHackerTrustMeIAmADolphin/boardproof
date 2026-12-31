@@ -83,6 +83,13 @@ def changed(path: str | os.PathLike) -> bool:
     return now is None or now != record[key]
 
 
+def locked(path: str | os.PathLike) -> None:
+    """This call has just taken the write lock of ``path``. Another call of this server may have written it since this
+    one first looked (to learn what to lock): from here on the file is judged by what it holds now."""
+    if (record := _record.get()) is not None and (key := _key(path)) in record:
+        record[key] = _digest(key)
+
+
 def wrote(path: str | os.PathLike, digest: str | None) -> None:
     """This call put the content with ``digest`` at ``path``."""
     if (record := _record.get()) is not None and digest is not None:

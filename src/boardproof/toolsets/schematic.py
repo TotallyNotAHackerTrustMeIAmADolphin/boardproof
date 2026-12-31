@@ -26,9 +26,9 @@ import json
 import math
 import os
 import re
+import secrets
 import tempfile
 import threading
-import uuid
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
@@ -1878,10 +1878,12 @@ def _write_schematic_utf8(
     if "\r" in content:  # backstop: the tools refuse \r in their input before this
         raise ValueError("carriage return in the schematic text; kicad_tools would write it unescaped")
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
-    tmp = (Path(scratch.name) if scratch is not None else path.parent) / f"{path.name}.{uuid.uuid4().hex[:12]}.utf8.tmp"  # per call (issue 857)
+    tmp = (Path(scratch.name) if scratch is not None else path.parent) / f"{path.name}.{secrets.token_hex(6)}.utf8.tmp"  # per call (issue 857)
     try:
         write_layer.reserve_temp(tmp, path)
-        tmp.write_text(content, encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            write_layer.to_disk(fh)
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
         nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}),

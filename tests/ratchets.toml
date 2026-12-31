@@ -415,10 +415,10 @@ read_only_reach = "The layer writes only a temporary sibling of the path its cal
 [[raw_write]]
 file = "toolsets/schematic.py"
 function = "_write_schematic_utf8"
-kind = "write_text"
-code = '''tmp.write_text(content, encoding='utf-8')'''
+kind = "open"
+code = '''open(tmp, 'w', encoding='utf-8')'''
 kicad_file = true
-note = "Build ticket 12: replaces 4 in-place Schematic.write calls (add_symbols, add_wires, add_junctions, add_labels), which wrote the platform code page (0-byte .kicad_sch on Ω, silent label loss on µ). Writes kicad_tools' own to_sexp() serialisation (not hand-made text) to a temporary sibling with explicit UTF-8, reads it back and compares the text, then os.replace (see [[commit]]). The read-back proves only that the write landed; the content is still Schematic.to_sexp()'s, so the P2-07 hierarchy collapse is untouched. Moves to the write layer (ticket 42)."
+note = "Issue 857: the same write as before through an open handle, which write_layer.to_disk flushes to the disk before the move. Build ticket 12: replaces 4 in-place Schematic.write calls (add_symbols, add_wires, add_junctions, add_labels), which wrote the platform code page (0-byte .kicad_sch on Ω, silent label loss on µ). Writes kicad_tools' own to_sexp() serialisation (not hand-made text) to a temporary sibling with explicit UTF-8, reads it back and compares the text, then os.replace (see [[commit]]). The read-back proves only that the write landed; the content is still Schematic.to_sexp()'s, so the P2-07 hierarchy collapse is untouched. Moves to the write layer (ticket 42)."
 
 # --------------------------------------------------------------------------------------------
 # Convenience reads: .position, .polygon, .is_filled, .filled_polygons, .board_origin,

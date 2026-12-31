@@ -46,6 +46,11 @@ What this module gives callers:
   ``WriteLayerError``; the caller's ``verify`` raises what it raises; a failed move raises
   the ``OSError`` from ``os.replace`` unchanged, after the retry for a sharing denial.
 
+Inside a writing tool call a KiCad file that the call read and that was changed since, other than by the call, is
+not replaced (``check_unchanged``, ``read_guard``; ``file_changed_meanwhile``), and every temporary file is flushed to
+the disk before the move (``to_disk``, issue 857). The moment between the check and the move stays open: only a lock
+that KiCad and every other writer knew could close it.
+
 Every move onto a target goes through ``outside_changes.moving``, which records the hash of what was written (issue
 702). It never raises and never decides anything here.
 
@@ -337,7 +342,7 @@ def reserve_temp(temp: str | Path, path: str | Path) -> None:
 
 
 def _ready_to_replace(temp: str | Path, path: str | Path) -> None:
-    """Right before the move: refuse a read-only ``path`` and give ``temp`` its mode, which the
+    """Right before the move: refuse a read-only or meanwhile changed ``path`` and give ``temp`` its mode, which the
     replace would otherwise reset to the umask default."""
     check_not_read_only(path)
     if os.path.exists(path):
@@ -420,6 +425,7 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
         for key in sorted(originals):
             with _PATH_LOCKS_GUARD:
                 lock = _PATH_LOCKS.setdefault(key, threading.RLock())
+            held = getattr(lock, "_is_owned", lambda: False)()  # an outer lock of this call: what was read under it still counts
             if not lock.acquire(timeout=LOCK_TIMEOUT_S):
                 name = Path(originals[key]).name
                 raise WriteLayerError(
@@ -430,6 +436,8 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
                     never_started=True,
                 )
             stack.callback(lock.release)
+            if not held:
+                read_guard.locked(originals[key])
         yield
 
 
@@ -1046,6 +1054,13 @@ def _check_sub_sheets(sheet_file: Path, project_dir: Path, scratch: Path, seen: 
 _KICAD_NEWLINE = os.linesep
 
 
+def to_disk(fh: Any) -> None:
+    """Flush the open temporary file ``fh`` to the disk before it replaces anything: after a crash or a power cut there is
+    then the old file or the whole new one, on every file system (issue 857; about 2 ms for 6 MB)."""
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
 def _write_temp(text: str, path: Path) -> Path:
     """Write ``text`` to a new temporary sibling of ``path`` as UTF-8, with the line ending
     KiCad writes on this platform (``_KICAD_NEWLINE``). The file is no more open than ``path``
@@ -1055,6 +1070,7 @@ def _write_temp(text: str, path: Path) -> Path:
         reserve_temp(temp, path)
         with open(temp, "w", encoding="utf-8", newline=_KICAD_NEWLINE) as fh:
             fh.write(text)
+            to_disk(fh)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -1270,6 +1286,7 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         reserve_temp(temp, path)
         with open(temp, "wb") as fh:
             fh.write(data)
+            to_disk(fh)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise

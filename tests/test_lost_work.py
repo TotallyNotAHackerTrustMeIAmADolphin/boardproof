@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -83,11 +84,18 @@ def _pins(sch: Path) -> dict:
 
 
 def _symbols(sch: Path) -> dict:
-    assert _tools()["create_sheets"](str(sch), [{"file": "b.kicad_sch"}])["status"] == "ok"
     return _tools()["add_sheet_symbols"](str(sch), [{"file": "b.kicad_sch", "name": "B", "x": 101.6, "y": 76.2, "pins": [_PIN]}])
 
 
 _MULTI = {"set_title_block": _title_block, "set_paper": _paper, "add_sheet_pins": _pins, "add_sheet_symbols": _symbols}
+
+
+def _ready(tool: str, tmp_path: Path) -> Path:
+    """The root of ``_two_sheets``, with the unreferenced sheet ``b`` that add_sheet_symbols inserts."""
+    sch, _ = _two_sheets(tmp_path)
+    if tool == "add_sheet_symbols":
+        assert _tools()["create_sheets"](str(sch), [{"file": "b.kicad_sch"}])["status"] == "ok"
+    return sch
 
 
 def _fail_the_second_sheet(monkeypatch, folder: Path, *, put_back_fails: bool) -> list[Path]:
@@ -127,14 +135,9 @@ def _with_crlf(sheet: Path) -> bytes:
 
 @pytest.mark.parametrize("tool", _MULTI)
 def test_a_put_back_that_fails_is_named(tool, tmp_path, monkeypatch):
-    sch, _ = _two_sheets(tmp_path)
-    if tool == "add_sheet_symbols":
-        assert _tools()["create_sheets"](str(sch), [{"file": "b.kicad_sch"}])["status"] == "ok"
-        call = lambda: _tools()["add_sheet_symbols"](str(sch), [{"file": "b.kicad_sch", "name": "B", "x": 101.6, "y": 76.2, "pins": [_PIN]}])
-    else:
-        call = lambda: _MULTI[tool](sch)
+    sch = _ready(tool, tmp_path)
     saved = _fail_the_second_sheet(monkeypatch, sch.parent, put_back_fails=True)
-    result = call()
+    result = _MULTI[tool](sch)
     assert result["ok"] is False and result["code"] == "restore_failed", result
     assert result["written"] is True and result["restore_failed"] == [saved[0].name], result
     assert saved[0].name in result["reason"]
@@ -142,15 +145,10 @@ def test_a_put_back_that_fails_is_named(tool, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("tool", _MULTI)
 def test_a_put_back_gives_the_bytes_that_were_there(tool, tmp_path, monkeypatch):
-    sch, child = _two_sheets(tmp_path)
-    if tool == "add_sheet_symbols":
-        assert _tools()["create_sheets"](str(sch), [{"file": "b.kicad_sch"}])["status"] == "ok"
-        call = lambda: _tools()["add_sheet_symbols"](str(sch), [{"file": "b.kicad_sch", "name": "B", "x": 101.6, "y": 76.2, "pins": [_PIN]}])
-    else:
-        call = lambda: _MULTI[tool](sch)
+    sch = _ready(tool, tmp_path)
     before = {sheet: _with_crlf(sheet) for sheet in sorted(sch.parent.glob("*.kicad_sch"))}
     saved = _fail_the_second_sheet(monkeypatch, sch.parent, put_back_fails=False)
-    result = call()
+    result = _MULTI[tool](sch)
     assert saved and result["ok"] is False and result["code"] == "parse_check_failed", result
     assert {sheet: sheet.read_bytes() for sheet in before} == before
 
@@ -290,3 +288,48 @@ def test_writing_a_file_twice_in_one_call_is_no_change_from_outside(tmp_path):
         _add_text(sch, "onetwoth")
         _add_text(sch, "fourfive")
     assert "onetwoth" in sch.read_text(encoding="utf-8") and "fourfive" in sch.read_text(encoding="utf-8")
+
+
+def test_another_call_of_this_server_before_the_lock_is_no_change_from_outside(tmp_path):
+    """A tool reads a sheet to learn what to lock, waits for the lock and reads again: what the holder wrote is no refusal."""
+    sch = _project(tmp_path)
+    with outside_changes.tool_call(lambda: []):
+        sch.read_bytes()
+        contextvars.Context().run(_add_text, sch, "otherone")
+        with write_layer.path_lock([sch]):
+            _add_text(sch, "mineisok")
+    text = sch.read_text(encoding="utf-8")
+    assert "otherone" in text and "mineisok" in text
+
+
+def test_a_change_after_an_outer_lock_is_still_seen_under_a_nested_one(tmp_path):
+    sch = _project(tmp_path)
+    with outside_changes.tool_call(lambda: []), write_layer.path_lock([sch]):
+        root = write_layer.load(sch)
+        contextvars.Context().run(_add_text, sch, "otherone")
+        with write_layer.path_lock([sch]), pytest.raises(write_layer.FileChangedError):
+            write_layer.save(root, sch)
+
+
+# --------------------------------------------------------------------------- a crash after the replace
+
+
+def test_the_new_content_is_on_disk_before_it_replaces_the_file(tmp_path, monkeypatch):
+    sch = _project(tmp_path)
+    done: list[tuple[str, int]] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        done.append(("fsync", os.fstat(fd).st_ino))
+        real_fsync(fd)
+
+    def replace(source, target):
+        if Path(target) == sch:
+            done.append(("replace", os.stat(source).st_ino))
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    write_layer.save(write_layer.load(sch), sch)
+    temp = done[-1][1]
+    assert done[-1][0] == "replace" and ("fsync", temp) in done[:-1], done

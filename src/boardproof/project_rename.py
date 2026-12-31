@@ -750,6 +750,8 @@ def _install(plan: _Plan, payload: dict[str, Any]) -> tuple[dict[str, Any], str 
                 shutil.rmtree(hold, ignore_errors=True)
             raise _refuse("changed_during_rename", reason, **details) from failure
         shutil.rmtree(hold, ignore_errors=True)
+        if isinstance(failure, write_layer.FileChangedError):  # the write layer saw it first (issue 857): the same answer
+            raise _changed_by_others([Path(failure.details["file"]).name]) from failure
         if isinstance(failure, OSError) and not isinstance(failure, write_layer.WriteLayerError):
             raise _refuse("write_failed", f"the rename failed ({failure}); every original file is back in place") from failure
         raise
