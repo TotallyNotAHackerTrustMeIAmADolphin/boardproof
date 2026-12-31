@@ -29,7 +29,7 @@ def _report() -> dict:
     violations += [_finding("shorting_items", "error", n) for n in range(2)]
     violations.append(_finding("clearance", "error", 900, excluded=True))
     open_links = [{"type": "unconnected_items", "severity": "error", "description": "Missing connection",
-                   "items": [_item(f"NET{n % 90}", n), _item(f"NET{n % 90}", n + 1)]} for n in range(499)]
+                   "items": [_item(f"NET{n % 200}", n), _item(f"NET{n % 200}", n + 1)]} for n in range(499)]
     return {"violations": violations, "unconnected_items": open_links, "schematic_parity": [],
             "ignored_checks": [], "kicad_version": "10.0.9"}
 
@@ -71,10 +71,10 @@ async def test_a_long_answer_is_short_counts_everything_and_lists_the_serious_fi
     assert sum(left.values()) == 343 - findings["shown"] and left["silk_overlap"] == 300
 
     nets = out["open_connections_by_net"]
-    assert nets["truncated"] is True and nets["nets"] == 90 and nets["connections"] == 499
-    assert nets["by_net"]["NET0"] == 6
+    assert nets["truncated"] is True and nets["nets"] == 200 and nets["connections"] == 499
+    assert nets["by_net"]["NET0"] == 3
     assert out["left_out"]["open_connections"] == {
-        "nets": 90 - len(nets["by_net"]), "connections": 499 - sum(nets["by_net"].values())}
+        "nets": 200 - len(nets["by_net"]), "connections": 499 - sum(nets["by_net"].values())}
 
     assert out["manufacturability"]["manufacturer"] == "jlcpcb"
     complete = json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8"))
@@ -133,3 +133,76 @@ async def test_compare_reads_the_file_of_a_short_answer_and_refuses_a_changed_or
     path.unlink()
     out = await _call(server, "compare_drc_results", baseline=short, current=short)
     assert out["status"] == "incomplete" and out["new"] == [] and out["existing"] == []
+
+
+@pytest.mark.asyncio
+async def test_long_fixed_fields_never_push_the_errors_out(server, monkeypatch) -> None:
+    from boardproof import muted_checks
+
+    lowered = [{"check": f"some_long_check_name_{n}", "description": "d" * 80, "severity": "ignore",
+                "kicad_default": "error", "set_by": "project"} for n in range(60)]
+    monkeypatch.setattr(muted_checks, "drc_settings", lambda *a, **k: {
+        "lowered_checks": lowered, "off_by_default": [], "shorts_not_ruled_out": ["a pad has a local clearance " * 5] * 30,
+        "incomplete_reasons": [f"reason {n} " + "x" * 200 for n in range(60)]})
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
+
+    assert output_detail.size(out) < 8000 and out["status"] == "incomplete"
+    assert out["serious_findings"]["shown"] >= 3 and out["open_connections_by_net"]["by_net"]
+    for name, total in (("lowered_checks", 60), ("shorts_not_ruled_out", 30), ("incomplete_reasons", 60)):
+        kept = out[name]
+        assert kept[-1].endswith("more in full_lists") and len(kept) - 1 + int(kept[-1].split()[1]) == total, name
+    assert out["open_connections_by_net"]["kicad_list_limit_reached"] is True
+
+
+@pytest.mark.asyncio
+async def test_parity_findings_are_counted_and_listed_and_safety_fields_stay(server, monkeypatch) -> None:
+    report = _report()
+    report["schematic_parity"] = [_finding("missing_footprint", "error", 7)]
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: report)
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE))
+    assert out["counts"]["schematic_parity"] == {"error": {"missing_footprint": 1}}
+    assert out["serious_findings"]["of"] == 344
+    assert any("missing_footprint" in line for line in out["serious_findings"]["lines"])
+    assert {"lowered_checks", "design_rules"} <= out.keys()
+
+
+@pytest.mark.asyncio
+async def test_few_findings_keep_their_lists_and_open_connections_never_stay_as_pairs(server, monkeypatch) -> None:
+    report = _report()
+    report["violations"] = report["violations"][:1]
+    report["unconnected_items"] = []
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: report)
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
+    assert len(out["violations"]) == 1 and "serious_findings" not in out and output_detail.size(out) < 8000
+
+    report["unconnected_items"] = _report()["unconnected_items"][:1]
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
+    assert "unconnected_items" not in out and out["open_connections_by_net"]["by_net"] == {"NET0": 1}
+
+
+@pytest.mark.asyncio
+async def test_without_a_file_nothing_points_to_one(server, monkeypatch) -> None:
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
+    monkeypatch.setenv(output_detail.ENV_VAR, "relative/folder")
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE))
+    assert "full_lists.path" not in out["left_out"]["how_to_see"] and "detail=true" in out["left_out"]["how_to_see"]
+
+
+@pytest.mark.asyncio
+async def test_compare_reads_no_file_outside_the_answer_folder(server, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
+    short = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE))
+    moved = tmp_path / Path(short["full_lists"]["path"]).name
+    Path(short["full_lists"]["path"]).rename(moved)
+    short["full_lists"]["path"] = str(moved)
+    out = await _call(server, "compare_drc_results", baseline=short, current=short)
+    assert out["status"] == "incomplete" and out["existing"] == []
+
+
+def test_a_cut_line_says_so() -> None:
+    from boardproof import drc_summary
+
+    long = _finding("clearance", "error", 1)
+    long["description"] = "y" * 900
+    assert drc_summary._line(long).endswith("[cut]") and len(drc_summary._line(long)) <= 600

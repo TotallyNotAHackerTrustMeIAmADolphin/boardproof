@@ -654,12 +654,15 @@ def build(mcp: MCPServer) -> list[str]:
         findings the user excluded, which are listed and marked excluded; with severity_all=false KiCad leaves
         them out and `excluded_not_listed` is the number of exclusions the project holds (null: not readable).
 
-        Length of the answer: a short result is returned whole. A longer one holds `counts` by severity and type of
-        every finding, `serious_findings` (one line per finding with its places, errors first, as many as fit),
-        `open_connections_by_net` (the number of open connections of each net) and `left_out`, what is not shown,
-        counted by type. The lists `violations` and `unconnected_items` are then not in the answer: `full_lists.path`
-        names a file outside the project that holds the full answer, and detail=true returns it when it fits one
-        answer. `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean at least.
+        Length of the answer: a short result is returned whole. A longer one is shortened and `full_lists.path` names a
+        file outside the project that holds the full answer (only the newest 20 are kept); detail=true returns it when it
+        fits one answer. Shortened means: long fixed texts and details of the rules and of the fab audit are left out.
+        With few findings and no open connection, `violations` stays as it is. Else `violations` and `unconnected_items`
+        are not in the answer, which holds `counts` by severity and type of every finding, `serious_findings` (one line
+        per finding with its places, errors first, as many as fit), `open_connections_by_net` (the number of open
+        connections of each net) and `left_out`, what is not shown; a list of another field that is cut ends with the
+        number left out. `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
+        at least.
 
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
@@ -2555,7 +2558,8 @@ def build(mcp: MCPServer) -> list[str]:
         """Read-only: mark every finding of a pcb_run_drc result as new or existing against a baseline pcb_run_drc result, so a step's own breakage is visible.
 
         Pass two results that pcb_run_drc returned (for example before and after one finishing step); of a short result the
-        full one is read from the file its full_lists names (a missing or changed file: status incomplete). A finding is existing
+        full one is read from the file its full_lists names (a missing or changed file: status incomplete; only the newest 20 files are
+        kept, so compare before that many further long answers). A finding is existing
         when the baseline has one in the same section (violations or unconnected_items) with the same type, severity,
         description and items (description and position, rounded to 0.0001 mm; uuids ignored), matched one to one;
         otherwise it is new. A finding whose fields cannot be read counts as new, never as existing. resolved lists baseline

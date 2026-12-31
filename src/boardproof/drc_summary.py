@@ -26,6 +26,11 @@ _SECTIONS = (("violations", "violation"), ("schematic_parity", "schematic_parity
 _NET = re.compile(r"\[(.*)\]")  # "Pad 1 [GND] of C21 on B.Cu"; greedy, for a net name that holds brackets
 _HOW = ("full_lists.path holds every finding and every open connection; detail=true returns them in the answer "
         "when they fit one. There is no filter by type or net")
+_HOW_NO_FILE = ("there is no file for them (see full_lists.error): detail=true returns every finding and every open "
+                "connection. There is no filter by type or net")
+# Characters kept free for the nets and the findings: the other fields are cut until they leave this much.
+_ROOM = 2600
+_SQUEEZES = ((None, 600), (12, 300), (5, 200), (2, 120), (1, 80), (0, 60))  # items of a list, characters of a text
 
 
 def _severity(entry: Any) -> str:
@@ -57,6 +62,23 @@ def _counts(entries: list) -> dict[str, dict[str, int]]:
     return out
 
 
+def _cut(text: str, keep: int) -> str:
+    return text if len(text) <= keep else text[:keep - 6] + " [cut]"
+
+
+def _squeeze(node: Any, items: int | None, text: int) -> Any:
+    """``node`` with every list cut to ``items`` entries, the last one saying how many more there are, and every long
+    text marked and cut. Numbers, verdict words and keys stay."""
+    if isinstance(node, str):
+        return _cut(node, text)
+    if isinstance(node, list):
+        kept = [_squeeze(item, items, text) for item in node[:items]]
+        return kept if len(kept) == len(node) else [*kept, f"and {len(node) - len(kept)} more in full_lists"]
+    if isinstance(node, dict):
+        return {k: _squeeze(v, items, text) for k, v in node.items()}
+    return node
+
+
 def _line(entry: Any) -> str:
     """One finding with its places: ``severity type | (x, y) item | (x, y) item | words``."""
     try:
@@ -64,9 +86,9 @@ def _line(entry: Any) -> str:
         words = entry["description"]
         labels = sorted({str(label.get("label")) if isinstance(label, dict) else str(label) for label in entry.get("labels") or []} - {"unknown"})
     except (KeyError, TypeError):
-        return f"{_severity(entry)} {_type(entry)} | not read: {json.dumps(entry, default=str)}"[:400]
+        return _cut(f"{_severity(entry)} {_type(entry)} | not read: {json.dumps(entry, default=str)}", 400)
     said = [f"{_severity(entry)} {_type(entry)}", *places, words, *([f"labels: {', '.join(labels)}"] if labels else [])]
-    return " | ".join(said)[:600]
+    return _cut(" | ".join(said), 600)
 
 
 def _net(entry: Any) -> str | None:
@@ -84,10 +106,13 @@ def _fab(audit: Any, tight: bool) -> Any:
     (``tight``: per rule that is not met or not known)."""
     if not isinstance(audit, dict) or "findings" not in audit:
         return audit
+    short = "{rule}: {verdict} (board {board_value_mm}, fab {fab_floor_mm} mm)"
     drop = ("precedence", "verdict_meanings", "board_value_method", "findings", "below_fab_floor", "pcb_path",
             "source_url", "source_fetched_date", "manufacturer_display_name")
     rows = [{k: row.get(k) for k in ("rule", "verdict", "board_value_mm", "fab_floor_mm")} for row in audit["findings"]
             if not (tight and row.get("verdict") in ("ok", "not_published_by_fab"))]
+    if tight:
+        rows = [short.format(**row) for row in rows]
     return {**{k: v for k, v in audit.items() if k not in drop}, "findings": rows,
             "findings_hold": ("the rules not met or not known" if tight else "every rule") + "; sources and notes are in full_lists"}
 
@@ -100,6 +125,9 @@ def _fixed(complete: dict, tight: bool = False) -> dict:
     room for the findings."""
     out = {k: v for k, v in complete.items() if k not in (*_LISTS, "labels_note", "checked_against", "rule_precedence")}
     out["off_by_default"] = [c.get("check") if isinstance(c, dict) else c for c in complete.get("off_by_default") or []]
+    if tight and isinstance(complete.get("lowered_checks"), list):
+        out["lowered_checks"] = [f"{c.get('check')}: {c.get('severity')}" if isinstance(c, dict) and "check" in c else c
+                                 for c in complete["lowered_checks"]]
     rules = complete.get("design_rules")
     if isinstance(rules, dict):
         out["design_rules"] = {k: rules[k] for k in ("status", "project_file", "custom_rules_file", "netclass_count",
@@ -146,13 +174,15 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
     if at_limit:
         head["kicad_list_limit_reached"] = {"types": sorted(at_limit),
                                             "meaning": "KiCad stops listing there: these counts mean at least"}
-    # Few findings: the lists stay as they are, and only the fixed texts around them are shortened.
+    # Few findings and no open connection: the lists stay as they are, only the fixed texts around them are shortened.
     whole = {**head, **{k: complete[k] for k in _LISTS if k in complete},
              **{k: v for k, v in _fixed(complete).items() if k not in head}}
-    if output_detail.size(whole) <= BUDGET:
+    if not complete.get("unconnected_items") and output_detail.size(whole) <= BUDGET:
         return whole
 
     lines = [_line(e) for e in findings]
+    how = _HOW if "path" in full_lists else _HOW_NO_FILE
+    fixed = {k: v for k, v in _fixed(complete, tight=True).items() if k not in head}
 
     def build(shown: int, shown_nets: int) -> dict:
         left = Counter(_type(e) for e in findings[shown:])
@@ -163,11 +193,12 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
                                  "lines": lines[:shown]},
             "open_connections_by_net": {
                 "connections": len(open_links), "nets": len(by_count), "truncated": bool(rest),
+                **({"kicad_list_limit_reached": True} if "unconnected_items" in at_limit else {}),
                 **({"net_not_read": unread} if unread else {}), "by_net": dict(by_count[:shown_nets])},
             "left_out": {"violations_by_type": dict(sorted(left.items())),
                          "open_connections": {"nets": len(rest), "connections": sum(n for _, n in rest)},
-                         "how_to_see": _HOW},
-            **{k: v for k, v in _fixed(complete, tight=True).items() if k not in head},
+                         "how_to_see": how},
+            **fixed,
         }
 
     def most(upper: int, fits) -> int:
@@ -177,6 +208,12 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
             middle = (low + high + 1) // 2
             low, high = (middle, high) if fits(middle) else (low, middle - 1)
         return low
+
+    whole_fixed = fixed
+    for items, text in _SQUEEZES:
+        fixed = _squeeze(whole_fixed, items, text)
+        if output_detail.size(build(0, 0)) <= BUDGET - _ROOM:
+            break
 
     # Open connections are errors too: the nets get up to half of the room, the findings the rest, the nets what is left.
     room = BUDGET - output_detail.size(build(0, 0))
