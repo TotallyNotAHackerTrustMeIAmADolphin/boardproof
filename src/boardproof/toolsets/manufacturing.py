@@ -682,7 +682,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "texts below the manufacturer's text height or stroke), decoupling_distance (check_decoupling_placement; name "
             "further supply nets in power_nets; not_decoupling ({capacitor: what it belongs to}, for example the input capacitors of a "
             "half bridge) lists those capacitors as left out instead of judging them, and then every IC supply pin on their nets must "
-            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), copper_to_edge (copper past the outline, stored copper closer to it than the fab's figure, KiCad's edge clearance findings, the "
+            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), fab_limits (board size, non-plated and largest plated drills, via hole spacing, solder mask bridge, via kinds, measured on the board against the fab's limits), copper_to_edge (copper past the outline, stored copper closer to it than the fab's figure, KiCad's edge clearance findings, the "
             "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
             "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
             "Gerber zip with drill files, BOM, CPL; lcsc_overrides, rotation_corrections, position_offsets and subtract_soldermask as there), order_files_match "

@@ -87,6 +87,7 @@ _ITEM_HEADLINES = {
     "silkscreen_minimums": ("Small silkscreen texts", "Silkscreen texts not checked"),
     "decoupling_distance": ("Capacitors far from parts", "Capacitors not checked"),
     "copper_to_edge": ("Copper near board edge", "Board edge not checked"),
+    "fab_limits": ("Beyond fab limits", "Fab limits not checked"),
     "revision_marking": ("Revision marking differs", "Revision not checked"),
     "order_files": ("Check the order files", "Order files not complete"),
     "order_files_match": ("Order files differ", "Order files not compared"),

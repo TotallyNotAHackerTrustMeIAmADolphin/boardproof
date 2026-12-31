@@ -393,7 +393,7 @@ def _rule_name(key: str) -> str:
     return key.removesuffix("_mm").replace("_", " ")
 
 
-_CHECK_WORDS = {"board_size": "the board size", "npth_drill": "the holes without copper", "pth_drill_max": "the largest holes",
+CHECK_WORDS = {"board_size": "the board size", "npth_drill": "the holes without copper", "pth_drill_max": "the largest holes",
                 "via_hole_to_hole": "the distance between via holes", "via_types": "the via kinds",
                 "mask_dam": "the strips of solder mask between openings"}
 
@@ -420,11 +420,15 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
             unknown.append(_rule_name(rule))
     out = []
     for found in compared.get("measured_findings") or []:
-        what = _CHECK_WORDS.get(found["check"], found["check"])
+        what = CHECK_WORDS.get(found["check"], found["check"])
         if found["verdict"] == "outside_fab_limits":
             out.append(Said(f"Beyond the limits of {fab}, {what}: {found['detail']}.", kind="fab_outside"))
         else:
             out.append(Said(f"Not proven to be within the limits of {fab}, {what}: {found['detail']}.", kind="fab_unproven"))
+    unpublished = [CHECK_WORDS.get(c, c) for c, v in (compared.get("measured_limits") or {}).items() if v == "not_published_by_fab"]
+    if unpublished:
+        out.append(Said(f"Not checked, as {fab} publishes no figure in this profile: {_listed(unpublished, MAX_NAMES)}.",
+                        kind="fab_unchecked"))
     if looser:
         out.append(Said(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES)}; KiCad accepts copper that the fab cannot make or does not guarantee.",
@@ -572,6 +576,7 @@ _ITEMS: dict[str, tuple[str, str]] = {
     "bom_fields": ("Parts list", "a wrong or missing part number means a wrong part or none is fitted"),
     "silkscreen_minimums": ("Silkscreen texts", "such a print may not be readable"),
     "decoupling_distance": ("Decoupling capacitors", "a capacitor far from its part, or not measured, may filter badly"),
+    "fab_limits": ("Manufacturer limits", "the fab may not be able to make the board as drawn"),
     "copper_to_edge": ("Copper to board edge", "copper at the edge may be exposed or damaged"),
     "revision_marking": ("Revision marking", "one revision of the board may be taken for another"),
     "order_files": ("Order files", "they are what the fab would build"),
@@ -691,8 +696,11 @@ def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str
         covered = fab and name == "copper_to_edge" and (
             (where == STANDS and any(getattr(e, "kind", None) in ("edge_on", "edge_close") for e in entries))
             or (where == SMALL and any(getattr(e, "kind", None) == "looser" and "edge clearance" in e for e in entries)))
+        # each measured limit has its own sentence with the fab's limits
+        measured = fab and name == "fab_limits" and any(
+            getattr(e, "kind", None) == ("fab_outside" if where == STANDS else "fab_unproven") for e in entries)
         for found, did_not_run in (([r for r in reasons if r not in unrun], False), (unrun, True)):
-            if not found or (covered and not did_not_run):
+            if not found or measured or (covered and not did_not_run):
                 continue
             said = _listed_reasons(found)
             # what a finding means is said once, with what stands against the order

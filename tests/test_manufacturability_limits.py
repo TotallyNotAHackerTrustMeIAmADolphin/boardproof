@@ -15,7 +15,9 @@ from boardproof.manufacturing_profiles.compare import FIELD_JUDGEMENT, compare_t
 from boardproof.manufacturing_profiles.registry import get_design_rules
 from boardproof.manufacturing_profiles.models import CANONICAL_FROM_FAB_FIELD, FabDesignRules
 from boardproof.toolsets import routing, verification
+from tests.test_config_id_threading import _routing_tools
 from tests.test_fab_export import _project
+from tests.test_manufacturability_floor import _all_above_floor
 from tests.test_order_audit_860 import _copper
 
 JLC = get_design_rules("jlcpcb")
@@ -220,3 +222,81 @@ def test_the_strip_of_mask_between_two_openings(tmp_path: Path, strip: float, ve
     write_layer.save(root, pcb)
     found, got = _measured(pcb, "mask_dam")
     assert found == verdict, got["measured_findings"]
+
+
+# --- review round 1 (ticket 864)
+
+
+def test_a_board_in_the_old_module_form_is_not_measured_as_clean(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(SExp.list("module", "test:old", SExp.list("layer", "F.Cu"), SExp.list("at", 110.0, 110.0)))
+    measured = fab_measure.measure(pcb, root, JLC)
+    assert {v for v, _ in measured.values()} == {"not_proven"}
+
+
+def test_the_order_line_names_a_broken_limit(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 700.0, 100.0)
+    item = pre_order_check._fab_limits(pcb, "jlcpcb", lambda: (2, 1.0, None), None)
+    order, _, _ = pre_order_check._order({"fab_limits": item}, "PASS")
+    assert item["state"] == "findings" and order.startswith("not yet") and "board size" in order, order
+    _via(pcb, 150.0, "blind")
+    _outline(pcb, 40.0, 30.0)
+    item = pre_order_check._fab_limits(pcb, "jlcpcb", lambda: (2, 1.0, None), None)
+    order, _, not_known = pre_order_check._order({"fab_limits": item}, "PASS")
+    assert item["state"] == "incomplete" and any("via" in n for n in not_known), (order, not_known)
+
+
+def test_a_limit_the_fab_does_not_publish_is_named_to_the_owner(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    said = owner_report.pre_order_section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert any("publishes no figure" in e and "solder mask" in e for e in said["not_known"]), said
+
+
+def test_what_is_not_proven_is_said_to_the_owner_and_keeps_the_floor_from_being_met(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 40.0, 30.0)
+    _via(pcb, 150.0, "blind", drill=0.5)
+    said = owner_report.pre_order_section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert any("Not proven" in e and "via kinds" in e for e in said["not_known"]), said
+    got = compare_to_profile(pcb, "jlcpcb", board_result=_all_above_floor())
+    assert got["below_fab_floor"] == [] and got["meets_fab_floor"] is None, got
+
+
+def test_the_two_readings_of_the_outline_must_agree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 40.0, 30.0)
+    monkeypatch.setattr(fab_measure, "_plot_centres", lambda _pcb: [(100.0, 100.0), (150.0, 130.0)])
+    assert _measured(pcb, "board_size")[0] == "not_proven"
+
+
+def test_a_second_drill_is_not_passed_over(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(SExp.list("via", SExp.list("at", 150.0, 120.0), SExp.list("size", 0.6), SExp.list("drill", 0.3),
+                          SExp.list("backdrill", SExp.list("size", 8.0)), SExp.list("layers", "F.Cu", "B.Cu")))
+    assert fab_measure.measure(pcb, root, JLC)["pth_drill_max"][0] == "not_proven"
+
+
+def test_a_small_second_board_piece_is_held_to_the_smallest_size(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 40.0, 30.0)
+    root = write_layer.load(pcb)
+    root.append(SExp.list("gr_rect", SExp.list("start", 200.0, 100.0), SExp.list("end", 202.0, 130.0),
+                          SExp.list("stroke", SExp.list("width", 0.1), SExp.list("type", "default")),
+                          SExp.list("layer", "Edge.Cuts")))
+    write_layer.save(root, pcb)
+    assert _measured(pcb, "board_size")[0] == "outside_fab_limits"
+
+
+def test_the_router_refuses_before_routing_for_copper_no_figure_covers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.105)  # 3 oz: JLCPCB has no figures for it
+    k = routing.krt_backend
+    monkeypatch.setattr(k, "check_availability", lambda: {"status": "complete"})
+    monkeypatch.setattr(routing, "_propose_with_kicad_routing_tools", lambda *_a, **_k: {"status": "routed anyway"})
+    got = _routing_tools()["propose_route_with_retry"](str(pcb), backend="kicad_routing_tools", escalation="fab",
+                                                       manufacturer="jlcpcb")
+    assert "nothing routed" in str(got.get("reason")), got

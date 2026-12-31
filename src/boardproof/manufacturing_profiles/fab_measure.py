@@ -132,8 +132,8 @@ def _pads(root: Any, kind: str):
         ref = raw_geometry.reference_of(fp) or "?"
         for pad in (c for c in fp.children if not c.is_atom and c.name == "pad"):
             words = _atoms(pad)
-            if len(words) < 2:
-                raise _Unread(f"a pad of {ref} has no type")
+            if len(words) < 2 or words[1] not in ("thru_hole", "np_thru_hole", "smd", "connect"):
+                raise _Unread(f"a pad of {ref} has no type that is read")
             if words[1] == kind:
                 yield f"pad {words[0] or '(no number)'} of {ref}", pad
 
@@ -260,6 +260,10 @@ def measure(pcb: Path, root: Any, rules: Any) -> dict[str, tuple[str, str]]:
     for name, check in CHECKS.items():
         if root is None:
             out[name] = (NOT_PROVEN, "the board file could not be read")
+            continue
+        if any(not c.is_atom and c.name == "module" for c in root.children):  # KiCad loads and drills it; nothing here reads it
+            out[name] = (NOT_PROVEN, "the board holds footprints in the old (module ...) form, which are not read: save it "
+                                     "with a current KiCad")
             continue
         try:
             out[name] = check(Path(pcb), root, rules)

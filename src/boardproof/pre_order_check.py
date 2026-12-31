@@ -49,6 +49,7 @@ from boardproof import (
     bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
+from boardproof.manufacturing_profiles import fab_measure
 from boardproof.manufacturing_profiles.compare import CopperWeight, compare_to_profile, copper_weight
 from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof import output_detail
@@ -56,7 +57,7 @@ from boardproof.output_detail import listing
 from boardproof.owner_report import Said
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
-ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
+ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge", "fab_limits",
          "revision_marking", "order_files", "order_files_match")
 MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
@@ -648,6 +649,22 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
                                         f"{rule['fab_floor_mm']} mm: their exact outline is not measured", where=_copper_places(unsure))))
     return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail),
                    **listing("copper_near_edge", [{k: v for k, v in row.items() if k != "physical"} for row in close], detail))
+
+
+def _fab_limits(pcb: Path, manufacturer: str, choice: Callable[[], tuple], board: Any = None) -> dict[str, Any]:
+    """The fab's limits that no board rule stands for, measured on the board (issue 864). A limit the fab does not publish
+    is no point here: the owner's list names it."""
+    layers, copper, config = choice()
+    rules = get_profile(manufacturer).get_rules(layers, copper, config)
+    measured = fab_measure.measure(pcb, write_layer.load(pcb) if board is None else board, rules)
+    parts: list[tuple[str, str]] = []
+    for check, (verdict, detail) in measured.items():
+        words = owner_report.CHECK_WORDS.get(check, check)
+        if verdict == fab_measure.OUTSIDE:
+            parts.append(("findings", Said(f"{words}: {detail}")))
+        elif verdict == fab_measure.NOT_PROVEN:
+            parts.append(("incomplete", Said(f"{words}: {detail}", kind=owner_report.NOT_KNOWN)))
+    return _judged(parts, measured_limits={check: verdict for check, (verdict, _) in measured.items()})
 
 
 # --------------------------------------------------------------------------- the revision
@@ -1361,6 +1378,7 @@ def run_pre_order_check(
                 "silkscreen_minimums": step("silkscreen_minimums", _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board))),
                 "decoupling_distance": step("decoupling_distance", _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board))),
                 "copper_to_edge": step("copper_to_edge", _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board))),
+                "fab_limits": step("fab_limits", _guarded(lambda: _fab_limits(pcb, manufacturer, choice, board))),
                 "revision_marking": step("revision_marking", _guarded(lambda: revision(detail))),
                 "order_files": order_files,
                 "order_files_match": step("order_files_match", _guarded(lambda: _order_files_match(

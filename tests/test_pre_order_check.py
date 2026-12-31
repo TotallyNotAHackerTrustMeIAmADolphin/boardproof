@@ -136,6 +136,7 @@ async def test_a_real_run_through_the_server_bundles_every_item_and_only_reads_t
         "vias_in_pads": "no_findings",
         "bom_fields": "warnings",  # no LCSC number on any part
         "silkscreen_minimums": "no_findings", "decoupling_distance": "warnings", "copper_to_edge": "no_findings",
+        "fab_limits": "no_findings",
         "revision_marking": "no_findings",
         "order_files": "no_findings", "order_files_match": "no_findings",
     }, json.dumps({k: v["reasons"] for k, v in items.items()}, indent=1)
@@ -200,7 +201,7 @@ def test_an_item_that_raises_is_incomplete_and_so_is_the_answer(tmp_path, monkey
         "board_gate": (gate, "verify_board"), "schematic_check": (poc, "_check_project"),
         "vias_in_pads": (poc.pad_vias, "check_vias_in_pads"), "bom_fields": (poc.bom_lcsc, "check_bom"),
         "silkscreen_minimums": (silk_minimums, "below_minimums"), "decoupling_distance": (decoupling_check, "check_decoupling_placement"),
-        "copper_to_edge": (copper_edge, "find_copper_outside_edge"), "revision_marking": (poc.title_block, "read_fields"),
+        "copper_to_edge": (copper_edge, "find_copper_outside_edge"), "fab_limits": (poc.fab_measure, "measure"), "revision_marking": (poc.title_block, "read_fields"),
         "order_files": (mf, "export_manufacturing_package"), "order_files_match": (poc, "compare_order_files"),
     }[item]
     monkeypatch.setattr(owner, name, boom)
