@@ -1,0 +1,87 @@
+"""Ticket 876: three places read a board the way the shared reader does (positions, copper layers, outline)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import schematic_import as si
+from boardproof import write_layer
+from boardproof.board_view import read_board_view
+from boardproof.ipc import adapter
+from boardproof.toolsets import routing
+
+PIC = ("pic_programmer", "pic_programmer.kicad_pcb")
+MIXER = ("multichannel", "multichannel_mixer-unrouted.kicad_pcb")
+NFC = ("royalblue54L_feather", "nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb")
+
+
+def _state(board: Path, *include: str) -> dict:
+    return adapter.FileBackend(pcb_path=board).board_state(include=list(include), limit=None)
+
+
+def _without_table(board: Path) -> Path:
+    root = write_layer.load(board)
+    root.children.remove(root.find("layers"))
+    write_layer.save(root, board)
+    return board
+
+
+def test_file_positions_are_page_coordinates_and_say_so(kicad_demo):
+    out = _state(kicad_demo(PIC[0]) / PIC[1], "footprints")
+    c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
+    assert (c1["x_mm"], c1["y_mm"]) == (110.49, 78.867)
+    assert out["status"] == "ok"
+    assert out["frame"] == "page"
+    assert out["origin_mm"] == [pytest.approx(110.49 - 36.83), pytest.approx(78.867 - 38.227)]
+
+
+def test_file_copper_layer_count_is_that_of_the_copper_stack(kicad_demo):
+    out = _state(kicad_demo(MIXER[0]) / MIXER[1], "stackup")
+    assert out["status"] == "ok"
+    assert out["stackup"]["copper_layer_count"] == 2
+
+
+def test_file_copper_layer_count_without_a_table_is_incomplete(kicad_demo):
+    out = _state(_without_table(kicad_demo(PIC[0]) / PIC[1]), "stackup")
+    assert out["status"] == "incomplete"
+    assert "layer table" in out["reason"]
+    assert out["stackup"]["copper_layer_count"] is None
+
+
+def _propose(board: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list[int]]:
+    seen: list[int] = []
+
+    def fake(path, **kwargs):
+        seen.append(kwargs["layer_count"])
+        return {"status": "stubbed"}
+
+    monkeypatch.setattr(routing, "_propose_with_kicad_routing_tools", fake)
+    server = MCPServer("test")
+    routing.build(server)
+    tool = server._tool_manager.get_tool("propose_route_with_retry")
+    return tool.fn(pcb_path=str(board), backend="kicad_routing_tools", acknowledge_unmodeled_zone_risk=True), seen
+
+
+def test_the_router_profile_gets_the_layer_count_of_the_copper_stack(kicad_demo, monkeypatch):
+    project = kicad_demo(MIXER[0])
+    shutil.copy(project / "multichannel_mixer.kicad_pro", project / "multichannel_mixer-unrouted.kicad_pro")
+    out, seen = _propose(project / MIXER[1], monkeypatch)
+    assert seen == [2], out
+
+
+def test_the_router_refuses_a_board_without_a_layer_table_by_name(kicad_demo, monkeypatch):
+    out, seen = _propose(_without_table(kicad_demo(PIC[0]) / PIC[1]), monkeypatch)
+    assert seen == []
+    assert "layer table" in json.dumps(out)
+
+
+def test_the_import_outline_box_includes_a_footprints_edge(kicad_demo):
+    board = kicad_demo(NFC[0]) / NFC[1]
+    box, problems = si._staging_outline(read_board_view(board))
+    assert problems == []
+    assert box[1] == pytest.approx(66.561, abs=0.001)

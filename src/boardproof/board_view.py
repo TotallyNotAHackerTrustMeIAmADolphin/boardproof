@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-# The Edge.Cuts shapes the import measures; schematic_import._outline_bbox reads this same tuple.
+# The Edge.Cuts shapes of the board that the import measures (raw_geometry.outline_of).
 OUTLINE_SHAPES = ("gr_line", "gr_arc", "gr_rect", "gr_circle", "gr_poly", "gr_curve")
 EAGER = frozenset({"footprint", "net", "layers", "version", *OUTLINE_SHAPES})  # version: how a sheet property is read (issue 700)
 COPPER = frozenset({"segment", "arc", "via", "zone"})
@@ -183,10 +183,12 @@ def split_top_level(text: str) -> tuple[str, list[Block]] | None:
 
 class BoardView:
     """``children`` are the parsed eager blocks in file order (a full parse's children when the
-    fast reader declined); ``copper_children()`` the parsed copper blocks in file order."""
+    fast reader declined); ``copper_children()`` the parsed copper blocks in file order; ``edge_extras``
+    the ``gr_*`` items on Edge.Cuts that are no outline shape and not among the children."""
 
-    def __init__(self, children: list[Any], copper: Any, fast: bool) -> None:
+    def __init__(self, children: list[Any], copper: Any, fast: bool, edge_extras: list[Any] | None = None) -> None:
         self.children = children
+        self.edge_extras = edge_extras or []
         self._copper = copper
         self.fast = fast
 
@@ -200,10 +202,10 @@ def _eager_text(text: str, name: str, start: int, end: int, kids: list[tuple[int
     """The text of one eager block. A footprint keeps its head (the opening parenthesis, the name
     and the library id) and the children a reader of footprint facts uses, in order: ``FOOTPRINT_KEEP``
     and the ``Reference`` property (every other property is dropped only
-    when its quoted or bare name says so). It is kept whole when a dropped child before the first
+    when its quoted or bare name says so). It is kept whole when its text holds ``Edge.Cuts``, and when a dropped child before the first
     direct ``at`` child (or any dropped child, if there is none) holds an ``(at`` anywhere inside:
     ``find("at")`` is a pre-order search, so such a child could change which ``at`` a reader gets."""
-    if kids is None or not kids:
+    if kids is None or not kids or "Edge.Cuts" in text[start:end]:  # a footprint's edge is part of the outline
         return text[start:end]
     kept: list[str] = []
     seen_at = False
@@ -245,8 +247,12 @@ def view_of_text(text: str) -> BoardView:
     def load_copper() -> list[Any]:
         return list(_parse_text(doc(copper)).children) if copper else []
 
+    others = [text[s:e] for name, s, e, _ in blocks if name.startswith("gr_") and name not in OUTLINE_SHAPES and "Edge.Cuts" in text[s:e]]
+    extras = [n for n in _parse_text(doc(others)).children
+              if (layer := n.find("layer")) is not None and layer.values and str(layer.values[0]) == "Edge.Cuts"] if others else []
+
     kids = list(_parse_text(doc(eager)).children) if eager else []
-    return BoardView(kids, load_copper, fast=True)
+    return BoardView(kids, load_copper, fast=True, edge_extras=extras)
 
 
 def read_board_view(path: str | Path) -> BoardView:

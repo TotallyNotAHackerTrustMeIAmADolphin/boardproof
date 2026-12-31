@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
 
-from boardproof import write_layer
+from boardproof import raw_geometry, write_layer
 from boardproof.ipc import connection as ipc_connection
 from boardproof.ipc.connection import IpcConnection, IpcUnavailableError
 
@@ -280,6 +280,8 @@ class IpcBackend:
             "sections": sorted(sections),
             "board": {"name": getattr(board, "name", None), "path": None},
         }
+        if "footprints" in sections:
+            result.update(frame="page", origin_mm=None)  # KiCad answers page coordinates; the outline origin is not read here
         try:
             footprints = list(board.get_footprints())
             if "counts" in sections:
@@ -920,7 +922,8 @@ class FileBackend:
                     "nets": board.net_count,
                 }
             if "footprints" in sections:
-                rows = [_file_footprint_row(fp) for fp in board.footprints]
+                result.update(frame="page", origin_mm=_origin_mm(board._sexp))
+                rows = _file_footprint_rows(board)
                 rows.sort(key=lambda r: (r.get("reference") or "~", r.get("uuid") or ""))
                 result["footprints"] = paginate(rows, limit, offset)
             if "nets" in sections:
@@ -934,10 +937,18 @@ class FileBackend:
                 nets.sort(key=lambda r: str(r.get("name") or ""))
                 result["nets"] = paginate(nets, limit, offset)
             if "stackup" in sections:
+                try:
+                    count = len(raw_geometry.copper_stack(board._sexp))
+                    unknown = None if count else "the board has no layer table"
+                except raw_geometry.RawGeometryError as exc:
+                    count, unknown = 0, str(exc)
                 result["stackup"] = {
-                    "copper_layer_count": len(list(board.copper_layers)),
+                    "copper_layer_count": count or None,
                     "enabled_layers": [str(layer) for layer in board.layers],
                 }
+                if unknown:
+                    result["status"] = "incomplete"
+                    result["reason"] = f"the number of copper layers is not known: {unknown}"
         except Exception as exc:  # noqa: BLE001 - evidence-gated return
             return {
                 "status": "partial",
@@ -1054,8 +1065,28 @@ def _xy(position: Any) -> tuple[float | None, float | None]:
     return (float(x) if x is not None else None, float(y) if y is not None else None)
 
 
-def _file_footprint_row(fp: Any) -> dict:
-    x_mm, y_mm = _xy(getattr(fp, "position", None))
+def _origin_mm(root: Any) -> list[float] | None:
+    """The page point the board-local tools count from (``origin_mm`` of their answers); None when it cannot be read."""
+    from boardproof.toolsets import placement
+
+    try:
+        return placement._outline_frame(root)[0]["origin_mm"]
+    except Exception:  # noqa: BLE001 - unknown is None, never a guessed origin
+        return None
+
+
+def _file_footprint_rows(board: Any) -> list[dict]:
+    """One row per footprint, its position the page position of the raw ``(at)``: the model's own is relative to the
+    outline's origin."""
+    nodes = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
+    return [
+        _file_footprint_row(fp, raw_geometry.at_of(node, f"footprint {raw_geometry.reference_of(node) or '?'}")[:2])
+        for fp, node in zip(board.footprints, nodes, strict=True)
+    ]
+
+
+def _file_footprint_row(fp: Any, at: tuple[float, float]) -> dict:
+    x_mm, y_mm = at
     return {
         "reference": getattr(fp, "reference", None),
         "value": getattr(fp, "value", None),

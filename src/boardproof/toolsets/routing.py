@@ -3140,10 +3140,9 @@ def build(mcp: MCPServer) -> list[str]:
             )
 
         if backend == "kicad_routing_tools":
-            try:
-                layer_count = len(board.copper_layers) or 2
-            except Exception:  # noqa: BLE001 - only used to pick a fab profile config
-                layer_count = 2
+            layer_count = len(raw_geometry.copper_stack(board._sexp))  # an unreadable table was refused above
+            if not layer_count:
+                return _incomplete("the board has no layer table, so its number of copper layers is not known: nothing was routed")
             if escalation == "fab":
                 # Same validation as the post-route grade (_krt_manufacturability), before any attempt.
                 from boardproof.manufacturing_profiles.registry import get_design_rules  # noqa: PLC0415
