@@ -40,6 +40,9 @@ class _Toolset:
     build: ToolsetBuilder
     loaded: bool = False
     registered_tools: list[str] = field(default_factory=list)
+    at_start: tuple[str, ...] = ()  # tools of this set that are registered from the start (issue 849)
+    status: Callable[[], dict] | None = None  # further keys of the load_toolset answer
+    calls: list[tuple] | None = None  # what build() registered, kept for a set with tools at the start
 
 
 class ToolsetRegistry:
@@ -48,14 +51,51 @@ class ToolsetRegistry:
         self._toolsets: dict[str, _Toolset] = {}
         self._unknown: list[str] = []  # names asked for at the start that no toolset has
 
-    def register(self, name: str, description: str, build: ToolsetBuilder) -> None:
+    def register(self, name: str, description: str, build: ToolsetBuilder,
+                 status: Callable[[], dict] | None = None) -> None:
         if name in self._toolsets:
             raise ValueError(f"toolset '{name}' already registered")
-        self._toolsets[name] = _Toolset(name=name, description=description, build=build)
+        self._toolsets[name] = _Toolset(name=name, description=description, build=build, status=status)
+
+    def add_at_start(self, tools: dict[str, tuple[str, ...]]) -> None:
+        """Register single tools of toolsets without loading the sets: ``{toolset: (tool, ...)}``.
+        ``load_toolset`` adds the rest of a set, ``unload_toolset`` leaves these. A set that is not
+        installed here is skipped; a tool its set does not register is an error."""
+        for name, wanted in tools.items():
+            ts = self._toolsets.get(name)
+            if ts is None:
+                continue
+            found = dict(self._calls(ts))
+            for tool_name in wanted:
+                self._add(*found[tool_name])
+            ts.at_start = tuple(wanted)
+            ts.registered_tools = list(wanted)
+
+    def _add(self, fn: Callable, args: tuple, kwargs: dict) -> None:
+        self._mcp.add_tool(fn, *args, **kwargs)
+
+    def _calls(self, ts: _Toolset) -> list[tuple[str, tuple]]:
+        """``(tool name, (fn, args, kwargs))`` of what ``ts.build`` registers, without registering it.
+        Built once, so that a tool at the start and the rest of its set share one build."""
+        if ts.calls is None:
+            calls: list[tuple] = []
+            own = self._mcp.__dict__.get("add_tool")  # the gate wrapper, where one is installed
+            self._mcp.add_tool = lambda fn, *a, **k: calls.append(  # type: ignore[method-assign]
+                (k.get("name") or fn.__name__, (fn, a, k)))
+            try:
+                ts.build(self._mcp)
+            finally:
+                if own is None:
+                    del self._mcp.__dict__["add_tool"]
+                else:
+                    self._mcp.add_tool = own  # type: ignore[method-assign]
+            ts.calls = calls
+        return ts.calls
 
     def list_toolsets(self) -> list[dict]:
         listed = [
-            {"name": ts.name, "description": ts.description, "loaded": ts.loaded}
+            {"name": ts.name, "description": ts.description, "loaded": ts.loaded,
+             **({"already_there": list(ts.at_start)} if ts.at_start and not ts.loaded else {})}
             for ts in self._toolsets.values()
         ]
         return listed + [
@@ -87,11 +127,21 @@ class ToolsetRegistry:
         ts = self._toolsets.get(name)
         if ts is None:
             return {"error": f"unknown toolset '{name}'", "available": sorted(self._toolsets)}
+        further = ts.status
         if ts.loaded:
-            return {"status": "already_loaded", "toolset": name, "tools": ts.registered_tools}
-        ts.registered_tools = ts.build(self._mcp)
+            return {"status": "already_loaded", "toolset": name, "tools": ts.registered_tools,
+                    **(further() if further else {})}
+        if ts.at_start:
+            calls = self._calls(ts)
+            for tool_name, call in calls:
+                if tool_name not in ts.at_start:
+                    self._add(*call)
+            ts.registered_tools = [tool_name for tool_name, _ in calls]
+        else:
+            ts.registered_tools = ts.build(self._mcp)
         ts.loaded = True
-        return {"status": "loaded", "toolset": name, "tools": ts.registered_tools}
+        return {"status": "loaded", "toolset": name, "tools": ts.registered_tools,
+                **(further() if further else {})}
 
     def unload_toolset(self, name: str) -> dict:
         ts = self._toolsets.get(name)
@@ -100,7 +150,8 @@ class ToolsetRegistry:
         if not ts.loaded:
             return {"status": "not_loaded", "toolset": name}
         for tool_name in ts.registered_tools:
-            self._mcp.remove_tool(tool_name)
-        ts.registered_tools = []
+            if tool_name not in ts.at_start:
+                self._mcp.remove_tool(tool_name)
+        ts.registered_tools = list(ts.at_start)
         ts.loaded = False
         return {"status": "unloaded", "toolset": name}

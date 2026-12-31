@@ -526,6 +526,60 @@ def find_freerouting_jar() -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Which router can run here (issue 820). "found" means the checks below passed, not that a
+# route will succeed; whatever a check could not show is "not_usable" with its reason.
+# ---------------------------------------------------------------------------
+
+
+def _freerouting_problem(java_path: str | None = None) -> str | None:
+    """Why Freerouting cannot run here (its jar, then Java), or None. Cheap: no export."""
+    try:
+        find_freerouting_jar()
+        find_java(java_path) if java_path else find_java()
+    except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+        return str(exc)
+    return None
+
+
+def _freerouting_state() -> dict:
+    problem = _freerouting_problem()
+    if problem is None:
+        try:
+            kicad = kicad_specctra_availability()
+            problem = None if kicad.get("available") is True else str(kicad.get("reason"))
+        except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+            problem = f"KiCad's Python could not be checked: {exc}"
+    if problem is None:
+        return {"state": "found", "use": 'propose_route_with_retry, backend="freerouting" (the default)'}
+    return {"state": "not_usable", "reason": problem}
+
+
+def _krt_state() -> dict:
+    try:
+        found = krt_backend.check_availability()
+        if found.get("status") == "complete":
+            return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
+        return {"state": "not_usable", "reason": str(found.get("reason"))}
+    except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+        return {"state": "not_usable", "reason": f"KiCadRoutingTools could not be checked: {exc}"}
+
+
+def router_state() -> dict:
+    """``{"freerouting": {...}, "kicad_routing_tools": {...}}``, each with ``state`` and, when it
+    cannot run, the ``reason`` that says how to install it."""
+    return {"freerouting": _freerouting_state(), "kicad_routing_tools": _krt_state()}
+
+
+def _other_router(missing: str) -> str:
+    """One sentence on the router other than ``missing``: how to use it, or why it cannot run either."""
+    name, state = (("KiCadRoutingTools", _krt_state()) if missing == "freerouting"
+                   else ("Freerouting", _freerouting_state()))
+    if state["state"] == "found":
+        return f" {name} can run here: call {state['use']}."
+    return f" {name} cannot run here either: {state['reason']}"
+
+
+# ---------------------------------------------------------------------------
 # KiCad's own Specctra exporter and importer, run in KiCad's bundled Python
 # (build ticket 46; docs/ARCHITECTURE.md decision 3). `pcbnew` only ever touches a
 # scratch copy; the routed copper reaches the real board as a delta through the
@@ -2276,7 +2330,7 @@ def _propose_with_kicad_routing_tools(
     availability = krt_backend.check_availability()
     if availability.get("status") != "complete":
         return _incomplete(
-            f"KiCadRoutingTools is not usable: {availability.get('reason')}",
+            f"KiCadRoutingTools is not usable: {availability.get('reason')}" + _other_router("kicad_routing_tools"),
             router_availability=availability,
             install_hints=availability.get("install_hints", []),
         )
@@ -2844,6 +2898,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         if refused := rule_files.refusal(path, "autorouting"):
             return refused
+        if problem := _freerouting_problem(java_path):  # before the export: name the real obstacle
+            return _incomplete(f"Freerouting cannot run here: {problem}" + _other_router("freerouting"))
         with tempfile.TemporaryDirectory() as tmp_dir:
             work = Path(tmp_dir)
             try:
@@ -2853,7 +2909,8 @@ def build(mcp: MCPServer) -> list[str]:
             except BoardChangedDuringRouting as exc:
                 return _board_changed(exc)
             except KicadSpecctraError as exc:
-                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}")
+                other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
+                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}" + other)
             except FreeroutingError as exc:
                 return _incomplete(f"Freerouting failed: {exc}")
 
@@ -3001,6 +3058,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"unknown backend {backend!r}; choose one of {list(ROUTING_BACKENDS)}")
         if escalation not in krt_backend.VALID_ESCALATIONS:
             return _incomplete(f"unknown escalation {escalation!r}; choose one of {list(krt_backend.VALID_ESCALATIONS)}")
+        if backend == "freerouting" and (problem := _freerouting_problem(java_path)):
+            return _incomplete(f"Freerouting cannot run here: {problem}" + _other_router("freerouting"))
         try:
 
             board = write_layer.load_pcb(path)
@@ -3089,7 +3148,8 @@ def build(mcp: MCPServer) -> list[str]:
             try:
                 export = export_dsn_with_kicad(path, tmp_root / "dsn")
             except KicadSpecctraError as exc:
-                return _incomplete(f"KiCad's Specctra export failed: {exc}", attempts=attempts)
+                other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
+                return _incomplete(f"KiCad's Specctra export failed: {exc}" + other, attempts=attempts)
 
             for attempt_index in range(1, max_attempts + 1):
                 if attempt_index == 1:
