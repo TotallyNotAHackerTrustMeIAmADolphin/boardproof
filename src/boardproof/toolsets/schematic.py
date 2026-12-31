@@ -2512,7 +2512,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         On a sheet used more than once each new symbol is one part per use, all with the same reference: shared_symbols names
         them. Refused: sheet_uses_unproven (a project that was
-        not read reaches the sheet; repair it or take it out of the folder; one that shows no use is named in parts_unproven), a unit the library
+        not read reaches the sheet and unproven_instance_data did not already stop the call; repair it or take it out of the
+        folder; one that shows no use is named in parts_unproven), a unit the library
         symbol lacks, and x or y beyond 3048 mm from the origin.
         """
         path = Path(sch_path)
@@ -2544,8 +2545,6 @@ def build(mcp: MCPServer) -> list[str]:
 
             uses = sheet_uses.parts_of(path)
             parts_placed = any(not str(spec["ref"]).startswith("#") for spec in specs)
-            if not uses.failed and uses.refuses(()) and parts_placed:
-                return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written"))
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
             snapped_refs: list[dict] = []
@@ -2573,7 +2572,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return refused
             stage: dict = {}
             notice = {} if dry_run else _layout_notice(path)
-            if uses.failed and parts_placed:  # the instance-data check speaks first: it names its own reason
+            if uses.refuses(()) and parts_placed:  # the instance-data check speaks first: it names its own reason
                 _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
                                       mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
                                       field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=True, report={}, proven=proven, notice={})

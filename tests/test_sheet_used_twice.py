@@ -338,8 +338,11 @@ def test_tools_without_root_sch_refuse_and_do_not_ask_for_it(tools, project, too
         result = tools[tool](str(child), [{"lib_id": "Device:R", "x": 25.4, "y": 25.4, "ref": "R901"}])
     else:
         result = tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
-    assert "sheet_uses_unproven" in (result.get("code"), result.get("error")), result
-    assert "give root_sch" not in result["reason"] and "repair" in result["reason"], result
+    # add_symbols' older check of the instance data speaks first and keeps its own name
+    expected = "unproven_instance_data" if tool == "add_symbols" else "sheet_uses_unproven"
+    assert expected in (result.get("code"), result.get("error")), result
+    assert "give root_sch" not in result["reason"] and "second.kicad_sch" in result["reason"], result
+    assert tool == "add_symbols" or "repair" in result["reason"], result
     assert child.read_bytes() == before
 
 
@@ -454,3 +457,10 @@ def test_an_unread_further_top_sheet_is_named(tools, project, monkeypatch):
     monkeypatch.setattr(whole_sheets, "read_project", lambda tree: real(tree)._replace(not_read=("further.kicad_sch: broken",)))
     result = _turn(tools, child)
     assert result.get("code") == "sheet_uses_unproven" and "further.kicad_sch" in result["reason"], result
+
+
+def test_propose_move_region_names_both_parts(tools, project):
+    _root, child = project
+    result = tools["propose_move_region"](str(child), {"dx": 0, "dy": -2.54}, references=["R201"])
+    assert result.get("ok"), result
+    assert _shared(result) == [BOTH], result
