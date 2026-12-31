@@ -23,7 +23,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from boardproof import changed_copper, checkpoint, drc_compare, dru, edge_loops, kicad_cli, passive_distance, placement_anchor, placement_drc_gate, raw_geometry, write_layer
+from boardproof import changed_copper, checkpoint, decoupling_copper, drc_compare, dru, edge_loops, kicad_cli, passive_distance, placement_anchor, placement_drc_gate, raw_geometry, write_layer
 from boardproof import testpoint_placement as tpp
 
 _clock = time.time  # replaced in tests
@@ -419,6 +419,11 @@ def _nothing_judged() -> dict:
     return {"warnings": {}, "other_warnings_rose": {}, "warnings_cut_off": [], "connections_lost": [], "nets_not_compared": {}}
 
 
+def _breaks(out: dict) -> bool:
+    """Whether the move may not be read as all is well (issue 894)."""
+    return bool(out["connections_lost"]) or out["connections"] == "incomplete"
+
+
 def _summary(out: dict) -> str:
     text = [f"{len(out['moves'])} passive(s) to move, {len(out['not_moved'])} named stay."]
     if not out["moves"]:
@@ -497,7 +502,8 @@ def propose_passive_placement(
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "findings": out})
     except checkpoint.Refused as exc:
         return _error("not_proven", str(exc), **measured)
-    return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name), **out,
+    return {"status": decoupling_copper.INCOMPLETE if _breaks(out) else "proposed", "revision_token": token,
+            "output_pcb": str(out_dir / src.name), **out,
             "note": "Positions are page (at x y). Call confirm_passive_placement to write a new revision; the source stays untouched."}
 
 
@@ -588,4 +594,6 @@ def confirm_passive_placement(pcb_path: str | Path, revision_token: str) -> dict
     built["summary"] = _summary(findings | {"zones_refilled_on_confirm": []}).replace("to move", "moved") + (
         f" {len(zones)} zone(s) were refilled." if zones else "")
     built["note"] = "This is not a routing or done claim: only verify_board produces one."
+    if _breaks(findings):
+        built["status"] = decoupling_copper.INCOMPLETE  # written all the same: output_pcb says so
     return built

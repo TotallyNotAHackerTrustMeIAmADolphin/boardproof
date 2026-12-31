@@ -1,0 +1,192 @@
+"""Tools that move parts or add tracks name what their change breaks (issue 894).
+
+The board is ``simple_led`` (J1 pad 1 VCC at (141, 86.23), R1 pad 1 VCC at (147.5, 85.5), local origin (136, 77.5)) with
+synthetic tracks added through the write layer: a VCC track from J1 to R1, and a GND track far from both.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from kicad_tools.sexp import parse_string
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import write_layer
+from boardproof.toolsets import placement, routing
+from tests import test_connector_pin_labels as labels
+
+FIXTURES = Path(__file__).parent / "fixtures"
+given = labels.given  # the fixture of that file
+VCC_TRACK, GND_TRACK = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+ON_GND = {"reference": "R1", "x": 13.0, "y": 16.0}  # page (149, 93.5), on the GND track
+FREE = {"reference": "R1", "x": 5.0, "y": 3.0}
+
+
+def _track(uid: str, start: tuple, end: tuple, net: int) -> str:
+    return (f'(segment (start {start[0]} {start[1]}) (end {end[0]} {end[1]}) (width 0.25) (layer "F.Cu") '
+            f'(net {net}) (uuid "{uid}"))')
+
+
+@pytest.fixture
+def pcb(tmp_path) -> Path:
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        shutil.copy(FIXTURES / f"simple_led{suffix}", tmp_path / f"simple_led{suffix}")
+    path = tmp_path / "simple_led.kicad_pcb"
+    root = write_layer.load(path)
+    root.append(parse_string(_track(VCC_TRACK, (141, 86.23), (147.5, 85.5), 1)))
+    root.append(parse_string(_track(GND_TRACK, (145, 93.5), (153, 93.5), 3)))
+    write_layer.save(root, path)
+    return path
+
+
+def _tool(name: str):
+    mcp = MCPServer("test")
+    placement.build(mcp)
+    routing.build(mcp)
+    return mcp._tool_manager.get_tool(name).fn
+
+
+def _ids(rows: dict) -> set[str]:
+    return {item["id"] for found in rows.values() for item in found}
+
+
+def _lost(result: dict) -> set[str]:
+    return {item["id"] for row in result["lost_connections"] for item in row["items"]}
+
+
+def _damaged(result: dict) -> None:
+    assert result["status"] == "incomplete", result
+    assert _ids(result["copper_hits"]) == {GND_TRACK}, result["copper_hits"]
+    assert all(h["touches"] for h in result["copper_hits"]["R1"])
+    assert _lost(result) == {VCC_TRACK}
+    assert "R1" in result["copper_summary"]
+
+
+def test_place_footprints_names_the_short_and_the_lost_connection(pcb) -> None:
+    _damaged(_tool("place_footprints")(str(pcb), [ON_GND]))
+
+
+def test_a_move_that_breaks_nothing_stays_ok(pcb) -> None:
+    result = _tool("place_footprints")(str(pcb), [{"reference": "D1", "x": 19.0, "y": 5.0}])
+    assert result["status"] == "ok", result
+    assert result["copper_check"]["status"] == "complete" and not result["copper_hits"] and not result["lost_connections"]
+
+
+def test_what_was_there_before_is_not_blamed_on_the_move(pcb) -> None:
+    _tool("place_footprints")(str(pcb), [ON_GND])  # now R1 is shorted to GND
+    result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 13.0, "y": 16.0}])  # the same place
+    assert result["status"] == "ok" and not result["copper_hits"], result
+
+
+def test_a_skipped_check_is_not_ok(pcb) -> None:
+    result = _tool("place_footprints")(str(pcb), [FREE], check_copper=False)
+    assert result["status"] == "incomplete" and result["copper_check"]["status"] == "not_checked", result
+    assert result["copper_hits"] is None and "check_copper" in result["copper_summary"]
+
+
+def test_a_board_without_a_project_is_not_ok(pcb) -> None:
+    pcb.with_suffix(".kicad_pro").unlink()
+    result = _tool("place_footprints")(str(pcb), [FREE])
+    assert result["status"] == "incomplete" and result["copper_check"]["status"] == "not_checked", result
+
+
+def test_autoplacement_names_it_in_the_proposal_and_at_the_confirm(pcb) -> None:
+    proposed = _tool("propose_autoplacement")(str(pcb), ["R1"])
+    assert proposed["revision_token"] and proposed["status"] == "incomplete", proposed
+    assert _lost(proposed) == {VCC_TRACK}
+    confirmed = _tool("confirm_autoplacement")(proposed["revision_token"])
+    assert confirmed["status"] == "incomplete" and confirmed["applied"] == ["R1"], confirmed
+    assert _lost(confirmed) == {VCC_TRACK}
+
+
+def test_placement_optimization_names_it_in_the_proposal_and_at_the_confirm(pcb, monkeypatch) -> None:
+    from boardproof.routers import kicad_placer_tools
+
+    monkeypatch.setattr(kicad_placer_tools, "placer_problem", lambda: None)
+    monkeypatch.setattr(kicad_placer_tools, "run_place_simple", lambda *a, **k: {"output_pcb": None, "report": {}})
+    monkeypatch.setattr(kicad_placer_tools, "placement_delta", lambda *a: {"R1": (149.0, 93.5, 0.0)})
+    proposed = _tool("propose_placement_optimization")(str(pcb))
+    assert proposed["revision_token"], proposed
+    _damaged(proposed)
+    _damaged(_tool("confirm_placement_optimization")(proposed["revision_token"]))
+
+
+def test_add_traces_names_the_short_of_its_new_track(pcb) -> None:
+    spec = {"start": [11.5, 6.0], "end": [11.5, 10.0], "layer": "F.Cu", "net": "GND", "width_mm": 0.3}  # over R1 pad 1
+    result = _tool("add_traces")(str(pcb), [spec])
+    assert result["status"] == "incomplete", result
+    assert any(h["net"] == "VCC" and h["touches"] for rows in result["copper_hits"].values() for h in rows)
+
+
+def test_add_traces_on_free_copper_stays_complete(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [2, 2], "end": [6, 2], "net": "GND"}])
+    assert result["status"] == "complete" and result["copper_check"]["status"] == "complete", result
+
+
+def test_add_traces_without_the_check_says_that_nothing_was_checked(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [2, 2], "end": [6, 2], "net": "GND"}], check_copper=False)
+    assert result["status"] == "incomplete" and result["copper_check"]["status"] == "not_checked", result
+
+
+@pytest.mark.parametrize("refs", [["NOPE", "ALSONOPE"], ["R*", "NOPE"], ["X*"]])
+def test_reference_texts_of_unknown_names_are_refused_by_name(pcb, refs) -> None:
+    before = pcb.read_bytes()
+    result = _tool("move_reference_designators_to_layer")(str(pcb), refs, "F.Fab")
+    assert result["status"] == "error" and result["code"] == "unknown_reference", result
+    assert all(r in result["reason"] for r in refs if r != "R*")
+    assert pcb.read_bytes() == before
+
+
+@pytest.mark.parametrize("layer", ["Edge.Cuts", "F.Cu", "F.Mask", "F.Fabb", "F.CrtYd", "User.9"])
+def test_a_layer_that_is_no_place_for_a_reference_is_refused(pcb, layer) -> None:
+    before = pcb.read_bytes()
+    result = _tool("move_reference_designators_to_layer")(str(pcb), ["*"], layer)
+    assert result["status"] == "error" and result["code"] == "unfit_layer", result
+    assert pcb.read_bytes() == before
+
+
+def test_a_text_on_a_side_its_mirroring_does_not_fit_is_named(pcb) -> None:
+    result = _tool("move_reference_designators_to_layer")(str(pcb), ["R1"], "B.SilkS")
+    assert result["status"] == "incomplete" and result["mirroring_does_not_fit"] == ["R1"], result
+    assert _tool("move_reference_designators_to_layer")(str(pcb), ["R1"], "F.Fab")["status"] == "ok"
+
+
+# every tool of toolsets/placement.py that takes references, with one known name and one unknown one: the call, and
+# (status, the field of the answer that names the unknown one)
+ONE_UNKNOWN = {
+    "place_footprints": (lambda f, p: f(p, [{"reference": "D1", "x": 19.0, "y": 5.0}, {"reference": "NOPE", "x": 1, "y": 1}]),
+                         "partial", "errors"),
+    "move_reference_designators_to_layer": (lambda f, p: f(p, ["R1", "NOPE"], "F.Fab"), "error", "reason"),
+    "lock_footprints": (lambda f, p: f(p, ["R1", "NOPE"]), "error", "reason"),
+    "propose_autoplacement": (lambda f, p: f(p, ["R1", "NOPE"]), "error", "reason"),
+    "propose_decoupling_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "error", "reason"),
+    "propose_passive_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "nothing_to_do", "not_moved"),
+    "propose_reference_text_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "proposed", "not_placed"),
+    "propose_testpoint_placement": (lambda f, p: f(p, ["R1", "NOPE"]), "nothing_to_do", "refused"),
+    "score_part_rotations": (lambda f, p: f(p, ["R1", "NOPE"]), "incomplete", "unknown_names"),
+}
+
+
+def test_the_table_holds_every_placement_tool_that_takes_references() -> None:
+    mcp = MCPServer("test")
+    placement.build(mcp)
+    taking = {t.name for t in mcp._tool_manager.list_tools()
+              if {"refs", "specs", "capacitors", "passives", "testpoints", "parts"} & set(t.parameters["properties"])}
+    # propose_connector_pin_labels needs a schematic and has its own row below
+    assert taking == set(ONE_UNKNOWN) | {"propose_connector_pin_labels"}
+
+
+@pytest.mark.parametrize("name", sorted(ONE_UNKNOWN))
+def test_one_unknown_reference_is_named(pcb, name) -> None:
+    call, status, field = ONE_UNKNOWN[name]
+    result = call(_tool(name), str(pcb))
+    assert result["status"] == status and "NOPE" in repr(result[field]), result
+
+
+def test_connector_pin_labels_names_one_unknown_reference(tmp_path, given) -> None:
+    pcb = labels._board(tmp_path, "one", [labels._header()])
+    given(labels._sch())
+    result = labels._propose(pcb, ["J9", "NOPE"])
+    assert "NOPE" in repr(result["refused"]), result

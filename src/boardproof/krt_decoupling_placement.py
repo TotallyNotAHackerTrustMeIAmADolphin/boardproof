@@ -329,7 +329,7 @@ def propose_decoupling_placement(
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
-        "status": "partial" if not_calculated else "proposed",
+        "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "partial" if not_calculated else "proposed",
         "revision_token": token,
         "seed": seed,
         "placer": placer,
@@ -405,6 +405,8 @@ def confirm_decoupling_placement(pcb_path: str | Path, revision_token: str) -> d
         built["output_pcb"] = str(out_dir / src.name)
         built["applied"] = sorted(entry["poses"])
         built |= entry["findings"]  # what the proposal found stays with the written board
+        if decoupling_copper.damaged(entry["findings"]):
+            built["status"] = decoupling_copper.INCOMPLETE  # written all the same: applied and output_pcb say so
         built["not_checked"] = NOT_CHECKED + decoupling_check.NOT_CHECKED
         built["note"] = ("Run check_decoupling_placement and pcb_check_placement on output_pcb. This is not a routing or "
                          "done claim: only verify_board produces one.")
