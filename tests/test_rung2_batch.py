@@ -546,8 +546,10 @@ EVALS_REFERENCES |= {
         (2, 'see EVALS_COPIES'),
     ('kit_814/run.py', 'main', 'shutil.ignore_patterns'):
         (1, 'computes, parses arguments or reads; writes no KiCad file'),
-    ('kit_814/run.py', 'main', 'shutil.which'):
-        (1, 'computes, parses arguments or reads; writes no KiCad file'),
+    ('kit_814/run.py', 'agent_env', 'shutil.which'):
+        (1, 'finds node for the agent\'s PATH; writes no file'),
+    ('kit_814/run.py', 'pinned_claude', 'shutil.which'):
+        (1, 'finds the installed claude; writes no file'),
     ('kit_814/run.py', 'main', 'subprocess.run'):
         (2, "see EVALS_LAUNCHES for what the program writes"),
     ('kit_814/run.py', 'main', 'tempfile.mkdtemp'):
@@ -623,7 +625,7 @@ EVALS_LAUNCHES |= {
     ('kit_814/run.py', 'main', 'subprocess.run', '<no key: run_dir is bound 2 times>'):
         (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
     ('kit_814/run.py', 'run', 'subprocess.run', '<no key: a is bound by a comprehension>'):
-        (1, 'git, tar, venv, pip, check.py or the agent under test in its own copy of the project'),
+        (1, "git, npm, tar, venv, pip, kicad-cli, claude or the kit's own scripts; npm puts the pinned Claude Code under /srv"),
     ('kit_814/solve.py', 'build', "argument '--save-board'", '--save-board'):
         (1, "kicad-cli refills the scratch solution's board; pcbnew reads its text boxes"),
     ('kit_814/solve.py', 'build', 'subprocess.run', '<no key: board is bound by a Tuple>'):
