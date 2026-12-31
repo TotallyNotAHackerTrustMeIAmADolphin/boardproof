@@ -74,7 +74,7 @@ class _Wire:
 
 
 class _Sheet:
-    def __init__(self, root: SExp) -> None:
+    def __init__(self, root: SExp, *, lenient: bool = False) -> None:
         self.wires: list[_Wire] = []
         self.entries: list[Point] = []  # both ends of every bus entry
         for node in root.children:
@@ -99,6 +99,8 @@ class _Sheet:
         owner = 0
         for symbol in connectivity_check._placed(root):
             if se._lib_symbol(root, symbol) is None:
+                if lenient:
+                    continue  # KiCad loads such a symbol without pins
                 raise NotReadable(f"the library symbol of {se._ref(symbol)} is not embedded in the sheet, so its pins are unknown")
             owner += 1
             power = connectivity_check.is_power(root, symbol)
@@ -197,9 +199,9 @@ def _ports(sheet: _Sheet) -> dict[tuple[Point, str], str]:
     return ports
 
 
-def places(root: SExp) -> list[dict[str, Any]]:
+def places(root: SExp, *, lenient: bool = False) -> list[dict[str, Any]]:
     """The places of one sheet KiCad 11 joins and KiCad 10 does not, where that changes what is connected."""
-    sheet = _Sheet(root)
+    sheet = _Sheet(root, lenient=lenient)
     now = _joined_now(sheet)
     found: list[dict[str, Any]] = []
     for (p, layer), kind in sorted(_ports(sheet).items()):
@@ -262,9 +264,9 @@ def _description(place: dict[str, Any]) -> str:
     what = _WHAT[place["kind"]]
     if place["layer"] == "bus":
         what = what.replace("wires", "buses").replace("wire", "bus")
-        joins = "KiCad 11 joins the two buses there and KiCad 10 does not (their members are not compared)"
+        joins = "KiCad 11.0.0-rc1 joins the two buses there and KiCad 10 does not join them on this sheet (their members are not compared)"
     else:
-        joins = ("KiCad 11 puts these on one net and KiCad 10 keeps them apart: "
+        joins = ("KiCad 11.0.0-rc1 joins these there (the final release may differ) and KiCad 10 does not join them on this sheet: "
                  + " | ".join(", ".join(group[:6]) + (f" and {len(group) - 6} more" if len(group) > 6 else "") for group in place["nets"]))
     if place["kind"] == "wires_along_each_other":
         fix = "delete the overlapping wires (delete_wires) and draw them again so they do not lie along each other"
@@ -283,3 +285,27 @@ def issues(root: SExp, sheet_name: str) -> list[dict[str, Any]]:
                  "description": f"Whether KiCad 11 reads this sheet as KiCad 10 does was not checked: {exc}"}]
     return [{"type": KIND, "severity": "warning", "sheet": sheet_name, "position": p["position"], "nets": p["nets"],
              "description": _description(p)} for p in found]
+
+
+def added(before: SExp | None, after: SExp) -> list[dict[str, Any]]:
+    """The places ``after`` holds that ``before`` (None: a new sheet) does not: what a write would draw. A place is
+    the same one when its kind and groups stayed (it moved), or its kind and point did and its groups hold as
+    many members (something in them was renamed)."""
+    old = places(before, lenient=True) if before is not None else []
+    new = places(after, lenient=True)
+    for same in (lambda p: (p["kind"], p["position"], p["nets"]), lambda p: (p["kind"], p["nets"]),
+                 lambda p: (p["kind"], p["position"], [len(g) for g in p["nets"]])):
+        for place in list(new):
+            match = next((o for o in old if same(o) == same(place)), None)
+            if match is not None:
+                old.remove(match)
+                new.remove(place)
+    return new
+
+
+def refusal_text(found: list[dict[str, Any]]) -> str:
+    where = "; ".join(f"({p['position'][0]}, {p['position'][1]}): {_WHAT[p['kind']].lower()}"
+                      + ("" if not p["nets"] else " (" + " | ".join(", ".join(g[:4]) for g in p["nets"]) + ")") for p in found[:5])
+    return (f"the change would draw {len(found)} place(s) that KiCad 11 (measured: 11.0.0-rc1) joins and KiCad 10 does not: {where}. "
+            "End the wire at the pin or wire end (or add a junction there first) if they belong together, else keep the wire off the point; "
+            "nothing was written")
