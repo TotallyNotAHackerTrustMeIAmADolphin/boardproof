@@ -653,3 +653,19 @@ def test_a_text_whose_width_is_not_known_is_refused(tmp_path, tools, font):
     pcb = _golden(tmp_path)
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 20.0, "y": 20.0}])
     assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+
+
+@pytest.mark.parametrize("variable", ["%R", "${REFERENCE}"])
+def test_a_text_that_shows_the_reference_is_sized_by_the_reference(tmp_path, tools, variable):
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(
+        '(footprint "REF" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000005") (at 143 105) '
+        '(property "Reference" "G1234567" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
+        f'(fp_text user "{variable}" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))'))
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1234567", "x": 10.0, "y": 20.0}])  # fits two characters only
+    assert result["status"] == "error" and result["code"] == "outside_outline", result
+    assert pcb.read_bytes() == before
+    assert tools["place_footprints"](str(pcb), [{"reference": "G1234567", "x": 20.0, "y": 20.0}])["status"] == "ok"

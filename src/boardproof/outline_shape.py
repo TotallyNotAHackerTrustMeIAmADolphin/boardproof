@@ -142,8 +142,8 @@ def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fiel
 
 
 def _drawing(node: Any, at: tuple[float, float], angle: float) -> Any:
-    """The box of what a footprint without courtyard and pads draws: its shapes, zones and copper texts, and with
-    none of those its other visible texts; None when it draws nothing."""
+    """The box of what a footprint without courtyard and pads draws: its shapes, zones and copper texts, and every
+    visible text when it draws no shape and no zone; None when it draws nothing."""
     boxes, texts = [], []
     fields = {str(c.values[0]): str(c.values[1]) for c in node.children
               if not c.is_atom and c.name == "property" and len(c.values) >= 2}
