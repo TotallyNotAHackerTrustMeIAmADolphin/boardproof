@@ -79,20 +79,33 @@ def _edge_rows(components: list, area: Any, rules: DesignRules) -> list[Conflict
     return rows
 
 
-def conflicts(root: Any, rules: DesignRules, origin: tuple[float, float], *, courtyard_gap: float = 0.0,
-              hole_clearance: float = 0.25, name_of: Callable[[Any, str], str] = lambda _node, ref: ref,
+def _edge_rules(components: list, area: Any, found: list[Conflict], pending: tuple) -> list[str]:
+    """A custom edge rule that is not applied, with a footprint within its distance that has no edge finding."""
+    listed = {c.component1 for c in found}
+    return [f"footprint {comp.reference}: within {rule.min_mm:g} mm of the board edge, where the custom rule {rule.name!r} "
+            "(edge_clearance) may apply"
+            for rule in pending if rule.kind == "edge_clearance" and rule.min_mm is not None
+            for comp in components if comp.courtyard and comp.reference not in listed
+            and box(comp.courtyard.min_x, comp.courtyard.min_y, comp.courtyard.max_x,
+                    comp.courtyard.max_y).distance(area.boundary) < rule.min_mm - 1e-9]
+
+
+def conflicts(root: Any, rules: DesignRules, origin: tuple[float, float], *, distances: Any = None,
+              name_of: Callable[[Any, str], str] = lambda _node, ref: ref,
               ) -> tuple[list[Conflict], str | None, list[str]]:
     """``(conflicts, edge_doubt, unread)`` of the raw tree ``root``; locations are page minus ``origin``. ``edge_doubt``:
     why the edge rules were not checked (None when they were; without a check no edge row is returned). ``unread``: what
     the pair rules could not prove."""
     feet, unread = placement_conflicts.read(root, rules.courtyard_margin, name_of)
-    rows, more = placement_conflicts.conflicts(feet, rules, courtyard_gap, hole_clearance)
+    distances = distances or placement_conflicts.Distances(rules.min_pad_clearance, 0.25)
+    rows, more = placement_conflicts.conflicts(feet, rules, distances)
     doubt = None
     try:
         area = _board_area(root)
         edge = [SimpleNamespace(reference=f.name, physical_id="", footprint=f.geo.lib_id, courtyard=f.edge_box,
                                 pads_bbox=f.pads_box) for f in feet]
-        rows += _edge_rows(edge, area, rules)
+        rows += (found := _edge_rows(edge, area, rules))
+        more += _edge_rules(edge, area, found, distances.pending)
     except Exception as exc:  # noqa: BLE001 - unknown means not checked
         doubt = str(exc) or type(exc).__name__
     for row in rows:

@@ -235,3 +235,78 @@ def test_a_footprint_zone_is_named(tmp_path):
             '(polygon (pts (xy 30 30) (xy 32 30) (xy 32 32))))')
     out = _tool("pcb_check_placement")(board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, zone)))
     assert out["status"] == "incomplete" and "zone" in out["reason"], out
+
+
+# Planted boards of review 1 (B1 to B5): KiCad's own report is the measure. name: (footprints, .kicad_dru, project)
+def _classes(hv: float, gap: float = 0.25, **rules: float) -> dict:
+    default = {"name": "Default", "clearance": 0.2, "diff_pair_gap": 0.25}
+    return {"board": {"design_settings": {"rules": rules, "rule_severities": {}}},
+            "net_settings": {"meta": {"version": 4}, "classes": [default, {"name": "HV", "clearance": hv, "diff_pair_gap": gap}],
+                             "netclass_patterns": [{"netclass": "HV", "pattern": "HV*"}]}}
+
+
+_STROKE = "(stroke (width 0.3) (type solid))"
+_PLURAL = f'(fp_line (start 0 0) (end 4 0) {_STROKE} (layers "F.Cu" "F.Mask"))'
+_SINGLE = f'(fp_line (start 0 0) (end 4 0) {_STROKE} (layer "F.Cu"))'
+_PTH = '(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.9) (layers "*.Cu" "*.Mask") (net "A"))'
+
+
+def _pair_of(a: str, b: str, x: float) -> tuple[str, str]:
+    return (fp("A", "F", 30, 30, courtyard("F", (-0.5, -0.5, 0.5, 0.5)), a),
+            fp("B", "F", x, 30, courtyard("F", (-0.5, -0.5, 0.5, 0.5)), b))
+
+
+PLANTED = {
+    "B1 a drawing on two layers": ((fp("A", "F", 30, 30, _PLURAL), fp("B", "F", 34, 30, _pad(0, 0, 1, 1, "B"))), None, _classes(1.0)),
+    "B2 a drawing over a bare hole": ((fp("A", "F", 30, 30, _SINGLE), fp("B", "F", 34, 30, npth(0, 0))), None, _classes(1.0)),
+    "B3 the project's hole clearance": (_pair_of(_PTH, _pad(0, 0, 1, 1, "B"), 31.3), None, _classes(1.0, min_hole_clearance=0.5)),
+    "B4 a hole clearance rule": (_pair_of(npth(0, 0), _pad(0, 0, 1, 1, "B"), 31.5),
+                                 "(rule h (constraint hole_clearance (min 1.0mm)))", _classes(1.0)),
+    "B5 a wider net class": (_pair_of(_pad(0, 0, 1, 1, "HV"), _pad(0, 0, 1, 1, "LV"), 31.5), None, _classes(1.0)),
+}
+_COPPER_TYPES = ("clearance", "shorting_items", "hole_clearance")
+
+
+def _planted(tmp_path, footprints, rules, project) -> tuple[dict, set[str]]:
+    path = board(tmp_path / "b.kicad_pcb", *footprints)
+    write_layer.save_project(project, Path(path).with_suffix(".kicad_pro"))
+    if rules:
+        write_layer.save_bytes(f"(version 1)\n{rules}\n".encode(), Path(path).with_suffix(".kicad_dru"), verify=lambda _p: None)
+    kicad_cli.ensure_kicad_cli_on_path()
+    kicad = {v["type"] for v in kicad_cli.run_drc(path)["violations"] if v["type"] in _COPPER_TYPES}
+    return _tool("pcb_check_placement")(path), kicad
+
+
+@pytest.mark.parametrize("name", PLANTED)
+def test_what_kicad_reports_is_never_answered_clean(tmp_path, name):
+    out, kicad = _planted(tmp_path, *PLANTED[name])
+    assert kicad, "the planted fault must be one KiCad reports"
+    assert out["passed"] is not True
+    if name.startswith(("B1", "B2")):
+        assert out["status"] == "incomplete" and "fp_line" in out["reason"], out
+    else:
+        assert "pad_clearance" in {r["type"] for r in out["violations"]}, out
+
+
+def test_a_conditioned_rule_is_a_gap_and_no_finding(tmp_path):
+    rules = "(rule far (condition \"A.NetName == 'LV'\") (constraint clearance (min 1.0mm)))"
+    footprints = _pair_of(_pad(0, 0, 1, 1, "X"), _pad(0, 0, 1, 1, "LV"), 31.5)
+    out, kicad = _planted(tmp_path, footprints, rules, _classes(0.2))
+    assert kicad == {"clearance"}
+    assert out["violations"] == [] and out["passed"] is None and "'far'" in out["reason"], out
+    far = _pair_of(_pad(0, 0, 1, 1, "X"), _pad(0, 0, 1, 1, "LV"), 33)
+    out, _ = _planted(tmp_path, far, rules, _classes(0.2))
+    assert out["status"] == "complete" and out["passed"] is True, out
+
+
+def test_the_two_nets_of_a_differential_pair_keep_the_pair_gap(tmp_path):
+    footprints = _pair_of(_pad(0, 0, 1, 1, "HV_P"), _pad(0, 0, 1, 1, "HV_N"), 31.3)
+    out, kicad = _planted(tmp_path, footprints, None, _classes(1.0, gap=0.25))
+    assert kicad == set() and out["passed"] is True, out
+
+
+def test_an_explicit_clearance_is_the_whole_boards_value(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", *PLANTED["B5 a wider net class"][0])
+    write_layer.save_project(PLANTED["B5 a wider net class"][2], Path(path).with_suffix(".kicad_pro"))
+    out = _tool("pcb_check_placement")(path, clearance_mm=0.2)
+    assert out["passed"] is True and "clearance_mm" in out["board_clearances_not_used"], out

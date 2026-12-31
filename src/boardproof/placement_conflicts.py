@@ -19,9 +19,8 @@ import shapely
 from kicad_tools.placement import DesignRules
 from kicad_tools.placement.conflict import Conflict, ConflictSeverity, ConflictType, Point, Rectangle
 
-from boardproof import courtyard_area, placement_anchor, raw_geometry, silk_overlap
+from boardproof import board_rules, courtyard_area, diff_pair, dru, placement_anchor, raw_geometry, silk_overlap
 from boardproof.copper_edge import _core
-from boardproof.copper_path_check import node_layer
 from boardproof.reference_text_placement import _field, _mask_margin, _text_box
 
 SIDES = ("front", "back")
@@ -32,6 +31,32 @@ _DEPTH = 0.0075
 _SAG = placement_anchor._OUTLINE_SAG_MM
 _EPS = 1e-6
 _SILK_SIDE = {"F.SilkS": ("F.Mask", "F.Cu"), "B.SilkS": ("B.Mask", "B.Cu")}
+
+_COPPER_KINDS = {"clearance", "physical_clearance", "mechanical_clearance", "creepage"}
+_HOLE_KINDS = {"hole_clearance", "physical_hole_clearance", "mechanical_hole_clearance"}
+
+
+@dataclass(frozen=True)
+class Pending:
+    """A distance of a custom rule that the check does not apply: a pair closer than it, which the rule may match, is a gap."""
+
+    name: str
+    kind: str
+    min_mm: float | None
+    condition: str | None = None
+    layer: str | None = None
+
+
+@dataclass(frozen=True)
+class Distances:
+    clearance: float  # the board-wide value
+    hole_clearance: float
+    courtyard_gap: float = 0.0
+    data: dict | None = None  # the .kicad_pro, for the classes of each net and local clearances; None: ``clearance`` alone
+    rule_clearance: bool = False  # an unconditioned clearance rule: it replaces the pair gap
+    pending: tuple = ()
+    local: bool = True  # apply the (clearance) a pad or footprint states of its own
+
 
 # (core geometry, radius): the copper is every point within the radius of the core
 Piece = tuple[Any, float]
@@ -253,10 +278,62 @@ def _holes_in_courtyards(feet: list[Foot]) -> list[Conflict]:
     return list(found.values())
 
 
-def _pads(feet: list[Foot], clearance: float, hole_clearance: float) -> tuple[list[Conflict], list[str]]:
+def _ctx(distances: Distances, foot: Foot, pad: _Pad) -> dru.NetCtx:
+    try:
+        classes = tuple(board_rules._netclass_chain(distances.data, pad.net)) if distances.data is not None else ()
+    except Exception:  # noqa: BLE001 - named once by _unresolved
+        classes = ()
+    return dru.NetCtx(pad.net, classes, dru.ItemCtx("Pad", True, foot.geo.reference, foot.geo.lib_id))
+
+
+def _rule_text(rule: Pending) -> str:
+    return f"the custom rule {rule.name!r} ({rule.kind} {rule.min_mm:g} mm)"
+
+
+def _may_rule(rule: Pending, a: dru.NetCtx, b: dru.NetCtx) -> bool:
+    return bool(rule.layer) or not dru.cannot_match(rule.condition, a, b)
+
+
+def _unresolved(feet: list[Foot], distances: Distances) -> tuple[dict[str, tuple], list[str]]:
+    """Per net of a pad its class values ``(clearance, pair gap, has a tuning profile)``; the nets whose class is not
+    resolved are named."""
+    sides: dict[str, tuple] = {}
+    unread: list[str] = []
+    if distances.data is None:
+        return sides, unread
+    for net in sorted({pad.net for foot in feet for pad in foot.pads}):
+        try:
+            names = [*board_rules._netclass_chain(distances.data, net), "Default"]
+            own = board_rules._net_value(distances.data, net, "clearance")[0]
+            if own is None:
+                raise ValueError("no net class states a clearance")
+            sides[net] = (own, board_rules._net_value(distances.data, net, "diff_pair_gap")[0],
+                          any((board_rules._class_by_name(distances.data, n) or {}).get("tuning_profile") for n in names))
+        except Exception as exc:  # noqa: BLE001 - an unknown distance is named, never assumed
+            unread.append(f"net {net or '(no net)'}: its net class clearance is not resolved: {exc}")
+    return sides, unread
+
+
+def _need(a: _Pad, b: _Pad, sides: dict, distances: Distances) -> tuple[float, float]:
+    """``(low, high)`` mm between the copper of two pads of different nets: the clearance KiCad applies lies in it, the two
+    equal where it is decided. Net classes and, inside a differential pair, the class's pair gap (``diff_pair``)."""
+    local = max(a.local_clearance, b.local_clearance) if distances.local else 0.0
+    low = high = max(distances.clearance, local)
+    if distances.data is not None:
+        own = [sides[pad.net] for pad in (a, b) if pad.net in sides]
+        low = high = max([low, local, *(s[0] for s in own)])
+        if len(own) == 2 and not distances.rule_clearance and diff_pair.coupled(a.net, b.net):
+            floor = board_rules._constraint_before(distances.data, "min_clearance")[0] or 0.0
+            if (paired := diff_pair.clearance(*own[0], *own[1], floor)) is not None:
+                low, high = (max(v, local) for v in paired)
+    return low, high
+
+
+def _pads(feet: list[Foot], distances: Distances) -> tuple[list[Conflict], list[str]]:
     every = [(i, pad) for i, foot in enumerate(feet) for pad in foot.pads]
     out: list[Conflict] = []
-    unread: list[str] = []
+    sides, unread = _unresolved(feet, distances)
+    pending = [r for r in distances.pending if r.kind in _COPPER_KINDS | _HOLE_KINDS and r.min_mm is not None]
 
     def bare(pad: _Pad) -> bool:
         return pad.geo.kind == "np_thru_hole" and not pad.hold and pad.hole is not None and not pad.unread
@@ -266,105 +343,161 @@ def _pads(feet: list[Foot], clearance: float, hole_clearance: float) -> tuple[li
         pieces = [p for layer in pad.hold.values() for p in layer] + ([pad.hole] if pad.hole else [])
         if pieces:
             shapes.append((k, shapely.box(*_bounds(pieces))))
-    reach = max([clearance, hole_clearance] + [pad.local_clearance for _, pad in every])
+    reach = max([distances.clearance, distances.hole_clearance] + [pad.local_clearance for _, pad in every]
+                + [s[0] for s in sides.values()] + [r.min_mm for r in pending])
     for x, y in _near([box for _, box in shapes], reach):
         (i, a), (j, b) = every[shapes[x][0]], every[shapes[y][0]]
         if i == j or a.unread or b.unread:
             continue
-        need = max(clearance, a.local_clearance, b.local_clearance)
-        if bare(a) or bare(b):  # a hole without copper is copper of no net to the other pad
-            if bare(a) and bare(b):
+        who = (f"footprint {feet[i].geo.reference} pad {a.number or '?'} and footprint {feet[j].geo.reference} "
+               f"pad {b.number or '?'}")
+        same_net = bool(a.net) and a.net == b.net
+        low, high = _need(a, b, sides, distances)
+        shared = sorted(a.hold.keys() & b.hold.keys())
+        copper = min((_gap(a.hold[layer], b.hold[layer]) for layer in shared), default=float("inf"))
+        # each hole against the other pad's copper
+        holes = [(hole, other, min((_gap([hole.hole], pieces) for pieces in other.hold.values()), default=float("inf")))
+                 for hole, other in ((a, b), (b, a)) if hole.hole]
+        found: tuple[float, float, str] | None = None
+        if not same_net and not (bare(a) and bare(b)):
+            if copper < low - _EPS:
+                sure = min((_gap(a.sure[layer], b.sure[layer]) for layer in shared), default=float("inf"))
+                if sure < low - _EPS:
+                    found = (sure, low, "pad clearance")
+                else:
+                    unread.append(f"{who}: an outline is known only as a box, so their clearance is not proven")
+            elif copper < high - _EPS:
+                unread.append(f"{who}: {copper:.3f}mm apart, and the differential pair rule asks {low:g} or {high:g} mm")
+            for hole, other, gap in holes:
+                need = max(distances.hole_clearance, low if bare(hole) else 0.0)
+                if found is None and gap < need - _EPS:
+                    sure = min((_gap([hole.hole], pieces) for pieces in other.sure.values()), default=float("inf"))
+                    if sure < need - _EPS:
+                        found = (sure, need, "copper to hole clearance")
+                    else:
+                        unread.append(f"{who}: an outline is known only as a box, so the hole clearance is not proven")
+        if found is not None:
+            gap, need, what = found
+            mid = shapely.Point((a.geo.at_mm[0] + b.geo.at_mm[0]) / 2, (a.geo.at_mm[1] + b.geo.at_mm[1]) / 2)
+            out.append(_conflict(
+                ConflictType.PAD_CLEARANCE, ConflictSeverity.ERROR if gap <= 0 else ConflictSeverity.WARNING,
+                feet[i].name, feet[j].name, f"{what} {gap:.3f}mm (min {need:.3f}mm)", mid,
+                actual_clearance=gap, required_clearance=need))
+            continue
+        for rule in pending:
+            # a physical clearance holds for one net too
+            if same_net and not rule.kind.startswith(("physical", "mechanical")):
                 continue
-            hole, other = (a, b) if bare(a) else (b, a)
-            need = max(need, hole_clearance)
-            gap = min((_gap([hole.hole], pieces) for pieces in other.hold.values()), default=need)
-            if gap < need - _EPS:
-                sure = min((_gap([hole.hole], pieces) for pieces in other.sure.values()), default=need)
-                if sure >= need - _EPS:
-                    unread.append(f"pads near the hole of footprint {feet[i if hole is a else j].geo.reference}: "
-                                  f"the outline of a pad of {feet[j if hole is a else i].geo.reference} is known only as a box")
-                    continue
-                gap = sure
-            else:
-                continue
-            message = f"copper to hole clearance {gap:.3f}mm (min {need:.3f}mm)"
-        else:
-            if a.net and a.net == b.net:
-                continue
-            shared = sorted(a.hold.keys() & b.hold.keys())
-            gap = min((_gap(a.hold[layer], b.hold[layer]) for layer in shared), default=need)
-            if gap >= need - _EPS:
-                continue
-            gap = min(_gap(a.sure[layer], b.sure[layer]) for layer in shared)
-            if gap >= need - _EPS:
-                unread.append(f"footprint {feet[i].geo.reference} pad {a.number or '?'} and footprint {feet[j].geo.reference} "
-                              f"pad {b.number or '?'}: an outline is known only as a box, so their clearance is not proven")
-                continue
-            message = f"pad clearance {gap:.3f}mm (min {need:.3f}mm)"
-        mid = shapely.Point((a.geo.at_mm[0] + b.geo.at_mm[0]) / 2, (a.geo.at_mm[1] + b.geo.at_mm[1]) / 2)
-        out.append(_conflict(
-            ConflictType.PAD_CLEARANCE, ConflictSeverity.ERROR if gap <= 0 else ConflictSeverity.WARNING,
-            feet[i].name, feet[j].name, message, mid, actual_clearance=gap, required_clearance=need))
+            gap = min((g for _, _, g in holes), default=float("inf")) if rule.kind in _HOLE_KINDS else copper
+            if gap < rule.min_mm - _EPS and _may_rule(rule, _ctx(distances, feet[i], a), _ctx(distances, feet[j], b)):
+                unread.append(f"{who}: {gap:.3f}mm apart, and {_rule_text(rule)} may apply")
     return out, unread
 
 
-def _hole_to_hole(feet: list[Foot], minimum: float) -> list[Conflict]:
+def _hole_to_hole(feet: list[Foot], minimum: float, pending: list[Pending]) -> tuple[list[Conflict], list[str]]:
     holes = [(i, pad) for i, foot in enumerate(feet) for pad in foot.pads if pad.hole]
-    out = []
-    for x, y in _near([shapely.box(*_bounds([pad.hole])) for _, pad in holes], minimum):
+    rules = [r for r in pending if r.kind == "hole_to_hole" and r.min_mm is not None]
+    out, unread = [], []
+    reach = max([minimum] + [r.min_mm for r in rules])
+    for x, y in _near([shapely.box(*_bounds([pad.hole])) for _, pad in holes], reach):
         (i, a), (j, b) = holes[x], holes[y]
         gap = _gap([a.hole], [b.hole])
-        if i == j or gap >= minimum - _EPS:
+        if i == j:
+            continue
+        if gap >= minimum - _EPS:
+            unread += [f"holes of footprint {feet[i].geo.reference} and footprint {feet[j].geo.reference}: {gap:.3f}mm "
+                       f"apart, and {_rule_text(r)} may apply" for r in rules if gap < r.min_mm - _EPS]
             continue
         mid = shapely.Point((a.geo.at_mm[0] + b.geo.at_mm[0]) / 2, (a.geo.at_mm[1] + b.geo.at_mm[1]) / 2)
         out.append(_conflict(
             ConflictType.HOLE_TO_HOLE, ConflictSeverity.ERROR if gap <= 0 else ConflictSeverity.WARNING,
             feet[i].name, feet[j].name, f"holes {gap:.3f}mm apart (min {minimum:.3f}mm)", mid,
             actual_clearance=gap, required_clearance=minimum))
+    return out, unread
+
+
+def _courtyard_rules(feet: list[Foot], found: list[Conflict], pending: list[Pending]) -> list[str]:
+    rules = [r for r in pending if r.kind == "courtyard_clearance" and r.min_mm is not None]
+    if not rules:
+        return []
+    listed = {frozenset((c.component1, c.component2)) for c in found}
+    out = []
+    for side in SIDES:
+        have = [(i, area) for i, foot in enumerate(feet) if (area := foot.courtyards.get(side))]
+        for x, y in _near([area for _, area in have], max(r.min_mm for r in rules)):
+            (i, a), (j, b) = have[x], have[y]
+            if frozenset((feet[i].name, feet[j].name)) in listed:
+                continue
+            out += [f"courtyards of footprint {feet[i].geo.reference} and footprint {feet[j].geo.reference}: "
+                    f"{a.distance(b):.3f}mm apart, and {_rule_text(r)} may apply" for r in rules if a.distance(b) < r.min_mm - _EPS]
     return out
 
 
-def _copper_drawings(feet: list[Foot], clearance: float) -> list[str]:
-    """Copper a footprint draws is not measured: name it where it could reach a pad of another footprint."""
-    pads = [(i, layer, shapely.box(*_bounds(pieces)))
-            for i, foot in enumerate(feet) for pad in foot.pads for layer, pieces in pad.hold.items()]
-    tree = shapely.STRtree([box for _, _, box in pads]) if pads else None
-    unread = []
+def _on_copper(node: Any) -> set[str]:
+    """The copper layers a footprint's child names in its (layer) or (layers), a table's cells included."""
+    found, holders = set(), [node]
+    while holders:
+        part = holders.pop()
+        holders += [c for c in part.children if not c.is_atom] if node.name == "table" else []
+        for key in ("layer", "layers"):
+            if (own := raw_geometry.child(part, key)) is not None:
+                found |= {str(v) for v in own.values if str(v).endswith(".Cu")}
+    return found
+
+
+def _drawing_box(foot: Foot, node: Any, grow: float) -> Any:
+    if not node.name.startswith("fp_") or node.name[3:] not in raw_geometry._SHAPES:
+        return None
+    try:
+        points = raw_geometry.extent(raw_geometry._outline_item(node, "fp_", foot.node, foot.geo.at_mm, foot.geo.angle_deg))
+        if not points:
+            return None
+        half = raw_geometry.half_stroke(node) + grow
+    except raw_geometry.RawGeometryError:
+        return None
+    x0, y0, x1, y1 = placement_anchor._box(points)
+    return shapely.box(x0 - half, y0 - half, x1 + half, y1 + half)
+
+
+def _copper_drawings(feet: list[Foot], reach: float) -> list[str]:
+    """Whatever a footprint holds on copper beside its pads is not measured. It is named unless its box, grown by
+    ``reach``, is clear of every other footprint's pads, holes and such copper; without a box it is always named."""
+    near = [(i, set(pad.hold), shapely.box(*_bounds([p for layer in pad.hold.values() for p in layer])))
+            for i, foot in enumerate(feet) for pad in foot.pads if pad.hold]
+    near += [(i, {"*.Cu"}, shapely.box(*_bounds([pad.hole]))) for i, foot in enumerate(feet) for pad in foot.pads if pad.hole]
+    drawings = []
     for i, foot in enumerate(feet):
         for node in foot.node.children:
-            if node.is_atom or not (node.name.startswith("fp_") or node.name in ("property", "zone")):
+            if node.is_atom or node.name == "pad" or not (layers := _on_copper(node)):
                 continue
-            if node.name == "zone":
-                if raw_geometry.child(node, "keepout") is None:
-                    unread.append(f"footprint {foot.geo.reference}: its zone is not measured")
+            if node.name == "zone" and raw_geometry.child(node, "keepout") is not None:
                 continue
-            layer = node_layer(node)
-            if not layer or not layer.endswith(".Cu") or silk_overlap._hidden(node):
+            if node.name in ("property", "fp_text", "fp_text_box") and silk_overlap._hidden(node):
                 continue
-            box = None
-            if node.name[3:] in raw_geometry._SHAPES:
-                try:
-                    item = raw_geometry._outline_item(node, "fp_", foot.node, foot.geo.at_mm, foot.geo.angle_deg)
-                    points = raw_geometry.extent(item)
-                    if points:
-                        half = raw_geometry.half_stroke(node) + clearance
-                        x0, y0, x1, y1 = placement_anchor._box(points)
-                        box = shapely.box(x0 - half, y0 - half, x1 + half, y1 + half)
-                except raw_geometry.RawGeometryError:
-                    box = None
-            if box is not None and (tree is None or not any(
-                    pads[k][0] != i and pads[k][1] == layer for k in tree.query(box, predicate="intersects").tolist())):
-                continue
-            unread.append(f"footprint {foot.geo.reference}: its {node.name} on {layer} is not measured against other pads")
-    return unread
+            drawings.append((i, node, layers, _drawing_box(foot, node, reach)))
+    near += [(i, layers, box) for i, _, layers, box in drawings if box is not None]
+    tree = shapely.STRtree([box for _, _, box in near]) if near else None
+
+    def meets(i: int, layers: set[str], box: Any) -> bool:
+        every = {"*.Cu", "F&B.Cu"}
+        return any(near[k][0] != i and (layers & near[k][1] or every & (layers | near[k][1]))
+                   for k in tree.query(box, predicate="intersects").tolist())
+
+    return [f"footprint {feet[i].geo.reference}: its {node.name} on {', '.join(sorted(layers))} is not measured"
+            for i, node, layers, box in drawings if box is None or meets(i, layers, box)]
 
 
-def conflicts(feet: list[Foot], rules: DesignRules, courtyard_gap: float, hole_clearance: float) -> tuple[list[Conflict], list[str]]:
+def conflicts(feet: list[Foot], rules: DesignRules, distances: Distances) -> tuple[list[Conflict], list[str]]:
     """``(conflicts, unread)`` of the footprint pairs, page frame."""
-    pads, unread = _pads(feet, rules.min_pad_clearance, hole_clearance)
-    found = [*_courtyards(feet, courtyard_gap), *_holes_in_courtyards(feet), *pads,
-             *_hole_to_hole(feet, rules.min_hole_to_hole)]
-    return found, unread + _copper_drawings(feet, rules.min_pad_clearance)
+    pads, unread = _pads(feet, distances)
+    yards = _courtyards(feet, distances.courtyard_gap)
+    holes, more = _hole_to_hole(feet, rules.min_hole_to_hole, distances.pending)
+    found = [*yards, *_holes_in_courtyards(feet), *pads, *holes]
+    unread += more + _courtyard_rules(feet, yards, distances.pending)
+    reach = max([distances.clearance, distances.hole_clearance] + [r.min_mm for r in distances.pending if r.min_mm is not None]
+                + [pad.local_clearance for foot in feet for pad in foot.pads])
+    unread += [f"the custom rule {r.name!r} ({r.kind}): its distance is not read" for r in distances.pending if r.min_mm is None]
+    return found, unread + _copper_drawings(feet, reach)
 
 
 def _tight(fp: Any, shape: dict) -> dict:
