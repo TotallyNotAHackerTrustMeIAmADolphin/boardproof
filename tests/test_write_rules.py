@@ -7,6 +7,7 @@ them. The other writer comes in the middle of the call, through the write layer 
 
 from __future__ import annotations
 
+import ast
 import contextvars
 import json
 from pathlib import Path
@@ -186,3 +187,42 @@ def test_replace_file_refuses_a_file_never_read(project, tmp_path):
         write_layer.replace_file(new, project)
     assert project.read_bytes() == before
     assert write_layer.as_lock_refusal(write_layer.UnownedFileError(project, "never_read"))["code"] == "replace_not_allowed"
+
+
+# A thread starts with an empty context, so what it writes is not judged by the guard. Each place of ``src/`` that starts
+# one is named here with what it writes; none writes a KiCad file of the user. A new place is red until it is looked at
+# and entered. A child process is not judged either: writers outside the write layer are pinned by
+# ``tests/test_write_guard.py`` (``OUTSIDE_WRITERS``).
+THREAD_STARTS = {
+    "_cancellable_child.py": 1,  # runs the functions of run_cancellable, below
+    "_resistance_worker.py": 1,  # waits for the parent to end
+    "_width_compare_worker.py": 1,  # the same
+    "_width_worker.py": 1,  # the same
+    "board_texts.py": 2,  # plots and DRC of scratch copies
+    "lib_refresh.py": 1,  # kicad-cli on scratch libraries
+    "own_checks.py": 1,  # waits for the parent to end
+    "project_rename.py": 1,  # ERC and DRC of scratch copies
+    "schematic_import.py": 1,  # a netlist export
+    "sheet_current.py": 1,  # reads and compares
+    "supervisor.py": 2,  # the pipes of the server process
+    "symbol_derive.py": 1,  # measures scratch projects
+    "toolsets/routing.py": 1,  # asks which router can run
+    "toolsets/verification.py": 3,  # run_cancellable: three read-only copper reports
+    "verify_board.py": 3,  # reads the warnings and the copper width; kicad-cli on scratch copies
+}
+_STARTS_A_THREAD = {"Thread", "Timer", "ThreadPoolExecutor", "ProcessPoolExecutor", "run_in_executor",
+                    "start_new_thread", "run_cancellable"}
+
+
+def test_no_new_place_starts_a_thread_unlooked_at():
+    """Ordinary call forms only (``x.Thread(...)``, ``Thread(...)``); a name built to get past the scan is not seen."""
+    src = Path(__file__).resolve().parents[1] / "src" / "boardproof"
+    found: dict[str, int] = {}
+    for file in src.rglob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "attr", getattr(node.func, "id", None))
+                if name in _STARTS_A_THREAD:
+                    key = file.relative_to(src).as_posix()
+                    found[key] = found.get(key, 0) + 1
+    assert found == THREAD_STARTS
