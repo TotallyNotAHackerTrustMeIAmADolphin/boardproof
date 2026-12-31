@@ -25,8 +25,8 @@ numbers behind it:
     anchor (the wire it names).
 ``wire_through_pin``
     A wire whose interior (not an end) runs over a pin of a symbol or a sheet symbol, with no junction
-    on that point. KiCad joins a pin only to a wire END or a junction, so such a pin joins nothing: the
-    pin looks wired and is not (measured with kicad-cli's netlist in tests/test_find_overlaps.py).
+    on that point. KiCad 10 joins a pin only to a wire END or a junction, so such a pin joins nothing: the
+    pin looks wired and is not (KiCad 11 joins it, ``version_reading``; measured with kicad-cli's netlist in tests/test_find_overlaps.py).
 
 ``label_over_own_symbol``
     A label whose anchor is on a visible pin of a symbol or sheet symbol S (the pin-attachment test of
@@ -899,7 +899,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool,
                 if _strictly_inside(a, b, pin):
                     add("wire_through_pin", pin, [body.item(), {"kind": "wire", "uuid": se._uuid(node), "points": [se._round_pt(*a), se._round_pt(*b)]}],
                         "split the wire at the pin (delete_wires and add_wires with an end on the pin) or move it clear: "
-                        "KiCad joins a pin only to a wire end or a junction", False, pin=se._round_pt(*pin))
+                        "KiCad 10 joins a pin only to a wire end or a junction, KiCad 11 any pin under the wire", False, pin=se._round_pt(*pin))
     over, unread = _wires_over_bodies(root, bodies, wires, use_keys)
     skipped += unread
     for body, wire, inside, middle in over:
