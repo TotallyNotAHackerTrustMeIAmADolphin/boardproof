@@ -103,7 +103,7 @@ def _plan(root: Any) -> dict:
     copper = {name for name, _user in (raw_geometry.board_copper_layers(root) or ())}
     if not copper:
         raise RawGeometryError("the board has no (layers ...) table, so its copper layers are unknown")
-    pads = [p for fp in raw_geometry.read_footprints(root) for p in fp.pads]
+    pads = raw_geometry.PadIndex([p for fp in raw_geometry.read_footprints(root) for p in fp.pads])
     members = _members(root)
     segs: list[dict] = []
     stops: set[tuple[str, Point]] = set()  # (layer or "*", key): via or arc end; blocks a joint
