@@ -329,9 +329,21 @@ def _newer_than_kicad_10(file: Path, suffix: str) -> str | None:
     return None
 
 
-def check_kicad_10_file(temp: str | Path, path: str | Path) -> None:
+def _opaque(file: Path) -> bool:
+    """True when ``file`` does not begin like a file of any KiCad: neither an S-expression nor, for a project, JSON."""
+    try:
+        with open(file, "rb") as fh:
+            head = fh.read(64).removeprefix(b"\xef\xbb\xbf").lstrip()
+    except OSError:
+        return False
+    return not head.startswith((b"(", b"{"))
+
+
+def check_kicad_10_file(temp: str | Path, path: str | Path, *, opaque_ok: bool = False) -> None:
     """Raise ``UnsupportedFileVersionError`` unless the temporary file ``temp`` may become ``path`` (issue 875): no file
     in KiCad 11's form is written into a project, whoever made it."""
+    if opaque_ok and _opaque(Path(temp)):
+        return
     if why := _newer_than_kicad_10(Path(temp), Path(path).suffix.lower()):
         raise UnsupportedFileVersionError(
             "unsupported_file_version",
@@ -519,10 +531,10 @@ def is_sharing_denial(exc: BaseException) -> bool:
 
 
 def replace_file(temp: str | Path, path: str | Path) -> None:
-    """``check_kicad_10_file``, then ``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
+    """``check_kicad_10_file`` (a temporary file that does not begin like a KiCad file passes it), then ``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
     outlasts the budget raises ``WriteLayerError("file_busy")``: ``path`` is untouched. A read-only
     ``path`` raises ``ReadOnlyFileError``; otherwise ``temp`` takes its mode first."""
-    check_kicad_10_file(temp, path)
+    check_kicad_10_file(temp, path, opaque_ok=True)  # also a put-back of what a call found, whatever it held
     _ready_to_replace(temp, path)
     try:
         with outside_changes.moving(temp, path):
@@ -1258,8 +1270,8 @@ def _sheet_pins_with_line_breaks(root: SExp) -> list[str]:
 def _commit(
     temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[Path], None] | None, *, put_back: bool = False,
 ) -> Path:
-    """Refuse a file in a newer form than KiCad 10's (``check_kicad_10_file``; not for ``put_back``, the bytes the call
-    itself found there), run ``check()`` and ``verify(temp)`` once each, then move ``temp`` onto ``path``,
+    """Run ``check()``, refuse a file in a newer form than KiCad 10's (``check_kicad_10_file``; not for ``put_back``, the
+    bytes the call itself found there), then run ``verify(temp)`` once each, then move ``temp`` onto ``path``,
     retrying a transient Windows sharing denial (``_retry_sharing_denial``; only the move is
     retried, never the checks). On any failure, a denial that outlasts the budget included,
     remove ``temp`` and re-raise the error unchanged, leaving ``path`` untouched. The delete
@@ -1267,9 +1279,9 @@ def _commit(
     still fails, a note on the original error names the leftover ``temp`` (review round 1 of
     build ticket 78: the delete's own error used to replace the move's)."""
     try:
+        check()
         if not put_back:
             check_kicad_10_file(temp, path)
-        check()
         if verify is not None:
             verify(temp)
         check_writable(path)  # KiCad may have opened the file while the checks ran

@@ -4448,3 +4448,51 @@ function = "_touch.write"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(path, lambda data: data + b'\n')'''
 note = "Issue 866: another writer's change to a file during a call."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "_board"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that no KiCad wrote (a board that only has to exist; a version no save may accept): the write layer cannot make them (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_version_that_cannot_be_read_is_not_written"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that no KiCad wrote (a board that only has to exist; a version no save may accept): the write layer cannot make them (ticket 875)."
+
+[[test_kicad_write]]
+file = "_kicad11.py"
+function = "stamp"
+kind = "write_text"
+count = 1
+use = "fault"
+note = "The stand-in for KiCad 11 saves its own output with KiCad 11's version: a version the write layer refuses to save (ticket 875). Scratch files of a test only."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_no_route_of_the_write_layer_writes_a_newer_file"
+kind = "write_bytes"
+count = 2
+use = "fault"
+note = "Bytes under tmp_path in KiCad 11's version, which the layer must refuse (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_the_files_of_kicad_10_are_written"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "The bytes a generator would write in KiCad 10's version, handed to put_in_place under tmp_path (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_what_kicad_11_upgraded_does_not_reach_a_project"
+kind = "write_bytes"
+count = 2
+use = "fixture"
+note = "Scratch inputs under tmp_path for the stand-in's own upgrade (ticket 875)."
