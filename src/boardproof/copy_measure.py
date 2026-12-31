@@ -43,7 +43,7 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
     file (device, FIFO, socket), a link that leads nowhere or to a folder above itself, and, when ``confined``, a link
     that leaves ``source``; also when the copy would exceed ``max_bytes`` or ``_MAX_ENTRIES`` files and folders. ``purpose``
     ends the reason of a copy that is too large. ``named`` is the one file of ``source`` the caller asked for by name (the
-    board): it may itself be a link to a file elsewhere, as a linked board is judged; it is counted like any other."""
+    board): it may itself be a link to a ``.kicad_pcb`` file elsewhere, as a linked board is judged; it is counted like any other."""
     top = os.fspath(Path(source))
     root = os.path.realpath(top)
     total = entries = 0
@@ -62,7 +62,10 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
             path = os.path.join(folder, name)
             real = os.path.realpath(path)
             shown = Path(path).relative_to(top).as_posix()
-            if confined and not _within(real, root) and not (folder == top and name == named and os.path.isfile(real)):
+            # A linked board is judged where it leads. Only to a board: a file such as one of /proc reports 0 bytes and
+            # is read without end, so a size cannot be taken for any target.
+            linked_board = folder == top and name == named and real.lower().endswith(".kicad_pcb")
+            if confined and not _within(real, root) and not linked_board:
                 refused.append(f"{shown} is a link that leaves the project folder")
                 continue
             try:

@@ -293,6 +293,25 @@ def test_the_board_the_caller_names_may_be_a_link_to_a_file_elsewhere(tmp_path, 
 
 
 @posix
+@pytest.mark.parametrize("copy", [verify_board._copy_project, checkpoint.copy_project], ids=["gate", "revision"])
+@pytest.mark.parametrize("case", ["a file that reports no size", "another kind of file", "a board below the top folder"])
+def test_the_named_board_may_lead_out_only_to_a_board(tmp_path, copy, case):
+    folder = _project(tmp_path)
+    board = folder / "b.kicad_pcb"
+    outside = _outside_dir(tmp_path)
+    if case == "a board below the top folder":
+        (outside / "big.bin").rename(outside / "b.kicad_pcb")
+        (folder / "sub").mkdir()
+        (folder / "sub" / "b.kicad_pcb").symlink_to(outside / "b.kicad_pcb")
+    else:
+        board.unlink()
+        board.symlink_to("/proc/self/pagemap" if case == "a file that reports no size" else outside / "big.bin")
+    with pytest.raises(copy_measure.CopyRefused, match=r"b\.kicad_pcb"):
+        copy(board, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@posix
 def test_links_that_multiply_each_other_end_at_the_entry_limit(tmp_path, monkeypatch):
     folder = _project(tmp_path)
     monkeypatch.setattr(copy_measure, "_MAX_ENTRIES", 0)
