@@ -521,15 +521,7 @@ function = "_absolute_footprint_positions_by_net"
 kind = "position"
 count = 1
 path = "advisory"
-note = "Footprint.position for diagnose_placement_congestion (ticket 07: advisory)."
-
-[[convenience_read]]
-file = "ipc/adapter.py"
-function = "_file_footprint_row"
-kind = "position"
-count = 1
-path = "advisory"
-note = "getattr(fp, 'position') on a kicad_tools Footprint: copilot board state in file mode reports x_mm/y_mm without a cross-check. Missed by ticket 07's grep (getattr form)."
+note = "Footprint.position for diagnose_placement_congestion (ticket 07: advisory), only for a footprint without (at), with the raw outline origin added (ticket 876)."
 
 [[convenience_read]]
 file = "ipc/adapter.py"

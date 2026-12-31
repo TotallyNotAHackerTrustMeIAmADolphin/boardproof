@@ -2181,7 +2181,13 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
                                  if not p.is_atom and p.name == "pad") if n}
         if not nets_here:
             continue
-        x, y = raw_geometry.at_of(raw_fp, "footprint")[:2]
+        if raw_geometry.child(raw_fp, "at") is not None:
+            x, y = raw_geometry.at_of(raw_fp, "footprint")[:2]
+        else:  # the model's position is relative to the outline's origin, read here from the raw outline
+            from boardproof.toolsets import placement
+
+            (x, y), (ox, oy) = fp.position, placement._outline_frame(root)[0]["origin_mm"]
+            x, y = x + ox, y + oy
         ref = getattr(fp, "reference", None) or getattr(fp, "ref", None) or "?"
         for net in nets_here:
             by_net.setdefault(net, []).append((ref, x, y))

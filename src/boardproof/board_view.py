@@ -230,6 +230,13 @@ def _other_property(text: str, start: int) -> bool:
     return m is not None and (m.group(1) if m.group(1) is not None else m.group(2)) != "Reference"
 
 
+def _on_edge_cuts(node: Any) -> bool:
+    from boardproof import raw_geometry
+
+    layer = raw_geometry.child(node, "layer")
+    return layer is not None and bool(layer.values) and str(layer.values[0]) == "Edge.Cuts"
+
+
 def view_of_text(text: str) -> BoardView:
     """The view of already-read board text (the tests drive this directly)."""
     split = split_top_level(text)
@@ -248,8 +255,7 @@ def view_of_text(text: str) -> BoardView:
         return list(_parse_text(doc(copper)).children) if copper else []
 
     others = [text[s:e] for name, s, e, _ in blocks if name.startswith("gr_") and name not in OUTLINE_SHAPES and "Edge.Cuts" in text[s:e]]
-    extras = [n for n in _parse_text(doc(others)).children
-              if (layer := n.find("layer")) is not None and layer.values and str(layer.values[0]) == "Edge.Cuts"] if others else []
+    extras = [n for n in _parse_text(doc(others)).children if _on_edge_cuts(n)] if others else []
 
     kids = list(_parse_text(doc(eager)).children) if eager else []
     return BoardView(kids, load_copper, fast=True, edge_extras=extras)

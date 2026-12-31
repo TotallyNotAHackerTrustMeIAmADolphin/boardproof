@@ -67,7 +67,8 @@ from boardproof import (
     whole_sheets,
     write_layer,
 )
-from boardproof.board_view import OUTLINE_SHAPES, read_board_view
+from boardproof.board_view import OUTLINE_SHAPES as OUTLINE_SHAPES  # one list of shapes, pinned by test_board_view
+from boardproof.board_view import read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
