@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 import time
 from collections import Counter
 from collections.abc import Collection
@@ -209,18 +210,21 @@ def _set_flags(node: Any, path: str, cut: Collection[str]) -> None:
             _set_flags(item, f"{path}[]", cut)
 
 
-def _shrink(node: Any, cap: int) -> Any:
-    """``node`` with every list, large map and long text cut to ``cap``."""
+def _shrink(node: Any, cap: int, rows: Collection[str] = (), row_cap: int | None = None) -> Any:
+    """``node`` with every list, large map and long text cut to ``cap``. A list under a key of ``rows`` keeps every item, and
+    what an item holds is cut to ``row_cap`` (``cap`` when not given)."""
     if isinstance(node, str):
         keep = _TEXT if cap > 1 else _TEXT // 10
         return node[:keep]
     if isinstance(node, (list, tuple)):
-        return [_shrink(item, cap) for item in node[:cap]]
+        return [_shrink(item, cap, rows, row_cap) for item in node[:cap]]
     if isinstance(node, dict):
         keys = list(node)
         if len(keys) > max(cap, _MAP_KEYS):
             keys = keys[:cap]
-        return {k: node[k] if k in NEVER_CUT else _shrink(node[k], cap) for k in keys}
+        inner = cap if row_cap is None else row_cap
+        return {k: node[k] if k in NEVER_CUT else [_shrink(item, inner, rows) for item in node[k]] if k in rows
+                else _shrink(node[k], cap, rows, row_cap) for k in keys}
     return node
 
 
@@ -265,6 +269,30 @@ def _mark_cuts(before: Any, after: Any) -> None:
     after.update({CUT_KEY: {"cut": cut, "note": CUT_NOTE}, **rest})
 
 
+def _mark_rows(complete: Any, body: Any, rows: Collection[str], where: str | None) -> None:
+    """Every row of a list of ``rows`` that shows fewer places (or unproven items) than ``complete`` says how many are left
+    out and where they stand: ``where``, and without a file the tool of the row. Every row is in ``body``, in its place."""
+    if not isinstance(complete, dict) or not isinstance(body, dict):
+        return
+    for key, there in complete.items():
+        if key not in body:
+            continue
+        if key not in rows:
+            _mark_rows(there, body[key], rows, where)
+            continue
+        for full, row in zip(there, body[key], strict=True):
+            for name in ("places", "unproven"):
+                if f"{name}_count" in row or not (left := len(full.get(name, [])) - len(row.get(name, []))):
+                    continue
+                if not row.get(name):
+                    row.pop(name, None)  # an empty list would read as "none"
+                row[f"{name}_left_out"] = left
+                row[f"{name}_in"] = where or row.get("tool")
+            # said by the two keys above, so the section's note on the cut would only cost room
+            if set(row.get(CUT_KEY, {}).get("cut", {"": 0})) <= {"places", "unproven"}:
+                del row[CUT_KEY]
+
+
 def _skeleton(node: Any, keep: Collection[str]) -> Any:
     """Only the parts that are never cut, at whatever depth they stand; None where there is none."""
     if not isinstance(node, dict):
@@ -278,17 +306,21 @@ def _ordered(answer: dict) -> dict:
 
 
 def limited(complete: dict, view: dict | None = None, *, project: Path, detail: bool = False, keep: Collection[str] = (),
-            retry: str = "call again with detail=true for every item") -> dict:
+            reserve: int = 0, rows: Collection[str] = (), retry: str = "call again with detail=true for every item") -> dict:
     """The answer of a tool, within ``ANSWER_LIMIT`` (issue 792): the last step, after every field is in ``complete``.
     ``complete`` holds every item, ``view`` is the default answer made from it (itself when not given). ``detail=True``
     gives ``complete`` when it fits. Whenever the answer does not hold all of ``complete``, that goes to a file outside
     ``project``, and the answer carries ``truncated`` (compared here, ``differences``) and ``full_lists``. A file that
     cannot be written is said; with ``detail=True`` the complete answer is then returned uncut. The keys of ``NEVER_CUT``
-    and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so."""
-    if detail and size(complete) <= ANSWER_LIMIT:
+    and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so. ``reserve``: the
+    characters of the fields that are added to the answer after this step. ``rows``: keys of lists with one short row per
+    thing that was looked at; no row is cut, only what a row holds, and that before another list is cut further. A row says
+    what it does not show (``_mark_rows``)."""
+    limit = ANSWER_LIMIT - reserve
+    if detail and size(complete) <= limit:
         return _ordered(complete)
     view = complete if view is None else view
-    if not detail and size(view) <= ANSWER_LIMIT and not differences(complete, view):
+    if not detail and size(view) <= limit and not differences(complete, view):
         return _ordered(view)
     path, error = _write_complete(complete, project)
     if path is None and detail:
@@ -304,19 +336,22 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
     def assemble(body: dict) -> dict:
         body = copy.deepcopy(body)
         _mark_cuts(view, body)
+        _mark_rows(complete, body, rows, "full_lists.path" if path else None)
         truncated = differences(complete, body)
         _set_flags(body, "", truncated)
         return _ordered({**body, "truncated": truncated, "full_lists": full_lists})
 
     protected = NEVER_CUT | frozenset(keep)
     out = assemble(view)
-    for cap in _CAPS:
-        if size(out) <= ANSWER_LIMIT:
+    for cap in (*((sys.maxsize,) if rows else ()), *_CAPS):  # with rows, first: their places only, no list cut
+        if size(out) <= limit:
             return out
-        out = assemble({k: v if k in protected else _shrink(v, cap) for k, v in view.items()})
-    if size(out) <= ANSWER_LIMIT:
+        out = assemble({k: v if k in protected else _shrink(v, cap, rows) for k, v in view.items()})
+        if rows and size(out) > limit:  # what the rows hold goes first: the other lists stay as long as they can
+            out = assemble({k: v if k in protected else _shrink(v, cap, rows, 0) for k, v in view.items()})
+    if size(out) <= limit:
         return out
     out = assemble(_skeleton(view, protected) or {})
-    if size(out) > ANSWER_LIMIT:
+    if size(out) > limit:
         full_lists["over_size_limit"] = f"the parts that are never cut are alone over {ANSWER_LIMIT} characters"
     return out

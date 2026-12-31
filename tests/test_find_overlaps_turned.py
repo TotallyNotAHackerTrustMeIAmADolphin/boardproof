@@ -105,7 +105,7 @@ def test_the_wording_of_tool_text_skill_and_architecture_is_pinned(tools):
                    "Not measured: which unit copy of a multi-unit symbol KiCad draws"):
         assert phrase in text, phrase
     assert "Known limit: on a symbol turned 90 or 270" not in text and "which this check does not" not in text
-    skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (root / ".claude" / "skills" / "kicad-schematic" / "checking.md").read_text(encoding="utf-8")
     assert "the Reference and Value boxes of a turned or mirrored part are placed as KiCad draws them" in skill
     arch = (root / "docs/known-facts/schematic.md").read_text(encoding="utf-8")
     assert "`find_overlaps` places a placed symbol's property boxes as drawn (issue 223;" in arch

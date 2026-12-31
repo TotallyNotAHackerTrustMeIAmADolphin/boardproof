@@ -500,7 +500,7 @@ async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
 
 
 def test_the_skill_names_the_tool_and_its_limits() -> None:
-    skill = " ".join((REPO / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((REPO / ".claude/skills/kicad-pcb/placement.md").read_text(encoding="utf-8").split())
     for phrase in ("score_part_rotations", "`supply_nets_counted`", "does not check that a pose fits"):
         assert phrase in skill, phrase
 

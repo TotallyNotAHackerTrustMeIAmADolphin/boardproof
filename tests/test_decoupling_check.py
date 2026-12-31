@@ -324,8 +324,8 @@ async def test_a_call_through_the_server_returns_the_report() -> None:
 
 
 def test_skill_readme_and_tool_state_what_is_checked_and_what_is_not() -> None:
-    pcb = " ".join((ROOT / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
-    ver = " ".join((ROOT / ".claude/skills/kicad-verification/SKILL.md").read_text(encoding="utf-8").split())
+    pcb = " ".join((ROOT / ".claude/skills/kicad-pcb/placement.md").read_text(encoding="utf-8").split())
+    ver = " ".join((ROOT / ".claude/skills/kicad-verification/finders.md").read_text(encoding="utf-8").split())
     readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
     for phrase in ("check_decoupling_placement", "Read `classification` before the rows", "unclassified_shared_nets",
                    "the board file has no pin type", "not a verdict on layout quality", "not `verify_board`",

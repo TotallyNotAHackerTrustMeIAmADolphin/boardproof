@@ -19,6 +19,8 @@ from boardproof.toolsets import schematic as schematic_toolset
 
 REPO = Path(__file__).resolve().parents[1]
 SCHEMATIC = " ".join((REPO / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+_PARTS = REPO / ".claude" / "skills" / "kicad-schematic"
+BUILDING, EDITING, SHEETS = (" ".join((_PARTS / f"{n}.md").read_text(encoding="utf-8").split()) for n in ("building", "editing", "sheets"))
 SOURCING = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
 
 
@@ -46,13 +48,13 @@ def _cli():
 
 
 def test_item_10_sub_sheet_build_and_reattach_are_told_in_the_hierarchy_item():
-    item = _item(SCHEMATIC, 7)
+    item = _item(SHEETS, 7)
     assert "`create_sheets` (blank files) and `add_sheet_symbols`" in item
     assert "symbols already placed in the child are re-attached to the new use path (`symbols_reattached`)" in item
 
 
 def test_item_13_a_hier_label_on_the_root_is_told_with_its_erc_error():
-    item = _item(SCHEMATIC, 7)
+    item = _item(SHEETS, 7)
     assert "A `hier` label belongs on a child sheet." in item
     assert "`add_labels` also accepts one on the root sheet" in item
     assert "(`pin_not_connected`, a hierarchical label on the root sheet has no parent)" in item
@@ -60,7 +62,7 @@ def test_item_13_a_hier_label_on_the_root_is_told_with_its_erc_error():
 
 
 def test_item_16_parallel_writes_are_told():
-    item = _item(SCHEMATIC, 2)
+    item = _item(BUILDING, 2)
     assert "Calls that write the same file wait for each other" in item
     assert "up to 60 s" in item and "`file_busy`" in item
     assert "the order of calls sent in parallel is not defined" in item
@@ -68,7 +70,7 @@ def test_item_16_parallel_writes_are_told():
 
 
 def test_item_15_the_offset_frame_of_property_texts_is_told():
-    item = _item(SCHEMATIC, 9)
+    item = _item(EDITING, 9)
     assert "`offset` is measured in sheet axes from the symbol's origin, not in the symbol's turned frame" in item
 
 
@@ -115,4 +117,4 @@ def test_property_text_offset_is_in_sheet_axes_for_a_turned_symbol(tmp_path):
 
 def test_item_9_does_not_claim_a_netlist_comparison_for_set_property_positions():
     """Review of ticket 77: set_property_positions makes no netlist comparison (its description says so)."""
-    assert "Every call except `set_property_positions` (it moves no net) compares" in _item(SCHEMATIC, 9)
+    assert "Every call except `set_property_positions` (it moves no net) compares" in _item(EDITING, 9)

@@ -65,13 +65,21 @@ NOT_RUN = "not yet: the check did not run"
 NOT_CHECKED = (
     Said("the board's other rules against the fab's limits: pcb_check_manufacturability",
          owner="the board's other rules against the fab's limits"),
-    "the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline",
-    "copper to a V-cut edge: the fab's figure for a milled edge is used",
-    "stock and prices of the parts, and part rotations against the fab's placement preview",
-    "what is ordered beside the files: stackup, impedance, surface finish, panel, fiducials and assembly options",
-    Said("whether the circuit does what it is meant to do (no simulation, no spec_check), and how the parts fit mechanically", owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
+    Said("silkscreen line widths; revisions drawn as graphics or off the board",
+         owner="the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline"),
+    Said("copper to a V-cut edge (the milled-edge figure is used)",
+         owner="copper to a V-cut edge: the fab's figure for a milled edge is used"),
+    Said("part stock, prices, and rotations in the fab's preview",
+         owner="stock and prices of the parts, and part rotations against the fab's placement preview"),
+    Said("order options: stackup, impedance, finish, panel, fiducials, assembly",
+         owner="what is ordered beside the files: stackup, impedance, surface finish, panel, fiducials and assembly options"),
+    Said("circuit function (no simulation, no spec_check) and mechanical fit",
+         owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
     Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
     "file names in subfolders, except the order files compared, and some version letters in file names",
+    # the further warnings of verify_board that no item here says (issue 848)
+    Said("ground paths, cut-off zones, Default-class power nets, test points, passives: verify_board(detail=true)",
+         owner="further warnings on ground paths, cut-off pour areas, power nets in the Default class, test points and passive parts"),
 )
 
 

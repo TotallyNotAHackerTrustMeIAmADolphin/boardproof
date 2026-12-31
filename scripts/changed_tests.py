@@ -528,6 +528,7 @@ SCANS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
                  "test_sheet_orient.py::test_descriptions_name_ambiguous_drag_only_with_move_wires_true")),
     ((*DOCS, *ALL_TOOLS), ("test_find_overlaps_pin_text_findings.py::test_the_wording_of_tool_text_skill_and_architecture_is_pinned",)),
     ((".claude/skills/", *ALL_TOOLS), ("test_skill_tool_names.py",)),
+    ((".claude/skills/",), ("test_skill_texts.py",)),
     ((*DOCS, *ALL_TOOLS), ("test_docs_tool_counts.py",)),
     # the sources
     ((SRC, *ALL_TOOLS), ("test_write_guard.py",)),

@@ -111,7 +111,7 @@ def test_the_findings_on_pads_are_those_of_a_rule_in_kicad(cases, tmp_path) -> N
     hits = [v for v in kicad_cli.run_drc(copy)["violations"] if "test point probe" in v["description"]]
     assert ["actual 0.2800 mm" in v["description"] for v in hits] == [True] and "TP1" in str(hits[0]["items"])
     assert [n for n, r in rows.items() if any(u["kind"] == "pad" for u in r["under_probe_mm"])] == ["TP1"]
-    skill = (Path(__file__).parents[1] / ".claude/skills/kicad-verification/SKILL.md").read_text(encoding="utf-8")
+    skill = (Path(__file__).parents[1] / ".claude/skills/kicad-verification/finders.md").read_text(encoding="utf-8")
     assert "propose_board_rules(pcb_path, testpoint_probe_mm=0.5)" in skill
 
 

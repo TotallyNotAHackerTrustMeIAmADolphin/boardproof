@@ -193,10 +193,7 @@ def test_an_absolute_link_is_taken_from_the_repository_root(tmp_path):
 # routing tools never clear it: `confirm_route` refuses until `acknowledge_router_flags=True`.
 # A doc sentence that says the flag is cleared must name that function.
 
-CLAIM_DOCS = PUBLIC_DOCS + [
-    ".claude/skills/kicad-pcb/SKILL.md",
-    ".claude/skills/kicad-verification/SKILL.md",
-]
+CLAIM_DOCS = PUBLIC_DOCS + sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".claude" / "skills").rglob("*.md"))
 _QUALIFIERS = ("with_under_width_check", "never clear", "nothing ever clears", "never clears")
 
 
@@ -251,7 +248,7 @@ def test_the_mcp_routing_tools_do_not_contain_the_clearing_code():
 
 
 def test_the_skill_states_that_the_mcp_tools_never_clear_the_flag():
-    skill = (ROOT / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (ROOT / ".claude" / "skills" / "kicad-pcb" / "routing.md").read_text(encoding="utf-8")
     assert "nothing ever clears that flag" in skill
     assert "acknowledge_router_flags=True" in skill
 

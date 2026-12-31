@@ -295,7 +295,7 @@ async def test_a_call_through_the_server_returns_the_report(tmp_path: Path) -> N
 
 
 def test_the_skill_names_the_tool_and_its_limit() -> None:
-    skill = " ".join((FIXTURES.parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((FIXTURES.parents[1] / ".claude/skills/kicad-pcb/placement.md").read_text(encoding="utf-8").split())
     for phrase in ("check_passive_distance", "`not_measured`", "screening figure"):
         assert phrase in skill, phrase
 

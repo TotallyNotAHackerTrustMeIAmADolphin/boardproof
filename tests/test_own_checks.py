@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import own_checks, own_warnings, owner_report, verify_board, write_layer
+from boardproof import copper_path_check, output_detail, own_checks, own_warnings, owner_report, verify_board, write_layer, zone_islands
+from tests import test_copper_path_check as paths
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
 from tests import test_passive_distance as passive
@@ -234,8 +235,9 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     assert not set(rows) & set(named) and section["kinds"][0]["count"]  # a finding first
     assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
     assert set(section["not_run"]) <= {"failed", "cut_off_by_time", "not_started_here", "not_part_of_this_tool"}
-    # with nothing over five places the short answer is the whole section: no file with a "complete" answer is needed
-    assert own_warnings.shorten(section) == section
+    # with nothing over five places the short answer leaves out only the places of the one-line kinds (issue 854)
+    assert own_warnings.shorten(section) == {**section, "kinds": [
+        {k: v for k, v in r.items() if r["kind"] not in _ONE_LINE or k != "places"} for r in section["kinds"]]}
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
     assert any("via in pad: pad U1.9" in e and "solder" in e for e in said), said
 
@@ -628,3 +630,142 @@ def test_a_count_of_a_check_that_measured_only_a_part_is_said_as_partly(monkeypa
         "status": "findings", "checks": {"detours": {"status": "findings", "count": 2}}, "not_measured": [{"check": "detours"}]})
     row = own_checks._tidiness_row([own_checks._tidy_part("detours", Path("b"))], None)
     assert row["counts"] == {"detours": 2} and row["status"] == "partly_read" and "detours" in row["reason"], row
+
+
+def test_a_capacitor_row_of_the_ground_paths_names_both_parts_with_their_pads(tmp_path: Path) -> None:
+    pcb = paths.build(tmp_path, [(105, 95, 119, 105)])  # no copper path from C1's ground pad to U1
+    wheres = [p["where"] for p in _row("ground_copper_path", pcb)["places"]]
+    assert any(w.startswith("C1 pad 2 to U1 pad 1 on GND: no copper path") for w in wheres), wheres
+    assert any(w.startswith("U1 ground pads 1-2 on GND") for w in wheres), wheres
+
+
+def test_an_unproven_capacitor_row_is_named_by_the_capacitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"capacitor": "C1", "ic": "U1", "net": "GND", "status": "incomplete", "reasons": ["no fill"]}
+    monkeypatch.setattr(copper_path_check, "check_ground_copper_paths", lambda *_a, **_k: {
+        "status": "findings", "summary": _PARTLY, "ics": {"items": []}, "capacitors": {"items": [row]}})
+    assert _row("ground_copper_path", Path("b.kicad_pcb"))["unproven"][0]["where"].startswith("C1 (to U1) on GND")
+
+
+# --- one short line per kind in the standard answer (issue 854) -----------------------------------------------------------
+
+_ONE_LINE = ("ground_copper_path", "cut_off_zone_area", "default_class_power_net", "testpoint_distance", "passive_distance")
+
+
+def _section(*rows: dict) -> dict:
+    return {"status": "partly_read", "kinds": list(rows), "note": own_warnings.NOTE}
+
+
+@pytest.mark.parametrize("kind", [k.name for k in own_checks.FURTHER])
+def test_the_standard_answer_has_the_places_of_two_kinds_only(tmp_path: Path, kind: str) -> None:
+    row = _row(kind, BOARDS[kind][0](tmp_path))
+    [short] = own_warnings.shorten(_section(row))["kinds"]
+    if kind not in _ONE_LINE:
+        assert short["places"] == row["places"][:5]
+        return
+    assert set(short) <= {"kind", "status", "count", "with_via_room", "without_via_room", "reason", "unproven_count", "tool"}
+    assert {k: short[k] for k in ("kind", "status", "count", "tool")} == {k: row[k] for k in ("kind", "status", "count", "tool")}
+    assert row["places"], "the complete row keeps its places"
+
+
+@pytest.mark.parametrize("kind", _ONE_LINE)
+def test_a_line_that_was_not_read_whole_never_reads_like_nothing_found(kind: str) -> None:
+    partly = {"kind": kind, "status": "partly_read", "unproven": [{"where": "x"}] * 7, "reason": "why", "tool": "t"}
+    missing = {"kind": kind, "status": "not_read", "reason": "why", "tool": "t"}
+    one, two = own_warnings.shorten(_section(partly, missing))["kinds"]
+    assert one == {"kind": kind, "status": "partly_read", "unproven_count": 7, "reason": "why", "tool": "t"}
+    assert two == missing
+
+
+def test_areas_without_room_for_a_via_are_counted_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    def area(via: dict | None, why: str | None = None) -> dict:
+        return {"net": "GND", "layer": "F.Cu", "centre": [1, 2], "area_mm2": 3.0, "proposed_via": via,
+                **({"reason": why} if why else {})}
+
+    areas = [area({"x": 1}), area(None, zone_islands.CROWDED), area(None, zone_islands.NO_ROOM), area(None, zone_islands.NO_ROOM)]
+    monkeypatch.setattr(zone_islands, "find_cut_off_zone_areas", lambda *_a, **_k: {
+        "status": "findings", "summary": {"coverage_complete": True, "coverage_gaps": []}, "areas": areas})
+    row = _row("cut_off_zone_area", Path("b.kicad_pcb"))
+    [short] = own_warnings.shorten(_section(row))["kinds"]
+    assert (short["count"], short["with_via_room"], short["without_via_room"]) == (4, 2, 2), short
+    assert [p["via_room"] for p in row["places"]] == [True, True, False, False]
+
+
+def test_the_answer_says_how_many_places_it_left_out_and_detail_shows_them(tmp_path: Path) -> None:
+    row = _row("passive_distance", BOARDS["passive_distance"][0](tmp_path))
+    result = {"verdict": "PASS", "warnings": [], "runs": 1, own_warnings.KEY: _section(row)}
+    short = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert "places" not in short[own_warnings.KEY]["kinds"][0]
+    assert short["truncated"][f"{own_warnings.KEY}.kinds[].places"] == {"count": row["count"], "shown": 0}
+    assert Path(short["full_lists"]["path"]).is_file()
+    full = verify_board.tool_answer(result, {}, detail=True, project=tmp_path)
+    assert full[own_warnings.KEY]["kinds"][0]["places"] == row["places"] and "truncated" not in full
+
+
+def test_the_size_guard_leaves_every_kind_its_line(tmp_path: Path) -> None:
+    rows = [{"kind": k, "status": "read", "count": 40, "places": [{"where": "x" * 60}] * 40, "tool": "t"}
+            for k in [*_ONE_LINE, "via_in_pad", "decoupling_distance", "duplicate_track"]]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 1900] * 3} for n in range(200)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "unconnected": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and len(out["unconnected"]) < len(rows)  # the guard cut lists this short
+    shown = out[own_warnings.KEY]["kinds"]
+    assert [(r["kind"], r["count"]) for r in shown] == [(r["kind"], 40) for r in rows]
+    assert f"{own_warnings.KEY}.kinds" not in out["truncated"]
+
+
+def test_the_places_of_the_warnings_go_before_a_list_of_the_verdict_gets_shorter(tmp_path: Path) -> None:
+    rows = [{"kind": f"kind_{n}", "status": "read", "count": 9, "places": [{"where": "x" * 900}] * 9, "tool": "t"} for n in range(12)]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 1500]} for n in range(200)]
+    base = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many}
+    without = verify_board.tool_answer(base, {}, detail=False, project=tmp_path)
+    out = verify_board.tool_answer(base | {own_warnings.KEY: _section(*rows)}, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
+    assert len(out["violations"]) == len(without["violations"]) > 0
+    assert [r["kind"] for r in out[own_warnings.KEY]["kinds"]] == [r["kind"] for r in rows]
+
+
+def _crowded(violations: int, kinds: tuple = (*_ONE_LINE, "via_in_pad", "decoupling_distance", *"abcdefgh")) -> dict:
+    """A result whose answer is over the limit: the sizes at which a review found places lost without a word (issue 854)."""
+    rows = [{"kind": k, "status": "read", "count": 9, "places": [{"where": "x" * 100}] * 9, "tool": f"tool_{k}"} for k in kinds]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 650]} for n in range(violations)]
+    return {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
+
+
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("violations", [40, 44, 400])
+def test_places_give_way_before_a_list_of_the_verdict_and_every_row_says_so(tmp_path: Path, detail: bool,
+                                                                          violations: int) -> None:
+    result = _crowded(violations)
+    out = verify_board.tool_answer(result, {}, detail=detail, project=tmp_path)
+    alone = verify_board.tool_answer({k: v for k, v in result.items() if k != own_warnings.KEY}, {}, detail=detail,
+                                     project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
+    assert len(out["violations"]) >= min(len(alone["violations"]), 20)
+    shown = out[own_warnings.KEY]["kinds"]
+    assert [r["kind"] for r in shown] == [r["kind"] for r in result[own_warnings.KEY]["kinds"]]
+    for row in shown:
+        assert len(row.get("places", [])) + row.get("places_left_out", 0) == 9, row
+        assert row.get("places") != [] and (row.get("places_in") == "full_lists.path") is bool(row.get("places_left_out")), row
+
+
+def test_without_a_file_a_row_names_the_tool_that_shows_its_places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(output_detail.ENV_VAR, "relative")
+    out = verify_board.tool_answer(_crowded(400), {}, detail=False, project=tmp_path)
+    assert [r["places_in"] for r in out[own_warnings.KEY]["kinds"]] == [r["tool"] for r in out[own_warnings.KEY]["kinds"]]
+
+
+def test_an_answer_that_fits_shows_the_places_of_via_in_pad_and_decoupling(tmp_path: Path) -> None:
+    out = verify_board.tool_answer(_crowded(3), {}, detail=False, project=tmp_path)
+    rows = {r["kind"]: r for r in out[own_warnings.KEY]["kinds"]}
+    for kind in ("via_in_pad", "decoupling_distance"):
+        assert len(rows[kind]["places"]) == 5 and rows[kind]["places_left_out"] == 4, rows[kind]
+    assert "places" not in rows["passive_distance"] and rows["passive_distance"]["places_left_out"] == 9
+
+
+def test_dropping_places_alone_is_enough_where_it_is_enough(tmp_path: Path) -> None:
+    """Sixty violations fit once the places are gone: none of them is cut to make room for a place."""
+    rows = [{"kind": f"kind_{n}", "status": "read", "count": 9, "places": [{"where": "x" * 100}] * 9, "tool": "t"} for n in range(14)]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 500]} for n in range(60)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and len(out["violations"]) == 60, len(out["violations"])

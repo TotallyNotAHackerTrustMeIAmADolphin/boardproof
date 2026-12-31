@@ -14,6 +14,10 @@ from boardproof import write_layer
 
 KEY = "boardproof_warnings"
 FIRST_PLACES = 5
+# The further kinds (``own_checks``) that are one short line in the standard answer: most of their places are no fault a
+# designer would act on (measured, issue 848). The places come with detail=true and stand in the owner's report as before.
+ONE_LINE = frozenset({"ground_copper_path", "cut_off_zone_area", "default_class_power_net", "testpoint_distance",
+                      "passive_distance"})
 NOTE = "Warnings of Boardproof's own checks. They do not affect the verdict, and none of them is one of KiCad's warnings."
 
 
@@ -86,11 +90,17 @@ def read(pcb_path: str | Path) -> dict[str, Any]:
     return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": rows, "note": NOTE}
 
 
-def shorten(section: dict) -> dict:
-    """The section of the short answer: the first places of each kind, with the number left out."""
+def shorten(section: dict, *, lines: bool = True) -> dict:
+    """The section of the short answer: no places for the kinds of ``ONE_LINE``, the first places of every other kind with the
+    number left out. Status, count and reason stay as they are. ``lines=False``: for detail=true over the size limit, where
+    the kinds of ``ONE_LINE`` show their first places as the others do, as long as the answer has room."""
     kinds = []
     for row in section["kinds"]:
         row = dict(row)
+        if lines and row["kind"] in ONE_LINE:
+            row.pop("places", None)
+            if unproven := row.pop("unproven", None):
+                row["unproven_count"] = len(unproven)
         for name in ("places", "unproven"):
             if len(row.get(name, [])) > FIRST_PLACES:
                 row[f"{name}_left_out"] = len(row[name]) - FIRST_PLACES

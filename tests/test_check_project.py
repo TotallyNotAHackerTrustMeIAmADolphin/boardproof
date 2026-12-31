@@ -277,7 +277,7 @@ def test_tool_text_states_the_contract() -> None:
 
 
 def test_skill_names_the_tool() -> None:
-    skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "checking.md").read_text(encoding="utf-8")
     assert "`check_project`" in skill and "one `kicad-cli` ERC run" in skill
 
 

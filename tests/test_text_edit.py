@@ -728,6 +728,6 @@ def test_the_tool_texts_state_the_contract():
 
 
 def test_the_skill_names_both_tools_and_the_page_note():
-    skill = " ".join((Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "editing.md").read_text(encoding="utf-8").split())
     for phrase in ("`move_text`", "`delete_text`", "`outside_page`", "text boxes"):
         assert phrase in skill, phrase

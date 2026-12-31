@@ -153,6 +153,13 @@ def snapshot(arguments: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]
     return entries[0] if len(entries) == 1 else entries
 
 
+def longest(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The field as large as ``install`` can attach it for ``arguments`` (empty when no file is named), for a tool that
+    keeps its answer within a size limit before the field is on it."""
+    entries = [{"path": p, "sha256": "0" * SHA_LEN, "changed": True} for p in _extract_paths(arguments)]
+    return {KEY: entries[0] if len(entries) == 1 else entries} if entries else {}
+
+
 def _mark_changed(provenance: dict[str, Any] | list[dict[str, Any]] | None) -> None:
     """Hash every named file again and mark one that differs from the pre-call hash."""
     for entry in [provenance] if isinstance(provenance, dict) else provenance or []:

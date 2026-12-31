@@ -15,6 +15,7 @@ from boardproof import sheet_overlaps, write_layer
 from kicad_tools.sexp import SExp
 from boardproof import kicad_cli
 from tests.test_find_overlaps_pin_text import _export, _overlap, _project, _svg_texts, _tools
+from tests._skill_texts import whole
 
 
 @pytest.fixture(autouse=True)
@@ -255,14 +256,15 @@ def test_the_wording_of_tool_text_skill_and_architecture_is_pinned():
     stale = ("times 0.6", "0.6 of the font size", "the stroke font is wider", "0.6 per character", "TEXT_ADVANCE")
     for tool in mcp._tool_manager.list_tools():  # type: ignore[attr-defined]   # a stale width statement in ANY tool text fails
         assert not any(s in tool.description for s in stale), tool.name
-    for rel in (".claude/skills/kicad-schematic/SKILL.md", "src/boardproof/sheet_property_arrange.py", "src/boardproof/sheet_overlaps.py",
+    for rel in (".claude/skills/kicad-schematic/SKILL.md", ".claude/skills/kicad-schematic/checking.md", "src/boardproof/sheet_property_arrange.py", "src/boardproof/sheet_overlaps.py",
                 "src/boardproof/schematic_readability.py"):
         body = (root / rel).read_text(encoding="utf-8")
         assert not any(s in body for s in ("times font size times 0.6", "TEXT_ADVANCE", "characters times font size times 0.6")), rel
-    skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (root / ".claude" / "skills" / "kicad-schematic" / "checking.md").read_text(encoding="utf-8")
     line = next(ln for ln in skill.splitlines() if ln.startswith("11. "))
     assert "`text_over_pin_text` names a label, free text or visible property text whose box covers the pin number or pin name" in line
     arch = (root / "docs/known-facts/schematic.md").read_text(encoding="utf-8")
     assert "`find_overlaps`, issue 225 (`sheet_overlaps.py`, kicad-cli 10.0.7;" in arch
     assert "`schematic_readability._ADVANCE` is a per-character advance table" in arch
+    assert "TEXT_ADVANCE" not in whole("kicad-schematic") and "times font size times 0.6" not in whole("kicad-schematic")
     assert "so a box is shorter than the drawn text" not in arch

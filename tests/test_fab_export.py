@@ -19,6 +19,7 @@ from boardproof import fab_assembly, write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.toolsets import manufacturing as mf
 from tests._fixture_copy import copy_fixture
+from tests._skill_texts import whole
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 
@@ -405,7 +406,7 @@ async def test_the_tool_text_and_the_skill_say_when_rows_split_on_manufacturers(
     skill = (Path(__file__).parent.parent / ".claude/skills/kicad-manufacture/SKILL.md").read_text(encoding="utf-8")
     rule = "different MPNs (without an LCSC number: different manufacturers)"
     for text in (description, skill):
-        assert rule in text and "MPNs or manufacturers" not in text
+        assert rule in text and "MPNs or manufacturers" not in text and "MPNs or manufacturers" not in whole("kicad-manufacture")
 
 
 def test_the_manufacturer_cell_comes_from_the_first_part_that_names_one():
@@ -443,7 +444,7 @@ def test_a_formula_like_value_that_only_the_board_has_is_listed_from_the_cpl(tmp
 
 def test_the_skill_does_not_promise_that_a_row_shows_a_manufacturer():
     skill = (Path(__file__).parent.parent / ".claude/skills/kicad-manufacture/SKILL.md").read_text(encoding="utf-8")
-    assert "of which the file shows at most one" in skill and "of which the file shows one" not in skill
+    assert "of which the file shows at most one" in skill and "of which the file shows one" not in whole("kicad-manufacture")
 
 
 def test_one_manufacturer_and_one_empty_is_no_conflict():

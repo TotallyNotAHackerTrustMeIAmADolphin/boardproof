@@ -223,7 +223,7 @@ def test_tool_text_and_skill_say_it():
     text = schematic_toolset.build.__module__  # keep the module imported for the pins below
     assert text
     root = Path(__file__).resolve().parent.parent
-    skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (root / ".claude" / "skills" / "kicad-schematic" / "symbols.md").read_text(encoding="utf-8")
     src = (root / "src" / "boardproof" / "toolsets" / "schematic.py").read_text(encoding="utf-8")
     assert "Reference hidden (issue 202)" in src
     assert "its #PWR Reference text is hidden, issue 202" in src

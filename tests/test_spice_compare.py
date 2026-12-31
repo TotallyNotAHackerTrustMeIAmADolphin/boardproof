@@ -503,7 +503,7 @@ def test_real_rc_pair_with_kicad_clis_own_spice_export(rc_filter_schematic, tmp_
 
 
 def test_verification_skill_names_the_netlist_compare_and_its_limits():
-    text = (Path(__file__).parent.parent / ".claude" / "skills" / "kicad-verification" / "SKILL.md").read_text(encoding="utf-8")
+    text = (Path(__file__).parent.parent / ".claude" / "skills" / "kicad-verification" / "finders.md").read_text(encoding="utf-8")
     for pin in ("compare_spice_netlist", "topology only", "uncompared_parts", "never guessed", "drop their pins", "an `.asc` is not read", "mapping.pin_map"):
         assert pin in text, pin
 
@@ -640,7 +640,7 @@ def test_a_continuation_after_dot_end_is_listed(led):
 def test_not_compared_names_lines_after_end_and_the_text_says_element_lines_only(led):
     assert any("lines after .end" in n and "other lines" in n for n in run(led, LTSPICE_LED)["not_compared"])
     root = Path(__file__).parent.parent
-    for text in ((root / ".claude/skills/kicad-verification/SKILL.md").read_text(encoding="utf-8"),
+    for text in ((root / ".claude/skills/kicad-verification/finders.md").read_text(encoding="utf-8"),
                  (root / "src/boardproof/toolsets/verification.py").read_text(encoding="utf-8")):
         assert "element lines after" in text and "other lines after" in text
     assert "other lines after .end are ignored" in run(led, LTSPICE_LED)["topology_note"]
