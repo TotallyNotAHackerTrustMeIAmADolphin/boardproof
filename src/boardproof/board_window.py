@@ -10,10 +10,11 @@ rotated rectangle that holds its copper on every layer (``raw_geometry.pad_ring`
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry as rg, spec_check, track_edit, write_layer
+from boardproof import dru, output_detail, raw_geometry as rg, spec_check, track_edit, write_layer
 from boardproof.edge_loops import point_segment_distance
 
 Point = tuple[float, float]
@@ -149,21 +150,57 @@ def _items(root: Any) -> list[dict]:
     return out
 
 
-_WINDOW_SHAPE = {"layers": spec_check.need(spec_check.texts),
+_WINDOW_SHAPE = {"layers": spec_check.may(spec_check.texts),
                  **{k: spec_check.need(spec_check.number) for k in ("x_min", "y_min", "x_max", "y_max")}}
 
 
-def _window(index: int, spec: Any, copper: set[str]) -> tuple[tuple[float, float, float, float], list[str]]:
+_DISPLAY_NAMES = {f"{side}.{shown}": f"{side}.{filed}" for side in "FB" for shown, filed in
+                  (("Silkscreen", "SilkS"), ("Adhesive", "Adhes"), ("Courtyard", "CrtYd"))}
+_DISPLAY_NAMES |= {f"User.{shown}": f"{filed}.User" for shown, filed in
+                   (("Drawings", "Dwgs"), ("Comments", "Cmts"), ("Eco1", "Eco1"), ("Eco2", "Eco2"))}
+
+
+def _meanings(root: Any, name: str) -> set[str]:
+    """The layers ``name`` could mean: the row of the board's layer table it names or is the own name of, and the
+    layer KiCad calls so (file or display name, a wildcard, an inner layer also in its old spelling), on the board or not. More than one is
+    never guessed."""
+    table = rg.child(root, "layers")
+    found = {str(row.values[0]) for row in table.children if not row.is_atom and row.values
+             and name in (str(row.values[0]), str(row.values[2]) if len(row.values) > 2 else None)}
+    if name in dru._LAYERS or name == "F&B.Cu" or name.startswith("*") or re.fullmatch(r"(In|Inner)[0-9]+\.Cu", name):
+        found.add(_DISPLAY_NAMES.get(name, name))
+    return found
+
+
+def _layers(index: int, root: Any, given: list[str], copper: list[str]) -> list[str]:
+    """The KiCad names of the copper layers in ``given``, each a KiCad name or the board's own."""
+    out, unknown = [], []
+    for name in given:
+        means = _meanings(root, name)
+        if len(means) > 1:
+            raise _Bad(f"window {index}: layer name {name!r} could mean {' or '.join(sorted(means))} (KiCad name or "
+                       "own name of the board), so it is not guessed; leave layers out for all copper layers")
+        if means and means <= set(copper):
+            out += means
+        else:
+            unknown.append(name)
+    if unknown:
+        rows = dict(rg.board_copper_layers(root) or ())
+        works = [n for row in rows.items() for n in row if n and len(_meanings(root, n)) == 1]
+        raise _Bad(f"window {index} needs copper layers of this board; unknown: {sorted(set(unknown))}; "
+                   f"names that work: {list(dict.fromkeys(works))}")
+    return list(dict.fromkeys(out))
+
+
+def _window(index: int, spec: Any, root: Any, copper: list[str]) -> tuple[tuple[float, float, float, float], list[str], dict]:
     if (problem := spec_check.problem(spec, _WINDOW_SHAPE, f"window {index}")) is not None:
         raise _Bad(problem)
     box = tuple(float(spec[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
-    layers = list(spec["layers"])
     if box[0] > box[2] or box[1] > box[3]:
         raise _Bad(f"window {index} has x_min > x_max or y_min > y_max")
-    unknown = sorted(set(layers) - copper)
-    if not layers or unknown:
-        raise _Bad(f"window {index} needs copper layers of this board; unknown: {unknown or 'none given'}")
-    return box, layers  # type: ignore[return-value]
+    if "layers" not in spec:
+        return box, copper, {"layers_note": "no layers given: all copper layers"}  # type: ignore[return-value]
+    return box, _layers(index, root, spec["layers"], copper), {}  # type: ignore[return-value]
 
 
 def query_board_window(pcb_path: str | Path, windows: list[dict], detail: bool = False) -> dict:
@@ -171,18 +208,18 @@ def query_board_window(pcb_path: str | Path, windows: list[dict], detail: bool =
     try:
         root = write_layer.load(pcb_path)
         items = _items(root)
-        copper = {name for name, _ in rg.board_copper_layers(root) or ()}
+        copper = [name for name, _ in rg.board_copper_layers(root) or ()]
         if not isinstance(windows, list) or not windows:
             raise _Bad("windows must be a non-empty list")
-        boxes = [_window(i, w, copper) for i, w in enumerate(windows)]
+        boxes = [_window(i, w, root, copper) for i, w in enumerate(windows)]
     except Exception as exc:  # unreadable is an error, never an empty answer
         return {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
     out = []
-    for index, (box, layers) in enumerate(boxes):
+    for index, (box, layers, note) in enumerate(boxes):
         hits = [i["row"] for i in items if i["layers"] & set(layers) and i["near"](box) <= i["half"] + 1e-9]
         nets: dict[str, int] = {}
         for row in hits:
             nets[row["net"]] = nets.get(row["net"], 0) + 1
-        out.append({"index": index, "box": list(box), "layers": layers, "nets": dict(sorted(nets.items())),
+        out.append({"index": index, "box": list(box), "layers": layers, **note, "nets": dict(sorted(nets.items())),
                     **output_detail.capped("items", hits, detail, "kind")})
     return {"status": "listed", **track_edit.frame(Path(pcb_path)), "windows": out}
