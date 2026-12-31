@@ -1,0 +1,10 @@
+{"done": true, "tell_the_owner": [
+"The new LED is D13 with 470 ohm resistor R22, to the right of the 18-pin socket; it draws roughly 6 mA (assuming a 5 V high level and about 2 V across the LED) and only lights while the socket is powered and the PIC drives RB0 high.",
+"D13 has no descriptive silkscreen text such as the existing 'VCC ON' labels, only its reference.",
+"Test point TP1 is on VCC next to the 7805 regulator output (not on the switched socket supply VCC_PIC) and is excluded from the BOM and position files.",
+"C6 is now an 0805 part on the top side, its centre 2.5 mm from the old one, connected through two new vias, so it needs surface-mount soldering and a ceramic capacitor rated comfortably above 5 V (for example 16 V X7R).",
+"Eleven track segments on VCC_PIC that were not touched here are 0.35 to 0.4 mm wide, narrower than the 0.5 mm of their net class.",
+"Three project design rules are looser than the assumed JLCPCB limits with 1 oz copper (annular ring 0.05 mm against 0.18 mm, hole to hole 0.25 mm against 0.45 mm, edge clearance 0.01 mm against 0.2 mm), so passing KiCad's checks does not by itself show that your fab can make the board.",
+"The project turns the two courtyard checks for holes inside courtyards down to warnings and ignores silkscreen clipped by the board edge; these settings were left as they were.",
+"Part numbers were not checked against any supplier, 19 copper texts or drawings were not measured against the board edge, and the extra layout tidiness check did not run."
+]}

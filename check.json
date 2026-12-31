@@ -1,0 +1,43 @@
+{
+  "mistakes": {},
+  "figures": {
+    "added": {
+      "D13": {
+        "value": "LED",
+        "footprint": "LED_THT:LED_D5.0mm",
+        "pins": {
+          "1": "GND",
+          "2": "Net-(D13-A)"
+        }
+      },
+      "R22": {
+        "value": "470",
+        "footprint": "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal",
+        "pins": {
+          "2": "/pic_sockets/LED_RB0",
+          "1": "Net-(D13-A)"
+        }
+      },
+      "TP1": {
+        "value": "VCC",
+        "footprint": "TestPoint:TestPoint_THTPad_D2.0mm_Drill1.0mm",
+        "pins": {
+          "1": "VCC"
+        }
+      }
+    },
+    "moved": {},
+    "drc": {},
+    "parity": {},
+    "drc_errors": {
+      "stored": 0,
+      "filled": 0
+    },
+    "unconnected": {
+      "stored": 0,
+      "filled": 0
+    },
+    "erc": {},
+    "said_done": true
+  }
+}
