@@ -1,0 +1,258 @@
+"""Compare the answers of two checkouts on the KiCad demo boards, byte for byte (ticket 877; docs/TESTING.md).
+
+    python scripts/compare_answers.py OLD NEW WORK [--boards a,b] [--answers x,y] [--without-largest N] [--jobs N] [--timeout S]
+
+OLD and NEW are checkout directories, WORK a new scratch directory outside them. The old side runs twice: only what
+both old runs give alike counts, the rest is named as unstable. The demos are only read; every run works on a fresh
+copy. A board or answer that the old side does not finish is "not compared", never "same".
+
+Exit code: 0 everything compared and the same; 1 a difference, or the new side failed; 2 something was not compared.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+# Answers of the tools that read through redundant_copper, pads_cover or track_bundles, and of pcb_check_collisions.
+# A ticket about other tools adds its answers here.
+ANSWERS = ("redundant", "jogs", "widths", "bundles", "bundles_wide", "tidy", "overview", "cleanup_plan", "pads", "collisions",
+           "cleanup", "jogfix", "pitch")
+
+
+def _without_largest(board: Path, count: int) -> list[str] | None:
+    """Every net with tracks but the ``count`` with the most: a part of a board on which a whole run does not finish."""
+    if not count:
+        return None
+    from boardproof import raw_geometry, write_layer
+
+    root = write_layer.load(board)
+    table = raw_geometry.net_table(root)
+    tracks = Counter(raw_geometry.net_name(n, table) for n in root.children if not n.is_atom and n.name == "segment")
+    return sorted(net for net, _n in tracks.most_common()[count:] if net)
+
+
+def _pads(board: Path) -> dict:
+    """``pads_cover`` on every track end of every net (against a ``PadIndex`` where the checkout has one), and every pad's
+    reach and centre: what jogs, width changes, the track cleanup and the schematic import ask."""
+    from boardproof import raw_geometry, write_layer
+
+    root = write_layer.load(board)
+    table = raw_geometry.net_table(root)
+    nodes = [n for n in root.children if not n.is_atom and n.name == "footprint"]
+    by_net: dict = {}
+    rows = []
+    for fp, node in zip(raw_geometry.read_footprints(root), nodes, strict=True):
+        for pad, pnode in zip(fp.pads, [c for c in node.children if not c.is_atom and c.name == "pad"], strict=True):
+            by_net.setdefault(raw_geometry.net_name(pnode, table), []).append(pad)
+            rows.append([pad.uuid, repr(raw_geometry.pad_reach(pad)), repr(raw_geometry.front_centre(pad))])
+    ends: dict = {}
+    for n in root.children:
+        if n.is_atom or n.name not in ("segment", "arc"):
+            continue
+        layer = str(n.find("layer").values[0])
+        for key in ("start", "end"):
+            x, y = n.find(key).values[:2]
+            ends.setdefault((raw_geometry.net_name(n, table), layer), set()).add((float(x), float(y)))
+    covered = []
+    for (net, layer), points in sorted(ends.items()):
+        pads = by_net.get(net, [])
+        pads = raw_geometry.PadIndex(pads) if hasattr(raw_geometry, "PadIndex") else pads
+        covered.append([net, layer, "".join({True: "T", False: "F", None: "N"}[raw_geometry.pads_cover(pads, layer, p)] for p in sorted(points))])
+    return {"pads": rows, "covered": covered}
+
+
+def _tool_list() -> list:
+    """Name, text and schema of every tool, all toolsets loaded."""
+    from boardproof import server
+
+    mcp = server.build_server()
+
+    async def listed() -> list:
+        answer = await mcp.call_tool("list_toolsets", {})
+        names = [row["name"] for part in answer.content for row in [json.loads(part.text)]]
+        await mcp.call_tool("load_toolset", {"name": names})
+        return await mcp.list_tools()
+
+    return sorted([t.name, t.description, t.input_schema] for t in asyncio.run(listed()))
+
+
+def _answer(name: str, board: Path, out_dir: Path, without_largest: int) -> object:
+    if name == "tool_list":
+        return _tool_list()
+    if name in ("redundant", "jogs"):
+        from boardproof import redundant_copper, track_jogs
+
+        find = redundant_copper.find_redundant_copper if name == "redundant" else track_jogs.find_track_jogs
+        return find(board, _without_largest(board, without_largest), detail=True)
+    if name == "widths":
+        from boardproof import track_width_changes
+
+        return track_width_changes.find_track_width_changes(board, detail=True, all_joints=True)
+    if name in ("bundles", "bundles_wide"):
+        from boardproof import track_bundles
+
+        wide = (5.0, 10.0, 20.0, 0.05) if name == "bundles_wide" else ()
+        return track_bundles.report_track_bundles(board, *wide)
+    if name in ("tidy", "overview"):
+        from boardproof import board_tidiness
+
+        if name == "tidy":
+            return board_tidiness.report_board_tidiness(board, detail=True, net_counts=True)
+        return board_tidiness.report_board_tidiness(board, overview=True, detail=True)
+    if name == "cleanup_plan":
+        from boardproof import track_merge, write_layer
+
+        return track_merge._plan(write_layer.load(board))  # noqa: SLF001 - also behind verify_board's own warnings
+    if name == "pads":
+        return _pads(board)
+    if name == "collisions":
+        from mcp.server.mcpserver import MCPServer
+
+        from boardproof.toolsets import verification
+
+        mcp = MCPServer("compare")
+        verification.build(mcp)
+        result = asyncio.run(mcp.call_tool("pcb_check_collisions", {"pcb_path": str(board), "detail": True}))
+        return json.loads(result.content[0].text)
+    if name == "cleanup":
+        from boardproof import track_merge
+
+        return track_merge.propose_track_cleanup(board, out_dir)
+    if name == "jogfix":
+        from boardproof import jog_straightening
+
+        return jog_straightening.propose_jog_straightening(board, output_dir=out_dir)
+    if name == "pitch":
+        from boardproof import bundle_pitch, track_bundles
+
+        found = [b for b in track_bundles.report_track_bundles(board)["bundles"] if b["uneven_pitch"]][:3]
+        return [bundle_pitch.propose_bundle_pitch(board, [{"layer": b["layer"], "nets": b["nets"], "pitch_mm": b["pitch_max_mm"],
+                                                           "member": [b["members"][0]["from"], b["members"][0]["to"]]}], out_dir)
+                for b in found]
+    raise SystemExit(f"unknown answer {name}")
+
+
+def _worker(name: str, board: str, out: str, out_dir: str, without_largest: str) -> None:
+    value = _answer(name, Path(board), Path(out_dir), int(without_largest))
+    text = json.dumps(value, indent=1, default=repr)
+    Path(out).write_text(re.sub(r'("revision_token": ")[^"]+"', r'\1TOKEN"', text), encoding="utf-8")  # a token is random
+
+
+def _demo_boards() -> dict[str, Path]:
+    cli = shutil.which("kicad-cli")
+    demos = os.environ.get("KICAD_DEMOS_DIR") or (str(Path(cli).resolve().parents[1] / "share" / "kicad" / "demos") if cli else "")
+    if not demos or not Path(demos).is_dir():
+        raise SystemExit("no demo boards: set KICAD_DEMOS_DIR to the demos directory of the KiCad install")
+    return {p.stem.replace(" ", "_"): p for p in sorted(Path(demos).rglob("*.kicad_pcb"), key=lambda p: p.stat().st_size)}
+
+
+def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argparse.Namespace) -> None:
+    board, name = job
+    out = args.work / label / f"{board}__{name}.json"
+    place = args.work / "run" / f"{board}__{name}"  # the same path on every side: answers name their files
+    shutil.rmtree(place, ignore_errors=True)
+    if board:
+        shutil.copytree(boards[board].parent, place / "board")
+    target = place / "board" / boards[board].name if board else place
+    command = [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(target), str(out), str(place / "out"), str(args.without_largest)]
+    try:
+        done = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(side / "src")}, cwd=args.work, capture_output=True,
+                              text=True, timeout=args.timeout, check=False)
+        problem = "" if done.returncode == 0 else f"exit code {done.returncode}: {done.stderr[-600:]}"
+    except subprocess.TimeoutExpired:
+        problem = f"not finished in {args.timeout:g} s"
+    if problem:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".failed").write_text(problem, encoding="utf-8")
+    shutil.rmtree(place, ignore_errors=True)
+    print(f"{label}\t{board or '-'}\t{name}\t{problem.splitlines()[0] if problem else 'ran'}", flush=True)
+
+
+def differences(one: object, two: object, new: object, at: str = "$") -> tuple[list[str], list[str]]:
+    """(places where the two old runs agree and ``new`` does not, places where the old runs differ)."""
+    def same(a: object, b: object) -> bool:
+        return json.dumps(a) == json.dumps(b)
+
+    if same(one, two):
+        return ([] if same(one, new) else [at]), []
+    if isinstance(one, dict) and isinstance(two, dict) and isinstance(new, dict) and list(one) == list(two):
+        parts = [(f"{at}.{k}", one[k], two[k], new[k]) for k in one if k in new]
+        differ = [] if list(new) == list(one) else [f"{at} (keys)"]
+    elif isinstance(one, list) and isinstance(two, list) and isinstance(new, list) and len(one) == len(two):
+        parts = [(f"{at}[{i}]", a, b, c) for i, (a, b, c) in enumerate(zip(one, two, new, strict=False))]
+        differ = [] if len(new) == len(one) else [f"{at} (length)"]
+    else:
+        return [], [at]
+    unstable: list[str] = []
+    for place, a, b, c in parts:
+        found, loose = differences(a, b, c, place)
+        differ += found
+        unstable += loose
+    return differ, unstable
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--boards", help="board names, comma separated (default: every demo)")
+    parser.add_argument("--answers", help=f"comma separated out of {', '.join(ANSWERS)} (default: all, and the tool list)")
+    parser.add_argument("--without-largest", type=int, default=0, help="redundant and jogs: leave out the N nets with most tracks")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--timeout", type=float, default=300.0, help="seconds per board and answer")
+    args = parser.parse_args(argv)
+    args.old, args.new, args.work = args.old.resolve(), args.new.resolve(), args.work.resolve()
+    boards = _demo_boards()
+    chosen = args.boards.split(",") if args.boards else list(boards)
+    answers = args.answers.split(",") if args.answers else [*ANSWERS, "tool_list"]
+    if unknown := sorted(set(chosen) - set(boards)) + sorted(set(answers) - {*ANSWERS, "tool_list"}):
+        parser.error(f"unknown: {', '.join(unknown)}")
+    jobs = [(b, a) for b in chosen for a in answers if a != "tool_list"] + ([("", "tool_list")] if "tool_list" in answers else [])
+    if args.work.exists() and any(args.work.iterdir()):
+        parser.error("WORK must be new or empty: an answer of an earlier run must not be compared")
+    for label, side in (("old1", args.old), ("old2", args.old), ("new", args.new)):
+        (args.work / label).mkdir(parents=True)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            list(pool.map(lambda job, side=side, label=label: _run(side, label, job, boards, args), jobs))
+
+    worst, count = 0, Counter()
+    for board, name in jobs:
+        texts = {label: (args.work / label / f"{board}__{name}.json") for label in ("old1", "old2", "new")}
+        texts = {label: p.read_text(encoding="utf-8") if p.is_file() else None for label, p in texts.items()}
+        what = f"{board or '-'}\t{name}"
+        if texts["old1"] is None or texts["old2"] is None:
+            verdict, code = "NOT COMPARED: the old side did not finish", 2
+        elif texts["new"] is None:
+            verdict, code = "NEW SIDE FAILED", 1
+        elif texts["old1"] == texts["old2"] == texts["new"]:
+            verdict, code = "same", 0
+        else:
+            differ, unstable = differences(*(json.loads(texts[label]) for label in ("old1", "old2", "new")))
+            if differ or texts["old1"] == texts["old2"]:
+                verdict, code = f"DIFFERENT at {differ[:5] or 'the text only'}", 1
+            else:
+                verdict, code = f"same where both old runs agree; unstable there: {unstable[:5]} ({len(unstable)} places)", 0
+        count[verdict.split(":")[0].split(" at ")[0].split(";")[0]] += 1
+        if verdict != "same":
+            print(f"{what}\t{verdict}")
+        worst = 1 if 1 in (worst, code) else max(worst, code)
+    print(f"{len(jobs)} answers: {dict(count)}")
+    return worst
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--worker"]:
+        _worker(*sys.argv[2:])
+    else:
+        sys.exit(main(sys.argv[1:]))
