@@ -116,7 +116,7 @@ def test_a_part_just_inside_is_taken_and_just_outside_is_refused_as_kicad_judges
 
 def test_kicad_drc_reports_copper_at_the_edge_for_a_refused_place(tmp_path, tools):
     pcb = _replace_outline(_golden(tmp_path), _l_shape())
-    across = (XM, Y0 + 10.0)  # the pads straddle the notch side
+    across = (XM - (_offsets(pcb)[2] - 0.5), Y0 + 10.0)  # one pad lies on the notch side
     refused = tools["place_footprints"](str(pcb), [_spec(across)])
     assert refused["status"] == "error", refused
     placement_anchor.write_positions(pcb, {"R1": across})
