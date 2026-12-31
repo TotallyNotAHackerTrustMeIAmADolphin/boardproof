@@ -474,6 +474,20 @@ def test_a_side_stored_empty_where_the_refill_has_fill_is_still_a_finding(monkey
     assert findings and "B.Cu" in findings[0]
 
 
+def test_a_refilled_side_of_a_zone_with_an_unknown_layer_name_is_a_finding(monkeypatch) -> None:
+    """Issue 909: the zone's status is undetermined, and the refill still proves that KiCad fills B.Cu."""
+    zone = f'(zone (net 1) (layers "F.Cu" "X.Cu") (uuid "z") {_fill("F.Cu")})'
+    report = _report_for(monkeypatch, f"(kicad_pcb {_BOARD_LAYERS} {zone})")
+    [found] = report["zones"]
+    both = f'(zone (net 1) (layers "F.Cu" "B.Cu") (uuid "z") {_fill("F.Cu")} {_fill("B.Cu")})'
+    found.update(gate.compare_zone_fill(parse_string(zone), parse_string(both)))
+    assert (found["status"], found["comparison"]) == ("undetermined", "partial"), found
+
+    findings, reasons = gate._stored_fill_verdict(report)
+
+    assert (len(findings), reasons) == (1, []) and findings[0].startswith("stored fill: zone z (net GND): ") and "B.Cu" in findings[0]
+
+
 def test_the_stored_fill_scope_names_the_unconfirmed_states() -> None:
     """Issue 186 (former 103, item 2): the scope names none, partial and not_compared and says the
     match statement holds only where the comparison ran."""
