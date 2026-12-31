@@ -149,3 +149,14 @@ def test_default_class_wins_over_a_tighter_class_and_wider_classes_are_named() -
     assert out["effective_rules"]["clearance_mm"]["value_mm"] == 0.2
     assert out["effective_rules"]["clearance_mm"]["source"] == "board_netclass:Default"
     assert [e["name"] for e in out["not_applied"]] == ["HV"]
+
+
+@pytest.mark.asyncio
+async def test_collisions_read_one_tree_for_the_three_raw_checks(mcp, kicad_demo, monkeypatch) -> None:
+    pcb = kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"  # issue 877
+    reads = []
+    real = write_layer.load
+    monkeypatch.setattr(write_layer, "load", lambda p: reads.append(real(p)) or reads[-1])
+    out = await _call(mcp, "pcb_check_collisions", pcb_path=str(pcb))
+    assert len(reads) == 1 and reads[0].to_string() == real(pcb).to_string()
+    assert {out[k]["status"] for k in ("silk_overlaps", "silk_edge", "copper_edge")} <= {"complete", "partial"}
