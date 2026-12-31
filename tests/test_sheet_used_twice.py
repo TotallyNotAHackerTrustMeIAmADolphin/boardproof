@@ -23,14 +23,16 @@ assign_footprints      refused, names the root                     refuses half 
 
 from __future__ import annotations
 
+import copy
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, sheet_uses, whole_sheets, write_layer
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._kicad_demos import copy_demo
 
@@ -257,3 +259,145 @@ def test_assign_footprints_warns_by_name_of_a_footprint_no_library_has(tools, pr
     result = tools["assign_footprints"](str(root), {"C101": "Nope:Nothing"})
     assert result.get("status") == "ok", result
     assert "Nope:Nothing" in " ".join(result.get("warnings", [])), result
+
+
+# ------------------------------------------------------------------------------------------- projects that are not read
+
+
+def _turn(tools, child: Path, **more) -> dict:
+    return tools["rotate_items"](str(child), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False, **more)
+
+
+def _broken_project(root: Path, folder: Path, *, reaching: bool) -> Path:
+    """A project ``second`` in ``folder`` that does not read whole; with ``reaching`` its sheets still include ampli_ht."""
+    tree = write_layer.load(root)
+    sheets = tree.find_children("sheet")
+    for sheet in sheets[:1] if reaching else sheets:
+        for prop in sheet.find_children("property"):
+            if prop.get_string(0) == "Sheetfile":
+                write_layer.set_string(prop, 1, "not_a_sheet.kicad_sch")
+    broken = folder / "second.kicad_sch"
+    write_layer.save(tree, broken, sub_sheets=False)
+    (folder / "not_a_sheet.kicad_sch").mkdir()  # a sheet file that cannot be read
+    shutil.copyfile(root.with_suffix(".kicad_pro"), broken.with_suffix(".kicad_pro"))
+    return broken
+
+
+@pytest.mark.parametrize("with_root", [False, True])
+def test_an_unread_project_that_reaches_the_sheet_refuses(tools, project, with_root):
+    root, child = project
+    _broken_project(root, root.parent, reaching=True)
+    before = child.read_bytes()
+    result = _turn(tools, child, **({"root_sch": str(root)} if with_root else {}))
+    assert result.get("code") == "sheet_uses_unproven" and "second.kicad_sch" in result["reason"], result
+    assert child.read_bytes() == before
+
+
+@pytest.mark.parametrize("with_root", [False, True])
+def test_an_unread_project_that_shows_no_use_of_the_sheet_is_named_and_stops_nothing(tools, project, with_root):
+    root, child = project
+    _broken_project(root, root.parent, reaching=False)
+    result = _turn(tools, child, **({"root_sch": str(root)} if with_root else {}))
+    assert result.get("ok"), result
+    assert "second.kicad_sch" in result.get("parts_unproven", ""), result
+    assert _shared(result) == [BOTH], result
+
+
+def test_paths_that_no_read_project_explains_refuse_beside_an_unread_project(tools, project, tmp_path):
+    root, child = project
+    folder = tmp_path / "alone"
+    folder.mkdir()
+    lone = folder / child.name
+    shutil.copyfile(child, lone)
+    _broken_project(root, folder, reaching=False)
+    before = lone.read_bytes()
+    result = _turn(tools, lone)
+    assert result.get("code") == "sheet_uses_unproven", result
+    assert lone.read_bytes() == before
+
+
+def test_the_sheets_own_data_names_the_parts_a_lone_child_holds(tools, project, tmp_path):
+    _root, child = project
+    folder = tmp_path / "alone"
+    folder.mkdir()
+    lone = folder / child.name
+    shutil.copyfile(child, lone)
+    result = _turn(tools, lone)
+    assert result.get("ok"), result
+    assert result["shared_symbols"][0]["by_the_sheets_own_data"] == BOTH, result
+
+
+@pytest.mark.parametrize("tool", ["add_symbols", "assign_footprints"])
+def test_tools_without_root_sch_refuse_and_do_not_ask_for_it(tools, project, tool):
+    root, child = project
+    _broken_project(root, root.parent, reaching=True)
+    before = child.read_bytes()
+    if tool == "add_symbols":
+        result = tools[tool](str(child), [{"lib_id": "Device:R", "x": 25.4, "y": 25.4, "ref": "R901"}])
+    else:
+        result = tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
+    assert "sheet_uses_unproven" in (result.get("code"), result.get("error")), result
+    assert "root_sch" not in result["reason"], result
+    assert child.read_bytes() == before
+
+
+@pytest.mark.parametrize("tool", ["rotate_items", "assign_footprints"])
+def test_a_question_that_fails_refuses(tools, project, monkeypatch, tool):
+    root, child = project
+
+    def boom(*_args):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(sheet_uses, "_parts_of", boom)
+    before = child.read_bytes()
+    result = _turn(tools, child) if tool == "rotate_items" else tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
+    assert "sheet_uses_unproven" in (result.get("code"), result.get("error")) and "disk gone" in result["reason"], result
+    assert child.read_bytes() == before
+
+
+def test_further_top_sheets_that_cannot_be_asked_refuse(tools, ecc83, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(whole_sheets, "beyond_root", boom)
+    result = tools["add_symbols"](str(ecc83), [{"lib_id": "Device:R", "x": 25.4, "y": 25.4, "ref": "R901"}])
+    assert result.get("code") == "sheet_tree_incomplete" and "no answer" in result["reason"], result
+
+
+def test_rename_property_names_both_parts(tools, project):
+    root, child = project
+    assert tools["set_properties"](str(child), [{"reference": "R201", "set": {"Code": "c"}}])["ok"]
+    proposed = tools["propose_rename_property"](str(child), "Code", "Code2")
+    assert proposed.get("ok") and _shared(proposed) == [BOTH], proposed
+    done = tools["confirm_rename_property"](str(child), proposed["revision_token"])
+    assert done.get("ok") and _shared(done) == [BOTH], done
+
+
+def test_two_projects_that_share_a_sheet_each_take_their_own_references(tools, project):
+    root, child = project
+    second = root.parent / "second.kicad_sch"
+    top = write_layer.load(root)
+    mine, other = top.find_children("uuid")[0].get_string(0), "99999999-0000-0000-0000-000000000001"
+    write_layer.set_string(top.find_children("uuid")[0], 0, other)
+    write_layer.save(top, second, sub_sheets=False)
+    shutil.copyfile(root.with_suffix(".kicad_pro"), second.with_suffix(".kicad_pro"))
+    sheet = write_layer.load(child)
+    for symbol in sheet.find_children("symbol"):
+        for instances in symbol.find_children("instances"):
+            added = []
+            for old in instances.find_children("project"):
+                for path in old.find_children("path"):
+                    if mine in (path.get_string(0) or ""):
+                        new = copy.deepcopy(path)
+                        write_layer.set_string(new, 0, path.get_string(0).replace(mine, other))
+                        ref = new.find_children("reference")[0]
+                        write_layer.set_string(ref, 0, ref.get_string(0) + "9")
+                        added.append(new)
+            if added:
+                instances.append(SExp.list("project", write_layer.string("second"), *added))
+    write_layer.save(sheet, child)
+    result = tools["assign_footprints"](str(root), dict.fromkeys(BOTH, FOOTPRINT))
+    assert result.get("status") == "ok", result
+    row = next(r for r in result["shared_symbols"] if "R201" in r["references"])
+    assert {"R2019", "R3019"} <= set(row["references"]), result
+    assert len(result["projects_sharing_the_sheet"]) == 2, result
