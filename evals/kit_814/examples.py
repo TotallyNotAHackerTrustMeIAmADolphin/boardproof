@@ -10,10 +10,12 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import count
 import round2
+import run
 from check import (
     BOARD,
     KICAD_SAVE,
@@ -191,15 +193,40 @@ def guard_cases():
     yield "a cost missing otherwise decides nothing", not count.less_trouble(unknown, clean) and not count.less_trouble(clean, unknown)
     yield "7 of 70", count.chance() == (7, 70)
 
-    def round_two(cost: float | None, mistakes: dict) -> object:
-        meta = {"group": "B", "trial": False, "checked": True, "cost_usd": cost, "calls": {"Bash": 1}}
-        meta |= dict.fromkeys(round2.SAME, "x")
-        return round2.bar([(meta | {"n": n}, {"mistakes": mistakes}) for n in range(1, 5)])["bar_held"]
+    def round_two(cost: float | None = 0.5, mistakes: dict | None = None, last: dict | None = None) -> object:
+        """What the bar says of four good runs; `last` changes what the fourth one states."""
+        meta = {"group": "B", "trial": False, "checked": True, "cost_usd": cost, "calls": {round2.TOOL + "x": 1},
+                "kit_commit": "k", "packages": ["a==1"]} | round2.PINNED
+        runs = [(meta | {"n": n} | ((last or {}) if n == 4 else {}), {"mistakes": mistakes or {}}) for n in range(1, 5)]
+        try:
+            return round2.bar(runs)["bar_held"]
+        except ValueError:
+            return "refused"
 
-    yield "round 2: a quarter cheaper and clean", round_two(0.75 * round2.OLD_MEAN, {}) is True
-    yield "round 2: less than a quarter cheaper", round_two(0.76 * round2.OLD_MEAN, {}) is False
+    yield "round 2: a quarter cheaper and clean", round_two(0.75 * round2.OLD_MEAN) is True
+    yield "round 2: less than a quarter cheaper", round_two(0.76 * round2.OLD_MEAN) is False
     yield "round 2: cheaper with a failed check", round_two(0.1, {"drc": "x"}) is False
-    yield "round 2: no cost figure", round_two(None, {}) == "not decided: a run has no cost figure"
+    yield "round 2: no cost figure", round_two(None) == "not decided: a run has no cost figure"
+    for name, last in (("not B1 to B4", {"n": 3}), ("a trial", {"trial": True}), ("unchecked", {"checked": False}),
+                       ("another kit", {"kit_commit": "other"}), ("other packages", {"packages": ["a==2"]}),
+                       ("another server", {"server_commit": "other"}), ("no certificates", {"certificates_ok": False}),
+                       ("no Boardproof call", {"calls": {"Bash": 9}})):
+        yield f"round 2 refuses: {name}", round_two(last=last) == "refused"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        run.export_server(Path(tmp) / "src")
+        plugin = Path(tmp) / "src"  # the export has the skills where the plugin has them
+
+        def refused() -> bool:
+            try:
+                run.checked_skills(plugin)
+            except SystemExit:
+                return True
+            return False
+
+        yield "the server commit's skills as they are", not refused()
+        (plugin / ".claude" / "skills" / "added.md").write_text("x", encoding="utf-8")
+        yield "a skill file more than the server commit has", refused()
 
 
 def main() -> int:

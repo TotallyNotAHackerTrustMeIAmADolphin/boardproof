@@ -117,22 +117,27 @@ nothing else failed. Recorded and not a failed check: warnings, parity notes, mo
 The manager's order of 2026-12-31: four runs with Boardproof, to see what the tickets 847, 849, 852, 853 and 854
 did to the cost. The request, the checker, the model, the effort, the tools, the time limit, the start project and
 the environment handed to the agent are those of the eight counted runs (kit `6e2edfa5`). Neither a router nor
-`KICAD_PYTHON_PATH` is added. What differs from `6e2edfa5`, all of it:
+`KICAD_PYTHON_PATH` is added. What differs from `6e2edfa5`:
 
 1. `SERVER_COMMIT` (the server and its skills).
 2. Group B only (`--group B`).
-3. Pinned to what the counted runs found: Claude Code 2.1.358 (installed from npm into the run's container if
-   another is there), KiCad 10.0.9 and the start project (else the run is refused before the agent starts), and
-   the Python packages of the server (`constraints.txt`, the list of the old server's environment).
-4. Every file of the skill folders is compared with the server commit; a difference refuses the run.
-5. Recorded more: per call the size of question and answer (characters; images apart) and the answer's own
+3. Pinned: Claude Code 2.1.358, KiCad 10.0.9 and the start project (another KiCad or project refuses the run before
+   the agent starts), and the Python packages of the server (`constraints.txt`). The counted runs recorded no
+   version or package: the versions are those of this kit's own container that day, and `constraints.txt` is the
+   `pip freeze` of the trial B environment of server `e778a1f7`, about an hour before the counted runs.
+4. The agent's `PATH` also names the folder of `node`. In today's image that is the folder of `claude`, so `PATH`
+   is unchanged. If another Claude Code is installed, the pinned one is put from npm into `/srv/kit814/claude-cli`,
+   which the agent can see, and `PATH` names it.
+5. Every file of the skill folders is compared with the server commit; a difference refuses the run.
+6. Recorded more: per call the size of question and answer (characters; images apart) and the answer's own
    `status` word; in `meta.json` the versions, the packages, and the size and hash of the full log. The full log
    stays in the run's container (`/tmp/kit814/<G><n>/transcript.jsonl`). A `ToolSearch` answer is a list of
    references, so its size reads 0 and the size of the schemas it loads is not in the log.
-6. `round2.py` applies the bar; `count.py` and `claims.py` are not used.
+7. `round2.py` applies the bar; `count.py` and `claims.py` are not used.
 
-**One run:** as under "One run" above, with group `B`, `source_revision` `ticket-814-round2`, the names of
-`key-round2.json` on `ticket-814-key`, and nothing else changed. Start the four together, as the counted runs were.
+**One run:** as under "One run" above, with group `B`, `source_revision` `ticket-814-round2` (also in the
+text's `git fetch`), outcome branch and names from `key-round2.json` on `ticket-814-key`; the rest of the text
+unchanged. Start the four together, as the counted runs were.
 
 **After the fourth run:** fetch the four run branches and `python3 evals/kit_814/round2.py <folder> x 4`.
 

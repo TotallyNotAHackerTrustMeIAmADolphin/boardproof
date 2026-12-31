@@ -631,6 +631,14 @@ EVALS_LAUNCHES |= {
     ('kit_814/solve.py', 'build', 'subprocess.run', '<no key: board is bound by a Tuple>'):
         (2, "kicad-cli refills the scratch solution's board; pcbnew reads its text boxes"),
 }
+EVALS_RAW_WRITES |= {
+    ('kit_814/examples.py', 'guard_cases', 'write_text', "plugin / '.claude' / 'skills' / 'added.md'"):
+        (1, "a scratch export's extra skill file, to show the check refuses it (no KiCad file)"),
+}
+EVALS_REFERENCES |= {
+    ('kit_814/examples.py', 'guard_cases', 'tempfile.TemporaryDirectory'):
+        (1, 'makes and removes the scratch folder of the skills example'),
+}
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
