@@ -62,6 +62,7 @@ def test_every_other_working_rule_is_still_there():
         ("docs/TESTING.md", "Only exit code 0 is a pass"),
         ("docs/TESTING.md", "(with the `.venv` interpreter)"),
         ("docs/HISTORY.md", "including \"mounting holes 30-90 mm off the board\" when they were not."),
+        ("CLAUDE.md", "Limits, models, briefs, risk classes: `docs/dispatch/dispatching.md`."),
         ("CLAUDE.md", "pad angles are stored board-absolute"),
         ("docs/TESTING.md", "allowed skips are only those of `scripts/known-skips.toml`."),
         ("docs/TESTING.md", "A new entry in either file needs its own ticket and an adversarial review."),
