@@ -342,14 +342,14 @@ def _summary(out: dict, key_name: str) -> str:
                     f"The copper check is incomplete: {why}.")
     if hits:
         counts = out["copper_counts"]
-        text.append(f"New: {counts['shorts']} short(s), {counts['clearance_faults']} clearance fault(s) and "
+        text.append(f"New or worse: {counts['shorts']} short(s), {counts['clearance_faults']} clearance fault(s) and "
                     f"{counts['not_judged']} contact(s) not judged at {', '.join(sorted(hits))} (copper_hits).")
         if counts["not_judged"]:
-            text.append("Not judged means that copper touches and it was not checked whether that is a short: a track or via "
-                        "without a net takes the net it touches in KiCad, or a pad is measured by a box round its copper.")
+            text.append("Not judged means that copper may touch and it was not decided whether that is a short: for example a "
+                        "track or via without a net (KiCad gives it the net it touches), a pad measured by a box round its "
+                        "copper, or a value that was not resolved (see rule_dependent and reason).")
         if counts["also_touching_a_hole"]:
-            text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole: KiCad lists a hole clearance "
-                        "finding for each besides.")
+            text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole (touches_hole).")
     if lost:
         text.append(f"Connections are lost at {', '.join(sorted({r[key_name] for r in lost}))} (lost_connections).")
     elif lost is None:

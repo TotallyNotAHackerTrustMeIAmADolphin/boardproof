@@ -333,9 +333,38 @@ def test_a_pair_through_a_hole_is_one_record_that_says_both(pcb) -> None:
     [record] = [h for rows in result["copper_hits"].values() for h in rows if h.get("owner") == "J1 pad 1"]
     assert record["finding"] == "short" and record["touches"] and record["touches_hole"], record
     counts = result["copper_counts"]
-    assert counts["shorts"] == 2 and counts["also_touching_a_hole"] == 1 and "hole clearance" in result["copper_summary"], result  # the pad and the VCC track
+    assert counts["shorts"] == 2 and counts["also_touching_a_hole"] == 1 and "also touch a hole" in result["copper_summary"], result  # the pad and the VCC track
+    assert "KiCad lists" not in result["copper_summary"] and result["copper_summary"].startswith("New or worse:"), result
 
 
 def test_a_netless_track_that_only_comes_near_is_a_clearance_fault(pcb) -> None:
     result = _tool("add_traces")(str(pcb), [{"start": [10.775, 7.35], "end": [10.775, 7.6], "layer": "F.Cu"}])  # 0.1 mm from R1 pad 1
     assert result["copper_counts"] == {"shorts": 0, "clearance_faults": 1, "not_judged": 0, "also_touching_a_hole": 0}, result
+
+
+def _found(*rows: tuple) -> dict:
+    def side(place, kind, net):
+        return {"uuid": place, "kind": kind, "net": net, "owner": None}
+
+    return {"summary": {}, "rule_dependent": [], "violations": [
+        {"layer": layer, "distance_mm": distance, "required_mm": 0.2,
+         "changed": side("track 0", "track", "A"), "other": side("track 1", "track", "B")} for layer, distance in rows]}
+
+
+def test_a_pair_is_left_out_only_when_every_row_was_there_before(monkeypatch) -> None:
+    before = _found(("F.Cu", 0.1), ("B.Cu", 0.1))
+    monkeypatch.setattr(decoupling_copper, "_check", lambda *a: before)
+    uuids = {"track 0": "a", "track 1": "b"}
+
+    def new(found):
+        return decoupling_copper._new_hits(None, None, found, set(), {"track 0"}, uuids)[1]
+
+    assert new(_found(("F.Cu", 0.1), ("B.Cu", 0.1)))["clearance_faults"] == 0
+    assert new(_found(("F.Cu", 0.1), ("B.Cu", 0.05)))["clearance_faults"] == 1
+
+
+def test_a_touch_measured_only_by_a_pads_box_is_not_judged() -> None:
+    pad, track = {"kind": "pad", "net": "A"}, {"kind": "track", "net": "B"}
+    row = {"layer": "F.Cu", "distance_mm": -0.1}
+    assert decoupling_copper._finding(pad, track, [(row, True)]) == "not_judged"
+    assert decoupling_copper._finding(pad, track, [(row, False)]) == "short"
