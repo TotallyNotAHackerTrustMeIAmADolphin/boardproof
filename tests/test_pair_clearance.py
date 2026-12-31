@@ -94,6 +94,7 @@ def _predicted(pcb: Path) -> dict[tuple[str, str], set[float]]:
     text = pcb.with_suffix(".kicad_dru")
     rules = dru.parse(text.read_text(encoding="utf-8"))[0] if text.is_file() else []
     sides = board_rules._sides(data, set(NETS))
+    rules = pair_clearance.read(rules)
     minimum = board_rules._board_minimum(data, {})
     out = {}
     for a, b in PAIRS:
@@ -108,6 +109,13 @@ _VALUES = [0.1, 0.15, 0.2, 0.3, 0.45, 0.6, 0.8]
 _CLASS_NAMES = ["HV", "Sig/1", "A (x)"]
 
 
+def _wild(rng: random.Random, name: str) -> str:
+    """``name`` with a wildcard or two, perhaps in the other case."""
+    at = rng.randrange(len(name))
+    text = rng.choice([name[:at] + "*", "*" + name[at:], name[:at] + "?" + name[at + 1:], name + "?", name[:at] + "*" + name[at:]])
+    return rng.choice([text, text.lower(), text.upper()])
+
+
 def _random_rule(rng: random.Random, index: int) -> str:
     a, b = rng.choice([*_CLASS_NAMES, "Default"]), rng.choice([*_CLASS_NAMES, "Default"])
     condition = rng.choice([
@@ -119,13 +127,16 @@ def _random_rule(rng: random.Random, index: int) -> str:
         f"A.NetClass == '{a}' || B.NetName == '{rng.choice(NETS)}'",
         f"A.Type == 'Track' && A.NetClass == '{a}'",
         f"A.Type == 'Via' && A.NetClass == '{a}'",
+        f"A.NetName == '{_wild(rng, rng.choice(NETS))}'",
+        f"A.NetName != '{_wild(rng, rng.choice(NETS))}' && B.NetClass == '{_wild(rng, a)}'",
+        f"(A.NetClass == '{a}' || B.NetName == '{_wild(rng, rng.choice(NETS))}') && B.NetClass != '{b}'",
         None,
     ])
     severity = rng.choice(["", "", "", "  (severity ignore)\n", "  (severity warning)\n"])
     return _rule(f"r{index}", rng.choice([0.0, *_VALUES]), condition, severity)
 
 
-@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("seed", range(24))
 def test_the_resolver_agrees_with_kicad_on_random_rule_sets(tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
     pcb = _plant(tmp_path / "p")
@@ -136,6 +147,17 @@ def test_the_resolver_agrees_with_kicad_on_random_rule_sets(tmp_path: Path, seed
     measured, predicted = _measured(pcb), _predicted(pcb)
     wrong = {p: (measured[p], predicted[p]) for p in PAIRS if not any(abs(measured[p] - v) < 1e-6 for v in predicted[p])}
     assert wrong == {}
+
+
+@pytest.mark.parametrize("pattern", [
+    "VCC?", "VC?", "?CC", "v*", "*", "*c", "V??", "V?C*", "net-(?1-k)", "NET-(*", "*-pin_2)", "Net-(D1-K)*",
+])
+def test_wildcards_in_a_net_name_are_read_as_kicad_reads_them(tmp_path: Path, pattern: str) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {}, [])
+    _rules_file(pcb, _rule("wild", 0.6, f"A.NetName == '{pattern}'"))
+    measured, predicted = _measured(pcb), _predicted(pcb)
+    assert {p: {measured[p]} for p in PAIRS} == predicted
 
 
 # --- the named cases through propose and confirm ----------------------------------------
@@ -149,6 +171,10 @@ def _named(entries: list[dict]) -> set[tuple[str, str]]:
             if x != y and x in NETS and y in NETS:
                 out.add(tuple(sorted((x, y), key=NETS.index)))
     return out
+
+
+def _unsure(result: dict) -> set[tuple[str, str]]:
+    return _named(result["not_worked_out"])
 
 
 def _pair_entries(result: dict) -> list[dict]:
@@ -274,9 +300,11 @@ def test_a_rule_that_cannot_be_evaluated_is_counted_both_ways(tmp_path: Path) ->
     proposal = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "clearance": 0.8}])
     assert proposal["status"] == "proposed", proposal  # the same rule before and after: nothing gets smaller
     assert {tuple(e["unproven_rules"]) for e in proposal["below_requested"]} == {("rule 'tracks'",)}
+    assert {e["certain"] for e in proposal["below_requested"]} == {False}
+    assert proposal["not_worked_out"] == []
     lower = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "s", netclasses=[{"name": "HV", "clearance": 0.3}])
-    assert lower["status"] == "refused", lower
-    assert _named(_pair_entries(lower)) == {(n, VCC) for n in NETS[:-1]}
+    assert lower["status"] == "refused" and _pair_entries(lower) == [], lower  # may apply: not claimed as smaller
+    assert _unsure(lower) == {(n, VCC) for n in NETS[:-1]}
 
 
 def test_a_pair_rule_for_a_class_without_nets_warns(tmp_path: Path) -> None:
@@ -293,6 +321,77 @@ def test_a_rules_file_with_a_defect_is_judged_without_its_rules_too(tmp_path: Pa
     _rules_file(pcb, _rule("masks", 0.1, "A.NetName == 'VCC'"), "(rule broken (constraint no_such_type (min 1mm)))\n")
     assert set(_measured(pcb)[p] for p in PAIRS if VCC in p) == {0.6}  # KiCad drops the whole file
     lower = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "clearance": 0.3}])
-    assert lower["status"] == "refused", lower
-    assert _named(_pair_entries(lower)) == {(n, VCC) for n in NETS[:-1]}
-    assert any("not worked out in full" in w for w in lower["warnings"])
+    assert lower["status"] == "refused" and _pair_entries(lower) == [], lower
+    assert _unsure(lower) == {(n, VCC) for n in NETS[:-1]}
+    assert any("not read, so what it holds apart" in w for w in lower["warnings"])
+
+
+# --- what the first review found ---------------------------------------------------------
+
+_MOVE = [{"name": "New", "priority": 0, "nets": [VCC]}]
+
+
+def _refused(pcb: Path, tmp_path: Path, **spec) -> dict:
+    result = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "rev", **spec)
+    assert result["status"] == "refused", result
+    return result
+
+
+@pytest.mark.parametrize("condition", ["A.Net_Class == 'HV'", "A.Type == 'Track' && A.NetName == 'VCC'"])
+def test_an_unsure_rule_is_not_the_same_after_a_net_changed_class(tmp_path: Path, condition: str) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.25, 1), "New": (0.25, 0)}, [("HV", VCC)])
+    _rules_file(pcb, _rule("unsure", 0.8, condition))
+    assert _unsure(_refused(pcb, tmp_path, netclasses=_MOVE)) >= {(n, VCC) for n in NETS[:-1]}
+
+
+def test_a_text_variable_in_the_rules_file_leaves_every_changed_pair_open(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.25, 0)}, [("HV", VCC)])
+    data = _read_pro(pcb)
+    data["text_variables"] = {"MYNET": VCC}
+    _write_pro(pcb, data)
+    _rules_file(pcb, _rule("wide", 3.0, "A.NetName == '${MYNET}'"))
+    assert {_measured(pcb)[p] for p in PAIRS if VCC in p} == {3.0}
+    result = _refused(pcb, tmp_path, pair_clearances=[{"a": "HV", "b": "Default", "clearance": 0.3}])
+    assert _unsure(result) >= {(n, VCC) for n in NETS[:-1]} and _pair_entries(result) == []
+
+
+@pytest.mark.parametrize("net", [GND, VCC])
+def test_below_requested_does_not_depend_on_which_net_was_named(tmp_path: Path, net: str) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.8, 0)}, [("HV", GND), ("HV", VCC)])
+    _rules_file(pcb, _rule("low", 0.3, dru.pair_condition("HV", "Default")))
+    result = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "nets": [net], "track_width": 0.4}])
+    assert _named(result["below_requested"]) == {tuple(sorted((net, n), key=NETS.index)) for n in (D1, J2, PA1)}
+
+
+def test_a_rule_of_some_layers_may_apply(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    _rules_file(pcb, _rule("inner", 0.1, "A.NetName == 'VCC'", '  (layer "B.Cu")\n'))
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
+    assert _pair_entries(result) == [] and _unsure(result) == {(n, VCC) for n in NETS[:-1]}
+
+
+def test_more_rules_than_can_be_walked_are_not_worked_out(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    _rules_file(pcb, *(_rule(f"t{i}", 0.1 + i / 100, f"A.Type == 'Track' && A.Width > {i}mm") for i in range(12)))
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
+    assert _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
+    raised = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "up", netclasses=[{"name": "HV", "clearance": 0.8}])
+    assert raised["status"] == "refused", raised  # too many rules to prove that nothing falls
+
+
+def test_a_clearance_of_its_own_on_a_footprint_is_warned_about(tmp_path: Path) -> None:
+    from kicad_tools.sexp import SExp
+
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.25, 0)}, [("HV", VCC)])
+    root = write_layer.load(pcb)
+    footprint = next(c for c in root.children if not c.is_atom and c.name == "footprint")
+    footprint.append(SExp.list("clearance", 0.1))
+    write_layer.save(root, pcb)
+    result = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "r", netclasses=[{"name": "HV", "clearance": 0.6}])
+    assert any("clearance setting of their own" in w for w in result["warnings"]), result["warnings"]

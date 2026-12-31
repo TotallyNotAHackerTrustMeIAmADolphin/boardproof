@@ -708,7 +708,7 @@ def _demands(new: dict, wanted: dict, classes: list[dict], set_pairs: dict) -> l
         if "clearance" in spec["values"]:
             out.append(Demand(f"netclass {name}", spec["values"]["clearance"], lambda a, b, n=name: n in a.classes or n in b.classes))
         elif nets and (value := _class_value(new, name, "clearance")):
-            out.append(Demand(f"netclass {name}", value, lambda a, b, n=nets: a.net in n or b.net in n))
+            out.append(Demand(f"netclass {name}", value, lambda a, b, n=nets: a.net in n or b.net in n, nets))
     for (first, second), value in sorted(set_pairs.items()):
         out.append(
             Demand(
@@ -734,8 +734,9 @@ def _local_clearances(src: Path) -> int:
 def _net_pair_report(
     src: Path, data: dict, new: dict, wanted: dict, classes: list[dict], set_pairs: dict, rules_text: str | None, nets: set[str]
 ) -> dict:
-    """``{"loosened", "below_requested", "warnings"}``: every pair of nets that KiCad holds apart by less than
-    before, or than asked, whatever rule or class is the cause. ``rules_text``: the rules file the change writes,
+    """``{"loosened", "not_worked_out", "below_requested", "warnings"}``: every pair of nets that KiCad holds apart by
+    less than before (proven), may hold apart by less, or holds apart by less than asked, whatever rule or class is the
+    cause. ``rules_text``: the rules file the change writes,
     None when it stays as it is."""
     old_text = _rules_text(src)[0]
     new_text = old_text if rules_text is None else rules_text
@@ -744,34 +745,42 @@ def _net_pair_report(
     before, after = _sides(data, nets), _sides(new, nets)
     minimums = (_board_minimum(data, {}), _board_minimum(new, wanted))
     demands = _demands(new, wanted, classes, set_pairs)
-    smaller, short = pair_clearance.compare(before, after, old_rules, new_rules, *minimums, demands)
+    scenarios = [(old_rules, new_rules)]
     warnings: list[str] = []
+    hidden = None
     if problems := list(dict.fromkeys([*old_problems, *new_problems])):
         # KiCad drops a whole file for one defect, without a word: the pairs are judged without the rules too
-        without = pair_clearance.compare(before, after, [], [], *minimums, demands)
-        note = "if KiCad does not load the rules file"
-        smaller += [{**e, "only": note} for e in without[0] if e not in smaller]
-        short += [{**e, "only": note} for e in without[1] if e not in short]
+        scenarios.append(([], []))
+        if any(isinstance(p, dru.Obscured) for p in problems):
+            hidden = "KiCad may see other rules than the ones read here: " + "; ".join(
+                p for p in problems if isinstance(p, dru.Obscured))
         warnings.append(
             "part of the rules file is not read, so what it holds apart is not worked out in full and KiCad may "
             f"ignore all of it: {'; '.join(problems[:5])}"
         )
+    smaller, unknown, short = pair_clearance.compare(before, after, scenarios, *minimums, demands, hidden)
     loosened = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in smaller]
+    unsure = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in unknown]
     below = [{"where": f"net_pair:{e['a_class']} / {e['b_class']}", **e} for e in short]
+    if unsure:
+        warnings.append(
+            f"{len(unsure)} group(s) of net pairs may get closer, which cannot be worked out: not_worked_out names the "
+            "nets and why"
+        )
     if below:
         warnings.append(
-            f"{len(below)} group(s) of net pairs are held apart by less than this request asks for: below_requested "
-            "names the nets and what wins"
+            f"{len(below)} group(s) of net pairs are, or may be (certain: false), held apart by less than this request "
+            "asks for: below_requested names the nets and what wins"
         )
     empty = sorted({c for key in set_pairs for c in key if not any(c in s.classes for s in after.values() if s.net)})
     if empty:
         warnings.append(f"no net of the board is in net class(es) {empty}: a pair clearance for them holds nothing apart yet")
-    if (demands or loosened) and (own := _local_clearances(src)):
+    if (demands or loosened or unsure) and (own := _local_clearances(src)):
         warnings.append(
             f"{own} footprint(s) or pad(s) carry a clearance setting of their own: for their copper it can apply "
             "instead of the values reported here"
         )
-    return {"loosened": loosened, "below_requested": below, "warnings": warnings}
+    return {"loosened": loosened, "not_worked_out": unsure, "below_requested": below, "warnings": warnings}
 
 
 # --- pair clearances between net classes (issue 131) --------------------------------------
@@ -1409,9 +1418,9 @@ def propose_board_rules(
     ``allow_loosen``. ``report_clearance_coverage`` lists which rule applies to every net pair.
 
     Every pair of nets is judged before and after, from the net classes, the board minimum and all clearance rules of
-    the ``.kicad_dru``: one that ends up smaller is in ``loosened`` (kind ``net_pair``) whatever the cause, one that
-    stays below a clearance asked for is in ``below_requested`` with what wins. A rule this cannot evaluate is named in
-    ``unproven_rules`` and counted both ways.
+    the ``.kicad_dru``: one that is proven to end up smaller is in ``loosened`` (kind ``net_pair``) whatever the cause,
+    one that may (a rule this cannot evaluate, a file KiCad may read differently) is in ``not_worked_out``; both need
+    ``allow_loosen``. One that stays below a clearance asked for is in ``below_requested`` with what wins.
 
     ``testpoint_probe_mm`` writes the one rule of ``testpoint_rule``: the smallest distance between a test point's
     pads and pads of other nets, beside the class clearance and the board minimum. 0 removes it; a removal or a
@@ -1529,6 +1538,7 @@ def propose_board_rules(
     common = {
         "changes": changes,
         "loosened": loosened,
+        "not_worked_out": pairs_report["not_worked_out"],
         "below_requested": pairs_report["below_requested"],
         "incoherent": incoherent,
         "incoherent_existing": incoherent_existing,
@@ -1554,6 +1564,8 @@ def propose_board_rules(
     blocked = []
     if loosened and not allow_loosen:
         blocked.append("loosen existing rules (pass allow_loosen=true)")
+    if pairs_report["not_worked_out"] and not allow_loosen:
+        blocked.append("change pairs of nets in a way that cannot be worked out (see not_worked_out; pass allow_loosen=true)")
     if incoherent and not allow_incoherent:
         requested = {spec["name"] for spec in classes}
         existing = sorted({i["class"] for i in incoherent if i["class"] not in requested})
@@ -1782,6 +1794,7 @@ def confirm_board_rules(
         "output_pcb": str(out_pcb),
         "changes": changes,
         "loosened": loosened,
+        "not_worked_out": pairs_report["not_worked_out"],
         "below_requested": pairs_report["below_requested"],
         "readback": built["readback"],
         **{k: built[k] for k in ("rules_file_loaded_by_kicad", "rules_file_probe", "pair_clearances_written", "testpoint_probe_written_mm") if k in built},
