@@ -595,6 +595,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             + schematic_import.SWAP_SENTENCE + " "
             + schematic_import.COPPER_SENTENCE + " "
             + schematic_import.ALIGN_SENTENCE + " "
+            + schematic_import.DIFFERENCES_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
     )
@@ -613,6 +614,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         remove_conflicting_copper: bool = False,
         align: str = "origin",
         accept_broken_by: list[str] | None = None,
+        allow_orphaned_net_rules: bool = False,
     ) -> dict:
         from boardproof import schematic_import
 
@@ -631,6 +633,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             remove_conflicting_copper=remove_conflicting_copper,
             align=align,
             accept_broken_by=accept_broken_by,
+            allow_orphaned_net_rules=allow_orphaned_net_rules,
         )
 
     @mcp.tool(

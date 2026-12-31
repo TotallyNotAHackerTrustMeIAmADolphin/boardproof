@@ -255,8 +255,8 @@ def test_unresolved_at_confirm_fails_whole_import_names_part_and_writes_nothing(
         "lib", _node("name", "Resistor_SMD"), _node("type", "KiCad"), _node("uri", lib.as_posix()),
         _node("options", ""), _node("descr", ""),
     ))
-    (appdata / "kicad" / "10.0" / "fp-lib-table").write_text(write_layer.serialise(table) + "\n", encoding="utf-8")
-    monkeypatch.setenv("APPDATA", str(appdata))
+    (appdata / "kicad" / "10.0" / "fp-lib-table").write_text(write_layer.serialise(table, compact=True) + "\n", encoding="utf-8")
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(appdata / "kicad"))
     out = tmp_path / "out"
     proposal = si.propose_schematic_import(pcb, output_dir=out)
     assert proposal["status"] == "proposed"
@@ -690,8 +690,8 @@ def test_global_table_nickname_beats_the_installed_directory(pcb: Path, tmp_path
         "lib", _node("name", "Resistor_SMD"), _node("type", "KiCad"), _node("uri", lib.as_posix()),
         _node("options", ""), _node("descr", ""),
     ))
-    (appdata / "kicad" / "10.0" / "fp-lib-table").write_text(write_layer.serialise(table) + "\n", encoding="utf-8")
-    monkeypatch.setenv("APPDATA", str(appdata))
+    (appdata / "kicad" / "10.0" / "fp-lib-table").write_text(write_layer.serialise(table, compact=True) + "\n", encoding="utf-8")
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(appdata / "kicad"))
     result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
     r1 = next(f for f in result["footprints"] if f["reference"] == "R1")
     assert r1["source"] == "global"
