@@ -134,7 +134,7 @@ def propose_board_title_block(
         return {"status": "error", "reason": problem}
     root_sheet = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")
     checkpoint.mark_file(root_sheet)
-    seen, note = checkpoint.composite_hash(src)
+    seen, note = checkpoint._design_hash(src), checkpoint.composite_hash(src)[1]
     board_hash = checkpoint._digest(src)
     warnings: list[dict] = []
     try:
@@ -173,7 +173,7 @@ def propose_board_title_block(
         return {"status": "incomplete", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - unreadable, or KiCad did not run: no proposal
         return {"status": "incomplete", "reason": f"could not plan the title block: {exc}"}
-    if checkpoint.composite_hash(src)[0] != seen or (copy_from_root_sheet and checkpoint._digest(root_sheet) != sheet_hash):
+    if checkpoint._design_hash(src) != seen or (copy_from_root_sheet and checkpoint._digest(root_sheet) != sheet_hash):
         _PENDING.spend(token)
         return {"status": "incomplete", "reason": f"the project changed while the proposal was made{f' ({note})' if note else ''}: propose again"}
     return {

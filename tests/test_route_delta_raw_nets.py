@@ -84,7 +84,7 @@ def test_import_ses_route_delta_failure_is_a_specctra_error(monkeypatch, tmp_pat
     monkeypatch.setattr(routing, "run_kicad_specctra", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(routing, "_board_digest", lambda _p: "x")
 
-    def boom(*_a):
+    def boom(*_a, **_kw):
         raise raw_geometry.RawGeometryError("net node of an unknown form")
 
     monkeypatch.setattr(routing.krt_backend, "route_delta", boom)
