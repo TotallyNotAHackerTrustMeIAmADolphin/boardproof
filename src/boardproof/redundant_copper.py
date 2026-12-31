@@ -167,6 +167,7 @@ def find_redundant_copper(
 
     declared = set(table.values()) | set(tracks) | {p[0] for p in pads}
     unknown = sorted(set(nets or []) - declared)
+    from shapely import STRtree
     from shapely.ops import unary_union
 
     gaps: list[str] = []
@@ -248,8 +249,10 @@ def find_redundant_copper(
         for layer in sorted({it[0] for it in items}):
             idx = [k for k, it in enumerate(items) if it[0] == layer]
             shapes = {k: _shape(items[k][1], items[k][2], items[k][3]) for k in idx}
+            # a shape whose box does not meet this one covers none of it, so it is left out of the union (issue 877)
+            tree = STRtree([shapes[k] for k in idx])
             for k in idx:
-                others = unary_union([shapes[m] for m in idx if m != k])
+                others = unary_union([shapes[idx[n]] for n in sorted(tree.query(shapes[k]).tolist()) if idx[n] != k])
                 exposed = shapes[k].difference(others).area
                 if exposed <= max_exposed_mm2:
                     covered.add(k)

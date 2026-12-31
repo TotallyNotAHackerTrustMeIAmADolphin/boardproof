@@ -258,3 +258,11 @@ def test_kicad_demo_pic_programmer(kicad_demos_dir: Path) -> None:
     [d] = [f for f in report["findings"] if f["kind"] == "dead_end_in_pad"]
     assert (d["net"], d["layer"], d["pad"], d["free_end"], d["end"]) == ("Net-(D1-K)", "B.Cu", "C2.1", [84.455, 90.17],
                                                                          [84.455, 89.535])
+
+
+def test_a_piece_covered_only_by_two_others_together_is_found_beside_far_pieces(tmp_path: Path) -> None:
+    # issue 877: the union takes the pieces whose boxes meet this one
+    pcb = board(tmp_path, seg(140, 80, 144, 80), seg(139, 80, 142, 80, width=0.3), seg(142, 80, 145, 80, width=0.3),
+                seg(160, 90, 170, 90), seg(140, 95, 150, 95))
+    covered = [f for f in find(pcb, detail=True)["findings"] if f["kind"] == "fully_covered"]
+    assert [(f["start"], f["end"]) for f in covered] == [([140.0, 80.0], [144.0, 80.0])]
