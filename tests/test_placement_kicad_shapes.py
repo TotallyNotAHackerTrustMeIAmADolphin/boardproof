@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import verification
-from tests.two_sided_board import board, courtyard, fp, pth, smd
+from tests.two_sided_board import board, courtyard, fp, npth, pth, smd
 
 TOOLS = ("pcb_check_placement", "pcb_check_collisions")
 RULES = {"courtyards_overlap": "courtyard_overlap", "pth_inside_courtyard": "courtyard_overlap",
@@ -184,3 +184,54 @@ def test_a_justified_text_over_a_pad_is_possible_not_proven(tmp_path):
     out = _tool("pcb_check_collisions")(path)["silk_over_pads"]
     assert out["status"] == "complete" and ("A", "B") in {(f["footprint"], f["pad_footprint"]) for f in out["possible"]}
     assert ("A", "B") not in {(f["footprint"], f["pad_footprint"]) for f in out["findings"]}
+
+
+def test_a_proposed_pose_of_a_footprint_without_pad_and_courtyard_is_applied(tmp_path):
+    line = '(fp_line (start 0 0) (end 4 0) (stroke (width 0.3) (type solid)) (layer "F.Cu"))'
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 60, 60, line), fp("B", "F", 34, 30, _pad(0, 0, 1, 1, "B")))
+    check = _tool("pcb_validate_proposed_placements")
+    assert check(path, {})["status"] == "complete"
+    assert check(path, {"A": [34, 30, 0]})["status"] == "incomplete"
+
+
+def _project(path: str, rules: str | None = None) -> None:
+    write_layer.save_project({"net_settings": {"meta": {"version": 4}, "classes": [{"name": "Default", "clearance": 0.2}]}},
+                             Path(path).with_suffix(".kicad_pro"))
+    if rules:
+        write_layer.save_bytes(f"(version 1)\n{rules}\n".encode(), Path(path).with_suffix(".kicad_dru"), verify=lambda _p: None)
+
+
+def _types(path: str) -> set[str]:
+    return {r["type"] for r in _tool("pcb_check_placement")(path)["violations"]}
+
+
+def test_a_courtyard_clearance_rule_is_applied(tmp_path):
+    yard = courtyard("F", (-1, -1, 1, 1))
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, yard), fp("B", "F", 32.5, 30, yard))
+    _project(path)
+    assert _types(path) == set()
+    _project(path, "(rule c (constraint courtyard_clearance (min 1mm)))")
+    assert _types(path) == {"courtyard_overlap"}
+
+
+@pytest.mark.parametrize("where", ["pad", "footprint"])
+def test_a_local_clearance_is_applied(tmp_path, where):
+    own = "(clearance 1)"
+    a = _pad(0, 0, 1, 1, "A", extra=own if where == "pad" else "")
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, *([own] if where == "footprint" else []), a),
+                 fp("B", "F", 31.5, 30, _pad(0, 0, 1, 1, "B")))
+    assert "pad_clearance" in _types(path)
+
+
+def test_copper_against_a_hole_without_copper_and_holes_against_each_other(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, npth(0, 0)), fp("B", "F", 30.6, 30, _pad(0, 0, 1, 1, "B")))
+    assert "pad_clearance" in _types(path)
+    path = board(tmp_path / "h.kicad_pcb", fp("A", "F", 30, 30, npth(0, 0)), fp("B", "F", 31.2, 30, npth(0, 0)))
+    assert "hole_to_hole" in _types(path)
+
+
+def test_a_footprint_zone_is_named(tmp_path):
+    zone = ('(zone (net "") (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes) '
+            '(polygon (pts (xy 30 30) (xy 32 30) (xy 32 32))))')
+    out = _tool("pcb_check_placement")(board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, zone)))
+    assert out["status"] == "incomplete" and "zone" in out["reason"], out
