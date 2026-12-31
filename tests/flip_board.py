@@ -56,6 +56,8 @@ def board(path: Path, *footprints: str, copper: int = 4, user: tuple[str, ...] =
 
     write_layer.save_pcb(PCB.create(width=200.0, height=200.0), path)
     root = write_layer.load(path)
+    # no outline: these tests are about the flip, and footprints without courtyard or pad cannot be proven on a board (issue 862)
+    root.children = [c for c in root.children if c.is_atom or c.name != "gr_line"]
     index = next(i for i, c in enumerate(root.children) if not c.is_atom and c.name == "layers")
     root.children[index] = write_layer.parse_string(layer_table(copper, user))
     write_layer.set_number(next(c for c in root.children if not c.is_atom and c.name == "version"), 0, version)

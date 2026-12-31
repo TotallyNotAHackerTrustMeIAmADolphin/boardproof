@@ -46,6 +46,11 @@ def board(path: Path, *footprints: str) -> str:
 
     write_layer.save_pcb(PCB.create(width=100.0, height=100.0), path)
     root = write_layer.load(path)
+    # the outline runs from the page's (0, 0), so that every footprint of these tests stands on the board (issue 862)
+    root.children = [c for c in root.children if c.is_atom or c.name != "gr_line"]
+    root.children.append(write_layer.parse_string(
+        '(gr_rect (start 0 0) (end 200 200) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") '
+        '(uuid "0a000000-0000-4000-8000-0000000000ed"))'))
     for text in footprints:
         root.children.append(write_layer.parse_string(text))
     write_layer.save(root, path)
