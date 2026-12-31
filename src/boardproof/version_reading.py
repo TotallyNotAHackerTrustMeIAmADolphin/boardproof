@@ -52,12 +52,15 @@ def _iu(x: float, y: float) -> Point:
 
 
 def _on_middle(ends: tuple[Point, Point], p: Point) -> bool:
-    """``p`` on the segment within one internal unit (``SCH_LINE::HitTest( p, -1 )``) and at neither end."""
+    """``p`` on the segment within one internal unit (``SCH_LINE::HitTest( p, -1 )``) and at neither end. A wire of no
+    length has no middle."""
     a, b = ends
     if p in ends:
         return False
     dx, dy, px, py = b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]
     length2 = dx * dx + dy * dy
+    if not length2:
+        return False
     cross = px * dy - py * dx
     return 0 <= px * dx + py * dy <= length2 and cross * cross <= length2
 
@@ -353,7 +356,7 @@ def added_places(sheets: list[tuple[Path, SExp]]) -> dict[str, Any]:
     try:
         for path, after in sheets:
             before = {c.point for c in candidates(write_layer.load(path))}
-            found += [{"sheet": path.name, "position": [c.point[0] / IU, c.point[1] / IU], "what": _LIES[c.kind]}
+            found += [{"sheet": str(path), "position": [c.point[0] / IU, c.point[1] / IU], "what": _LIES[c.kind]}
                       for c in candidates(after) if c.point not in before]
     except Exception as exc:  # noqa: BLE001 - a warning that cannot be made is said, the write goes on
         return {ADDED_KEY: {"not_checked": f"whether this call added a point without a junction dot was not checked: {exc}"}}

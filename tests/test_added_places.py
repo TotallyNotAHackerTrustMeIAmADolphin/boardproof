@@ -42,7 +42,9 @@ def _added(out: dict, what: str, position: list = MID) -> None:
     assert out["status"] == "ok", out
     note = out[KEY]
     assert (note["severity"], note["count"]) == ("warning", 1)
-    assert note["places"] == [{"sheet": "demo.kicad_sch", "position": position, "what": what}]
+    (place,) = note["places"]
+    assert (Path(place["sheet"]).name, place["position"], place["what"]) == ("demo.kicad_sch", position, what)
+    assert Path(place["sheet"]).is_absolute()  # two sheet files of one name in two folders stay apart
     assert "add_junctions" in note["advice"] and "check_connectivity" in note["advice"]
 
 
@@ -121,6 +123,42 @@ def test_add_sheet_pins_names_a_sheet_pin_put_on_a_wire(tools, tmp_path):
     out = tools["add_sheet_pins"](str(sch), [{"sheet": "child", "pins": [{"name": "B", "direction": "passive", "side": "left",
                                                                          "offset": 10.16}]}], allow_connectivity_change=True)
     _added(out, PIN, [127.0, 73.66])
+
+
+def test_add_sheet_symbols_names_a_sheet_pin_put_on_a_wire(tools, tmp_path):
+    sch = _sheet(tools, tmp_path, ENDS, [_wire([127, 50.8], [127, 101.6])])
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    out = tools["add_sheet_symbols"](str(sch), [{"file": "child.kicad_sch", "x": 127, "y": 63.5, "height": 20.32,
+                                                "pins": [{"name": "A", "direction": "passive", "offset": 2.54}]}])
+    _added(out, PIN, [127.0, 66.04])
+
+
+def test_add_sheet_pins_compares_the_child_sheets_it_writes_too(tools, tmp_path, monkeypatch):
+    sch = _sheet(tools, tmp_path, ENDS, [])
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "child.kicad_sch", "x": 127, "y": 63.5, "height": 20.32,
+                                                 "pins": [{"name": "A", "direction": "passive"}]}])["status"] == "ok"
+    seen = []
+    monkeypatch.setattr(version_reading, "added_places", lambda sheets: seen.extend(Path(p).name for p, _r in sheets) or {})
+    assert tools["add_sheet_pins"](str(sch), [{"sheet": "child", "pins": [{"name": "B", "direction": "passive"}]}],
+                                   allow_connectivity_change=True)["status"] == "ok"
+    assert seen == ["demo.kicad_sch", "child.kicad_sch"]
+
+
+def test_a_wire_of_no_length_puts_nothing_on_a_wire(tools, tmp_path):
+    sch = _sheet(tools, tmp_path, ENDS, [_wire([152.4, Y], [152.4, Y])])
+    out = tools["add_symbols"](str(sch), [_r("R3", 76.2)])
+    assert out["status"] == "ok" and KEY not in out
+    assert version_reading.candidates(write_layer.load(sch)) == []
+
+
+@pytest.mark.parametrize("ends, beside, too_far", [
+    (((0, 100), (1000, 100)), (500, 101), (500, 102)),
+    (((100, 0), (100, 1000)), (99, 500), (98, 500)),
+])
+def test_the_wire_index_reaches_one_internal_unit_beside_a_straight_wire(ends, beside, too_far):
+    index = version_reading._Index([("wire", ends, "")])
+    assert index.under(beside, "wire") and not index.under(too_far, "wire")
 
 
 def test_delete_junctions_names_the_place_it_uncovers(tools, tmp_path):
