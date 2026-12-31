@@ -134,7 +134,7 @@ def test_a_part_off_the_real_board_inside_the_box_is_found(tmp_path, name):
 def test_a_connector_deep_inside_a_shaped_board_is_listed(tmp_path):
     out = _tool("pcb_validate_proposed_placements")(
         _board(tmp_path, SHAPES["l_shape"][0]), {"J1": [8.0, 9.0, 0.0]})
-    assert ("J1", "edge_connector_placement") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+    assert [(h["type"], h["components"][0]) for h in out["hints"]] == [("edge_connector_placement", "J1")]
 
 
 def test_an_overhang_and_a_near_edge_on_a_shaped_board(tmp_path):

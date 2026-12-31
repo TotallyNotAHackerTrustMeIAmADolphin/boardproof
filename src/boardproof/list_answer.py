@@ -147,7 +147,7 @@ TOOLS: dict[str, Table] = {
             _fixed("silk_over_pads.findings", "silk_over_pad", "warning", "footprint layer item pad_footprint pad " + _WHICH),
             _fixed("silk_over_pads.possible", "silk_may_cover_pad", "info", "footprint layer item pad_footprint pad " + _WHICH),
             Missed("silk_over_pads.not_checked", _SILK_NOT_CHECKED, "reason"),
-            Missed("not_read", why=_ITEM), Plain("hints", _ITEM), Plain("kicad_ignores", _ITEM),
+            Missed("not_read", why=_ITEM), Plain("kicad_ignores", _ITEM),
             _NOT_APPLIED, Plain("groups", _GROUPS, listed=False),
         ),
     ),
@@ -199,7 +199,7 @@ TOOLS: dict[str, Table] = {
     ),
     "pcb_check_placement": Table(
         lists=(_by_severity("violations"), _by_severity("rule_dependent"), _NOT_APPLIED, Plain("groups", _GROUPS, listed=False),
-               Missed("not_read", why=_ITEM), Plain("hints", _ITEM), Plain("kicad_ignores", _ITEM)),
+               Missed("not_read", why=_ITEM), Plain("hints", "type severity description components"), Plain("kicad_ignores", _ITEM)),
         optional=("design_rules.effective_rules",),
     ),
     "find_default_class_power_nets": Table(

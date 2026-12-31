@@ -435,12 +435,12 @@ note = "Issue 857: the same write as before through an open handle, which write_
 
 # Mutation paths, named properties (ticket 07: placement.py, 6 lines).
 [[convenience_read]]
-file = "placement_edge.py"
-function = "conflicts"
+file = "toolsets/verification.py"
+function = "_origin"
 kind = "board_origin"
 count = 1
 path = "advisory"
-note = "Issue 838: the offset of kicad_tools' own footprint frame, used to move the raw-read board area into it; tests/test_edge_not_checked.py places parts against outlines away from the page origin."
+note = "Issue 893: only where the raw outline gives no proven origin (frame says so): the frame the locations and proposed positions of these tools have always been in. Every shape is read raw, in page coordinates; tests/test_edge_not_checked.py places parts against outlines away from the page origin."
 
 [[convenience_read]]
 file = "board_routing_view.py"

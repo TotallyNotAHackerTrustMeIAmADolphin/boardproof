@@ -10,6 +10,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
+from boardproof import placement_edge
 from boardproof.manufacturing_profiles.board_rules import read_board_design_rules
 from boardproof.toolsets import verification
 
@@ -104,16 +105,14 @@ def test_layer_limited_rule_is_named_and_not_board_wide() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["pcb_check_collisions", "pcb_check_placement", "pcb_validate_proposed_placements"])
 async def test_every_resolved_limit_reaches_the_checker(mcp, kicad_demo, monkeypatch, tool) -> None:
-    from kicad_tools.placement import PlacementAnalyzer
-
     seen: list = []
-    real = PlacementAnalyzer._find_conflicts_internal
+    real = placement_edge.conflicts
 
-    def spy(self, rules):
+    def spy(root, rules, origin, **kwargs):
         seen.append(rules)
-        return real(self, rules)
+        return real(root, rules, origin, **kwargs)
 
-    monkeypatch.setattr(PlacementAnalyzer, "_find_conflicts_internal", spy)
+    monkeypatch.setattr(placement_edge, "conflicts", spy)
     pcb = kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
     validate = tool == "pcb_validate_proposed_placements"
     extra = {"placements": {}} if validate else {"edge_clearance_mm": 0.123}

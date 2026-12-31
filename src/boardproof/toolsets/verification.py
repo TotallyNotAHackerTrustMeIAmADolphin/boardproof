@@ -97,7 +97,7 @@ def _kicad_ignores(path: Path) -> dict:
         data = muted_checks._project_json(path.with_suffix(".kicad_pro"))
         severities = muted_checks._section(data, "board", "design_settings", "rule_severities")
     except Exception as exc:  # noqa: BLE001 - unknown, never assumed
-        return {"kicad_ignores": None, "kicad_ignores_note": f"the .kicad_pro could not be read: {exc}"}
+        return {"kicad_ignores": [], "kicad_ignores_note": f"the .kicad_pro could not be read: {exc}"}
     return {"kicad_ignores": [k for k in _KICAD_RULES if severities.get(k) == "ignore"]}
 
 
@@ -105,16 +105,15 @@ def _verdict(doubt: str | None, unread: list[str], result: dict, full: bool = Tr
     """``result`` as it is where everything was checked; else incomplete, with the reasons (issues 838, 893). A verdict
     field (``passed``, ``is_valid``) stays false where the checks found something, null where they did not. ``unread``:
     what the pair rules could not prove; ``parts``: the parts of the answer that are not complete."""
+    out = {**result, "not_read_count": len(unread), "not_read": unread[: None if full else FINDINGS_CAP]}
     if doubt is None and not unread and not parts:
-        return result
+        return out
     reasons = []
-    out = {**result, "status": "incomplete"}
+    out["status"] = "incomplete"
     if doubt is not None:
         out["not_checked"] = [t.value for t in placement_edge.EDGE_TYPES]
         reasons.append(f"the board edge was not checked: {doubt}")
     if unread:
-        out["not_read_count"] = len(unread)
-        out["not_read"] = unread[: None if full else FINDINGS_CAP]
         reasons.append(f"{len(unread)} item(s) could not be checked, named in not_read, the first: {unread[0]}")
     if parts:
         reasons.append(f"not complete: {', '.join(parts)} (each says why)")
@@ -122,6 +121,12 @@ def _verdict(doubt: str | None, unread: list[str], result: dict, full: bool = Tr
         out.update({k: None if result[k] else False for k in ("passed", "is_valid") if k in result})
     out["reason"] = ". ".join(reasons) + ". The results of the other checks stand."
     return out
+
+
+def _origin(board: Any, root: Any) -> tuple:
+    """The page point of board-local (0, 0): the raw outline's where it is proven (``frame`` then says so), else the
+    loaded board's, the frame these tools have always answered in."""
+    return tuple(board_frame.fields(root, board_frame.LOCATION)["origin_mm"] or board.board_origin)
 
 
 def _conflicts(board: Any, root: Any, resolved: dict) -> tuple[list, list, str | None, list[str]]:
@@ -136,11 +141,11 @@ def _conflicts(board: Any, root: Any, resolved: dict) -> tuple[list, list, str |
         named.which = which
         return named
 
-    origin = board_frame.fields(root, board_frame.LOCATION)["origin_mm"] or board.board_origin
+    origin = _origin(board, root)
     found, doubt, unread = placement_edge.conflicts(root, DesignRules(
         min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
         min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]),
-        tuple(origin), courtyard_gap=resolved["courtyard_gap_mm"], hole_clearance=resolved["hole_clearance_mm"],
+        origin, courtyard_gap=resolved["courtyard_gap_mm"], hole_clearance=resolved["hole_clearance_mm"],
         name_of=name_of)
     hint = [c for c in found if c.severity == ConflictSeverity.INFO]
     return [c for c in found if c.severity != ConflictSeverity.INFO], hint, doubt, unread
@@ -1087,13 +1092,15 @@ def build(mcp: MCPServer) -> list[str]:
         mask openings of footprint pads (KiCad's `silk_over_copper`) at the
         same clearance, not counted in `collision_count`. `findings` are silk
         shapes on a pad of known outline. `possible` are pairs that are not
-        proven (status `partial`): a silk text is known only as a box larger
-        than its glyphs, so a pad the box reaches may or may not be covered.
+        proven (`over_approximated: true`): a silk text is known only as a box
+        larger than its glyphs, so a pad the box reaches may or may not be
+        covered. An item that cannot be read is in `not_checked` (status
+        `partial`).
         Vias, drawings on mask layers and board-level silk are not measured.
 
-        Where a part (`silk_overlaps`, `silk_edge`, `silk_over_pads`,
-        `copper_edge`) is not `complete`, the answer's `status` is
-        `incomplete` and `reason` names it.
+        `status` is `incomplete`, with the part named in `reason`, as soon as
+        one of the parts (`silk_overlaps`, `silk_edge`, `silk_over_pads`,
+        `copper_edge`) reports partial or incomplete.
 
         `silk_overlaps` is a pre-check of silk against silk between two
         different footprints (KiCad's `silk_overlap`), read from the raw
@@ -1276,7 +1283,7 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
-            origin = board_frame.fields(board._sexp, board_frame.LOCATION)["origin_mm"] or board.board_origin
+            origin = _origin(board, board._sexp)
             posed = placement_anchor.posed_tree(path, {  # this tree is only checked
                 ref: (x + origin[0], y + origin[1], rotation) for ref, (x, y, rotation) in placements.items()})
             conflicts, hints, doubt, unread = _conflicts(board, posed, resolved)

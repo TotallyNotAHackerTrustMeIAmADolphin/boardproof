@@ -96,7 +96,9 @@ def _checked(name: str, *args: Any) -> Callable[[Any, Path], str]:
         assert result["status"] == "incomplete" and "rules_applied" not in result
         assert "could not complete" not in result["reason"]  # the project is at fault, not the check
         own = tools(name)(str(pcb), *args, use_board_rules=False)  # the way out the reason names
-        assert "use_board_rules=false" in result["reason"] and own["status"] == "complete" and own["rules_applied"]
+        silk = {"silk_overlaps", "silk_edge"} & own.keys()  # a part that is not complete leaves the whole answer so (issue 893)
+        assert "use_board_rules=false" in result["reason"] and own["status"] == ("incomplete" if silk else "complete")
+        assert own["rules_applied"]
         for part in {"silk_overlaps", "silk_edge"} & own.keys():  # their limit has no argument
             assert own[part]["status"] == "incomplete" and "clearance_source" not in own[part], part
         return result["reason"]

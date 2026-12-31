@@ -182,5 +182,5 @@ def test_a_justified_text_over_a_pad_is_possible_not_proven(tmp_path):
     text = ('(fp_text user "X" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)) (justify left)))')
     path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, text), fp("B", "F", 31, 30, _pad(0, 0, 1, 1)))
     out = _tool("pcb_check_collisions")(path)["silk_over_pads"]
-    assert out["status"] == "partial" and ("A", "B") in {(f["footprint"], f["pad_footprint"]) for f in out["possible"]}
+    assert out["status"] == "complete" and ("A", "B") in {(f["footprint"], f["pad_footprint"]) for f in out["possible"]}
     assert ("A", "B") not in {(f["footprint"], f["pad_footprint"]) for f in out["findings"]}

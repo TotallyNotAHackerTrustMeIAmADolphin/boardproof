@@ -91,7 +91,7 @@ def _hole(pad: Any, node: Any) -> Piece | None:
     """The drilled hole of a pad on the page: a disc, or the line a slot is milled along."""
     if pad.kind not in ("thru_hole", "np_thru_hole"):
         return None
-    drill = node.find("drill")
+    drill = raw_geometry.child(node, "drill")
     atoms = raw_geometry.drill_atoms(drill)
     sizes = [raw_geometry.num(v, "drill") for v in atoms if v != "oval"][:2]
     if not sizes:
@@ -148,7 +148,7 @@ def read(root: Any, margin: float, name_of: Callable[[Any, str], str]) -> tuple[
     for node, geo in zip(nodes, raw_geometry.read_footprints(root), strict=True):
         name = name_of(node, geo.reference)
         who = f"footprint {geo.reference or '?'}"
-        layer = node.find("layer")
+        layer = raw_geometry.child(node, "layer")
         if layer is None or layer.values[:1] not in (["F.Cu"], ["B.Cu"]):
             unread.append(f"{who}: its side cannot be read from its (layer)")
         pads = []
@@ -335,7 +335,7 @@ def _copper_drawings(feet: list[Foot], clearance: float) -> list[str]:
             if node.is_atom or not (node.name.startswith("fp_") or node.name in ("property", "zone")):
                 continue
             if node.name == "zone":
-                if node.find("keepout") is None:
+                if raw_geometry.child(node, "keepout") is None:
                     unread.append(f"footprint {foot.geo.reference}: its zone is not measured")
                 continue
             layer = node_layer(node)
@@ -384,8 +384,8 @@ def _tight(fp: Any, shape: dict) -> dict:
 def silk_over_pads(root: Any, clearance_mm: float) -> dict:
     """Footprint silk that covers a solder-mask opening of a pad, or comes closer than ``clearance_mm``. ``findings`` are
     silk shapes on pads with a known outline; ``possible`` are pairs not proven, because a text is known only as a box
-    larger than its glyphs or a pad outline only as a box. ``status`` is complete, partial (``possible`` or
-    ``not_checked`` hold something) or incomplete."""
+    larger than its glyphs or a pad outline only as a box (as ``silk_overlaps`` lists its text pairs, marked
+    ``over_approximated``). ``status`` is complete, partial (``not_checked`` holds something) or incomplete."""
     try:
         shapes, not_checked = silk_overlap._read(root)
         setup = root.find_child("setup")
@@ -437,6 +437,6 @@ def silk_over_pads(root: Any, clearance_mm: float) -> dict:
     listed = sorted(findings.values(), key=lambda f: (f["pad_footprint"], f["pad"], f["footprint"], str(f["item"])))
     sure = [f for f in listed if not f["over_approximated"]]
     possible = [f for f in listed if f["over_approximated"]]
-    return {"status": "partial" if not_checked or possible else "complete", "clearance_mm": clearance_mm,
+    return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
             "finding_count": len(sure), "findings": sure, "possible_count": len(possible), "possible": possible,
             "not_checked": not_checked}
