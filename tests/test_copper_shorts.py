@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import copper_shorts, kicad_cli
+from boardproof import copper_shorts, kicad_cli, write_layer
 from tests.test_track_jogs import arc, board, seg, via
 
 RUNG1 = Path(__file__).resolve().parent / "fixtures" / "uw" / "r1krt" / "out" / "rung1_usbc_attiny1616.kicad_pcb"  # routed
@@ -226,7 +226,7 @@ def _project(pcb: Path, classes: dict | None = None, patterns: dict | None = Non
     data["net_settings"]["netclass_patterns"] = [{"netclass": c, "pattern": p} for p, c in (patterns or {}).items()]
     if min_clearance is not None:
         data["board"]["design_settings"]["rules"]["min_clearance"] = min_clearance
-    pro.write_text(json.dumps(data))
+    write_layer.save_project(data, pro)
 
 
 def _kinds(report: dict) -> list[tuple[str, float]]:
