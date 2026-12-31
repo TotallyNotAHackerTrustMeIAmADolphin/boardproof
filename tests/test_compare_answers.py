@@ -22,20 +22,31 @@ def test_only_what_both_old_runs_give_alike_counts() -> None:
 
 
 def test_same_is_said_only_for_three_identical_texts(tmp_path: Path, monkeypatch, capsys) -> None:
-    given = {"a": ("1", "1", "1"), "b": (None, None, "1"), "c": ("1", "1", "2"), "d": ('{"a": 1}', '{"b": 1}', '{"zz": 9}')}
+    given = {"a": ("1", "1", "1"), "b": (None, None, "1"), "c": ("1", "1", "2"), "d": ('{"a": 1}', '{"b": 1}', '{"zz": 9}'),
+             "e": ("1", "1", "1")}
 
-    def run(_side, label, job, _boards, args, _code) -> None:
+    def run(_side, label, job, _boards, args, _code) -> bool:
         text = given[job[0]][("old1", "old2", "new").index(label)]
         if text is not None:
             (args.work / label / f"{job[0]}__{job[1]}.json").write_text(text, encoding="utf-8")
+        return job[0] == "e"
 
     monkeypatch.setattr(compare, "_run", run)
-    monkeypatch.setattr(compare, "_identity", lambda _side: {"boardproof": "p", "commit": "c"})
+    code_of = {"boardproof": "p", "commit": "c", "uncommitted": False}
+    monkeypatch.setattr(compare, "_identity", lambda _side: dict(code_of))
     monkeypatch.setattr(compare, "_demo_boards", lambda: dict.fromkeys(given))
-    for boards, code in (("a", 0), ("a,b", 2), ("a,d", 2), ("a,b,c,d", 1)):
+    for boards, code in (("a", 0), ("a,b", 2), ("a,d", 2), ("a,b,c,d", 1), ("e", 2)):
         assert compare.main([".", ".", str(tmp_path / boards), "--boards", boards, "--answers", "pads"]) == code
     out = capsys.readouterr().out
     assert "NOT COMPARED" in out and "UNSTABLE" in out
+    for codes in ([code_of, code_of, {**code_of, "commit": "d"}, code_of], [{**code_of, "uncommitted": True}] * 2):
+        seen = iter(codes)  # the new side committed during the run; then a side with uncommitted changes
+        monkeypatch.setattr(compare, "_identity", lambda _side, seen=seen: dict(next(seen)))
+        try:
+            assert compare.main([".", ".", str(tmp_path / str(len(codes))), "--boards", "a", "--answers", "pads"]) == 2
+        except SystemExit as refused:
+            assert refused.code == 2
+    monkeypatch.setattr(compare, "_identity", lambda _side: dict(code_of))
     monkeypatch.setattr(compare, "_demo_boards", dict)
     with pytest.raises(SystemExit):
         compare.main([".", ".", str(tmp_path / "none"), "--answers", "pads"])
@@ -49,8 +60,10 @@ def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) 
     package = side / "src" / "boardproof" / "__init__.py"
     package.write_text("", encoding="utf-8")
     compare._git(side, "init", "-q")
-    with pytest.raises(SystemExit, match="uncommitted"):
-        compare._identity(side)
+    compare._git(side, "add", "src")
+    compare._git(side, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t")
+    package.write_text("x = 1", encoding="utf-8")
+    assert compare._identity(side)["uncommitted"] is True
     compare._git(side, "add", "src")
     compare._git(side, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t")
     code = compare._identity(side)

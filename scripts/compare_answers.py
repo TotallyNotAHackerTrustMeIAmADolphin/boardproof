@@ -8,7 +8,9 @@ the ``boardproof`` it imported and that checkout's commit, and counts only when 
 are only read; every run works on a fresh copy.
 
 Exit code: 0 every board and answer compared and the same; 1 the new side failed, or differs where both old runs agree;
-2 anything else: refused, a run that did not finish or ran other code, or old runs that differ (the places are named).
+2 anything else: refused, a run that did not finish, a commit or ``src`` that changed during the run, or old runs that
+differ (the places are named). An answer that names a list file (a cut ``collisions`` answer) holds that file's random
+name, so it ends at 2: no fault; the file's content is compared as ``list_file``.
 """
 
 from __future__ import annotations
@@ -161,15 +163,14 @@ def _git(checkout: Path, *args: str) -> str:
 
 
 def _identity(checkout: Path) -> dict:
-    """The code of a checkout: its ``boardproof`` and commit. Refused unless the commit says what ``src`` holds."""
+    """The code of a checkout: its ``boardproof``, commit and whether ``src`` has uncommitted changes."""
     package = checkout / "src" / "boardproof" / "__init__.py"
     if not package.is_file():
         raise SystemExit(f"{checkout} holds no src/boardproof")
     if Path(_git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
         raise SystemExit(f"{checkout} is not the top of its git checkout")
-    if _git(checkout, "status", "--porcelain", "--untracked-files=all", "--", "src"):
-        raise SystemExit(f"{checkout} has uncommitted changes under src: its commit would not name the code")
-    return {"boardproof": str(package), "commit": _git(checkout, "rev-parse", "HEAD")}
+    changed = bool(_git(checkout, "status", "--porcelain", "--untracked-files=all", "--", "src"))
+    return {"boardproof": str(package), "commit": _git(checkout, "rev-parse", "HEAD"), "uncommitted": changed}
 
 
 def _worker(name: str, board: str, out: str, out_dir: str, without_largest: str) -> None:
@@ -178,6 +179,9 @@ def _worker(name: str, board: str, out: str, out_dir: str, without_largest: str)
     ran = _identity(Path(boardproof.__file__).resolve().parents[2])
     Path(out).with_suffix(".ran").write_text(json.dumps(ran), encoding="utf-8")
     value = _answer(name, Path(board), Path(out_dir), int(without_largest))
+    named = value.get("full_lists") if isinstance(value, dict) else None
+    if isinstance(named, dict) and "path" in named:  # the list file's content is part of the answer
+        value = {**value, "list_file": json.loads(Path(named["path"]).read_text(encoding="utf-8"))}
     text = json.dumps(value, indent=1, default=repr)
     Path(out).write_text(re.sub(r'("revision_token": ")[^"]+"', r'\1TOKEN"', text), encoding="utf-8")  # a token is random
 
@@ -190,7 +194,8 @@ def _demo_boards() -> dict[str, Path]:
     return {p.stem.replace(" ", "_"): p for p in sorted(Path(demos).rglob("*.kicad_pcb"), key=lambda p: p.stat().st_size)}
 
 
-def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argparse.Namespace, code: dict) -> None:
+def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argparse.Namespace, code: dict) -> bool:
+    """Whether the run used another code than ``code``."""
     board, name = job
     out = args.work / label / f"{board}__{name}.json"
     place = args.work / "run" / f"{board}__{name}"  # the same path on every side: answers name their files
@@ -200,13 +205,14 @@ def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argpa
     target = place / "board" / boards[board].name if board else place
     command = [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(target), str(out), str(place / "out"), str(args.without_largest)]
     try:
-        done = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(side / "src")}, cwd=args.work, capture_output=True,
+        done = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(side / "src"), "BOARDPROOF_ANSWER_DIR": str(place / "lists")}, cwd=args.work, capture_output=True,
                               text=True, timeout=args.timeout, check=False)
         problem = "" if done.returncode == 0 else f"exit code {done.returncode}: {done.stderr[-600:]}"
     except subprocess.TimeoutExpired:
         problem = f"not finished in {args.timeout:g} s"
     record = out.with_suffix(".ran")
     ran = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+    other = ran is not None and ran != code
     if not problem and ran != code:
         problem = f"ran other code than its side's: {ran}"
     if problem:
@@ -214,6 +220,7 @@ def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argpa
         out.with_suffix(".failed").write_text(problem, encoding="utf-8")
     shutil.rmtree(place, ignore_errors=True)
     print(f"{label}\t{board or '-'}\t{name}\t{problem.splitlines()[0] if problem else 'ran'}", flush=True)
+    return other
 
 
 def differences(one: object, two: object, new: object, at: str = "$") -> tuple[list[str], list[str]]:
@@ -261,14 +268,17 @@ def main(argv: list[str]) -> int:
         parser.error("no demo board or nothing to compare")
     codes = {"old": _identity(args.old), "new": _identity(args.new)}
     for side, code in codes.items():
-        print(f"{side}: {code['boardproof']} at {code['commit']}")
+        print(f"{side}: {code['boardproof']} at {code['commit']}, uncommitted changes under src: {code['uncommitted']}")
+    if dirty := [side for side, code in codes.items() if code["uncommitted"]]:
+        parser.error(f"uncommitted changes under src on the {' and '.join(dirty)} side: its commit would not name the code")
     if args.work.exists() and any(args.work.iterdir()):
         parser.error("WORK must be new or empty: an answer of an earlier run must not be compared")
+    changed = False
     for label, side in (("old1", args.old), ("old2", args.old), ("new", args.new)):
         (args.work / label).mkdir(parents=True)
         with ThreadPoolExecutor(args.jobs) as pool:
             code = codes[label.rstrip("12")]
-            list(pool.map(lambda job, side=side, label=label, code=code: _run(side, label, job, boards, args, code), jobs))
+            changed |= any(list(pool.map(lambda job, side=side, label=label, code=code: _run(side, label, job, boards, args, code), jobs)))
 
     worst, count = 0, Counter()
     for board, name in jobs:
@@ -293,6 +303,9 @@ def main(argv: list[str]) -> int:
         worst = 1 if 1 in (worst, code) else max(worst, code)
     part = f" (redundant and jogs without the {args.without_largest} largest nets)" if args.without_largest else ""
     print(f"{len(jobs)} answers{part}: {dict(count)}")
+    if changed or codes != {"old": _identity(args.old), "new": _identity(args.new)}:
+        print("A CHECKOUT CHANGED DURING THE RUN: nothing here counts")
+        return 2
     return worst
 
 
