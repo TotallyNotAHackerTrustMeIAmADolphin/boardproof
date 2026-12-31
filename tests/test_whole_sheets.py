@@ -260,7 +260,7 @@ NO_SCHEMATIC_RUN = {
     "create_minimal_project", "expand_kicad_vars", "generators", "get_bom_formatter", "get_pnp_formatter",
     "parse_file", "parse_json_report", "parse_string", "project_file",
     # issue 838, the placement checks on a loaded board: kicad_tools.placement and optim.edge_placement
-    "Conflict", "ConflictSeverity", "ConflictType", "DRCViolation", "PlacementAnalyzer", "PlacementCollision", "Point",
+    "Conflict", "ConflictSeverity", "ConflictType", "DRCViolation", "PlacementCollision", "Point", "Rectangle",
     "_is_connector",
     # issue 875, the imports of kicad_cli.py: it replaces how these modules find kicad-cli and the library folders, and
     # calls none of their functions. ``runner`` builds sch commands of its own: the next-but-one test keeps them unused.
