@@ -357,7 +357,7 @@ def _scenario(tmp_path: Path, tools) -> Path:
 
 def test_real_run_groups_what_kicad_reports_and_keeps_the_list(real_tools, tmp_path):
     root = _scenario(tmp_path, real_tools)
-    out = real_tools["sch_run_erc"](str(root))
+    out = real_tools["sch_run_erc"](str(root), detail=True)
     assert out["status"] == "complete"
     violations = out["violations"]
     g = out["grouping"]
