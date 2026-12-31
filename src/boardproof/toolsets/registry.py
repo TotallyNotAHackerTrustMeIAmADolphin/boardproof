@@ -33,6 +33,20 @@ def startup_names() -> list[str]:
     return list(dict.fromkeys(n.encode("utf-8", "replace").decode("utf-8") for n in names if n))
 
 
+def how_to_look(loaded: list[str]) -> dict:
+    """One line for the ``load_toolset`` answer of the sets that change a project: where the pictures and
+    the comparisons of before and after are (issue 863: agents wrote their own)."""
+    sch, pcb = "schematic" in loaded, bool({"placement", "routing"} & set(loaded))
+    if not (sch or pcb):
+        return {}
+    pictures = (["render_schematic_diagnostic", "render_region"] if sch else []) + (
+        ["render_board_region", "render_board_routing"] if pcb else [])
+    compare = (["diff_schematic (symbols and nets only)"] if sch else []) + (
+        ["compare_board_revisions (copper, not footprint moves; load_toolset verification)"] if pcb else [])
+    window = " Window: query_board_window." if "routing" in loaded else ""  # the set that has it
+    return {"look": f"Pictures: load_toolset diagnostics ({', '.join(pictures)}). Before/after: {', '.join(compare)}.{window}"}
+
+
 @dataclass
 class _Toolset:
     name: str
