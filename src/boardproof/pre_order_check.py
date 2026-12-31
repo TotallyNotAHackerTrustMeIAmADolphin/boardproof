@@ -6,6 +6,7 @@ It calls the existing checks and has no second version of any of them:
 * ``schematic_check``: ``check_project`` (connectivity and KiCad's ERC of the whole sheet tree; issue 782).
 * ``vias_in_pads``: ``pad_vias.check_vias_in_pads`` with the manufacturer profile.
 * ``bom_fields``: ``bom_lcsc.check_bom`` plus the export's list of parts without any part number.
+* ``fab_limits``: ``manufacturing_profiles.fab_measure`` (board size, drills, via holes, mask bridge, via kinds).
 * ``silkscreen_minimums``: ``silk_minimums.below_minimums`` with the manufacturer profile's figures.
 * ``decoupling_distance``: ``decoupling_check.check_decoupling_placement``.
 * ``copper_to_edge``: ``copper_edge.find_copper_outside_edge``, the ``copper_edge_clearance`` findings of the
@@ -49,6 +50,7 @@ from boardproof import (
     bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
+from boardproof.manufacturing_profiles import fab_measure
 from boardproof.manufacturing_profiles.compare import CopperWeight, compare_to_profile, copper_weight
 from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof import output_detail
@@ -56,7 +58,7 @@ from boardproof.output_detail import listing
 from boardproof.owner_report import Said
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
-ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
+ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge", "fab_limits",
          "revision_marking", "order_files", "order_files_match")
 MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
@@ -65,10 +67,9 @@ NOT_RUN = "not yet: the check did not run"
 NOT_CHECKED = (
     Said("the board's other rules against the fab's limits: pcb_check_manufacturability",
          owner="the board's other rules against the fab's limits"),
-    Said("against the fab's limits, by no check: board size, the drill of non-plated holes, the largest plated drill, via hole-to-hole "
-         "distance, solder mask bridge, blind and micro vias",
-         owner="whether the fab can make the board's size, its holes without copper, its largest holes, the distance between vias, the thin "
-               "strips of solder mask, and vias that do not go through the whole board"),
+    Said("against the fab's limits, by no check: the distance of solder mask openings to tracks, narrow places of the mask inside one "
+         "opening, slots and pad sizes",
+         owner="whether the fab can make the gaps between solder mask openings and tracks, the slots and the smallest pads"),
     Said("silkscreen line widths; revisions drawn as graphics or off the board",
          owner="the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline"),
     Said("copper to a V-cut edge (the milled-edge figure is used)",
@@ -602,7 +603,7 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         parts.append(("incomplete", Said("the verify_board run is missing or has incomplete_reasons: that it lists no copper_edge_clearance finding shows nothing", owner="the main board check is missing or not complete, so that it found no copper at the edge shows nothing",
                                          kind=owner_report.NOT_KNOWN if only_unpinned else None)))
     layers, copper, config = choice()
-    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board)
+    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board, measure=False)
     close: list[dict] = []
     row = next((f for f in compared.get("findings") or [] if f["rule"] == "edge_clearance_mm"), None)
     rule = {k: row[k] for k in ("verdict", "board_value_mm", "board_value_source", "fab_floor_mm", "fab_floor_source")} if row else None
@@ -649,6 +650,27 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
                                         f"{rule['fab_floor_mm']} mm: their exact outline is not measured", where=_copper_places(unsure))))
     return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail),
                    **listing("copper_near_edge", [{k: v for k, v in row.items() if k != "physical"} for row in close], detail))
+
+
+def _fab_limits(pcb: Path, manufacturer: str, choice: Callable[[], tuple], board: Any = None) -> dict[str, Any]:
+    """The fab's limits that no board rule stands for, measured on the board (issue 864). A limit the fab does not publish
+    is named as not known. A thin mask strip is a small point: a fab leaves it out and makes the board."""
+    layers, copper, config = choice()
+    rules = get_profile(manufacturer).get_rules(layers, copper, config)
+    measured = fab_measure.measure(pcb, write_layer.load(pcb) if board is None else board, rules)
+    parts: list[tuple[str, str]] = []
+    for check, (verdict, detail) in measured.items():
+        words = owner_report.CHECK_WORDS.get(check, check)
+        if verdict == fab_measure.OUTSIDE and check == "mask_dam":  # a fab leaves such a strip out; it does not refuse the board
+            parts.append(("warnings", Said(f"{words}: {detail}", kind=owner_report.MINOR)))
+        elif verdict == fab_measure.OUTSIDE:
+            parts.append(("findings", Said(f"{words}: {detail}")))
+        elif verdict == fab_measure.UNPUBLISHED:
+            parts.append(("warnings", Said(f"{words}: not checked, as the fab publishes no figure in this profile",
+                                           kind=owner_report.NOT_KNOWN)))
+        elif verdict == fab_measure.NOT_PROVEN:
+            parts.append(("incomplete", Said(f"{words}: {detail}", kind=owner_report.NOT_KNOWN)))
+    return _judged(parts, measured_limits={check: verdict for check, (verdict, _) in measured.items()})
 
 
 # --------------------------------------------------------------------------- the revision
@@ -1364,6 +1386,7 @@ def run_pre_order_check(
                 "silkscreen_minimums": step("silkscreen_minimums", _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board))),
                 "decoupling_distance": step("decoupling_distance", _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board))),
                 "copper_to_edge": step("copper_to_edge", _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board))),
+                "fab_limits": step("fab_limits", _guarded(lambda: _fab_limits(pcb, manufacturer, choice, board))),
                 "revision_marking": step("revision_marking", _guarded(lambda: revision(detail))),
                 "order_files": order_files,
                 "order_files_match": step("order_files_match", _guarded(lambda: _order_files_match(

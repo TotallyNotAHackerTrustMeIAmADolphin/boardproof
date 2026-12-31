@@ -5,6 +5,7 @@ as ``rule_dependent_count``, never as plain collisions, and never dropped."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
@@ -42,7 +43,10 @@ def mcp() -> MCPServer:
 
 async def _call(mcp: MCPServer, name: str, **kwargs) -> dict:
     result = await mcp.call_tool(name, kwargs)
-    return json.loads(result.content[0].text)
+    out = json.loads(result.content[0].text)
+    if "full_lists" in out:  # issue 868: a long answer names the file with the complete one
+        return json.loads(Path(out["full_lists"]["path"]).read_text("utf-8"))
+    return out
 
 
 def _demo(kicad_demo, rules: str | None):

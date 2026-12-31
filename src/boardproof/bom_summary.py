@@ -39,7 +39,7 @@ def _without_rule_texts(complete: dict) -> dict:
     return {**data, "rules": "in the tool's description"}
 
 
-class _Filled:
+class Filled:
     """The answer while it is filled: an item is added whole, and taken back when the answer would be over BUDGET."""
 
     def __init__(self, answer: dict) -> None:
@@ -111,7 +111,7 @@ def _short(complete: dict, full_lists: dict) -> dict:
     out["data"] = _without_rule_texts(complete)
     out.update(kept)
 
-    filled = _Filled(out)
+    filled = Filled(out)
     error_kinds = [(row, who) for row, who in kinds if row["severity"] == "error"]
     filled.references(error_kinds)
     for (code, message), who in errors:

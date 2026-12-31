@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import fab_measure
 from .board_rules import BUILTIN_DEFAULTS, _dru_canonical, read_board_design_rules
 from .models import CANONICAL_FROM_FAB_FIELD
 from .models import UnsupportedConfigurationError
@@ -53,6 +54,8 @@ VERDICTS: dict[str, str] = {
         "could not be measured from its raw tokens, so whether the board is below the floor is "
         "unknown - an unverified gap, not a pass"
     ),
+    "outside_fab_limits": "measured on the board: beyond what the fab publishes (see measured_findings)",
+    "not_proven": "measured on the board: something could not be read or judged, so it is unknown - not a pass",
     "not_published_by_fab": (
         "the fab does not publish this number on the cited source page, so no floor "
         "exists to compare against"
@@ -449,6 +452,22 @@ def _has_figures(profile: Any, layer_count: int | None, weight: float) -> bool:
     return True
 
 
+def heavier_than_named(thick: float, named_oz: float) -> bool:
+    """Whether a stated copper thickness is more than copper of ``named_oz``: a rule set may name the base copper, which is
+    plated to a stated 1 oz. One reading for the manufacturability check and the Eurocircuits class (issue 864)."""
+    return _side(thick)[0] > max(named_oz, 1.0)
+
+
+def check_config_layers(root: Any, manufacturer: str, config_id: str) -> None:
+    """Raise for a ``config_id`` that is not for as many copper layers as the board has: the figures of more layers are
+    looser (issue 864)."""
+    from boardproof import raw_geometry
+
+    profile = get_profile(manufacturer)
+    if config_id in profile.configs and (layers := raw_geometry.board_copper_layers(root)):  # an unknown id is refused where used
+        profile.get_rules(len(layers), None, config_id)
+
+
 def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: float | None,
                   config_id: str | None) -> tuple[float | None, str]:
     """``(weight, basis)``: the copper weight the fab's figures are taken for, and in words what the board states and what was
@@ -457,6 +476,7 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
     returned as it is."""
     stated = stated_copper(root)
     if config_id is not None:
+        check_config_layers(root, manufacturer, config_id)
         if stated is None:
             return given, "from config_id"
         heaviest, said = stated
@@ -490,6 +510,30 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
     return used, f"judged with {used:g} oz figures: the board's stackup states {said}{why}"
 
 
+# How each field of FabDesignRules is judged (issue 864). tests/test_manufacturability_limits.py fails for a field
+# that is not here, so a new limit cannot be forgotten. ("board_rule", canonical key of CANONICAL_FROM_FAB_FIELD),
+# ("measured", check of fab_measure), ("not_checked", why), ("not_a_limit", what it is).
+FIELD_JUDGEMENT: dict[str, tuple[str, str]] = {
+    "config_id": ("not_a_limit", "the name of the rule set"),
+    "description": ("not_a_limit", "words"),
+    "field_notes": ("not_a_limit", "the source quotes"),
+    "copper_weight_oz": ("not_a_limit", "which rule set applies (copper_weight)"),
+    **{field: ("board_rule", canonical) for canonical, field in CANONICAL_FROM_FAB_FIELD.items()},
+    "recommended_annular_ring_mm": ("not_a_limit", "advice; min_annular_ring_mm is the limit"),
+    "min_copper_to_vcut_edge_mm": ("not_checked", "the board does not say which edges are V-cut"),
+    "min_solder_mask_to_trace_mm": ("not_checked", "no check measures it"),
+    "min_pad_size_mm": ("not_checked", "no profile states it"),
+    "max_pth_drill_mm": ("measured", "pth_drill_max"),
+    "min_npth_drill_mm": ("measured", "npth_drill"),
+    "min_via_hole_to_hole_mm": ("measured", "via_hole_to_hole"),
+    "min_solder_mask_dam_mm": ("measured", "mask_dam"),
+    "max_board_width_mm": ("measured", "board_size"),
+    "max_board_height_mm": ("measured", "board_size"),
+    "min_board_width_mm": ("measured", "board_size"),
+    "min_board_height_mm": ("measured", "board_size"),
+}
+
+
 def compare_to_profile(
     pcb_path: str | Path,
     manufacturer: str,
@@ -499,6 +543,7 @@ def compare_to_profile(
     config_id: str | None = None,
     *,
     root: Any = None,
+    measure: bool = True,
 ) -> dict:
     """Check one board's effective rules against a fab's capability floor.
 
@@ -512,7 +557,8 @@ def compare_to_profile(
     ``board_rule_zero`` even when the geometry meets the floor: KiCad checks nothing.
     Exception: a 0 ``min_clearance`` with positive net class clearances is not a zero rule
     (``zero_project_rules``), because KiCad checks the net class clearance. ``root``: the raw tree of the
-    board for its placed items, when the caller has read it.
+    board for its placed items, when the caller has read it. ``measure`` False: for a caller that reads one rule row
+    only; the limits measured on the board are then not looked at and ``meets_fab_floor`` is not given.
     """
     profile = get_profile(manufacturer)
     fab_rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
@@ -576,6 +622,21 @@ def compare_to_profile(
             }
         )
 
+    measured: dict[str, tuple[str, str]] = {}
+    if measure and root is None and not Path(pcb_path).exists():  # only a caller with its own board_result gets this far
+        floor_notes.append("no board file at pcb_path: the limits measured on the board were not looked at")
+    elif measure:
+        if root is None and Path(pcb_path).is_file():
+            from boardproof import write_layer
+
+            try:
+                root = write_layer.load(Path(pcb_path))
+            except Exception:  # noqa: BLE001 - every measured row then says the board could not be read
+                root = None
+        measured = fab_measure.measure(Path(pcb_path), root, fab_rules)
+    outside = [name for name, (verdict, _) in measured.items() if verdict == fab_measure.OUTSIDE]
+    unproven = [name for name, (verdict, _) in measured.items() if verdict == fab_measure.NOT_PROVEN]
+
     below = [f for f in findings if f["verdict"] == "below_fab_floor"]
     unspecified = [f for f in findings if f["verdict"] in ("board_rule_unspecified", "board_rule_zero", "not_compared")]
     zero = [f for f in findings if f["verdict"] == "board_rule_zero"]
@@ -584,10 +645,10 @@ def compare_to_profile(
 
     # Evidence-gated: only claim "manufacturable" when every comparable rule
     # was actually comparable. Anything unknown downgrades to incomplete.
-    if below:
+    if below or outside:
         manufacturable = False
         status = "complete"
-    elif unspecified or ambiguous or placed_unreadable or board.get("status") != "complete":
+    elif unspecified or ambiguous or placed_unreadable or unproven or not measure or board.get("status") != "complete":
         manufacturable = None
         status = "partial"
     else:
@@ -624,6 +685,11 @@ def compare_to_profile(
         "floor_notes": floor_notes,
         "not_published_by_fab_count": len(unpublished),
         "findings": findings,
+        "measured_limits": {name: verdict for name, (verdict, _) in measured.items()},
+        "measured_findings": [{"check": name, "verdict": verdict, "detail": detail}
+                              for name, (verdict, detail) in measured.items() if verdict in (fab_measure.OUTSIDE, fab_measure.NOT_PROVEN)],
+        "limits_not_checked": [*(f"{field}: {why}" for field, (how, why) in FIELD_JUDGEMENT.items() if how == "not_checked"),
+                               "solder mask: narrow places inside one connected opening; via to pad holes: the pad figure's board rule only"],
         "board_rules_status": board.get("status"),
         "board_rules_warnings": board.get("warnings", []),
     }
@@ -638,6 +704,10 @@ def compare_to_profile(
                 f"{len(unspecified)} rule(s) not declared by the board, declared as 0 (no constraint) or "
                 "without a board rule of the same meaning, so they could not be compared against the fab floor"
             )
+        if unproven:
+            reasons.append(f"not proven on the board: {', '.join(unproven)} (see measured_findings)")
+        if not measure:
+            reasons.append("the limits measured on the board were not looked at")
         if placed_unreadable:
             reasons.append("the board file exists but its placed items could not be read, so tracks and vias were not compared")
         if ambiguous:

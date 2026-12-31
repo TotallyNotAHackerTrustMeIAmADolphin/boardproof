@@ -21,6 +21,8 @@ from kicad_tools.schematic.registry import _default_symbol_paths
 from kicad_tools.sexp import parse_string
 
 from boardproof import board_outline, kicad_cli, pre_order_check, schematic_import, symbol_libs, verify_board, write_layer
+from boardproof.manufacturing_profiles import fab_measure
+from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof.toolsets import manufacturing, placement
 from tests import _kicad11
 
@@ -354,3 +356,14 @@ def test_an_empty_original_can_be_put_back_with_replace_file(tmp_path, original)
     temp.write_bytes(original)
     write_layer.replace_file(temp, path)
     assert path.read_bytes() == original
+
+
+def test_the_measured_fab_limits_say_it_in_the_same_words(tmp_path, monkeypatch):
+    """The two limits that are measured on KiCad's own plot (issue 864)."""
+    pcb = tmp_path / "b.kicad_pcb"
+    write_layer.save_pcb(PCB.create(width=40, height=30, center=False), pcb)  # before KiCad 11 is the one in use
+    monkeypatch.setenv("KICAD_CLI_PATH", str(_kicad11.make(tmp_path / "cli11")))
+    measured = fab_measure.measure(pcb, write_layer.load(pcb), get_profile("jlcpcb").get_rules(2, 1.0, None))
+    for check in ("board_size", "mask_dam"):
+        verdict, detail = measured[check]
+        assert verdict == fab_measure.NOT_PROVEN and detail == kicad_cli.unsupported_in_use()

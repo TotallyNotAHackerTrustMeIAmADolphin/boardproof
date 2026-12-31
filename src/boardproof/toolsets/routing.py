@@ -2090,12 +2090,15 @@ def _krt_manufacturability(
     try:
         from boardproof.manufacturing_profiles import compare_to_profile
         from boardproof.manufacturing_profiles.board_rules import read_board_design_rules
+        from boardproof.manufacturing_profiles.compare import copper_weight
 
+        copper, basis = copper_weight(write_layer.load(trial_pcb), manufacturer, layer_count, None, config_id)
         board_rules = read_board_design_rules(trial_pcb)
         overlay = krt_backend.delivered_rules_overlay(board_rules, router_log)
         result = compare_to_profile(
-            trial_pcb, manufacturer, layer_count, None if config_id else 1.0, board_result=overlay, config_id=config_id
+            trial_pcb, manufacturer, layer_count, copper, board_result=overlay, config_id=config_id
         )
+        result["copper_weight_basis"] = basis
         result["graded"] = (
             "the router's DELIVERED minimums (self-reported) overlaid on the board's own rules -- "
             "not the untouched project file, which would hide every descent"
@@ -3148,8 +3151,11 @@ def build(mcp: MCPServer) -> list[str]:
                 # Same validation as the post-route grade (_krt_manufacturability), before any attempt.
                 from boardproof.manufacturing_profiles.registry import get_design_rules  # noqa: PLC0415
 
+                from boardproof.manufacturing_profiles.compare import copper_weight  # noqa: PLC0415
+
                 try:
-                    get_design_rules(manufacturer, layer_count, None if config_id else 1.0, config_id)
+                    copper, _ = copper_weight(write_layer.load(path), manufacturer, layer_count, None, config_id)
+                    get_design_rules(manufacturer, layer_count, copper, config_id)
                 except Exception as exc:  # noqa: BLE001 - unknown fab or config refuses before routing
                     return _incomplete(f"manufacturer rules not usable, nothing routed: {exc}")
             result = _propose_with_kicad_routing_tools(
