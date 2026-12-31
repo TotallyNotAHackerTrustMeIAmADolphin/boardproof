@@ -1,30 +1,29 @@
 """The standard answer of check_bom_against_lcsc (issue 865): short, with complete counts.
 
 An answer within BUDGET is returned as it is. A longer one first loses the fixed rule texts, which the tool's
-description states; if it then fits, every line stays. A still longer one goes to the file of ``output_detail`` (issue 792), and the
-answer holds the counts, the errors, each further kind of finding once with its references, and the parts not checked
-by reason. The lists keep other names than in the complete answer, so a cut list never poses as one. What does not fit
-is counted where it is left out; ``findings_by_code`` counts every finding whatever is left out."""
+description states; if it then fits, every line stays. A still longer one goes to the file of ``output_detail``
+(issue 792), and no text of the short answer is ever cut. Always there, whole: every field that is no list of lines,
+findings_by_code, one row per kind of finding and per reason why a part was not checked. Then, each item only whole
+and only while it fits: the references of the error kinds, the errors, the references of the other kinds and one
+example message each, the references of the parts not checked. What does not fit is counted under left_out, which
+says how to get it. What is always there may be over LIMIT by itself; the answer then says so."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import drc_summary, output_detail
+from boardproof import output_detail
 
-# The client gets read_from and the like beside this, so it stays well under the 8000 of the ticket.
+# BUDGET leaves room under LIMIT, the ticket's figure, for what the client gets beside this (read_from and the like).
 BUDGET = 7000
+LIMIT = 8000
 _HOW = "call again with detail=true: the complete answer, when it fits one answer or there is no file"
-# Replaced by the short forms below; the fixed rule texts under data are in the tool's description.
+# Replaced by the short forms below.
 _REPLACED = ("lines", "value_findings", "skipped", "data", "parts_not_checked", "error_references", "not_found")
 _RULE_TEXTS = ("package_rules", "name_rules", "value_rules")  # fixed texts, the same in every answer
-# (references kept per entry, characters of a text, entries kept of a list); None keeps all.
-_STEPS = ((None, 600, None), (None, 300, None), (40, 250, None), (15, 200, 40), (8, 160, 20), (3, 120, 10), (1, 100, 5), (0, 80, 0))
-
-
-def _cut(text: str, keep: int) -> str:
-    return text if len(text) <= keep else text[:keep - 6] + " [cut]"
+_SEVERITIES = ("error", "warning", "info")
 
 
 def _groups(rows: list[tuple[tuple[str, ...], str]]) -> list[tuple[tuple[str, ...], list[str]]]:
@@ -35,58 +34,107 @@ def _groups(rows: list[tuple[tuple[str, ...], str]]) -> list[tuple[tuple[str, ..
     return [(key, list(references)) for key, references in found.items()]
 
 
-def _references(references: list[str], keep: int | None) -> dict[str, Any]:
-    shown = references[:keep]
-    left = len(references) - len(shown)
-    return {"references": shown, **({"references_left_out": left} if left else {})}
+def _without_rule_texts(complete: dict) -> dict:
+    data = {k: v for k, v in (complete.get("data") or {}).items() if k not in _RULE_TEXTS}
+    return {**data, "rules": "in the tool's description"}
 
 
-def _entries(entries: list[dict], keep: int | None) -> list[Any]:
-    left = len(entries) - len(entries[:keep])
-    return [*entries[:keep], *([f"and {left} more, not shown"] if left else [])]
+class _Filled:
+    """The answer while it is filled: an item is added whole, and taken back when the answer would be over BUDGET."""
+
+    def __init__(self, answer: dict) -> None:
+        self.answer = answer
+
+    def add(self, apply: Callable[[], None], undo: Callable[[], None]) -> bool:
+        apply()
+        if output_detail.size(self.answer) <= BUDGET:
+            return True
+        undo()
+        return False
+
+    def references(self, rows: list[tuple[dict, list[str]]]) -> None:
+        """One reference of each row in turn, so that no kind takes the room of the others."""
+        at = 0
+        while rows:
+            still = []
+            for row, references in rows:
+                def apply(row: dict = row, value: str = references[at]) -> None:
+                    row.setdefault("references", []).append(value)
+                    self._count(row, -1)
+
+                def undo(row: dict = row) -> None:
+                    row["references"].pop()
+                    if not row["references"]:
+                        del row["references"]
+                    self._count(row, 1)
+
+                if self.add(apply, undo) and at + 1 < len(references):
+                    still.append((row, references))
+            rows, at = still, at + 1
+
+    def _count(self, row: dict, by: int) -> None:
+        row["references_left_out"] = row.get("references_left_out", 0) + by
+        self.answer["left_out"]["references"] += by
+        if not row["references_left_out"]:
+            del row["references_left_out"]
 
 
-def _build(complete: dict, full_lists: dict, step: tuple, error_step: tuple) -> dict:
-    refs, chars, keep = step
-    error_refs, error_chars, error_keep = error_step
+def _short(complete: dict, full_lists: dict) -> dict:
     findings = [(line["reference"], f) for line in complete["lines"] for f in line["findings"]]
     by_code: dict[str, dict[str, int]] = {}
     for _, found in findings:
         kinds = by_code.setdefault(found["severity"], {})
         kinds[found["code"]] = kinds.get(found["code"], 0) + 1
-
-    errors = _groups([((f["code"], f["message"]), ref) for ref, f in findings if f["severity"] == "error"])
-    rest = [(ref, f) for ref, f in findings if f["severity"] != "error"]
     example: dict[str, str] = {}
-    for _, found in rest:
+    for _, found in findings:
         example.setdefault(found["code"], found["message"])
-    order = {"warning": 0, "info": 1}
-    others = sorted(_groups([((f["severity"], f["code"]), ref) for ref, f in rest]), key=lambda g: (order.get(g[0][0], 2), g[0][1]))
+    order = {severity: n for n, severity in enumerate(_SEVERITIES)}
+    kinds_of = sorted(_groups([((f["severity"], f["code"]), ref) for ref, f in findings]),
+                      key=lambda g: (order.get(g[0][0], len(order)), g[0][1]))
+    errors = _groups([((f["code"], f["message"]), ref) for ref, f in findings if f["severity"] == "error"])
     missed = _groups([((row["reason"],), row["reference"]) for row in complete.get("parts_not_checked", [])])
-    not_found = complete.get("not_found", [])
 
+    kinds = [({"severity": severity, "code": code, "parts": len(who), "references_left_out": len(who)}, who)
+             for (severity, code), who in kinds_of]
+    not_checked = [({"reason": reason, "parts": len(who), "references_left_out": len(who)}, who) for (reason,), who in missed]
+    how = (f"the complete answer is in the file {full_lists['path']}" if "path" in full_lists else
+           "no file could be written: call again with detail=true for the whole answer")
     kept = {k: v for k, v in complete.items() if k not in _REPLACED}
     out: dict[str, Any] = {k: kept.pop(k) for k in ("status", "ok", "reason") if k in kept}
-    if "reason" in out:
-        out["reason"] = _cut(out["reason"], chars * 3)
-    out.update({
-        "full_lists": full_lists,
-        "findings_by_code": by_code,
-        "errors": _entries([{"code": code, "message": _cut(message, error_chars), **_references(who, error_refs)}
-                            for (code, message), who in errors], error_keep),
-        "other_findings": _entries([{"severity": severity, "code": code, "parts": len(who), "example": _cut(example[code], chars),
-                                     **_references(who, refs)} for (severity, code), who in others], keep),
-    })
+    out.update({"full_lists": full_lists, "findings_by_code": by_code, "finding_kinds": [row for row, _ in kinds], "errors": []})
     if missed:
-        out["not_checked_by_reason"] = _entries([{"reason": _cut(reason, chars), "parts": len(who), **_references(who, refs)}
-                                                 for (reason,), who in missed], keep)
+        out["not_checked_by_reason"] = [row for row, _ in not_checked]
         out["parts_not_checked_count"] = len(complete["parts_not_checked"])
-    if not_found:
-        out["not_found_count"] = len(not_found)
-        out["not_found_shown"] = _references(not_found, refs)["references"]
-    data = complete.get("data") or {}
-    out["data"] = {k: data[k] for k in ("stage_and_package", "stock", "placed_footprint") if k in data}
-    out.update({k: drc_summary._squeeze(v, keep, chars) for k, v in kept.items()})  # noqa: SLF001 - the one rule for this
+    if complete.get("not_found"):
+        out["not_found_count"] = len(complete["not_found"])
+    out["left_out"] = {"errors": len(errors), "references": sum(len(who) for _, who in [*kinds, *not_checked]), "how_to_get": how}
+    out["data"] = _without_rule_texts(complete)
+    out.update(kept)
+
+    filled = _Filled(out)
+    error_kinds = [(row, who) for row, who in kinds if row["severity"] == "error"]
+    filled.references(error_kinds)
+    for (code, message), who in errors:
+        def apply(code: str = code, message: str = message, who: list[str] = who) -> None:
+            out["errors"].append({"code": code, "message": message, "references": who})
+            out["left_out"]["errors"] -= 1
+
+        def undo() -> None:
+            out["errors"].pop()
+            out["left_out"]["errors"] += 1
+
+        filled.add(apply, undo)
+    others = [(row, who) for row, who in kinds if row["severity"] != "error"]
+    filled.references(others)
+    for row, _ in others:
+        filled.add(lambda row=row: row.update(example=example[row["code"]]), lambda row=row: row.pop("example"))
+    filled.references(not_checked)
+
+    if not out["left_out"]["errors"] and not out["left_out"]["references"]:
+        del out["left_out"]
+    if output_detail.size(out) > LIMIT:
+        full_lists["over_size_limit"] = (f"what is always given (statuses, reasons, sheet problems, counts and kinds) is over "
+                                         f"{LIMIT} characters by itself and is not cut")
     return out
 
 
@@ -96,8 +144,7 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
     if "lines" not in complete or output_detail.size(complete) <= (output_detail.ANSWER_LIMIT if detail else BUDGET):
         return complete
     if not detail:
-        data = {k: v for k, v in (complete.get("data") or {}).items() if k not in _RULE_TEXTS}
-        without = {**complete, "data": {**data, "rules": "in the tool's description"}}
+        without = {**complete, "data": _without_rule_texts(complete)}
         if output_detail.size(without) <= BUDGET:
             return without
     full_lists = {**output_detail.keep_complete(complete, project), "how_to_see": _HOW}
@@ -105,10 +152,4 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
         if "path" not in full_lists:
             return {**complete, "full_lists": {**full_lists, "note": "nothing is cut here"}}
         full_lists["why"] = f"detail=true is over {output_detail.ANSWER_LIMIT} characters, so this is the short answer"
-    # Everything else gives way before an error does.
-    tries = [(step, _STEPS[0]) for step in _STEPS] + [(_STEPS[-1], step) for step in _STEPS[1:]]
-    for step, error_step in tries:
-        short = _build(complete, full_lists, step, error_step)
-        if output_detail.size(short) <= BUDGET:
-            break
-    return short
+    return _short(complete, full_lists)

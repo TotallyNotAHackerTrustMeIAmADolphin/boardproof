@@ -43,45 +43,99 @@ def _complete(parts: int = 160, *, errors: int = 3, reason_per_part: bool = Fals
     return out
 
 
+def _rows(short: dict) -> dict:
+    return {(row["severity"], row["code"]): row for row in short["finding_kinds"]}
+
+
+def _left_out_adds_up(short: dict) -> None:
+    for row in [*short["finding_kinds"], *short.get("not_checked_by_reason", [])]:
+        assert len(row.get("references", [])) + row.get("references_left_out", 0) == row["parts"], row
+
+
 def test_a_long_answer_is_short_and_its_file_holds_everything(tmp_path: Path) -> None:
-    complete = _complete()
+    complete = _complete(400)
     short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
     assert output_detail.size(short) <= LIMIT
     held = Path(short["full_lists"]["path"]).read_bytes()
     assert hashlib.sha256(held).hexdigest() == short["full_lists"]["sha256"]
     assert json.loads(held) == complete
     assert short["findings_by_code"] == {
-        "info": {"stage_unknown": 160}, "warning": {"lcsc_missing": 80}, "error": {"package_footprint_mismatch": 3}}
-    assert "lines" not in short and short["status"] == "ok" and short["lines_without_lcsc_number"] == 80
+        "info": {"stage_unknown": 400}, "warning": {"lcsc_missing": 200}, "error": {"package_footprint_mismatch": 3}}
+    assert "lines" not in short and short["status"] == "ok" and short["lines_without_lcsc_number"] == 200
     # every error in full, with its reference
     assert [(e["message"], e["references"]) for e in short["errors"]] == [
         (complete["lines"][n]["findings"][-1]["message"], [f"R{n}"]) for n in range(3)]
-    # each other kind once; what is not shown is counted
-    assert [(o["code"], o["parts"]) for o in short["other_findings"]] == [("lcsc_missing", 80), ("stage_unknown", 160)]
-    for other in short["other_findings"]:
-        assert len(other["references"]) + other.get("references_left_out", 0) == other["parts"]
+    # each kind once, errors first; what is not shown is counted and the file is named there
+    assert list(_rows(short)) == [("error", "package_footprint_mismatch"), ("warning", "lcsc_missing"), ("info", "stage_unknown")]
+    assert [row["parts"] for row in short["finding_kinds"]] == [3, 200, 400]
+    _left_out_adds_up(short)
+    assert short["full_lists"]["path"] in short["left_out"]["how_to_get"]
 
 
-@pytest.mark.parametrize("errors", [160, 2000])
-def test_more_errors_than_fit_are_counted(errors: int, tmp_path: Path) -> None:
-    short = bom_summary.answer(_complete(errors, errors=errors), project=tmp_path / "project", detail=False)
+def test_hundreds_of_errors_of_several_kinds_keep_every_kind_reason_and_count(tmp_path: Path) -> None:
+    complete = _complete(400, errors=0)
+    codes = ["package_footprint_mismatch", "part_name_mismatch", "lcsc_conflict", "units_disagree"]
+    long_message = "one number on seven footprints " + "f" * 900
+    for n, line in enumerate(complete["lines"]):
+        line["findings"].append(_finding("error", codes[n % 4], f"{codes[n % 4]} on R{n}"))
+    complete["lines"][0]["findings"].append(_finding("error", "lcsc_on_different_footprints", long_message))
+    complete["lines"][1]["findings"].append(_finding("warning", "out_of_stock", "C1 has stock 0"))
+    unread = "sheet file missing: power.kicad_sch"
+    reason = f"the sheet tree was not read in full: {unread}"
+    missed = [{"reference": f"R{n}", "reason": "an LCSC field holds a value that is not one C<digits> number: nothing was looked up"}
+              for n in range(200)] + [{"reference": "R300", "reason": "stock: every provider failed; this says nothing about the stock"}]
+    complete.update({"status": "incomplete", "ok": False, "reason": "x" * 1500 + "; " + reason, "sheet_problems": [unread],
+                     "parts_not_checked": missed, "error_count": 401})
+
+    short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
+
     assert output_detail.size(short) <= LIMIT
-    assert short["findings_by_code"]["error"] == {"package_footprint_mismatch": errors}
-    shown = [e for e in short["errors"] if isinstance(e, dict)]
-    assert shown and f"and {errors - len(shown)} more" in short["errors"][-1]
+    assert short["reason"] == complete["reason"] and short["sheet_problems"] == [unread]
+    assert {code: row["parts"] for (severity, code), row in _rows(short).items() if severity == "error"} == {
+        **{code: 100 for code in codes}, "lcsc_on_different_footprints": 1}
+    assert _rows(short)["warning", "out_of_stock"]["parts"] == 1
+    assert short["findings_by_code"]["error"] == {**{code: 100 for code in codes}, "lcsc_on_different_footprints": 1}
+    assert {row["reason"]: row["parts"] for row in short["not_checked_by_reason"]} == {
+        missed[0]["reason"]: 200, missed[-1]["reason"]: 1}
+    assert short["parts_not_checked_count"] == 201
+    _left_out_adds_up(short)
+    # references of the error kinds come first: every kind shows parts, before any message and any other kind
+    assert all(row["references"] for (severity, _), row in _rows(short).items() if severity == "error")
+    assert len(short["errors"]) + short["left_out"]["errors"] == 401
+    # no text is cut
+    written = {finding["message"] for line in complete["lines"] for finding in line["findings"]}
+    assert all(e["message"] in written for e in short["errors"]) and "[cut]" not in json.dumps(short)
 
 
-def test_parts_not_checked_are_counted_when_every_reason_differs(tmp_path: Path) -> None:
-    short = bom_summary.answer(_complete(reason_per_part=True), project=tmp_path / "project", detail=False)
+def test_the_references_of_errors_come_before_messages_and_other_references(tmp_path: Path) -> None:
+    complete = _complete(600, errors=600)
+    short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
     assert output_detail.size(short) <= LIMIT
-    assert short["status"] == "incomplete" and short["ok"] is False and short["parts_not_checked_count"] == 160
-    assert "parts_not_checked" not in short and short["not_checked_by_reason"]
+    error, *others = short["finding_kinds"]
+    assert error["references_left_out"] > 0 and error["references"]  # even those do not all fit
+    assert short["errors"] == [] and all("references" not in row for row in others)
+
+
+def test_an_error_message_is_whole_whatever_its_length(tmp_path: Path) -> None:
+    complete = _complete(40, errors=0)
+    message = "C1 is placed on 7 different footprints: " + "n" * 900
+    complete["lines"][0]["findings"].append(_finding("error", "lcsc_on_different_footprints", message))
+    short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
+    assert [e["message"] for e in short["errors"]] == [message]
+
+
+def test_a_part_that_must_be_there_and_is_over_the_limit_is_returned_and_said(tmp_path: Path) -> None:
+    complete = {**_complete(), "sheet_problems": ["sheet file missing: " + "s" * 9000]}
+    short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
+    assert short["sheet_problems"] == complete["sheet_problems"] and "over_size_limit" in short["full_lists"]
+    assert [row["parts"] for row in short["finding_kinds"]] == [3, 80, 160]
+    _left_out_adds_up(short)
 
 
 def test_references_that_are_not_found_are_counted(tmp_path: Path) -> None:
     complete = {**_complete(), "not_found": [f"X{n}" for n in range(500)]}
     short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
-    assert short["not_found_count"] == 500 and len(short["not_found_shown"]) < 500 and output_detail.size(short) <= LIMIT
+    assert short["not_found_count"] == 500 and "not_found" not in short and output_detail.size(short) <= LIMIT
 
 
 def test_a_short_result_and_a_refusal_are_returned_whole(tmp_path: Path) -> None:
@@ -109,10 +163,10 @@ def test_detail_gives_everything_up_to_the_answer_limit(tmp_path: Path) -> None:
 
 def test_without_a_file_the_answer_says_so_and_detail_cuts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(output_detail.ENV_VAR, str(tmp_path / "project" / "inside"))
-    complete = _complete()
+    complete = _complete(400)
     short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
     assert "detail=true" in short["full_lists"]["error"] and "path" not in short["full_lists"]
-    assert "in the file" not in json.dumps(short)
+    assert "in the file" not in json.dumps(short) and "detail=true" in short["left_out"]["how_to_get"]
     whole = bom_summary.answer(complete, project=tmp_path / "project", detail=True)
     assert whole["lines"] == complete["lines"] and "error" in whole["full_lists"]
 

@@ -598,14 +598,17 @@ def build(mcp: MCPServer) -> list[str]:
 
         Size: a result of up to 7000 characters is returned whole. A longer one first loses the fixed rule texts under
         data (package_rules, name_rules, value_rules: what this text says); if it is still longer, lines,
-        value_findings, skipped and error_references are replaced, and `full_lists.path` names a JSON file, outside the project, with the
-        complete answer (the newest 20 are kept): read it for the lines. The short answer holds status, ok, the counts,
-        findings_by_code (every finding, counted by severity and code), errors (each distinct error message with its
-        references), other_findings (each warning and info code once, with its references and one example message),
-        not_checked_by_reason and parts_not_checked_count in place of parts_not_checked, and not_found_count. What does
-        not fit is counted where it is left out (references_left_out, "and N more"), errors last: report it from the
-        file. full_lists.error: the file could not be written; detail=true then returns everything. detail=true returns
-        the whole result when it is at most 40,000 characters, else the short answer and the file.
+        value_findings, skipped, parts_not_checked, error_references and not_found are replaced, and `full_lists.path`
+        names a JSON file, outside the project, with the complete answer (the newest 20 are kept): read it for the
+        lines. No text is cut in the short answer. Always there: status, ok, reason, sheet_problems, the counts,
+        findings_by_code, finding_kinds (every kind of finding by severity and code with its number of parts) and
+        not_checked_by_reason with parts_not_checked_count. Added whole while they fit: the references of the error
+        kinds, errors (each distinct error message with its references), the references of the other kinds with one
+        example message, then the references of the parts not checked. left_out counts the errors and references that
+        are not there and says how to get them: report them from there. full_lists.over_size_limit: what is always
+        there is over 8000 characters by itself. full_lists.error: the file could not be written; detail=true then
+        returns everything. detail=true returns the whole result when it is at most 40,000 characters, else the short
+        answer and the file.
 
         Offline behaviour, also stated in the result under data. Local data, no network: the stage and the
         part's package come from the vendored JLCPCB index (889 Basic, Preferred and a few Extended parts;
