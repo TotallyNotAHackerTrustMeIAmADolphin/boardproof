@@ -32,20 +32,10 @@ def _named(found: list[str]) -> str:
 
 def _plot_centres(pcb: Path) -> list[tuple[float, float]]:
     """Every point of the outline as KiCad plots it, without the pen width."""
-    import shutil
-    import tempfile
+    from boardproof import gerber_openings
 
-    from boardproof import gerber_openings, kicad_cli
-
-    with tempfile.TemporaryDirectory(prefix="boardproof-outline-") as scratch:
-        board = Path(scratch) / "board" / pcb.name
-        board.parent.mkdir()
-        for file in (pcb, pcb.with_suffix(".kicad_pro")):
-            if file.is_file():
-                shutil.copyfile(file, board.parent / file.name)
-        files = kicad_cli.export_gerber_layers(board, Path(scratch) / "plots", ("Edge.Cuts",))
-        centres: list[tuple[float, float]] = []
-        gerber_openings.parse(files["Edge.Cuts"].read_text(encoding="utf-8"), centres=centres)
+    centres: list[tuple[float, float]] = []
+    gerber_openings.read_openings(pcb, ("Edge.Cuts",), centres=centres)
     return centres
 
 
@@ -100,6 +90,11 @@ def board_size(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- holes
+
+
+def _child(node: Any, name: str) -> Any:
+    """The direct child of this name, or None."""
+    return next((c for c in node.children if not c.is_atom and c.name == name), None)
 
 
 def _atoms(node: Any) -> list[str]:
@@ -185,7 +180,7 @@ def via_hole_to_hole(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
         return UNPUBLISHED, ""
     holes = []
     for via in _vias(root):
-        at = via.find("at")
+        at = _child(via, "at")
         try:
             x, y = float(at.values[0]), float(at.values[1])
         except (AttributeError, IndexError, TypeError, ValueError):
@@ -215,9 +210,9 @@ def via_types(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     found: dict[str, int] = {}
     for via in _vias(root):
         words = [w for w in _atoms(via) if w in ("blind", "micro", "buried")]
-        node = via.find("type")
+        node = _child(via, "type")
         words += _atoms(node) if node is not None else []
-        span = via.find("layers")
+        span = _child(via, "layers")
         if words:
             kind = words[0]
         elif span is None or {str(v) for v in span.values} != ends:

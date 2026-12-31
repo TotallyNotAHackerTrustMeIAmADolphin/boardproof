@@ -463,8 +463,9 @@ def check_config_layers(root: Any, manufacturer: str, config_id: str) -> None:
     looser (issue 864)."""
     from boardproof import raw_geometry
 
-    if layers := raw_geometry.board_copper_layers(root):
-        get_profile(manufacturer).get_rules(len(layers), None, config_id)
+    profile = get_profile(manufacturer)
+    if config_id in profile.configs and (layers := raw_geometry.board_copper_layers(root)):  # an unknown id is refused where used
+        profile.get_rules(len(layers), None, config_id)
 
 
 def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: float | None,
@@ -622,7 +623,9 @@ def compare_to_profile(
         )
 
     measured: dict[str, tuple[str, str]] = {}
-    if measure:
+    if measure and root is None and not Path(pcb_path).exists():  # only a caller with its own board_result gets this far
+        floor_notes.append("no board file at pcb_path: the limits measured on the board were not looked at")
+    elif measure:
         if root is None and Path(pcb_path).is_file():
             from boardproof import write_layer
 

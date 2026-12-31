@@ -74,6 +74,7 @@ _HEADLINES: dict[str, str] = {
     "gate_not_run": "Main check did not run",
     "fab_unchecked": "Fab limits not checked",
     "fab_unproven": "Fab limits not proven",
+    "fab_outside": "Beyond fab limits",
     "edge_unmeasured": "Some copper not measured",
     "no_part_check": "Part numbers not compared",
     "not_certified_unpinned": "No pass is possible",

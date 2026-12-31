@@ -53,7 +53,10 @@ def test_small_pth_drill_is_below_the_floor(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("kind", "drill"), [("np_thru_hole", "(drill 0.1)"), ("smd", "")])
 def test_npth_and_smd_pads_are_not_pth_rings(tmp_path: Path, kind: str, drill: str) -> None:
     result = _pad_result(_pad_board(tmp_path, size="0.3 0.3", drill=drill, kind=kind), _all_above_floor())
-    assert result["meets_fab_floor"] is True
+    assert result["below_fab_floor"] == []
+    # a 0.1 mm non-plated hole is measured on its own since issue 864, and is under the fab's 0.5 mm
+    assert result["meets_fab_floor"] is (kind != "np_thru_hole")
+    assert result["measured_limits"]["npth_drill"] == ("outside_fab_limits" if kind == "np_thru_hole" else "ok")
     assert _finding(result, "pth_drill_mm")["board_value_mm"] == pytest.approx(5.0)
 
 
