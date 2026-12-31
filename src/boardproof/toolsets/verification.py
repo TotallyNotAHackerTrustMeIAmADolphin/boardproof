@@ -892,7 +892,7 @@ def build(mcp: MCPServer) -> list[str]:
         routed or done. For a whole hierarchical project, `check_project` (schematic toolset) runs one
         ERC on the root sheet and groups the violations per sheet.
 
-        Grouping (issue 127): `violations` is the flat list of every finding (of a long answer: in its file). `groups` adds related
+        Grouping (issue 127): `violations` stays the flat list of every finding, unchanged (of a long answer: in its file). `groups` adds related
         findings together, each {rule, key, count, severity, type, types, sheets, violation_indexes, note}
         with violation_indexes pointing into `violations`; `grouping` gives status, the rules,
         grouped_count, ungrouped_count and ungrouped_indexes, and grouped_count + ungrouped_count always
