@@ -1335,9 +1335,14 @@ def build(mcp: MCPServer) -> list[str]:
         in a circle, rect, roundrect or oval pad (oval hole: rect pad only);
         a pad with an offset drill, a chamfered, custom or trapezoid shape or
         an unreadable drill or padstack makes its row `board_rule_ambiguous`.
-        NPTH pads are not measured. Not compared with any board: board size, the
-        drill of non-plated holes, the largest plated drill, via hole-to-hole
-        distance, solder mask bridge, and whether the fab makes blind or micro vias.
+        Measured on the board itself (`measured_limits`, one verdict per check;
+        `measured_findings` says what and where): board size, the smallest
+        non-plated drill, the largest plated drill, the distance between via
+        holes, the solder mask bridge between two openings, and vias that do not
+        go through the whole board (`not_proven`: no profile says the fab makes
+        them). `outside_fab_limits` makes `meets_fab_floor` false, `not_proven`
+        (also whatever could not be read) keeps it from being true;
+        `limits_not_checked` names the rest.
 
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`
@@ -1360,7 +1365,8 @@ def build(mcp: MCPServer) -> list[str]:
         (`copper_weight_basis` says which). `incomplete`: a `copper_weight_oz` or
         `config_id` below the stated weight (an 18 um `config_id` still takes
         1 oz), a thickness that cannot be read, without a `config_id` a weight
-        above all the fab's figures, or `layer_count` above the board's. With a custom rule that `pcb_get_design_rules` lists
+        above all the fab's figures, `layer_count` above the board's, or a `config_id`
+        for another number of copper layers than the board has. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 

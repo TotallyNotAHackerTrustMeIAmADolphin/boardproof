@@ -222,10 +222,10 @@ async def test_a_layer_count_above_the_boards_is_not_judged_with_its_looser_limi
     assert (await _check(pcb, layer_count=1))["fab_config_id"] == "1layer_1oz"
 
 
-def test_the_fab_figures_that_nothing_compares_are_named_as_not_checked():
+def test_the_fab_figures_that_are_measured_now_are_no_longer_named_as_not_checked():  # issue 864 built the checks
     said = " ".join(map(str, poc.NOT_CHECKED))
     for what in ("board size", "non-plated holes", "largest plated drill", "via hole-to-hole", "solder mask bridge", "blind and micro vias"):
-        assert what in said, what
+        assert what not in said, what
 
 
 def test_a_rule_set_that_names_base_copper_judges_a_1_oz_stackup(tmp_path):

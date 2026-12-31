@@ -65,10 +65,9 @@ NOT_RUN = "not yet: the check did not run"
 NOT_CHECKED = (
     Said("the board's other rules against the fab's limits: pcb_check_manufacturability",
          owner="the board's other rules against the fab's limits"),
-    Said("against the fab's limits, by no check: board size, the drill of non-plated holes, the largest plated drill, via hole-to-hole "
-         "distance, solder mask bridge, blind and micro vias",
-         owner="whether the fab can make the board's size, its holes without copper, its largest holes, the distance between vias, the thin "
-               "strips of solder mask, and vias that do not go through the whole board"),
+    Said("against the fab's limits, by no check: the distance of solder mask openings to tracks, narrow places of the mask inside one "
+         "opening, slots and pad sizes",
+         owner="whether the fab can make the gaps between solder mask openings and tracks, the slots and the smallest pads"),
     Said("silkscreen line widths; revisions drawn as graphics or off the board",
          owner="the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline"),
     Said("copper to a V-cut edge (the milled-edge figure is used)",
