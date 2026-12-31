@@ -44,6 +44,7 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -180,7 +181,7 @@ def export_manufacturing_package(
     if formulas:
         response["spreadsheet_formula_values"] = formulas
         response["spreadsheet_formula_note"] = fab_assembly.FORMULA_NOTE
-    if warnings := _export_warnings(response):
+    if warnings := [*_export_warnings(response), *filter(None, [gerbers and _left_beside(gerbers)])]:
         response["warnings"] = warnings
     if errors:
         response["errors"] = errors
@@ -224,6 +225,10 @@ def _export_manufacturing_package(
         lists = {key: getattr(checked, key) for key, _ in owner_report.SIDE_KEYS}
         content.verdict, content.entries, content.told = checked.verdict, owner_report.every_entry(lists), checked.told
         content.not_checked = checked.not_checked
+        from boardproof import pre_order_check
+
+        said["copper_weight"] = pre_order_check._copper_said(
+            lambda: write_layer.load(Path(pcb_path)), manufacturer, None, None, None)
         said[owner_report.KEY] = {"note": owner_report.PRE_ORDER_NOTE, "count": len(content.entries), **lists}
         if checked.stopped:
             content.first = (
@@ -283,7 +288,25 @@ def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_sold
 
     preset = MANUFACTURER_PRESETS.get(fab_family)
     config = replace(preset.config if preset else GerberConfig(), subtract_soldermask=subtract_soldermask)
-    return GerberExporter(pcb_path).export(config, folder)
+    # Audit 860: the exporter zips every file of the folder it writes to and then deletes them, so it gets an empty
+    # folder of its own; and an earlier package must not stay beside newer files when this export fails.
+    package = folder / config.zip_name
+    package.unlink(missing_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="boardproof-gerbers-") as scratch:
+        # an absolute zip_name puts the package itself in ``folder``; the loose files stay in the scratch folder
+        GerberExporter(pcb_path).export(replace(config, zip_name=str(package.resolve())), Path(scratch))
+    return package
+
+
+def _left_beside(package: Path) -> str | None:
+    """The sentence on what lies in the folder of the Gerber package and is not in it, else None."""
+    others = sorted(p.name for p in package.parent.iterdir() if p.name != package.name)
+    if not others:
+        return None
+    listed = ", ".join(others[:10]) + (f" and {len(others) - 10} more" if len(others) > 10 else "")
+    what = f"{len(others)} other file(s) in the folder of the Gerber package are not part of this package"
+    return Said(f"{what}: {listed}. Send the fab {package.name} only", owner=f"{what}: {listed}")
 
 
 def _override_problem(overrides: dict[str, str] | None) -> str | None:
@@ -512,7 +535,7 @@ def build(mcp: MCPServer) -> list[str]:
             "part number, from this project's own sourcing pipeline) to populate the BOM's LCSC "
             "column; lcsc_from_overrides names every part whose BOM number is not the schematic's. warnings names those "
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
-            "can be meant); report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
+            "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
             "its own row and is listed. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
@@ -647,7 +670,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             + "; ".join(pre_order_check.NOT_CHECKED) + ". not_applicable ({item: reason}) can leave out only "
             "schematic_check, vias_in_pads (only where no pad could be checked), decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it (decoupling_distance with shared nets it cannot class: warnings). "
             "parity not_applicable is a warning of its own, and incomplete when schematic_path names a schematic. "
-            "layer_count defaults to the board's own; config_id names a manufacturer rule set, as in "
+            "layer_count defaults to the board's own; copper_weight_oz to the heaviest the board's stackup states or the next heavier with figures, else 1 (copper_weight says which); config_id names a manufacturer rule set, as in "
             "get_manufacturer_design_rules (required for eurocircuits). Without detail=true long lists are cut, each with its count; "
             "The answer stays under 40,000 characters: what is cut is named in truncated and written in full to the file full_lists.path. Takes as long as verify_board plus one "
             "zone refill and the export; sends verify_board's progress notifications."

@@ -29,7 +29,7 @@ from boardproof import (
 )
 from boardproof.gate_state import GateState, attach_gate_field
 from boardproof.supervisor import Supervisor
-from boardproof.toolsets.registry import ToolsetRegistry, startup_names
+from boardproof.toolsets.registry import ToolsetRegistry, how_to_look, startup_names
 
 # Toolsets always available at startup — kept deliberately small.
 STARTER_TOOLSETS = ["project"]
@@ -84,6 +84,7 @@ def build_server() -> MCPServer:
         for one, answer in zip(names, answers, strict=True):
             answer.update(await anyio.to_thread.run_sync(registry.further, one))
         result = answers[0] if isinstance(name, str) else {"toolsets": answers}
+        result.update(how_to_look([one for one, answer in zip(names, answers, strict=True) if "error" not in answer]))
         if loaded:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must
