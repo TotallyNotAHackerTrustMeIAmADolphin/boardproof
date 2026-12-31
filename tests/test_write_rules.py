@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import contextvars
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -35,11 +36,11 @@ def _other_writer(path: str) -> None:
     contextvars.Context().run(write_layer.save_project, OTHER, path)
 
 
-async def _answer(tool, path: Path, *, read_only: bool) -> str:
+async def _answer(tool, path: Path, *, read_only: bool, argument: str = "pcb_path") -> str:
     mcp = build_server()
     mcp.add_tool(tool, annotations={"readOnlyHint": read_only})
     async with Client(mcp) as client:
-        result = await client.call_tool(tool.__name__, {"pcb_path": str(path)})
+        result = await client.call_tool(tool.__name__, {argument: str(path)})
     return json.dumps([result.is_error, [c.text for c in result.content]])
 
 
@@ -121,6 +122,42 @@ async def test_a_writing_call_that_read_the_file_is_told_of_the_change(project):
     answer = await _answer(proper, project, read_only=False)
     assert "file_changed_meanwhile" in answer, answer
     assert _on_disk(project) == OTHER
+
+
+@pytest.mark.asyncio
+async def test_what_the_server_reads_to_decide_whether_a_tool_runs_is_no_read_of_the_tool(tmp_path):
+    """``sheet_scope`` looks at the project of a sheet argument before the tool runs."""
+    for source in (Path(__file__).parent / "fixtures").glob("simple_led.*"):
+        shutil.copy(source, tmp_path / source.name)
+    pro = tmp_path / "simple_led.kicad_pro"
+    before = pro.read_bytes()
+
+    def blind_sheet(sch_path: str) -> dict:
+        write_layer.save_project({"mine": 1}, Path(sch_path).with_suffix(".kicad_pro"))
+        return {"status": "ok"}
+
+    answer = await _answer(blind_sheet, tmp_path / "simple_led.kicad_sch", read_only=False, argument="sch_path")
+    assert "replace_not_allowed" in answer, answer
+    assert pro.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_the_digest_of_read_from_is_no_read_of_the_tool(project):
+    def export_manufacturing_package(pcb_path: str) -> dict:  # a name of read_from.EXTRA_REPORTING_TOOLS
+        write_layer.save_project({"mine": 1}, pcb_path)
+        return {"status": "ok"}
+
+    before = project.read_bytes()
+    answer = await _answer(export_manufacturing_package, project, read_only=False)
+    assert "replace_not_allowed" in answer, answer
+    assert project.read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["fp-lib-table", "FP-LIB-TABLE", "Sym-Lib-Table"])
+def test_a_library_table_is_judged_however_its_name_is_cased(tmp_path, name):
+    (tmp_path / name).write_text("", encoding="utf-8")
+    with read_guard.guarding():
+        assert read_guard.unowned(tmp_path / name) == "never_read"
 
 
 def _script(path: Path) -> None:

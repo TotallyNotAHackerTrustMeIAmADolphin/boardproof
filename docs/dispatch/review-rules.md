@@ -27,9 +27,10 @@ file; the reviewer and the session that owns the ticket follow it. Why the rules
       existing test weakened;
     - a breach of a CLAUDE.md hard rule or of a contract in the STANDARDS list of
       `docs/dispatch/reviewer.md`;
-    - in a tool that writes, what no test or central rule forces (issue 880): a write that is not read back;
-    - two or more files written with no put-back when a later one fails;
-    - a failed write that is swallowed, so the answer does not say it failed.
+    - a tool that writes and does not read the write back (no test or central rule forces this and the
+      next two, issue 880);
+    - a tool that writes two or more files with no put-back when a later one fails;
+    - a tool that swallows a failed write, so its answer does not say it failed.
 
     A second fail-open or wrong value of the same family makes the design itself the finding (a
     denylist, a special case per input), and only refusing everything not proven closes it (build
