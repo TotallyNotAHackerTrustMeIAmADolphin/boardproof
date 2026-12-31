@@ -623,6 +623,11 @@ _RECORDS: dict[str, _Record] = {}
 _COPY_SINK: contextvars.ContextVar[tuple[str, dict] | None] = contextvars.ContextVar("copy_sink", default=None)
 
 
+def forget_revision(out_dir: str | Path) -> None:
+    """Drop the record of a revision that was built only to be thrown away."""
+    _RECORDS.pop(_norm(out_dir), None)
+
+
 def _tree_hashes(root: Path) -> dict[str, str | None]:
     """``{relative path: sha256}`` of the files under ``root``, without what ``copy_project`` never
     copies (VCS and cache folders, ``*-backups``, lock files) and without ``.kicad_prl`` (KiCad's view

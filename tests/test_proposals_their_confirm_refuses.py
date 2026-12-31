@@ -209,3 +209,32 @@ def test_two_vias_with_one_uuid_are_not_proposed_and_the_trial_leaves_nothing(tm
     assert "has its uuid" in found["reason"] and found["shared_uuids"], found
     assert not list(scratch.glob("shared_uuid_*")) and not (tmp_path / "out").exists()
     assert {f: f.read_bytes() for f in pcb.parent.rglob("*") if f.is_file()} == before
+
+
+@pytest.mark.parametrize("propose", [_stitching, _fill_moves])
+def test_a_board_open_in_kicad_is_not_blamed_on_the_shared_uuid(tmp_path: Path, propose, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = checkpoint.build_revision
+
+    def locked(out_dir, *, source_pcb, **kwargs):
+        (source_pcb.parent / f"~{source_pcb.name}.lck").touch()
+        return real(out_dir, source_pcb=source_pcb, **kwargs)
+
+    monkeypatch.setattr(checkpoint, "build_revision", locked)
+    _pcb, found = propose(tmp_path, DANGLING)
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert "could not be worked out" in found["reason"] and ".lck" in found["reason"], found
+    assert "uuid of its own" not in found["reason"], found
+
+
+def test_a_trial_that_cannot_be_made_gives_no_proposal_and_one_that_passes_leaves_no_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    records = dict(checkpoint._RECORDS)
+    _pcb, found = _stitching(tmp_path / "a", DANGLING)
+    assert found["status"] == "proposed" and checkpoint._RECORDS == records, found
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(checkpoint, "build_revision", broken)
+    _pcb, found = _stitching(tmp_path / "b", DANGLING)
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert "could not be worked out" in found["reason"] and "disk full" in found["reason"], found
