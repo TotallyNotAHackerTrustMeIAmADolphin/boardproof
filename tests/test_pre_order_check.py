@@ -1007,9 +1007,9 @@ _NOPASS = "no verify_board PASS (INCOMPLETE)"
     ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, "the copper was not read")},
      f"not yet: {_NOPASS}: the copper was not read", 0, 0),
     ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED)},
-     f"no blocker found in what was checked; {_NOPASS}, so the board is not routed or done; not known: 1 point(s), see not_known {_SEE}", 0, 1),
+     f"no blocker found in what was checked; {_NOPASS}, so the board is not routed or done; not known: 1 (not_known) {_SEE}", 0, 1),
     ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED, "stored fill not compared")},
-     f"not yet: {_NOPASS}: stored fill not compared; not known: 1 point(s), see not_known", 0, 1),
+     f"not yet: {_NOPASS}: stored fill not compared; not known: 1 (not_known)", 0, 1),
     ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER)}, f"not yet: {_NOPASS}", 0, 0),
     (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none): x", 0, 0),
     ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: Main board check: x", 0, 0),
@@ -1017,14 +1017,14 @@ _NOPASS = "no verify_board PASS (INCOMPLETE)"
     ("PASS", {"a": _it("incomplete")}, "not yet: a: it gave no reason", 0, 0),
     ("PASS", {"a": _it("findings")}, "not yet: a: it gave no reason", 0, 0),
     ("PASS", {"silkscreen_minimums": _it("findings", "2 small texts")},
-     f"no blocker found; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 0),
+     f"no blocker found; small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 0),
     ("PASS", {"silkscreen_minimums": _it("incomplete", "not read"), "decoupling_distance": _it("incomplete", "raised")},
-     f"no blocker found in what was checked; not known: 2 point(s), see not_known {_SEE}", 0, 2),
+     f"no blocker found in what was checked; not known: 2 (not_known) {_SEE}", 0, 2),
     ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", poc.Said("z", kind="minor"))},
-     f"no blocker found in what was checked; not known: 1 point(s), see not_known; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 1),
+     f"no blocker found in what was checked; not known: 1 (not_known); small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 1),
     ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: a: no folder", 0, 0),
     ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), poc.Said("other", kind="minor"))},
-     f"nothing found against ordering the bare board; for assembly, change needed: Parts list: no number; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 0),
+     f"nothing found against ordering the bare board; for assembly, change needed: Parts list: no number; small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 0),
     ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change", where="X9"))}, "not yet: Order files: unmatched (X9)", 0, 0),
 ])
 def test_the_word_on_the_order(verdict, items, said, less, unknown):
@@ -1154,7 +1154,7 @@ def test_the_standard_answer_says_each_point_once_and_detail_says_it_at_the_item
     pcb = _project(tmp_path)
     result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
     short, full = (poc.tool_answer(result, detail=d, project=pcb.parent) for d in (False, True))
-    assert short["items"]["bom_fields"]["reasons"] == [] and full["items"]["bom_fields"]["reasons"]
+    assert "reasons" not in short["items"]["bom_fields"] and full["items"]["bom_fields"]["reasons"]
     assert any(p.startswith("Parts list: ") for p in short["small_or_to_judge"])
     listed = short["order"] + json.dumps([short["small_or_to_judge"], short["not_known"]])
     for name, item in full["items"].items():

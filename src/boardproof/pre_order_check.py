@@ -131,8 +131,9 @@ def _listed_once(items: dict[str, dict]) -> dict[str, dict]:
         placed = [(r, owner_report.side(name, r, item["state"])) for r in item["reasons"]]
         standing = {_point(r) for r, where in placed if where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE)}
         cut = len(standing) > _POINTS_PER_ITEM or any(len(t) > _POINT for t in standing)
-        out[name] = {**item, "reasons": [r for r, where in placed if getattr(r, "kind", None) != owner_report.HEADER and (
-            where is None or (cut and where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE)))]}
+        kept = [r for r, where in placed if getattr(r, "kind", None) != owner_report.HEADER and (
+            where is None or (cut and where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE)))]
+        out[name] = {k: v for k, v in {**item, "reasons": kept}.items() if k != "reasons" or v}
     return out
 
 
@@ -184,9 +185,9 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
     if verdict != "PASS" and not stands:
         tail.append(f"no verify_board PASS ({verdict}), so the board is not routed or done")
     if not_known:
-        tail.append(f"not known: {len(not_known)} point(s), see not_known")
+        tail.append(f"not known: {len(not_known)} (not_known)")
     if less:
-        tail.append(f"small, or for you to judge: {len(less)} point(s), see small_or_to_judge")
+        tail.append(f"small or to judge: {len(less)} (small_or_to_judge)")
     if stands:
         return "; ".join([f"not yet: {' | '.join(said(stands))}", *tail]), less, not_known
     head = ("no blocker found in what was checked" if not_known

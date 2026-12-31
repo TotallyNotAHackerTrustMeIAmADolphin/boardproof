@@ -671,8 +671,11 @@ def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str
             if not found or (covered and not did_not_run):
                 continue
             said = _listed_reasons(found)
-            text = f"{title} could not be completed, so it may hide faults: {said}." if did_not_run else f"{title}, {meaning}: {said}."
-            if name == "vias_in_pads" and item.get("findings") and not did_not_run:
+            # what a finding means is said once, with what stands against the order
+            head = f"{title}, {meaning}" if where == STANDS else title
+            hides = ", so it may hide faults" if where == STANDS else ""
+            text = f"{title} could not be completed{hides}: {said}." if did_not_run else f"{head}: {said}."
+            if name == "vias_in_pads" and item.get("findings") and not did_not_run and where == STANDS:
                 pads = dict.fromkeys(f"{f['pad']} ({f['side']})" for f in item["findings"])
                 text = f"{title}, {meaning}: at pads {_listed(pads, PLACES)}; {said}."
             out.append(Said(text, kind=f"item:{name}:{'unrun' if did_not_run else 'found'}:{where}"))
