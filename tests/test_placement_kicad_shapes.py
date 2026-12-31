@@ -343,6 +343,8 @@ GAPS = {
     "a conditioned courtyard rule": (_YARDS, "(rule y (condition \"A.Reference == 'A'\") (constraint courtyard_clearance (min 1mm)))", "'y'"),
     "a conditioned hole to hole rule": (_HOLES, "(rule d (condition \"A.Type == 'Pad'\") (constraint hole_to_hole (min 2mm)))", "'d'"),
     "a layer rule": (_net_pair(31.5), "(rule l (layer outer) (constraint clearance (min 1mm)))", "'l'"),
+    "a rule under the other name, on a hole": (_pair_of(npth(0, 0), _pad(0, 0, 1, 1, "N"), 31.5),
+                                               "(rule m (constraint mechanical_hole_clearance (min 1mm)))", "'m'"),
     "a physical rule on one net": (_net_pair(31.5, "N", "N"), "(rule p (constraint physical_clearance (min 1mm)))", "'p'"),
 }
 

@@ -901,7 +901,8 @@ def build(mcp: MCPServer) -> list[str]:
         `use_board_rules=False`, leaves classes and local clearances out, and
         `board_clearances_not_used` says so. A custom distance rule with a
         condition or layer (or of a type not applied here, such as
-        physical_clearance or creepage) is not applied: a pair closer than its
+        physical_clearance, which KiCad also reads as mechanical_clearance, or
+        creepage) is not applied: a pair closer than its
         distance that it may match is listed in `not_read` with the rule.
 
         Not compared: tracks, vias, zones, board-level drawings. What cannot be
