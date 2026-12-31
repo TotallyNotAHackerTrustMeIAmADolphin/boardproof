@@ -255,7 +255,20 @@ def _item(node: Any) -> tuple[list[Point] | None, bool, str | None]:
         return [(c[0] + r * math.cos(2 * math.pi * k / steps), c[1] + r * math.sin(2 * math.pi * k / steps)) for k in range(steps)], True, None
     if node.name == "gr_poly":
         pts_node = node.find("pts")
-        pts = [(float(c.values[0]), float(c.values[1])) for c in (pts_node.children if pts_node is not None else []) if c.name == "xy" and len(c.values) >= 2]
+        pts: list[Point] = []
+        for c in pts_node.children if pts_node is not None else []:
+            if c.is_atom:
+                continue
+            try:
+                point = (float(c.values[0]), float(c.values[1])) if c.name == "xy" and len(c.values) >= 2 else None
+            except (TypeError, ValueError):
+                point = None
+            if point is None or not all(map(math.isfinite, point)):  # an (arc ...) here has a bulge no chord stands for
+                return None, True, f"{what} holds a ({c.name} ...) point that is not read"
+            if not pts or point != pts[-1]:
+                pts.append(point)
+        if len(pts) > 1 and pts[-1] == pts[0]:  # a repeated closing point
+            pts.pop()
         return (pts, True, None) if len(pts) >= 3 else (None, True, f"{what} has fewer than three points")
     return None, False, f"{what} is not read (only lines, arcs, rectangles, circles and polygons are)"
 
@@ -401,3 +414,154 @@ def classify(root: Any) -> Outline:
     if not ring_is_simple(list(outer.points)):
         problems.append("the outer outline crosses itself")
     return Outline(outer, tuple(slots), tuple(problems))
+
+
+# --------------------------------------------------------------------------- the proven board area
+
+CURVE_BAND_MM = SAMPLING_TOL_MM + 0.001  # taken off both sides of every sampled curve: its chords lie that close to it
+_MAX_ARC_RADIUS_MM = 2000.0  # above it ``_MAX_STEPS`` chords no longer keep a full circle within ``SAMPLING_TOL_MM``
+_EPS = 1e-6  # mm: a box flush with a straight edge is inside
+_REACH = 1e-3  # mm: only what reaches this far inside the outline is on the board at all; touching it is not
+
+
+class Unproven(Exception):
+    """Edge.Cuts is not proven to be one closed simple outline with clean slots."""
+
+
+@dataclass(frozen=True)
+class Area:
+    """The board as proven from Edge.Cuts, page frame. Every test is on the safe side: a curve counts
+    ``CURVE_BAND_MM`` against the part, so "inside" is never said of what may be outside."""
+
+    board: Any  # the outer loop minus the slots and the curve bands
+    outer: Any  # the outer loop minus its curve bands, slots not taken out
+    slots: Any  # the slots with their curve bands
+    well_inside: Any  # ``outer`` shrunk by ``_REACH``
+    loose: Any  # the outer loop plus its curve bands: what reaches past it is surely outside
+    box: tuple[float, float, float, float]  # of the outer loop
+
+    def covers(self, box: Any) -> bool:
+        """Whether ``box`` lies on the board: inside the outer loop and clear of every slot."""
+        return self.board.covers(_shape(box))
+
+    def covers_outer(self, box: Any) -> bool:
+        return self.outer.covers(_shape(box))
+
+    def meets_slot(self, box: Any) -> bool:
+        return not self.slots.is_empty and self.slots.intersects(_shape(box))
+
+    def reaches(self, box: Any) -> bool:
+        """Whether ``box`` is on the board at all: the one test for it. A shape flush against the edge from outside
+        shares a sliver with the outline from the rounding slack alone, so only what gets ``_REACH`` inside counts."""
+        return self.well_inside.intersection(_shape(box)).area > 0
+
+    def hangs_over(self, box: Any) -> bool:
+        """``box`` is partly on the board and surely partly outside the outer loop (a connector at the edge)."""
+        return not self.loose.covers(_shape(box)) and self.reaches(box)
+
+
+def _shape(box: Any) -> Any:
+    """``box`` (four numbers, or a shapely geometry) as a geometry."""
+    import shapely
+
+    bounds = box.bounds if hasattr(box, "bounds") else box
+    if len(bounds) != 4 or not all(map(math.isfinite, bounds)):
+        raise ValueError(f"not a finite shape: {bounds}")
+    return box if hasattr(box, "bounds") else shapely.box(*box)
+
+
+def _radius(a: Point, m: Point, b: Point) -> float:
+    double_area = abs(_cross(a, m, b))
+    return math.dist(a, m) * math.dist(m, b) * math.dist(a, b) / (2 * double_area) if double_area else math.inf
+
+
+def _pieces(loop: Loop) -> list[tuple[list[Point], bool]]:
+    """The loop item by item as ``(polyline, curved)``; a curve's polyline is its sampling."""
+    out: list[tuple[list[Point], bool]] = []
+    for node in loop.nodes:
+        points, _self_closed, problem = _item(node)
+        if problem or points is None:
+            raise Unproven(problem or f"{node.name} {_uuid(node) or '?'} cannot be read")
+        ends = (_xy(node, "start"), _xy(node, "end"))
+        rounded = raw_geometry.rounded_corners(node, *ends) if node.name == "gr_rect" else None  # type: ignore[arg-type]
+        if node.name == "gr_line":
+            out.append((points, False))
+        elif node.name == "gr_arc":
+            if _radius(_xy(node, "start"), _xy(node, "mid"), _xy(node, "end")) > _MAX_ARC_RADIUS_MM:  # type: ignore[arg-type]
+                raise Unproven(f"gr_arc {_uuid(node) or '?'} has a radius above {_MAX_ARC_RADIUS_MM:g} mm and is not measured")
+            out.append((points, True))
+        elif node.name == "gr_circle":
+            if math.dist(_xy(node, "center"), _xy(node, "end")) > _MAX_ARC_RADIUS_MM:  # type: ignore[arg-type]
+                raise Unproven(f"gr_circle {_uuid(node) or '?'} has a radius above {_MAX_ARC_RADIUS_MM:g} mm and is not measured")
+            out.append(([*points, points[0]], True))
+        elif rounded is not None:
+            if rounded[0] > _MAX_ARC_RADIUS_MM:
+                raise Unproven(f"gr_rect {_uuid(node) or '?'} has a corner radius above {_MAX_ARC_RADIUS_MM:g} mm and is not measured")
+            arcs = [arc_points(*arc) for arc in rounded[1]]
+            for i, arc in enumerate(arcs):
+                out.append((arc, True))  # type: ignore[arg-type]
+                following = arcs[(i + 1) % len(arcs)]
+                if math.dist(arc[-1], following[0]) > SNAP:  # type: ignore[index]
+                    out.append(([arc[-1], following[0]], False))  # type: ignore[index]
+        else:  # a sharp rectangle or a polygon
+            out += [([p, points[(i + 1) % len(points)]], False) for i, p in enumerate(points)]
+    return out
+
+
+def _require_curves_apart(loops: list[list[tuple[list[Point], bool]]]) -> None:
+    """``classify`` compares the sampled polylines, which lie inside a curve: a tangent slot or an arc that
+    touches another side can pass it. So a curve must keep ``CURVE_BAND_MM`` from every item it does not
+    meet end to end in its own loop."""
+    from shapely import LineString, STRtree
+
+    flat = [(k, points, curved) for k, pieces in enumerate(loops) for points, curved in pieces]
+    lines = [LineString(points) for _k, points, _curved in flat]
+    curved = [i for i, piece in enumerate(flat) if piece[2]]
+    if not curved:
+        return
+    found = STRtree(lines).query([lines[i] for i in curved], predicate="dwithin", distance=CURVE_BAND_MM)
+    for i, j in zip((curved[int(n)] for n in found[0]), (int(n) for n in found[1]), strict=True):
+        (loop_a, a, _), (loop_b, b, _) = flat[i], flat[j]
+        if i == j or loop_a == loop_b and min(math.dist(p, q) for p in (a[0], a[-1]) for q in (b[0], b[-1])) <= 2 * CURVE_BAND_MM:
+            continue
+        raise Unproven(f"a curve of Edge.Cuts comes within {CURVE_BAND_MM:g} mm of another edge it does not join: they may touch or cross")
+
+
+def proven_area(root: Any) -> Area | None:
+    """The board area of the parsed board ``root``; None when it has no Edge.Cuts item at all. Raises
+    ``Unproven`` naming what keeps the outline from being one closed simple loop with clean slots: an item
+    the readers do not take, an open chain, a loop outside or touching another, a loop that crosses itself."""
+    import shapely
+    from shapely import LinearRing, LineString, Polygon
+    from shapely.ops import unary_union
+
+    try:
+        read = raw_geometry.read_board_outline(root)
+        if not read.items and not read.problems:
+            return None
+        if read.problems:
+            raise Unproven("Edge.Cuts is not read exactly: " + "; ".join(read.problems))
+        parts = classify(root)
+        if parts.problems or parts.outer is None:
+            raise Unproven("; ".join(parts.problems) or "the board has no closed Edge.Cuts outline")
+        loops = [_pieces(loop) for loop in (parts.outer, *parts.slots)]
+        _require_curves_apart(loops)
+
+        def band(pieces: list[tuple[list[Point], bool]]) -> Any:
+            curves = [(LinearRing if len(p) > 3 and p[0] == p[-1] else LineString)(p) for p, curved in pieces if curved]
+            return unary_union([c.buffer(CURVE_BAND_MM, cap_style="flat") for c in curves])
+
+        ring = Polygon(parts.outer.points)
+        holes = [Polygon(slot.points) for slot in parts.slots]
+        if not ring.is_valid or not all(h.is_valid for h in holes):
+            raise Unproven("an Edge.Cuts loop is not a simple polygon")
+        wide = ring.buffer(_EPS, join_style="mitre")
+        outer, loose = wide.difference(band(loops[0])), wide.union(band(loops[0]))
+        slots = unary_union([*(h.buffer(-_EPS, join_style="mitre") for h in holes), *(band(p) for p in loops[1:])])
+        board = outer.difference(unary_union(holes).buffer(-_EPS, join_style="mitre")).difference(slots) if holes else outer
+        shapely.prepare([board, outer, slots, loose])
+        return Area(board, outer, slots, outer.buffer(-_REACH), loose, parts.outer.box)
+    except Unproven:
+        raise
+    except Exception as exc:  # noqa: BLE001 - what cannot be computed is not proven
+        raise Unproven(f"Edge.Cuts cannot be measured: {exc}") from exc

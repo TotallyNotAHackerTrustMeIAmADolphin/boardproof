@@ -224,7 +224,6 @@
 "_frame.strip" = { at = 1 }
 "_local_points" = { end = 3, mid = 1, start = 2 }
 "_set_at" = { at = 1 }
-"cutout_boxes" = { layer = 2 }
 "read_parts" = { layer = 1 }
 
 ["pour_step.py"]
