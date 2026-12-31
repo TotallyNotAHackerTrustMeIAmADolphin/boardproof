@@ -323,6 +323,31 @@ def test_kicad_tools_searches_the_libraries_of_the_supported_install_only(tmp_pa
         assert found == ([share / "symbols"] if supported else [])
 
 
+@pytest.mark.parametrize("says", ["10.0.9", "11.0.0"])
+def test_kicad_tools_still_searches_the_users_own_footprint_folders(tmp_path, monkeypatch, says):
+    share = _install(tmp_path, monkeypatch, says)
+    own = tmp_path / "home" / ".local" / "share" / "kicad" / "footprints"
+    own.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    install = [share / "footprints"] if says == "10.0.9" else []
+    assert FootprintLibrary().library_paths == [*install, own]
+    assert detect_kicad_library_path().footprints_path == [*install, own][0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symbolic link to a program")
+def test_a_linked_mac_app_keeps_its_libraries(tmp_path, monkeypatch):
+    app = tmp_path / "KiCad.app" / "Contents"
+    exe = _kicad11.make(app / "MacOS", "10.0.9")
+    (app / "SharedSupport" / "symbols").mkdir(parents=True)
+    link = tmp_path / "bin" / "kicad-cli"
+    link.parent.mkdir()
+    link.symlink_to(exe)
+    monkeypatch.setenv("KICAD_CLI_PATH", str(link))
+    monkeypatch.delenv("KICAD_SYMBOL_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    assert _default_symbol_paths() == [(app / "SharedSupport" / "symbols").resolve()]
+
+
 @pytest.mark.parametrize("original", [b"", b"  \n"], ids=["empty", "blank"])
 def test_an_empty_original_can_be_put_back_with_replace_file(tmp_path, original):
     temp, path = tmp_path / "t", tmp_path / "a.kicad_sym"

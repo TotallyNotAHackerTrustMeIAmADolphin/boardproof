@@ -252,17 +252,30 @@ def _install_libraries(kind: str) -> list[Path]:
     if stock_dir(kind) is None:
         return []
     cli = locate_kicad_cli()
-    homes = [cli.parent.parent / "share" / "kicad", Path(os.path.realpath(cli)).parent.parent / "share" / "kicad"]
-    if cli.parent.name == "MacOS":
-        homes.append(cli.parent.parent / "SharedSupport")
+    real = Path(os.path.realpath(cli))
+    homes = [cli.parent.parent / "share" / "kicad", real.parent.parent / "share" / "kicad"]
+    if real.parent.name == "MacOS":  # KiCad.app, also reached through a link
+        homes.append(real.parent.parent / "SharedSupport")
     return [home / kind for home in homes if (home / kind).is_dir()][:1]
+
+
+# The footprint folders of the user's own that kicad_tools searches, under the home folder.
+_USER_FOOTPRINTS = (
+    ".local/share/kicad/footprints", ".local/share/kicad/8.0/footprints", ".var/app/org.kicad.KiCad/data/kicad/footprints",
+    "Library/Application Support/kicad/footprints", "Library/Application Support/kicad/8.0/footprints",
+    "Documents/KiCad/8.0/footprints",
+)
+
+
+def _footprint_paths_for_kicad_tools() -> list[Path]:
+    return [*_install_libraries("footprints"), *(Path.home() / rel for rel in _USER_FOOTPRINTS)]
 
 
 class _FootprintDefaults:
     """In place of kicad_tools' table of install folders per system, which it reads with ``get``."""
 
     def get(self, _system: str, _default: object = None) -> list[Path]:
-        return _install_libraries("footprints")
+        return _footprint_paths_for_kicad_tools()
 
 
 def _symbol_paths_for_kicad_tools() -> list[Path]:
@@ -276,7 +289,7 @@ def _symbol_paths_for_kicad_tools() -> list[Path]:
 # The variables KICAD_FOOTPRINT_DIR and KICAD_SYMBOL_DIR and the folders under the user's home still count.
 kicad_tools_library_path._KICAD_LIBRARY_PATHS = _FootprintDefaults()
 kicad_tools_library_path.windows_kicad_install_roots = kicad_tools_library_path.windows_kicad_base_dirs = list
-kicad_tools_footprints.FootprintLibrary.KICAD_PATHS = property(lambda _self: _install_libraries("footprints"))
+kicad_tools_footprints.FootprintLibrary.KICAD_PATHS = property(lambda _self: [p for p in _footprint_paths_for_kicad_tools() if p.is_dir()])
 for _module in (kicad_tools_grid, kicad_tools_symbol_library, kicad_tools_symbol_model, kicad_tools_registry):
     _module.get_symbol_search_paths = _symbol_paths_for_kicad_tools
 
