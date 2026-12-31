@@ -7,13 +7,14 @@ is KiCad's own: it removes the B.Cu pour inside the ring (no connection) while F
 
 from __future__ import annotations
 
+import math
 import shutil
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import kicad_cli, write_layer, zone_islands
+from boardproof import kicad_cli, raw_geometry, write_layer, zone_islands
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _SEG = '(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-{n:012d}"))'
@@ -267,3 +268,71 @@ def test_every_footprint_with_copper_items_is_named_in_the_unreadable_reason(tmp
     [reason] = report["unreadable"]
     assert "2 footprint(s)" in reason and "0000000001" in reason and reason.count("00000000-0000-4000-8000-00000000010") == 2
     assert "unreadable_items" in report["summary"]["coverage_gaps"] and report["summary"]["coverage_complete"] is False
+
+
+# --- a pad's own clearance (issue 850) -------------------------------------------------------------------------------
+
+
+def _hole(*, footprint: str | None = None, pad: str | None = None, at=(149, 86)) -> str:
+    """A footprint with a 2 mm non-plated hole; ``footprint``/``pad``: the value of its (clearance ...)."""
+    of_footprint = f"(clearance {footprint}) " if footprint is not None else ""
+    of_pad = f"(clearance {pad}) " if pad is not None else ""
+    return (f'(footprint "t:H" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000f001") (at {at[0]} {at[1]}) {of_footprint}'
+            '(pad "" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers "F&B.Cu" "*.Mask") '
+            f'{of_pad}(uuid "00000000-0000-4000-8000-00000000a001")))')
+
+
+@pytest.mark.parametrize("clearance", [{"footprint": "2.5"}, {"pad": "2.5"}, {"footprint": "2.5", "pad": "0"}])
+def test_the_ring_kicad_leaves_round_a_pad_with_its_own_clearance_is_not_cut_off(tmp_path: Path, clearance: dict) -> None:
+    report = find(island_board(tmp_path, ring=None, extra=(_hole(**clearance),)))
+    assert report["status"] == "none_found" and report["areas"] == [], report["areas"]
+
+
+def test_a_clearance_that_cannot_be_read_is_incomplete_not_cut_off_and_not_clean(tmp_path: Path) -> None:
+    report = find(island_board(tmp_path, ring=None, extra=(_hole(pad="-1"),)))
+    assert report["status"] == "incomplete" and report["areas"] == []
+    assert "incomplete_zones" in report["summary"]["coverage_gaps"]
+    assert [r["status"] for r in report["net_layers"]] == ["incomplete", "incomplete"]
+    assert "clearance" in report["net_layers"][0]["reasons"][0]
+
+
+def test_a_proposed_via_keeps_the_clearance_of_the_pad(tmp_path: Path) -> None:
+    hole = (147, 86)  # inside the ring, left of its middle
+    [area] = find(island_board(tmp_path, extra=(_hole(pad="2.5", at=hole),)))["areas"]
+    via = area["proposed_via"]
+    assert via and math.dist((via["x"], via["y"]), hole) - 1 >= 2.5 + via["size"] / 2, via
+
+
+@pytest.mark.parametrize(("footprint", "pad", "expected"), [
+    ("", "", None), ("(clearance 1.7)", "", 1.7), ("(clearance 3)", "(clearance 1)", 1.0), ("(clearance 2)", "(clearance 0)", 2.0),
+    ("", "(options (clearance outline) (anchor circle))", None), ("(clearance x)", "(clearance 1)", 1.0),
+])
+def test_the_clearance_kicad_takes_for_a_pad(footprint: str, pad: str, expected: float | None) -> None:
+    node = parse_string(f'(footprint "t:F" {footprint} (pad "1" smd rect {pad}))')
+    assert zone_islands._local_clearance(node.find("pad"), node) == expected
+
+
+@pytest.mark.parametrize("token", ["(clearance x)", "(clearance)", "(clearance -1)", "(clearance 1) (clearance 2)"])
+def test_a_clearance_token_that_says_nothing_sure_is_refused(token: str) -> None:
+    node = parse_string(f'(footprint "t:F" (pad "1" smd rect {token}))')
+    with pytest.raises(raw_geometry.RawGeometryError):
+        zone_islands._local_clearance(node.find("pad"), node)
+
+
+def test_no_via_is_proposed_inside_the_clearance_of_a_pad_on_another_layer(tmp_path: Path) -> None:
+    """The pad is on F.Cu and the area on B.Cu, so only the via search can keep the pad's clearance."""
+    track = ('(segment (start 144 86) (end 154 86) (width 1.2) (layer "F.Cu") (net 3) '
+             '(uuid "00000000-0000-4000-8000-00000000a010"))')
+    part = ('(footprint "t:P" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000f002") (at 149 87.4) '
+            '(pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "VCC") (clearance 2.5) '
+            '(uuid "00000000-0000-4000-8000-00000000a002")))')
+    [area] = find(island_board(tmp_path, front=False, extra=(track, part)))["areas"]
+    via = area["proposed_via"]
+    assert via is None or math.dist((via["x"], via["y"]), (149, 87.4)) - 0.5 >= 2.5 + via["size"] / 2, via
+
+
+def test_many_unreadable_clearances_are_one_reason_with_their_number(tmp_path: Path) -> None:
+    holes = tuple(_hole(pad="-1", at=(140 + n, 93)).replace("f001", f"f{n:03d}").replace("a001", f"b{n:03d}") for n in range(8))
+    [row, _other] = find(island_board(tmp_path, ring=None, extra=holes))["net_layers"]
+    [reason] = row["reasons"]
+    assert "8 pad(s)" in reason and "3 more" in reason, reason

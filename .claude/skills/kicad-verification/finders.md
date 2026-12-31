@@ -8,7 +8,7 @@ Part of the `kicad-verification` skill (SKILL.md beside this file; the item numb
 
 11. **`lib_footprint_mismatch` says only that a footprint differs: `compare_footprints_to_library` (library toolset) says what.** To make placed footprints match the library, `propose_library_footprint_update` then `confirm_library_footprint_update` (checkpointed, new revision), then run `verify_board` on it: the DRC counts in the result are not a pass.
 
-12. **DRC is silent about copper a zone fill dropped: `find_cut_off_zone_areas`.** Refill first. A finding is a place to look at, not a defect (on `pic_programmer` the large areas are true islands behind tracks). `propose_stitching_vias` / `confirm_stitching_vias` place one via per area.
+12. **DRC is silent about copper a zone fill dropped: `find_cut_off_zone_areas`.** Refill first. It measures against the zone's own clearance (a foreign pad's own, where larger). A finding is a place to look at, not a defect (on `pic_programmer` the large areas are true islands behind tracks). `propose_stitching_vias` / `confirm_stitching_vias` place one via per area.
 
 13. **KiCad's parity message "exclude from BOM differs" (or its dnp variant): `check_symbol_flag_parity`** (library toolset) lists it for the whole project (`board_only` is not compared). Fix the symbol side with `set_symbol_flags`.
 
