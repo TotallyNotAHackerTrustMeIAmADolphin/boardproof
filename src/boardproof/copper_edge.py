@@ -26,7 +26,7 @@ from functools import reduce
 from pathlib import Path
 from typing import Any
 
-from shapely import LineString, Point, Polygon, box, make_valid
+from shapely import LineString, Point, Polygon, box
 from shapely.ops import nearest_points, polygonize_full, unary_union
 from shapely.prepared import prep
 
@@ -175,6 +175,7 @@ _BOXES = ("gr_text_box", "fp_text_box")
 _MEASURED_ELSEWHERE = frozenset(("segment", "arc", "via", "pad", "zone", "footprint"))  # tracks, vias, pads, zone fills
 _CURVE_SAG = 0.001  # mm: how far the polyline of a bezier may lie from the curve
 _child = raw_geometry.child  # a direct child only
+_MID_TOL = 0.005  # mm: how far an arc's mid may be from halfway (KiCad writes it there, rounded to 1 nm)
 
 
 def _strings(node: Any, name: str) -> list[str]:
@@ -213,6 +214,8 @@ def _bezier(points: list) -> list:
 def _arc_line(start: tuple, mid: tuple, end: tuple) -> list:
     if math.dist(start, end) < 1e-6:  # KiCad may draw a full circle; the three points do not say
         raise ValueError("an arc whose ends meet is not measured")
+    if abs(math.dist(start, mid) - math.dist(mid, end)) > _MID_TOL:  # seen: KiCad plots the other side of the circle
+        raise ValueError("an arc whose mid is not halfway between its ends is not measured")
     return footprint_silk._three_point_arc(start, mid, end)
 
 
@@ -262,7 +265,10 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
     line = LineString(pts + pts[:1] if closed else pts)
     parts = [line.buffer(half, quad_segs=32)] if half else []
     if filled:
-        parts.append(make_valid(Polygon(pts)).buffer(half, quad_segs=32))  # a polygon that crosses itself keeps every lobe
+        area = Polygon(pts)
+        if not area.is_valid:  # which parts KiCad fills of a ring that crosses or touches itself is not proven
+            raise ValueError("a filled outline that crosses or touches itself is not measured")
+        parts.append(area.buffer(half, quad_segs=32))
     return unary_union(parts), exact
 
 

@@ -440,3 +440,23 @@ def test_several_lines_drawn_closer_than_single_spacing_are_unread(box_):
     font.children.append(write_layer.parse_string("(line_spacing 0.6)"))
     items, unread = copper_edge.read_drawings(SExp.list("kicad_pcb", node))
     assert items == [] and "line_spacing below 1" in unread[0]["reason"], (items, unread)
+
+
+_STAR = " ".join(f"(xy {148 + 3 * math.cos(math.radians(144 * k)):g} {112 + 3 * math.sin(math.radians(144 * k)):g})" for k in range(5))
+
+
+@pytest.mark.parametrize(("node", "why"), [
+    (f'(gr_poly (pts {_STAR}) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Cu"))', "crosses or touches itself"),
+    ('(gr_arc (start 95 100) (mid 95.1 99.3) (end 105 100) (stroke (width 0.2) (type solid)) (layer "F.Cu"))', "not halfway"),
+    ('(gr_poly (pts (arc (start 95 100) (mid 95.1 99.3) (end 105 100))) (stroke (width 0.2) (type solid)) (fill yes)'
+     ' (layer "F.Cu"))', "not halfway"),
+])
+def test_a_shape_that_kicad_may_draw_otherwise_is_unread(node, why):
+    items, unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
+    assert items == [] and why in unread[0]["reason"], (items, unread)
+
+
+def test_a_self_crossing_outline_without_fill_is_still_read():
+    node = f'(gr_poly (pts {_STAR}) (stroke (width 0.1) (type solid)) (fill no) (layer "F.Cu"))'
+    items, unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
+    assert len(items) == 1 and unread == []
