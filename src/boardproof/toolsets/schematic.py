@@ -2501,6 +2501,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once each new symbol is one part per use, all with the same reference: shared_symbols names
+        them. Refused: sheet_uses_unproven (the sheet was placed below another and its uses cannot be read), a unit the library
+        symbol lacks, and x or y beyond 3048 mm from the origin.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -2713,6 +2717,8 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        A wire of length 0 (after snap) and a point beyond 3048 mm from the origin refuse the whole call.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3009,6 +3015,8 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        x or y beyond 3048 mm from the origin refuses the whole call.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3153,6 +3161,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
+
+        Refused as sheet_used_elsewhere when a named symbol is also a part that this call's sheet does not see (a call on a
+        sheet used more than once): the reason names the root sheet to call. Refused as sheet_uses_unproven where that cannot
+        be told. warnings names each assigned footprint id that no library found here holds (it is written as given).
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3787,6 +3799,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4104,6 +4120,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4691,6 +4711,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4751,6 +4775,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4788,6 +4816,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4893,6 +4925,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -5064,6 +5100,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -5127,6 +5167,10 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
+        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_flags
 
