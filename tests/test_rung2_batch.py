@@ -530,6 +530,14 @@ EVALS_LAUNCHES |= {
         (1, "git, tar, venv, pip and the key's build.py (which writes through Boardproof), into the run's own folders"),
 }
 
+# Ticket 815, round 3: the kept log.
+EVALS_COPIES |= {
+    ('kit_815/run.py', 'keep_log', 'shutil.copy', 'into / name'): (1, "the agent's log and prompt into a folder on the run's machine"),
+}
+EVALS_REFERENCES |= {
+    ('kit_815/run.py', 'keep_log', 'shutil.copy'): (1, "see EVALS_COPIES"),
+}
+
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",

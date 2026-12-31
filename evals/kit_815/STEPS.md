@@ -84,6 +84,16 @@ Four runs of group C alone, with `main` after ticket 842 as `SERVER_COMMIT`; boa
 effort, limits and scorer as before. `meta.json` also holds `skills_read` and `pre_order_said` (the `order`
 line of each call of the pre-order check). Their codes are in the key's README.
 
+## Round 3 (manager, 2026-12-31)
+
+Four runs of group C, to see what tickets 847, 849, 852, 853 and 854 did to the cost. Board, faults, request,
+model, effort, limits and scorer as before; `SERVER_COMMIT` is the manager's. `run.py` checks every file of
+every skill folder against that commit. `meta.json`: `skills_read` names each skill file seen read,
+`pre_order_said` holds per call the `order` line and the lists `small_or_to_judge` and `not_known`.
+`digest.jsonl` holds the size of each call's question and answer (characters). The agent's whole log stays on
+the run's machine under `/srv/pcb/log/<G><n>/` and is never pushed: **keep the run's session** for as long as
+the log is wanted. Their codes are in the key's README.
+
 ## Limits of the kit
 
 - No router is installed in either group (no Freerouting jar, no KiCadRoutingTools checkout). Both groups get

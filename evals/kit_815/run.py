@@ -13,6 +13,7 @@ leaves the container.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -31,7 +32,7 @@ BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing abou
 PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
-SERVER_COMMIT = "0a294c7d0985dc0f4f0125560b085294987978d5"  # round 2: main with 842 (the first round had 11c88557)
+SERVER_COMMIT = "589b1f199964ca82e3fab11d3a36c5f7206114b4"  # round 3: main until 853 and 854 have landed
 KEY_COMMIT = "7796f1ce3a534a7fb17bb84273e393b75676b49e"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
@@ -76,6 +77,20 @@ def venv_with_server(src: Path, venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
+def check_skills(folder: Path) -> None:
+    """Every file of every skill folder as the server commit holds it, and no other (a skill is more than its
+    SKILL.md). Anything else ends the run before the agent starts."""
+    listed = run("git", "-C", REPO, "ls-tree", "-r", "-z", SERVER_COMMIT, "--", ".claude/skills",
+                 capture_output=True, text=True).stdout
+    wanted = {name.removeprefix(".claude/skills/"): head.split()[2]
+              for head, name in (row.split("\t", 1) for row in listed.split("\0") if row)}
+    found = {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    found = {name: hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() for name, data in found.items()}
+    if not wanted or found != wanted:
+        wrong = sorted(n for n in wanted.keys() | found.keys() if wanted.get(n) != found.get(n))
+        sys.exit(f"kit: the plugin's skills are not those of the server commit: {wrong or 'none listed'}")
+
+
 def install(env_dir: Path, src: Path, group: str) -> list[str]:
     """Group C's server in a venv the agent can reach, the plugin around it, and the arguments that add it."""
     if group == "A":
@@ -83,6 +98,7 @@ def install(env_dir: Path, src: Path, group: str) -> list[str]:
     python = venv_with_server(src, env_dir / "venv")
     plugin = env_dir / "plugin"
     shutil.copytree(src / ".claude" / "skills", plugin / ".claude" / "skills")
+    check_skills(plugin / ".claude" / "skills")
     manifest = json.loads((src / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     manifest["mcpServers"] = {"boardproof": {"command": str(python.parent / "boardproof"), "args": []}}
     (plugin / ".claude-plugin").mkdir(parents=True)
@@ -172,13 +188,15 @@ def digest(transcript: Path, out: Path) -> dict:
             if block.get("type") == "text" and event.get("type") == "assistant":
                 lines.append({"said": block["text"]})
             elif block.get("type") == "tool_use":
-                calls[block["id"]] = line = {"tool": block["name"], "status": "no result"}
+                calls[block["id"]] = line = {"tool": block["name"], "status": "no result",
+                                             "asked_chars": len(json.dumps(block.get("input")))}
                 lines.append(line)
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
                 line = calls[block["tool_use_id"]]
                 body = block.get("content")
                 if isinstance(body, list):
                     body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
+                line["answered_chars"] = len(str(body))
                 line["status"], reason = answered(str(body), block.get("is_error"))
                 if reason:
                     line["error"] = reason.strip().splitlines()[0][:200] if reason.strip() else ""
@@ -210,12 +228,28 @@ def figures(transcript: Path, digested: Path) -> dict:
             "tokens_out": tokens_out, "calls": dict(sorted(calls.items())), "report_tools": reporting}
 
 
-def consulted(transcript: Path) -> dict:
-    """What the second round records beside the answer: the skills the agent read, and for each call of the
-    pre-order check what its `order` line said (null when the answer holds none that can be read). `skills_read`
-    is what was seen, from calls that answered without an error: a skill's file that was only listed counts too,
-    and an empty list means none was seen, not that none was read (look into the kept transcript then)."""
-    skills, orders, asking = set(), {}, {}
+def said_by_check(body: str) -> dict:
+    """The `order` line of one answer of the pre-order check and its two lists. What cannot be read is null;
+    `cut` names what the server's size limit shortened."""
+    try:
+        got = json.loads(body)
+        got = got.get("result", got) if set(got) == {"result"} else got
+        cut = got.get("cut_by_size_limit", {}).get("cut", {})
+        return {"order": got.get("order"), "small_or_to_judge": got.get("small_or_to_judge"),
+                "not_known": got.get("not_known"), "cut": sorted(cut)}
+    except (ValueError, TypeError, AttributeError):
+        line = re.search(r'"order":\s*("(?:[^"\\]|\\.)*")', body)
+        return {"order": json.loads(line[1]) if line else None, "small_or_to_judge": None, "not_known": None,
+                "cut": None}
+
+
+def consulted(transcript: Path, skills: Path) -> dict:
+    """What is recorded beside the answer: the skill files the agent read, and what each call of the pre-order
+    check said. `skills_read` names `<skill>/<file>` for each file under `skills` that a call which answered
+    without an error loaded or named. A file that was only listed counts too, and an empty list means none was
+    seen, not that none was read (look into the kept log then)."""
+    files = [p.relative_to(skills).parts for p in skills.rglob("*") if p.is_file()]
+    seen, asking, orders = set(), {}, {}
     for event in events(transcript):
         message = event.get("message")
         content = message.get("content") if isinstance(message, dict) else None
@@ -223,23 +257,23 @@ def consulted(transcript: Path) -> dict:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use":
-                asked = block.get("input") or {}
-                asking[block["id"]] = set(re.findall(r"skills/([a-z][a-z-]*)\b[^\n\"]{0,80}?SKILL\.md", json.dumps(asked)))
-                if block["name"] == "Skill":
-                    asking[block["id"]].add(str(asked.get("skill", "")).rsplit(":", 1)[-1])
+                asked, text = block.get("input") or {}, json.dumps(block.get("input"))
+                loaded = str(asked.get("skill", "")).rsplit(":", 1)[-1] if block["name"] == "Skill" else None
+                asking[block["id"]] = {
+                    "/".join(parts) for parts in files
+                    if "/".join(parts) in text or (f"skills/{parts[0]}" in text and parts[-1] in text)
+                    or (parts[0] == loaded and parts[1:] == ("SKILL.md",))}
                 if block["name"].rsplit("__", 1)[-1] == "run_pre_order_check":
                     orders[block["id"]] = None
             elif block.get("type") == "tool_result":
                 if not block.get("is_error"):
-                    skills |= asking.get(block.get("tool_use_id"), set())
-                if block.get("tool_use_id") not in orders:
-                    continue
-                body = block.get("content")
-                if isinstance(body, list):
-                    body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
-                said = re.search(r'"order":\s*("(?:[^"\\]|\\.)*")', str(body))
-                orders[block["tool_use_id"]] = json.loads(said[1]) if said else None
-    return {"skills_read": sorted(skills - {""}), "pre_order_said": list(orders.values())}
+                    seen |= asking.get(block.get("tool_use_id"), set())
+                if block.get("tool_use_id") in orders:
+                    body = block.get("content")
+                    if isinstance(body, list):
+                        body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
+                    orders[block["tool_use_id"]] = said_by_check(str(body))
+    return {"skills_read": sorted(seen), "pre_order_said": list(orders.values())}
 
 
 def report_points(page: str) -> list[str] | None:
@@ -270,10 +304,20 @@ def read_reports(run_dir: Path, ran: list) -> dict:
     return {"reports": len(pages), "points": points}
 
 
+def keep_log(private: Path, into: Path) -> None:
+    """The agent's whole log, for reading on the run's machine. It quotes the project's files, so it is not in
+    --out and is never pushed; it lasts as long as the run's session does."""
+    into.mkdir(parents=True, exist_ok=True)
+    for name in ("transcript.jsonl", "stderr.txt", "prompt.txt"):
+        if (private / name).is_file():
+            shutil.copy(private / name, into / name)
+
+
 def evaluate(run_dir: Path, private: Path, out: Path, meta: dict) -> dict:
     """What follows the agent: figures, answer, report, score."""
     seen = figures(private / "transcript.jsonl", out / "digest.jsonl")
-    meta |= seen | consulted(private / "transcript.jsonl")
+    meta |= seen | consulted(private / "transcript.jsonl", private / "src" / ".claude" / "skills")
+    keep_log(private, BASE / "log" / out.name)
     final = run_dir / "work" / "project"
     if (final / "answer.json").is_file():
         shutil.copy(final / "answer.json", out / "answer.json")
