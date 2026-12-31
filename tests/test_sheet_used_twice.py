@@ -342,7 +342,7 @@ def test_tools_without_root_sch_refuse_and_do_not_ask_for_it(tools, project, too
     assert child.read_bytes() == before
 
 
-@pytest.mark.parametrize("tool", ["rotate_items", "assign_footprints"])
+@pytest.mark.parametrize("tool", ["rotate_items", "assign_footprints", "add_symbols"])
 def test_a_question_that_fails_refuses(tools, project, monkeypatch, tool):
     root, child = project
 
@@ -351,7 +351,12 @@ def test_a_question_that_fails_refuses(tools, project, monkeypatch, tool):
 
     monkeypatch.setattr(sheet_uses, "_parts_of", boom)
     before = child.read_bytes()
-    result = _turn(tools, child) if tool == "rotate_items" else tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
+    if tool == "rotate_items":
+        result = _turn(tools, child)
+    elif tool == "assign_footprints":
+        result = tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
+    else:
+        result = tools[tool](str(child), [{"lib_id": "Device:R", "x": 25.4, "y": 25.4, "ref": "R901"}])
     assert "sheet_uses_unproven" in (result.get("code"), result.get("error")) and "disk gone" in result["reason"], result
     assert child.read_bytes() == before
 

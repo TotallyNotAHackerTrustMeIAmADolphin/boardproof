@@ -2541,7 +2541,8 @@ def build(mcp: MCPServer) -> list[str]:
             from boardproof import sheet_editing, sheet_uses
 
             uses = sheet_uses.parts_of(path)
-            if uses.refuses(()) and any(not str(spec["ref"]).startswith("#") for spec in specs):
+            parts_placed = any(not str(spec["ref"]).startswith("#") for spec in specs)
+            if not uses.failed and uses.refuses(()) and parts_placed:
                 return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written"))
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
@@ -2570,6 +2571,11 @@ def build(mcp: MCPServer) -> list[str]:
                 return refused
             stage: dict = {}
             notice = {} if dry_run else _layout_notice(path)
+            if uses.failed and parts_placed:  # the instance-data check speaks first: it names its own reason
+                _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
+                                      mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
+                                      field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=True, report={}, proven=proven, notice={})
+                return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written"))
             instance_data = _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
                                   mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
                                   field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage, proven=proven, notice=notice)
