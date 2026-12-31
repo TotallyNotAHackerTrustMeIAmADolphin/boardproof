@@ -1253,7 +1253,7 @@ def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None]
 
 _BYTE_EXACT_FILES = ("fp-lib-table", "sym-lib-table")
 _RULES_SUFFIX = ".kicad_dru"  # a custom-rules text file: no kicad-cli parse check exists (issue 131)
-_RESTORE_SUFFIX = ".kicad_sch"  # only to restore a sheet's own bytes, read by the same call (issue 183)
+_RESTORE_SUFFIX = ".kicad_sch"  # the put-back of issue 183 until ``restore`` took it (issue 866); tests still use it
 
 
 def same_bytes(temp: Path, data: bytes) -> None:
@@ -1270,9 +1270,7 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
     ``verify`` is required and is the only check. The same holds for a ``.kicad_dru`` rules file (issue
     131): kicad-cli has no loader to run on it and silently drops a file with any defect, so the caller's
     ``verify`` reads it back and ``dru.load_probe`` runs the real DRC on a copy. A ``.kicad_sch`` sheet is accepted
-    only to put back, after a failed write, the exact bytes the same tool call read from it under its
-    ``path_lock`` (issue 183: ``write_layer.save`` gives the same tree but not the same bytes); never new
-    or hand-made text (hard rule 1). Any other file name raises
+    too, for a test that gives a sheet other bytes; no caller in ``src/`` writes one (a put-back is ``restore``). Any other file name raises
     ``WriteLayerError("unsupported_file")`` and a missing ``verify`` ``TypeError``, both before
     any file exists; its callers are frozen in tests/test_ratchets.py (``SAVE_BYTES_CALLERS``).
     A file that exists keeps its mode, and one the process cannot write raises ``ReadOnlyFileError``
@@ -1304,8 +1302,10 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
 
 # --------------------------------------------------------------------------- what a call writes over (issue 866)
 
-# Beside the files, and left out of revision copies and gate digests like every ``*-backups`` folder.
+# Beside the files, and left out of revision copies and gate digests like every ``*-backups`` folder. A copy is named
+# ``<name>.kept``: under its own ending every scan of a project for sheets or libraries would take it for one.
 COPIES_DIR = "boardproof-backups"
+COPY_SUFFIX = ".kept"
 
 
 def keep_copies(paths: Iterable[str | Path]) -> tuple[dict[Path, bytes | None], dict[Path, Path]]:
@@ -1325,7 +1325,7 @@ def keep_copies(paths: Iterable[str | Path]) -> tuple[dict[Path, bytes | None], 
             data = originals[path] = path.read_bytes()
             folder = path.parent / COPIES_DIR / token
             folder.mkdir(parents=True, exist_ok=True)
-            copy = copies[path] = folder / path.name
+            copy = copies[path] = folder / (path.name + COPY_SUFFIX)
             reserve_temp(copy, path)  # no more open than the file itself
             with open(copy, "wb") as fh:
                 fh.write(data)
@@ -1351,8 +1351,8 @@ def drop_copies(copies: dict[Path, Path]) -> None:
 def replaced_note(copies: dict[Path, Path]) -> dict[str, Any]:
     """The answer key for files that a call wrote over: their names and where each old content is."""
     return {"files": [p.name for p in copies], "old_content": {p.name: str(c) for p, c in copies.items()},
-            "note": "these files existed and were written over; old_content holds each as it was (delete the copies when "
-                    "they are not wanted)"}
+            "note": "these files existed and were written over; old_content holds each as it was (drop the ending .kept "
+                    "to use one). The copies stay until you delete them"}
 
 
 def put_in_place(path: str | Path, write: Callable[[Path], Any], *, expect: bytes | None) -> None:

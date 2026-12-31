@@ -106,18 +106,22 @@ def refusal(exc: SheetAuthoringError) -> dict[str, Any]:
 
 
 def put_back(originals: dict[Path, bytes | None], written: list[Path], failure: BaseException, *,
-             copies: dict[Path, Path] | None = None, name: Any = None) -> bool:
+             copies: dict[Path, Path] | None = None, name: Any = None, made: dict[Path, bytes] | None = None) -> bool:
     """After a failed write of several files: give each file of ``written`` what the call found there (``originals``, read
     under its path_lock before its first write; None: the call made the file, which is removed). Every file is tried; if one
     cannot be put back, ``restore_failed`` names them all, apart those another program changed after this call wrote them
     (that change is kept), and where ``copies`` (``write_layer.keep_copies``) hold what was there. Else it returns, and the
     caller raises its own failure (issues 857, 866). It returns True when the copies are no longer needed: all are back and
-    ``failure`` is no interrupt (an interrupt can follow a move that ``written`` does not name yet)."""
+    ``failure`` is no interrupt (an interrupt can follow a move that ``written`` does not name yet).
+    ``made`` holds what the call put into files that ``read_guard`` does not judge (a 3D model): one that holds something
+    else now was changed by another writer."""
     name = name or (lambda file: file.name)
     stuck: list[Path] = []
     foreign: list[Path] = []
     for file in written:
         try:
+            if made and file in made and file.read_bytes() != made[file]:
+                raise write_layer.FileChangedError(file)
             write_layer.restore(originals[file], file)
         except write_layer.FileChangedError:
             foreign.append(file)

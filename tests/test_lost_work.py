@@ -21,7 +21,7 @@ from kicad_tools.library.footprint import Footprint
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import apply_revision, assembly_variants, checkpoint, kicad_cli, outside_changes, property_rename, sheet_authoring, write_layer
+from boardproof import apply_revision, assembly_variants, checkpoint, kicad_cli, outside_changes, property_rename, sheet_authoring, sheet_tree, write_layer
 from boardproof.server import build_server
 from boardproof.sourcing import asset_fetch
 from boardproof.sourcing.footprint_gen import generate_footprint
@@ -699,6 +699,84 @@ def test_a_fetch_that_times_out_says_that_nothing_was_written(tmp_path, monkeypa
     result = _fetch(folder)
     assert result["status"] == "error" and result["written"] is False and "nothing was written" in result["reason"], result
     assert _files(folder) == before
+
+
+def test_no_kept_copy_is_taken_for_a_sheet_or_another_design_file(tmp_path):
+    folder, _ = _old_project(tmp_path)
+    result = _create_again(folder)
+    assert result["status"] == "created", result
+    assert sheet_tree.walk(folder / "demo.kicad_sch").unreferenced == ()
+    copies = [p for p in (folder / write_layer.COPIES_DIR).rglob("*") if p.is_file()]
+    assert len(copies) == 3 and not [p for p in copies if p.suffix.startswith(".kicad_")], copies
+
+
+def test_a_3d_model_changed_while_the_fetch_ran_is_not_written_over(tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+    model = folder / "C1.3dshapes" / "P.wrl"
+    _easyeda_writes(monkeypatch, meanwhile=lambda: model.write_text("mine", encoding="utf-8"))
+    result = _fetch(folder)
+    assert result["code"] == "file_changed_meanwhile", result
+    assert _files(folder) == {**before, "C1.3dshapes/P.wrl": b"mine"}
+
+
+def test_put_in_place_refuses_a_target_that_is_not_what_was_read(tmp_path):
+    target = tmp_path / "model.wrl"
+    target.write_text("theirs", encoding="utf-8")
+    for expect in (b"read before", None):
+        with pytest.raises(write_layer.FileChangedError):
+            write_layer.put_in_place(target, lambda temp: temp.write_text("mine", encoding="utf-8"), expect=expect)
+    assert _files(tmp_path) == {"model.wrl": b"theirs"}
+
+
+def test_a_put_back_keeps_a_model_another_writer_changed_after_the_move(tmp_path):
+    target = tmp_path / "model.wrl"
+    target.write_text("theirs", encoding="utf-8")
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as refused:
+        sheet_authoring.put_back({target: b"old"}, [target], OSError("disk full"), made={target: b"mine"})
+    assert "keep that change: model.wrl" in str(refused.value)
+    assert target.read_bytes() == b"theirs"
+
+
+def _interrupt_after_the_move(monkeypatch, moved: Path) -> None:
+    real = os.replace
+
+    def replace(source, target):
+        real(source, target)
+        if Path(target).resolve() == moved.resolve():
+            monkeypatch.setattr(os, "replace", real)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def _kept(folder: Path) -> set[str]:
+    return {p.name for p in folder.rglob("*.kept")}
+
+
+@pytest.mark.parametrize("name", ["demo.kicad_pro", "demo.kicad_sch"])
+def test_an_interrupted_project_create_keeps_the_copies(name, tmp_path, monkeypatch):
+    folder, before = _old_project(tmp_path)
+    _interrupt_after_the_move(monkeypatch, folder / name)
+    with pytest.raises(KeyboardInterrupt):
+        _create_again(folder)
+    assert f"{name}.kept" in _kept(folder)
+
+
+def test_an_interrupted_fetch_keeps_the_copies(tmp_path, monkeypatch):
+    folder, _ = _old_assets(tmp_path)
+    _easyeda_writes(monkeypatch, meanwhile=lambda: _interrupt_after_the_move(monkeypatch, folder / "C1.pretty" / "P.kicad_mod"))
+    with pytest.raises(KeyboardInterrupt):
+        _fetch(folder)
+    assert "P.kicad_mod.kept" in _kept(folder)
+
+
+@pytest.mark.parametrize("tool", _RENAMES)
+def test_an_interrupted_rename_keeps_the_copies(tool, tmp_path, monkeypatch):
+    root, call, _ = _prepared(tool, tmp_path)
+    _interrupt_after_the_move(monkeypatch, root.parent / "sub.kicad_sch")
+    with outside_changes.tool_call(lambda: []), pytest.raises(KeyboardInterrupt):
+        call()
+    assert "sub.kicad_sch.kept" in _kept(root.parent)
 
 
 def test_only_the_shared_put_back_restores():

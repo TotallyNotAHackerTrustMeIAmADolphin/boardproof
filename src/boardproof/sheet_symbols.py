@@ -616,7 +616,8 @@ def _write_list(change: sheet_list.Change, parent: Path, original: bytes | None)
             if original is not None:
                 sheet_authoring.put_back({parent: original}, [parent], failure)
         except SheetAuthoringError as second:
-            return sheet_authoring.refusal(second)
+            said = sheet_authoring.refusal(second)
+            return {**said, "reason": said["reason"] + f"; {change.pro.name} keeps the old sheet names"}
         if not isinstance(failure, Exception):
             raise
         if (locked := write_layer.as_lock_refusal(failure)) is not None:

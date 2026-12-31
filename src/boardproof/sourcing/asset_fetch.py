@@ -149,7 +149,7 @@ def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> di
                     _set_model_folder(made, scratch, output_dir)
             except Exception as exc:  # noqa: BLE001 - reported: nothing was moved yet
                 return {"status": "error", "lcsc_id": lcsc_id, "written": False,
-                        "reason": f"easyeda2kicad left {made.name} in a form that cannot be taken over ({exc}); nothing was written"}
+                        "reason": f"{made.name} as easyeda2kicad left it could not be taken over ({exc}); nothing was written"}
         if rel not in seed or made.read_bytes() != seed[rel]:  # again: the model path may have been all that differed
             changed.append(rel)
 
@@ -163,13 +163,14 @@ def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> di
 
     originals, copies = write_layer.keep_copies(targets)
     written: list[Path] = []
+    made_now = {target: (scratch / rel).read_bytes() for rel, target in zip(changed, targets, strict=True)}
     try:
         for rel, target in zip(changed, targets, strict=True):
             target.parent.mkdir(parents=True, exist_ok=True)
             write_layer.put_in_place(target, lambda temp, rel=rel: shutil.copyfile(scratch / rel, temp), expect=seed.get(rel))
             written.append(target)
     except BaseException as failure:
-        if sheet_authoring.put_back(originals, written, failure, copies=copies):
+        if sheet_authoring.put_back(originals, written, failure, copies=copies, made=made_now):
             write_layer.drop_copies(copies)
         if isinstance(failure, OSError) and not isinstance(failure, write_layer.WriteLayerError):
             raise write_layer.WriteLayerError("write_failed", f"the assets could not be written ({failure}); every file is as it was") from failure
