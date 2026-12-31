@@ -7,6 +7,7 @@ the project, holds R900, ground symbol #PWR05 and a second use of child.kicad_sc
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import uuid
 from pathlib import Path
@@ -77,6 +78,14 @@ def plain(root) -> Path:
 def _broken(project: Path) -> None:
     """A project file whose list of top-level sheets does not read: its entries name no file."""
     write_layer.save_project({"schematic": {"top_level_sheets": [{}, {}]}}, project)
+
+
+def _stale_list(root: Path) -> None:
+    """The list names top2 under a uuid that is not the sheet's: how KiCad reads it is not proven, so it is not read."""
+    project = root.with_suffix(".kicad_pro")
+    data = json.loads(project.read_bytes())
+    data["schematic"]["top_level_sheets"][1]["uuid"] = str(uuid.uuid4())
+    write_layer.save_project(data, project)
 
 
 def _files(root: Path) -> dict[str, bytes]:
@@ -307,3 +316,20 @@ def test_a_writer_that_is_there_from_the_start_is_asked_too(root, tool, args):
     named = ({"sch_path": top} if tool == "set_properties"
              else {"schematic_path": top, "pcb_path": str(root.with_suffix(".kicad_pcb"))})
     assert registered.fn(**named, **args)["code"] == CODE
+
+
+def test_a_further_sheet_that_is_not_read_does_not_stop_a_power_symbol(mcp, plain):
+    _stale_list(plain)
+    _ok(call(mcp, "add_symbols", {"sch_path": str(plain), "specs": [{"lib_id": "power:GND", "x": 127.0, "y": 50.8, "ref": "#PWR07"}]}))
+    assert "#PWR07" in _refs(plain)
+
+
+def test_a_further_sheet_that_is_not_read_does_not_stop_a_copy_of_power_symbols_or_an_empty_child(mcp, plain):
+    _ok(call(mcp, "add_symbols", {"sch_path": str(plain), "specs": [{"lib_id": "power:GND", "x": 152.4, "y": 50.8, "ref": "#PWR07"}]}))
+    child = plain.parent / "extra.kicad_sch"
+    _ok(call(mcp, "create_sheets", {"root_sch": str(plain), "specs": [{"file": child.name}]}))
+    _stale_list(plain)
+    _ok(call(mcp, "replicate_group", {"sch_path": str(plain), "region": {"x1": 147.0, "y1": 45.0, "x2": 158.0, "y2": 60.0},
+                                      "copies": 1, "pitch": {"dx": 12.7, "dy": 0}}))
+    _ok(call(mcp, "add_sheet_symbols", {"parent_sch": str(plain), "specs": [
+        {"file": child.name, "x": 152.4, "y": 101.6, "name": "b", "pins": [{"name": "Q", "direction": "passive"}]}]}))

@@ -996,10 +996,10 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         parent_root.children.insert(tail[0] if tail else len(parent_root.children), node)
 
     beyond, unread = whole_sheets.beyond_root(root, tree)  # issue 844: the attached parts keep their references
-    if unread:
-        raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
     brought = {prop.get_string(1) for child in child_roots.values() for symbol in _children_named(child, "symbol")
                for prop in _children_named(symbol, "property") if prop.get_string(0) == "Reference"}
+    if unread and any(not ref.startswith("#") for ref in brought):  # power and flag numbers alone stop nothing
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
     if clash := sorted(ref for ref in brought & {r["ref"] for r in beyond} if ref and not ref.endswith("?")):
         raise SheetAuthoringError(
             "reference_exists", f"the child sheet holds {', '.join(clash[:10])}, which a further top-level sheet of the project holds "

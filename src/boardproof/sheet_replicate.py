@@ -342,7 +342,7 @@ def _plan_references(root: SExp, tree: sheet_tree.SheetTree, path: Path, group: 
     highest: dict[str, int] = {}
     existing: set[str] = set()
     beyond, unread = whole_sheets.beyond_root(tree.root, tree)  # issue 844: a number is free project-wide
-    if unread:
+    if unread and any(not ref.startswith("#") for refs in group_refs.values() for ref in refs):  # not for power numbers alone
         raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
     for rec in [*sheet_tree.placed_instances(tree), *beyond]:
         existing.add(rec["ref"])

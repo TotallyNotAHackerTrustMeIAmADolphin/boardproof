@@ -1157,10 +1157,9 @@ def _highest_power_numbers(path: Path) -> dict[str, int]:
     if chosen := (parents or own):  # issue 844: the numbers of the further top-level sheets are taken too
         from boardproof import whole_sheets
 
-        project = whole_sheets.read_project(chosen[0][1])
-        if project.not_read:
-            raise _ReferenceScanUnreadable(project.unread_reason)
-        files = list(project.tree.files)
+        # one that is not read stops nothing: a power or flag number is in no parts list and on no board, and the answer
+        # names the sheets that were not read (issues 831, 832)
+        files = list(whole_sheets.read_project(chosen[0][1]).tree.files)
     highest = {"#PWR": 0, "#FLG": 0}
     for file in files:
         try:
@@ -1575,7 +1574,7 @@ def _further_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
             return None
     except Exception:  # noqa: BLE001 - no project is found for the sheet, so there are no further sheets to ask
         return None
-    if unread:
+    if unread and any(not s["ref"].startswith("#") and not s["ref"].endswith("?") for s in specs):  # a part with its own reference
         return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
             "sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written"))
     held = {r["ref"] for r in beyond}
