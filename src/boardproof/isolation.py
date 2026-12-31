@@ -14,7 +14,8 @@ What is measured, with kicad-cli 10.0.7 (docs/ARCHITECTURE.md, "Keepout zones an
   pour is pulled back from it. A loop that touches or crosses the outline is ``invalid_outline``;
 * DRC does NOT flag a track, via, pad or footprint that lies entirely inside a slot (only copper
   touching a slot edge gets ``copper_edge_clearance``). This module therefore looks for such
-  items itself and refuses a slot that would cut any of them;
+  items itself and refuses a slot that would cut any of them, copper drawings and copper text included
+  (``copper_edge.read_drawings``, issue 891); where something that may be copper cannot be read, no slot is added;
 * a rule area (zone with ``(keepout ...)``) reports ``items_not_allowed`` for each track, via, pad
   or footprint its rules forbid, only on the layers it lists; a copper pour is carved back on a
   refill when ``copperpour`` is ``not_allowed``.
@@ -42,7 +43,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, board_outline, checkpoint, drc_compare, edge_loops, input_prep, raw_geometry, spec_check, write_layer
+from shapely.geometry import Polygon
+
+from boardproof import _self_check, board_outline, checkpoint, copper_edge, drc_compare, edge_loops, input_prep, raw_geometry, spec_check, write_layer
 
 for _name in ("_fp_transform", "_courtyard_box", "_copper_layers", "_zone_ring", "_fp_reference", "_copy_project"):
     if not hasattr(board_outline, _name):  # private helpers reused on purpose
@@ -125,8 +128,6 @@ def _existing_keepouts(root: Any) -> list[dict]:
 
 def _pad_area(node: Any, pad: raw_geometry.PadGeometry, owner: str) -> list[tuple[float, float]]:
     """The turned rectangle that holds the pad's copper on every layer; where its hole leaves that, the hull of both."""
-    from shapely.geometry import Polygon
-
     from boardproof.copper_width import _pad_hole
 
     ring = raw_geometry.pad_ring(pad, owner)
@@ -150,6 +151,7 @@ class _Copper:
         self.pads: list[dict] = []  # ring, layers, reference, number
         self.courtyards: list[dict] = []  # ring, reference, layer (the footprint's side)
         self.pours: list[dict] = []  # ring, layers, name, net, uuid
+        self.drawings, self.unread = copper_edge.read_drawings(root)  # copper drawings and texts, and what cannot be read
         self._read(root)
 
     def _expand(self, names: list[str]) -> set[str]:
@@ -162,13 +164,14 @@ class _Copper:
         return out
 
     def _read(self, root: Any) -> None:
-        for node in root.children:
+        inside = [z for fp in raw_geometry._children(root, "footprint") for z in raw_geometry._children(fp, "zone")]
+        for node in [*root.children, *inside]:  # a footprint's zone is stored in page coordinates, as a board zone is
             if node.is_atom:
                 continue
             if node.name in ("segment", "arc"):
                 a, b, mid = board_outline._xy(node, "start"), board_outline._xy(node, "end"), board_outline._xy(node, "mid")
                 if not (a and b):
-                    continue
+                    raise raw_geometry.RawGeometryError(f"{node.name} {board_outline._uuid(node) or '?'} has no (start) and (end)")
                 pts = (edge_loops.arc_points(a, mid, b) if mid else None) or [a, b]
                 width = node.find("width")
                 half = float(width.values[0]) / 2 if width is not None and width.values else 0.0
@@ -176,7 +179,7 @@ class _Copper:
             elif node.name == "via":
                 at, size = board_outline._xy(node, "at"), node.find("size")
                 if not (at and size is not None and size.values):
-                    continue
+                    raise raw_geometry.RawGeometryError(f"via {board_outline._uuid(node) or '?'} has no (at) and (size)")
                 layers = self._expand(_names(node, "layers"))
                 vtype = _names(node, "type")
                 if vtype and vtype[0] in ("blind", "micro", "blind_buried") and len(layers) == 2:
@@ -198,7 +201,7 @@ class _Copper:
                             "uuid": board_outline._uuid(node),
                         }
                     )
-            elif node.name == "footprint" and node.find("at") is not None:
+            elif node.name == "footprint":
                 self._footprint(node)
 
     def _footprint(self, fp: Any) -> None:
@@ -431,6 +434,12 @@ def _slot_conflicts(label: str, ring: list[tuple[float, float]], copper: _Copper
     for c in copper.courtyards:
         if _hit(edge_loops.ring_distance(ring, c["ring"]), margin):
             add("courtyard", c["reference"])
+    if copper.drawings:
+        slot = Polygon(ring)
+        for d in copper.drawings:
+            if _hit(slot.distance(d["geom"]), margin):
+                add(d["kind"], d["item"], layer=d["layer"], **({"footprint": d["footprint"]} if d["footprint"] else {}),
+                    **({} if d["exact"] else {"reason": "a box round it was used, which is larger than what is drawn"}))
     return found
 
 
@@ -438,7 +447,7 @@ def _pour_overlaps(label: str, ring: list[tuple[float, float]], copper: _Copper,
     return [
         {"for": label, "kind": "pour", "item": z["uuid"], "name": z["name"], "net": z["net"], "layers": sorted(z["layers"])}
         for z in copper.pours
-        if (layers is None or z["layers"] & layers) and edge_loops.ring_distance(ring, z["ring"]) == 0.0
+        if (z["layers"] if layers is None else z["layers"] & layers) and edge_loops.ring_distance(ring, z["ring"]) == 0.0  # no copper, no pour
     ]
 
 
@@ -556,6 +565,9 @@ def _plan(
         rings.append(_slot_geometry(norm)[1])
     if refused:
         return None, _refused("; ".join(refused), problems=refused)
+    if added_s and copper.unread:
+        return None, {"status": "incomplete", "revision_token": None,
+                      "reason": f"no slot is added, it may cut copper: {copper_edge.unread_reason(copper.unread)}"}
 
     conflicts: list[dict] = []
     zone_overlaps: list[dict] = []

@@ -1040,16 +1040,18 @@ def build(mcp: MCPServer) -> list[str]:
         (status `partial`); an Edge.Cuts shape it cannot read (a bezier
         curve) makes it `incomplete`, never clear.
 
-        `copper_edge` lists every copper item (track, via, pad, zone fill)
-        that reaches past the Edge.Cuts outline, one finding per item with
+        `copper_edge` lists every copper item (track, via, pad, zone fill,
+        copper drawing) that reaches past the Edge.Cuts outline, one finding per item with
         `kind`, `item` uuid, `layer`, `footprint` (pads), `wholly_outside`,
         `outside_area_mm2` and `position_mm`. KiCad 10.0.7's DRC does not
         report a via wholly outside the board, so read this list too. A pad
         is measured per copper layer as its padstack size rectangle (round
         corners may be over-reported); a via at its largest padstack size.
-        Copper graphics (`gr_*`, `fp_*` on copper layers) are not read. A
-        missing, open or unreadable outline, or an unreadable item, makes it
-        `incomplete`, never clear.
+        Copper texts and text boxes are measured as a box round them: one
+        whose box reaches past is no finding but is listed in `not_decided`.
+        That, a drawing or text that cannot be read (named in `reason`), or a
+        missing, open or unreadable outline makes it `incomplete`, never
+        clear.
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without

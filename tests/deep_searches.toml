@@ -156,7 +156,7 @@
 "_write" = { layer = 1 }
 
 ["isolation.py"]
-"_Copper._read" = { at = 1, name = 1, size = 1, width = 1 }
+"_Copper._read" = { name = 1, size = 1, width = 1 }
 "_existing_keepouts" = { computed = 3, name = 1 }
 
 ["jog_straightening.py"]

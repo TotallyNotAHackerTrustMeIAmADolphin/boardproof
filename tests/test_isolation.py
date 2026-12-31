@@ -20,6 +20,7 @@ import pytest
 from kicad_tools.sexp import SExp
 
 from boardproof import _self_check, edge_loops, isolation, kicad_cli, write_layer
+from tests import _copper_drawings as cd
 from tests import _kicad_faults as faults
 from tests._self_check_helpers import corrupt_writes, footprint_reference, in_revision_tmp, sexp_edit, top_nodes
 from tests.test_edge_loops import rect_lines
@@ -795,3 +796,69 @@ def test_a_round_hole_inside_a_rectangular_outline_is_a_cutout_not_a_non_rectang
     assert len(outline.cutouts) == 1
     x0, y0, x1, y1 = outline.cutouts[0]
     assert (round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)) == (147.0, 114.0, 149.0, 116.0)
+
+
+# --- issue 891: copper drawings and copper text ----------------------------------------------------
+
+
+def _nodes(*texts):
+    return [write_layer.parse_string(t) for t in texts]
+
+
+@pytest.mark.parametrize("where", ["board", "footprint"])
+@pytest.mark.parametrize("kind", cd.KINDS)
+def test_a_slot_over_a_copper_drawing_or_text_is_refused_by_name(tmp_path, kind, where):
+    item = cd.drawing(kind, 148, 112) if where == "board" else cd.footprint(cd.drawing(kind, 0, 0, "fp"), 148, 112)
+    out = propose(build(tmp_path, _nodes(item)), tmp_path, slots=[SLOT])
+    wanted = cd.uid(("gr" if where == "board" else "fp") + kind)
+    assert out["status"] == "refused" and out["revision_token"] is None, out
+    assert [c for c in out["conflicts"]["items"] if c["item"] == wanted], out["conflicts"]
+
+
+def test_a_slot_inside_an_unfilled_outline_passes_and_inside_a_filled_one_is_refused(tmp_path):
+    def rect(fill):
+        return (f'(gr_rect (start 136 108) (end 160 116) (stroke (width 0.2) (type solid)) (fill {fill})'
+                f' (layer "B.Cu") (uuid "{cd.uid("big")}"))')
+
+    assert propose(build(tmp_path, _nodes(rect("no")), "a"), tmp_path, slots=[SLOT])["status"] == "proposed"
+    out = propose(build(tmp_path, _nodes(rect("yes")), "b"), tmp_path, slots=[SLOT])
+    assert out["status"] == "refused" and out["conflicts"]["items"][0]["item"] == cd.uid("big")
+
+
+def test_drawings_away_from_the_slot_or_off_copper_do_not_refuse(tmp_path):
+    items = [cd.drawing(k, 148, 120) for k in cd.KINDS] + [cd.drawing("line", 148, 112, layer="F.SilkS", tag="silk")]
+    assert propose(build(tmp_path, _nodes(*items)), tmp_path, slots=[SLOT])["status"] == "proposed"
+
+
+def test_a_slot_is_incomplete_where_copper_cannot_be_read_but_a_keepout_is_not(tmp_path):
+    text = f'(gr_text "${{REV}}" (at 130 120 0) (layer "F.Cu") (uuid "{cd.uid("u")}") {cd.FONT})'
+    pcb = build(tmp_path, _nodes(text))
+    out = propose(pcb, tmp_path, slots=[SLOT])
+    assert out["status"] == "incomplete" and cd.uid("u") in out["reason"] and out["revision_token"] is None, out
+    assert propose(pcb, tmp_path, keepouts=[MAINS])["status"] == "proposed"
+
+
+def test_a_slot_refused_over_a_text_says_that_its_box_was_used(tmp_path):
+    out = propose(build(tmp_path, _nodes(cd.drawing("text", 148, 112))), tmp_path, slots=[SLOT])
+    [c] = out["conflicts"]["items"]
+    assert c["item"] == cd.uid("grtext") and "box" in c["reason"]
+
+
+def test_a_track_without_its_ends_is_not_skipped():
+    tree = write_layer.parse_string('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (segment (width 0.2) (layer "F.Cu")))')
+    with pytest.raises(isolation.raw_geometry.RawGeometryError, match="start"):
+        isolation._Copper(tree)
+
+
+def test_a_slot_over_the_pour_of_a_footprint_zone_lists_it(tmp_path):
+    zone = pour()
+    inside = write_layer.parse_string(cd.footprint("", 148, 100))
+    inside.append(zone)
+    out = propose(build(tmp_path, [inside]), tmp_path, slots=[SLOT])
+    assert out["status"] == "proposed", out
+    assert [z["item"] for z in out["zone_overlaps"]["items"]] == [zone.find("uuid").values[0]] and out["pour_note"]
+
+
+def test_a_zone_without_a_copper_layer_is_no_pour(tmp_path):
+    out = propose(build(tmp_path, [pour("F.SilkS")]), tmp_path, slots=[SLOT])
+    assert out["status"] == "proposed" and out["zone_overlaps"]["items"] == [] and "pour_note" not in out, out
