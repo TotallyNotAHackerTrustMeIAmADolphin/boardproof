@@ -144,12 +144,12 @@ def test_a_pad_the_netlist_gives_no_net_is_named_and_not_claimed(rev: Path, tmp_
 # --- B3: the library tables -----------------------------------------------------
 
 
-def _table(folder: Path, *libs: tuple[str, str], extra: tuple = ()) -> None:
+def _table(folder: Path, *libs: tuple[str, str], extra: tuple = (), compact: bool = True) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     rows = [_node("lib", _node("name", n), _node("type", "KiCad"), _node("uri", u), _node("options", ""), _node("descr", ""), *extra)
             for n, u in libs]
     (folder / "fp-lib-table").write_text(
-        write_layer.serialise(_node("fp_lib_table", _node("version", 7), *rows), compact=True) + "\n", encoding="utf-8")
+        write_layer.serialise(_node("fp_lib_table", _node("version", 7), *rows), compact=compact) + "\n", encoding="utf-8")
 
 
 @pytest.fixture()
@@ -191,7 +191,8 @@ def test_an_older_versions_stock_variable_resolves_as_in_kicad(tables) -> None:
 
 def test_a_table_that_cannot_be_read_or_a_disabled_entry_never_falls_through(tables) -> None:
     project, _config, own = tables
-    (project / "fp-lib-table").write_text("(fp_lib_table (lib", encoding="utf-8")
+    # a long uri on a line of its own: KiCad skips the whole table (kicad-cli's DRC does not know the library then)
+    _table(project, ("Resistor_SMD", own.as_posix()), compact=False)
     file, _source, reason = si.Resolver(project, None).resolve(R0603)
     assert file is None and "cannot be read" in reason, reason
     _table(project, ("Resistor_SMD", own.as_posix()), extra=(_node("disabled"),))

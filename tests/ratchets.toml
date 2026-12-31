@@ -2440,6 +2440,14 @@ use = "serialised"
 note = "A global fp-lib-table built from typed atoms and the layer's serialiser; the write layer has no library-table kind to save it."
 
 [[test_kicad_write]]
+file = "test_import_differences.py"
+function = "_table"
+kind = "write_text"
+count = 1
+use = "serialised"
+note = "A project or global fp-lib-table built from typed atoms and the layer's serialiser, in a tmp folder; the write layer has no library-table kind to save it."
+
+[[test_kicad_write]]
 file = "test_sheet_tree_readers.py"
 function = "_sheet"
 kind = "write_text"
