@@ -995,6 +995,16 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         tail = [i for i, c in enumerate(parent_root.children) if not c.is_atom and c.name in ("sheet_instances", "embedded_fonts", "symbol_instances")]
         parent_root.children.insert(tail[0] if tail else len(parent_root.children), node)
 
+    beyond, unread = whole_sheets.beyond_root(root, tree)  # issue 844: the attached parts keep their references
+    brought = {prop.get_string(1) for child in child_roots.values() for symbol in _children_named(child, "symbol")
+               for prop in _children_named(symbol, "property") if prop.get_string(0) == "Reference"}
+    if unread and any(not ref.startswith("#") for ref in brought):  # power and flag numbers alone stop nothing
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
+    if clash := sorted(ref for ref in brought & {r["ref"] for r in beyond} if ref and not ref.endswith("?")):
+        raise SheetAuthoringError(
+            "reference_exists", f"the child sheet holds {', '.join(clash[:10])}, which a further top-level sheet of the project holds "
+            "too; renumber one of them in KiCad; nothing was written")
+
     extra = list(dict.fromkeys(f for p in plans for f in (p["file"], *lower[p["file"]])))
     before_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-before-"))
     staged_dir = Path(tempfile.mkdtemp(prefix="boardproof-sheet-staged-"))
@@ -1048,4 +1058,4 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
     return {"status": "ok", "ok": True, "inserted": report, "count": len(plans), **classes,
             **({"needs_kicad": f"KiCad 7: a sheet symbol states its page in (instances ..), known from file version {SHEET_INSTANCES_SINCE} on, "
                 f"so KiCad 6 no longer opens {parent.name} (file version {version})"} if version < SHEET_INSTANCES_SINCE else {}),
-            "verified": {"sheet_tree_whole": whole, **proof}, **after.report()}
+            "verified": {"sheet_tree_whole": whole, **proof}, **({"top_level_sheets_not_read": [unread]} if unread else {}), **after.report()}

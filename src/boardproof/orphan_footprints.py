@@ -51,7 +51,7 @@ ORPHAN_SENTENCE = (
     "touched: the schematic import drops unused ones. warning, first in the answer, says that more than half of the "
     "footprints have no symbol. A footprint whose path names a symbol of the netlist is no orphan whatever its reference: "
     "renumbered lists it (update the board from the schematic). A footprint without a path is judged by its reference alone; "
-    "judged_by_reference_alone counts those. " + PROJECT_SENTENCE
+    "judged_by_reference_alone counts those, and removable_without_path names the ones among them that are offered. " + PROJECT_SENTENCE
 )
 
 
@@ -130,6 +130,7 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     symbols = _symbol_paths(tree, raw)
     renumbered: dict[str, str] = {}
     by_reference = 0
+    pathless: set[str] = set()
     for fp in fps:
         ref = si._reference_of(fp)
         if si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
@@ -137,6 +138,8 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
         links = [c for c in fp.children if c.name == "path"]
         link = (links[0].get_string(0) or "") if links else ""
         by_reference += not link
+        if not link:
+            pathless.add(ref)
         now = symbols.get(path_key(link)) if link else None
         if now is not None and now != ref:  # KiCad's update matches by path and renames it: a part in use
             renumbered[ref or "(no reference)"] = (
@@ -170,7 +173,8 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     removable.sort(key=si._natural_key)
     listed = sum(not si._is_board_only(f) for f in fps)
     apart = {**({"renumbered": renumbered} if renumbered else {}),
-             **({"judged_by_reference_alone": by_reference} if by_reference else {})}
+             **({"judged_by_reference_alone": by_reference} if by_reference else {}),
+             **({"removable_without_path": named} if (named := [r for r in removable if r in pathless]) else {})}
     return {"removable": removable, "kept": kept, "footprints": len(fps), "components": len(components), "apart": apart,
             "doubt": f"{unknown} of {listed} footprints have no symbol in the project's schematic: is this the schematic of "
             "this board?" if 2 * unknown > listed else ""}

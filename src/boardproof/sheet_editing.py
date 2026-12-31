@@ -1338,7 +1338,13 @@ def _tree_for_properties(path: Path, root_sch: str | None) -> tuple[sheet_tree.S
     """``_tree_for`` of set_properties: a sheet of a further top-level sheet's tree belongs to the project of ``root_sch`` too
     (issue 843)."""
     try:
-        return _tree_for(path, root_sch)
+        tree, alone = _tree_for(path, root_sch)
+        if alone or not (found := whole_sheets.further_holders(path)).held and not found.unknown:
+            return tree, alone
+        project = whole_sheets.read_project(tree)  # issue 844: the root's tree reaches it, and a further sheet does too
+        if project.not_read:
+            raise SheetAuthoringError("sheet_tree_incomplete", f"{project.unread_reason}; nothing was written", **tree.report())
+        return project.tree, ""
     except SheetAuthoringError as exc:
         if not root_sch or exc.code != "parent_not_in_tree":
             raise
@@ -3552,6 +3558,8 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                         f"{[p.get_string(0) for p in _kids(part[0], 'property')]}); nothing was written")
             applied.append(item)
             parts.append(part)
+        # issue 844: a sheet a further top-level sheet uses too holds each part under more than one reference
+        beyond = {r["uuid"] for r in whole_sheets.beyond_root(sheet.tree.root)[0] if r["sheet"] == sheet.tree.rel(Path(path))}
         everything = _records_of_project(sheet.tree)
         # no item can be applied, or the netlist leaves unannotated symbols out (a move of their pins would go unseen
         # beside a partial result): the call is refused as for the first conflict
@@ -3606,7 +3614,8 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                 outcome.changed.add(_uuid(node))
                 expected.append({"uuid": _uuid(node), "set": {n: v for n, (v, _h) in item["set"].items() if v is not None}, "remove": list(item["remove"]),
                                  "keep": {n: v for n, v in before.items() if n not in item["set"] and n not in item["remove"]}})
-                listed.append({"reference": _ref(node), "uuid": _uuid(node), "unit": _unit(node), "properties": rows})
+                named = {"references": sorted({r["ref"] for r in records[_uuid(node)]})} if _uuid(node) in beyond else {}
+                listed.append({"reference": _ref(node), **named, "uuid": _uuid(node), "unit": _unit(node), "properties": rows})
         outcome.report = {"updated": listed, "count": len(listed)}
         if skipped:  # "partial" with ok true: the pipeline's ok false means refused with nothing written
             outcome.report.update(status="partial", skipped=skipped, skipped_count=len(skipped))
