@@ -10,10 +10,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 from mcp.client.client import Client
 from mcp.server.mcpserver import Context
 
-from boardproof import kicad_cli
+from boardproof import kicad_cli, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import verification
 
@@ -105,6 +106,13 @@ async def test_a_failing_notification_is_recorded_and_changes_nothing(
 def test_pcb_run_drc_passes_its_arguments_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for src in FIXTURES.glob("simple_led.*"):
         shutil.copy(src, tmp_path / src.name)
+    # four copper layers: a layer_count above the board's is refused (issue 860), and 2 is the tool's default
+    board_copy = tmp_path / "simple_led.kicad_pcb"
+    root = write_layer.load(board_copy)
+    table = root.find("layers")
+    for index, number in ((1, 1), (2, 2)):
+        table.children.insert(index, SExp.list(str(number), f"In{number}.Cu", "signal"))
+    write_layer.save(root, board_copy)
     seen: dict = {}
 
     def fake_drc(board, **kwargs) -> dict:
@@ -132,4 +140,5 @@ def test_pcb_run_drc_passes_its_arguments_through(monkeypatch: pytest.MonkeyPatc
     assert board == tmp_path / "simple_led.kicad_pcb"
     assert kwargs == {"severity_all": False, "all_track_errors": True}
     assert seen["profile"] == ("eurocircuits", 4, None, "6C")
-    assert out["severity_all"] is False and out["manufacturability"] == {"status": "ok"}
+    assert out["severity_all"] is False
+    assert out["manufacturability"] == {"status": "ok", "copper_weight_basis": "from config_id"}
