@@ -115,6 +115,12 @@ def test_the_same_pin_number_on_another_unit_is_a_member(lib):
     assert len(connectivity_check.unconnected_pins(_sheet(*two, _wire(10, 10, 10, 20)), "", [])[0]) == 2
 
 
+def test_two_symbols_with_one_reference_and_unit_wired_together_are_joined():
+    two = _part("U1", 10, 10), _part("U1", 30, 10)
+    assert _open(_sheet(*two, _wire(10, 10, 30, 10))) == set()  # ERC accepts them
+    assert len(connectivity_check.unconnected_pins(_sheet(*two), "", [])[0]) == 2
+
+
 def test_a_directive_label_ends_a_wire_end():
     assert _floating(_sheet(*_STUB, '(netclass_flag "" (at 30 10 90))')) == set()
 
