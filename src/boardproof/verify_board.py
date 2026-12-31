@@ -868,7 +868,7 @@ def _from_schematic(pcb_path: Path) -> str | None:
     try:
         root = write_layer.load(pcb_path)
         linked = [f for f in root.children if f.name in ("footprint", "module")
-                  and (f.find("path") is not None or f.find("sheetfile") is not None
+                  and (raw_geometry.child(f, "path") is not None or raw_geometry.child(f, "sheetfile") is not None
                        or _property_value(f, _SHEET_FILE_KEYS) is not None)]
     except Exception as exc:  # noqa: BLE001 - fail closed
         return f"the board could not be read to tell whether it came from a schematic ({type(exc).__name__}: {exc})"

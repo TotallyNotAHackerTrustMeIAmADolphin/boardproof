@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
 
-from boardproof import kicad_cli
+from boardproof import kicad_cli, write_layer
 from boardproof.verify_board import snapshot_rules, verify_board
 from tests._fixture_copy import copy_fixture
 
@@ -39,7 +41,15 @@ def test_a_board_edited_while_it_is_graded_gets_no_pass(tmp_path: Path) -> None:
     board = _golden(tmp_path)
     assert _grade(board)["verdict"] == "PASS"
 
-    result = _grade(board, during=lambda: board.write_bytes(board.read_bytes() + b"\n"))
+    def remove_a_track() -> None:
+        root = write_layer.load(board)
+        if tracks := root.find_children("segment"):
+            root.remove(tracks[0])
+        else:
+            os.utime(board, ns=(1, 1))
+        write_layer.save(root, board)
+
+    result = _grade(board, during=remove_a_track)
 
     assert result["verdict"] == "INCOMPLETE"
     assert any("written while" in r and board.name in r for r in result["incomplete_reasons"])
@@ -49,7 +59,7 @@ def test_a_file_written_and_restored_while_graded_gets_no_pass(tmp_path: Path) -
     board = _golden(tmp_path)
     project = board.with_suffix(".kicad_pro")
 
-    result = _grade(board, during=lambda: project.write_bytes(project.read_bytes()))
+    result = _grade(board, during=lambda: os.utime(project, ns=(1, 1)))  # written again with the same bytes
 
     assert result["verdict"] == "INCOMPLETE"
     assert any(project.name in r for r in result["incomplete_reasons"])
@@ -58,7 +68,8 @@ def test_a_file_written_and_restored_while_graded_gets_no_pass(tmp_path: Path) -
 def test_a_sheet_added_while_graded_gets_no_pass(tmp_path: Path) -> None:
     board = _golden(tmp_path)
 
-    result = _grade(board, during=lambda: (board.parent / "new.kicad_sch").write_text("x"))
+    sheet = next(board.parent.glob("*.kicad_sch"))
+    result = _grade(board, during=lambda: shutil.copyfile(sheet, board.parent / "new.kicad_sch"))
 
     assert result["verdict"] == "INCOMPLETE"
     assert any("new.kicad_sch" in r for r in result["incomplete_reasons"])
