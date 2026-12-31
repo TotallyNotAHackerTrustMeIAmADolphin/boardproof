@@ -497,7 +497,9 @@ def test_the_cut_out_check_measures_the_flipped_courtyard(two, stored, refused):
     ox, oy = _origin(two)
     slot = (f'(gr_rect (start {ox + 47} {oy + 38}) (end {ox + 49} {oy + 42}) (stroke (width 0.05) (type solid)) (fill no) '
             f'(layer "Edge.Cuts") (uuid "{flip_board.ident("slot")}"))')
-    root.children.append(write_layer.parse_string(slot))
+    outer = (f'(gr_rect (start {ox} {oy}) (end {ox + 200} {oy + 200}) (stroke (width 0.05) (type solid)) (fill no) '
+             f'(layer "Edge.Cuts") (uuid "{flip_board.ident("outline")}"))')
+    root.children += [write_layer.parse_string(outer), write_layer.parse_string(slot)]
     footprint = next(n for n in children(root, "footprint") if raw_geometry.reference_of(n) == "R1")
     write_layer.set_number(children(footprint, "at")[0], 2, stored)
     write_layer.save(root, two)
