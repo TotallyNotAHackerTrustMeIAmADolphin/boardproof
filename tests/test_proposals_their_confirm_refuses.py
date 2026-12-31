@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import checkpoint, kicad_cli, pad_stitching_vias as psv, stitching_vias as sv, via_fill_move as vm, via_grid, write_layer
 from tests._kicad_faults import drift
@@ -135,3 +136,51 @@ def test_a_drift_reason_is_never_false_about_the_board(tmp_path: Path, stated: s
         else:
             (tmp_path / name).touch()
     assert pending.claim(token, tmp_path / "b.kicad_pcb", drift_reason=stated)[1]["reason"] == said
+
+
+def test_an_outline_with_a_gap_kicad_accepts_still_moves_vias(tmp_path: Path) -> None:
+    pcb = _outside(tmp_path, locked=False)
+    root = write_layer.load(pcb)
+    edge = next(c for c in root.children if not c.is_atom and c.name in ("gr_line", "gr_rect") and str(c.find("layer").values[0]) == "Edge.Cuts")
+    _open_the_outline(root, edge)
+    write_layer.save(root, pcb)
+    kicad_cli.refill_and_save(pcb)
+    found = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
+    assert found["status"] == "proposed" and "board edge was not judged" in found["edge_not_judged"], found
+    done = vm.confirm_via_fill_moves(pcb, found["revision_token"])
+    assert done["status"] == "moved", done
+
+
+def _open_the_outline(root, edge) -> None:
+    """The rectangle outline 136..161 x 77.5..97.5 as four lines, one corner 0.001 mm open."""
+    root.children.remove(edge)
+    corners = [(136, 77.5), (161, 77.5), (161, 97.5), (136, 97.5), (136, 77.501)]
+    for n, (a, b) in enumerate(zip(corners, corners[1:], strict=False)):
+        root.append(parse_string(f'(gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (stroke (width 0.05) (type default)) '
+                                 f'(layer "Edge.Cuts") (uuid "00000000-0000-4000-8000-00000000ed0{n}"))'))
+
+
+@pytest.mark.parametrize("propose", [_stitching, _fill_moves])
+def test_a_shared_uuid_check_that_cannot_run_gives_no_proposal(tmp_path: Path, propose, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_pcb, *_a, **_k):
+        raise kicad_cli.KicadCliError("no DRC today")
+
+    monkeypatch.setattr(kicad_cli, "run_drc", broken)
+    _pcb, found = propose(tmp_path, CLOSE)
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert "could not run: no DRC today" in found["reason"], found
+
+
+def test_a_changed_file_outside_the_project_is_named(tmp_path: Path) -> None:
+    project, outside = tmp_path / "project", tmp_path / "outside.lib"
+    project.mkdir()
+    (project / "b.kicad_pcb").touch()
+    outside.touch()
+    pending = checkpoint.Pending(clock=lambda: 0)
+    with checkpoint.reading():
+        checkpoint.mark_read(project / "b.kicad_pcb")
+        checkpoint.mark_file(outside)
+        token = pending.issue(project / "b.kicad_pcb", {}, extra_files=[outside])
+    drift(outside)
+    reason = pending.claim(token, project / "b.kicad_pcb", drift_reason="the board changed since X")[1]["reason"]
+    assert reason == f"{outside.resolve()} changed since X", reason
