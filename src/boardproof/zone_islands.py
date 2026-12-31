@@ -57,6 +57,11 @@ NOT_CHECKED = [
 ]
 
 
+# why an area has no proposed via
+NO_ROOM = "no point inside the area keeps clearance on every copper layer with same-net copper on another layer under it"
+CROWDED = "its via point is too close to another proposed via"
+
+
 def _error(reason: str, **extra: Any) -> dict:
     return {"status": "error", "reason": reason, **extra}
 
@@ -501,7 +506,7 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
 def _via(region: dict, size: float, drill: float, board: list[str]) -> dict | None:
     best = region.pop("_via")
     if best is None:
-        region["reason"] = "no point inside the area keeps clearance on every copper layer with same-net copper on another layer under it"
+        region["reason"] = NO_ROOM
         return None
     return {"x": round(float(best["x"]), 2), "y": round(float(best["y"]), 2), "size": size, "drill": drill, "layers": [board[0], board[-1]],
             "net": region["net"], "connects_to_layer": best["to_layer"]}
@@ -513,7 +518,7 @@ def _drop_crowded(regions: list[dict], size: float, margin: float) -> None:
     for r in regions:
         v = r["proposed_via"]
         if v and any(math.hypot(v["x"] - k["x"], v["y"] - k["y"]) < size + margin for k in kept):
-            r["proposed_via"], r["reason"] = None, "its via point is too close to another proposed via"
+            r["proposed_via"], r["reason"] = None, CROWDED
         elif v:
             kept.append(v)
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import copper_path_check, own_checks, own_warnings, owner_report, verify_board, write_layer
+from boardproof import copper_path_check, own_checks, own_warnings, owner_report, verify_board, write_layer, zone_islands
 from tests import test_copper_path_check as paths
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
@@ -235,8 +235,9 @@ def test_the_worker_fills_the_section_and_leaves_the_project_alone(tmp_path: Pat
     assert not set(rows) & set(named) and section["kinds"][0]["count"]  # a finding first
     assert rows["via_in_pad"]["count"] and rows["missing_courtyard"]["count"] == 1, rows
     assert set(section["not_run"]) <= {"failed", "cut_off_by_time", "not_started_here", "not_part_of_this_tool"}
-    # with nothing over five places the short answer is the whole section: no file with a "complete" answer is needed
-    assert own_warnings.shorten(section) == section
+    # with nothing over five places the short answer leaves out only the places of the one-line kinds (issue 854)
+    assert own_warnings.shorten(section) == {**section, "kinds": [
+        {k: v for k, v in r.items() if r["kind"] not in _ONE_LINE or k != "places"} for r in section["kinds"]]}
     said = owner_report.section(owner_report.gate_entries(result | {own_warnings.KEY: section}))["entries"]
     assert any("via in pad: pad U1.9" in e and "solder" in e for e in said), said
 
@@ -643,3 +644,58 @@ def test_an_unproven_capacitor_row_is_named_by_the_capacitor(monkeypatch: pytest
     monkeypatch.setattr(copper_path_check, "check_ground_copper_paths", lambda *_a, **_k: {
         "status": "findings", "summary": _PARTLY, "ics": {"items": []}, "capacitors": {"items": [row]}})
     assert _row("ground_copper_path", Path("b.kicad_pcb"))["unproven"][0]["where"].startswith("C1 (to U1) on GND")
+
+
+# --- one short line per kind in the standard answer (issue 854) -----------------------------------------------------------
+
+_ONE_LINE = ("ground_copper_path", "cut_off_zone_area", "default_class_power_net", "testpoint_distance", "passive_distance")
+
+
+def _section(*rows: dict) -> dict:
+    return {"status": "partly_read", "kinds": list(rows), "note": own_warnings.NOTE}
+
+
+@pytest.mark.parametrize("kind", [k.name for k in own_checks.FURTHER])
+def test_the_standard_answer_has_the_places_of_two_kinds_only(tmp_path: Path, kind: str) -> None:
+    row = _row(kind, BOARDS[kind][0](tmp_path))
+    [short] = own_warnings.shorten(_section(row))["kinds"]
+    if kind not in _ONE_LINE:
+        assert short["places"] == row["places"][:5]
+        return
+    assert set(short) <= {"kind", "status", "count", "with_via_room", "without_via_room", "reason", "unproven_count", "tool"}
+    assert {k: short[k] for k in ("kind", "status", "count", "tool")} == {k: row[k] for k in ("kind", "status", "count", "tool")}
+    assert row["places"], "the complete row keeps its places"
+
+
+@pytest.mark.parametrize("kind", _ONE_LINE)
+def test_a_line_that_was_not_read_whole_never_reads_like_nothing_found(kind: str) -> None:
+    partly = {"kind": kind, "status": "partly_read", "unproven": [{"where": "x"}] * 7, "reason": "why", "tool": "t"}
+    missing = {"kind": kind, "status": "not_read", "reason": "why", "tool": "t"}
+    one, two = own_warnings.shorten(_section(partly, missing))["kinds"]
+    assert one == {"kind": kind, "status": "partly_read", "unproven_count": 7, "reason": "why", "tool": "t"}
+    assert two == missing
+
+
+def test_areas_without_room_for_a_via_are_counted_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    def area(via: dict | None, why: str | None = None) -> dict:
+        return {"net": "GND", "layer": "F.Cu", "centre": [1, 2], "area_mm2": 3.0, "proposed_via": via,
+                **({"reason": why} if why else {})}
+
+    areas = [area({"x": 1}), area(None, zone_islands.CROWDED), area(None, zone_islands.NO_ROOM), area(None, zone_islands.NO_ROOM)]
+    monkeypatch.setattr(zone_islands, "find_cut_off_zone_areas", lambda *_a, **_k: {
+        "status": "findings", "summary": {"coverage_complete": True, "coverage_gaps": []}, "areas": areas})
+    row = _row("cut_off_zone_area", Path("b.kicad_pcb"))
+    [short] = own_warnings.shorten(_section(row))["kinds"]
+    assert (short["count"], short["with_via_room"], short["without_via_room"]) == (4, 2, 2), short
+    assert [p["via_room"] for p in row["places"]] == [True, True, False, False]
+
+
+def test_the_answer_says_how_many_places_it_left_out_and_detail_shows_them(tmp_path: Path) -> None:
+    row = _row("passive_distance", BOARDS["passive_distance"][0](tmp_path))
+    result = {"verdict": "PASS", "warnings": [], "runs": 1, own_warnings.KEY: _section(row)}
+    short = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert "places" not in short[own_warnings.KEY]["kinds"][0]
+    assert short["truncated"][f"{own_warnings.KEY}.kinds[].places"] == {"count": row["count"], "shown": 0}
+    assert Path(short["full_lists"]["path"]).is_file()
+    full = verify_board.tool_answer(result, {}, detail=True, project=tmp_path)
+    assert full[own_warnings.KEY]["kinds"][0]["places"] == row["places"] and "truncated" not in full

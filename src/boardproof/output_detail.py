@@ -278,17 +278,19 @@ def _ordered(answer: dict) -> dict:
 
 
 def limited(complete: dict, view: dict | None = None, *, project: Path, detail: bool = False, keep: Collection[str] = (),
-            retry: str = "call again with detail=true for every item") -> dict:
+            reserve: int = 0, retry: str = "call again with detail=true for every item") -> dict:
     """The answer of a tool, within ``ANSWER_LIMIT`` (issue 792): the last step, after every field is in ``complete``.
     ``complete`` holds every item, ``view`` is the default answer made from it (itself when not given). ``detail=True``
     gives ``complete`` when it fits. Whenever the answer does not hold all of ``complete``, that goes to a file outside
     ``project``, and the answer carries ``truncated`` (compared here, ``differences``) and ``full_lists``. A file that
     cannot be written is said; with ``detail=True`` the complete answer is then returned uncut. The keys of ``NEVER_CUT``
-    and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so."""
-    if detail and size(complete) <= ANSWER_LIMIT:
+    and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so. ``reserve``: the
+    characters of the fields that are added to the answer after this step."""
+    limit = ANSWER_LIMIT - reserve
+    if detail and size(complete) <= limit:
         return _ordered(complete)
     view = complete if view is None else view
-    if not detail and size(view) <= ANSWER_LIMIT and not differences(complete, view):
+    if not detail and size(view) <= limit and not differences(complete, view):
         return _ordered(view)
     path, error = _write_complete(complete, project)
     if path is None and detail:
@@ -311,12 +313,12 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
     protected = NEVER_CUT | frozenset(keep)
     out = assemble(view)
     for cap in _CAPS:
-        if size(out) <= ANSWER_LIMIT:
+        if size(out) <= limit:
             return out
         out = assemble({k: v if k in protected else _shrink(v, cap) for k, v in view.items()})
-    if size(out) <= ANSWER_LIMIT:
+    if size(out) <= limit:
         return out
     out = assemble(_skeleton(view, protected) or {})
-    if size(out) > ANSWER_LIMIT:
+    if size(out) > limit:
         full_lists["over_size_limit"] = f"the parts that are never cut are alone over {ANSWER_LIMIT} characters"
     return out

@@ -208,9 +208,11 @@ def build_server() -> MCPServer:
         repairs it: collinear_joint (a joint that splits a straight track) and duplicate_track; not_merged on a place says
         why propose_track_cleanup leaves it. status read, partly_read (a pad may cover a joint, listed in unproven) or
         not_read (with reason): a missing count never means none.
-        More kinds, made by this tool's call only, each with the number, the first places and the tool with the full list:
-        via_in_pad, ground_copper_path, cut_off_zone_area, default_class_power_net, testpoint_distance, decoupling_distance,
-        passive_distance (those tools at their defaults), the five checks KiCad has at ignore by default
+        More kinds, made by this tool's call only, each with the number and the tool that shows the places:
+        via_in_pad and decoupling_distance with the first places, and ground_copper_path, cut_off_zone_area (with_via_room and
+        without_via_room: whether a stitching via fits), default_class_power_net, testpoint_distance and passive_distance as one
+        line each without places (most are no fault; detail=true lists them; unproven_count: items that could not be judged)
+        (all at their tools' defaults), the five checks KiCad has at ignore by default
         (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,
         tuning_profile_track_geometries: run with severity warning on a scratch copy, they enter no KiCad list and no pin) and
         tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
@@ -269,7 +271,7 @@ def build_server() -> MCPServer:
         import anyio
         import anyio.from_thread
 
-        from boardproof import own_checks, own_warnings, owner_report
+        from boardproof import output_detail, own_checks, own_warnings, owner_report, read_from
         from boardproof import verify_board as gate
 
         sent = 0
@@ -313,7 +315,9 @@ def build_server() -> MCPServer:
             raise failed
         # issue 702: changed_outside is a notice beside the finished verdict
         beside = {"board_sha": snapshot.sha, "project_sha": snapshot.project_sha, outside_changes.KEY: outside}
-        return gate.tool_answer(result, beside, detail=detail, project=Path(pcb_path).parent)
+        later = read_from.longest({"pcb_path": pcb_path, "baseline_path": baseline_path})  # attached after the size guard
+        return gate.tool_answer(result, beside, detail=detail, project=Path(pcb_path).parent,
+                                reserve=output_detail.size(later))
 
     @mcp.tool(
         annotations={

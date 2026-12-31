@@ -116,7 +116,9 @@ def _cut_off(pcb: Path) -> tuple[list[dict], list, str | None]:
 
     r = zone_islands.find_cut_off_zone_areas(pcb)
     _refused(r)
-    places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2"} for a in r["areas"]]
+    # an area with a via point that only lies too close to another one has room; counted apart from those with none
+    places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2",
+               "via_room": a["proposed_via"] is not None or a.get("reason") == zone_islands.CROWDED} for a in r["areas"]]
     if r["status"] == "nothing_checked":
         raise NothingJudged(_not_whole(r), unread=r["summary"]["coverage_gaps"] != ["nothing_checked"])
     return places, [], _not_whole(r)
@@ -321,11 +323,13 @@ def _finding_place(finding: dict) -> str:
 
 
 def _emit_found(emit: Callable[[dict], None], kind: str, tool: str, places: list, unproven: list, gap: str | None) -> None:
+    rooms = [p["via_room"] for p in places if "via_room" in p]
+    apart = {"with_via_room": sum(rooms), "without_via_room": len(rooms) - sum(rooms)} if rooms else {}
     if not unproven and not gap:
-        emit({"kind": kind, "status": "read", "count": len(places), "places": places, "tool": tool})
+        emit({"kind": kind, "status": "read", "count": len(places), **apart, "places": places, "tool": tool})
         return
     reason = _gap(gap, f"{len(unproven)} item(s) could not be judged (unproven)" if unproven else None)
-    emit({"kind": kind, "status": "partly_read", **({"count": len(places), "places": places} if places else {}),
+    emit({"kind": kind, "status": "partly_read", **({"count": len(places), **apart, "places": places} if places else {}),
           **({"unproven": unproven} if unproven else {}), "reason": str(reason)[:_REASON], "tool": tool})
 
 
