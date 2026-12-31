@@ -281,7 +281,7 @@ class IpcBackend:
             "board": {"name": getattr(board, "name", None), "path": None},
         }
         if "footprints" in sections:
-            result.update(frame="page", origin_mm=None)  # KiCad answers page coordinates; the outline origin is not read here
+            result.update(frame="page", origin_mm=None, origin_problem="the outline origin is not read from a live board")
         try:
             footprints = list(board.get_footprints())
             if "counts" in sections:
@@ -775,7 +775,7 @@ def ambiguous_targets(references: Iterable[str], rows: Sequence[dict]) -> dict |
         "code": "ambiguous_reference",
         "reason": "; ".join(why) + ": nothing was moved",
         "which": [
-            {"reference": r["reference"], "copies": refs[r["reference"]], "uuid": r["uuid"], "at_page_mm": [r["x_mm"], r["y_mm"]]}
+            {"reference": r["reference"], "copies": refs[r["reference"]], "uuid": r["uuid"], "at_page_mm": r["at_page_mm"]}
             for r in rows if r["reference"] in shared or r["uuid"] in twice
         ],
     }
@@ -791,7 +791,7 @@ def _ipc_footprint_row(fp: Any) -> dict:
     return {
         "reference": _field_text(getattr(fp, "reference_field", None)),
         "value": _field_text(getattr(fp, "value_field", None)),
-        **_ipc_position(getattr(fp, "position", None)),
+        **_row_positions(tuple(_ipc_position(getattr(fp, "position", None)).values()), None),
         "rotation_degrees": getattr(getattr(fp, "orientation", None), "degrees", None),
         "layer": _layer_name(getattr(fp, "layer", None)),
         "locked": getattr(fp, "locked", None),
@@ -926,7 +926,7 @@ class FileBackend:
                 result.update(frame="page", origin_mm=origin)
                 if origin_problem:
                     result["origin_problem"] = origin_problem
-                rows, unread = _file_footprint_rows(board)
+                rows, unread = _file_footprint_rows(board, origin)
                 if unread:
                     result["status"] = "incomplete"
                     result["reason"] = f"{len(unread)} footprint position(s) are not known: " + "; ".join(unread[:5])
@@ -1083,7 +1083,16 @@ def _origin(root: Any) -> tuple[list[float] | None, str | None]:
     return (None, problem) if problem else (fields["origin_mm"], None)
 
 
-def _file_footprint_rows(board: Any) -> tuple[list[dict], list[str]]:
+def _row_positions(at_page: Any, origin: list[float] | None) -> dict:
+    """The two positions of a footprint row: ``at_page_mm`` as in the file, ``at_local_mm`` what place_footprints takes as
+    x, y. None where it is not known."""
+    if at_page is None or None in at_page:
+        return {"at_page_mm": None, "at_local_mm": None}
+    local = None if origin is None else [round(at_page[0] - origin[0], 6) + 0.0, round(at_page[1] - origin[1], 6) + 0.0]
+    return {"at_page_mm": [at_page[0], at_page[1]], "at_local_mm": local}
+
+
+def _file_footprint_rows(board: Any, origin: list[float] | None) -> tuple[list[dict], list[str]]:
     """``(rows, problems)``: one row per footprint, its position the page position of the raw ``(at)`` (the model's own is
     relative to the outline's origin); a position that cannot be read is null and named."""
     nodes = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
@@ -1094,17 +1103,15 @@ def _file_footprint_rows(board: Any) -> tuple[list[dict], list[str]]:
         except raw_geometry.RawGeometryError as exc:
             at = (None, None)
             problems.append(str(exc))
-        rows.append(_file_footprint_row(fp, at))
+        rows.append(_file_footprint_row(fp, at, origin))
     return rows, problems
 
 
-def _file_footprint_row(fp: Any, at: tuple) -> dict:
-    x_mm, y_mm = at
+def _file_footprint_row(fp: Any, at: tuple, origin: list[float] | None) -> dict:
     return {
         "reference": getattr(fp, "reference", None),
         "value": getattr(fp, "value", None),
-        "x_mm": x_mm,
-        "y_mm": y_mm,
+        **_row_positions(at, origin),
         "rotation_degrees": getattr(fp, "rotation", None),
         "layer": getattr(fp, "layer", None),
         "locked": getattr(fp, "locked", None),

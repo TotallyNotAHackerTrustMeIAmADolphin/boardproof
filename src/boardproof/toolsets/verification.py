@@ -220,6 +220,16 @@ def _check_board_rules(board: dict) -> dict:
     return {"effective_rules": {name: r.to_dict() for name, r in effective.items()}, "not_applied": not_applied}
 
 
+def _location_frame(board: Any) -> dict:
+    """The frame of the ``location`` of a finding: kicad_tools' own, page minus its outline origin; ``origin_mm`` is null
+    with ``origin_problem`` where the raw outline does not give that origin exactly."""
+    from boardproof.ipc import adapter
+
+    origin, problem = adapter._origin(board._sexp)
+    return {"frame": "board-local: a finding's location is page minus origin_mm; a position_mm is in page coordinates",
+            "origin_mm": origin, **({"origin_problem": problem} if problem else {})}
+
+
 def _footprint_nets(board: Any, pcb_path: Path) -> dict[tuple[str, int], set[dru.NetCtx]]:
     """Per footprint (``_key``), the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read or KiCad is not shown to apply them as written, so every finding counts as unknown."""
     try:
@@ -851,6 +861,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         out = {
             "status": "complete",
+            **_location_frame(board),
             **found,
             "violation_count": len(violations),
             **_bounded_findings(violations, "violations", detail),
@@ -1073,6 +1084,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         return _edge_verdict(doubt, {
             "status": "complete",
+            **_location_frame(board),
             "collision_count": len(collisions),
             **_bounded_findings(collisions, "collisions", detail),
             "rule_dependent_count": len(dependent),
@@ -1101,7 +1113,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         `placements` maps reference designator to [x_mm, y_mm, rotation_deg].
         x_mm/y_mm are board-local, the frame of place_footprints (page minus its origin_mm), and so is
-        each `location` answered; copilot_get_board_state answers page coordinates.
+        each `location` answered (`frame`, `origin_mm`); the `at_local_mm` of copilot_get_board_state
+        is in this frame.
         A reference that several footprints share is refused (`ambiguous_reference`,
         `which` lists them), and so is one the board does not have
         (`unknown_reference`); nothing is checked then. In a collision with such a
@@ -1174,6 +1187,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         return _edge_verdict(doubt, {
             "status": "complete",
+            **_location_frame(board),
             **found,
             "collision_count": len(collisions),
             "collisions": [_with_which(c) for c in collisions],

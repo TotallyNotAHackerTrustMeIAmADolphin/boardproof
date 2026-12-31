@@ -14,10 +14,11 @@ from boardproof import schematic_import as si
 from boardproof import raw_geometry, write_layer
 from boardproof.board_view import read_board_view
 from boardproof.ipc import adapter
-from boardproof.toolsets import routing
+from boardproof.toolsets import placement, routing, verification
 
 PIC = ("pic_programmer", "pic_programmer.kicad_pcb")
 MIXER = ("multichannel", "multichannel_mixer-unrouted.kicad_pcb")
+ECC = ("ecc83", "ecc83-pp.kicad_pcb")  # one rectangle, away from the page origin
 NFC = ("royalblue54L_feather", "nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb")
 
 
@@ -35,7 +36,7 @@ def _without_table(board: Path) -> Path:
 def test_file_positions_are_page_coordinates_and_say_so(kicad_demo):
     out = _state(kicad_demo(PIC[0]) / PIC[1], "footprints")
     c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
-    assert (c1["x_mm"], c1["y_mm"]) == (110.49, 78.867)
+    assert c1["at_page_mm"] == [110.49, 78.867]
     assert out["status"] == "ok"
     assert out["frame"] == "page"
     assert out["origin_mm"] == [pytest.approx(110.49 - 36.83), pytest.approx(78.867 - 38.227)]
@@ -116,7 +117,8 @@ def test_the_placement_hints_give_page_positions_and_say_so(kicad_demo):
     assert out["frame"] == "page"
     assert out["suggestions"], out
     for row in (out["suggestions"][0]["near_footprint_on_failing_net"], out["suggestions"][0]["candidate_to_move"]):
-        assert (row["x_mm"], row["y_mm"]) == pytest.approx(at[row["ref"]], abs=0.001)
+        assert row["at_page_mm"] == pytest.approx(at[row["ref"]], abs=0.001)
+        assert row["at_local_mm"] == pytest.approx([at[row["ref"]][i] - out["origin_mm"][i] for i in (0, 1)], abs=0.001)
 
 
 _UNEXACT_EDGES = [
@@ -146,7 +148,7 @@ def test_an_origin_that_is_not_exact_is_null_and_says_why(kicad_demo, edge):
     assert out["origin_mm"] is None
     assert out["origin_problem"]
     c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
-    assert (c1["x_mm"], c1["y_mm"]) == (110.49, 78.867)  # page positions do not depend on the origin
+    assert c1["at_page_mm"] == [110.49, 78.867]  # page positions do not depend on the origin
 
 
 def test_a_footprint_without_a_position_is_named_and_the_rest_is_answered(kicad_demo):
@@ -154,7 +156,7 @@ def test_a_footprint_without_a_position_is_named_and_the_rest_is_answered(kicad_
     assert out["status"] == "incomplete"
     assert "C1" in out["reason"]
     c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
-    assert (c1["x_mm"], c1["y_mm"]) == (None, None)
+    assert (c1["at_page_mm"], c1["at_local_mm"]) == (None, None)
     assert out["stackup"]["copper_layer_count"] == 2
 
 
@@ -176,3 +178,69 @@ def test_an_outline_that_cannot_be_read_blocks_only_the_default_staging(kicad_de
     else:
         assert out["status"] == "blocked"
         assert "staging_origin" in out["reason"] and "C1" in out["reason"]
+
+
+def _tool(module, name: str):
+    server = MCPServer("test")
+    module.build(server)
+    return server._tool_manager.get_tool(name).fn
+
+
+def _positions(board: Path) -> dict:
+    root = write_layer.load(board)
+    return {raw_geometry.reference_of(n): raw_geometry.at_of(n, "footprint") for n in root.children if n.name == "footprint"}
+
+
+def _without_outline(board: Path) -> Path:
+    root = write_layer.load(board)
+    for node in [n for n in root.children if n.name.startswith("gr_")]:
+        layer = raw_geometry.child(node, "layer")
+        if layer is not None and str(layer.values[0]) == "Edge.Cuts":
+            root.children.remove(node)
+    write_layer.save(root, board)
+    return board
+
+
+@pytest.mark.parametrize("outline", [True, False])
+def test_the_local_position_of_a_row_put_into_place_footprints_moves_nothing(kicad_demo, outline):
+    board = kicad_demo(ECC[0]) / ECC[1]
+    if not outline:
+        _without_outline(board)
+    out = _state(board, "footprints")
+    assert out["origin_mm"] == ([pytest.approx(121.285), pytest.approx(90.17)] if outline else [0.0, 0.0])
+    rows = [r for r in out["footprints"]["items"] if not r["locked"]]
+    assert rows and all("x_mm" not in r and "y_mm" not in r for r in rows)
+    before = _positions(board)
+    specs = [{"reference": r["reference"], "x": r["at_local_mm"][0], "y": r["at_local_mm"][1]} for r in rows]
+    done = _tool(placement, "place_footprints")(pcb_path=str(board), specs=specs)
+    assert done.get("moved_count") == len(rows), done
+    assert _positions(board) == before
+
+
+def test_without_a_proven_origin_there_is_no_local_position_and_the_reason_is_given(kicad_demo):
+    board = _with_item(kicad_demo(PIC[0]) / PIC[1], _UNEXACT_EDGES[0])
+    out = _state(board, "footprints")
+    assert out["origin_problem"]
+    assert all(r["at_local_mm"] is None and r["at_page_mm"] for r in out["footprints"]["items"])
+    before = board.read_bytes()
+    done = _tool(placement, "place_footprints")(pcb_path=str(board), specs=[{"reference": "C1", "x": 36.83, "y": 38.227}])
+    assert done["status"] == "error", done
+    assert board.read_bytes() == before
+
+
+@pytest.mark.parametrize("name, args", [
+    ("pcb_check_placement", {}),
+    ("pcb_check_collisions", {}),
+    ("pcb_validate_proposed_placements", {"placements": {"C1": [36.83, 38.227, 0]}}),
+])
+@pytest.mark.parametrize("exact", [True, False])
+def test_the_answers_with_a_location_name_its_frame(kicad_demo, name, args, exact):
+    board = kicad_demo(PIC[0]) / PIC[1]
+    if not exact:
+        _with_item(board, _UNEXACT_EDGES[1])
+    out = _tool(verification, name)(pcb_path=str(board), **args)
+    assert out["frame"].startswith("board-local"), out
+    if exact:
+        assert out["origin_mm"] == [pytest.approx(73.66), pytest.approx(40.64)]
+    else:
+        assert out["origin_mm"] is None and out["origin_problem"]

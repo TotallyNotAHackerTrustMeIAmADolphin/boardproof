@@ -2238,10 +2238,14 @@ def suggest_placement_fixes_for_congestion(
         return _incomplete(f"could not load board: {exc}")
 
     try:
-        positions_by_net = _absolute_footprint_positions_by_net(board, write_layer.load(path))
+        root = write_layer.load(path)
+        positions_by_net = _absolute_footprint_positions_by_net(board, root)
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict; an unreadable net is no answer
         return _incomplete(f"could not read the board's pad nets: {exc}")
 
+    from boardproof.ipc import adapter
+
+    origin, origin_problem = adapter._origin(root)
     suggestions: list[dict] = []
     for failing_net, blockers in blocking_by_net.items():
         failing_positions = positions_by_net.get(failing_net, [])
@@ -2273,8 +2277,8 @@ def suggest_placement_fixes_for_congestion(
                     "failing_net": failing_net,
                     "blocking_net": blocking_net,
                     "evidence_weight": weight,
-                    "near_footprint_on_failing_net": {"ref": f_ref, "x_mm": round(fx, 3), "y_mm": round(fy, 3)},
-                    "candidate_to_move": {"ref": b_ref, "x_mm": round(bx, 3), "y_mm": round(by, 3)},
+                    "near_footprint_on_failing_net": {"ref": f_ref, **adapter._row_positions((fx, fy), origin)},
+                    "candidate_to_move": {"ref": b_ref, **adapter._row_positions((bx, by), origin)},
                     "distance_mm": round(dist, 3),
                     "reason": (
                         f"KiCadRoutingTools' real search reported net '{blocking_net}' as a frontier "
@@ -2298,6 +2302,8 @@ def suggest_placement_fixes_for_congestion(
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
         "frame": "page",
+        "origin_mm": origin,
+        **({"origin_problem": origin_problem} if origin_problem else {}),
         **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": {"count": len(unplaced), "named": unplaced[:10]}}} if left or unplaced else {}),
         **told,
         "note": (
@@ -3411,8 +3417,8 @@ def build(mcp: MCPServer) -> list[str]:
         times, and the real board distance to the nearest footprint on each
         of the two nets involved. Diagnostic only -- never moves anything
         itself; apply a suggestion via place_footprints and re-verify with
-        pcb_check_collisions. x_mm/y_mm are page coordinates (frame: "page"); place_footprints takes
-        board-local ones (page minus the origin_mm it answers).
+        pcb_check_collisions. Each footprint has at_page_mm and at_local_mm, the [x, y] that
+        place_footprints takes; at_local_mm is null where the origin is not exactly known (origin_problem).
         """
         log_file = Path(krt_log_path)
         if not log_file.is_file():
@@ -3432,8 +3438,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Diagnose PLACEMENT congestion from a real KiCadRoutingTools route log: parses its "
             "'Blocking obstacles' evidence and correlates blocking nets with real footprint "
             "positions on the board, producing specific, evidence-cited footprint-move "
-            "suggestions (which ref, how far, why) -- does NOT modify the board. x_mm/y_mm are page "
-            "coordinates (frame: \"page\"); place_footprints takes board-local ones (page minus its origin_mm)."
+            "suggestions (which ref, how far, why) -- does NOT modify the board. Each footprint has at_page_mm "
+            "and at_local_mm (what place_footprints takes as x, y; null when the origin is not exactly known)."
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )
