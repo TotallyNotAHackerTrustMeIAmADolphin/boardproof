@@ -28,6 +28,7 @@ _NAMES = ("reference", "name", "footprint", "item", "net")  # the field that nam
 _NAME_FIELDS = frozenset({"reference", "capacitor", "capacitors", "ic", "ics", "testpoint", "part", "footprint", "footprints", "components",
                           "net", "nets", "supply_net", "a", "b", "unrecognised_nets"})
 _ITEM = "(item)"  # the field of a list whose items are bare texts
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"  # names one item, as a reference does
 SIZE_TEXT = """
         Length of the answer (whatever is said above about lists): a short result is returned as described. One over 7000
         characters is written to the file `full_lists.path` names (JSON, outside the project, the newest 20 are kept) with
@@ -255,7 +256,11 @@ def _names(node: Any, under: str = "", out: set[str] | None = None) -> set[str]:
 def _kind_of_text(names: set[str]) -> Callable[[str], str]:
     """The text without what does not make it another kind: references, net names and numbers."""
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?!\w)") if names else None
-    return lambda text: re.sub(r"\d+(?:\.\d+)?", "#", pattern.sub("<name>", text) if pattern else text)
+    def kind(text: str) -> str:
+        text = re.sub(_UUID, "<name>", text)
+        return re.sub(r"\d+(?:\.\d+)?", "#", pattern.sub("<name>", text) if pattern else text)
+
+    return kind
 
 
 def _get(node: Any, path: str) -> Any:
@@ -348,6 +353,15 @@ def _replaced(node: dict, path: str, value: Any) -> dict:
     return {**node, key: _replaced(node.get(key) or {}, rest, value) if rest else value}
 
 
+def _fields(item: Any, path: str = "") -> set[str]:
+    """Every field of an item that has a value, texts, numbers and flags alike, named as in ``texts``."""
+    if isinstance(item, dict):
+        return {found for k, v in item.items() for found in _fields(v, f"{path}.{k}" if path else str(k))}
+    if isinstance(item, (list, tuple)):
+        return {found for v in item for found in _fields(v, path)}
+    return set() if item is None or item == "" or not path else {path}
+
+
 def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[str]]], dict[str, list[str]]]:
     """The rows of ``not_checked_by_reason`` with the names behind them, and per list of what was not checked the fields
     that are only in the file."""
@@ -377,9 +391,9 @@ def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[s
                 if spec.reason:
                     add(("reason", spec.reason), spec.reason, name, at)
             given = False
+            left_fields |= _fields(item) - {where for where, _ in texts(item) if where not in allowed}
             for where, text in texts(item):
                 if where in allowed:
-                    left_fields.add(where)
                     continue
                 given = True
                 field_name = "reason" if where in (_ITEM, "reason") else where

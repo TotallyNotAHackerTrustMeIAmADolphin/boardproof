@@ -185,6 +185,15 @@ def test_a_reason_on_a_row_behind_hundreds_of_others_is_given(tool: str, path: s
     assert [(r["list"], r.get("field"), r["count"]) for r in short["not_checked_by_reason"] if r.get("field") == name] == [(path, name, 1)]
 
 
+def test_left_out_names_numbers_too_and_an_item_uuid_is_no_other_kind_of_reason(tmp_path: Path) -> None:
+    skipped = [{"reference": f"C{i}", "reason": "duplicate_reference", "count": 2} for i in range(400)]
+    unreadable = [f"segment 0000{i:04x}-aaaa-bbbb-cccc-00000000abcd: not a copper layer" for i in range(300)]
+    out = list_answer.answer("check_decoupling_placement", {"status": "ok", "skipped": skipped}, project=tmp_path / "p", detail=False)
+    assert out["left_out"]["fields_only_in_file"]["skipped"] == ["count", "reference"]
+    out = list_answer.answer("report_critical_nets", {"status": "incomplete", "unreadable": unreadable}, project=tmp_path / "p", detail=False)
+    assert [(r["count"], r["different_texts"]) for r in out["not_checked_by_reason"]] == [(300, 300)]
+
+
 def test_nothing_beside_a_shortened_list_reads_as_a_claim_about_the_answer(tmp_path: Path) -> None:
     rows = [{"status": "too_far", "capacitor": f"C{i}"} for i in range(400)]
     complete = {"status": "ok", "capacitors": {"total": 400, "returned": 400, "all_listed": True, "next_offset": None, "items": rows},
