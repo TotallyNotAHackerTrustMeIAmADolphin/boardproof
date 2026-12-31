@@ -58,10 +58,10 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 
 from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
-from kicad_tools.placement.conflict import ConflictType
+from kicad_tools.placement.conflict import ConflictSeverity, ConflictType
 
 from boardproof import board_frame, board_rules, dru, rule_files, write_layer
-from boardproof import drc_summary, list_answer, passive_distance, placement_edge, progress
+from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
@@ -77,44 +77,83 @@ from boardproof.manufacturing_profiles import (
     resolve_check_rules,
 )
 
-# Collision-relevant DRC categories, per docs/ARCHITECTURE.md's
-# `pcb_check_collisions()` spec (component-vs-component geometric
-# overlap, not every DRC rule). Fixed 2026-09-02 per archived backlog P1-15
-# (independent review): silkscreen_pad and off_board are real
-# kicad_tools.placement.collision.ConflictType values that were silently
-# missing here -- both are genuine component-vs-board/component-vs-silk
-# collision categories, so they belong in this set. (A 7th real value,
-# edge_connector_placement, is a single-footprint-vs-board-edge rule
-# rather than a component-vs-component collision and is deliberately
-# left out of this set -- it's closer to a placement constraint than a
-# "did two things overlap" check.)
+# The findings of pcb_check_collisions: two things meet, on each other or at the board edge. The edge connector rule is a
+# hint about one footprint, not a collision.
 _COLLISION_TYPES = {
     "pad_clearance",
     "courtyard_overlap",
     "edge_clearance",
     "hole_to_hole",
-    "silkscreen_pad",
     "off_board",
 }
 
-def _edge_verdict(doubt: str | None, result: dict) -> dict:
-    """``result`` as it is where the edge was checked; else incomplete, with the one reason (issue 838). A verdict
-    field (``passed``, ``is_valid``) stays false where the other checks found something, null where they did not."""
-    if doubt is None:
+# The DRC checks whose findings these tools answer in their own way; one that the project ignores is named.
+_KICAD_RULES = ("clearance", "shorting_items", "hole_clearance", "hole_to_hole", "courtyards_overlap", "pth_inside_courtyard",
+                "npth_inside_courtyard", "copper_edge_clearance", "silk_over_copper", "silk_overlap", "silk_edge_clearance")
+
+
+def _kicad_ignores(path: Path) -> dict:
+    """``kicad_ignores``: which of ``_KICAD_RULES`` the project sets to ignore, so KiCad's DRC does not report them."""
+    try:
+        data = muted_checks._project_json(path.with_suffix(".kicad_pro"))
+        severities = muted_checks._section(data, "board", "design_settings", "rule_severities")
+    except Exception as exc:  # noqa: BLE001 - unknown, never assumed
+        return {"kicad_ignores": None, "kicad_ignores_note": f"the .kicad_pro could not be read: {exc}"}
+    return {"kicad_ignores": [k for k in _KICAD_RULES if severities.get(k) == "ignore"]}
+
+
+def _verdict(doubt: str | None, unread: list[str], result: dict, full: bool = True, parts: list[str] | None = None) -> dict:
+    """``result`` as it is where everything was checked; else incomplete, with the reasons (issues 838, 893). A verdict
+    field (``passed``, ``is_valid``) stays false where the checks found something, null where they did not. ``unread``:
+    what the pair rules could not prove; ``parts``: the parts of the answer that are not complete."""
+    if doubt is None and not unread and not parts:
         return result
-    verdicts = {k: None if result[k] else False for k in ("passed", "is_valid") if k in result}
-    return {
-        **result, **verdicts, "status": "incomplete",
-        "not_checked": [t.value for t in placement_edge.EDGE_TYPES],
-        "reason": f"the board edge was not checked: {doubt}. The results of the other checks stand.",
-    }
+    reasons = []
+    out = {**result, "status": "incomplete"}
+    if doubt is not None:
+        out["not_checked"] = [t.value for t in placement_edge.EDGE_TYPES]
+        reasons.append(f"the board edge was not checked: {doubt}")
+    if unread:
+        out["not_read_count"] = len(unread)
+        out["not_read"] = unread[: None if full else FINDINGS_CAP]
+        reasons.append(f"{len(unread)} item(s) could not be checked, named in not_read, the first: {unread[0]}")
+    if parts:
+        reasons.append(f"not complete: {', '.join(parts)} (each says why)")
+    if doubt is not None or unread:
+        out.update({k: None if result[k] else False for k in ("passed", "is_valid") if k in result})
+    out["reason"] = ". ".join(reasons) + ". The results of the other checks stand."
+    return out
 
 
-def _run_checks(board: Any, rules: dict) -> tuple[dict, str | None]:
-    """What ``PCB.run_drc`` answers, with the edge rows of ``placement_edge``, and why the edge was not checked."""
-    found, doubt = placement_edge.conflicts(board, DesignRules(
+def _conflicts(board: Any, root: Any, resolved: dict) -> tuple[list, list, str | None, list[str]]:
+    """``(conflicts, hints, edge_doubt, unread)`` of the board's raw tree ``root`` at the resolved rules."""
+    rules = resolved["rules"]
+    names = placement_anchor.namesakes(root)
+
+    def name_of(node: Any, reference: str) -> str:
+        if (which := names.get(id(node))) is None:
+            return reference
+        named = _Named(reference)
+        named.which = which
+        return named
+
+    origin = board_frame.fields(root, board_frame.LOCATION)["origin_mm"] or board.board_origin
+    found, doubt, unread = placement_edge.conflicts(root, DesignRules(
         min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
-        min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
+        min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]),
+        tuple(origin), courtyard_gap=resolved["courtyard_gap_mm"], hole_clearance=resolved["hole_clearance_mm"],
+        name_of=name_of)
+    hint = [c for c in found if c.severity == ConflictSeverity.INFO]
+    return [c for c in found if c.severity != ConflictSeverity.INFO], hint, doubt, unread
+
+
+def _hints(hints: list) -> list[dict]:
+    return [_with_which(_to_jsonable(DRCViolation.from_conflict(c))) for c in hints]
+
+
+def _run_checks(board: Any, resolved: dict) -> tuple[dict, str | None, list[str]]:
+    """What ``PCB.run_drc`` answers, from ``placement_edge``, the edge doubt and what could not be read."""
+    found, hints, doubt, unread = _conflicts(board, board._sexp, resolved)
     kinds = [c.type for c in found]
     return {
         "passed": not found,
@@ -124,7 +163,8 @@ def _run_checks(board: Any, rules: dict) -> tuple[dict, str | None]:
         "edge_clearance_count": kinds.count(ConflictType.EDGE_CLEARANCE),
         "hole_to_hole_count": kinds.count(ConflictType.HOLE_TO_HOLE),
         "violations": [_to_jsonable(DRCViolation.from_conflict(c)) for c in found],
-    }, doubt
+        "hints": _hints(hints),
+    }, doubt, unread
 
 
 # Issue 354: listed findings and groups per call unless detail=true (one 233-footprint board gave
@@ -257,7 +297,6 @@ _CHANGED_BY = {
     "courtyard_overlap": {"courtyard_clearance"},
     "edge_clearance": {"edge_clearance"},
     "hole_to_hole": {"hole_to_hole"},
-    "silkscreen_pad": {"silk_clearance"},
 }
 # KiCad tests a courtyard rule on footprints: their net fields are undefined (libeval reads both == and
 # != on an undefined value as false) and hasNetclass gives 0, so the pad nets tried here are not what
@@ -387,6 +426,18 @@ def _silk_severity(path: Path) -> tuple[str | None, str]:
     return str(value), note
 
 
+def _silk_over_pads(path: Path, root: Any = None) -> dict:
+    """Silk over a pad's mask opening, at the same clearance as the other silk pre-checks."""
+    def check(pcb: Path, clearance: float) -> dict:
+        try:
+            tree = write_layer.load(pcb) if root is None else root
+        except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
+            return {"status": "incomplete", "reason": f"the board could not be read: {exc}", "findings": [], "not_checked": []}
+        return placement_conflicts.silk_over_pads(tree, clearance)
+
+    return _at_silk_clearance(path, check, "findings")
+
+
 def _incomplete(reason: str, **extra: Any) -> dict:
     return {"status": "incomplete", "reason": reason, **extra}
 
@@ -469,8 +520,15 @@ def _resolve_rules(
         }
 
     check_rules = _check_board_rules(board) if board else None
+    # a conditioned or layer rule never becomes a board-wide distance (it is in not_applied)
+    gaps = [r["min_mm"] for r in board.get("custom_rules") or []
+            if r.get("constraint_type") == "courtyard_clearance" and not r.get("condition") and not r.get("layer")
+            and r.get("min_mm") is not None]
+    hole = (board.get("project_rules_raw") or {}).get("min_hole_clearance")
     applied = resolve_check_rules(explicit, check_rules, fab_floor, manufacturer_label=label)
     return {
+        "courtyard_gap_mm": max([0.0, *map(float, gaps)]),
+        "hole_clearance_mm": 0.25 if hole is None else float(hole),
         "rules": {name: entry["value_mm"] for name, entry in applied.items()},
         "rules_applied": applied,
         "not_applied": check_rules["not_applied"] if check_rules else [],
@@ -850,13 +908,12 @@ def build(mcp: MCPServer) -> list[str]:
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
-        rules = resolved["rules"]
         try:
 
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            found, doubt = _run_checks(board, rules)
+            found, doubt, unread = _run_checks(board, resolved)
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"placement check could not complete: {exc}")
         violations, dependent = _split_rule_dependent(
@@ -883,7 +940,7 @@ def build(mcp: MCPServer) -> list[str]:
             }
             if manufacturability is not None:
                 out["manufacturability"] = manufacturability
-            return _edge_verdict(doubt, out)
+            return _verdict(doubt, unread, {**out, **_kicad_ignores(path)}, full)
 
         return _listed("pcb_check_placement", form, path, detail)
 
@@ -937,8 +994,6 @@ def build(mcp: MCPServer) -> list[str]:
             report = parse_json_report(json.dumps(raw))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"ERC could not complete: {exc}")
-        from boardproof import muted_checks
-
         settings = muted_checks.erc_settings(path, raw)
         out = {"status": "incomplete" if "incomplete_reasons" in settings else "complete", **_to_jsonable(report), **settings,
                **muted_checks.excluded_findings(path, "sch", raw, True)}
@@ -1074,13 +1129,12 @@ def build(mcp: MCPServer) -> list[str]:
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
-        rules = resolved["rules"]
         try:
 
             board = write_layer.load_pcb(path)
             raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
-            found, doubt = _run_checks(board, rules)
+            found, doubt, unread = _run_checks(board, resolved)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"collision check could not complete: {exc}")
 
@@ -1094,11 +1148,13 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception:  # noqa: BLE001 - then each of them reads for itself and gives its own reason
             root = None
         silk = {"silk_overlaps": _silk_overlaps(path, root), "silk_edge": _silk_edge(path, root),
-                "copper_edge": copper_edge.find_copper_outside_edge(path, root=root)}
+                "copper_edge": copper_edge.find_copper_outside_edge(path, root=root),
+                "silk_over_pads": _silk_over_pads(path, root)}
+        partial = [name for name, part in silk.items() if part["status"] != "complete"]
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:
-            return _edge_verdict(doubt, {
+            return _verdict(doubt, unread, {
                 "status": "complete",
                 **located,
                 "collision_count": len(collisions),
@@ -1110,7 +1166,8 @@ def build(mcp: MCPServer) -> list[str]:
                 "not_applied_count": len(resolved["not_applied"]),
                 "not_applied": resolved["not_applied"][: None if full else FINDINGS_CAP],
                 "rule_precedence": resolved["rule_precedence"],
-            })
+                **_kicad_ignores(path),
+            }, full, partial)
 
         return _listed("pcb_check_collisions", form, path, detail)
 
@@ -1175,7 +1232,6 @@ def build(mcp: MCPServer) -> list[str]:
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
-        rules = resolved["rules"]
         try:
 
             board = write_layer.load_pcb(path)
@@ -1188,12 +1244,10 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": f"several footprints carry the reference(s) {sorted({w['reference'] for w in shared})}, so it is not known which one the "
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
-            for ref, (x, y, rotation) in placements.items():  # this copy of the board is only checked
-                footprint = board.get_footprint(ref)
-                footprint.position, footprint.rotation = (x, y), rotation
-            conflicts, doubt = placement_edge.conflicts(board, DesignRules(
-                min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
-                min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]))
+            origin = board_frame.fields(board._sexp, board_frame.LOCATION)["origin_mm"] or board.board_origin
+            posed = placement_anchor.posed_tree(path, {  # this tree is only checked
+                ref: (x + origin[0], y + origin[1], rotation) for ref, (x, y, rotation) in placements.items()})
+            conflicts, hints, doubt, unread = _conflicts(board, posed, resolved)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"placement validation could not complete: {exc}")
         found = {"is_valid": not conflicts, "total_placements": len(placements),
@@ -1201,7 +1255,7 @@ def build(mcp: MCPServer) -> list[str]:
         collisions, dependent = _split_rule_dependent(
             found.pop("collisions"), lambda c: [c.get("ref1"), c.get("ref2")], resolved["conditioned_rules"], board, path
         )
-        return _edge_verdict(doubt, {
+        return _verdict(doubt, unread, {
             "status": "complete",
             **board_frame.fields(board._sexp, board_frame.LOCATION),
             **found,
@@ -1211,6 +1265,8 @@ def build(mcp: MCPServer) -> list[str]:
             "rule_dependent": [_with_which(c) for c in dependent],
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
+            "hints": _hints(hints),
+            **_kicad_ignores(path),
         })
 
     def get_manufacturer_design_rules(
