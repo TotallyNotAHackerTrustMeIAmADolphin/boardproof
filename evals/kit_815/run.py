@@ -174,6 +174,20 @@ def events(transcript: Path):
             yield event
 
 
+def answer_size(body) -> dict:
+    """The size of one tool answer: `answered_chars` of its text, and `answered_other_chars` of its other blocks
+    (an image's data). Null when the answer has no content to measure."""
+    if isinstance(body, str):
+        return {"answered_chars": len(body)}
+    if not isinstance(body, list) or not all(isinstance(b, dict) for b in body):
+        return {"answered_chars": None}
+    size = {"answered_chars": sum(len(b.get("text", "")) for b in body if b.get("type") == "text")}
+    other = [b for b in body if b.get("type") != "text"]
+    if other:
+        size["answered_other_chars"] = len(json.dumps(other, ensure_ascii=False))
+    return size
+
+
 def digest(transcript: Path, out: Path) -> dict:
     """The agent's words and one line per tool call; returns what the start of the run says about the server."""
     calls, lines, servers = {}, [], None
@@ -189,14 +203,15 @@ def digest(transcript: Path, out: Path) -> dict:
                 lines.append({"said": block["text"]})
             elif block.get("type") == "tool_use":
                 calls[block["id"]] = line = {"tool": block["name"], "status": "no result",
-                                             "asked_chars": len(json.dumps(block.get("input")))}
+                                             "asked_chars": len(json.dumps(block.get("input"), ensure_ascii=False))}
                 lines.append(line)
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
                 line = calls[block["tool_use_id"]]
                 body = block.get("content")
+                # text characters, and apart from them what is no text (an image): never counted as nothing
+                line.update(answer_size(body))
                 if isinstance(body, list):
                     body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
-                line["answered_chars"] = len(str(body))
                 line["status"], reason = answered(str(body), block.get("is_error"))
                 if reason:
                     line["error"] = reason.strip().splitlines()[0][:200] if reason.strip() else ""
@@ -243,6 +258,12 @@ def said_by_check(body: str) -> dict:
                 "cut": None}
 
 
+def named_in(after: str, parts: tuple) -> bool:
+    """Whether the text after one `skills/` names this skill's folder and then this file (`cd` there, then `cat`)."""
+    skill = re.match(re.escape(parts[0]) + r"(?![\w-])", after)
+    return bool(skill) and bool(re.search(r"(?<![\w-])" + re.escape(parts[-1]) + r"(?![\w-])", after[skill.end():]))
+
+
 def consulted(transcript: Path, skills: Path) -> dict:
     """What is recorded beside the answer: the skill files the agent read, and what each call of the pre-order
     check said. `skills_read` names `<skill>/<file>` for each file under `skills` that a call which answered
@@ -261,7 +282,7 @@ def consulted(transcript: Path, skills: Path) -> dict:
                 loaded = str(asked.get("skill", "")).rsplit(":", 1)[-1] if block["name"] == "Skill" else None
                 asking[block["id"]] = {
                     "/".join(parts) for parts in files
-                    if "/".join(parts) in text or (f"skills/{parts[0]}" in text and parts[-1] in text)
+                    if "/".join(parts) in text or any(named_in(after, parts) for after in text.split("skills/")[1:])
                     or (parts[0] == loaded and parts[1:] == ("SKILL.md",))}
                 if block["name"].rsplit("__", 1)[-1] == "run_pre_order_check":
                     orders[block["id"]] = None
