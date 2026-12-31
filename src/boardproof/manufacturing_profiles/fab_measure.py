@@ -231,12 +231,33 @@ def via_types(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return NOT_PROVEN, f"vias that do not go through the whole board ({counts}): the profile records no process for them"
 
 
+def mask_dam(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
+    """Strips of solder mask narrower than the fab's bridge, on KiCad's own plot of F.Mask and B.Mask: between two openings,
+    and narrow places of the mask inside one connected opening. Openings that run into each other leave no strip."""
+    limit = rules.min_solder_mask_dam_mm
+    if limit is None:
+        return UNPUBLISHED, ""
+    from boardproof import gerber_openings
+
+    from . import eurocircuits_narrow as geometry
+
+    plots = gerber_openings.read_openings(pcb, ("F.Mask", "B.Mask"))
+    found = []
+    for layer, openings in plots.items():
+        places = [(gap, place) for gap, place in geometry.part_gaps(openings, limit - geometry.TOL_MM) if gap > geometry.TOL_MM]
+        places += [(None, place) for place in geometry.narrow(geometry.free_area(openings), limit)[0]
+                   if not any((place[0] - x) ** 2 + (place[1] - y) ** 2 < limit ** 2 for _, (x, y) in places)]
+        found += [f"{layer} at ({x:.3f}, {y:.3f})" + (f": {gap:.3f} mm" if gap is not None else "") for gap, (x, y) in places]
+    return (OUTSIDE, f"{len(found)} strip(s) of solder mask under {limit:g} mm: {_named(found)}") if found else (OK, "")
+
+
 CHECKS = {
     "board_size": board_size,
     "npth_drill": npth_drill,
     "pth_drill_max": pth_drill_max,
     "via_hole_to_hole": via_hole_to_hole,
     "via_types": via_types,
+    "mask_dam": mask_dam,
 }
 
 

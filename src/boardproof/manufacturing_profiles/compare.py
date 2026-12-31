@@ -525,7 +525,7 @@ FIELD_JUDGEMENT: dict[str, tuple[str, str]] = {
     "max_pth_drill_mm": ("measured", "pth_drill_max"),
     "min_npth_drill_mm": ("measured", "npth_drill"),
     "min_via_hole_to_hole_mm": ("measured", "via_hole_to_hole"),
-    "min_solder_mask_dam_mm": ("not_checked", "no check measures it"),
+    "min_solder_mask_dam_mm": ("measured", "mask_dam"),
     "max_board_width_mm": ("measured", "board_size"),
     "max_board_height_mm": ("measured", "board_size"),
     "min_board_width_mm": ("measured", "board_size"),

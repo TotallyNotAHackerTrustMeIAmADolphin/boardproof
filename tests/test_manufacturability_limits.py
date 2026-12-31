@@ -203,3 +203,20 @@ def test_a_via_that_does_not_go_through_the_board_is_not_proven(tmp_path: Path, 
     assert found == ("not_proven" if kind else "ok"), got["measured_findings"]
     if kind:
         assert kind[0] in got["measured_findings"][0]["detail"] and got["meets_fab_floor"] is not True
+
+
+# --- solder mask bridge: JLCPCB 0.1 mm
+
+
+@pytest.mark.parametrize(("strip", "verdict"), [(0.1, "ok"), (0.08, "outside_fab_limits"), (-0.1, "ok")])
+def test_the_strip_of_mask_between_two_openings(tmp_path: Path, strip: float, verdict: str) -> None:
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)
+    # two 1 mm openings on their own, their edges ``strip`` apart (below 0: they run into each other)
+    pads = [SExp.list("pad", str(n), "smd", "rect", SExp.list("at", at, 0.0), SExp.list("size", 1.0, 1.0),
+                      SExp.list("layers", "F.Cu", "F.Mask"), SExp.list("solder_mask_margin", 0.0)) for n, at in ((1, 0.0), (2, 1.0 + strip))]
+    root.append(SExp.list("footprint", "test:pads", SExp.list("layer", "F.Cu"), SExp.list("at", 200.0, 200.0),
+                          SExp.list("property", "Reference", "P9"), *pads))
+    write_layer.save(root, pcb)
+    found, got = _measured(pcb, "mask_dam")
+    assert found == verdict, got["measured_findings"]
