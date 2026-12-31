@@ -494,8 +494,8 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
 def guarded(*paths: str | Path) -> Iterator[None]:
     """For a script that uses the write layer: the write lock (``path_lock``) of each of ``paths`` together with the
     guard of a tool call. Load and save inside it: a save then refuses a file changed since the load
-    (``file_changed_meanwhile``) and one of a file the script never opened inside it (``replace_not_allowed``; what a
-    save itself opens does not count). The lock holds other
+    (``file_changed_meanwhile``) and a file the script never opened inside it (``replace_not_allowed``; what a save itself
+    opens does not count). The lock holds other
     threads of this process only; other programs are caught by the guard and by KiCad's lock files."""
     with read_guard.guarding(), path_lock(paths):
         yield

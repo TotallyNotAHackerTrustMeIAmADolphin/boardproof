@@ -7,9 +7,11 @@ unless the call itself put the new bytes there.
 
 Two rules hold for every move onto an existing KiCad file, changed or not (issue 880, ``unowned``): a call of a
 read-only tool replaces only a file it created, and no call replaces a file it never read. "Never read" means: **the
-tool's code never opened it**. What the central code opens adds nothing to the record (``unrecorded``): the server's
-wrappers around a tool and every save entry point of the write layer. What a tool's own code opens counts, also when it
-only copies or hashes the project.
+tool's code never opened it**. Central code adds nothing to the record before or while the tool writes (``unrecorded``):
+what the server's wrappers read before the tool runs or for the record of its writes, and every save entry point of the
+write layer. The gate field hashes the project after the tool has returned, when nothing can be written any more. What a
+tool's own code opens counts, also when it only copies or hashes the project, or asks the write layer to
+(``keep_copies``, ``layout_normalisation``).
 
 The reads are taken from Python's ``open`` audit event and not from the readers, so that every one counts: the
 write layer's, ``kicad_tools``' own, a raw ``read_bytes``, a digest. Not judged by what changed is a file the call itself created (a scratch copy, which kicad-cli or a
@@ -48,8 +50,8 @@ def _key(path: str | os.PathLike) -> str:
 @contextlib.contextmanager
 def unrecorded() -> Iterator[None]:
     """Central code, not the tool's: a file opened here for reading adds nothing to the record; the two rules and the
-    changed-meanwhile check go on. For the guard's own digests, what the server reads around a tool and the save entry
-    points of the write layer. Counted, these reads would let a tool replace a file it never read."""
+    changed-meanwhile check go on. For the guard's own digests, what the server reads before a tool runs or for the record
+    of its writes, and the save entry points of the write layer. Counted, these reads would let a tool replace a file it never read."""
     token = _central.set(True)
     try:
         yield
