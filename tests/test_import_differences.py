@@ -315,3 +315,14 @@ def test_a_confirm_that_finds_a_lost_class_writes_nothing(rev: Path, tmp_path: P
     result = si.confirm_schematic_import(rev, proposal["revision_token"])
     assert result["status"] == "error" and "allow_orphaned_net_rules" in result["reason"], result
     assert not (tmp_path / "out2").exists()
+
+
+@pytest.mark.parametrize("name", ["MY_LIBS", "KIPRJMOD"])
+def test_the_environment_does_not_win_for_a_text_variable_or_kiprjmod(tables, tmp_path: Path, monkeypatch, name: str) -> None:
+    project, _config, _own = tables
+    if name == "MY_LIBS":  # KiCad takes the project's text variable, not the environment
+        write_layer.save_project({"text_variables": {name: "elsewhere"}}, project / "p.kicad_pro")
+    _table(project, ("Resistor_SMD", "${%s}/Resistor_SMD.pretty" % name))
+    monkeypatch.setenv(name, str(tmp_path / "own"))
+    file, _source, reason = si.Resolver(project, None).resolve(R0603)
+    assert file is None and name in reason, reason
