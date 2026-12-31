@@ -7,12 +7,17 @@ injected at the write layer's own seams.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import json
 from pathlib import Path
 
 import pytest
+from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import apply_revision, checkpoint, kicad_cli, outside_changes, write_layer
+from boardproof.server import build_server
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults as faults
@@ -183,3 +188,105 @@ def test_a_sheet_that_does_not_read_back_after_the_save_is_put_back(put_back_fai
     else:
         assert result["code"] == "write_not_verified", result
         assert {sheet: sheet.read_bytes() for sheet in before} == before
+
+
+# --------------------------------------------------------------------------- a change from outside during the call
+
+
+def _add_text(path: Path, text: str) -> None:
+    """Another writer: a further text on a sheet or board, saved while the tool call is working."""
+    root = write_layer.load(path)
+    layer = ' (layer "F.SilkS")' if root.name == "kicad_pcb" else ""
+    root.children.append(write_layer.parse_string(
+        f'(gr_text "{text}" (at 10 10 0){layer} (uuid "{text:0<8.8}-1111-1111-1111-111111111111") (effects (font (size 1 1))))'
+        if layer else f'(text "{text}" (at 10 10 0) (uuid "{text:0<8.8}-1111-1111-1111-111111111111"))'))
+    write_layer.save(root, path)
+
+
+def _other_writer_during_the_parse_check(monkeypatch, target: Path) -> None:
+    real = write_layer.parse_check
+
+    def parse_check(written, kind, **kw):
+        if Path(kw.get("target") or written) == target:
+            monkeypatch.setattr(write_layer, "parse_check", real)
+            contextvars.Context().run(_add_text, target, "abcdabcd")  # another process: none of this call's context
+        return real(written, kind, **kw)
+
+    monkeypatch.setattr(write_layer, "parse_check", parse_check)
+
+
+def test_a_sheet_changed_by_another_writer_during_a_server_call_is_not_replaced(tmp_path, monkeypatch):
+    sch = _project(tmp_path)
+    _other_writer_during_the_parse_check(monkeypatch, sch)
+
+    async def call() -> dict:
+        async with Client(build_server()) as client:
+            await client.call_tool("load_toolset", {"name": "schematic"})
+            result = await client.call_tool("set_title_block", {"sch_path": str(sch), "items": [{"title": "MINE"}]})
+            return result.structured_content or json.loads(result.content[0].text)
+
+    result = asyncio.run(call())
+    assert result["ok"] is False and result["code"] == "file_changed_meanwhile", result
+    assert "demo.kicad_sch" in result["reason"] and "again" in result["reason"], result
+    text = sch.read_text(encoding="utf-8")
+    assert "abcdabcd" in text and "MINE" not in text
+
+
+def test_a_board_changed_while_a_revision_is_applied_is_not_replaced(tmp_path, monkeypatch):
+    pcb = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["pcb_path"])
+
+    def write(tmp: Path):
+        _add_text(checkpoint.copy_project(pcb, tmp), "revision")
+
+    revision = tmp_path / "rev"
+    built = checkpoint.build_revision(revision, source_pcb=pcb, write=write, verify=lambda t, s: {}, success="ok", before_verified="no")
+    assert built["status"] == "ok", built
+    with outside_changes.tool_call(lambda: []):
+        token = apply_revision.propose_apply_revision(pcb, revision / pcb.name)["revision_token"]
+    _other_writer_during_the_parse_check(monkeypatch, pcb)
+    with outside_changes.tool_call(lambda: []):
+        result = apply_revision.confirm_apply_revision(pcb, token)
+    assert result["ok"] is False and result["code"] == "file_changed_meanwhile", result
+    assert "abcdabcd" in pcb.read_text(encoding="utf-8")
+
+
+def test_fix_annotation_does_not_write_over_a_sheet_changed_during_the_call(tmp_path, monkeypatch):
+    sch = _project(tmp_path)
+    assert _tools()["add_symbols"](str(sch), [{"lib_id": "power:GND", "x": 76.2, "y": 76.2, "ref": "#PWR01"}])["status"] == "ok"
+    root = write_layer.load(sch)
+    _unannotate(root)
+    write_layer.save(root, sch)
+    real = schematic_toolset._fix_annotation_plan
+
+    def plan(*args, **kw):
+        contextvars.Context().run(_add_text, sch, "abcdabcd")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(schematic_toolset, "_fix_annotation_plan", plan)
+    with outside_changes.tool_call(lambda: []):
+        result = _tools()["fix_annotation"](str(sch))
+    assert result.get("code") == "file_changed_meanwhile", result
+    assert "abcdabcd" in sch.read_text(encoding="utf-8")
+
+
+def _unannotate(root) -> None:
+    """Every ``#PWR`` reference of the sheet becomes ``#PWR?``."""
+    def walk(node):
+        for child in node.children:
+            if not child.is_atom:
+                walk(child)
+        if node.name in ("property", "reference") and node.children:
+            values = [c.value for c in node.children if c.is_atom]
+            for index, value in enumerate(values):
+                if str(value).startswith("#PWR"):
+                    write_layer.set_string(node, index, "#PWR?")
+
+    walk(root)
+
+
+def test_writing_a_file_twice_in_one_call_is_no_change_from_outside(tmp_path):
+    sch = _project(tmp_path)
+    with outside_changes.tool_call(lambda: []):
+        _add_text(sch, "onetwoth")
+        _add_text(sch, "fourfive")
+    assert "onetwoth" in sch.read_text(encoding="utf-8") and "fourfive" in sch.read_text(encoding="utf-8")

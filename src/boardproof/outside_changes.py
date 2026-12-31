@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from boardproof import usage_log
+from boardproof import read_guard, usage_log
 
 ENV_VAR = "BOARDPROOF_WRITE_RECORD"
 SUFFIXES = frozenset({".kicad_sch", ".kicad_pcb", ".kicad_sym", ".kicad_mod", ".kicad_pro", ".kicad_dru"})
@@ -229,10 +229,11 @@ def tool_call(named: Callable[[], Iterable[str | Path]]) -> Iterator[Callable[[]
             inherited.add(key)
     token = _call.set(call)
     try:
-        with contextlib.suppress(Exception):
-            for path in named():
-                _look(path)
-        yield notice
+        with read_guard.guarding():  # apart from the notice: what the call read, which the write layer refuses by (issue 857)
+            with contextlib.suppress(Exception):
+                for path in named():
+                    _look(path)
+            yield notice
     finally:
         if not told:
             _undelivered.update({key: row for key, row in call.changed.items() if key in call.own | inherited})
@@ -351,6 +352,7 @@ def moving(source: str | Path, target: str | Path) -> Iterator[None]:
         for path, key, digest, identity in pending:
             with contextlib.suppress(Exception):
                 if identity is not None and _identity(path) == identity:
+                    read_guard.wrote(path, digest)
                     _note(key, digest, identity)
 
 
@@ -375,4 +377,5 @@ def running(*paths: str | Path) -> Iterator[None]:
                 with contextlib.suppress(Exception):
                     identity, digest = _identity(key), _digest(key)
                     if (digest, identity) != before.get(key, (None, None)):
+                        read_guard.wrote(key, digest)
                         _note(key, digest, identity)

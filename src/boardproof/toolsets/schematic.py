@@ -3221,6 +3221,7 @@ def build(mcp: MCPServer) -> list[str]:
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
+                write_layer.check_unchanged(*tree.files)  # kicad_tools writes them in place, past the write layer (issue 857)
                 with _check_repair_writes(fix_annotation_module, tree), \
                         contextlib.redirect_stdout(io.StringIO()), \
                         outside_changes.running(*tree.files):  # the library prints its report; stdout is the server's

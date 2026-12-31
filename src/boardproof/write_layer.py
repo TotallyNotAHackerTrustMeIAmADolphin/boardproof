@@ -82,7 +82,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import kicad_lock, outside_changes
+from boardproof import kicad_lock, outside_changes, read_guard
 
 # Root tag -> the kicad-cli subcommand that loads that file type.
 FILE_KINDS = {
@@ -197,6 +197,33 @@ class LinkedFileError(WriteLayerError):
         self.cause = cause  # for an answer of a call that wrote elsewhere (``sheet_authoring.why_of``, issue 834)
 
 
+CHANGED_CODE = "file_changed_meanwhile"
+
+
+class FileChangedError(WriteLayerError):
+    """The target no longer holds what this tool call read of it (issue 857): it was not written, and
+    what the other writer put there is kept."""
+
+    def __init__(self, path: str | Path) -> None:
+        hint = "Call the tool again: it then reads the file as it is now."
+        super().__init__(
+            CHANGED_CODE,
+            f"{Path(path).name} was changed by another program or session while this call was working on it, so it was "
+            f"not written and that change is kept. {hint}",
+            file=str(path),
+            hint=hint,
+        )
+
+
+def check_unchanged(*paths: str | Path) -> None:
+    """Raise ``FileChangedError`` for the first of ``paths`` that the running tool call read and that was changed
+    since, other than by this call (``read_guard``). It is asked right before each move onto a target; what is left is
+    the moment between the check and the move, which only a lock that KiCad and every other writer knew could close."""
+    for path in paths:
+        if read_guard.changed(path):
+            raise FileChangedError(path)
+
+
 class UnsupportedFileVersionError(WriteLayerError):
     """A ``.kicad_pcb`` or ``.kicad_sch`` whose ``(version N)`` is newer than
     ``NEWEST_MEASURED_VERSION``, or has none. ``details`` carries ``file``, ``kind``,
@@ -295,6 +322,7 @@ def check_not_read_only(*paths: str | Path) -> None:
     for path in paths:
         if os.path.isfile(path) and not os.access(path, os.W_OK):
             raise ReadOnlyFileError(path)
+    check_unchanged(*paths)  # on all of them before the first write, and again right before each move
 
 
 def reserve_temp(temp: str | Path, path: str | Path) -> None:
@@ -330,11 +358,11 @@ def check_project_writable(pcb: str | Path) -> None:
 
 def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
     """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad``, the
-    ``file_read_only`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
+    ``file_read_only``, the ``file_changed_meanwhile`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
     A tool that wraps a write in ``except Exception`` calls this first, so every tool answers a lock
     with the same fields (``status``, ``ok``, ``code``, ``reason``, ``file``, ``lock_file``,
     ``locks``, ``hint``) instead of the text inside ``reason``."""
-    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE):
+    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE, CHANGED_CODE):
         return lock_refusal_result(exc)
     if isinstance(exc, WriteLayerError) and exc.code == "file_busy":
         return busy_refusal_result(exc)
