@@ -59,7 +59,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictType
 
-from boardproof import board_rules, dru, rule_files, write_layer
+from boardproof import board_frame, board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, list_answer, passive_distance, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
@@ -218,16 +218,6 @@ def _check_board_rules(board: dict) -> dict:
         if nc.get("name") != "Default" and (nc.get("clearance_mm") or 0.0) > default_clear
     ]
     return {"effective_rules": {name: r.to_dict() for name, r in effective.items()}, "not_applied": not_applied}
-
-
-def _location_frame(board: Any) -> dict:
-    """The frame of the ``location`` of a finding: kicad_tools' own, page minus its outline origin; ``origin_mm`` is null
-    with ``origin_problem`` where the raw outline does not give that origin exactly."""
-    from boardproof.ipc import adapter
-
-    origin, problem = adapter._origin(board._sexp)
-    return {"frame": "board-local: a finding's location is page minus origin_mm; a position_mm is in page coordinates",
-            "origin_mm": origin, **({"origin_problem": problem} if problem else {})}
 
 
 def _footprint_nets(board: Any, pcb_path: Path) -> dict[tuple[str, int], set[dru.NetCtx]]:
@@ -872,7 +862,7 @@ def build(mcp: MCPServer) -> list[str]:
             found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
         )
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
-        located = _location_frame(board)
+        located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:
             out = {
@@ -1100,7 +1090,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         silk = {"silk_overlaps": _silk_overlaps(path), "silk_edge": _silk_edge(path),
                 "copper_edge": copper_edge.find_copper_outside_edge(path)}
-        located = _location_frame(board)
+        located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:
             return _edge_verdict(doubt, {
@@ -1208,7 +1198,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         return _edge_verdict(doubt, {
             "status": "complete",
-            **_location_frame(board),
+            **board_frame.fields(board._sexp, board_frame.LOCATION),
             **found,
             "collision_count": len(collisions),
             "collisions": [_with_which(c) for c in collisions],

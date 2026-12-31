@@ -342,7 +342,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2187,12 +2187,11 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
         if raw_geometry.child(raw_fp, "at") is not None:
             x, y = raw_geometry.at_of(raw_fp, "footprint")[:2]
         else:  # the model's position is relative to the outline's origin, read here from the raw outline
-            from boardproof.toolsets import placement
-
-            fields, problem = placement._outline_frame(root)
-            if problem:
-                raise raw_geometry.RawGeometryError(f"a footprint without (at) and an origin that is not known exactly: {problem}")
-            (x, y), (ox, oy) = fp.position, fields["origin_mm"]
+            framed = board_frame.fields(root, board_frame.PAGE)
+            if framed["origin_mm"] is None:
+                raise raw_geometry.RawGeometryError(
+                    f"a footprint without (at) and an origin that is not known exactly: {framed['origin_problem']}")
+            (x, y), (ox, oy) = fp.position, framed["origin_mm"]
             x, y = x + ox, y + oy
         ref = getattr(fp, "reference", None) or getattr(fp, "ref", None) or "?"
         for net in nets_here:
@@ -2246,9 +2245,7 @@ def suggest_placement_fixes_for_congestion(
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict; an unreadable net is no answer
         return _incomplete(f"could not read the board's pad nets: {exc}")
 
-    from boardproof.ipc import adapter
-
-    origin, origin_problem = adapter._origin(root)
+    framed = board_frame.fields(root, board_frame.PAGE)
     suggestions: list[dict] = []
     for failing_net, blockers in blocking_by_net.items():
         failing_positions = positions_by_net.get(failing_net, [])
@@ -2280,8 +2277,8 @@ def suggest_placement_fixes_for_congestion(
                     "failing_net": failing_net,
                     "blocking_net": blocking_net,
                     "evidence_weight": weight,
-                    "near_footprint_on_failing_net": {"ref": f_ref, **adapter._row_positions((fx, fy), origin)},
-                    "candidate_to_move": {"ref": b_ref, **adapter._row_positions((bx, by), origin)},
+                    "near_footprint_on_failing_net": {"ref": f_ref, **board_frame.row_positions((fx, fy), framed["origin_mm"])},
+                    "candidate_to_move": {"ref": b_ref, **board_frame.row_positions((bx, by), framed["origin_mm"])},
                     "distance_mm": round(dist, 3),
                     "reason": (
                         f"KiCadRoutingTools' real search reported net '{blocking_net}' as a frontier "
@@ -2304,9 +2301,7 @@ def suggest_placement_fixes_for_congestion(
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
-        "frame": "page",
-        "origin_mm": origin,
-        **({"origin_problem": origin_problem} if origin_problem else {}),
+        **framed,
         **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": {"count": len(unplaced), "named": unplaced[:10]}}} if left or unplaced else {}),
         **told,
         "note": (

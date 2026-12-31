@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
 
-from boardproof import raw_geometry, write_layer
+from boardproof import board_frame, raw_geometry, write_layer
 from boardproof.ipc import connection as ipc_connection
 from boardproof.ipc.connection import IpcConnection, IpcUnavailableError
 
@@ -281,7 +281,7 @@ class IpcBackend:
             "board": {"name": getattr(board, "name", None), "path": None},
         }
         if "footprints" in sections:
-            result.update(frame="page", origin_mm=None, origin_problem="the outline origin is not read from a live board")
+            result.update(board_frame.fields(None, board_frame.PAGE))
         try:
             footprints = list(board.get_footprints())
             if "counts" in sections:
@@ -791,7 +791,7 @@ def _ipc_footprint_row(fp: Any) -> dict:
     return {
         "reference": _field_text(getattr(fp, "reference_field", None)),
         "value": _field_text(getattr(fp, "value_field", None)),
-        **_row_positions(tuple(_ipc_position(getattr(fp, "position", None)).values()), None),
+        **board_frame.row_positions(tuple(_ipc_position(getattr(fp, "position", None)).values()), None),
         "rotation_degrees": getattr(getattr(fp, "orientation", None), "degrees", None),
         "layer": _layer_name(getattr(fp, "layer", None)),
         "locked": getattr(fp, "locked", None),
@@ -922,11 +922,9 @@ class FileBackend:
                     "nets": board.net_count,
                 }
             if "footprints" in sections:
-                origin, origin_problem = _origin(board._sexp)
-                result.update(frame="page", origin_mm=origin)
-                if origin_problem:
-                    result["origin_problem"] = origin_problem
-                rows, unread = _file_footprint_rows(board, origin)
+                framed = board_frame.fields(board._sexp, board_frame.PAGE)
+                result.update(framed)
+                rows, unread = _file_footprint_rows(board, framed["origin_mm"])
                 if unread:
                     result["status"] = "incomplete"
                     result["reason"] = f"{len(unread)} footprint position(s) are not known: " + "; ".join(unread[:5])
@@ -1072,26 +1070,6 @@ def _xy(position: Any) -> tuple[float | None, float | None]:
     return (float(x) if x is not None else None, float(y) if y is not None else None)
 
 
-def _origin(root: Any) -> tuple[list[float] | None, str | None]:
-    """``(origin_mm, problem)``: the page point the board-local tools count from, or None and why it is not known."""
-    from boardproof.toolsets import placement
-
-    try:
-        fields, problem = placement._outline_frame(root)
-    except Exception as exc:  # noqa: BLE001 - unknown is None, never a guessed origin
-        return None, str(exc)
-    return (None, problem) if problem else (fields["origin_mm"], None)
-
-
-def _row_positions(at_page: Any, origin: list[float] | None) -> dict:
-    """The two positions of a footprint row: ``at_page_mm`` as in the file, ``at_local_mm`` what place_footprints takes as
-    x, y. None where it is not known."""
-    if at_page is None or None in at_page:
-        return {"at_page_mm": None, "at_local_mm": None}
-    local = None if origin is None else [round(at_page[0] - origin[0], 6) + 0.0, round(at_page[1] - origin[1], 6) + 0.0]
-    return {"at_page_mm": [at_page[0], at_page[1]], "at_local_mm": local}
-
-
 def _file_footprint_rows(board: Any, origin: list[float] | None) -> tuple[list[dict], list[str]]:
     """``(rows, problems)``: one row per footprint, its position the page position of the raw ``(at)`` (the model's own is
     relative to the outline's origin); a position that cannot be read is null and named."""
@@ -1111,7 +1089,7 @@ def _file_footprint_row(fp: Any, at: tuple, origin: list[float] | None) -> dict:
     return {
         "reference": getattr(fp, "reference", None),
         "value": getattr(fp, "value", None),
-        **_row_positions(at, origin),
+        **board_frame.row_positions(at, origin),
         "rotation_degrees": getattr(fp, "rotation", None),
         "layer": getattr(fp, "layer", None),
         "locked": getattr(fp, "locked", None),

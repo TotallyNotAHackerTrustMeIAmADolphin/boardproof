@@ -11,7 +11,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import schematic_import as si
-from boardproof import raw_geometry, write_layer
+from boardproof import board_frame, raw_geometry, track_edit, write_layer
 from boardproof.board_view import read_board_view
 from boardproof.ipc import adapter
 from boardproof.toolsets import placement, routing, verification
@@ -239,11 +239,11 @@ def test_the_answers_with_a_location_name_its_frame(kicad_demo, name, args, exac
     if not exact:
         _with_item(board, _UNEXACT_EDGES[1])
     out = _tool(verification, name)(pcb_path=str(board), **args)
-    assert out["frame"].startswith("board-local"), out
     if exact:
+        assert out["frame"].startswith("board-local"), out
         assert out["origin_mm"] == [pytest.approx(73.66), pytest.approx(40.64)]
     else:
-        assert out["origin_mm"] is None and out["origin_problem"]
+        assert out["frame"] == board_frame.UNKNOWN and out["origin_mm"] is None and out["origin_problem"]
 
 
 @pytest.mark.parametrize("name", ["pcb_check_placement", "pcb_check_collisions"])
@@ -260,3 +260,30 @@ def test_the_short_answer_of_a_long_check_keeps_the_frame_at_the_top(kicad_demo,
     assert "full_lists" in out, sorted(out)
     assert out["frame"] and "origin_mm" in out and out["origin_problem"]
     assert not {"frame", "origin_mm", "origin_problem"} & set(out.get("of_the_file", {}))
+
+
+def _five_answers(board: Path) -> dict:
+    log = "[1/1] Routing GND (id=3)\n  Blocking obstacles: VCC(3 pad)\n"
+    return {
+        "state": _state(board, "footprints"),
+        "diagnose": routing.suggest_placement_fixes_for_congestion(board, log, proximity_mm=1000.0),
+        **{name: _tool(verification, name)(pcb_path=str(board), **args) for name, args in (
+            ("pcb_check_placement", {}), ("pcb_check_collisions", {}),
+            ("pcb_validate_proposed_placements", {"placements": {"C1": [36.83, 38.227, 0]}}))},
+    }
+
+
+@pytest.mark.parametrize("edge", _UNEXACT_EDGES)
+def test_every_answer_of_an_unproven_board_claims_nothing_about_the_frame(kicad_demo, edge):
+    board = _with_item(kicad_demo(PIC[0]) / PIC[1], edge)
+    for name, out in _five_answers(board).items():
+        fields = {k: out.get(k) for k in ("frame", "origin_mm", "origin_problem")}
+        assert fields["origin_problem"], name
+        assert fields == {"frame": board_frame.UNKNOWN, "origin_mm": None, "origin_problem": fields["origin_problem"]}, name
+
+
+@pytest.mark.parametrize("edge", _UNEXACT_EDGES)
+def test_the_track_tools_give_no_origin_that_is_not_proven(kicad_demo, edge):
+    board = _with_item(kicad_demo(PIC[0]) / PIC[1], edge)
+    out = track_edit.frame(board)
+    assert out["frame"] == "page" and out["origin_mm"] is None and out["origin_problem"]

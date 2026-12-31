@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
+from boardproof import board_frame, checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -35,7 +35,8 @@ FRAME_SENTENCE = (
     "tokens store them (no board origin is applied), matched after rounding to 1 nm; new coordinates are written rounded to 1 nm. add_traces and the placement tools use "
     "the board-local frame instead: convert one of their coordinates by adding the origin_mm that every result here "
     "carries (frame: page). With no readable Edge.Cuts outline origin_mm is "
-    "[0, 0] (add_traces then uses page coordinates too); it is null only when the board file cannot be read."
+    "[0, 0] (add_traces then uses page coordinates too); it is null when the outline does not give the origin "
+    "exactly (origin_problem says why) or the board file cannot be read."
 )
 
 
@@ -48,10 +49,9 @@ LOOK_NOTE = ("To look at the tracks: load_toolset diagnostics, then render_board
 
 
 def frame(pcb: Path) -> dict:
-    """``frame`` and the board-local origin add_traces would apply, from the helper add_traces uses."""
-    from boardproof.toolsets import placement  # lazy: the toolset imports this module
-
-    return {"frame": "page", "origin_mm": placement._frame_fields(pcb).get("origin_mm")}
+    """``frame`` and the board-local origin add_traces applies; null, with ``origin_problem``, where it is not proven."""
+    found = board_frame.fields(raw_geometry.tree_or_none(pcb) or pcb, board_frame.PAGE)
+    return {**found, "frame": board_frame.PAGE}  # these tools' own coordinates are page ones, whatever the origin
 
 
 JOINTS_NOTE = ("Only the joints this edit leaves, not those the board had (find_track_end_misses lists all). Nothing is merged "
