@@ -490,6 +490,30 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
     return used, f"judged with {used:g} oz figures: the board's stackup states {said}{why}"
 
 
+# How each field of FabDesignRules is judged (issue 864). tests/test_manufacturability_limits.py fails for a field
+# that is not here, so a new limit cannot be forgotten. ("board_rule", canonical key of CANONICAL_FROM_FAB_FIELD),
+# ("measured", check of fab_measure), ("not_checked", why), ("not_a_limit", what it is).
+FIELD_JUDGEMENT: dict[str, tuple[str, str]] = {
+    "config_id": ("not_a_limit", "the name of the rule set"),
+    "description": ("not_a_limit", "words"),
+    "field_notes": ("not_a_limit", "the source quotes"),
+    "copper_weight_oz": ("not_a_limit", "which rule set applies (copper_weight)"),
+    **{field: ("board_rule", canonical) for canonical, field in CANONICAL_FROM_FAB_FIELD.items()},
+    "recommended_annular_ring_mm": ("not_a_limit", "advice; min_annular_ring_mm is the limit"),
+    "min_copper_to_vcut_edge_mm": ("not_checked", "the board does not say which edges are V-cut"),
+    "min_solder_mask_to_trace_mm": ("not_checked", "no check measures it"),
+    "min_pad_size_mm": ("not_checked", "no profile states it"),
+    "max_pth_drill_mm": ("not_checked", "no check measures it"),
+    "min_npth_drill_mm": ("not_checked", "no check measures it"),
+    "min_via_hole_to_hole_mm": ("not_checked", "no check measures it"),
+    "min_solder_mask_dam_mm": ("not_checked", "no check measures it"),
+    "max_board_width_mm": ("not_checked", "no check measures it"),
+    "max_board_height_mm": ("not_checked", "no check measures it"),
+    "min_board_width_mm": ("not_checked", "no check measures it"),
+    "min_board_height_mm": ("not_checked", "no check measures it"),
+}
+
+
 def compare_to_profile(
     pcb_path: str | Path,
     manufacturer: str,
