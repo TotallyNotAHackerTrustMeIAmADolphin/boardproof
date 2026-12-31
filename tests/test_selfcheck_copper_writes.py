@@ -236,8 +236,8 @@ def _apply_refused(pcb: Path, traces: list, vias: list, words: str) -> None:
 def test_one_segment_more_than_asked_is_refused(led, monkeypatch):
     real = routing._apply_specs_to_board
 
-    def twice(board, traces, vias):
-        applied = real(board, traces, vias)
+    def twice(board, traces, vias, **kw):
+        applied = real(board, traces, vias, **kw)
         real(board, [{**traces[0], "start": [5.0, 10.0], "end": [10.0, 10.0]}], [])
         return applied
 
@@ -249,8 +249,8 @@ def test_one_segment_more_than_asked_is_refused(led, monkeypatch):
 def test_a_via_written_with_another_size_or_drill_is_refused(led, monkeypatch, key, tag):
     real = routing._apply_specs_to_board
 
-    def other(board, traces, vias):
-        applied = real(board, traces, [{**v, key: v[key] + 0.1} for v in vias])
+    def other(board, traces, vias, **kw):
+        applied = real(board, traces, [{**v, key: v[key] + 0.1} for v in vias], **kw)
         return {**applied, "written_via_specs": vias}
 
     monkeypatch.setattr(routing, "_apply_specs_to_board", other)
