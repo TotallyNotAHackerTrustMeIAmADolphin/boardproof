@@ -108,7 +108,8 @@ def test_an_unmeasured_footprint_is_named_never_read_as_clear(logo_board):
 
 
 def test_a_check_that_cannot_run_says_not_measured_and_has_no_count(board_with_three_chips, monkeypatch):
-    monkeypatch.setattr(placement_anchor, "read_parts", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    # the collision check alone: what the outline check cannot measure is refused (issue 862)
+    monkeypatch.setattr(placement_anchor, "moved_collisions", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     result = _tools()["place_footprints"](board_with_three_chips, [{"reference": "R2", "x": 10.0, "y": 10.0}])
     assert result["status"] == "ok" and result["collision_check"] == "not_measured", result
     assert "collisions_count" not in result and "collisions" not in result and "boom" in result["collision_reason"]

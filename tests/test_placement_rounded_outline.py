@@ -433,7 +433,7 @@ def test_a_graphic_only_footprint_elsewhere_does_not_block_place_footprints(tmp_
     assert pcb.read_bytes() == before
 
 
-def test_a_named_footprint_with_an_item_that_cannot_be_read_is_moved_and_the_item_named(tmp_path, tools):
+def test_a_named_footprint_that_cannot_be_measured_is_refused_with_its_own_code(tmp_path, tools):
     pcb = _rounded(tmp_path, 3.0)
     _strip_measure(pcb, "U1")
     root = write_layer.load(pcb)  # and a drawing whose extent is not measured (issue 862: what a graphic part draws is measured)
@@ -442,10 +442,12 @@ def test_a_named_footprint_with_an_item_that_cannot_be_read_is_moved_and_the_ite
     node.append(write_layer.parse_string('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") '
                                          '(effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))'))
     write_layer.save(root, pcb)
+    before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 20.0, "y": 20.0},
                                                   {"reference": "U1", "x": 25.0, "y": 20.0}])
-    assert result["status"] == "ok", result  # the item counts as U1's position, and is named (issue 862, design B)
-    assert [(e["reference"], e["items"]) for e in result["not_checked_against_outline"]] == [("U1", ["fp_text_box"])], result
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+    assert [e["reference"] for e in result["errors"]] == ["U1"], result
+    assert pcb.read_bytes() == before
 
 
 def test_unreadable_slots_refuse_and_write_nothing(tmp_path, tools, monkeypatch):

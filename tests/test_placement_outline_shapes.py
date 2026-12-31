@@ -543,8 +543,7 @@ def test_a_footprint_with_nothing_to_measure_moves_and_is_named(tmp_path, tools)
         '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))))'))
     write_layer.save(root, pcb)
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 10.0, "y": 10.0}])
-    assert result["status"] == "ok", result
-    assert result["not_checked_against_outline"] == [{"reference": "G1", "items": [], "note": "it draws nothing that could be checked"}], result
+    assert result["status"] == "ok" and result["not_checked_against_outline"] == ["G1"], result
 
 
 def test_copper_zone_of_a_footprint_counts_to_what_it_draws(tmp_path, tools):
@@ -578,54 +577,51 @@ def _outlines() -> dict:
 
 
 @pytest.mark.parametrize("name", sorted(_outlines()))
-def test_an_unread_item_is_named_and_not_claimed_as_checked_on_any_outline(tmp_path, tools, name):
-    result, _same = _unmeasurable(tmp_path, tools, _outlines()[name], *((16.0, 24.0) if name == "circle" else (12.0, 30.0)))
-    assert result["status"] == "ok", result
-    assert result["not_checked_against_outline"] == [
-        {"reference": "G1", "items": ["fp_text_box"], "note": "the board edge was not checked for these items"}], result
+def test_a_footprint_with_an_item_that_cannot_be_read_is_refused_on_any_outline(tmp_path, tools, name):
+    result, same = _unmeasurable(tmp_path, tools, _outlines()[name], *((16.0, 24.0) if name == "circle" else (12.0, 30.0)))
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable" and same, result
+    assert "fp_text_box" in result["errors"][0]["reason"], result
 
 
-@pytest.mark.parametrize("name, at", [("rectangle", (W + 5.0, 10.0)), ("slot", (25.0, 20.0)), ("notch", (25.0, 5.0))])
-def test_an_unread_item_counts_as_the_footprints_position(tmp_path, tools, name, at):
-    result, same = _unmeasurable(tmp_path, tools, _outlines()[name], *at)
-    assert result["status"] == "error" and result["code"] in ("outside_outline", "in_cutout") and same, result
-
-
-_LONG_COPPER = ('(fp_rect (start -40 -1) (end 40 1) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Cu")) ' + _BOXED)
-
-
-@pytest.mark.parametrize("body", [
-    _LONG_COPPER,
-    _LONG_COPPER + ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))',  # beside a pad too
-    '(pad "1" smd rect (at 30 0) (size 1 1) (layers "F.Cu")) (fp_arc (start 0 0) (mid 1 0) (end 2 0) (stroke (width 0.1) (type solid)) '
-    '(layer "F.CrtYd"))',  # a courtyard arc that cannot be read does not hide the pad
-    '(fp_rect (start -1 -1) (end 30 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")) '
-    '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")) (fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.Cu") '
-    '(effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))'],
-    ids=["copper and a text box", "copper beside a pad", "pad beside a bad courtyard arc", "courtyard beside an unread copper item"])
-def test_what_can_be_read_never_goes_unchecked_because_of_another_item(tmp_path, tools, body):
+@pytest.mark.parametrize("body, kind", [
+    ('(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")) (fp_arc (start 0 0) (mid 1 0) (end 2 0) (stroke (width 0.1) (type solid)) '
+     '(layer "F.CrtYd"))', "fp_arc"),
+    ('(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")) (fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.Cu") '
+     '(effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))', "fp_text_box")],
+    ids=["courtyard arc", "copper text box beside a pad"])
+def test_an_unread_item_beside_readable_ones_refuses_the_footprint(tmp_path, tools, body, kind):
     pcb = _golden(tmp_path)
     before = pcb.read_bytes()
-    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "P", body), "x": 30.0, "y": 20.0}])
-    assert result["status"] == "error" and result["code"] == "outside_outline", result
-    assert pcb.read_bytes() == before
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "P", body), "x": 20.0, "y": 20.0}])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+    assert kind in result["errors"][0]["reason"] and pcb.read_bytes() == before, result
 
 
-def test_copper_drawn_beside_a_courtyard_counts(tmp_path, tools):
-    body = ('(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")) '
-            '(fp_line (start 0 0) (end 10 0) (stroke (width 0.5) (type solid)) (layer "F.Cu"))')
-    _refused_at(tmp_path, tools, body, W - 3.0)
-
-
-def test_a_pad_that_cannot_be_read_still_has_its_drill_measured_and_is_named(tmp_path, tools):
-    body = '(pad "1" thru_hole weird (at 0 0) (size 1 1) (drill 4) (layers "*.Cu"))'
+def test_a_pad_that_cannot_be_read_refuses_the_footprint(tmp_path, tools, monkeypatch):
     pcb = _golden(tmp_path)
-    root = write_layer.load(pcb)
-    root.append(write_layer.parse_string(
-        '(footprint "ODD" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000006") (at 143 105) '
-        f'(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) {body})'))
-    shape, pads, unread = outline_shape.footprint(root, "G1")
-    assert unread == ["pad"] and len(pads) == 1 and shape.covers(shapely.Point(144.9, 105.0))
+    before = pcb.read_bytes()
+
+    def unread(*args):
+        raise placement_anchor.RawGeometryError("synthetic")
+
+    monkeypatch.setattr(outline_shape.raw_geometry, "pad_drawing", unread)
+    result = tools["place_footprints"](str(pcb), [_spec((XM, YM))])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+    assert "pad" in result["errors"][0]["reason"] and pcb.read_bytes() == before, result
+
+
+@pytest.mark.parametrize("beside", ['(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))', ""], ids=["beside a pad", "alone"])
+def test_copper_named_by_a_layer_list_counts(tmp_path, tools, beside):
+    body = (beside + ' (fp_rect (start -40 -1) (end 0 1) (stroke (width 0.1) (type solid)) (fill yes) (layers "F.Cu" "F.Mask"))')
+    _refused_at(tmp_path, tools, body, 10.0, ok_x=45.0)
+
+
+@pytest.mark.parametrize("text", ['(fp_text user "A" (at 0 0) (layer "F.CrtYd") (effects (font (size 1 1) (thickness 0.15))))',
+                                  '(fp_text user "A" (at 0 0) (layer "B.CrtYd") (effects (font (size 1 1) (thickness 0.15))))'],
+                         ids=["front", "back"])
+def test_a_text_on_a_courtyard_layer_is_no_courtyard(tmp_path, tools, text):
+    body = text + ' (fp_rect (start -2 -1) (end 2 1) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS"))'
+    _refused_at(tmp_path, tools, body, W + 30.0)
 
 
 # ---- review of the shape measurement ---------------------------------------------------------------------
@@ -703,17 +699,15 @@ def test_a_round_courtyard_holds_every_point_of_its_true_curve(tmp_path, body):
         '(footprint "ROUND" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000004") (at 140 100) '
         '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
         f'{body})'))
-    shape, _pads, _unread = outline_shape.footprint(root, "G1")
+    shape, _pads = outline_shape.footprint(root, "G1")
     angles = [math.pi + math.pi * k / 4999 for k in range(5000)]  # the upper half, on the page
     assert all(shape.covers(shapely.Point(140 + 7 * math.cos(a), 100 + 7 * math.sin(a))) for a in angles[1:-1])
 
 
-def test_a_text_whose_width_is_not_known_is_named(tmp_path, tools):
+def test_a_text_whose_width_is_not_known_is_refused(tmp_path, tools):
     body = '(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects (font (face "Arial") (size 1 1))))'
-    spec = {"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 10.0, "y": 30.0}
-    result = tools["place_footprints"](str(_golden(tmp_path)), [spec])
-    assert result["status"] == "ok", result
-    assert [(e["reference"], e["items"]) for e in result["not_checked_against_outline"]] == [("G1", ["fp_text"])], result
+    result = tools["place_footprints"](str(_golden(tmp_path)), [{"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 10.0, "y": 30.0}])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
 
 
 @pytest.mark.parametrize("variable", ["%R", "${REFERENCE}"])

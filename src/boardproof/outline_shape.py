@@ -12,8 +12,8 @@ all of what it stands for, so a part is never said to be on the board when it ma
   box of all its visible texts.
 - With nothing drawn at all: None.
 
-It is read item by item. An item that cannot be read counts as the footprint's own position and is named by its kind,
-so that what can be read is always measured (manager on issue 862, "B").
+A child's layers are read from its ``(layer)`` and its ``(layers)``. Anything that has to be measured and cannot be
+raises, naming the kinds: the caller refuses the footprint.
 """
 
 from __future__ import annotations
@@ -67,17 +67,21 @@ def _curves(node: Any, layer: str) -> list[Any]:
     return [shape.buffer(_BAND) if shape.geom_type != "Polygon" or len(shape.exterior.coords) > 5 else shape for shape in out]
 
 
+def _layers(node: Any) -> list[str]:
+    """What ``(layer ...)`` and ``(layers ...)`` name: a shape on copper and mask is written with the second."""
+    one, several = raw_geometry.child(node, "layer"), raw_geometry.child(node, "layers")
+    if several is not None:
+        return [str(v) for v in several.values]
+    return [str(v) for v in one.values[:1]] if one is not None else []
+
+
 def _on_layers(node: Any, layers: tuple[str, ...] | None = None) -> list[Any]:
     """The footprint's graphic children on ``layers``; with None those on any copper layer."""
     out = []
     for child in node.children:
         if child.is_atom:
             continue
-        layer = raw_geometry.child(child, "layer")
-        found = [str(v) for v in layer.values[:1]] if layer is not None else []
-        if child.name == "zone":
-            several = raw_geometry.child(child, "layers")
-            found += [str(v) for v in several.values] if several is not None else []
+        found = _layers(child)
         if any(f.endswith(".Cu") if layers is None else f in layers for f in found):
             out.append(child)
     return out
@@ -148,8 +152,7 @@ def _drill(node: Any, at: tuple[float, float], angle: float) -> list[Any]:
 
 
 def _pads(root: Any, node: Any, at: tuple[float, float], angle: float, owner: str, unread: list[str]) -> list[Any]:
-    """One shape per pad, in file order: its copper and its drill, each read for itself. A pad of which something
-    cannot be read also counts as the footprint's position."""
+    """One shape per pad, in file order: its copper and its drill."""
     out = []
     for child in node.children:
         if child.is_atom or child.name != "pad":
@@ -163,8 +166,6 @@ def _pads(root: Any, node: Any, at: tuple[float, float], angle: float, owner: st
                 failed = True
         if failed:
             unread.append("pad")
-        if failed or not shapes:
-            shapes.append(shapely.Point(at))
         out.append(unary_union(shapes))
     return out
 
@@ -180,8 +181,7 @@ def _visible(node: Any) -> bool:
 
 
 def _on_copper(node: Any) -> bool:
-    layer = raw_geometry.child(node, "layer")
-    return layer is not None and bool(layer.values) and str(layer.values[0]).endswith(".Cu")
+    return any(layer.endswith(".Cu") for layer in _layers(node))
 
 
 def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fields: dict[str, str]) -> Any:
@@ -255,23 +255,23 @@ def _drawn(node: Any, at: tuple[float, float], angle: float, children: list[Any]
     return boxes
 
 
-def footprint(root: Any, reference: str) -> tuple[Any, list[Any], list[str]]:
-    """``(shape, pad shapes, unread)`` of the first footprint ``reference`` of the parsed board ``root`` (the one a
-    move takes, issue 568); the shape is None when it draws nothing at all. ``unread`` are the kinds of the items that
-    could not be read, each counted as the footprint's position."""
+def footprint(root: Any, reference: str) -> tuple[Any, list[Any]]:
+    """``(shape, pad shapes)`` of the first footprint ``reference`` of the parsed board ``root`` (the one a move takes,
+    issue 568); the shape is None when it draws nothing at all. Raises when something of it cannot be measured."""
     node = next(n for n in root.children
                 if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == reference)
     x, y, angle = raw_geometry.at_of(node, f"footprint {reference}")
     at, unread = (x, y), []
-    has_courtyard = any((c.name or "").startswith("fp_") for c in _on_layers(node, _COURTYARDS))
+    # a shape, not a text: a text on a courtyard layer is no courtyard and must not hide what else is drawn
+    has_courtyard = any((c.name or "").startswith("fp_") and c.name[3:] in raw_geometry._SHAPES for c in _on_layers(node, _COURTYARDS))
     has_pad = any(not c.is_atom and c.name == "pad" for c in node.children)
     if has_courtyard or has_pad:
         pads = _pads(root, node, at, angle, reference, unread)
-        copper = _drawn(node, at, angle, _on_layers(node), True, unread)
+        copper = _drawn(node, at, angle, [c for c in _on_layers(node) if c.name != "pad"], True, unread)
         shapes = [*_courtyard(node, at, angle, unread), *pads, *copper]
     else:
         pads = []
         shapes = _drawn(node, at, angle, [c for c in node.children if not c.is_atom], False, unread)
     if unread:
-        shapes.append(shapely.Point(at))
-    return (unary_union(shapes) if shapes else None), pads, sorted(unread)
+        raise raw_geometry.RawGeometryError(f"it holds items that cannot be measured: {', '.join(sorted(set(unread)))}")
+    return (unary_union(shapes) if shapes else None), pads
