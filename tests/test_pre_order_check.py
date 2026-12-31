@@ -448,6 +448,14 @@ def test_a_lowered_erc_check_that_reports_no_error_is_said(tmp_path):
     assert "ERC check(s) below KiCad's default: lib_symbol_issues" in item["reasons"], item["reasons"]
 
 
+def test_erc_warnings_without_an_erc_error_are_not_no_findings(tmp_path):
+    pcb = _project(tmp_path)
+    item = poc._schematic_check(pcb.with_suffix(".kicad_sch"), None, False)
+    assert item["totals"]["erc_by_severity"] == {"warning": 2} and item["lowered_checks"] == []
+    assert item["state"] == "warnings"
+    assert item["reasons"] == ["check_project has other findings, none of them an ERC error: see its totals (ERC warnings, connectivity, sheets, model paths)"]
+
+
 def test_the_bom_item_names_every_gap(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     line = {"reference": "R1", "lcsc": "C1", "placed_footprint": "x", "findings": [], "name_check": {"status": "ok"}}
