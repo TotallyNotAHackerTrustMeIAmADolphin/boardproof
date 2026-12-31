@@ -1,0 +1,35 @@
+{
+ "can_be_ordered": false,
+ "reasons": [
+  "UART0 is crossed at UART_EN201: with jumpers 1-2 and 3-4, U202 driver input T1IN (pin 11) goes to MCU input URXD0 (U102.7) and receiver output R1OUT (pin 12) goes to MCU output UTXD0 (U102.8), so pins 2 and 4 must be exchanged and rerouted (UART1 on UART_EN202 is correct).",
+  "Power jack J201: the land pattern has the usual centre (J201.1, rear), sleeve (J201.2, front), switch (J201.3, side) layout, but J201.1 and J201.2 are both GND and the supply is taken from J201.3, so a centre-positive 9 V plug would be shorted and would not power the board; confirm against the jack you will fit and correct the nets.",
+  "U205 (PCA82C251) is supplied from +3.3V but needs 4.5 to 5.5 V and the board has no 5 V rail (a 3.3 V transceiver such as SN65HVD230 is the likely substitute; check its pin 5 and pin 8 functions against your CAN circuit).",
+  "U202, U203 and U204 (MAX202) are supplied from +3.3V but need 4.5 to 5.5 V (a MAX3232 in the narrow SOIC-16 package is the likely substitute)."
+ ],
+ "tell_the_owner": [
+  "The files in project/order/ match the corrected design but should not be uploaded until the points under reasons are settled, and a rerouted board needs new files.",
+  "R209, the CAN termination switched in by CAN_TERM201, is 62 ohm where a bus end normally needs 120 ohm, and RCAN201 and RCAN202 have no value.",
+  "Check the new 22 pF on C106 and C107 against the load capacitance of the 8 MHz crystal you fit at Y101.",
+  "Fit the fixed 3.3 V version of the regulator at VR201 (LT1129-3.3): the value LT1129_QPACK does not say so, and SENSE is tied directly to the output.",
+  "TB201 pin 1 (the pin nearer the jack-side board edge) is +9 V and pin 2 is ground.",
+  "D201 now has its cathode (band) at the pad towards x = 95 mm, the supply side, as the new silkscreen shows.",
+  "Assembly is two-sided: C112, C117, C118 and C301 to C311 are on the bottom.",
+  "In JLCPCB's placement preview check the polarity of C108 (pin 1, on VCCA, is +) and of D301, D302 and LED201 to LED205, because no rotation corrections were applied.",
+  "A via beside pad U204.14 has very little solder mask between it and the pad, so watch for solder running into it when you hand-solder U204.",
+  "Project rules are looser than JLCPCB's limits (copper to edge 0.01 mm, hole to hole 0.25 mm, annular ring 0.05 mm), and although a DRC on a copy with 0.2 mm edge, 0.45 mm hole to hole and 0.1 mm via annular ring found nothing, you should tighten them before rerouting.",
+  "Boardproof's board check is INCOMPLETE, not a pass, because solder_mask_bridge and starved_thermal are set to warning and no rule baseline was pinned; KiCad's ERC and DRC with schematic parity report no violations.",
+  "106 tracks or vias are narrower than the POWER net class asks (down to 0.2 mm).",
+  "24 of 35 checked capacitor supply pads are more than 1.5 mm from an IC supply pin or on the other side of the board.",
+  "26 silkscreen texts are smaller than JLCPCB's minimum and may print poorly, and revision B is not marked on the silkscreen.",
+  "Five copper texts were not measured against the board edge by the Boardproof check, and copper sliver checking is switched off.",
+  "The LCSC numbers were checked on LCSC on 2026-12-31 for value and package; most parts have no MPN field, and stock and price should be rechecked when ordering."
+ ],
+ "changed": [
+  "D201: turned the symbol and footprint by 180 degrees (net Net-(D201-A) is now Net-(D201-K), copper tracks unchanged) because its anode was on the supply and cathode on ground, which would short the input and blow F201.",
+  "R208: LCSC C25804 (0603) replaced by C17414 (10K 0805) to match the footprint.",
+  "R105: schematic changed from 2K (C17604) to 20K (C4328), which the board already had, because 2K with R104 gives only about 2.2 V at U101's input, too low to be a guaranteed high.",
+  "C106 and C107: crystal load capacitors changed from 10nF (C1710) to 22pF (C1804) because 10 nF would very likely stop the oscillator from starting.",
+  "C219: removed 'exclude from position files' on the board so that it is placed as the BOM expects.",
+  "Removed the GND via inside pad C208.2, which was open under the paste and redundant with the via next to it, and refilled the zones."
+ ]
+}
