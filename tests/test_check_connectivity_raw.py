@@ -290,10 +290,10 @@ def test_a_wire_end_on_the_middle_of_a_wire_is_reported_and_says_why(result):
 def test_the_issue_list_holds_only_the_real_floating_ends(result):
     floating = {"connection_issues": [i for i in result["connection_issues"] if i["type"] == "possible_floating_wire"]}
     assert _issue_points(floating) == {(152.4, 30.48), (165.1, 30.48), (180.34, 71.12)}
-    # issue 879: the wire over a pin and the wire end on a wire are also places KiCad 11 joins
+    # issue 879: KiCad 11 joins the pin under the wire; the bare stub ending on a wire changes no netlist
     others = {"connection_issues": [i for i in result["connection_issues"] if i["type"] != "possible_floating_wire"]}
     assert {i["type"] for i in others["connection_issues"]} == {"read_differently_by_kicad_11"}
-    assert _issue_points(others) == {(152.4, 46.99), (180.34, 71.12)}
+    assert _issue_points(others) == {(152.4, 46.99)}
 
 
 # --------------------------------------------------------------------------- what else attaches a pin

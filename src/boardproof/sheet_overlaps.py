@@ -26,7 +26,7 @@ numbers behind it:
 ``wire_through_pin``
     A wire whose interior (not an end) runs over a pin of a symbol or a sheet symbol, with no junction
     on that point. KiCad 10 joins a pin only to a wire END or a junction, so such a pin joins nothing: the
-    pin looks wired and is not (KiCad 11 joins it, ``version_reading``; measured with kicad-cli's netlist in tests/test_find_overlaps.py).
+    pin looks wired and is not (KiCad 11 joins it unless the pin type is no_connect, ``version_reading``; measured with kicad-cli's netlist in tests/test_find_overlaps.py).
 
 ``label_over_own_symbol``
     A label whose anchor is on a visible pin of a symbol or sheet symbol S (the pin-attachment test of
