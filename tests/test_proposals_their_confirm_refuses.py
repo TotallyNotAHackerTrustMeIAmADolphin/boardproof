@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import checkpoint, kicad_cli, pad_stitching_vias as psv, stitching_vias as sv, via_fill_move as vm, via_grid, write_layer
+from tests._kicad_faults import drift
 from tests.test_dangling_via_move import _outside, _zone
 from tests.test_pad_stitching_vias import BOTH, board, smd
 from tests.test_zone_islands import island_board
@@ -108,7 +109,7 @@ def test_a_refused_confirm_names_the_project_file_that_changed(tmp_path: Path) -
     pcb = _outside(tmp_path, locked=False)
     found = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
     pro = pcb.with_suffix(".kicad_pro")
-    pro.write_text(pro.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    drift(pro)
     reason = vm.confirm_via_fill_moves(pcb, found["revision_token"])["reason"]
     assert reason == f"{pro.name} changed since the proposal was made: re-run propose_via_fill_moves", reason
 
@@ -123,11 +124,14 @@ def test_a_refused_confirm_names_the_project_file_that_changed(tmp_path: Path) -
 ])
 def test_a_drift_reason_is_never_false_about_the_board(tmp_path: Path, stated: str, changed: tuple, said: str) -> None:
     for name in ("b.kicad_pcb", "b.kicad_pro", "s.kicad_sch"):
-        (tmp_path / name).write_text("(x)", encoding="utf-8")
+        (tmp_path / name).touch()
     pending = checkpoint.Pending(clock=lambda: 0)
     with checkpoint.reading():
         checkpoint.mark_read(tmp_path / "b.kicad_pcb")
         token = pending.issue(tmp_path / "b.kicad_pcb", {})
     for name in changed:
-        (tmp_path / name).write_text("(y)", encoding="utf-8")
+        if (tmp_path / name).exists():
+            drift(tmp_path / name)
+        else:
+            (tmp_path / name).touch()
     assert pending.claim(token, tmp_path / "b.kicad_pcb", drift_reason=stated)[1]["reason"] == said

@@ -1,0 +1,5 @@
+[read_only_tool_writes.propose_via_fill_moves]
+reason = "Issue 901: on a board where two items share a uuid, copies the project into a TemporaryDirectory (stitching_vias.shared_uuid_refusal_of), lets kicad-cli refill and check the copy, as the confirm's baseline is made, and throws it away; the project is only read."
+reaches = [
+    "checkpoint.py | copy_project | shutil.copytree",
+]
