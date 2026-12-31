@@ -349,7 +349,7 @@ def test_the_skill_and_the_tool_text_use_the_same_words() -> None:
     import ast
 
     repo = Path(__file__).resolve().parents[1]
-    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "checking.md").read_text(encoding="utf-8").split())
     tree = ast.parse((repo / "src" / "boardproof" / "toolsets" / "schematic.py").read_text(encoding="utf-8"))
     doc = " ".join(next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "check_symbol_fields").body[0].value.value.split())
     for phrase in ("`check_symbol_fields` (read-only, no lock;", "`missing`, `empty`, `blank`, `placeholder`", "`case_variant`", "listed apart under `skipped`",
@@ -469,7 +469,7 @@ def test_the_tool_text_and_the_skill_state_the_file_version_fold_units_and_inclu
                    "part_units", "multi_unit_note", "not necessarily unit 1's", "include: a list drawn from dnp and off_board"):
         assert needle in text, needle
     repo = Path(__file__).resolve().parents[1]
-    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "checking.md").read_text(encoding="utf-8").split())
     for phrase in ("`include` (a list of `dnp` and `off_board`)", "version 20250318", "`part_units`", "`folded`"):
         assert phrase in skill, phrase
     new = text[text.index("file version 20250318") - 60:]

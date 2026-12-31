@@ -181,7 +181,7 @@ def test_the_description_and_the_skill_name_the_new_parameters_without_claim_wor
     text = tool.description
     for phrase in ("with_connection", "compact", "detail=true", "first 20", "wire, junction or label"):
         assert phrase in text, phrase
-    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/SKILL.md").read_text(encoding="utf-8")
+    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/building.md").read_text(encoding="utf-8")
     assert "with_connection" in skill and "compact" in skill
     schema = json.dumps(tool.parameters)
     assert "with_connection" in schema and "compact" in schema and "detail" in schema
@@ -290,5 +290,5 @@ def test_pins_total_and_the_new_kind_are_documented(sch, tools):
     text = _server()["get_symbol_pins"].description
     for phrase in ("pins_total", "no-connect", "pin of another part"):
         assert phrase in text, phrase
-    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/SKILL.md").read_text(encoding="utf-8")
+    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/building.md").read_text(encoding="utf-8")
     assert "pins_total" in skill and "`pin`" in skill

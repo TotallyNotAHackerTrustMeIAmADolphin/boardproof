@@ -157,8 +157,9 @@ def test_the_dry_run_sentence_names_only_tools_that_take_dry_run_and_the_first_f
 
 
 def test_the_hierarchical_item_describes_the_guard_not_an_unsafe_toolset():
-    start = SCHEMATIC.index("**Hierarchical (multi-sheet) projects")
-    item = SCHEMATIC[start:SCHEMATIC.index("**Never hand-edit")]
+    sheets = " ".join((REPO / ".claude/skills/kicad-schematic/sheets.md").read_text(encoding="utf-8").split())
+    start = sheets.index("**Hierarchical (multi-sheet) projects")
+    item = sheets[start:sheets.index("**Change the pins")]
     assert "these tools are unsafe" not in SCHEMATIC and "Until the tools guard against this" not in SCHEMATIC
     assert "low-level `kicad_tools.schema.Schematic`" not in SCHEMATIC
     for needle in ("the tools that place symbols are guarded", "`add_symbols` and `add_labels` with kind `power` attach it",

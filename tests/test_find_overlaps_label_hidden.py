@@ -245,7 +245,7 @@ def test_the_tool_text_pins_both_kinds_and_their_limits():
 
 
 def test_the_schematic_skill_names_both_kinds():
-    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "checking.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     for phrase in ("label_over_own_symbol", "text_hidden_behind_symbol", "DNP", "a label on a pin of its own part", "also listed as `text_symbol`"):
         assert phrase in line, phrase
@@ -335,7 +335,7 @@ def test_the_tool_text_states_the_justify_rule_the_double_count_and_the_rotated_
                    "max_findings count such a pair under both kinds",
                    "turned 90 or 270 degrees"):
         assert phrase in doc, phrase
-    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "checking.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     assert "180 drawn as 0 and 270 as 90" in line
 

@@ -380,7 +380,7 @@ def test_the_kind_and_the_power_texts_are_named_in_the_tool_text():
 
 
 def test_the_schematic_skill_names_the_kind_and_the_power_texts():
-    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "checking.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     for phrase in (KIND, "drawn lines of its own symbol", "inside the body that no line crosses", "a graze is not reported",
                    "power symbols' Values included"):

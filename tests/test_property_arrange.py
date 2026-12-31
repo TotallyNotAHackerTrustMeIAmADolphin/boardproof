@@ -310,7 +310,7 @@ def test_the_moved_texts_are_drawn_upright_on_every_turn_and_mirror(tmp_path, to
 
 
 def test_the_schematic_skill_names_the_arrange_mode_in_items_9_and_10():
-    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "editing.md"
     lines = skill.read_text(encoding="utf-8").splitlines()
     nine = next(ln for ln in lines if ln.startswith("9. "))
     ten = next(ln for ln in lines if ln.startswith("10. "))

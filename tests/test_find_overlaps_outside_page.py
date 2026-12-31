@@ -241,7 +241,7 @@ def test_the_tool_text_pins_the_kind_its_numbers_and_its_limits():
 
 
 def test_the_schematic_skill_names_the_kind_and_its_limits():
-    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "checking.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     for phrase in ("outside_page", "10 mm inside the page edge", "wires and graphics are not checked", "custom drawing sheet"):
         assert phrase in line, phrase
