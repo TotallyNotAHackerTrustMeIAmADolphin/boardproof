@@ -705,7 +705,7 @@ def copy_project(
         return skipped
 
     ignore = copy_measure.without_outside_folders(source, _ignore) if leave_outside_folders else _ignore
-    verify_board._directory_size(source, ignore, _MAX_COPY_BYTES if max_bytes is None else max_bytes)
+    verify_board._directory_size(source, ignore, _MAX_COPY_BYTES if max_bytes is None else max_bytes, named=src_pcb.name)
     shutil.copytree(source, dest, ignore=ignore)
     make_tree_writable(dest)
     sink = _COPY_SINK.get()

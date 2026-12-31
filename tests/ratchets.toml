@@ -917,7 +917,7 @@ note = "Issue 482: copies the part's 3D model file (.step/.stp/.wrl, not a KiCad
 file = "checkpoint.py"
 function = "copy_project"
 kind = "shutil.copytree"
-code = '''shutil.copytree(source, dest, ignore=_ignore)'''
+code = '''shutil.copytree(source, dest, ignore=ignore)'''
 note = "The shared checkpoint helper (build ticket 22): copies the source project INTO the new revision's temporary sibling directory (dest must not exist); the source is only read. Replaces the _copy_project copies in board_outline, board_rules, input_prep and schematic_import."
 
 [[commit]]

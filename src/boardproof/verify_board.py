@@ -53,9 +53,10 @@ def _left_out(directory: str, names: list[str]) -> list[str]:
     return [n for n in names if n in _SKIP_DIRS or n.endswith("-backups") or kicad_lock.is_lock_name(n)]
 
 
-def _directory_size(root: Path, ignore: copy_measure.Ignore = _left_out, max_bytes: int | None = None, purpose: str = "") -> int:
+def _directory_size(root: Path, ignore: copy_measure.Ignore = _left_out, max_bytes: int | None = None, purpose: str = "",
+                    named: str | None = None) -> int:
     """``copy_measure.measure`` of a project folder: the bytes a copy of it reads, or ``CopyRefused``."""
-    return copy_measure.measure(root, ignore, max_bytes, purpose=purpose)
+    return copy_measure.measure(root, ignore, max_bytes, purpose=purpose, named=named)
 
 
 def _copy_project(pcb_path: Path, dest: Path) -> Path:
@@ -70,7 +71,7 @@ def _copy_project(pcb_path: Path, dest: Path) -> Path:
             skipped += [n for n in names if n.endswith(".kicad_pcb") and n != pcb_path.name]
         return skipped
 
-    _directory_size(source, _ignore, _MAX_COPY_BYTES, " for grading")
+    _directory_size(source, _ignore, _MAX_COPY_BYTES, " for grading", named=pcb_path.name)
     shutil.copytree(source, dest, ignore=_ignore, dirs_exist_ok=True)
     return dest / pcb_path.name
 

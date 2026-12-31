@@ -38,11 +38,12 @@ def without_outside_folders(source: str | os.PathLike[str], ignore: Ignore) -> I
 
 
 def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_bytes: int | None = None, *, confined: bool = True,
-            purpose: str = "") -> int:
+            purpose: str = "", named: str | None = None) -> int:
     """The bytes ``copytree(source, ..., ignore=ignore)`` reads. Raises ``CopyRefused``, naming the entries, for a special
     file (device, FIFO, socket), a link that leads nowhere or to a folder above itself, and, when ``confined``, a link
     that leaves ``source``; also when the copy would exceed ``max_bytes`` or ``_MAX_ENTRIES`` files and folders. ``purpose``
-    ends the reason of a copy that is too large."""
+    ends the reason of a copy that is too large. ``named`` is the one file of ``source`` the caller asked for by name (the
+    board): it may itself be a link to a file elsewhere, as a linked board is judged; it is counted like any other."""
     top = os.fspath(Path(source))
     root = os.path.realpath(top)
     total = entries = 0
@@ -61,7 +62,7 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
             path = os.path.join(folder, name)
             real = os.path.realpath(path)
             shown = Path(path).relative_to(top).as_posix()
-            if confined and not _within(real, root):
+            if confined and not _within(real, root) and not (folder == top and name == named and os.path.isfile(real)):
                 refused.append(f"{shown} is a link that leaves the project folder")
                 continue
             try:

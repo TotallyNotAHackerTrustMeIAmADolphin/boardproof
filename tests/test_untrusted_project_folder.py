@@ -274,6 +274,25 @@ def test_verify_board_does_not_pass_a_project_with_a_link_out(tmp_path):
 
 
 @posix
+@pytest.mark.parametrize("copy", [verify_board._copy_project, checkpoint.copy_project], ids=["gate", "revision"])
+def test_the_board_the_caller_names_may_be_a_link_to_a_file_elsewhere(tmp_path, monkeypatch, copy):
+    folder = _project(tmp_path)
+    board = folder / "b.kicad_pcb"
+    board.rename(tmp_path / "real.kicad_pcb")
+    board.symlink_to(tmp_path / "real.kicad_pcb")
+    copy(board, tmp_path / "copy")
+    assert (tmp_path / "copy" / "b.kicad_pcb").stat().st_size == 100
+    for limit in (verify_board, checkpoint):
+        monkeypatch.setattr(limit, "_MAX_COPY_BYTES", 99)
+    with pytest.raises(ValueError, match="too large"):
+        copy(board, tmp_path / "copy2")
+    board.unlink()
+    board.symlink_to("/dev/null")
+    with pytest.raises(ValueError, match=r"b\.kicad_pcb"):
+        copy(board, tmp_path / "copy3")
+
+
+@posix
 def test_links_that_multiply_each_other_end_at_the_entry_limit(tmp_path, monkeypatch):
     folder = _project(tmp_path)
     monkeypatch.setattr(copy_measure, "_MAX_ENTRIES", 0)
