@@ -523,6 +523,7 @@ _NAMED: set[str] = set()
 # (project folder, numbered default given out) -> the plain default name, for ``copy_project``
 _PLAIN: dict[tuple[str, str], str] = {}
 _NAMED_LOCK = threading.Lock()
+_MAX_COPY_BYTES = 512 * 1024 * 1024  # for a copy whose caller names no limit
 
 
 def _is_free(folder: Path) -> bool:
@@ -678,14 +679,13 @@ def copy_project(
     """Copy the board's project directory to ``dest`` (which must not exist) and return the
     copied board. Left out: VCS, cache and virtualenv directories, ``*-backups``, the other
     boards in the project directory, the top-level ``outputs`` (earlier tool revisions kept
-    inside the project) and any file ending in one of ``skip_suffixes``. A project larger than
-    ``max_bytes`` is refused with ``ValueError`` before anything is copied."""
+    inside the project) and any file ending in one of ``skip_suffixes``. A copy that would read more than
+    ``max_bytes`` (else ``_MAX_COPY_BYTES``), or that meets a link out of the project or a special file, is refused
+    with ``ValueError`` before anything is copied (``copy_measure``)."""
     from boardproof import verify_board
 
     src_pcb = Path(src_pcb)
     source = src_pcb.parent
-    if max_bytes is not None and verify_board._directory_size(source) > max_bytes:
-        raise ValueError(f"project directory {source} is too large to copy")
     outputs = set(outputs)
     # a numbered default this process gave out also leaves out the plain ``<project>_<tag>``
     outputs |= {_PLAIN[key] for name in outputs if (key := (_norm(source), name)) in _PLAIN}
@@ -702,6 +702,7 @@ def copy_project(
             skipped += [n for n in names if n.endswith(".kicad_pcb") and n != src_pcb.name]
         return skipped
 
+    verify_board._directory_size(source, _ignore, _MAX_COPY_BYTES if max_bytes is None else max_bytes)
     shutil.copytree(source, dest, ignore=_ignore)
     make_tree_writable(dest)
     sink = _COPY_SINK.get()

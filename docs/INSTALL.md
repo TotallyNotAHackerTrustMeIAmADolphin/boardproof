@@ -116,7 +116,7 @@ While the library's own generator is broken (issue 41), the Basic and Preferred 
   "mcpServers": {
     "boardproof": {
       "command": "path/to/.venv/Scripts/python",
-      "args": ["-m", "boardproof.server"]
+      "args": ["-P", "-m", "boardproof.server"]
     }
   }
 }

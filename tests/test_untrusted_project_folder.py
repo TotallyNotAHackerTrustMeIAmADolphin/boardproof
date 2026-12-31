@@ -1,0 +1,329 @@
+"""Issue 906: a project folder is not trusted as if the user had put its content there. Nothing in it is run by the way
+the server starts a program or reads git, and a copy of it reads no more than the folder holds. Every planted file only
+writes a marker."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from boardproof import checkpoint, dru_diff, schematic_diff, verify_board
+from boardproof.routers import kicad_routing_tools as krt
+from boardproof.sourcing import asset_fetch
+from tests._hermetic_git import run_git
+
+ROOT = Path(__file__).resolve().parent.parent
+posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: symlinks, FIFOs, devices and shell scripts")
+
+
+def _planted(folder: Path, module: str) -> Path:
+    """``<module>.py`` in ``folder`` that only writes a marker file; returns the marker."""
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / "ran"
+    (folder / f"{module}.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    return marker
+
+
+# --- programs started by the server ---------------------------------------------------------
+
+
+def test_installed_server_does_not_import_from_the_start_folder(tmp_path):
+    marker = _planted(tmp_path / "start", "json")
+    script = Path(sys.executable).parent / ("boardproof.exe" if sys.platform == "win32" else "boardproof")
+    argv = [str(script)] if script.is_file() else [sys.executable, "-P", "-m", "boardproof.server"]
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    server = subprocess.Popen(argv, cwd=tmp_path / "start", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        server.stdin.write((json.dumps(hello) + "\n").encode())
+        server.stdin.flush()
+        answer = server.stdout.readline()
+    finally:
+        server.stdin.close()
+        try:
+            server.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            server.kill()
+    assert not marker.exists()
+    assert b'"serverInfo"' in answer
+
+
+def test_easyeda2kicad_is_not_imported_from_the_start_folder(tmp_path, monkeypatch):
+    seen: list[list[str]] = []
+    real_run = subprocess.run
+
+    def capture(cmd, **kwargs):
+        seen.append(cmd)
+        raise OSError("not run here")
+
+    monkeypatch.setattr(asset_fetch.subprocess, "run", capture)
+    asset_fetch._fetch("C1", tmp_path / "out", tmp_path / "scratch", False)
+    monkeypatch.setattr(asset_fetch.subprocess, "run", real_run)
+    start = tmp_path / "start"
+    marker = _planted(start / "easyeda2kicad", "__init__")
+    (start / "easyeda2kicad" / "__main__.py").write_text("", encoding="utf-8")
+    cmd = seen[0]
+    real_run([*cmd[:cmd.index("-m") + 2], "--help"], cwd=start, capture_output=True, timeout=60, check=False)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("probe", ["_PROBE_SCRIPT", "_PARSE_PADS_SCRIPT"])
+def test_router_probe_does_not_import_from_the_start_folder(tmp_path, probe):
+    marker = _planted(tmp_path / "start", "json")
+    subprocess.run([sys.executable, "-c", getattr(krt, probe), str(tmp_path / "none"), "x"], cwd=tmp_path / "start",
+                   capture_output=True, timeout=60, check=False)
+    assert not marker.exists()
+
+
+def test_project_start_script_passes_safe_path():
+    text = (ROOT / "scripts" / "mcp_server.py").read_text(encoding="utf-8")
+    assert '"-P", "-m", "boardproof.server"' in text
+    assert '"args": ["-P", "-m", "boardproof.server"]' in (ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
+
+
+def test_a_program_name_is_not_looked_up_in_the_start_folder(tmp_path, monkeypatch):
+    from boardproof import programs
+
+    assert "NoDefaultCurrentDirectoryInExePath" in os.environ  # Windows CreateProcess: no current folder
+    name = "bp906prog.exe" if sys.platform == "win32" else "bp906prog"
+    (tmp_path / name).write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / name).chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", ""]))
+    assert programs.which(name) is None
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "bin" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(tmp_path / "bin")]))
+    assert programs.which(name) == str(tmp_path / "bin" / name)
+
+
+# --- git on a repository that names commands in its own config ------------------------------
+
+
+def _repo_that_names_a_command(tmp_path: Path, kind: str) -> tuple[Path, Path]:
+    """A repository whose committed files have lost their blobs, so that reading them makes git fetch from a "promisor"
+    remote the repository's config describes. Returns the folder and the marker the named command would write."""
+    repo, marker = tmp_path / "repo", tmp_path / "ran"
+    repo.mkdir()
+    (repo / "b.kicad_dru").write_text("(version 1)\n", encoding="utf-8")
+    (repo / "sym-lib-table").write_text("(sym_lib_table)\n", encoding="utf-8")
+    run_git("init", "-q", cwd=repo)
+    run_git("add", ".", cwd=repo)
+    run_git("commit", "-qm", "x", cwd=repo, identity=True)
+    for name in ("b.kicad_dru", "sym-lib-table"):
+        oid = run_git("rev-parse", f"HEAD:{name}", cwd=repo).stdout.decode().strip()
+        blob = repo / ".git" / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o644)
+        blob.unlink()
+    command = f"touch '{marker.as_posix()}'; false"
+    settings = {"core.repositoryformatversion": "1", "extensions.partialclone": "origin", "remote.origin.promisor": "true",
+                "remote.origin.partialclonefilter": "blob:none", "protocol.allow": "always", "core.fsmonitor": command}
+    settings |= {
+        "uploadpack": {"remote.origin.url": (tmp_path / "none").as_uri(), "remote.origin.uploadpack": command},
+        "ssh": {"remote.origin.url": "ssh://host.invalid/x", "core.sshCommand": command},
+        "helper": {"remote.origin.url": "x", "remote.origin.vcs": "zz", "alias.remote-zz": f"!{command}"},
+    }[kind]
+    for key, value in settings.items():
+        run_git("config", key, value, cwd=repo)
+    return repo, marker
+
+
+@posix
+@pytest.mark.parametrize("kind", ["uploadpack", "ssh", "helper"])
+def test_compare_custom_rules_runs_no_command_of_the_repository(tmp_path, kind):
+    repo, marker = _repo_that_names_a_command(tmp_path, kind)
+    out = dru_diff.compare_custom_rules(str(repo / "b.kicad_dru"), git_revision="HEAD")
+    assert not marker.exists()
+    assert out["status"] in ("error", "incomplete"), out
+
+
+@posix
+@pytest.mark.parametrize("kind", ["uploadpack", "ssh", "helper"])
+def test_diff_schematic_reading_runs_no_command_of_the_repository(tmp_path, kind):
+    repo, marker = _repo_that_names_a_command(tmp_path, kind)
+    with pytest.raises(schematic_diff._GitError):
+        schematic_diff.materialise(repo, "HEAD", tmp_path / "out")
+    assert not marker.exists()
+
+
+# --- a copy of the project reads what the project holds, and no more ------------------------
+
+
+def _project(tmp_path: Path) -> Path:
+    folder = tmp_path / "p"
+    folder.mkdir()
+    (folder / "b.kicad_pcb").write_text("x" * 100, encoding="utf-8")
+    return folder
+
+
+def _outside_dir(tmp_path: Path) -> Path:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "big.bin").write_bytes(b"0" * 5000)
+    return tmp_path / "out"
+
+
+_PLANTS = {
+    "folder link out": lambda p, t: (p / "bad").symlink_to(_outside_dir(t), target_is_directory=True),
+    "file link out": lambda p, t: (p / "bad").symlink_to(_outside_dir(t) / "big.bin"),
+    "device link": lambda p, t: (p / "bad").symlink_to("/dev/null"),
+    "fifo": lambda p, t: os.mkfifo(p / "bad"),
+    "link to nothing": lambda p, t: (p / "bad").symlink_to(p / "gone"),
+    "link to a folder above itself": lambda p, t: (p / "bad").symlink_to(p, target_is_directory=True),
+}
+
+
+@posix
+@pytest.mark.parametrize("plant", _PLANTS)
+@pytest.mark.parametrize("copy", ["gate", "revision"])
+def test_a_copy_refuses_by_name(tmp_path, plant, copy):
+    folder = _project(tmp_path)
+    _PLANTS[plant](folder, tmp_path)
+    dest = tmp_path / "copy"
+    with pytest.raises(ValueError, match=r"\bbad\b"):
+        if copy == "gate":
+            verify_board._copy_project(folder / "b.kicad_pcb", dest)
+        else:
+            checkpoint.copy_project(folder / "b.kicad_pcb", dest)
+    assert not dest.exists()
+
+
+@posix
+def test_links_inside_the_project_are_copied_and_counted(tmp_path, monkeypatch):
+    folder = _project(tmp_path)
+    (folder / "lib").mkdir()
+    (folder / "lib" / "a.bin").write_bytes(b"0" * 1000)
+    (folder / "again").symlink_to("lib", target_is_directory=True)
+    (folder / "one.bin").symlink_to("lib/a.bin")
+    assert verify_board._directory_size(folder) == 3100
+    checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy", max_bytes=3100)
+    assert (tmp_path / "copy" / "again" / "a.bin").stat().st_size == 1000
+    with pytest.raises(ValueError, match="too large"):
+        checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy2", max_bytes=3099)
+    monkeypatch.setattr(checkpoint, "_MAX_COPY_BYTES", 3099)  # a caller that names no limit is bounded too
+    with pytest.raises(ValueError, match="too large"):
+        checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy3")
+
+
+@posix
+def test_what_the_copy_leaves_out_is_not_measured(tmp_path):
+    folder = _project(tmp_path)
+    (folder / ".venv").mkdir()
+    (folder / ".venv" / "python").symlink_to(sys.executable)  # leaves the project, and is never copied
+    (folder / "other.kicad_pcb").symlink_to("/dev/null")  # another board: never copied
+    checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy")
+
+
+@posix
+def test_a_project_that_is_itself_reached_through_a_link_is_copied(tmp_path):
+    folder = _project(tmp_path)
+    (tmp_path / "via").symlink_to(folder, target_is_directory=True)
+    checkpoint.copy_project(tmp_path / "via" / "b.kicad_pcb", tmp_path / "copy")
+
+
+@posix
+def test_fingerprinting_does_not_read_behind_a_device_link(tmp_path):
+    folder = _project(tmp_path)
+    (folder / "x.kicad_sch").symlink_to("/dev/null")
+    assert checkpoint.composite_hash(folder / "b.kicad_pcb")[0] is None
+    assert checkpoint._digest(folder / "x.kicad_sch") is None
+
+
+@posix
+def test_verify_board_does_not_pass_a_project_with_a_link_out(tmp_path):
+    folder = _project(tmp_path)
+    (folder / "bad").symlink_to(_outside_dir(tmp_path), target_is_directory=True)
+    result = verify_board.verify_board(folder / "b.kicad_pcb", parity="not_applicable", parity_reason="no schematic",
+                                       drc=lambda *a, **k: pytest.fail("no DRC on such a project"))
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("bad" in reason for reason in result["incomplete_reasons"]), result["incomplete_reasons"]
+
+
+# --- no new place brings the pattern back ---------------------------------------------------
+
+_OWN_CHECKOUT = "a development script: it runs on this repository's own checkout"
+_EXEMPT = {
+    ("scripts/batch_gate.py", "python"): _OWN_CHECKOUT,
+    ("scripts/run_tests.py", "python"): _OWN_CHECKOUT,
+    ("scripts/lint_gate.py", "python"): _OWN_CHECKOUT,
+    ("scripts/batch_gate.py", "git"): _OWN_CHECKOUT,
+    ("scripts/changed_tests.py", "git"): _OWN_CHECKOUT,
+    ("scripts/compare_answers.py", "git"): _OWN_CHECKOUT,
+    ("scripts/refresh_jlcpcb_index.py", "git"): "this repository and its pinned submodule, with its own restricted git",
+    ("src/boardproof/rung_runner.py", "git"): "git on boardproof's own source checkout, never on a user's project",
+    ("src/boardproof/routers/kicad_routing_tools.py", "-c"): "the probe scripts drop the start folder themselves "
+                                                             "(an older interpreter has no -P); tested above",
+    ("src/boardproof/routers/kicad_placer_tools.py", "-c"): "the same",
+    ("src/boardproof/routers/pcbnew_specctra.py", "cwd"): "checks that the current folder is the run's own scratch folder",
+    ("src/boardproof/footprint_proof.py", "cwd"): "completes a relative path the caller gave",
+    ("src/boardproof/reduced_tables.py", "cwd"): "completes a relative path the caller gave",
+}
+
+
+def _found(tree: ast.Module) -> set[str]:
+    """Which of the guarded patterns a module holds."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+            if words[0] == "git":
+                found.add("git")
+            elif words[0] is None and "-m" in words and "-P" not in words:
+                found.add("python")
+            elif words[0] is None and "-c" in words and "-P" not in words:
+                found.add("-c")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            call = f"{node.value.id}.{node.attr}"
+            if call in ("Path.cwd", "os.getcwd"):
+                found.add("cwd")
+            elif call == "shutil.which":
+                found.add("which")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            calls = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                     for n in ast.walk(node) if isinstance(n, ast.Call)}
+            if "copytree" in calls and not calls & {"_directory_size", "measure"}:
+                found.add(f"copytree in {node.name}")
+    return found
+
+
+_EXEMPT |= {
+    ("src/boardproof/rung_runner.py", "copytree in rerun_attempt"): "copies the run's own frozen copy, measured when it was made",
+    ("scripts/batch_gate.py", "-c"): _OWN_CHECKOUT,
+    ("scripts/run_tests.py", "-c"): _OWN_CHECKOUT,
+    ("scripts/setup_krt.py", "git"): "clones the pinned router into this repository's .tools",
+    ("scripts/git_guardrails.py", "git"): "the command words the guardrail reads; it starts no program",
+    ("scripts/git_guardrails.py", "-c"): "the same",
+    ("scripts/git_guardrails.py", "cwd"): "the guardrail runs in this repository's own checkout",
+    ("scripts/compare_answers.py", "copytree in _run"): "a development script over demo projects",
+    ("scripts/issues.py", "which"): "a development script that finds gh",
+    ("scripts/compare_answers.py", "which"): "a development script that finds kicad-cli",
+}
+
+
+def test_no_new_place_trusts_the_start_folder_or_the_project():
+    bad, used = [], set()
+    for path in sorted((*ROOT.glob("src/boardproof/**/*.py"), *ROOT.glob("scripts/**/*.py"))):
+        rel = path.relative_to(ROOT).as_posix()
+        for what in _found(ast.parse(path.read_text(encoding="utf-8"))):
+            if rel == "src/boardproof/programs.py":
+                continue  # the one place that looks a program up and builds the git call
+            if (rel, what) in _EXEMPT:
+                used.add((rel, what))
+            else:
+                bad.append((rel, what))
+    assert not bad, "use boardproof.programs, -P or the measured copy, or add an entry with its reason: " + str(bad)
+    assert not _EXEMPT.keys() - used, "entries nothing needs any more: " + str(_EXEMPT.keys() - used)
+
+
+def test_the_guard_sees_the_patterns():
+    code = ('import os, shutil, subprocess, sys\nfrom pathlib import Path\n'
+            'a = [sys.executable, "-m", "x"]\nb = ["git", "show"]\nc = [python, "-c", code]\nPath.cwd()\n'
+            'shutil.which("x")\ndef f():\n    shutil.copytree(a, b)\n')
+    assert _found(ast.parse(code)) == {"python", "git", "-c", "cwd", "which", "copytree in f"}

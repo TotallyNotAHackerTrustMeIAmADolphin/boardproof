@@ -40,7 +40,7 @@ from kicad_tools.schematic import library as kicad_tools_symbol_library
 from kicad_tools.schematic import registry as kicad_tools_registry
 from kicad_tools.schematic.models import symbol as kicad_tools_symbol_model
 
-from boardproof import rule_files
+from boardproof import programs, rule_files
 
 # Version-tolerant candidate globs, checked newest-first. kicad_tools'
 # own bundled list hardcodes 7.0/8.0 only (see module docstring above).
@@ -209,7 +209,7 @@ def locate_kicad_cli() -> Path:
     of its install. Never run what this returns (``find_kicad_cli``).
 
     Resolution order: ``KICAD_CLI_PATH`` env var override, then PATH
-    (``shutil.which``), then common per-platform install-dir globs, where the newest supported install wins.
+    (``programs.which``), then common per-platform install-dir globs, where the newest supported install wins.
     """
     env_override = os.environ.get("KICAD_CLI_PATH")
     if env_override:
@@ -218,7 +218,7 @@ def locate_kicad_cli() -> Path:
             return path
         raise KicadCliError(f"KICAD_CLI_PATH={env_override!r} does not point to a file")
 
-    which = shutil.which("kicad-cli")
+    which = programs.which("kicad-cli")
     if which:
         return Path(which)
 

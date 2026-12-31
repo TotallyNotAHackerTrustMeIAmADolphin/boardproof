@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -388,8 +388,9 @@ _JAVA_FOUND: dict[str, tuple[str, int | None]] = {}  # str(java path) -> (source
 
 
 def _java_tools_roots() -> list[Path]:
-    """Project tools folders (`<root>/.tools`): the working directory and this checkout."""
-    return [Path.cwd(), krt_backend.REPO_ROOT]
+    """The tools folder (`<root>/.tools`) of this checkout. Never one of the folder the server starts in: what is
+    found there is run, and that folder may be someone else's project (issue 906)."""
+    return [krt_backend.REPO_ROOT]
 
 
 def java_major_version(java: Path) -> int | None:
@@ -414,7 +415,7 @@ def java_major_version(java: Path) -> int | None:
 def locate_java(java_path: str | Path | None = None) -> tuple[Path, str]:
     """``(java, source)``. Order: the ``java_path`` argument (must exist, and its version is
     probed: older than MIN_JAVA_MAJOR is refused), ``JAVA_PATH``, ``JAVA_HOME``, PATH, a
-    ``.tools`` folder (``.tools/**/bin/java``), the per-platform install globs."""
+    ``.tools`` folder of this checkout (``.tools/**/bin/java``), the per-platform install globs."""
     exe = _JAVA_NAME
     if java_path:
         path = Path(java_path)
@@ -458,7 +459,7 @@ def locate_java(java_path: str | Path | None = None) -> tuple[Path, str]:
             return Path(home) / "bin" / exe, "JAVA_HOME"
     else:
         searched.append(f"JAVA_HOME ({home!r}: no bin/{exe})" if home else "JAVA_HOME (not set)")
-    which = shutil.which("java")
+    which = programs.which("java")
     if which and usable(Path(which)):
         return Path(which), "PATH"
     if not which:
@@ -483,7 +484,7 @@ def locate_java(java_path: str | Path | None = None) -> tuple[Path, str]:
     raise FreeroutingError(
         "java not found." + old + " Searched: " + "; ".join(searched or ["(all places had a candidate)"])
         + ". Pass java_path, set JAVA_PATH or JAVA_HOME, "
-        "add java to PATH, put a JRE under <project>/.tools, or install one "
+        "add java to PATH, put a JRE under .tools of the boardproof checkout, or install one "
         "(e.g. `winget install EclipseAdoptium.Temurin.25.JRE`). Freerouting "
         f"2.5.0 needs Java {MIN_JAVA_MAJOR} or newer (JRE 21 is confirmed NOT sufficient)."
     )
@@ -2925,7 +2926,7 @@ def build(mcp: MCPServer) -> list[str]:
         net classes and rules).
 
         `java_path` (optional): an existing java executable to run Freerouting with. Without it java
-        is looked up in JAVA_PATH, JAVA_HOME, PATH, `<project>/.tools` and the install folders;
+        is looked up in JAVA_PATH, JAVA_HOME, PATH, `.tools` of the boardproof checkout and the install folders;
         a `java_path` older than Java 25 is refused (JRE 21 is known not enough). The answer's
         `freerouting_log.java` names the path, where it was found and its version; when nothing is
         found the reason lists the places searched.
@@ -3073,7 +3074,7 @@ def build(mcp: MCPServer) -> list[str]:
         `code: board_changed_during_routing` and no proposal.
 
         `java_path` (optional): an existing java executable to run Freerouting with. Without it java
-        is looked up in JAVA_PATH, JAVA_HOME, PATH, `<project>/.tools` and the install folders;
+        is looked up in JAVA_PATH, JAVA_HOME, PATH, `.tools` of the boardproof checkout and the install folders;
         a `java_path` older than Java 25 is refused (JRE 21 is known not enough). The answer's
         `freerouting_log.java` names the path, where it was found and its version; when nothing is
         found the reason lists the places searched.

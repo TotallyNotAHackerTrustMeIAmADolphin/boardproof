@@ -16,7 +16,7 @@ if __name__ == "__main__":
     python = venv_python(root)
     if python is None:
         sys.exit(f"boardproof: no virtualenv interpreter under {root / '.venv'} (create .venv and install the project)")
-    argv = [str(python), "-m", "boardproof.server", *sys.argv[1:]]
+    argv = [str(python), "-P", "-m", "boardproof.server", *sys.argv[1:]]
     if os.name == "posix":
         os.execv(argv[0], argv)  # replace this process, so signals reach the server
     sys.exit(subprocess.call(argv))

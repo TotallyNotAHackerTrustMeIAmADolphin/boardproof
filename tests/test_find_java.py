@@ -92,16 +92,17 @@ def test_java_home(isolated, monkeypatch):
     assert routing_toolset.locate_java() == (home / "bin" / EXE, "JAVA_HOME")
 
 
-def test_project_tools_folder(isolated):
-    java = _exe_in(isolated / "project" / ".tools" / "temurin-25" / "bin", "25.0.5")
-    path, source = routing_toolset.locate_java()
-    assert path.resolve() == java.resolve()
-    assert ".tools" in source
+def test_a_tools_folder_where_the_server_starts_is_not_searched(isolated):
+    _exe_in(isolated / "project" / ".tools" / "temurin-25" / "bin", "25.0.5")  # issue 906: it would be run
+    with pytest.raises(FreeroutingError):
+        routing_toolset.locate_java()
 
 
 def test_checkout_tools_folder(isolated):
     java = _exe_in(isolated / "checkout" / ".tools" / "temurin-25" / "bin", "25.0.5")
-    assert routing_toolset.locate_java()[0].resolve() == java.resolve()
+    path, source = routing_toolset.locate_java()
+    assert path.resolve() == java.resolve()
+    assert ".tools" in source
 
 
 def test_path_source(isolated, monkeypatch):
@@ -113,7 +114,7 @@ def test_path_source(isolated, monkeypatch):
 def test_too_old_java_on_path_does_not_win_over_tools_folder(isolated, monkeypatch):
     old = _fake_java(isolated / "old", "21.0.4")
     monkeypatch.setattr(routing_toolset.shutil, "which", lambda _name: str(old))
-    new = _exe_in(isolated / "project" / ".tools" / "t25" / "bin", "25.0.5")
+    new = _exe_in(isolated / "checkout" / ".tools" / "t25" / "bin", "25.0.5")
     assert routing_toolset.locate_java()[0].resolve() == new.resolve()
 
 
@@ -143,7 +144,7 @@ def test_nothing_found_lists_the_places_searched(isolated, monkeypatch):
     with pytest.raises(FreeroutingError) as err:
         routing_toolset.locate_java()
     text = str(err.value)
-    for place in ("JAVA_PATH", "JAVA_HOME", "PATH", str(isolated / "project" / ".tools"), "java_path"):
+    for place in ("JAVA_PATH", "JAVA_HOME", "PATH", str(isolated / "checkout" / ".tools"), "java_path"):
         assert place in text
 
 
@@ -156,7 +157,7 @@ def test_find_java_records_source_for_the_report(isolated):
 def test_unreadable_java_on_path_does_not_win_over_tools_folder(isolated, monkeypatch):
     broken = _exe_in(isolated / "broken")
     monkeypatch.setattr(routing_toolset.shutil, "which", lambda _name: str(broken))
-    good = _exe_in(isolated / "project" / ".tools" / "t25" / "bin", "25.0.5")
+    good = _exe_in(isolated / "checkout" / ".tools" / "t25" / "bin", "25.0.5")
     assert routing_toolset.locate_java()[0].resolve() == good.resolve()
 
 
