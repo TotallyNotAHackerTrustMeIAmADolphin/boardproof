@@ -34,8 +34,8 @@ FLOATING_NOTE = (
     "end, so it joins nothing"
 )
 BODY_NOTE = (
-    "this wire end lies on the middle of another wire without a junction; KiCad joins nothing there "
-    "(measured with kicad-cli 10.0.7), so add a junction (add_junctions) or end that wire here"
+    "this wire end lies on the middle of another wire without a junction; KiCad 10 joins nothing there "
+    "(measured with kicad-cli 10.0.7; KiCad 11.0.0-rc1 joins it), so add a junction (add_junctions) or end that wire here"
 )
 
 

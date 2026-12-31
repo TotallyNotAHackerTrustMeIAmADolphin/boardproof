@@ -2378,7 +2378,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
 
 def _attached(sheet: Sheet, point: tuple[float, float], own: SExp) -> list[str]:
     """What sits exactly on ``point`` besides the pins of ``own``: wire ends, labels, junctions,
-    no-connect markers, other symbols' pins and sheet pins. A wire that only runs over it joins nothing."""
+    no-connect markers, other symbols' pins and sheet pins. A wire that only runs over it joins nothing in KiCad 10."""
     found = []
     for wire in sheet.wires:
         ends = _wire_ends(wire)
