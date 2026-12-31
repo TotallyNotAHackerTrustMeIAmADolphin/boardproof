@@ -880,7 +880,7 @@ def _stale_only_entries(records: list[dict]) -> list[str]:
 
 
 def _netlist_mismatches(
-    tree: Any, records: list[dict], raw: list[dict], nodes: set[tuple[str, str]], several_tops: bool = False
+    records: list[dict], raw: list[dict], nodes: set[tuple[str, str]], several_tops: bool = False
 ) -> list[str]:
     """Each placed on-board symbol whose reference is not the one kicad-cli's netlist gives the
     component that lists its uuid (build ticket 68, fix round 2). The netlist gives a component
@@ -1056,7 +1056,7 @@ def _check_schematic(
     if project.read and (shared := _shared_paths(raw)):
         raise _Blocked("two parts would get the same footprint path (the link to the symbol), so KiCad could not tell them "
                        "apart: " + "; ".join(shared))
-    mismatches = _netlist_mismatches(tree, records, raw, nodes, several_tops=bool(project.read))
+    mismatches = _netlist_mismatches(records, raw, nodes, several_tops=bool(project.read))
     if mismatches:
         raise _Blocked("the sheets and kicad-cli's netlist name a symbol differently: " + "; ".join(mismatches))
     return tree
@@ -1694,13 +1694,9 @@ def _stale_net_evidence(
 
 
 def _check_net_reconciliation(
-    root: Any,
-    nets: dict[str, list[str]],
     pin_net: dict[tuple[str, str], str],
     pads: dict[tuple[str, str], set[str]],
     present: set[str],
-    components: dict[str, Any],
-    renetted: list[dict],
     blocked_stale: dict[str, list[str]],
 ) -> None:
     """Raise ``_Blocked`` for a stale net this version cannot remove (renamed copper: ``_net_map``).
@@ -1867,7 +1863,7 @@ def _plan_board(
     net_map, leaving, not_linked = _net_map(pcb_path, pads, pin_net, present, renetted, set(nets),
                                             {c["uuid"] for c in conflicting}, {w["reference"] for w in swaps})
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
-    _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
+    _check_net_reconciliation(pin_net, pads, present, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
     if align != "origin":  # no new key for the default: the plan hash stays as before
         hashed["align"] = align

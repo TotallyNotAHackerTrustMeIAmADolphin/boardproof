@@ -797,7 +797,6 @@ def _fill_findings(
     revision_pcb: Path,
     refilled_pcb: Path,
     added_zone_uuids: set[str],
-    plane_layers: dict[str, str],
     pads: list[dict],
     min_fill_fraction: float = MIN_FILL_FRACTION,
 ) -> dict:
@@ -1544,7 +1543,6 @@ def _run(
         return _carry_over(
             src, out_dir, diff["added"], plane_layers, pads, assessment, before,
             grade_args, router_info, graded, fill, scratch, connectivity_check, min_fill_fraction,
-            drc,
         )
 
 
@@ -1582,7 +1580,7 @@ def _revision_differences(src: Path, revision_pcb: Path, added: list) -> dict:
 
 def _carry_over(
     src, out_dir, added, plane_layers, pads, assessment, before, grade_args, router_info,
-    cand_graded, fill, scratch, connectivity_check, min_fill_fraction, drc,
+    cand_graded, fill, scratch, connectivity_check, min_fill_fraction,
 ) -> dict:
     """Append the candidate's added nodes to a fresh copy of the original, reload it,
     grade and refill it, check fill and reach, and only then move it into ``out_dir``.
@@ -1661,7 +1659,7 @@ def _carry_over(
         try:
             refilled = (fill or (lambda p: _refilled_copy(p, scratch)))(tmp_pcb)
             findings = _fill_findings(
-                tmp_pcb, Path(refilled), added_zone_uuids, plane_layers, pads, min_fill_fraction
+                tmp_pcb, Path(refilled), added_zone_uuids, pads, min_fill_fraction
             )
         except Exception as exc:  # noqa: BLE001
             return _result(

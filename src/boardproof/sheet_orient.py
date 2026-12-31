@@ -156,7 +156,7 @@ def _points(sheet: se.Sheet) -> list[tuple[Vec, str]]:
     return pts
 
 
-def _crossings(sheet: se.Sheet, wires: list[SExp], points: list[tuple[Vec, str]]) -> set[tuple[str, tuple[float, float]]]:
+def _crossings(wires: list[SExp], points: list[tuple[Vec, str]]) -> set[tuple[str, tuple[float, float]]]:
     """``(wire uuid, point)`` where a point that is not an end of the wire lies on the wire's run."""
     found = set()
     for wire in wires:
@@ -193,7 +193,7 @@ def _run(op_name: str, path: str, items: Any, root_sch: str | None, *, key: str,
         outcome = se.Outcome(dangling_before=se.dangling(sheet), no_change=not any(p[5] for p in planned))
         anchors: dict[tuple[float, float], tuple[float, float]] = {}
         points_before = _points(sheet)
-        crossings_before = _crossings(sheet, sheet.wires, points_before) if move_wires else set()
+        crossings_before = _crossings(sheet.wires, points_before) if move_wires else set()
         listed: list[dict] = []
         off_grid_all: list[dict] = []
         for node, new_rot, new_mirror, op, record, changes in planned:
@@ -266,7 +266,7 @@ def _run(op_name: str, path: str, items: Any, root_sch: str | None, *, key: str,
                         followed[group].append({"uuid": se._uuid(node), "was": se._round_pt(x, y), "now": se._round_pt(*target)})
         if move_wires and followed["wires"]:
             dragged = {w["uuid"] for w in followed["wires"]}
-            fresh = sorted(_crossings(sheet, [w for w in sheet.wires if se._uuid(w) in dragged], _points(sheet)) - crossings_before)
+            fresh = sorted(_crossings([w for w in sheet.wires if se._uuid(w) in dragged], _points(sheet)) - crossings_before)
             if fresh:
                 raise SheetAuthoringError(
                     "drag_crosses_connection", f"following the pins would run {len(fresh)} wire(s) over a pin, label, marker, junction or wire end that is not theirs "

@@ -379,7 +379,7 @@ def _lib_power(root: SExp, symbol: SExp) -> str | None:
 # --------------------------------------------------------------------------- labels
 
 
-def _plan_labels(root: SExp, tree: sheet_tree.SheetTree, path: Path, group: list[SExp], copies: int, numbered: Any, plan: _Plan) -> None:
+def _plan_labels(root: SExp, tree: sheet_tree.SheetTree, group: list[SExp], copies: int, numbered: Any, plan: _Plan) -> None:
     labels = [n for n in group if n.name in _LABELS]
     texts = {n.get_string(0) or "": n.name for n in labels}
     if numbered == "auto":
@@ -565,7 +565,7 @@ def replicate_group(path: str, region: Any, copies: Any, pitch: Any, numbered_la
         group, others = _classify(root, box)
         plan = _Plan()
         _plan_references(root, sheet.tree, file, group, n, plan)
-        _plan_labels(root, sheet.tree, file, group, n, numbered_labels, plan)
+        _plan_labels(root, sheet.tree, group, n, numbered_labels, plan)
         # overlap: every copy's region clear of every other object and of every other copy
         page = _page(root)
         boxes = [box] + [_shift_box(box, i * dx, i * dy) for i in range(1, n + 1)]

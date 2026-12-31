@@ -1115,7 +1115,7 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             continue  # also: absent (off-board symbol, count already checked above) or not unique
         for name, value in wanted.items():
             got = comps[0]["fields"].get(name)
-            if "${" in value or (got or "") == value or sheet_editing._empty_tilde(name, value, got, version):
+            if "${" in value or (got or "") == value or sheet_editing._empty_tilde(value, got, version):
                 continue
             cause = sheet_editing._cause(name, value, got, version)  # the same cause classes as set_properties
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",

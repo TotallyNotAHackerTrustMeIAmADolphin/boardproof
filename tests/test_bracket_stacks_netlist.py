@@ -126,8 +126,7 @@ def test_a_pin_net_needs_every_number_on_one_net():
 def test_the_import_finds_the_nodes_of_a_stack_on_another_sheet():
     rec = {"reference": "U1", "on_board": True, "path": "/r/s", "uuid": "u2", "unit": "2", "sheet": "s.kicad_sch", "pins": ["[1-2]", "4"]}
     raw = [{"reference": "U1", "sheet_tstamps": "/", "uuids": ["u1"]}]
-    tree = SimpleNamespace(uses=[(None, "/r")])
     nodes = {("U1", n) for n in "124"}
-    assert schematic_import._netlist_mismatches(tree, [rec], raw, nodes) == []
-    (problem,) = schematic_import._netlist_mismatches(tree, [rec], raw, nodes - {("U1", "2")})
+    assert schematic_import._netlist_mismatches([rec], raw, nodes) == []
+    (problem,) = schematic_import._netlist_mismatches([rec], raw, nodes - {("U1", "2")})
     assert "no node U1 pin [1-2]" in problem
