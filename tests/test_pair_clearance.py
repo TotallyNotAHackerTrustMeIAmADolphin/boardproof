@@ -487,3 +487,47 @@ def test_a_file_kicad_may_read_differently_proves_nothing(tmp_path: Path, tail: 
     result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.8}])
     assert _pair_entries(result) == [] and _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
     assert result["below_requested"] and {e["certain"] for e in result["below_requested"]} == {False}
+
+
+# a third net of the same class that sorts before the two of the pair: it stands for their group
+_TRIO = {GND: "/D_P", D1: "/D_N", J2: "/A"}
+_TRIO_NETS = [_TRIO.get(n, n) for n in NETS]
+
+
+@pytest.mark.parametrize("narrow, pairs", [
+    ((0.5, 0.1), {("/D_P", "/D_N")}),  # only the pair's gap falls
+    ((0.3, 0.15), {("/D_P", "/A"), ("/D_N", "/A")}),  # only the clearance falls: the pair stays at its gap
+])
+def test_a_pair_among_other_nets_of_its_class_is_judged_alone(tmp_path: Path, narrow: tuple, pairs: set) -> None:
+    pcb = _plant(tmp_path / "p", _TRIO)
+    wide = (0.5, 0.5) if narrow[0] == 0.5 else (0.5, 0.15)
+    _diff_project(pcb, {"Wide": wide, "Narrow": narrow}, "Wide")
+    data = _read_pro(pcb)
+    data["net_settings"]["netclass_patterns"].append({"netclass": "Wide", "pattern": "/A"})
+    _write_pro(pcb, data)
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "Narrow", "priority": 0, "nets": ["/D_P", "/D_N", "/A"]}])
+    trio = {"/A", "/D_P", "/D_N"}
+    assert {p for p in _named(_pair_entries(result), _TRIO_NETS) if set(p) <= trio} == pairs
+    if ("/D_P", "/D_N") not in pairs:
+        assert ["/D_N", "/D_P"] in [p for e in _pair_entries(result) for p in e.get("except_pairs", [])]
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_a_pair_whose_gap_is_not_decided_is_never_called_smaller(tmp_path: Path, profile: bool) -> None:
+    pcb = _plant(tmp_path / "p", _DIFF)
+    _project(pcb, {"X": (0.5, 0), "Y": (0.5, 1), "Z": (0.3 if profile else 0.5, 2)}, [("X", "/D_P"), ("Y", "/D_N")])
+    data = _read_pro(pcb)
+    for entry in data["net_settings"]["classes"]:
+        # two different gaps, or one gap and a tuning profile
+        entry["diff_pair_gap"] = 0.15 if profile or entry["name"] == "Z" else {"X": 0.1, "Y": 0.2}.get(entry["name"], 0.25)
+        if profile and entry["name"] in ("X", "Y", "Z"):
+            entry["tuning_profile"] = "fast"
+    _write_pro(pcb, data)
+    if profile:
+        spec = [{"name": "X", "clearance": 0.3}, {"name": "Y", "clearance": 0.3}]
+    else:
+        spec = [{"name": "Z", "priority": 0, "nets": ["/D_P", "/D_N"]}]
+    result = _refused(pcb, tmp_path, netclasses=spec)
+    pair = ("/D_P", "/D_N")
+    assert pair not in _named(_pair_entries(result), _DIFF_NETS)
+    assert pair in _named(result["not_worked_out"], _DIFF_NETS)
