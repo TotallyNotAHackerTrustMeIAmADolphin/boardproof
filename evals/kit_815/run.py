@@ -32,7 +32,7 @@ BASE = Path("/srv/pcb")  # the agent's side: its folder's path says nothing abou
 PRIVATE = Path("/tmp/pcb-host")  # key, server, transcript: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
 # The one place the server is pinned: the manager names the commit before the counted runs.
-SERVER_COMMIT = "589b1f199964ca82e3fab11d3a36c5f7206114b4"  # round 3: main until 853 and 854 have landed
+SERVER_COMMIT = "68c2dc1f2eed1c8910b66f1090fd5c9040ea4f1c"  # round 3 (manager): main with 847, 849, 852, 853, 854
 KEY_COMMIT = "7796f1ce3a534a7fb17bb84273e393b75676b49e"  # the key branch's commit that builds and scores
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
