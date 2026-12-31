@@ -443,15 +443,27 @@ def _short_run_needed(pcb_path: Path, raw: str | None) -> bool:
         return True
 
 
+def _missing_lists(report: Any, schematic_parity: bool) -> str | None:
+    """Issue 859: the lists a DRC report was asked for and does not hold, or None. KiCad writes each of them, also empty; a
+    report without one is not the report that was asked for, and a list that is not there is never an empty one."""
+    keys = ("violations", "unconnected_items", *(("schematic_parity",) if schematic_parity else ()))
+    missing = [key for key in keys if not isinstance(report, dict) or not isinstance(report.get(key), list)]
+    return f"the DRC report has no list of {', '.join(missing)} (not read as clean)" if missing else None
+
+
+def _require_lists(report: Any, schematic_parity: bool) -> dict:
+    if why := _missing_lists(report, schematic_parity):
+        raise ValueError(why)
+    return report
+
+
 def _scratch_run(pcb_path: Path, edit: Callable[[Path], None], drc: _Drc, **flags: bool) -> dict:
     """The DRC report of a scratch copy of the project after ``edit(copied board)``: the gate's extra runs (issues 591 and
     592). Raises when the run fails or its report cannot be read, so that a caller never takes that as clean."""
     with _graded_copy(pcb_path) as copy:
         edit(copy)
         report = drc(copy, **{"refill_zones": False, "schematic_parity": False, **flags})
-    if not isinstance(report, dict) or not all(isinstance(report.get(key), list) for key in ("violations", "unconnected_items")):
-        raise ValueError("the DRC report has no list of violations or of unconnected items (not read as clean)")
-    return report
+    return _require_lists(report, False)  # its callers ask for no parity
 
 
 def _short_run(pcb_path: Path, raw: str | None, progress: _Progress, drc: _Drc) -> dict:
@@ -843,6 +855,63 @@ def _reference_of(path_node: Any) -> str:
     return _node_atom(refs[0], 0) if refs else ""
 
 
+def _sheet_links(pcb_path: Path) -> tuple[int, list[str]]:
+    """``(footprints that carry a sheet path or file, the sheet file names they state)`` of the board, from the raw
+    tokens. Raises when the board cannot be read."""
+    linked, stated = 0, set()
+    for footprint in write_layer.load(pcb_path).children:
+        if footprint.name not in ("footprint", "module"):
+            continue
+        node = raw_geometry.child(footprint, "sheetfile")
+        name = (node.get_string(0) if node is not None else None) or _property_value(footprint, _SHEET_FILE_KEYS)
+        if raw_geometry.child(footprint, "path") is not None or node is not None or name is not None:
+            linked += 1
+            stated.update([name] if name else [])
+    return linked, sorted(stated)
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _not_compared(pcb_path: Path) -> str | None:
+    """Issue 859: what the answer says beside an accepted 'not_applicable' about a board that came from a schematic,
+    or None. It changes no verdict: a schematic can lie anywhere, and the gate looks in the board's folder."""
+    try:
+        linked, stated = _sheet_links(pcb_path)
+    except Exception as exc:  # noqa: BLE001 - said, never silent
+        return f"whether the board came from a schematic could not be read ({type(exc).__name__}: {exc})"
+    if not linked:
+        return None
+    named = f"and state the sheet file {_some(stated)}" if stated else "but state no sheet file"
+    return f"{linked} footprint(s) of the board carry a sheet path or file {named}: the board was not compared with that schematic"
+
+
+def _from_schematic(pcb_path: Path) -> str | None:
+    """Issue 859: why the board's folder does not bear out "this board has no schematic", or None. A board whose
+    footprints carry a sheet path or file came from a schematic; with any ``.kicad_sch`` in its folder, that one may be
+    it under another name (a copy of the board saved as a new revision). Read from the raw tokens; a board that cannot
+    be read is a reason. A board that is not there is left to the runs' own reasons."""
+    folder = pcb_path.parent
+    if not pcb_path.is_file():
+        return None
+    try:
+        sheets = sorted(name for name, path, _ in _judged_files(folder) if path.suffix.lower() == ".kicad_sch")
+    except (OSError, ValueError) as exc:
+        return f"it could not be told whether the board's folder holds a schematic ({type(exc).__name__}: {exc})"
+    if not sheets:
+        return None
+    try:
+        linked, _ = _sheet_links(pcb_path)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return f"the board could not be read to tell whether it came from a schematic ({type(exc).__name__}: {exc})"
+    if not linked:
+        return None
+    return (f"{linked} footprint(s) of the board came from a schematic and its folder holds {_some(sheets)}: give the "
+            "schematic of this board, if it has one, the board's own name and grade with parity 'required', or else move "
+            "the board, with its .kicad_pro and .kicad_dru, into a folder without a schematic")
+
+
 def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool, list[str]]:
     """``(run_parity, problems)``: whether kicad-cli should run schematic parity, plus
     reasons the parity claim is not evidence. Parity is run unless the caller
@@ -861,6 +930,8 @@ def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool
         return True, ["parity 'not_applicable' needs a parity_reason"]
     if schematic.is_file():
         return True, ["schematic exists: the 'not_applicable' parity claim is rejected"]
+    if why := _from_schematic(pcb_path):
+        return True, [f"the 'not_applicable' parity claim is rejected: {why}"]
     return False, problems
 
 
@@ -1986,6 +2057,64 @@ def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool,
     return output_detail.limited(complete, view, detail=detail, project=project, reserve=reserve, rows=("kinds",))
 
 
+# --- the files stay as they are while they are graded ---------------------------
+
+
+def _judged_files(folder: Path) -> list[tuple[str, Path, Any]]:
+    """``(relative name, path, stat)`` of the files of a board's folder that a verdict can depend on (``gate_state._scan``:
+    sheets, project, rules, libraries, library tables). Left out: ``.kicad_prl`` (KiCad's view settings, which the gate
+    never reads) and, by the scan itself, backup folders and lock files. No file is left out for its name otherwise: a
+    board or sheet may bear any. Raises ``ValueError`` when the files cannot be told."""
+    from boardproof import gate_state  # it imports this module
+
+    scan = gate_state._scan(folder)  # noqa: SLF001 - the one walk that mirrors _copy_project
+    if scan.error:
+        limit = (f": the gate looks at no more than {gate_state._MAX_FILES} project files of {_MAX_COPY_BYTES // 2**20} MiB in "  # noqa: SLF001
+                 f"all in the folder {folder} and below; move the board with its project into a folder of its own"
+                 ) if scan.error.startswith(gate_state._TOO_LARGE) else ""  # noqa: SLF001
+        raise ValueError(scan.error + limit)
+    return [(name, path, info) for name, path, info in scan.inputs if not path.name.lower().endswith(".kicad_prl")]
+
+
+def _input_state(pcb_path: Path) -> dict[str, tuple[str | None, int]]:
+    """``{file: (sha256, mtime_ns)}`` of the board and its ``_judged_files``, without the project and rules files of
+    another board in the board's folder, which KiCad does not read for this one. Raises ``OSError`` or ``ValueError``
+    when the files cannot be told."""
+    from boardproof import gate_state  # it imports this module
+
+    files = [(pcb_path.name, pcb_path, pcb_path.stat()),
+             *((name, path, info) for name, path, info in _judged_files(pcb_path.parent)
+               if "/" in name or path.suffix.lower() not in (".kicad_pro", ".kicad_dru") or path.stem == pcb_path.stem)]
+    return {name: (gate_state._hash_file(path), info.st_mtime_ns) for name, path, info in files}  # noqa: SLF001
+
+
+def _state_or_why(pcb_path: Path) -> tuple[dict, str | None]:
+    try:
+        return _input_state(pcb_path), None
+    except (OSError, ValueError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
+
+
+def _written_while_graded(pcb_path: Path, before: tuple[dict, str | None]) -> str | None:
+    """Issue 859: why the verdict may not be about the files as they are now, or None. The runs, the rules and the
+    comparisons read the files at different moments, so a file written meanwhile, also with the same content (a change
+    and its undo), leaves no verdict that holds. A board that was never there is left to the runs' own reasons."""
+    if not pcb_path.is_file() and pcb_path.name not in before[0]:
+        return None
+    after = _state_or_why(pcb_path)
+    if why := before[1] or after[1]:
+        return f"it could not be shown that the project's files stayed as they were while they were graded ({why})"
+    unread = sorted(name for state in (before[0], after[0]) for name, (sha, _) in state.items() if sha is None)
+    if unread:
+        return f"file(s) of the project could not be read ({', '.join(dict.fromkeys(unread))}), so they are not shown unchanged"
+    names = sorted(name for name in before[0].keys() | after[0].keys() if before[0].get(name) != after[0].get(name))
+    if not names:
+        return None
+    listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return (f"file(s) of the project were written while the board was graded ({listed}), so the verdict may not be about "
+            "the files as they are now: save, leave the project alone and run verify_board again")
+
+
 def verify_board(
     pcb_path: str | Path,
     *,
@@ -2023,11 +2152,17 @@ def verify_board(
     and minimum ``kicad_cli._TIMEOUT_SECONDS``, maximum ``kicad_cli.MAX_TIMEOUT_SECONDS``; a value
     outside is clamped with a note. ``progress["time_limit_s"]`` echoes the limit used. A run that
     hits it is INCOMPLETE as before: the limit never changes what the verdict checks.
+    A file of the project written during the call (``_written_while_graded``) is an incomplete reason.
     """
     # Read beside the kicad-cli runs and attached after the verdict is decided: never an input of it (issue 780).
     with ThreadPoolExecutor(max_workers=1) as side:
         own = side.submit(own_warnings.read, pcb_path)
+        before = _state_or_why(Path(pcb_path))  # before anything is read for the verdict
         result = _graded(pcb_path, parity, parity_reason, baseline, drc, refill, progress, time_limit_s, baseline_path)
+    if why := _written_while_graded(Path(pcb_path), before):
+        result["incomplete_reasons"] = [*result["incomplete_reasons"], why]
+        if result["verdict"] == "PASS":
+            result["verdict"] = "INCOMPLETE"
     return result | {own_warnings.KEY: own.result()}
 
 
@@ -2233,7 +2368,7 @@ def _verify_board(
             report = timed_refill(path)
             if reuse:
                 saved.append(_load_or_error(path))  # the refill saved this scratch copy
-                if isinstance(report, dict) and "unconnected_items" in report:
+                if not _missing_lists(report, check_parity):
                     reused.append(report)
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
@@ -2261,16 +2396,11 @@ def _verify_board(
                     saved.append(_load_or_error(copy))
                 else:
                     report = run_drc(copy, refill_zones=True, schematic_parity=check_parity)
-                if "unconnected_items" not in report:
-                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                return report
+                return _require_lists(report, check_parity)
 
             def stored_run(copy: Path) -> dict:
                 run = progress.timed("DRC on the stored fill, no refill", drc)
-                report = run(copy, refill_zones=False, schematic_parity=False)
-                if "unconnected_items" not in report:
-                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                return report
+                return _require_lists(run(copy, refill_zones=False, schematic_parity=False), False)
 
             def named_run(copy: Path, **flags: bool) -> dict:
                 progress.plan(progress.record["planned_runs"] + 1, pcb_path)  # only with a renamed net: re-plan
@@ -2478,7 +2608,8 @@ def _verify_board(
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
         "parity": {"status": parity, "reason": parity_reason,
-                   **({"renamed_nets": parity_grade.renamed} if parity == "required" else {})},
+                   **({"renamed_nets": parity_grade.renamed} if parity == "required" else {}),
+                   **({"not_compared": why} if not check_parity and (why := _not_compared(pcb_path)) else {})},
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "lowered_checks": lowered,
