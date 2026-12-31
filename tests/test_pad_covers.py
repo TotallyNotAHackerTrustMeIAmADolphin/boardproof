@@ -5,6 +5,9 @@ Pads are parsed from raw ``(pad ...)`` text through ``raw_geometry.read_pad`` on
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
+
 import pytest
 from kicad_tools.sexp import parse_string
 
@@ -152,3 +155,20 @@ def test_reach_is_worked_out_once_per_pad_and_an_unknown_one_stays_not_proven(mo
     monkeypatch.setattr(raw_geometry, "pad_outline", lambda *a: None)
     for _ in range(2):  # no distance proves a point clear of it
         assert raw_geometry.pads_cover([p, odd], "F.Cu", (900.0, 900.0)) is None
+
+
+def test_a_pad_index_answers_as_the_list_does() -> None:
+    # issue 877: the index leaves out only pads that answer False by their reach; an unknown reach stays in every query
+    unknown = smd("rect")
+    object.__setattr__(unknown, "_reach", float("inf"))
+    object.__setattr__(unknown, "shape", "custom")
+    object.__setattr__(unknown, "copper", (replace(unknown.copper[0], shape="custom"),))
+    huge = smd("rect", size="90 90")
+    small = [pad(f'(pad "1" smd circle (at {x} {y}) (size 1.5 1.5) (layers "F.Cu"))') for x in range(0, 12, 3) for y in (0, 5)]
+    points = [(100.0 + x / 4, 50.0 + y / 4) for x in range(-12, 60) for y in range(-12, 30)] + [(900.0, 900.0), (math.inf, 0.0)]
+    for pads in (small, small + [huge], small + [unknown]):
+        index = raw_geometry.PadIndex(pads)
+        plain = [raw_geometry.pads_cover(pads, "F.Cu", p) for p in points]
+        assert [raw_geometry.pads_cover(index, "F.Cu", p) for p in points] == plain
+    assert raw_geometry.pads_cover(raw_geometry.PadIndex(small + [unknown]), "F.Cu", (900.0, 900.0)) is None
+    assert len(raw_geometry.PadIndex(small).near((100.0, 50.0))) < len(small)

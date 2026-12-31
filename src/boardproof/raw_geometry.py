@@ -1162,10 +1162,43 @@ def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
 
 _EDGE_EPS_MM = 1e-6
 
+_PAD_CELL_MM = 2.0
+_PAD_MOST_CELLS = 400  # a pad over more cells than this is asked about every point instead
 
-def pads_cover(pads: list[PadGeometry], layer: str, point: Point) -> bool | None:
-    """True when any pad covers ``point`` on ``layer``; None when none does but one is not proven; else False."""
-    seen = [pad_covers(p, layer, point) for p in pads]
+
+class PadIndex:
+    """Pads by the grid cells their reach (``pad_reach``) touches, for ``pads_cover``: it asks a point only of the pads
+    that could cover it (issue 877). Every other pad answers False by its reach alone, so no answer changes. A pad whose
+    reach is unknown (``inf``) or very large is asked about every point."""
+
+    def __init__(self, pads: list[PadGeometry]) -> None:
+        self.pads = list(pads)
+        self._always: list[PadGeometry] = []
+        self._cells: dict[tuple[int, int], list[PadGeometry]] = {}
+        for pad in self.pads:
+            (x, y), r = front_centre(pad), pad_reach(pad) + 2 * _EDGE_EPS_MM  # above pad_covers' own margin
+            if not all(map(math.isfinite, (x, y, r))):
+                self._always.append(pad)
+                continue
+            columns, rows = (range(math.floor((v - r) / _PAD_CELL_MM), math.floor((v + r) / _PAD_CELL_MM) + 1) for v in (x, y))
+            if len(columns) * len(rows) > _PAD_MOST_CELLS:
+                self._always.append(pad)
+                continue
+            for cell in ((i, j) for i in columns for j in rows):
+                self._cells.setdefault(cell, []).append(pad)
+
+    def near(self, point: Point) -> list[PadGeometry]:
+        """The pads that may cover ``point``; all of them for a point that is not finite."""
+        if not all(map(math.isfinite, point)):
+            return self.pads
+        cell = (math.floor(point[0] / _PAD_CELL_MM), math.floor(point[1] / _PAD_CELL_MM))
+        return self._always + self._cells.get(cell, [])
+
+
+def pads_cover(pads: list[PadGeometry] | PadIndex, layer: str, point: Point) -> bool | None:
+    """True when any pad covers ``point`` on ``layer``; None when none does but one is not proven; else False. A caller
+    that asks about many points gives a ``PadIndex``."""
+    seen = [pad_covers(p, layer, point) for p in (pads.near(point) if isinstance(pads, PadIndex) else pads)]
     return True if True in seen else None if None in seen else False
 
 

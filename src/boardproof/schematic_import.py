@@ -1200,6 +1200,7 @@ def _unlinked(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> tuple
         return i
 
     anchored: set[int] = set()
+    index = raw_geometry.PadIndex(pads)
     by_key: dict[tuple[int, int], list[tuple[int, tuple[str, ...]]]] = {}
     for i, plist in enumerate(pts):
         for (x, y), layers in plist:
@@ -1207,7 +1208,7 @@ def _unlinked(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> tuple
                 if set(layers) & set(other):
                     parent[find(i)] = find(j)
             by_key[(round(x * 1e4), round(y * 1e4))].append((i, layers))
-            if any(raw_geometry.pads_cover(pads, lay, (x, y)) is True for lay in layers):
+            if any(raw_geometry.pads_cover(index, lay, (x, y)) is True for lay in layers):
                 anchored.add(i)
     for i, shapes in enumerate(polys):
         for poly, lay in shapes:

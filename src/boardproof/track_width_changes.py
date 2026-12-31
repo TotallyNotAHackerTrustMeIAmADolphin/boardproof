@@ -75,7 +75,7 @@ def find_track_width_changes(
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     copper = {name for name, _user in board_copper}
-    pads = [p for fp in footprints for p in fp.pads]
+    pads = raw_geometry.PadIndex([p for fp in footprints for p in fp.pads])
     unproven = 0  # joints cut because a pad there has a copper outline that is not proven
 
     unreadable: list[str] = []
