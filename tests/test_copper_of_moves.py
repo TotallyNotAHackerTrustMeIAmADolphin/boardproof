@@ -13,7 +13,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import write_layer
+from boardproof import decoupling_copper, write_layer
 from boardproof.toolsets import placement, routing
 from tests import test_connector_pin_labels as labels
 
@@ -299,8 +299,6 @@ def test_a_pair_of_two_new_tracks_is_counted_once(pcb) -> None:
 
 
 def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
-    from boardproof import decoupling_copper
-
     monkeypatch.setattr(decoupling_copper, "ROW_CAP", 1)
     specs = [{"start": [2, 2], "end": [6, 2], "net": "GND"}, {"start": [4, 1], "end": [4, 3], "net": "VCC"}]
     cut = _tool("add_traces")(str(pcb), specs)
@@ -314,3 +312,15 @@ def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
 def test_a_flipped_part_is_still_matched(pcb) -> None:
     result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 5.0, "y": 3.0, "side": "back"}])
     assert result["copper_check"]["status"] == "complete" and result["lost_connections"][0]["reference"] == "R1", result
+
+
+@pytest.mark.parametrize("name", ["footprint", "segment"])
+def test_items_that_are_not_where_they_were_are_not_checked(pcb, name) -> None:
+    """The premise of matching by place: two readings whose items stand in another order answer nothing."""
+    before, after = write_layer.load(pcb), write_layer.load(pcb)
+    nodes = list(after.children)
+    first, second = [i for i, c in enumerate(nodes) if not c.is_atom and c.name == name][:2]
+    nodes[first], nodes[second] = nodes[second], nodes[first]
+    after.children = nodes
+    out = decoupling_copper.report(pcb, before, after, {"R1"})
+    assert out["copper_check"]["status"] == "not_checked" and out["copper_hits"] is None, out
