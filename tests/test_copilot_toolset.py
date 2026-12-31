@@ -435,7 +435,7 @@ class TestLiveCopilotMutation:
 
         before = backend.board_state(include=["footprints"], limit=None)
         row = next(r for r in before["footprints"]["items"] if r["reference"] == "C1")
-        original = (row["x_mm"], row["y_mm"], row["rotation_degrees"])
+        original = (*row["at_page_mm"], row["rotation_degrees"])
         target = (original[0] + 2.0, original[1], original[2])
 
         proposal = copilot_toolset._copilot_propose_moves(
@@ -450,7 +450,7 @@ class TestLiveCopilotMutation:
 
         after = backend.board_state(include=["footprints"], limit=None)
         row_after = next(r for r in after["footprints"]["items"] if r["reference"] == "C1")
-        assert row_after["x_mm"] == pytest.approx(target[0])
+        assert row_after["at_page_mm"][0] == pytest.approx(target[0])
 
         # A second apply of the same (now-consumed) token must not silently
         # no-op as "applied" -- the token is gone.

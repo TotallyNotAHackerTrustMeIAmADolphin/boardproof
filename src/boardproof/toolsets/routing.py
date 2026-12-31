@@ -342,7 +342,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2167,15 +2167,8 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
     """Real (ref, x_mm, y_mm) footprint anchors per net name, keyed by every
     net each footprint has at least one pad on.
 
-    Uses `footprint.position` (the whole-footprint placement anchor every
-    other tool in this project's placement.py already trusts and mutates)
-    rather than individual `Pad.position` -- kicad_tools has repeatedly been
-    found to report per-pad positions as footprint-local rather than
-    absolute for some footprints (docs/ARCHITECTURE.md's "Eighth kicad_tools
-    finding"; the M-02 bulk-cap and M-03 SMD-pad cases on this exact board).
-    A footprint's own anchor doesn't have that problem, and is precise
-    enough for "which footprint is near this congestion" -- exact per-pad
-    geometry isn't needed for a placement suggestion.
+    The anchor is the raw ``(at)`` of the footprint, in page coordinates: ``footprint.position`` of the model is
+    relative to the outline's origin (ticket 876).
 
     Pad nets come from the raw board ``root`` through the shared reader (hard rule 2); an
     unknown net form, or a footprint the raw board lacks, raises ``raw_geometry.RawGeometryError``.
@@ -2191,7 +2184,15 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
                                  if not p.is_atom and p.name == "pad") if n}
         if not nets_here:
             continue
-        x, y = fp.position
+        if raw_geometry.child(raw_fp, "at") is not None:
+            x, y = raw_geometry.at_of(raw_fp, "footprint")[:2]
+        else:  # the model's position is relative to the outline's origin, read here from the raw outline
+            framed = board_frame.fields(root, board_frame.PAGE)
+            if framed["origin_mm"] is None:
+                raise raw_geometry.RawGeometryError(
+                    f"a footprint without (at) and an origin that is not known exactly: {framed['origin_problem']}")
+            (x, y), (ox, oy) = fp.position, framed["origin_mm"]
+            x, y = x + ox, y + oy
         ref = getattr(fp, "reference", None) or getattr(fp, "ref", None) or "?"
         for net in nets_here:
             by_net.setdefault(net, []).append((ref, x, y))
@@ -2239,10 +2240,12 @@ def suggest_placement_fixes_for_congestion(
         return _incomplete(f"could not load board: {exc}")
 
     try:
-        positions_by_net = _absolute_footprint_positions_by_net(board, write_layer.load(path))
+        root = write_layer.load(path)
+        positions_by_net = _absolute_footprint_positions_by_net(board, root)
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict; an unreadable net is no answer
         return _incomplete(f"could not read the board's pad nets: {exc}")
 
+    framed = board_frame.fields(root, board_frame.PAGE)
     suggestions: list[dict] = []
     for failing_net, blockers in blocking_by_net.items():
         failing_positions = positions_by_net.get(failing_net, [])
@@ -2274,8 +2277,8 @@ def suggest_placement_fixes_for_congestion(
                     "failing_net": failing_net,
                     "blocking_net": blocking_net,
                     "evidence_weight": weight,
-                    "near_footprint_on_failing_net": {"ref": f_ref, "x_mm": round(fx, 3), "y_mm": round(fy, 3)},
-                    "candidate_to_move": {"ref": b_ref, "x_mm": round(bx, 3), "y_mm": round(by, 3)},
+                    "near_footprint_on_failing_net": {"ref": f_ref, **board_frame.row_positions((fx, fy), framed["origin_mm"])},
+                    "candidate_to_move": {"ref": b_ref, **board_frame.row_positions((bx, by), framed["origin_mm"])},
                     "distance_mm": round(dist, 3),
                     "reason": (
                         f"KiCadRoutingTools' real search reported net '{blocking_net}' as a frontier "
@@ -2298,6 +2301,7 @@ def suggest_placement_fixes_for_congestion(
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
+        **framed,
         **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": {"count": len(unplaced), "named": unplaced[:10]}}} if left or unplaced else {}),
         **told,
         "note": (
@@ -3143,10 +3147,9 @@ def build(mcp: MCPServer) -> list[str]:
             )
 
         if backend == "kicad_routing_tools":
-            try:
-                layer_count = len(board.copper_layers) or 2
-            except Exception:  # noqa: BLE001 - only used to pick a fab profile config
-                layer_count = 2
+            layer_count = len(raw_geometry.copper_stack(board._sexp))  # an unreadable table was refused above
+            if not layer_count:
+                return _incomplete("the board has no layer table, so its number of copper layers is not known: nothing was routed")
             if escalation == "fab":
                 # Same validation as the post-route grade (_krt_manufacturability), before any attempt.
                 from boardproof.manufacturing_profiles.registry import get_design_rules  # noqa: PLC0415
@@ -3415,7 +3418,8 @@ def build(mcp: MCPServer) -> list[str]:
         times, and the real board distance to the nearest footprint on each
         of the two nets involved. Diagnostic only -- never moves anything
         itself; apply a suggestion via place_footprints and re-verify with
-        pcb_check_collisions.
+        pcb_check_collisions. Each footprint has at_page_mm and at_local_mm, the [x, y] that
+        place_footprints takes; at_local_mm is null where the origin is not exactly known (origin_problem).
         """
         log_file = Path(krt_log_path)
         if not log_file.is_file():
@@ -3435,7 +3439,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Diagnose PLACEMENT congestion from a real KiCadRoutingTools route log: parses its "
             "'Blocking obstacles' evidence and correlates blocking nets with real footprint "
             "positions on the board, producing specific, evidence-cited footprint-move "
-            "suggestions (which ref, how far, why) -- does NOT modify the board."
+            "suggestions (which ref, how far, why) -- does NOT modify the board. Each footprint has at_page_mm "
+            "and at_local_mm (what place_footprints takes as x, y; null when the origin is not exactly known)."
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )
@@ -3982,7 +3987,8 @@ def build(mcp: MCPServer) -> list[str]:
             "items_count come first; items is cut to the first 50 unless detail=true (items_truncated says so). Zones "
             "are not read. An unreadable board or window returns status error, never an empty list. Coordinates are the "
             "file's own page coordinates in mm as the raw tokens store them; subtract the origin_mm the result carries "
-            "(frame: page) to get add_traces' board-local frame (add_traces writes page = local + origin_mm)."
+            "(frame: page) to get add_traces' board-local frame (add_traces writes page = local + origin_mm); where it is null, "
+            "origin_problem says why and there is nothing to subtract."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

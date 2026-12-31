@@ -1228,13 +1228,13 @@ def test_kicad10_confirm_leaves_one_net_form_and_no_net_table(pcb: Path, tmp_pat
 
 def test_outline_bbox_reads_a_gr_curve_written_with_pts():
     # KiCad writes a Bezier edge as (gr_curve (pts (xy ..) x4)); it raised TypeError (issue 185).
-    # The control points bound the curve, so their box is a safe superset of the outline.
+    # The box is the curve's own extent, not that of its control points (ticket 876: the shared outline reader).
     from kicad_tools.sexp import parse_sexp
 
     root = parse_sexp(
         '(kicad_pcb (gr_curve (pts (xy 0 0) (xy 10 -5) (xy 20 5) (xy 30 0)) (layer "Edge.Cuts")))'
     )
-    assert si._outline_bbox(root) == (0.0, -5.0, 30.0, 5.0)
+    assert si._outline_bbox(root) == pytest.approx((0.0, -1.443375673, 30.0, 1.443375673), abs=1e-9)
 
 
 def test_the_default_exporter_builds_the_netlist_and_raw_readers_inside_the_timeout(tmp_path, monkeypatch):
@@ -1279,8 +1279,6 @@ def test_the_default_exporter_builds_the_netlist_and_raw_readers_inside_the_time
             "(start 7.0710678 -7.0710678) (mid -7.0710678 7.0710678) (end -7.0710678 -7.0710678)",
             (-10.0, -7.0710678, 10.0, 10.0),
         ),
-        # collinear (degenerate) arc falls back to its points
-        ("(start 0 0) (mid 5 0) (end 10 0)", (0.0, 0.0, 10.0, 0.0)),
     ],
 )
 def test_outline_bbox_includes_arc_axis_extremes(arc: str, box: tuple) -> None:
@@ -1288,3 +1286,16 @@ def test_outline_bbox_includes_arc_axis_extremes(arc: str, box: tuple) -> None:
 
     root = parse_sexp(f'(kicad_pcb (gr_arc {arc} (layer "Edge.Cuts")))')
     assert si._outline_bbox(root) == pytest.approx(box, abs=1e-6)
+
+
+@pytest.mark.parametrize("item", [
+    '(gr_arc (start 0 0) (mid 5 0) (end 10 0) (layer "Edge.Cuts"))',  # collinear: KiCad cannot read it
+    '(gr_curve (start -40 5) (end 3 3) (layer "Edge.Cuts"))',  # no (pts): not measured
+    '(gr_text "x" (at 1 1) (layer "Edge.Cuts"))',
+])
+def test_an_edge_item_the_outline_reader_cannot_measure_is_named(item: str) -> None:
+    from boardproof.board_view import view_of_text
+
+    box, problems = si._staging_outline(view_of_text(f"(kicad_pcb {item})"))
+    assert box is None
+    assert len(problems) == 1

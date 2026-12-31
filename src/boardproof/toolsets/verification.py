@@ -59,7 +59,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictType
 
-from boardproof import board_rules, dru, rule_files, write_layer
+from boardproof import board_frame, board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, list_answer, passive_distance, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
@@ -862,10 +862,12 @@ def build(mcp: MCPServer) -> list[str]:
             found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
         )
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
+        located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:
             out = {
                 "status": "complete",
+                **located,
                 **found,
                 "violation_count": len(violations),
                 **_bounded_findings(violations, "violations", full),
@@ -1088,10 +1090,12 @@ def build(mcp: MCPServer) -> list[str]:
         )
         silk = {"silk_overlaps": _silk_overlaps(path), "silk_edge": _silk_edge(path),
                 "copper_edge": copper_edge.find_copper_outside_edge(path)}
+        located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:
             return _edge_verdict(doubt, {
                 "status": "complete",
+                **located,
                 "collision_count": len(collisions),
                 **_bounded_findings(collisions, "collisions", full),
                 "rule_dependent_count": len(dependent),
@@ -1119,6 +1123,9 @@ def build(mcp: MCPServer) -> list[str]:
         """Check a batch of proposed footprint placements for collisions before committing them.
 
         `placements` maps reference designator to [x_mm, y_mm, rotation_deg].
+        x_mm/y_mm are board-local, the frame of place_footprints (page minus its origin_mm), and so is
+        each `location` answered where `origin_mm` is not null (see `frame`); the `at_local_mm` of copilot_get_board_state
+        is in this frame.
         A reference that several footprints share is refused (`ambiguous_reference`,
         `which` lists them), and so is one the board does not have
         (`unknown_reference`); nothing is checked then. In a collision with such a
@@ -1191,6 +1198,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         return _edge_verdict(doubt, {
             "status": "complete",
+            **board_frame.fields(board._sexp, board_frame.LOCATION),
             **found,
             "collision_count": len(collisions),
             "collisions": [_with_which(c) for c in collisions],

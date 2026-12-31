@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
 
-from boardproof import write_layer
+from boardproof import board_frame, raw_geometry, write_layer
 from boardproof.ipc import connection as ipc_connection
 from boardproof.ipc.connection import IpcConnection, IpcUnavailableError
 
@@ -280,6 +280,8 @@ class IpcBackend:
             "sections": sorted(sections),
             "board": {"name": getattr(board, "name", None), "path": None},
         }
+        if "footprints" in sections:
+            result.update(board_frame.fields(None, board_frame.PAGE))
         try:
             footprints = list(board.get_footprints())
             if "counts" in sections:
@@ -773,7 +775,7 @@ def ambiguous_targets(references: Iterable[str], rows: Sequence[dict]) -> dict |
         "code": "ambiguous_reference",
         "reason": "; ".join(why) + ": nothing was moved",
         "which": [
-            {"reference": r["reference"], "copies": refs[r["reference"]], "uuid": r["uuid"], "at_page_mm": [r["x_mm"], r["y_mm"]]}
+            {"reference": r["reference"], "copies": refs[r["reference"]], "uuid": r["uuid"], "at_page_mm": r["at_page_mm"]}
             for r in rows if r["reference"] in shared or r["uuid"] in twice
         ],
     }
@@ -789,7 +791,7 @@ def _ipc_footprint_row(fp: Any) -> dict:
     return {
         "reference": _field_text(getattr(fp, "reference_field", None)),
         "value": _field_text(getattr(fp, "value_field", None)),
-        **_ipc_position(getattr(fp, "position", None)),
+        **board_frame.row_positions(tuple(_ipc_position(getattr(fp, "position", None)).values()), None),
         "rotation_degrees": getattr(getattr(fp, "orientation", None), "degrees", None),
         "layer": _layer_name(getattr(fp, "layer", None)),
         "locked": getattr(fp, "locked", None),
@@ -920,7 +922,12 @@ class FileBackend:
                     "nets": board.net_count,
                 }
             if "footprints" in sections:
-                rows = [_file_footprint_row(fp) for fp in board.footprints]
+                framed = board_frame.fields(board._sexp, board_frame.PAGE)
+                result.update(framed)
+                rows, unread = _file_footprint_rows(board, framed["origin_mm"])
+                if unread:
+                    result["status"] = "incomplete"
+                    result["reason"] = f"{len(unread)} footprint position(s) are not known: " + "; ".join(unread[:5])
                 rows.sort(key=lambda r: (r.get("reference") or "~", r.get("uuid") or ""))
                 result["footprints"] = paginate(rows, limit, offset)
             if "nets" in sections:
@@ -934,10 +941,19 @@ class FileBackend:
                 nets.sort(key=lambda r: str(r.get("name") or ""))
                 result["nets"] = paginate(nets, limit, offset)
             if "stackup" in sections:
+                try:
+                    count = len(raw_geometry.copper_stack(board._sexp))
+                    unknown = None if count else "the board has no layer table"
+                except raw_geometry.RawGeometryError as exc:
+                    count, unknown = 0, str(exc)
                 result["stackup"] = {
-                    "copper_layer_count": len(list(board.copper_layers)),
+                    "copper_layer_count": count or None,
                     "enabled_layers": [str(layer) for layer in board.layers],
                 }
+                if unknown:
+                    result["status"] = "incomplete"
+                    why = f"the number of copper layers is not known: {unknown}"
+                    result["reason"] = f"{result['reason']}; {why}" if "reason" in result else why
         except Exception as exc:  # noqa: BLE001 - evidence-gated return
             return {
                 "status": "partial",
@@ -1054,13 +1070,26 @@ def _xy(position: Any) -> tuple[float | None, float | None]:
     return (float(x) if x is not None else None, float(y) if y is not None else None)
 
 
-def _file_footprint_row(fp: Any) -> dict:
-    x_mm, y_mm = _xy(getattr(fp, "position", None))
+def _file_footprint_rows(board: Any, origin: list[float] | None) -> tuple[list[dict], list[str]]:
+    """``(rows, problems)``: one row per footprint, its position the page position of the raw ``(at)`` (the model's own is
+    relative to the outline's origin); a position that cannot be read is null and named."""
+    nodes = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
+    rows, problems = [], []
+    for fp, node in zip(board.footprints, nodes, strict=True):
+        try:
+            at: tuple = raw_geometry.at_of(node, f"footprint {raw_geometry.reference_of(node) or '?'}")[:2]
+        except raw_geometry.RawGeometryError as exc:
+            at = (None, None)
+            problems.append(str(exc))
+        rows.append(_file_footprint_row(fp, at, origin))
+    return rows, problems
+
+
+def _file_footprint_row(fp: Any, at: tuple, origin: list[float] | None) -> dict:
     return {
         "reference": getattr(fp, "reference", None),
         "value": getattr(fp, "value", None),
-        "x_mm": x_mm,
-        "y_mm": y_mm,
+        **board_frame.row_positions(at, origin),
         "rotation_degrees": getattr(fp, "rotation", None),
         "layer": getattr(fp, "layer", None),
         "locked": getattr(fp, "locked", None),

@@ -834,14 +834,14 @@ def test_live_move_read_back_on_second_connection_and_undo() -> None:
     writer = connection.IpcConnection(client_name="t287-writer")
     reader = connection.IpcConnection(client_name="t287-reader")
     first = adapter.IpcBackend(writer).board_state(include=["footprints"])["footprints"]["items"][0]
-    ref, x, y = first["reference"], first["x_mm"], first["y_mm"]
+    ref, (x, y) = first["reference"], first["at_page_mm"]
     moved = adapter.IpcBackend(writer).apply_footprint_moves(
         [{"reference": ref, "x_mm": x + 5, "y_mm": y}], message="t287 live move"
     )
     assert moved["status"] == "applied"
-    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (round(x + 5, 6), y)
+    assert _fp(reader, ref)["at_page_mm"] == [round(x + 5, 6), y]
     writer.kicad().run_action("common.Interactive.undo")
-    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (x, y)
+    assert _fp(reader, ref)["at_page_mm"] == [x, y]
 
 
 @pytest.mark.skipif("pcb" not in _LIVE, reason=_NO_LIVE.format(kind="pcb"))
