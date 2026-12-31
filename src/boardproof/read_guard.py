@@ -6,7 +6,10 @@ that no longer holds what it held when the call first read it, or when the call 
 unless the call itself put the new bytes there.
 
 Two rules hold for every move onto an existing KiCad file, changed or not (issue 880, ``unowned``): a call of a
-read-only tool replaces only a file it created, and no call replaces a file it never read.
+read-only tool replaces only a file it created, and no call replaces a file it never read. "Never read" means: **the
+tool's code never opened it**. What the central code opens adds nothing to the record (``unrecorded``): the server's
+wrappers around a tool and every save entry point of the write layer. What a tool's own code opens counts, also when it
+only copies or hashes the project.
 
 The reads are taken from Python's ``open`` audit event and not from the readers, so that every one counts: the
 write layer's, ``kicad_tools``' own, a raw ``read_bytes``, a digest. Not judged by what changed is a file the call itself created (a scratch copy, which kicad-cli or a
@@ -35,6 +38,7 @@ _OWN = "created by this call"
 # real path -> sha256 of what this call read or wrote there (None: it could not be read), or _OWN
 _record: ContextVar[dict[str, str | None] | None] = ContextVar("boardproof_read_guard", default=None)
 _read_only: ContextVar[bool] = ContextVar("boardproof_read_guard_read_only", default=False)
+_central: ContextVar[bool] = ContextVar("boardproof_read_guard_central", default=False)  # set: a read adds nothing
 
 
 def _key(path: str | os.PathLike) -> str:
@@ -43,14 +47,14 @@ def _key(path: str | os.PathLike) -> str:
 
 @contextlib.contextmanager
 def unrecorded() -> Iterator[None]:
-    """For reads that are not the call's own: those of the guard itself, and those the server makes around a tool (the
-    notice for a change from outside, the look before a tool starts, the digest of ``read_from``). Counted, they would let
-    a tool replace a file it never read."""
-    token = _record.set(None)
+    """Central code, not the tool's: a file opened here for reading adds nothing to the record; the two rules and the
+    changed-meanwhile check go on. For the guard's own digests, what the server reads around a tool and the save entry
+    points of the write layer. Counted, these reads would let a tool replace a file it never read."""
+    token = _central.set(True)
     try:
         yield
     finally:
-        _record.reset(token)
+        _central.reset(token)
 
 
 def _digest(path: str) -> str | None:
@@ -80,7 +84,7 @@ def _on_audit(event: str, args: tuple) -> None:
     if not os.path.lexists(path):
         if not reading:
             record[_key(path)] = _OWN
-    elif reading and os.path.isfile(path) and (key := _key(path)) not in record:
+    elif reading and not _central.get() and os.path.isfile(path) and (key := _key(path)) not in record:
         record[key] = _digest(key)
 
 

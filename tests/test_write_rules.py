@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 from mcp import Client
 
 from boardproof import outside_changes, read_guard, write_layer
@@ -263,3 +264,119 @@ def test_no_new_place_starts_a_thread_unlooked_at():
                     key = file.relative_to(src).as_posix()
                     found[key] = found.get(key, 0) + 1
     assert found == THREAD_STARTS
+
+
+# What the write layer and the server open is no read of the tool's (design A, issue 880).
+
+
+def _sheet_with_child(tmp_path: Path) -> tuple[Path, Path]:
+    """A root sheet referencing ``a.kicad_sch``, made by the tools."""
+    from tests.test_lost_work import _two_sheets
+
+    return _two_sheets(tmp_path)
+
+
+def _other_text(child: Path) -> None:
+    from tests.test_lost_work import _add_text
+
+    contextvars.Context().run(_add_text, child, "otherone")
+
+
+def _parent_then_blind_child(root: Path, child: Path) -> None:
+    stale = contextvars.Context().run(write_layer.load, child)  # read by someone else: the call itself never opens it
+    tree = write_layer.load(root)
+    _other_text(child)
+    write_layer.save(tree, root)  # its load check opens the child
+    write_layer.save(stale, child)
+
+
+def test_the_load_check_of_a_parent_is_no_read_of_the_sub_sheet_in_a_script(tmp_path):
+    root, child = _sheet_with_child(tmp_path)
+    with write_layer.guarded(root), pytest.raises(write_layer.UnownedFileError):
+        _parent_then_blind_child(root, child)
+    assert "otherone" in child.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_the_load_check_of_a_parent_is_no_read_of_the_sub_sheet_in_a_tool(tmp_path):
+    root, child = _sheet_with_child(tmp_path)
+
+    def saves_both(sch_path: str) -> dict:
+        _parent_then_blind_child(Path(sch_path), child)
+        return {"status": "ok"}
+
+    answer = await _answer(saves_both, root, read_only=False, argument="sch_path")
+    assert "replace_not_allowed" in answer, answer
+    assert "otherone" in child.read_text(encoding="utf-8")
+
+
+def test_put_in_place_refuses_a_file_the_call_never_opened(project):
+    data = project.read_bytes()  # before the guard
+    with read_guard.guarding(), pytest.raises(write_layer.UnownedFileError):
+        write_layer.put_in_place(project, lambda temp: temp.write_bytes(data), expect=data)
+    assert project.read_bytes() == data
+
+
+def _samples(folder: Path, tree) -> dict:
+    """One call of every save entry point, each onto a file that is not there yet."""
+    fixtures = Path(__file__).parent / "fixtures"
+    data = b"(fp_lib_table)\n"
+    library = SExp.list("kicad_symbol_lib", SExp.list("version", write_layer.number(20241209)),
+                        SExp.list("generator", write_layer.string("boardproof")))
+
+    def commit_directory() -> None:
+        (folder / "revision.tmp").mkdir()
+        write_layer.commit_directory(folder / "revision.tmp", folder / "revision")
+
+    def replace_file() -> None:
+        (folder / "moved.tmp").write_text("{}", encoding="utf-8")
+        write_layer.replace_file(folder / "moved.tmp", folder / "moved.kicad_pro")
+
+    return {
+        "save": lambda: write_layer.save(tree, folder / "saved.kicad_sch"),
+        "save_pcb": lambda: write_layer.save_pcb(write_layer.load_pcb(fixtures / "simple_led.kicad_pcb"), folder / "b.kicad_pcb"),
+        "save_project": lambda: write_layer.save_project({}, folder / "new.kicad_pro"),
+        "save_bytes": lambda: write_layer.save_bytes(data, folder / "fp-lib-table", verify=lambda temp: None),
+        "put_in_place": lambda: write_layer.put_in_place(folder / "put.kicad_pro", lambda temp: temp.write_bytes(b"{}"), expect=None),
+        "restore": lambda: write_layer.restore(b"{}", folder / "back.kicad_pro"),
+        "replace_file": replace_file,
+        "rewritten": lambda: write_layer.rewritten(library, "compare.kicad_sym"),
+        "commit_directory": commit_directory,
+    }
+
+
+def test_no_save_entry_point_adds_a_read(tmp_path, project, monkeypatch):
+    """A read planted inside each one, where the layer asks before it writes, leaves the record as it was. A new entry
+    point has no sample here and turns this red."""
+    tree = write_layer.load(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch")
+    samples = _samples(tmp_path, tree)
+    assert sorted(samples) == sorted(write_layer.SAVE_ENTRY_POINTS)
+    planted = []
+    def reading(real):
+        def check(*paths) -> None:
+            planted.append(project.read_bytes())
+            real(*paths)
+
+        return check
+
+    for check in ("check_writable", "check_not_linked"):  # every entry point asks one of them
+        monkeypatch.setattr(write_layer, check, reading(getattr(write_layer, check)))
+    for name, call in samples.items():
+        with read_guard.guarding():
+            planted.clear()
+            call()
+            assert planted, f"{name}: the planted read did not run"
+            assert read_guard.unowned(project) == "never_read", name
+
+
+def test_every_function_of_the_write_layer_that_moves_a_file_is_a_save_entry_point():
+    """By the syntax tree: a public function that calls ``_commit``, ``_ready_to_replace``, ``os.replace``, ``os.rename``
+    or an entry point is one. A call built to get past the scan is not seen."""
+    tree = ast.parse(Path(write_layer.__file__).read_text(encoding="utf-8"))
+    moves = {"_commit", "_ready_to_replace", "os.replace", "os.rename", *write_layer.SAVE_ENTRY_POINTS}
+    movers = set()
+    for function in [n for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")]:
+        called = {ast.unparse(n.func) for n in ast.walk(function) if isinstance(n, ast.Call)}
+        if called & moves:
+            movers.add(function.name)
+    assert movers == set(write_layer.SAVE_ENTRY_POINTS)

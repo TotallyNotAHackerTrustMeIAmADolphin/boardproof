@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import contextvars
 import errno
+import functools
 import hashlib
 import json
 import math
@@ -226,6 +227,22 @@ _UNOWNED = {
     "read_only_call": "this tool call says it is read-only and did not create the file",
     "never_read": "this call never read the file, so it cannot know what it would write over",
 }
+
+
+SAVE_ENTRY_POINTS: list[str] = []  # filled by ``_save_entry``; tests/test_write_rules.py runs every one
+
+
+def _save_entry(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Mark a function that puts a file in place: what it opens on the way (the load check of the sub-sheets, a
+    ``verify``, the copy to put back) is no read of the tool's and adds nothing to ``read_guard``'s record (issue 880)."""
+    SAVE_ENTRY_POINTS.append(function.__name__)
+
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with read_guard.unrecorded():
+            return function(*args, **kwargs)
+
+    return wrapper
 
 
 class UnownedFileError(WriteLayerError):
@@ -477,7 +494,8 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
 def guarded(*paths: str | Path) -> Iterator[None]:
     """For a script that uses the write layer: the write lock (``path_lock``) of each of ``paths`` together with the
     guard of a tool call. Load and save inside it: a save then refuses a file changed since the load
-    (``file_changed_meanwhile``) and one that was never read inside it (``replace_not_allowed``). The lock holds other
+    (``file_changed_meanwhile``) and one of a file the script never opened inside it (``replace_not_allowed``; what a
+    save itself opens does not count). The lock holds other
     threads of this process only; other programs are caught by the guard and by KiCad's lock files."""
     with read_guard.guarding(), path_lock(paths):
         yield
@@ -488,6 +506,7 @@ def is_sharing_denial(exc: BaseException) -> bool:
     return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _SHARING_DENIED
 
 
+@_save_entry
 def replace_file(temp: str | Path, path: str | Path) -> None:
     """``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
     outlasts the budget raises ``WriteLayerError("file_busy")``: ``path`` is untouched. A read-only
@@ -1004,6 +1023,7 @@ def _upgrade(kind: str, target: Path, shown: Path, *, rewrite: bool = False) -> 
         _remember_load_ok(memo_key)
 
 
+@_save_entry
 def rewritten(root: SExp, name: str) -> SExp:
     """The symbol library ``root`` as this kicad-cli writes it, from a scratch file called ``name``. The one ``sym
     upgrade`` is also the parse check ``save`` would make of the same bytes, and fails with the same errors."""
@@ -1119,6 +1139,7 @@ def _write_temp(text: str, path: Path) -> Path:
     return temp
 
 
+@_save_entry
 def save(
     root: SExp, path: str | Path, *, verify: Callable[[Path], None] | None = None, legacy_board_layout: bool = False,
     sub_sheets: bool = True,
@@ -1247,6 +1268,7 @@ def _commit(temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[
     return path
 
 
+@_save_entry
 def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None] | None = None) -> Path:
     """Save a ``.kicad_pro`` (JSON) the way ``kicad_tools.core.project_file.save_project``
     formats it (``json.dumps(data, indent=2)``), then ``verify`` and ``os.replace``. Replaces
@@ -1295,6 +1317,7 @@ def same_bytes(temp: Path, data: bytes) -> None:
         raise WriteLayerError("write_not_verified", f"check restore_bytes: {temp.name} does not hold the original bytes")
 
 
+@_save_entry
 def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None]) -> Path:
     """Save ``data`` to ``path`` exactly as given (no newline or encoding translation): write a
     temporary sibling, call ``verify(temporary_path)`` (it raises to refuse), then
@@ -1388,6 +1411,7 @@ def replaced_note(copies: dict[Path, Path]) -> dict[str, Any]:
                     "to use one). The copies stay until you delete them"}
 
 
+@_save_entry
 def put_in_place(path: str | Path, write: Callable[[Path], Any], *, expect: bytes | None) -> None:
     """For a file that a generator or another program makes: ``write(temporary sibling of path)``, then move it onto
     ``path``, only if ``path`` still holds ``expect`` (None: still is not there). Else ``FileChangedError``."""
@@ -1410,6 +1434,7 @@ def put_in_place(path: str | Path, write: Callable[[Path], Any], *, expect: byte
     _commit(temp, path, lambda: None, unchanged)
 
 
+@_save_entry
 def restore(data: bytes | None, path: str | Path) -> None:
     """Give ``path`` back what the running call found there: ``data``, byte for byte, or nothing (None: the call made the
     file, so it is removed). Refused as any write when the file is linked, locked, read-only or was changed by another
@@ -1434,6 +1459,7 @@ def restore(data: bytes | None, path: str | Path) -> None:
     _commit(temp, path, lambda: None, lambda t: same_bytes(t, data))
 
 
+@_save_entry
 def save_pcb(board: Any, path: str | Path, *, verify: Callable[[Path], None] | None = None) -> Path:
     """Save a ``kicad_tools`` ``PCB`` (its ``_sexp`` tree, the one ``PCB.save`` writes) or a
     ``kicad_pcb`` root through ``save``. Replaces ``board.save(path)``."""
@@ -1451,6 +1477,7 @@ COMMIT_RETRY_BUDGET_S = 3.0
 _SHARING_DENIED = (5, 32)  # ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
 
 
+@_save_entry
 def commit_directory(temp_dir: str | Path, target: str | Path) -> Path:
     """Move a verified temporary revision directory onto ``target`` (which must not exist).
     On Windows a transient sharing denial is retried with backoff for up to
