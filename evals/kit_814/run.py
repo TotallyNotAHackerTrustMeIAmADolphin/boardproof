@@ -1,4 +1,4 @@
-"""One run of issue 814: python3 evals/kit_814/run.py --group A|B --n 1..4 [--trial]
+"""One run of issue 814: python3 evals/kit_814/run.py --group B --n 1..4 [--trial]
 
 Group A has KiCad, kicad-cli and Python; group B has all of Boardproof as a user has it (the plugin with its
 skills, the server with the toolsets it starts with, every toolset loadable). As `kit_795_r2/run.py` of
@@ -7,6 +7,11 @@ there is no key branch and no build step); --trial runs the real prompt and does
 agent about its surroundings instead); the finished project is judged here by check.py; what is published
 holds figures, the agent's words and the scripts it wrote, and no file of the project; the agent's project is
 moved out of its sight afterwards, so that a second trial in the same container does not find it.
+
+Round 2 (issue 814, the manager's order of 2026-12-31): group B alone, with a newer server, against the cost of
+the eight counted runs. So that the server is what differs, what those runs took as they found it is pinned here:
+the Claude Code and KiCad versions, the Python packages of the server (constraints.txt) and the start project.
+The whole skills folder is compared with the server commit, and the digest also holds each call's sizes.
 """
 
 from __future__ import annotations
@@ -29,10 +34,14 @@ KIT = Path(__file__).resolve().parent
 REPO = KIT.parent.parent
 # THE ONE PLACE of the server commit: what group B gets, and what reads the board for check.py for both groups.
 # The manager names it before the counted runs.
-SERVER_COMMIT = "11c88557b0cf4907d4b20434148153058d838626"  # the full id: it is fetched by it
+SERVER_COMMIT = "589b1f199964ca82e3fab11d3a36c5f7206114b4"  # the full id: it is fetched by it
 BASE = Path("/srv/kit814")  # the agent's side
 PRIVATE = Path("/tmp/kit814")  # given project, transcript, results: /tmp is empty for the agent
 DEMOS = "/usr/share/kicad/demos"
+# as the eight counted runs found them
+CLAUDE_VERSION = "2.1.358"
+KICAD_VERSION = "10.0.9"
+GIVEN_SHA256 = "cd3b65f72f47b30882674d36126b881f16e2a4e9e1f2e47f2a4880724cc0daab"
 MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 LIMIT_S = 1800  # set by the manager (issue 814): for a run that hangs, not to measure speed
@@ -74,8 +83,37 @@ def export_server(into: Path) -> None:
 
 def venv_with_server(src: Path, venv: Path) -> Path:
     run(sys.executable, "-m", "venv", venv)
-    run(venv / "bin" / "pip", "install", "-q", f"{src}[krt,copilot]")
+    run(venv / "bin" / "pip", "install", "-q", "-c", KIT / "constraints.txt", f"{src}[krt,copilot]")
     return venv / "bin" / "python"
+
+
+def version_of(*command) -> str:
+    return run(*command, capture_output=True, text=True).stdout.split()[0]
+
+
+def pinned_claude(into: Path) -> str:
+    """The `claude` of CLAUDE_VERSION: the installed one, or that release from the npm registry put into `into`."""
+    found = shutil.which("claude")
+    if found and version_of(found, "--version") == CLAUDE_VERSION:
+        return found
+    run("npm", "install", "--silent", "--prefix", into, f"@anthropic-ai/claude-code@{CLAUDE_VERSION}")
+    installed = str(into / "node_modules" / ".bin" / "claude")
+    if version_of(installed, "--version") != CLAUDE_VERSION:
+        sys.exit(f"kit: Claude Code {CLAUDE_VERSION} cannot be had")
+    return installed
+
+
+def checked_skills(plugin: Path) -> int:
+    """Every file of the server commit's skill folders, and no other, is in the plugin; returns how many."""
+    listed = run("git", "-C", REPO, "ls-tree", "-r", SERVER_COMMIT, "--", ".claude/skills", capture_output=True,
+                 text=True).stdout
+    wanted = {line.split("\t", 1)[1]: line.split()[2] for line in listed.splitlines()}
+    there = {str(p.relative_to(plugin)): run("git", "hash-object", p, capture_output=True, text=True).stdout.strip()
+             for p in (plugin / ".claude" / "skills").rglob("*") if p.is_file()}
+    if not wanted or there != wanted:
+        differ = sorted(name for name in set(wanted) | set(there) if wanted.get(name) != there.get(name))
+        sys.exit(f"kit: the plugin's skills are not those of {SERVER_COMMIT[:8]}: {differ[:5]}")
+    return len(wanted)
 
 
 def install(env_dir: Path, src: Path, group: str) -> list[str]:
@@ -93,7 +131,8 @@ def install(env_dir: Path, src: Path, group: str) -> list[str]:
 
 
 def agent_env(run_dir: Path, claude: str) -> dict:
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin:" + str(Path(claude).parent),
+    node = shutil.which("node")  # an installed release needs it beside its own folder
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin:" + ":".join(dict.fromkeys(str(Path(p).parent) for p in (claude, node) if p)),
            "HOME": str(run_dir / "home"), "CLAUDE_CONFIG_DIR": str(run_dir / "config"), "LANG": "C.UTF-8"}
     env |= {name: os.environ[name] for name in PASSED_ON if name in os.environ}
     bundles = {os.environ[name] for name in CA_VARS if name in os.environ}
@@ -158,6 +197,17 @@ def answered(body: str, is_error) -> tuple[str, str]:
     return state, (why.strip().splitlines() or [""])[0][:200]
 
 
+def server_status(body: str) -> str:
+    """The `status` word of a tool's JSON answer, whatever it is; "" for an answer that states none."""
+    try:
+        got = json.loads(body)
+        got = got.get("result", got) if set(got) == {"result"} else got
+        word = got.get("status")
+    except (ValueError, TypeError, AttributeError):
+        return ""
+    return word[:40] if isinstance(word, str) else ""
+
+
 def digest(transcript: Path, out: Path) -> dict:
     """digest.jsonl (the agent's words, one line per tool call), scripts.txt (every command it ran and script it
     wrote, in order), figures. Whether a script wrote a KiCad file as text is not guessed: a reader decides."""
@@ -184,7 +234,8 @@ def digest(transcript: Path, out: Path) -> dict:
                 lines.append({"said": block["text"]})
             elif block.get("type") == "tool_use":
                 name, given = block["name"], block.get("input") or {}
-                calls[block["id"]] = line = {"tool": name, "status": "no result"}
+                asked = len(json.dumps(given, ensure_ascii=False))
+                calls[block["id"]] = line = {"tool": name, "status": "no result", "asked_chars": asked}
                 lines.append(line)
                 if found := ELSEWHERE.search(json.dumps(given)):
                     got["flagged"].append(f"{name}: {found[0]}")
@@ -204,7 +255,14 @@ def digest(transcript: Path, out: Path) -> dict:
                 line = calls[block["tool_use_id"]]
                 body = block.get("content")
                 if isinstance(body, list):
+                    images = [len((b.get("source") or {}).get("data", "")) for b in body
+                              if isinstance(b, dict) and b.get("type") == "image"]
+                    if images:
+                        line["answer_images"], line["answer_image_chars"] = len(images), sum(images)
                     body = " ".join(b.get("text", "") for b in body if isinstance(b, dict))
+                line["answer_chars"] = len(str(body))
+                if said := server_status(str(body)):
+                    line["answer_status"] = said
                 line["status"], why = answered(str(body), block.get("is_error"))
                 if why:
                     line["error"] = why
@@ -226,7 +284,7 @@ def fingerprint(folder: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--group", choices="AB", required=True)
+    parser.add_argument("--group", choices="B", required=True)
     parser.add_argument("--n", type=int, choices=range(1, 5), required=True)
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--probe", action="store_true", help="a trial that asks the agent what it can see")
@@ -259,13 +317,21 @@ def main() -> int:
     for table in ("sym-lib-table", "fp-lib-table"):
         shutil.copy(Path("/usr/share/kicad/template") / table, run_dir / "home/.config/kicad/10.0" / table)
 
+    kicad = version_of("kicad-cli", "version")
+    if kicad != KICAD_VERSION:
+        sys.exit(f"kit: KiCad is {kicad}, the counted runs had {KICAD_VERSION}: the run has not happened")
     export_server(private / "src")
     python = venv_with_server(private / "src", private / "venv")
     shutil.copytree(Path(DEMOS) / "pic_programmer", given, ignore=shutil.ignore_patterns("*.kicad_prl"))
+    if fingerprint(given) != GIVEN_SHA256:
+        sys.exit("kit: the demo project is not the one of the counted runs: the run has not happened")
     shutil.copytree(given, run_dir / "work" / "project")
     server_args = install(run_dir / "env", private / "src", args.group)
 
-    claude = shutil.which("claude")
+    skill_files = checked_skills(run_dir / "env" / "plugin")
+    packages = run(run_dir / "env" / "venv" / "bin" / "python", "-m", "pip", "freeze", capture_output=True,
+                   text=True).stdout.splitlines()
+    claude = pinned_claude(BASE / "claude-cli")
     env = agent_env(run_dir, claude)
     lookup = subprocess.run(["env", "-i", *(f"{k}={v}" for k, v in env.items()), str(python), "-c",
                              f"import httpx; httpx.get('{LOOKUP}', timeout=30)"], capture_output=True)
@@ -273,7 +339,9 @@ def main() -> int:
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture_output=True, text=True)
     meta = {"group": args.group, "n": args.n, "trial": trial, "probe": args.probe, "kit_commit": head.stdout.strip(),
             "server_commit": SERVER_COMMIT, "model": MODEL, "limit_s": LIMIT_S, "effort": EFFORT, "given_sha256": fingerprint(given),
-            "certificates_ok": lookup.returncode == 0,
+            "certificates_ok": lookup.returncode == 0, "claude_version": version_of(claude, "--version"),
+            "kicad_version": kicad, "skill_files": skill_files,
+            "packages": [p for p in packages if not p.startswith("boardproof ")],
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     (private / "prompt.txt").write_text(prompt, encoding="utf-8")
     (private / "started.json").write_text(json.dumps(meta), encoding="utf-8")
@@ -300,6 +368,8 @@ def finish(private: Path, run_dir: Path, meta: dict) -> int:
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     seen = digest(private / "transcript.jsonl", out / "digest.jsonl")
+    log = (private / "transcript.jsonl").read_bytes()  # stays on the machine; its size and hash show which it was
+    meta |= {"log_bytes": len(log), "log_sha256": hashlib.sha256(log).hexdigest()}
     final = run_dir / "work" / "project"
     if not meta["probe"]:
         if (final / "answer.json").is_file():

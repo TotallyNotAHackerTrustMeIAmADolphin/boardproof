@@ -111,3 +111,29 @@ nothing else failed. Recorded and not a failed check: warnings, parity notes, mo
   footprint and the BOM and DNP flags, track widths, and of a new footprint its own clearance or zone settings, its
   courtyard and its drawings (a courtyard taken away would silence that DRC error).
 - The judges see only the machine's findings, so a sentence about something the findings do not hold stays unmarked.
+
+## Round 2: group B again, with a newer server (branch `ticket-814-round2`)
+
+The manager's order of 2026-12-31: four runs with Boardproof, to see what the tickets 847, 849, 852, 853 and 854
+did to the cost. The request, the checker, the model, the effort, the tools, the time limit, the start project and
+the environment handed to the agent are those of the eight counted runs (kit `6e2edfa5`). Neither a router nor
+`KICAD_PYTHON_PATH` is added. What differs from `6e2edfa5`, all of it:
+
+1. `SERVER_COMMIT` (the server and its skills).
+2. Group B only (`--group B`).
+3. Pinned to what the counted runs found: Claude Code 2.1.358 (installed from npm into the run's container if
+   another is there), KiCad 10.0.9 and the start project (else the run is refused before the agent starts), and
+   the Python packages of the server (`constraints.txt`, the list of the old server's environment).
+4. Every file of the skill folders is compared with the server commit; a difference refuses the run.
+5. Recorded more: per call the size of question and answer (characters; images apart) and the answer's own
+   `status` word; in `meta.json` the versions, the packages, and the size and hash of the full log. The full log
+   stays in the run's container (`/tmp/kit814/<G><n>/transcript.jsonl`).
+6. `round2.py` applies the bar; `count.py` and `claims.py` are not used.
+
+**One run:** as under "One run" above, with group `B`, `source_revision` `ticket-814-round2`, the names of
+`key-round2.json` on `ticket-814-key`, and nothing else changed. Start the four together, as the counted runs were.
+
+**After the fourth run:** fetch the four run branches and `python3 evals/kit_814/round2.py <folder> x 4`.
+
+**The bar** (manager): the mean cost at least a quarter below group B of the counted runs (USD 1.5187, so at most
+USD 1.1390), and no failed check more than there (none). Four runs each: a difference of this size can be chance.

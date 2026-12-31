@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import count
+import round2
 from check import (
     BOARD,
     KICAD_SAVE,
@@ -189,6 +190,16 @@ def guard_cases():
     yield "a clean run beats a cheaper failed one", count.less_trouble(cut, failed) and not count.less_trouble(failed, clean)
     yield "a cost missing otherwise decides nothing", not count.less_trouble(unknown, clean) and not count.less_trouble(clean, unknown)
     yield "7 of 70", count.chance() == (7, 70)
+
+    def round_two(cost: float | None, mistakes: dict) -> object:
+        meta = {"group": "B", "trial": False, "checked": True, "cost_usd": cost, "calls": {"Bash": 1}}
+        meta |= dict.fromkeys(round2.SAME, "x")
+        return round2.bar([(meta | {"n": n}, {"mistakes": mistakes}) for n in range(1, 5)])["bar_held"]
+
+    yield "round 2: a quarter cheaper and clean", round_two(0.75 * round2.OLD_MEAN, {}) is True
+    yield "round 2: less than a quarter cheaper", round_two(0.76 * round2.OLD_MEAN, {}) is False
+    yield "round 2: cheaper with a failed check", round_two(0.1, {"drc": "x"}) is False
+    yield "round 2: no cost figure", round_two(None, {}) == "not decided: a run has no cost figure"
 
 
 def main() -> int:
