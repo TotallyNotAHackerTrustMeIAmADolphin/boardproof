@@ -82,7 +82,7 @@ def test_a_symbol_on_a_sub_sheet_is_reported_on_that_sheet(tools, tmp_path):
     raw_report = kicad_cli.run_erc(_copy(root, tmp_path))
     # the measured defect: kicad-cli files both mismatches under the root sheet path
     assert {e["path"]: sum(v["type"] == "lib_symbol_mismatch" for v in e["violations"]) for e in raw_report["sheets"]} == {"/": 2, "/Sub0/": 0}
-    out = tools["sch_run_erc"](str(root))
+    out = tools["sch_run_erc"](str(root), detail=True)
     mismatches = _mismatches(out)
     assert set(mismatches) == {"Symbol R1 [R]", "Symbol R2 [R]"}, mismatches
     assert mismatches["Symbol R1 [R]"]["sheet"] == "/" and "sheet_status" not in mismatches["Symbol R1 [R]"]
@@ -94,7 +94,7 @@ def test_a_symbol_on_a_sub_sheet_is_reported_on_that_sheet(tools, tmp_path):
 
 def test_a_sheet_file_used_twice_lists_the_uses_and_picks_none(tools, tmp_path):
     root, _sub = _project(tmp_path, tools, 2)
-    out = tools["sch_run_erc"](str(root))
+    out = tools["sch_run_erc"](str(root), detail=True)
     r2 = _mismatches(out)["Symbol R2 [R]"]
     assert r2["sheet_status"] == "ambiguous" and r2["sheet"] == "/" and "sheet_reported" not in r2
     assert r2["sheet_candidates"] == ["/Sub0/", "/Sub1/"]
@@ -108,7 +108,7 @@ def test_the_groups_use_the_corrected_sheet(tools, tmp_path, monkeypatch):
     seen = []
     real = verification._erc_grouping
     monkeypatch.setattr(verification, "_erc_grouping", lambda raw, listed, sheets=None: seen.append(sheets) or real(raw, listed, sheets))
-    out = tools["sch_run_erc"](str(root))
+    out = tools["sch_run_erc"](str(root), detail=True)
     assert out["grouping"]["status"] == "ok"
     sheets_in_groups = {s for g in out["groups"] for s in g["sheets"]}
     listed = {v["sheet"] for v in out["violations"]}
