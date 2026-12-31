@@ -195,7 +195,8 @@ def test_zones_that_share_a_uuid_are_compared_each_on_its_own(before: list, afte
 
 
 @pytest.mark.parametrize("emptied", [False, True], ids=["overtaken", "emptied"])
-def test_zones_that_cannot_be_told_apart_are_refused_when_one_may_have_lost_fill(tmp_path: Path, emptied: bool) -> None:
+def test_zones_that_cannot_be_told_apart_are_refused_when_one_may_have_lost_fill(tmp_path: Path, emptied: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sv, "shared_uuid_refusal_of", lambda *_a: None)  # the DRC here is a fake; KiCad's names the twins (issue 901)
     pcb = island_board(tmp_path, extra=(_pour("B.Cu", 2).replace("(clearance 0.5)", "(clearance 0.8)"),))
     proposal = sv.propose_stitching_vias(pcb, ["GND"], output_dir=tmp_path / "out")
     before = pcb.read_bytes()
