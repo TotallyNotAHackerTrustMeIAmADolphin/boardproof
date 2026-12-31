@@ -554,16 +554,16 @@ class DrawingContacts:
             return None
         try:
             if node.name == "via":
-                half = raw_geometry.num(node.find("size").values[0], "via size") / 2
+                half = raw_geometry.num(raw_geometry.child(node, "size").values[0], "via size") / 2
                 span = [str(v) for v in raw_geometry.child(node, "layers").values]
                 lo, hi = sorted(self.stack.index(name) for name in (span[0], span[-1]))
-                found = [self.line(layer, [_pt(node.find("at"), "via")], half) for layer in self.stack[lo:hi + 1]]
+                found = [self.line(layer, [_pt(_child(node, "at"), "via")], half) for layer in self.stack[lo:hi + 1]]
                 return next((w for w in found if w and not w.startswith("not decided")), next((w for w in found if w), None))
-            points = [_pt(node.find(name), node.name) for name in ("start", "end")]
+            points = [_pt(_child(node, name), node.name) for name in ("start", "end")]
             if node.name == "arc":
-                points = footprint_silk._three_point_arc(points[0], _pt(node.find("mid"), "arc"), points[1])
-            half = raw_geometry.num(node.find("width").values[0], "width") / 2
-            return self.line(str(node.find("layer").values[0]), points, half)
+                points = footprint_silk._three_point_arc(points[0], _pt(_child(node, "mid"), "arc"), points[1])
+            half = raw_geometry.num(raw_geometry.child(node, "width").values[0], "width") / 2
+            return self.line(str(raw_geometry.child(node, "layer").values[0]), points, half)
         except Exception as exc:  # noqa: BLE001 - unreadable means not decided, never clear
             return f"not decided: the {node.name} cannot be read ({exc})"
 
