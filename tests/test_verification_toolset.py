@@ -119,9 +119,9 @@ async def test_pcb_check_placement_returns_structured_violations(mcp: MCPServer)
     out = await _call(mcp, "pcb_check_placement", pcb_path=str(PCB_FIXTURE))
     assert out["status"] == "complete"
     assert out["violation_count"] == len(out["violations"])
-    assert out["violations"], "fixture board is expected to have at least one placement finding"
-    violation = out["violations"][0]
-    assert {"type", "severity", "description", "location", "components"} <= violation.keys()
+    # the fixture's one remark is the guess about its connector: a hint, which fails nothing (issue 893)
+    assert out["passed"] is True and out["violations"] == []
+    assert {"type", "severity", "description", "location", "components"} <= out["hints"][0].keys()
 
 
 @pytest.mark.asyncio

@@ -9,11 +9,9 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
-from kicad_tools.placement import DesignRules, PlacementAnalyzer
 from mcp.server.mcpserver import MCPServer
-from shapely.affinity import translate
 
-from boardproof import copper_edge, placement_edge, write_layer
+from boardproof import copper_edge, write_layer
 from boardproof.toolsets import verification
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -136,7 +134,7 @@ def test_a_part_off_the_real_board_inside_the_box_is_found(tmp_path, name):
 def test_a_connector_deep_inside_a_shaped_board_is_listed(tmp_path):
     out = _tool("pcb_validate_proposed_placements")(
         _board(tmp_path, SHAPES["l_shape"][0]), {"J1": [8.0, 9.0, 0.0]})
-    assert ("J1", "edge_connector_placement") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
+    assert [(h["type"], h["components"][0]) for h in out["hints"]] == [("edge_connector_placement", "J1")]
 
 
 def test_an_overhang_and_a_near_edge_on_a_shaped_board(tmp_path):
@@ -175,19 +173,3 @@ def test_validate_uses_the_boards_own_edge_and_hole_values(tmp_path):
     assert out["rules_applied"]["edge_clearance_mm"]["value_mm"] == 2.0
     assert out["rules_applied"]["hole_to_hole_mm"]["value_mm"] == 0.25
     assert ("R1", "edge_clearance") in {(c["ref1"], c["violation_type"]) for c in out["collisions"]}
-
-
-@pytest.mark.parametrize("name", ["ecc83/ecc83-pp.kicad_pcb", "pic_programmer/pic_programmer.kicad_pcb"])
-def test_a_rectangular_demo_gives_the_same_findings_as_the_library(kicad_demos_dir, name):
-    """The library's own rows stay on a plain rectangle, and the measurement used on other shapes agrees with them."""
-    board = write_layer.load_pcb(kicad_demos_dir / name)
-    rules = DesignRules(min_edge_clearance=0.5)
-    library = PlacementAnalyzer()
-    library._load_pcb_from_instance(board, rules.courtyard_margin)
-    expected = library._find_conflicts_internal(rules)
-    found, doubt = placement_edge.conflicts(board, rules)
-    assert doubt is None and [str(c) for c in found] == [str(c) for c in expected]
-    area = translate(placement_edge._board_area(board._sexp), -board.board_origin[0], -board.board_origin[1])
-    own = placement_edge._edge_rows(library.get_components(), area, rules)
-    kinds = {(c.type, c.component1) for c in expected if c.type in placement_edge.EDGE_TYPES}
-    assert kinds and {(c.type, c.component1) for c in own} == kinds

@@ -24,6 +24,7 @@ import math
 from collections import Counter
 from dataclasses import astuple, dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, write_layer
@@ -990,10 +991,17 @@ def posed_tree(path: Path, targets: dict[str, tuple[float, float, float]], tree:
         root = shallow_copy(tree)
         root.children = [deepcopy(c) if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) in targets else c
                          for c in tree.children]
-    for part in read_parts(root, unmeasured=[]):
-        if part.reference in targets:
-            _set_pose(part, targets[part.reference])
+    pose_in_memory(root, targets)
     return root
+
+
+def pose_in_memory(root: Any, targets: dict[str, tuple[float, float, float]]) -> None:
+    """Put each footprint of ``targets`` at its pose in the loaded tree ``root``, to measure it; nothing is written."""
+    nodes = [node for node, _key in _copies(root)]
+    # every footprint, also one with no courtyard and no pad: what it draws must be measured where it is proposed
+    for node, geo in zip(nodes, raw_geometry.read_footprints(root), strict=True):
+        if geo.reference in targets:
+            _set_pose(SimpleNamespace(node=node, angle=geo.angle_deg), targets[geo.reference])
 
 
 def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> dict:
