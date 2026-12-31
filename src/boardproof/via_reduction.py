@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, copper_shorts, drc_compare, net_groups, rule_files, write_layer
+from boardproof import checkpoint, copper_edge, copper_shorts, drc_compare, net_groups, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -60,7 +60,8 @@ VIA_REDUCTION_SENTENCE = (
     "on it is complete with no new unconnected item (one that closes does not make up for it), no violation that was not there before (same type, items "
     "and positions; a violation that only moved counts as new) and no new net difference; a run delivering a "
     "size below the requested one is rejected. Kept nets accumulate, so later nets see the improved board. Skipped: "
-    "nets not on the board, zone-owning nets, nets without a via, nets with locked or grouped copper."
+    "nets not on the board, zone-owning nets, nets without a via, nets with locked or grouped copper, and nets whose "
+    "copper a copper drawing, text or footprint zone touches or may touch."
 )
 
 
@@ -194,6 +195,7 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
         before = _vias(root, table, net)
         entry: dict[str, Any] = {"net": net, "vias_before": before}
         skip = None
+        contacts = copper_edge.DrawingContacts(root)
         if net not in names:
             skip = "the net is not on the board"
         elif net in zone_nets:
@@ -204,6 +206,8 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
             skip = "the net has locked copper"
         elif {_uuid(n) for n in mine} & _members(root):
             skip = "the net has copper that is a group member"
+        elif why := next((w for n in mine if (w := contacts.node(n))), None):
+            skip = f"the net's copper may not be replaced: {why}"
         if skip:
             results.append({**entry, "status": "skipped", "reason": skip})
             continue
