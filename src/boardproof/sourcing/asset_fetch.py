@@ -135,7 +135,7 @@ def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> di
     try:
         proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"status": "error", "lcsc_id": lcsc_id, "reason": f"failed to run easyeda2kicad: {exc}"}
+        return {"status": "error", "lcsc_id": lcsc_id, "written": False, "reason": f"failed to run easyeda2kicad: {exc}; nothing was written"}
 
     changed: list[Path] = []
     for rel in _asset_files(scratch, lcsc_id):

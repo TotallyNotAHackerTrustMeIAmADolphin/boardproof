@@ -689,6 +689,18 @@ def test_a_rename_keeps_a_change_made_during_the_call(tool, tmp_path, monkeypatc
     assert "abcdabcd" in root.read_text(encoding="utf-8")
 
 
+def test_a_fetch_that_times_out_says_that_nothing_was_written(tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+
+    def late():
+        raise subprocess.TimeoutExpired("easyeda2kicad", 60)
+
+    _easyeda_writes(monkeypatch, meanwhile=late)
+    result = _fetch(folder)
+    assert result["status"] == "error" and result["written"] is False and "nothing was written" in result["reason"], result
+    assert _files(folder) == before
+
+
 def test_only_the_shared_put_back_restores():
     source = Path(write_layer.__file__).parent
     callers = [p.name for p in sorted(source.rglob("*.py")) if "write_layer.restore(" in p.read_text(encoding="utf-8")]

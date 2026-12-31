@@ -285,7 +285,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Scaffold a new KiCad project: .kicad_pro, blank .kicad_sch, blank .kicad_pcb. "
             "The schematic needs KiCad 10 (needs_kicad in the answer). "
-            "With overwrite, `replaced` in the answer names the files written over and the copies kept of them."
+            "With overwrite, `replaced` in the answer names the files written over and the copies kept of them; the copies stay until the user deletes them."
             + " " + write_layer.LOCK_SENTENCE + " " + PROJECT_CREATE_LOCK_NOTE
         ),
         annotations={
