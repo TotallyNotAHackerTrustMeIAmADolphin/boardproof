@@ -46,6 +46,7 @@ from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
 DEFAULT_MAX_EXPOSED_MM2 = 0.003  # the peer report's figure for "fully covered" (issue 301)
 DEFAULT_MIN_OVERLAP_MM = 1.0
 DEFAULT_PARALLEL_TOL_DEG = 1.0
+_AREA_DOUBT_MM2 = 1e-9  # far above the float noise between two unions of the same copper (seen: 6e-14)
 SHORT_AT_NODE_MM = 0.6  # abzweig.py's figure (issue 491, ported with the owner's go-ahead of 2026-12-16)
 DEFAULTS = ("max_exposed_mm2 0.003, min_overlap_mm 1.0, parallel_tol_deg 1.0: coordinator proposal, 2026-12-03, "
             "pending owner confirmation")
@@ -257,6 +258,9 @@ def find_redundant_copper(
             for k in idx:
                 others = unary_union([shapes[idx[n]] for n in sorted(tree.query(shapes[k]).tolist()) if idx[n] != k])
                 exposed = shapes[k].difference(others).area
+                # the two unions can differ in the last bits: where that could show, take the union of all (issue 877)
+                if abs(exposed - max_exposed_mm2) <= _AREA_DOUBT_MM2 or abs(exposed * 1e4 % 1 - 0.5) <= _AREA_DOUBT_MM2 * 1e4:
+                    exposed = shapes[k].difference(unary_union([shapes[m] for m in idx if m != k])).area
                 if exposed <= max_exposed_mm2:
                     covered.add(k)
                     _l, a, b, _w = items[k]

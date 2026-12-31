@@ -172,3 +172,12 @@ def test_a_pad_index_answers_as_the_list_does() -> None:
         assert [raw_geometry.pads_cover(index, "F.Cu", p) for p in points] == plain
     assert raw_geometry.pads_cover(raw_geometry.PadIndex(small + [unknown]), "F.Cu", (900.0, 900.0)) is None
     assert len(raw_geometry.PadIndex(small).near((100.0, 50.0))) < len(small)
+
+
+def test_a_pad_index_keeps_the_edge_margin_and_takes_an_absurdly_large_pad() -> None:
+    # issue 877: a custom pad whose reach ends 1e-6 short of the cell border at x = 102, and one too large for any range
+    edge = pad('(pad "1" smd custom (at 0.999999 0) (size 1.2 1.6) (layers "F.Cu"))')
+    assert raw_geometry.pads_cover([edge], "F.Cu", (102.0, 50.0)) is None
+    assert raw_geometry.pads_cover(raw_geometry.PadIndex([edge]), "F.Cu", (102.0, 50.0)) is None
+    vast = smd("rect", size="1e19 1e19")
+    assert raw_geometry.pads_cover(raw_geometry.PadIndex([vast]), "F.Cu", (900.0, 900.0)) is True

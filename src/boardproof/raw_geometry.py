@@ -1177,7 +1177,7 @@ class PadIndex:
         self._cells: dict[tuple[int, int], list[PadGeometry]] = {}
         for pad in self.pads:
             (x, y), r = front_centre(pad), pad_reach(pad) + 2 * _EDGE_EPS_MM  # above pad_covers' own margin
-            if not all(map(math.isfinite, (x, y, r))):
+            if not all(map(math.isfinite, (x, y, r))) or r > _PAD_CELL_MM * _PAD_MOST_CELLS:  # no range that large
                 self._always.append(pad)
                 continue
             columns, rows = (range(math.floor((v - r) / _PAD_CELL_MM), math.floor((v + r) / _PAD_CELL_MM) + 1) for v in (x, y))

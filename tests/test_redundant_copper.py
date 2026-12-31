@@ -266,3 +266,14 @@ def test_a_piece_covered_only_by_two_others_together_is_found_beside_far_pieces(
                 seg(160, 90, 170, 90), seg(140, 95, 150, 95))
     covered = [f for f in find(pcb, detail=True)["findings"] if f["kind"] == "fully_covered"]
     assert [(f["start"], f["end"]) for f in covered] == [([140.0, 80.0], [144.0, 80.0])]
+
+
+def test_an_exactly_covered_piece_is_listed_at_an_exposed_limit_of_zero(tmp_path: Path) -> None:
+    # issue 877: the union of the meeting pieces alone left 4e-15 mm2 of the sixth piece, the union of all leaves 0
+    pieces = (((272.6, 100.6), (273.1, 101.1), 0.5), ((270.2, 100.6), (270.2, 101.6), 0.5), ((271.6, 101.6), (273.6, 103.6), 0.5),
+              ((273.0, 101.2), (275.0, 103.2), 0.5), ((273.4, 101.2), (275.4, 101.2), 0.25), ((271.8, 101.8), (272.3, 102.3), 0.5),
+              ((271.3, 103.3), (272.3, 104.3), 0.5), ((272.2, 103.2), (272.2, 105.2), 0.5), ((273.3, 103.6), (274.05, 103.6), 0.25),
+              ((273.4, 103.7), (274.4, 103.7), 0.25), ((271.3, 103.8), (271.3, 104.8), 0.5))
+    pcb = board(tmp_path, *(seg(*a, *b, width=w) for a, b, w in pieces))
+    covered = [f["start"] for f in find(pcb, max_exposed_mm2=0, detail=True)["findings"] if f["kind"] == "fully_covered"]
+    assert [271.8, 101.8] in covered

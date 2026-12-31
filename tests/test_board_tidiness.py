@@ -571,6 +571,8 @@ def test_the_checks_share_one_read_of_the_board_and_do_not_change_it(tmp_path: P
     together = bt.report_board_tidiness(pcb, checks=checks, detail=True)
     assert len(reads) == 1
     assert reads[0].to_string() == real(pcb).to_string()
+    reads.clear()
+    assert bt.report_board_tidiness(pcb, overview=True)["status"] != "error" and len(reads) == 1
     monkeypatch.undo()
     for check in checks:
         assert bt.report_board_tidiness(pcb, checks=[check], detail=True)["checks"][check] == together["checks"][check]
