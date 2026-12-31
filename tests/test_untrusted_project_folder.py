@@ -312,6 +312,18 @@ def test_the_named_board_may_lead_out_only_to_a_board(tmp_path, copy, case):
 
 
 @posix
+@pytest.mark.parametrize("copy", [verify_board._copy_project, checkpoint.copy_project], ids=["gate", "revision"])
+def test_no_file_but_the_named_board_may_lead_out_even_to_a_board(tmp_path, copy):
+    folder = _project(tmp_path)
+    outside = _outside_dir(tmp_path)
+    (outside / "big.bin").rename(outside / "x.kicad_pcb")
+    (folder / "notes.txt").symlink_to(outside / "x.kicad_pcb")
+    with pytest.raises(copy_measure.CopyRefused, match=r"notes\.txt"):
+        copy(folder / "b.kicad_pcb", tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@posix
 def test_links_that_multiply_each_other_end_at_the_entry_limit(tmp_path, monkeypatch):
     folder = _project(tmp_path)
     monkeypatch.setattr(copy_measure, "_MAX_ENTRIES", 0)
