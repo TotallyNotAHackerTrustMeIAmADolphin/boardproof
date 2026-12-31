@@ -1,0 +1,1569 @@
+{
+ "kicad": "10.0.9",
+ "demo_boards": 19,
+ "excluded": [
+  "multichannel/multichannel_mixer-unrouted.kicad_pcb"
+ ],
+ "seed": 848,
+ "kinds": {
+  "ground_copper_path": {
+   "boards_judged": 12,
+   "boards_with_findings": 7,
+   "findings": 11,
+   "unproven": 300,
+   "sampled": 11,
+   "would_act": 1,
+   "seconds_median": 1.69,
+   "seconds_max": 33.72,
+   "seconds_sum": 112.0,
+   "sample": [
+    {
+     "n": 1,
+     "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+     "finding": "U102 ground pads 2-47 on GNDA: copper path 9.39 mm, straight 2.477 mm",
+     "act": false,
+     "why": "C109 (100 nF) to U102 analog ground: 9.4 mm, four-layer board with a ground plane"
+    },
+    {
+     "n": 2,
+     "board": "pic_programmer/pic_programmer.kicad_pcb",
+     "finding": "U2 ground pads 1-13 on GND: copper path 59.2 mm, straight 5.304 mm",
+     "act": false,
+     "why": "74HC125 pads 1 and 13 are enable inputs tied low, not supply ground"
+    },
+    {
+     "n": 3,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "U15 ground pads 1-1 on GND: copper path 17.964 mm, straight 4.775 mm",
+     "act": false,
+     "why": "C66 (1 uF) at a load switch whose pad on that net is its pin R2, not a supply ground: 18 mm"
+    },
+    {
+     "n": 4,
+     "board": "stickhub/StickHub.kicad_pcb",
+     "finding": "U1 ground pads 2-39 on GND: copper path 9.453 mm, straight 1.963 mm",
+     "act": false,
+     "why": "C9 (100 nF) to a hub ground pin: 9.5 mm"
+    },
+    {
+     "n": 5,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "U2 ground pads 1-4 on GND: copper path 23.908 mm, straight 6.02 mm",
+     "act": false,
+     "why": "74LS125 pads 1 and 4 are enable inputs tied low"
+    },
+    {
+     "n": 6,
+     "board": "interf_u/interf_u.kicad_pcb",
+     "finding": "U8 ground pads 1-12 on GND: copper path 91.679 mm, straight 26.34 mm",
+     "act": false,
+     "why": "EP600 pad 1 is a clock input tied low, pad 12 is the ground pin"
+    },
+    {
+     "n": 7,
+     "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+     "finding": "U4 ground pads 2-15 on GND: copper path 10.615 mm, straight 3.165 mm",
+     "act": false,
+     "why": "C56 (100 nF) at an analog switch: 10.6 mm"
+    },
+    {
+     "n": 8,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "U18 ground pads 1-1 on GND: copper path 14.384 mm, straight 3.376 mm",
+     "act": false,
+     "why": "C74 (22 uF) bulk capacitor at a load switch"
+    },
+    {
+     "n": 9,
+     "board": "interf_u/interf_u.kicad_pcb",
+     "finding": "U9 ground pads C4-G2 on GND: copper path 53.14 mm, straight 9.502 mm",
+     "act": true,
+     "why": "two power ground pins of a PGA FPGA on a two-layer board, 53 mm of copper for 9.5 mm: add a ground connection (arguable)"
+    },
+    {
+     "n": 10,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "U16 ground pads 1-1 on GND: copper path 17.634 mm, straight 3.535 mm",
+     "act": false,
+     "why": "C68 (22 uF) bulk capacitor at a load switch"
+    },
+    {
+     "n": 11,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "U17 ground pads 1-1 on GND: copper path 19.184 mm, straight 3.83 mm",
+     "act": false,
+     "why": "C73 (1 uF) at a load switch"
+    }
+   ]
+  },
+  "cut_off_zone_area": {
+   "boards_judged": 14,
+   "boards_with_findings": 14,
+   "findings": 280,
+   "unproven": 0,
+   "sampled": 20,
+   "would_act": 0,
+   "seconds_median": 1.26,
+   "seconds_max": 55.71,
+   "seconds_sum": 99.7,
+   "sample": [
+    {
+     "n": 1,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "+3V3 on In2.Cu at (69.125, 96.139), 2.06 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 2,
+     "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+     "finding": "GND on In1.Cu at (127.27, 29.599), 11.69 mm2",
+     "act": false,
+     "why": "false finding: the clearance ring of a mounting hole whose pad asks for 1.5 to 1.7 mm"
+    },
+    {
+     "n": 3,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "GND on B.Cu at (129.726, 92.111), 2.12 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 4,
+     "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+     "finding": "GND on B.Cu at (95.184, 81.017), 8.88 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 5,
+     "board": "stickhub/StickHub.kicad_pcb",
+     "finding": "GND on F.Cu at (152.25, 108.125), 1.5 mm2",
+     "act": false,
+     "why": "1.5 mm2 next to a slot at a card edge; a via fits but changes nothing that matters"
+    },
+    {
+     "n": 6,
+     "board": "pic_programmer/pic_programmer.kicad_pcb",
+     "finding": "GND on B.Cu at (212.008, 120.204), 6.56 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 7,
+     "board": "video/video.kicad_pcb",
+     "finding": "+5V on In2.Cu at (152.249, 94.509), 3.69 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 8,
+     "board": "ecc83/ecc83-pp.kicad_pcb",
+     "finding": "GND on B.Cu at (152.108, 113.703), 12.5 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 9,
+     "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+     "finding": "VDD on In4.Cu at (168.831, 107.723), 3 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 10,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "+3V3 on In1.Cu at (111.091, 94.513), 17 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 11,
+     "board": "interf_u/interf_u.kicad_pcb",
+     "finding": "GND on B.Cu at (121.27, 116.935), 1.31 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 12,
+     "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+     "finding": "GND on In1.Cu at (123.902, 128.537), 8.69 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 13,
+     "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+     "finding": "GND on B.Cu at (145.584, 123.503), 33.19 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 14,
+     "board": "multichannel/multichannel_mixer.kicad_pcb",
+     "finding": "GND on B.Cu at (146.634, 104.938), 2.25 mm2",
+     "act": false,
+     "why": "2.25 mm2 on a two-layer audio board; a via fits but changes nothing that matters"
+    },
+    {
+     "n": 15,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "+3V3 on In2.Cu at (138.625, 69.764), 2.25 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 16,
+     "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+     "finding": "GND on In4.Cu at (127.27, 29.599), 11.69 mm2",
+     "act": false,
+     "why": "false finding: the clearance ring of a mounting hole whose pad asks for 1.5 to 1.7 mm"
+    },
+    {
+     "n": 17,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "GND on B.Cu at (132.629, 101.422), 9.69 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 18,
+     "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+     "finding": "GND on B.Cu at (106.892, 127.086), 1.5 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 19,
+     "board": "pic_programmer/pic_programmer.kicad_pcb",
+     "finding": "GND on B.Cu at (197.532, 52.622), 3.06 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    },
+    {
+     "n": 20,
+     "board": "video/video.kicad_pcb",
+     "finding": "+5V on In2.Cu at (328.719, 125.14), 2.19 mm2",
+     "act": false,
+     "why": "area that tracks or clearances keep free of pour; nothing is disconnected, and no via fits"
+    }
+   ]
+  },
+  "default_class_power_net": {
+   "boards_judged": 17,
+   "boards_with_findings": 15,
+   "findings": 282,
+   "unproven": 0,
+   "sampled": 20,
+   "would_act": 0,
+   "seconds_median": 0.58,
+   "seconds_max": 66.15,
+   "seconds_sum": 104.7,
+   "sample": [
+    {
+     "n": 1,
+     "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+     "finding": "net Net-(C3-Pad1) (power_pin), 7 track(s)",
+     "act": false,
+     "why": "not a power net: USB shield with its RC, 0.3 mm"
+    },
+    {
+     "n": 2,
+     "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+     "finding": "net Net-(J1-VCC) (supply), 3 track(s)",
+     "act": false,
+     "why": "LED or sensor supply pin with a capacitor, 0.3 mm"
+    },
+    {
+     "n": 3,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "net /SoM_IO/I2C3_SDA_1V8 (supply), 32 track(s)",
+     "act": false,
+     "why": "not a power net: I2C data line"
+    },
+    {
+     "n": 4,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "net /VOUT2 (supply), 15 track(s)",
+     "act": false,
+     "why": "load switch output, 0.75 mm"
+    },
+    {
+     "n": 5,
+     "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+     "finding": "net +12V (supply), 22 track(s)",
+     "act": false,
+     "why": "+12 V of an audio board, 0.61 mm"
+    },
+    {
+     "n": 6,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "net VCC (supply), 15 track(s)",
+     "act": false,
+     "why": "VCC of a small logic board, 1.0 mm"
+    },
+    {
+     "n": 7,
+     "board": "stickhub/StickHub.kicad_pcb",
+     "finding": "net +3.3V (supply), 81 track(s)",
+     "act": false,
+     "why": "+3.3 V of a USB hub, 0.2 to 0.3 mm"
+    },
+    {
+     "n": 8,
+     "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+     "finding": "net GND (ground), 1 track(s)",
+     "act": false,
+     "why": "ground with a zone, one track of 0.86 mm"
+    },
+    {
+     "n": 9,
+     "board": "vme-wren/vme-wren.kicad_pcb",
+     "finding": "net /power-supply-3/5VPG (supply), 29 track(s)",
+     "act": false,
+     "why": "not a power net: power-good signal"
+    },
+    {
+     "n": 10,
+     "board": "video/video.kicad_pcb",
+     "finding": "net Net-(U10-VIN_C) (supply), 6 track(s)",
+     "act": false,
+     "why": "not a power net: video input pin with its capacitor"
+    },
+    {
+     "n": 11,
+     "board": "multichannel/multichannel_mixer.kicad_pcb",
+     "finding": "net GND (ground), 23 track(s)",
+     "act": false,
+     "why": "ground with a zone, 0.5 mm"
+    },
+    {
+     "n": 12,
+     "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+     "finding": "net Net-(U2-SW2) (switch), 7 track(s)",
+     "act": false,
+     "why": "buck switch node of a 200 mA regulator, narrow pieces 1.8 mm long, plus a zone"
+    },
+    {
+     "n": 13,
+     "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+     "finding": "net Net-(U202-V+) (power_pin), 5 track(s)",
+     "act": false,
+     "why": "charge pump pin of a level shifter"
+    },
+    {
+     "n": 14,
+     "board": "ecc83/ecc83-pp.kicad_pcb",
+     "finding": "net GND (ground), 0 track(s)",
+     "act": false,
+     "why": "ground with a zone and no track at all"
+    },
+    {
+     "n": 15,
+     "board": "pic_programmer/pic_programmer.kicad_pcb",
+     "finding": "net /VPP{slash}MCLR (supply), 24 track(s)",
+     "act": false,
+     "why": "programming voltage, 0.5 mm"
+    },
+    {
+     "n": 16,
+     "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+     "finding": "net /RP2040/DVDD (supply), 21 track(s)",
+     "act": false,
+     "why": "1.1 V core rail of a microcontroller, 0.16 to 0.2 mm"
+    },
+    {
+     "n": 17,
+     "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+     "finding": "net VBUS_USB2.0 (supply), 22 track(s)",
+     "act": false,
+     "why": "VBUS: the 0.3 mm pieces are short connector stubs that run in parallel"
+    },
+    {
+     "n": 18,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "net /SoM_IO/~{USBC2_INT}_1V8 (supply), 17 track(s)",
+     "act": false,
+     "why": "not a power net: interrupt signal"
+    },
+    {
+     "n": 19,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "net +5VBAT (supply), 36 track(s)",
+     "act": false,
+     "why": "1.0 mm supply; the 0.25 mm piece is the regulator's sense and enable branch"
+    },
+    {
+     "n": 20,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "net /VCC_SENSE-ERROR* (sense), 3 track(s)",
+     "act": false,
+     "why": "not a power net: error signal to a connector"
+    }
+   ]
+  },
+  "testpoint_distance": {
+   "boards_judged": 6,
+   "boards_with_findings": 1,
+   "findings": 24,
+   "unproven": 0,
+   "sampled": 20,
+   "would_act": 1,
+   "seconds_median": 0.5,
+   "seconds_max": 75.39,
+   "seconds_sum": 154.0,
+   "sample": [
+    {
+     "n": 1,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP75 pad 1, 0.38 mm to D61 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 2,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP61 pad 1, 0.365 mm to D6 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 3,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP45 pad 1, 0.3155 mm to R277 pad 1",
+     "act": false,
+     "why": "signal beside a ground pad"
+    },
+    {
+     "n": 4,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP11 pad 1, 0.2 mm to TP10 pad 1",
+     "act": false,
+     "why": "two I2C lines, 0.2 mm; a slip disturbs a bus"
+    },
+    {
+     "n": 5,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP7 pad 1, 0.365 mm to D12 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 6,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP17 pad 1, 0.3509 mm to R140 pad 1",
+     "act": false,
+     "why": "signal beside another signal"
+    },
+    {
+     "n": 7,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP41 pad 1, 0.345 mm to D31 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 8,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP70 pad 1, 0.45 mm to TP69 pad 1",
+     "act": false,
+     "why": "two signals of one hub port"
+    },
+    {
+     "n": 9,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP42 pad 1, 0.365 mm to D43 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 10,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP82 pad 1, 0.4318 mm to R102 pad 1",
+     "act": false,
+     "why": "signal beside another signal"
+    },
+    {
+     "n": 11,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP69 pad 1, 0.45 mm to TP70 pad 1",
+     "act": false,
+     "why": "two signals of one hub port"
+    },
+    {
+     "n": 12,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP12 pad 1, 0.2 mm to TP11 pad 1",
+     "act": false,
+     "why": "I2C data and interrupt, 0.2 mm; a slip disturbs a bus"
+    },
+    {
+     "n": 13,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP57 pad 1, 0.455 mm to C20 pad 1",
+     "act": false,
+     "why": "signal beside a ground pad"
+    },
+    {
+     "n": 14,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP65 pad 1, 0.45 mm to TP68 pad 1",
+     "act": false,
+     "why": "two signals of a hub"
+    },
+    {
+     "n": 15,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP4 pad 1, 0.365 mm to D4 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 16,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP64 pad 1, 0.365 mm to D40 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 17,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP68 pad 1, 0.45 mm to TP65 pad 1",
+     "act": false,
+     "why": "two signals of a hub"
+    },
+    {
+     "n": 18,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP77 pad 1, 0.4144 mm to C121 pad 2",
+     "act": true,
+     "why": "a high-voltage USB-PD rail 0.41 mm from the output of a 3.3 V regulator: a slipping probe can destroy it"
+    },
+    {
+     "n": 19,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP63 pad 1, 0.395 mm to D3 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    },
+    {
+     "n": 20,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "TP5 pad 1, 0.365 mm to D10 pad 2",
+     "act": false,
+     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+    }
+   ]
+  },
+  "passive_distance": {
+   "boards_judged": 16,
+   "boards_with_findings": 14,
+   "findings": 252,
+   "unproven": 0,
+   "sampled": 20,
+   "would_act": 1,
+   "seconds_median": 0.32,
+   "seconds_max": 28.46,
+   "seconds_sum": 48.2,
+   "sample": [
+    {
+     "n": 1,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "C5 11.5564 mm from U1.8 on Net-(U1C-O)",
+     "act": false,
+     "why": "100 pF on a logic output of a through-hole board"
+    },
+    {
+     "n": 2,
+     "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+     "finding": "R42 43.6284 mm from J4.A12 on /~{CRVRST}",
+     "act": false,
+     "why": "pull resistor; its place does not matter"
+    },
+    {
+     "n": 3,
+     "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+     "finding": "C212 11.1053 mm from VR201.5 on Net-(D201-K)",
+     "act": false,
+     "why": "10 uF bulk at a regulator input, 100 nF also on the net"
+    },
+    {
+     "n": 4,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "C293 13.0589 mm from U65.18 on /DCDC/20V_OUT",
+     "act": false,
+     "why": "one of several 22 uF output capacitors"
+    },
+    {
+     "n": 5,
+     "board": "interf_u/interf_u.kicad_pcb",
+     "finding": "R2 14.045 mm from X1.2 on Net-(C3-Pad1)",
+     "act": false,
+     "why": "series resistor at an 8 MHz crystal on a through-hole board (borderline)"
+    },
+    {
+     "n": 6,
+     "board": "ecc83/ecc83-pp.kicad_pcb",
+     "finding": "R3 13.5801 mm from P2.1 on Net-(P2-P1)",
+     "act": false,
+     "why": "bias resistor to a connector"
+    },
+    {
+     "n": 7,
+     "board": "openair-max/One-Air-Max.kicad_pcb",
+     "finding": "R25 12.4507 mm from U8.6 on /A0",
+     "act": false,
+     "why": "0 ohm address strap"
+    },
+    {
+     "n": 8,
+     "board": "vme-wren/vme-wren.kicad_pcb",
+     "finding": "C470 11.3826 mm from IC122.10 on /fpga/fpga-mgts/IC122_O1_N",
+     "act": false,
+     "why": "AC coupling capacitor; its place on the line is free"
+    },
+    {
+     "n": 9,
+     "board": "multichannel/multichannel_mixer.kicad_pcb",
+     "finding": "C32 14.397 mm from J9.T on Net-(C32-Pad2)",
+     "act": false,
+     "why": "audio coupling capacitor to a jack"
+    },
+    {
+     "n": 10,
+     "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+     "finding": "R2 10.3205 mm from U1.3 on Net-(U1B-K)",
+     "act": false,
+     "why": "cathode resistor of a tube stage"
+    },
+    {
+     "n": 11,
+     "board": "video/video.kicad_pcb",
+     "finding": "R23 256.676 mm from P2.1 on /GREEN_IN",
+     "act": false,
+     "why": "series resistor measured to the BNC at the other end of the line"
+    },
+    {
+     "n": 12,
+     "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+     "finding": "C709 30.6143 mm from U703.4 on M2_3V3",
+     "act": false,
+     "why": "buck output capacitor at its inductor, measured to an unrelated oscillator"
+    },
+    {
+     "n": 13,
+     "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+     "finding": "R301 10.035 mm from P301.1 on /ampli_ht_horizontal/PIEZO_IN",
+     "act": false,
+     "why": "series resistor to a piezo connector"
+    },
+    {
+     "n": 14,
+     "board": "pic_programmer/pic_programmer.kicad_pcb",
+     "finding": "C1 11.7919 mm from U3.3 on VCC",
+     "act": false,
+     "why": "100 uF bulk at a 7805"
+    },
+    {
+     "n": 15,
+     "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+     "finding": "R2 14.199 mm from U2.2 on Net-(U1A-O)",
+     "act": false,
+     "why": "5.1 k resistor on a logic output"
+    },
+    {
+     "n": 16,
+     "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+     "finding": "C20 13.3487 mm from J4.B16 on +1V8",
+     "act": false,
+     "why": "100 nF at a board-to-board connector (borderline)"
+    },
+    {
+     "n": 17,
+     "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+     "finding": "C106 13.3124 mm from Y101.2 on /XTAL",
+     "act": true,
+     "why": "10 pF crystal load capacitor 13 mm from the crystal"
+    },
+    {
+     "n": 18,
+     "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+     "finding": "R281 13.6509 mm from U56.25 on /Recovery USB/USBC2_I2C_SDA",
+     "act": false,
+     "why": "0 ohm link on an I2C line"
+    },
+    {
+     "n": 19,
+     "board": "interf_u/interf_u.kicad_pcb",
+     "finding": "C4 17.6535 mm from U9.B12 on VCC",
+     "act": false,
+     "why": "47 uF bulk on a through-hole board"
+    },
+    {
+     "n": 20,
+     "board": "ecc83/ecc83-pp.kicad_pcb",
+     "finding": "C1 10.1515 mm from U1.6 on Net-(P3-P1)",
+     "act": false,
+     "why": "10 uF of a tube supply"
+    }
+   ]
+  }
+ },
+ "boards": [
+  {
+   "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 6.14,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 10,
+   "unproven": null,
+   "seconds": 2.36,
+   "reason": null
+  },
+  {
+   "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 13,
+   "unproven": null,
+   "seconds": 1.46,
+   "reason": null
+  },
+  {
+   "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 4.68,
+   "reason": null
+  },
+  {
+   "board": "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 2,
+   "unproven": null,
+   "seconds": 0.82,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.9,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 9,
+   "unproven": null,
+   "seconds": 1.09,
+   "reason": null
+  },
+  {
+   "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 0.42,
+   "reason": null
+  },
+  {
+   "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.36,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "complex_hierarchy/complex_hierarchy.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 10,
+   "unproven": null,
+   "seconds": 0.22,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "ecc83/ecc83-pp.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.02,
+   "reason": "nothing was judged: not all was judged: nothing_checked, skipped"
+  },
+  {
+   "board": "ecc83/ecc83-pp.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 7,
+   "unproven": null,
+   "seconds": 0.33,
+   "reason": null
+  },
+  {
+   "board": "ecc83/ecc83-pp.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 0.05,
+   "reason": null
+  },
+  {
+   "board": "ecc83/ecc83-pp.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.13,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "ecc83/ecc83-pp.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 3,
+   "unproven": null,
+   "seconds": 0.03,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.03,
+   "reason": "nothing was judged: not all was judged: nothing_checked, skipped"
+  },
+  {
+   "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 4,
+   "unproven": null,
+   "seconds": 0.33,
+   "reason": null
+  },
+  {
+   "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 0.06,
+   "reason": null
+  },
+  {
+   "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.11,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "ecc83/ecc83-pp_v2.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 2,
+   "unproven": null,
+   "seconds": 0.03,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "interf_u/interf_u.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 2,
+   "unproven": null,
+   "seconds": 2.27,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "interf_u/interf_u.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 16,
+   "unproven": null,
+   "seconds": 0.66,
+   "reason": null
+  },
+  {
+   "board": "interf_u/interf_u.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 0.19,
+   "reason": null
+  },
+  {
+   "board": "interf_u/interf_u.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.2,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "interf_u/interf_u.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 3,
+   "unproven": null,
+   "seconds": 0.1,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": 225,
+   "seconds": 33.72,
+   "reason": "not all was judged: skipped, incomplete_rows, partial_pair_scope; 225 item(s) could not be judged (unproven)"
+  },
+  {
+   "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 58,
+   "unproven": null,
+   "seconds": 55.71,
+   "reason": null
+  },
+  {
+   "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 155,
+   "unproven": null,
+   "seconds": 66.15,
+   "reason": null
+  },
+  {
+   "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 24,
+   "unproven": null,
+   "seconds": 75.39,
+   "reason": null
+  },
+  {
+   "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 71,
+   "unproven": null,
+   "seconds": 28.46,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 1,
+   "unproven": 32,
+   "seconds": 1.53,
+   "reason": "not all was judged: skipped, incomplete_rows, partial_pair_scope; 32 item(s) could not be judged (unproven)"
+  },
+  {
+   "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 32,
+   "unproven": null,
+   "seconds": 2.27,
+   "reason": null
+  },
+  {
+   "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 8,
+   "unproven": null,
+   "seconds": 1.23,
+   "reason": null
+  },
+  {
+   "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 1.0,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 9,
+   "unproven": null,
+   "seconds": 0.71,
+   "reason": "not all was judged: not_measured, ends_disagree"
+  },
+  {
+   "board": "microwave/microwave.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.02,
+   "reason": "nothing was judged: not all was judged: nothing_checked"
+  },
+  {
+   "board": "microwave/microwave.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.03,
+   "reason": "nothing was judged: not all was judged: unreadable_items, nothing_checked"
+  },
+  {
+   "board": "microwave/microwave.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "not_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.03,
+   "reason": "ValueError: the board has no nets, so no net was checked"
+  },
+  {
+   "board": "microwave/microwave.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.07,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "microwave/microwave.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.02,
+   "reason": "nothing was judged: not all was judged: nothing_checked"
+  },
+  {
+   "board": "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.38,
+   "reason": "nothing was judged: not all was judged: nothing_checked, skipped"
+  },
+  {
+   "board": "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 35,
+   "unproven": null,
+   "seconds": 1.21,
+   "reason": null
+  },
+  {
+   "board": "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "not_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.0,
+   "reason": "ValueError: the board has no project file of its own (multichannel_mixer-unrouted.kicad_pro): net classes live there"
+  },
+  {
+   "board": "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.65,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 48,
+   "unproven": null,
+   "seconds": 0.43,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "multichannel/multichannel_mixer.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.4,
+   "reason": "nothing was judged: not all was judged: nothing_checked, skipped"
+  },
+  {
+   "board": "multichannel/multichannel_mixer.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 74,
+   "unproven": null,
+   "seconds": 1.43,
+   "reason": null
+  },
+  {
+   "board": "multichannel/multichannel_mixer.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 2,
+   "unproven": null,
+   "seconds": 0.74,
+   "reason": null
+  },
+  {
+   "board": "multichannel/multichannel_mixer.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.64,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "multichannel/multichannel_mixer.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 48,
+   "unproven": null,
+   "seconds": 0.4,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "openair-max/One-Air-Max.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 4,
+   "unproven": null,
+   "seconds": 10.28,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "openair-max/One-Air-Max.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "partly_read",
+   "count": 17,
+   "unproven": null,
+   "seconds": 1.95,
+   "reason": "not all was judged: unreadable_items"
+  },
+  {
+   "board": "openair-max/One-Air-Max.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 20,
+   "unproven": null,
+   "seconds": 1.03,
+   "reason": null
+  },
+  {
+   "board": "openair-max/One-Air-Max.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 3.55,
+   "reason": null
+  },
+  {
+   "board": "openair-max/One-Air-Max.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 9,
+   "unproven": null,
+   "seconds": 0.69,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "pic_programmer/pic_programmer.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 2.77,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "pic_programmer/pic_programmer.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 14,
+   "unproven": null,
+   "seconds": 0.74,
+   "reason": null
+  },
+  {
+   "board": "pic_programmer/pic_programmer.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 4,
+   "unproven": null,
+   "seconds": 0.19,
+   "reason": null
+  },
+  {
+   "board": "pic_programmer/pic_programmer.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.2,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "pic_programmer/pic_programmer.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 7,
+   "unproven": null,
+   "seconds": 0.15,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 4.65,
+   "reason": "not all was judged: skipped, partial_pair_scope"
+  },
+  {
+   "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "partly_read",
+   "count": 11,
+   "unproven": null,
+   "seconds": 3.46,
+   "reason": "not all was judged: unreadable_items, incomplete_zones"
+  },
+  {
+   "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 20,
+   "unproven": null,
+   "seconds": 1.34,
+   "reason": null
+  },
+  {
+   "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 3.43,
+   "reason": null
+  },
+  {
+   "board": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.76,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.04,
+   "reason": "nothing was judged: not all was judged: nothing_checked"
+  },
+  {
+   "board": "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "not_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.02,
+   "reason": "ValueError: the board outline (Edge.Cuts) is not one closed outline: an open chain of gr_arc 26df1fae-4801-4a8a-8025-03a"
+  },
+  {
+   "board": "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 0.04,
+   "reason": null
+  },
+  {
+   "board": "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.09,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.02,
+   "reason": "nothing was judged: not all was judged: nothing_checked"
+  },
+  {
+   "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 0.71,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 5,
+   "unproven": null,
+   "seconds": 0.39,
+   "reason": null
+  },
+  {
+   "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 3,
+   "unproven": null,
+   "seconds": 0.08,
+   "reason": null
+  },
+  {
+   "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.15,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "sonde xilinx/sonde xilinx.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 7,
+   "unproven": null,
+   "seconds": 0.05,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "stickhub/StickHub.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 1.08,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "stickhub/StickHub.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 0.64,
+   "reason": null
+  },
+  {
+   "board": "stickhub/StickHub.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 6,
+   "unproven": null,
+   "seconds": 0.42,
+   "reason": null
+  },
+  {
+   "board": "stickhub/StickHub.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.33,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "stickhub/StickHub.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 0.23,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": 1,
+   "unproven": null,
+   "seconds": 32.9,
+   "reason": "not all was judged: skipped"
+  },
+  {
+   "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "not_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 1.47,
+   "reason": "ValueError: the board outline (Edge.Cuts) is not one closed outline: an open chain of gr_arc 11d2fe0a-4055-41ea-8178-d71"
+  },
+  {
+   "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "partly_read",
+   "count": 2,
+   "unproven": null,
+   "seconds": 2.5,
+   "reason": "149 item(s) could not be measured (see unmeasured: a pad without pintype, a track without width, or a net whose class ca"
+  },
+  {
+   "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 5.73,
+   "reason": null
+  },
+  {
+   "board": "tiny_tapeout/tinytapeout-demo.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 7,
+   "unproven": null,
+   "seconds": 0.95,
+   "reason": "not all was judged: ends_disagree"
+  },
+  {
+   "board": "video/video.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": 43,
+   "seconds": 1.84,
+   "reason": "not all was judged: skipped, incomplete_rows, partial_pair_scope; 43 item(s) could not be judged (unproven)"
+  },
+  {
+   "board": "video/video.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "read",
+   "count": 22,
+   "unproven": null,
+   "seconds": 4.57,
+   "reason": null
+  },
+  {
+   "board": "video/video.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 5,
+   "unproven": null,
+   "seconds": 1.82,
+   "reason": null
+  },
+  {
+   "board": "video/video.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 1.7,
+   "reason": "nothing was judged: no such part was recognised"
+  },
+  {
+   "board": "video/video.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 23,
+   "unproven": null,
+   "seconds": 1.26,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  },
+  {
+   "board": "vme-wren/vme-wren.kicad_pcb",
+   "kind": "ground_copper_path",
+   "status": "partly_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 12.67,
+   "reason": "nothing was judged: not all was judged: nothing_checked, skipped"
+  },
+  {
+   "board": "vme-wren/vme-wren.kicad_pcb",
+   "kind": "cut_off_zone_area",
+   "status": "not_read",
+   "count": null,
+   "unproven": null,
+   "seconds": 22.27,
+   "reason": "ValueError: the board outline (Edge.Cuts) is not one closed outline: an open chain of gr_arc 0aba91af-24fd-4501-a9b3-69f"
+  },
+  {
+   "board": "vme-wren/vme-wren.kicad_pcb",
+   "kind": "default_class_power_net",
+   "status": "read",
+   "count": 41,
+   "unproven": null,
+   "seconds": 26.95,
+   "reason": null
+  },
+  {
+   "board": "vme-wren/vme-wren.kicad_pcb",
+   "kind": "testpoint_distance",
+   "status": "read",
+   "count": 0,
+   "unproven": null,
+   "seconds": 56.22,
+   "reason": null
+  },
+  {
+   "board": "vme-wren/vme-wren.kicad_pcb",
+   "kind": "passive_distance",
+   "status": "partly_read",
+   "count": 51,
+   "unproven": null,
+   "seconds": 13.31,
+   "reason": "not all was judged: not_measured, partly_measured, ends_disagree"
+  }
+ ]
+}
