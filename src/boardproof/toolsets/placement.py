@@ -19,9 +19,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import shapely
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, footprint_flip, kicad_cli, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, edge_loops, footprint_flip, kicad_cli, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
@@ -565,69 +566,69 @@ def _drc_counts(path: Path) -> dict:
         return {"status": "incomplete", "reason": f"DRC could not run: {exc}"}
 
 
-class _SlotsUnreadable(Exception):
-    """The outline's cut-outs could not be read, so no courtyard can be said to be clear of them."""
-
-    def __init__(self, code: str, reason: str) -> None:
-        super().__init__(reason)
-        self.code = code
-
-
-def _slot_conflicts(source: Any, name: str, specs: list[dict], locked: set[str], flips: dict[str, _Flip]) -> list[dict]:
-    """One problem per spec that moves an existing, unlocked footprint so that its courtyard (its
-    rotated pad boxes where it has none) overlaps a slot or a rounded corner of the outline, and
-    one (``footprint_unmeasurable``) per such footprint that has neither courtyard nor pad. Only
-    the footprints the specs name are measured. Read from the raw tokens; a board without
-    cut-outs is not read further. ``source`` is the raw tree of the board ``name`` and is only read. Coordinates are board-local, as in the spec. A footprint added
-    by ``library_id`` has no box before it is added and is not checked. One of ``flips`` is measured as it
-    will be, flipped."""
+def _edge_cuts_area(root: Any) -> tuple[Any, str | None]:
+    """``(area, problem)`` of ``edge_loops.proven_area``: ``(None, None)`` for a board without Edge.Cuts."""
     try:
-        cutouts = placement_anchor.cutout_boxes(source)
-        if not cutouts:
-            return []
-        origin = _outline_frame(source)[0]["origin_mm"]
-        named = {s.get("reference") for s in specs if isinstance(s, dict) and isinstance(s.get("reference"), str)}
-        raw_refs = [g.reference for g in placement_anchor.raw_geometry.read_footprints(source)]
-    except placement_anchor.RoundedCornerUnreadable as exc:
-        raise _SlotsUnreadable("outline_arcs_unreadable", str(exc)) from exc
-    except placement_anchor.OutlineNotRectangular as exc:
-        raise _SlotsUnreadable("outline_not_rectangular", str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise _SlotsUnreadable("slots_unreadable", f"the slots of {name} cannot be read ({exc})") from exc
-    by_ref: dict[str, list[placement_anchor.Part]] = {}
-    problems = []
-    root = write_layer.SExp(source.name, children=list(source.children))  # a root of its own: the exchange below must not reach source
-    for i, node in enumerate(source.children):
-        if not node.is_atom and node.name == "footprint" and (flip := flips.get(raw_geometry.reference_of(node))) is not None:
-            root.children[i] = flip.node
-    for ref in sorted(named):
-        if ref in locked or ref not in raw_refs:
-            continue
-        try:  # of namesakes the first one: it is the one place_footprints moves (issue 568)
-            first = [p for p in placement_anchor.read_parts(root, {ref}, unmeasured=[]) if p.copy == 1]
-            if not first:
-                raise placement_anchor.RawGeometryError(f"footprint {ref} has no courtyard and no pad to measure")
-            by_ref[ref] = first
-        except placement_anchor.RawGeometryError as exc:
-            problems.append({"reference": ref, "code": "footprint_unmeasurable",
-                             "reason": f"{ref} has no courtyard and no pad to measure against the slots ({exc})"})
-    for spec in specs:
-        ref = spec.get("reference")
-        found = by_ref.get(ref, []) if isinstance(ref, str) else []
-        x, y, rotation = spec.get("x"), spec.get("y"), spec.get("rotation")
-        if len(found) != 1 or ref in locked or not all(_is_number(v) for v in (x, y)):
-            continue
-        if rotation is not None and not _is_number(rotation):
-            continue
-        part = found[0]
-        at = (float(x) + origin[0], float(y) + origin[1])
-        box = placement_anchor.box_at(part, at, part.angle if rotation is None else float(rotation))
-        if any(placement_anchor.overlap(box, cut) for cut in cutouts):
-            problems.append({"spec": spec, "reference": ref, "code": "in_cutout",
-                             "reason": f"its courtyard {[round(v, 6) for v in box]} would overlap a slot or a rounded corner of the outline"})
-    return problems
+        return edge_loops.proven_area(root), None
+    except edge_loops.Unproven as exc:
+        return None, str(exc)
 
 
+def _first_part(root: Any, reference: str) -> placement_anchor.Part:
+    """The footprint ``place_footprints`` moves for ``reference`` (the first of its namesakes, issue 568)."""
+    unmeasured: list[str] = []
+    for part in placement_anchor.read_parts(root, {reference}, unmeasured=unmeasured):
+        if part.copy == 1:
+            return part
+    raise placement_anchor.RawGeometryError(f"footprint {reference} has no courtyard and no pad to measure")
+
+
+def _not_a_rectangle(root: Any, problem: str) -> str:
+    """The reason of the autoplacement tools' refusal; it names ``place_footprints`` only for an outline it takes."""
+    _area, unproven = _edge_cuts_area(root)
+    way = (f"place_footprints refuses this outline too ({unproven})" if unproven is not None else
+           "place_footprints places parts on this outline, by coordinates you give it")
+    return f"{problem}. {way}"
+
+
+def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: list[str]) -> tuple[list[dict], list[str]]:
+    """``(problems, over_edge)`` for the footprints ``touched`` (moved, flipped or added), measured on
+    ``result``, the tree as it would be written, against ``area``: the box of courtyard and pads must lie
+    inside the outer loop and clear of every slot. One that already crosses a straight edge in ``source``
+    (a connector) may still hang over, as long as it stays partly on the board; those are ``over_edge``."""
+    problems, over_edge = [], []
+    for ref in touched:
+        spec = next(s for s in specs if s.get("reference") == ref)
+
+        def bad(code: str, reason: str, spec: dict = spec, ref: str = ref) -> None:
+            problems.append({"spec": spec, "reference": ref, "code": code, "reason": reason})
+
+        try:
+            box = _first_part(result, ref).box
+            if area.covers(box):
+                continue
+            where = f"its courtyard and pads {[round(v, 6) for v in box]} (page mm)"
+            if area.meets_slot(box):
+                bad("in_cutout", f"{where} would overlap a slot of the outline")
+            elif area.covers_outer(box):
+                bad("in_cutout", f"{where} are not proven clear of a slot of the outline")
+            else:
+                try:
+                    hung = area.hangs_over(_first_part(source, ref).box)
+                except placement_anchor.RawGeometryError:  # added by this call, or not measurable before: no pass
+                    hung = False
+                if hung and area.outer.intersects(shapely.box(*box)):
+                    over_edge.append(ref)
+                elif placement_anchor.inside(box, area.box):
+                    bad("in_cutout", f"{where} would reach where the outline has cut the board away (a corner or a notch)")
+                else:
+                    bad("outside_outline", f"{where} would not lie inside the board outline")
+        except Exception as exc:  # noqa: BLE001 - what cannot be measured is not known to be on the board
+            bad("footprint_unmeasurable", f"{ref} cannot be measured against the outline ({exc})")
+    return problems, over_edge
+
+
+_EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, partly on the board and clear of slots; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
 _PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side", "value")
 _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 
@@ -818,9 +819,7 @@ def build(mcp: MCPServer) -> list[str]:
         a malformed or unsupported Edge.Cuts item); without any outline coordinates are
         page coordinates.
 
-        A move of an existing, unlocked footprint whose courtyard (its rotated pad boxes where it
-        has none) would overlap a slot or a rounded corner of the outline is refused as in_cutout
-        for the whole call and nothing is written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; a footprint added by library_id is not checked. An outline whose arcs are not all quarter-circle corners of a rectangle is refused as outline_arcs_unreadable (that is: an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked), a named footprint with no courtyard and no pad as footprint_unmeasurable, and unreadable cut-outs as slots_unreadable.
+        Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, partly on the board and clear of slots; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.
 
         Each spec: {"reference": str, "library_id": str (needed for a NEW
         footprint), "x": float, "y": float, "rotation": float (default 0 for a new
@@ -851,7 +850,7 @@ def build(mcp: MCPServer) -> list[str]:
         update_footprint_position); one that doesn't and has a "library_id"
         is added (via add_footprint). Never call this once per footprint --
         pass the whole batch. Where several footprints share the reference, the first one in the
-        file moves; the slot check looks at that one, and collisions name it by copy, uuid and position.
+        file moves; the edge check looks at that one, and collisions name it by copy, uuid and position.
 
         The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error;
         detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer
@@ -890,14 +889,10 @@ def build(mcp: MCPServer) -> list[str]:
         if refused:
             return {"status": "error", "code": refused[0]["code"], **output_detail.listing("errors", refused, True),
                     "reason": f"{len(refused)} problem(s), nothing was written: " + "; ".join(p["reason"] for p in refused[:5]), **frame}
-        try:
-            in_slot = _slot_conflicts(source, path.name, specs, locked, flips)
-        except _SlotsUnreadable as exc:
-            return {"status": "error", "code": exc.code, "reason": f"{exc}: nothing was moved", **frame}
-        if in_slot:
-            code = "in_cutout" if any(p["code"] == "in_cutout" for p in in_slot) else in_slot[0]["code"]
-            return {"status": "error", "code": code, **output_detail.listing("errors", in_slot, True),  # per-item refusals decide the retry: never cut
-                    "reason": "a courtyard would overlap a slot or a rounded corner of the outline, or cannot be measured: nothing was moved", **frame}
+        area, unproven = _edge_cuts_area(source)
+        if unproven is not None:
+            return {"status": "error", "code": "outline_unproven",
+                    "reason": f"the outline of {path.name} is not proven closed and simple ({unproven}): nothing was moved", **frame}
         for spec in specs:
             ref = spec.get("reference")
             if not ref:
@@ -945,6 +940,18 @@ def build(mcp: MCPServer) -> list[str]:
             except Exception as exc:  # noqa: BLE001
                 errors.append({"spec": spec, "reason": str(exc)})
 
+        over_edge: list[str] = []
+        if area is not None and (placed or moved):
+            off, over_edge = _off_board(area, source, board._sexp, specs, [*placed, *moved])
+            # an added footprint can carry Edge.Cuts items of its own, which would change the outline
+            if not off and (unproven := _edge_cuts_area(board._sexp)[1]) is not None:
+                return {"status": "error", "code": "outline_unproven",
+                        "reason": f"after this call the outline would not be proven closed and simple ({unproven}): nothing was written", **frame}
+            if off:
+                return {"status": "error", "code": off[0]["code"], **output_detail.listing("errors", [*off, *errors], True),
+                        "reason": "a footprint would not lie on the board, or cannot be measured: nothing was written; "
+                                  + "; ".join(f"{p['reference']}: {p['reason']}" for p in off[:5]), **frame}
+
         if placed or moved:
             try:
                 write_layer.save_pcb(board, path, verify=_flip_check(board, source, flips, moved, placed) if flips else None)
@@ -970,6 +977,8 @@ def build(mcp: MCPServer) -> list[str]:
                 {"reference": ref, "side": flip.side, "rotation": raw_geometry.at_of(flip.node, ref)[2]}
                 for ref, flip in flips.items()], full) if flips else {}),
             **output_detail.listing("errors", errors, True),
+            **(output_detail.listing("over_edge", over_edge, True) if over_edge else {}),
+            **({"edge_check": "not_checked: the board has no Edge.Cuts outline"} if area is None else {}),
             **output_detail.counted("rotation_kept", rotation_kept, full),
             **({} if full else {"detail_note": "placed, moved and rotation_kept are counted only; " + output_detail.DETAIL_NOTE}),
             **(_written_frame(after_root) if placed or moved else frame),
@@ -1263,7 +1272,7 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             return {**frame, "status": "error", "code": "unreadable_geometry", "reason": f"{exc}: nothing was proposed"}
         if problem is not None:
-            return {**frame, "status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was proposed"}
+            return {**frame, "status": "error", "code": "outline_not_rectangular", "reason": f"{_not_a_rectangle(root, problem)}: nothing was proposed"}
 
         by_ref: dict[str, list[placement_anchor.Part]] = {}
         for part in parts:
@@ -1396,7 +1405,7 @@ def build(mcp: MCPServer) -> list[str]:
             parts = placement_anchor.read_parts(root, unmeasured=not_measured)
             outline, problem = placement_anchor.outline_rect(root)
             if problem is not None:
-                return {"status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was moved", **fields}
+                return {"status": "error", "code": "outline_not_rectangular", "reason": f"{_not_a_rectangle(root, problem)}: nothing was moved", **fields}
             origin = outline.origin if outline is not None else (0.0, 0.0)
             by_ref = {p.reference: p for p in parts}
             problems: list[str] = []
@@ -1496,7 +1505,7 @@ def build(mcp: MCPServer) -> list[str]:
         parts = placement_anchor.read_parts(root)
         outline, outline_problem = placement_anchor.outline_rect(root)
         if outline_problem is not None:
-            return {"status": "error", "code": "outline_not_rectangular", "reason": f"{outline_problem}: nothing was proposed"}
+            return {"status": "error", "code": "outline_not_rectangular", "reason": f"{_not_a_rectangle(root, outline_problem)}: nothing was proposed"}
         refs = [p.reference for p in parts]
         if not refs:
             return {"status": "error", "reason": "no footprints to place"}
@@ -1601,7 +1610,7 @@ def build(mcp: MCPServer) -> list[str]:
             parts = placement_anchor.read_parts(root)
             outline, problem = placement_anchor.outline_rect(root)
             if problem is not None:
-                return {"status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was moved", **fields}
+                return {"status": "error", "code": "outline_not_rectangular", "reason": f"{_not_a_rectangle(root, problem)}: nothing was moved", **fields}
             origin = outline.origin if outline is not None else (0.0, 0.0)
             by_ref = {p.reference: p for p in parts}
             problems: list[str] = []
@@ -1658,7 +1667,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
-        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves. " + _EDGE_RULE + " The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
