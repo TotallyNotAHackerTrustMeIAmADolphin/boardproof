@@ -278,8 +278,13 @@ def test_a_further_tree_that_is_not_read_whole_leaves_it_unknown(root):
 def test_every_proposal_and_its_confirm_are_one_entry():
     from tests.test_read_from import _load_full_server
 
-    names = {t.name for t in _load_full_server()[0]._tool_manager.list_tools()}  # noqa: SLF001
-    pairs = [(n, "confirm_" + n.removeprefix("propose_")) for n in names if n.startswith("propose_")]
-    assert len(pairs) > 20 and all(confirm in names and sheet_scope.entry(propose) == sheet_scope.entry(confirm) for propose, confirm in pairs)
+    server_ = _load_full_server()[0]
+    tools = {t.name: server_._tool_manager.get_tool(t.name) for t in server_._tool_manager.list_tools()}  # noqa: SLF001
+    proposals = [n for n in tools if n.startswith("propose_")]
+    pairs = [(n, c) for n in proposals if (c := "confirm_" + n.removeprefix("propose_")) in tools]
+    assert len(pairs) > 20 and all(sheet_scope.entry(propose) == sheet_scope.entry(confirm) for propose, confirm in pairs)
+    # a proposal confirmed by a tool of another name (confirm_route) takes no sheet, so there is nothing to class twice
+    unpaired = {n for n in proposals if n not in dict(pairs)}
+    assert not [n for n in unpaired if set(sheet_scope.SHEET_ARGS) & set(tools[n].parameters["properties"])]
     listed = sheet_scope.GIVEN_SHEET_ONLY | sheet_scope.READ_THE_WHOLE_PROJECT | sheet_scope.NOT_ASKED
     assert not [n for n in listed if n != sheet_scope.entry(n)], "a list names one half of a pair"
