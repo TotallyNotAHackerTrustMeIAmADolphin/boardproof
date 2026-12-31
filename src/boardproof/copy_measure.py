@@ -34,9 +34,9 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
     root = os.path.realpath(top)
     total = entries = 0
     refused: list[str] = []
-    stack = [(top, root, frozenset({os.path.normcase(root)}))]
+    stack = [(top, frozenset({os.path.normcase(root)}))]
     while stack:
-        folder, real_folder, above = stack.pop()
+        folder, above = stack.pop()
         names = sorted(os.listdir(folder))
         skipped = set(ignore(folder, names)) if ignore else set()
         for name in names:
@@ -60,7 +60,7 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
                 if os.path.normcase(real) in above:
                     refused.append(f"{shown} is a link to a folder that holds it")
                     continue
-                stack.append((path, real, above | {os.path.normcase(real)}))
+                stack.append((path, above | {os.path.normcase(real)}))
             elif stat.S_ISREG(info.st_mode):
                 total += info.st_size
                 if max_bytes is not None and total > max_bytes:
