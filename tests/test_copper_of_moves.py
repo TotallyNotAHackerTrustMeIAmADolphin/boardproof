@@ -313,4 +313,4 @@ def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
 
 def test_a_flipped_part_is_still_matched(pcb) -> None:
     result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 5.0, "y": 3.0, "side": "back"}])
-    assert result["copper_check"]["status"] == "complete" and result["status"] == "ok", result
+    assert result["copper_check"]["status"] == "complete" and result["lost_connections"][0]["reference"] == "R1", result
