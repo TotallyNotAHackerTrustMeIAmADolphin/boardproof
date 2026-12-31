@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import board_outline, footprint_flip, placement_anchor, raw_geometry, write_layer
 from tests import _kicad_oracle, flip_board, two_sided_board
+from tests._project import give_project
 from tests.flip_board import children, differences, footprints, fp, pad
 from tests.test_placement_toolset import _build_and_get_fns
 
@@ -48,7 +49,14 @@ def kicad(tmp_path_factory) -> Callable[..., tuple[Path, Path]]:
 def every_token(request, tmp_path_factory, kicad) -> Path:
     path = tmp_path_factory.mktemp("tokens") / "in.kicad_pcb"
     flip_board.board(path, *flip_board.every_token(request.param), copper=request.param, user=USER)
-    return kicad(path, {})[0]
+    saved = kicad(path, {})[0]
+    give_project(saved)
+    return saved
+
+
+def _written(result: dict) -> bool:
+    """The call wrote every spec. These boards draw copper or lack rules, so the status can be incomplete (issue 894)."""
+    return result["status"] in ("ok", "incomplete") and not result["errors"]
 
 
 def _place(path: Path, specs: list[dict], **more: Any) -> dict:
@@ -108,7 +116,7 @@ def test_the_tool_writes_what_kicads_flip_writes(every_token, tmp_path, kicad):
     path = tmp_path / "b.kicad_pcb"
     shutil.copyfile(every_token, path)
     result = _place(path, _specs(path), detail=True)
-    assert result["status"] == "ok" and result["flipped_count"] == result["moved_count"] == 21, result
+    assert _written(result) and result["flipped_count"] == result["moved_count"] == 21, result
     assert _against(kicad(every_token, None)[1], footprints(write_layer.load(path))) == []
     before, after = (write_layer.load(p) for p in (every_token, path))
     rest = [[write_layer.serialise(c, compact=True) for c in root.children if c.is_atom or c.name != "footprint"] for root in (before, after)]
@@ -122,7 +130,7 @@ def test_a_requested_angle_and_place_follow_the_flip_as_in_kicad(every_token, tm
     ox, oy = _origin(path)
     specs = [{**s, "x": round(s["x"] + 1.234567, 6), "y": s["y"] - 2.5, "rotation": angle} for s in _specs(path)]
     result = _place(path, specs)
-    assert result["status"] == "ok" and result["rotation_kept_count"] == 0, result
+    assert _written(result) and result["rotation_kept_count"] == 0, result
     ours = footprints(write_layer.load(path))
     by_ref = {s["reference"]: s for s in specs}
     jobs = {uuid: {"angle": angle, "to": [round((by_ref[raw_geometry.reference_of(n)][k] + o) * 1e6) for k, o in (("x", ox), ("y", oy))]}
@@ -144,7 +152,7 @@ def test_a_board_in_the_format_of_kicad_7_flips_as_in_kicad(tmp_path, kicad):
     path = flip_board.board(tmp_path / "old.kicad_pcb", *flip_board.legacy(), version=20221018)
     theirs = kicad(path, None)[1]
     result = _place(path, _specs(path))
-    assert result["status"] == "ok" and result["flipped_count"] == 1, result
+    assert _written(result) and result["flipped_count"] == 1, result
     ours = footprints(write_layer.load(kicad(path, {})[0]))  # both through KiCad's writer, which stores the old tokens in the new form
     assert [d for d in _against(theirs, ours) if not _is_a_field_kicad_adds(d)] == []
 
@@ -160,7 +168,7 @@ def test_a_part_added_by_this_tool_flips_with_a_second_call(tmp_path, kicad, par
     assert _place(path, [{**spec, "library_id": str(source) if by_path else part}])["placed_count"] == 1
     theirs = kicad(path, None)[1]
     result = _place(path, [{**spec, "side": "back"}])
-    assert result["status"] == "ok" and result["flipped_count"] == 1, result
+    assert _written(result) and result["flipped_count"] == 1, result
     ours = kicad(path, {})[0]
     assert _without_uuids(ours) == _without_uuids(theirs) and len(_without_uuids(ours)) > 10
 
@@ -261,7 +269,7 @@ def _twice(path: Path) -> None:
         spec["side"] = {"front": "back", "back": "front"}[spec["side"]]
     for specs in (there, back):
         result = _place(path, specs)
-        assert result["status"] == "ok" and result["flipped_count"] == len(specs), result
+        assert _written(result) and result["flipped_count"] == len(specs), result
 
 
 def test_flipping_twice_gives_the_original(every_token, tmp_path, kicad):
@@ -467,7 +475,7 @@ def test_the_side_it_is_on_is_a_plain_move_so_a_repeated_call_does_not_flip_back
 def test_one_call_can_add_move_and_flip(two):
     result = _place(two, [FLIP, {"reference": "R2", "x": 80.0, "y": 20.0},
                           {"reference": "R9", "library_id": "Resistor_SMD:R_0603_1608Metric", "x": 20.0, "y": 90.0}], detail=True)
-    assert result["status"] == "ok" and result["placed"] == ["R9"] and result["moved"] == ["R1", "R2"], result
+    assert _written(result) and result["placed"] == ["R9"] and result["moved"] == ["R1", "R2"], result
     assert [f["reference"] for f in result["flipped"]] == ["R1"] and result["rotation_kept"] == ["R2"]
 
 

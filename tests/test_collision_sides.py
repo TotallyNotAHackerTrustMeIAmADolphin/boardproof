@@ -158,7 +158,7 @@ def test_every_footprint_that_shares_a_reference_is_measured(tmp_path):
 
     def move(x: float, y: float) -> list[dict]:
         result = _tools()["place_footprints"](path, [{"reference": "R1", "x": x - origin[0], "y": y - origin[1]}])
-        assert result["status"] == "ok" and result["collision_check"] == "measured", result
+        assert result["status"] == "incomplete" and result["collision_check"] == "measured", result
         return _entries(result["collisions"])
 
     assert move(31, 30) == [("Q1", "R1", [1], False)]

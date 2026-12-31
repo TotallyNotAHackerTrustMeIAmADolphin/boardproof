@@ -308,7 +308,7 @@ def test_three_new_parts_go_into_free_room_on_the_pic_programmer_demo(tmp_path, 
     specs = [{"reference": ref, "library_id": "Resistor_SMD:R_0805_2012Metric", "x": x, "y": 4.0}
              for ref, x in zip(refs, (12.0, 18.0, 24.0), strict=True)]
     result = tools["place_footprints"](str(pcb), specs)
-    assert result["status"] == "ok" and result["collisions"] == [], result
+    assert result["status"] == "incomplete" and result["collisions"] == [], result
     report = kicad_cli.run_drc(pcb)
     named = [v for v in report["violations"] if v["type"] in ("copper_edge_clearance", "courtyards_overlap")
              and any(ref in json.dumps(v["items"]) for ref in refs)]
@@ -469,7 +469,7 @@ def test_a_ring_of_turned_parts_at_a_round_edge_is_judged_by_their_courtyards(tm
     turns = [k * 30.0 + 7.0 for k in range(12)]
     park = [{"reference": r, "library_id": i, "x": 19.0, "y": 19.0, "rotation": (t + 90.0) % 360}
             for r, i, t in zip(refs, ids, turns, strict=True)]
-    assert tools["place_footprints"](str(pcb), park)["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), park)["status"] == "incomplete"
 
     def pose(ref: str, turn: float, spare: float) -> dict:
         """Radially turned at ``turn`` degrees, the courtyard's farthest point ``spare`` mm inside the edge."""
@@ -483,7 +483,7 @@ def test_a_ring_of_turned_parts_at_a_round_edge_is_judged_by_their_courtyards(tm
 
     fits = [pose(r, t, 0.05) for r, t in zip(refs, turns, strict=True)]
     result = tools["place_footprints"](str(pcb), fits)
-    assert result["status"] == "ok" and "over_edge" not in result, result
+    assert result["status"] == "incomplete" and "over_edge" not in result, result
     assert not any(_kicad_outside(pcb, refs, tmp_path).values())
     sticks = [pose(r, t, -0.05) for r, t in zip(refs, turns, strict=True)]
     before = pcb.read_bytes()
@@ -522,13 +522,15 @@ _LOGO = ('(fp_line (start -3 0) (end 3 0) (stroke (width 0.2) (type solid)) (lay
 _WORDS = '(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))'
 
 
-@pytest.mark.parametrize("body, inside, across", [(_LOGO, (10.0, 10.0), (1.0, 10.0)), (_WORDS, (15.0, 10.0), (1.0, 10.0))],
+@pytest.mark.parametrize("body, inside, across, taken", [(_LOGO, (10.0, 10.0), (1.0, 10.0), "incomplete"),
+                                                         (_WORDS, (15.0, 10.0), (1.0, 10.0), "ok")],
                          ids=["shapes", "text only"])
-def test_a_footprint_without_courtyard_and_pads_moves_and_is_measured_by_what_it_draws(tmp_path, tools, body, inside, across):
+def test_a_footprint_without_courtyard_and_pads_moves_and_is_measured_by_what_it_draws(tmp_path, tools, body, inside, across, taken):
     pcb = _golden(tmp_path)
     spec = {"reference": "G1", "library_id": _library(tmp_path, "LOGO", body)}
     result = tools["place_footprints"](str(pcb), [{**spec, "x": inside[0], "y": inside[1]}])
-    assert result["status"] == "ok" and "not_checked_against_outline" not in result, result
+    # the shapes hold a copper circle, which the copper check does not measure (issue 894)
+    assert result["status"] == taken and "not_checked_against_outline" not in result, result
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": across[0], "y": across[1]}])
     assert result["status"] == "error" and result["code"] == "outside_outline", result
@@ -641,7 +643,7 @@ def test_a_part_flush_against_the_edge_from_outside_is_not_hanging(tmp_path, too
 def test_a_hanging_graphic_footprint_may_not_move_flush_outside(tmp_path, tools):
     pcb = _golden(tmp_path)
     spec = {"reference": "G1", "library_id": _library(tmp_path, "LOGO", _LOGO), "x": 10.0, "y": 20.0}
-    assert tools["place_footprints"](str(pcb), [spec])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [spec])["status"] == "incomplete"
     root = write_layer.load(pcb)  # across the left edge
     node = next(c for c in root.children if not c.is_atom and c.name == "footprint" and placement_anchor.raw_geometry.reference_of(c) == "G1")
     write_layer.set_number(node.find("at"), 0, X0)
@@ -662,7 +664,7 @@ def _refused_at(tmp_path, tools, body: str, x: float, ok_x: float = 20.0) -> Non
     assert result["status"] == "error" and result["code"] == "outside_outline", result
     assert pcb.read_bytes() == before
     result = tools["place_footprints"](str(pcb), [{**spec, "x": ok_x}])
-    assert result["status"] == "ok", result
+    assert result["status"] in ("ok", "incomplete") and not result["errors"], result  # taken; copper text is incomplete
 
 
 def test_copper_text_counts_beside_a_drawn_shape(tmp_path, tools):

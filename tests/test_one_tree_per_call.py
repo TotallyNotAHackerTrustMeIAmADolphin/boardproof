@@ -172,7 +172,7 @@ def test_the_frame_of_a_confirmed_autoplacement_is_read_after_the_write(pcb, too
 
     monkeypatch.setattr(placement_anchor, "write_positions", write)
     result = tools["confirm_autoplacement"](proposal["revision_token"])
-    assert result["status"] == "confirmed" and result["origin_mm"] == [before[0] - 5, before[1]], result
+    assert result["status"] == "incomplete" and result["origin_mm"] == [before[0] - 5, before[1]], result
 
 
 @pytest.mark.parametrize("why", ["unknown reference", "all locked"])
@@ -194,5 +194,5 @@ def test_a_written_board_that_cannot_be_read_back_is_not_measured(pcb, tools, mo
     """The tree from before the write never stands in for the one after it."""
     monkeypatch.setattr(placement, "_raw_or_none", lambda _path: None)
     result = tools["place_footprints"](str(pcb), [{"reference": _refs(pcb)[0], "x": FREE[0], "y": FREE[1]}])
-    assert result["status"] == "ok" and result["collision_check"] == "not_measured" and "collisions" not in result, result
+    assert result["status"] == "incomplete" and result["collision_check"] == "not_measured" and "collisions" not in result, result
     assert result["origin_mm"] == placement._outline_frame(pcb)[0]["origin_mm"]

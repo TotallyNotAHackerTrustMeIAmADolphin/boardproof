@@ -706,7 +706,7 @@ def test_place_footprints_escapes_a_line_break_in_reference_and_value(project: P
     result = _tools(placement)["place_footprints"](
         str(pcb), [{"reference": ref, "library_id": "Resistor_SMD:R_0603_1608Metric", "x": 5, "y": 5, "value": value}]
     )
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
 
     assert raw_breaks(pcb) == []
     read = kicad_reads(pcb, "pcb", tmp_path)

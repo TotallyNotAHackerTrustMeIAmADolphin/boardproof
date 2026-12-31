@@ -11,6 +11,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import placement_anchor, write_layer
 from tests import test_placement_toolset
 from tests.test_placement_toolset import _build_and_get_fns
+from tests._project import give_project
 
 
 @pytest.fixture
@@ -30,6 +31,7 @@ def _board(tmp_path: Path, chip: Path, spots: dict[str, tuple[float, float]]) ->
         board.add_footprint_from_file(chip, ref, x, y)
     path = tmp_path / "b.kicad_pcb"
     write_layer.save_pcb(board, path)
+    give_project(path)
     return str(path)
 
 
@@ -106,5 +108,5 @@ def test_confirm_lists_the_collisions_of_the_written_revision(tmp_path, chip_foo
     # the written file differs from the proposed pose: M lands on D
     monkeypatch.setattr(placement_anchor, "write_poses", lambda p, targets: real(p, {r: (d.at[0], d.at[1], t[2]) for r, t in targets.items()}))
     done = tools["confirm_placement_optimization"](proposal["revision_token"])
-    assert done["status"] == "confirmed", done
+    assert done["status"] == "incomplete" and done["applied"] == ["M"] and set(done["copper_hits"]) == {"M"}, done
     assert _pairs(done) == [["D", "M"]] and done["collisions"][0]["existed_before"] is False, done

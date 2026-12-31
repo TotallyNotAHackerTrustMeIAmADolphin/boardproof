@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import kicad_cli, write_layer
+from tests._project import give_project
 
 COURTYARD_RULES = ("courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard")
 
@@ -54,6 +55,7 @@ def board(path: Path, *footprints: str) -> str:
     for text in footprints:
         root.children.append(write_layer.parse_string(text))
     write_layer.save(root, path)
+    give_project(path)
     return str(path)
 
 

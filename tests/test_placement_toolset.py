@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import write_layer
 from boardproof.sourcing.footprint_gen import generate_footprint
 from boardproof.toolsets import placement as placement_toolset
+from tests._project import give_project
 
 
 def _build_and_get_fns(mcp: MCPServer) -> dict:
@@ -41,6 +42,7 @@ def board_with_three_chips(tmp_path, chip_footprint) -> str:
     board.add_footprint_from_file(chip_footprint, "R3", 50.0, 5.0)
     pcb_path = tmp_path / "board.kicad_pcb"
     write_layer.save_pcb(board, pcb_path)
+    give_project(pcb_path)
     return str(pcb_path)
 
 
@@ -80,6 +82,7 @@ def test_place_footprints_adds_and_moves(tmp_path, chip_footprint):
     board = PCB.create(width=100.0, height=100.0)
     pcb_path = tmp_path / "b.kicad_pcb"
     write_layer.save_pcb(board, pcb_path)
+    give_project(pcb_path)
 
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
@@ -106,6 +109,7 @@ def test_place_footprints_missing_library_id_reports_error(tmp_path):
     board = PCB.create()
     pcb_path = tmp_path / "b.kicad_pcb"
     write_layer.save_pcb(board, pcb_path)
+    give_project(pcb_path)
 
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)

@@ -71,7 +71,8 @@ SENTENCE = (
     "datasheet rules). unrecognised_voltage_nets names voltage nets not treated as a supply, so not checked (name the "
     "rails in power_nets), and coverage_gaps says what else the check did not judge. A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
     "in not_within_bound_after, never read as within bound. The placer does not look at copper: copper_hits names, per "
-    "moved capacitor, the tracks, vias, pads and holes of other nets its pads touch or come too close to; "
+    "moved capacitor, the tracks, vias, pads and holes of other nets its pads touch or come too close to, "
+    "one record per pair of items, each with finding (short, clearance_fault or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole; a pair the board had before, no nearer now, is left out; "
     "lost_connections the tracks, vias and pads of the same net that touch a pad now and not at the new place (nothing "
     "is rerouted); zone_refill the zones on a moved pad's layer that reach its old or new place, so that they need a refill. summary says in words whether the board "
     "has tracks and what was found; copper_check (status incomplete or not_checked: something was left out, see its "
@@ -329,7 +330,7 @@ def propose_decoupling_placement(
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
-        "status": "partial" if not_calculated else "proposed",
+        "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "partial" if not_calculated else "proposed",
         "revision_token": token,
         "seed": seed,
         "placer": placer,
@@ -405,6 +406,8 @@ def confirm_decoupling_placement(pcb_path: str | Path, revision_token: str) -> d
         built["output_pcb"] = str(out_dir / src.name)
         built["applied"] = sorted(entry["poses"])
         built |= entry["findings"]  # what the proposal found stays with the written board
+        if decoupling_copper.damaged(entry["findings"]):
+            built["status"] = decoupling_copper.INCOMPLETE  # written all the same: applied and output_pcb say so
         built["not_checked"] = NOT_CHECKED + decoupling_check.NOT_CHECKED
         built["note"] = ("Run check_decoupling_placement and pcb_check_placement on output_pcb. This is not a routing or "
                          "done claim: only verify_board produces one.")

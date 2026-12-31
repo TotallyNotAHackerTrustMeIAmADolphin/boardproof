@@ -51,7 +51,7 @@ def ecc83(kicad_demo):
 def test_place_footprints_writes_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
     result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 10.2, "y": 16.4}])
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
     assert _moved(ecc83, before) == {"C1": "131.485 106.57 90"}
 
 
@@ -59,7 +59,7 @@ def test_place_footprints_adds_at_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
     mod = ecc83.parent / "footprints.pretty" / "CP_Radial_D10.0mm_P5.00mm.kicad_mod"
     result = _tools()["place_footprints"](str(ecc83), [{"reference": "C99", "library_id": str(mod), "x": 10.2, "y": 16.4}])
-    assert result["status"] in ("ok", "partial"), result
+    assert result["status"] == "incomplete", result  # findings on this board (issue 894)
     assert _moved(ecc83, before)["C99"].startswith("131.485 106.57")
 
 
@@ -68,7 +68,7 @@ def test_confirm_autoplacement_writes_whole_nanometres(ecc83):
     tools = _tools()
     prop = tools["propose_autoplacement"](str(ecc83), refs=["C1", "C2", "P5", "P6"], spacing_mm=0.7, edge_clearance_mm=0.3)
     result = tools["confirm_autoplacement"](prop["revision_token"])
-    assert result["status"] == "confirmed", result
+    assert result["status"] == "incomplete", result
     moved = _moved(ecc83, before)
     assert not {r: a for r, a in moved.items() if LONG_DECIMALS.search(a)}
     assert moved["P5"].startswith("124.635 93.52")
@@ -81,7 +81,7 @@ def test_confirm_placement_optimization_writes_whole_nanometres(ecc83):
     placement._PENDING_PLACEMENTS[token] = (str(ecc83), {"C1": (20.2, 9.525, 90.0)}, time.time() + 600,
                                           checkpoint.bind_project(ecc83)[0])
     result = _tools()["confirm_placement_optimization"](token)
-    assert result["status"] == "confirmed", result
+    assert result["status"] == "incomplete", result
     assert _moved(ecc83, before) == {"C1": "141.485 99.695 90"}
 
 

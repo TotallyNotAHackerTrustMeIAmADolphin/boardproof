@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from boardproof import write_layer
+from tests._project import give_project
 
 FONT = "(font (size 1 1) (thickness 0.15))"
 STROKE = "(stroke (width 0.1) (type solid))"
@@ -66,6 +67,7 @@ def board(path: Path, *footprints: str, copper: int = 4, user: tuple[str, ...] =
     for node in footprints:
         root.children.append(write_layer.parse_string(node))
     write_layer.save(root, path)
+    give_project(path)
     return path
 
 
