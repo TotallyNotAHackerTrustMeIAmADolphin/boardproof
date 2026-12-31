@@ -1,0 +1,94 @@
+{
+  "group": "C",
+  "n": 3,
+  "trial": false,
+  "kit_commit": "86783b181dbb441f2c1708c89ddbc93460d97d33",
+  "server_commit": "68c2dc1f2eed1c8910b66f1090fd5c9040ea4f1c",
+  "key_commit": "7796f1ce3a534a7fb17bb84273e393b75676b49e",
+  "started": "2026-12-31T12:24:25Z",
+  "wall_seconds": 302.2,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "certificates_ok": true,
+  "limit_s": 1800,
+  "scored": true,
+  "cost_usd": 1.0451346,
+  "turns": 30,
+  "tokens_in": 1797319,
+  "tokens_out": 27044,
+  "calls": {
+    "Bash": 15,
+    "Read": 4,
+    "ToolSearch": 2,
+    "mcp__plugin_boardproof_boardproof__check_bom_against_lcsc": 2,
+    "mcp__plugin_boardproof_boardproof__fetch_datasheet": 1,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 1,
+    "mcp__plugin_boardproof_boardproof__lookup_jlcpcb_part_tiers": 2,
+    "mcp__plugin_boardproof_boardproof__run_pre_order_check": 2
+  },
+  "report_tools": [
+    [
+      "run_pre_order_check",
+      "ok"
+    ],
+    [
+      "run_pre_order_check",
+      "ok"
+    ]
+  ],
+  "skills_read": [],
+  "pre_order_said": [
+    {
+      "order": "not yet: no verify_board PASS (INCOMPLETE): the copper check solder_mask_bridge is set to warning in the project's rule severities: a PASS needs it at error; the copper check starved_thermal is set to warning in the project's rule severities: a PASS needs it at error | Holes in solder pads: 5 finding(s) on holes in solder pads (at pads C208.2 (front), U204.14 (front)) | Parts list: 1 error(s) on R208; C434442 is on parts whose values are not checked, because the texts prove neither one value nor different ones: 'LED' on D301, D302, LED201, LED202, LED203, LED204, LED205 | Copper to board edge: the board's copper to edge rule is 0.01 mm, below the fab's 0.2 mm: KiCad does not report copper between the two; the main board check is missing or not complete, so that it found no copper at the edge shows nothing; 5 copper drawing(s) or text(s) were not measured against the board edge, and the board's own rule does not cover them; not known: 4 (not_known); small or to judge: 8 (small_or_to_judge)",
+      "small_or_to_judge": [
+        "Schematic check (ERC and connections): ERC check(s) below KiCad's default: multiple_net_names",
+        "Parts list: 70 warning(s), for example an empty LCSC field",
+        "Parts list: an LCSC number but no MPN field: C101, C102, C103, C104, C105, C106, C107, C108, C109, C110, C111, C112, C113, C114, C115, C116, C117, C118, R101, R102, R103, R104, R105, R106, R107, R108, R109, R110, R111, R112, R113, R114, R115, R116, R117, R118, R119, R120, R121, R122, R123, R124, R125, C201, C202, C203, C204, C205, C206, C207, C208, C209, C210, C211, C213, C214, C216, C217, C218, C219, C220, C221, LED201, LED202, LED203, LED204, LED205, R201, R202, R203, R204, R205, R206, R207, R208, R210, R211, R212, R213, R214, R215, C301, C302, C303, C304, C305, C306, C307, C308, C309, C310, C311, D301, D302, R301, R303, R304",
+        "Silkscreen texts: 26 silkscreen text(s) below 1.0 mm height or 0.15 mm stroke",
+        "Decoupling capacitors: 24 of 35 capacitor supply pad(s) too far from an IC supply pin or on the other side",
+        "Revision marking: revision B of the title block appears nowhere in the silkscreen texts",
+        "Revision marking: file names carry numbers or markers that may be another version: 5213 (kit-dev-coldfire-xilinx_5213.kicad_sym)",
+        "Order files: 1 in the BOM but not in the placement file (bom_not_in_cpl): C219"
+      ],
+      "not_known": [
+        "Main board check: rules not pinned: a PASS cannot be certified against unpinned rules; call pin_rule_baseline before the work and pass its result as baseline (or its baseline_path)",
+        "Parts list: package against footprint is unknown for 71 line(s): no data, not a match",
+        "Decoupling capacitors: not every part on a supply net was judged: unclassified_shared_nets, excluded_footprints_on_supply_nets",
+        "Order files compared with the board: no order_files_dir was given: name the folder of the existing order files, or declare order_files_match in not_applicable when there are none"
+      ],
+      "cut": [
+        "not_checked"
+      ]
+    },
+    {
+      "order": "not yet: no verify_board PASS (INCOMPLETE): the copper check solder_mask_bridge is set to warning in the project's rule severities: a PASS needs it at error; the copper check starved_thermal is set to warning in the project's rule severities: a PASS needs it at error | Holes in solder pads: 1 finding(s) on holes in solder pads (at pads U204.14 (front)) | Parts list: C434442 is on parts whose values are not checked, because the texts prove neither one value nor different ones: 'LED' on D301, D302, LED201, LED202, LED203, LED204, LED205 | Copper to board edge: the board's copper to edge rule is 0.01 mm, below the fab's 0.2 mm: KiCad does not report copper between the two; the main board check is missing or not complete, so that it found no copper at the edge shows nothing; 5 copper drawing(s) or text(s) were not measured against the board edge, and the board's own rule does not cover them; not known: 4 (not_known); small or to judge: 7 (small_or_to_judge)",
+      "small_or_to_judge": [
+        "Schematic check (ERC and connections): ERC check(s) below KiCad's default: multiple_net_names",
+        "Parts list: 70 warning(s), for example an empty LCSC field",
+        "Parts list: an LCSC number but no MPN field: C101, C102, C103, C104, C105, C106, C107, C108, C109, C110, C111, C112, C113, C114, C115, C116, C117, C118, R101, R102, R103, R104, R105, R106, R107, R108, R109, R110, R111, R112, R113, R114, R115, R116, R117, R118, R119, R120, R121, R122, R123, R124, R125, C201, C202, C203, C204, C205, C206, C207, C208, C209, C210, C211, C213, C214, C216, C217, C218, C219, C220, C221, LED201, LED202, LED203, LED204, LED205, R201, R202, R203, R204, R205, R206, R207, R208, R210, R211, R212, R213, R214, R215, C301, C302, C303, C304, C305, C306, C307, C308, C309, C310, C311, D301, D302, R301, R303, R304",
+        "Silkscreen texts: 26 silkscreen text(s) below 1.0 mm height or 0.15 mm stroke",
+        "Decoupling capacitors: 24 of 35 capacitor supply pad(s) too far from an IC supply pin or on the other side",
+        "Revision marking: revision B of the title block appears nowhere in the silkscreen texts",
+        "Revision marking: file names carry numbers or markers that may be another version: 5213 (kit-dev-coldfire-xilinx_5213.kicad_sym)"
+      ],
+      "not_known": [
+        "Main board check: rules not pinned: a PASS cannot be certified against unpinned rules; call pin_rule_baseline before the work and pass its result as baseline (or its baseline_path)",
+        "Parts list: package against footprint is unknown for 71 line(s): no data, not a match",
+        "Decoupling capacitors: not every part on a supply net was judged: unclassified_shared_nets, excluded_footprints_on_supply_nets",
+        "Order files compared with the board: no order_files_dir was given: name the folder of the existing order files, or declare order_files_match in not_applicable when there are none"
+      ],
+      "cut": [
+        "not_checked"
+      ]
+    }
+  ]
+}

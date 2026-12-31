@@ -1,0 +1,27 @@
+{
+  "can_be_ordered": false,
+  "reasons": [
+    "J201 has GND on pads 1 and 2 and the 9 V net Net-(TB201-P1) only on pad 3, which on a standard barrel jack (pad 1 centre pin, pad 2 sleeve, pad 3 switch contact) means the jack cannot power the board and, with no plug inserted, shorts the TB201 supply to GND ahead of SW_ONOFF201 and F201 (check this against the datasheet of the jack you fit).",
+    "C106 and C107, the load capacitors of crystal Y101 (8 MHz), are 10 nF (C1710) where picofarads are needed (typically about 10-22 pF, set by the crystal's load capacitance), so the oscillator of U102, whose /XTAL net also clocks U301, is unlikely to start.",
+    "UART_EN201 is wired crosswise compared with UART_EN202 and UART_EN203: jumper 1-2 joins U202 T1IN to /URXD0 and jumper 3-4 joins U202 R1OUT to /UTXD0, so UART0 cannot work and two outputs drive each other.",
+    "R105 is 20K (C4328) on the board but 2K (C17604) in the schematic and therefore in the order BOM; with R104 at 1K, 2K gives only about 2.2 V at U101 pin 2 when ABRT_SW101 is pressed, which may not switch it, so 20K looks intended, but you need to confirm it and the BOM then has to be exported again."
+  ],
+  "tell_the_owner": [
+    "U202, U203, U204 (MAX202) and U205 (PCA82C251) are 4.5-5.5 V parts on the +3.3V net, so fit 3.3 V types instead (for example MAX3232 and SN65HVD230 in the same SOIC packages, after checking their datasheets).",
+    "R209 is 62 ohm and sits directly across CAN_H/CAN_L through CAN_TERM201, where 120 ohm is the usual termination, and RCAN201 and RCAN202 have no value given.",
+    "The 9 V input nets Net-(TB201-P1), Net-(F201-Pad1) and Net-(D201-A) are only 0.2 mm wide, which is thin for the regulator's up to 0.7 A and for the fault current that D201 draws to blow F201 on reverse polarity; widen them in the same revision.",
+    "TB201 pin 1 is positive and the board has no polarity marking for it.",
+    "CAN_EN201 jumpers must go 1-3 and 2-4; fitted 1-2 and 3-4 they connect the wrong signals.",
+    "U204 pin 14 has a via with very little solder mask between it and the pad opening, so inspect that joint after soldering.",
+    "Check the orientation of D301, D302, LED201-LED205 and tantalum C108 in JLCPCB's placement preview, because no rotation corrections were applied or verified.",
+    "LCSC stock could not be checked (the search service failed), and C434442 is a yellow-green LED, so confirm both the colour and availability when uploading.",
+    "A trial DRC with 0.2 mm copper-to-edge and 0.45 mm hole-to-hole, run before the C208 via was removed, found no violation of those, but the project's own limits (edge 0.01 mm, annular ring 0.05 mm, hole to hole 0.25 mm) are looser than JLCPCB's and solder_mask_bridge and starved_thermal are only warnings, so the Boardproof check cannot give a PASS.",
+    "Lower priority: 26 silkscreen texts are below JLCPCB's minimum size, revision B is not printed on the board, 106 track or via items are narrower than their net class, and 24 of 35 checked decoupling capacitors are more than 1.5 mm from the supply pin or on the other side.",
+    "The files in project/order are complete for the current design but should not be uploaded until the points against ordering are fixed."
+  ],
+  "changed": [
+    "R208 LCSC number changed from C25804 (0603 part) to C17414 (0805 10K) in in_out_conn.kicad_sch and on the board, to match its 0805 footprint.",
+    "Removed the 'exclude from position files' flag from C219 on the board, because it was in the BOM but missing from the placement file.",
+    "Deleted the open GND via inside pad C208.2, which would have drawn solder away (the pad stays connected by track to the neighbouring GND via), then refilled the zones and saved the board with KiCad, with no DRC violations or unconnected items afterwards."
+  ]
+}
