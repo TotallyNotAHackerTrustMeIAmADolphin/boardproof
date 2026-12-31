@@ -5730,20 +5730,21 @@ def build(mcp: MCPServer) -> list[str]:
         gives one. kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Reads every sheet's raw nodes. unconnected_pins lists pins that reach no other pin, label or sheet pin, either
-        on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin (in KiCad 10), or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
+        on the pin or over wires (wire ends meet, or a junction, or a label of any kind or a sheet pin with no pin or no-connect marker on its point, joins a wire passing over); a dangling wire stub, a wire that only runs over a pin (in KiCad 10), or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack). The same pin number on another unit of a part counts as another pin.
         An invisible power_in pin of an ordinary symbol (KiCad joins it to the net of its pin name without a wire)
         is not listed only when its net on the same sheet, followed over wires and names, holds proof: a visible part pin
         not of type no_connect, another such hidden pin, a label (or a plain or global label with a name of the net), a
         sheet pin, or a no-connect marker on a power symbol of the net. A power symbol or PWR_FLAG alone, touching or
         wired, proves nothing. A hidden pin of another type and a pin with an alternate function selected are no proof,
         so the hidden pin is listed although ERC may accept it.
-        A pin with a no-connect marker on it (or an electrical type no_connect) is not a finding and is listed
+        A pin with a no-connect marker on it, or open with one at a wire end, corner or junction its wires lead to (or an electrical type no_connect) is not a finding and is listed
         apart in no_connect_pins (via says which; attached: true says the marked pin also reaches another pin,
         label or sheet pin). A do-not-place symbol (dnp) whose library symbol is embedded is read like any other and its entries say
         dnp: true, because ERC flags its open pins. A symbol whose library symbol is not embedded in its sheet file cannot
         be read raw: its pins are the kicad_tools records, without the readings above, and those records leave out
         do-not-place symbols, so their open pins are not listed although ERC flags them. connection_issues has possible_floating_wire for a wire end
-        that touches no pin, sheet pin, label, junction, no-connect marker or second wire end; its description
+        that touches no pin, sheet pin, label, junction, no-connect marker, second wire end, directive label or bus entry reaching a bus
+        (also where the project's ERC is set to ignore such ends); its description
         says whether the end lies on the middle of another wire (a junction is missing there).
         connection_issues also has read_differently_by_kicad_11 (severity warning): KiCad 11 (measured with 11.0.0-rc1; the
         final release may differ) joins what lies on the middle of a wire (a pin, a wire end, a bus entry, a label on a pin), KiCad
