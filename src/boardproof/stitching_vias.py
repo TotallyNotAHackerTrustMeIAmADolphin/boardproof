@@ -92,8 +92,21 @@ def propose_stitching_vias(
 
 
 class _Fills(NamedTuple):
-    by_layer: dict[tuple, list[tuple[float, str]]]  # (zone uuid, layer, net, identity) -> [(mm2, the fill's text)]
-    zones: Counter  # (zone uuid, net, identity) -> how many zones, those without fill included
+    by_layer: dict[tuple, list[tuple[float, str]]]  # (zone, layer, net, identity) -> [(mm2, the fill's text)]; zone: _zone_key
+    zones: Counter  # (zone, net, identity) -> how many zones, those without fill included
+
+
+def _zone_key(node: Any, net: str) -> tuple[str, tuple]:
+    """``(zone, identity)`` of a zone in ``_Fills``. A teardrop is told by type, layers, net and outline, as the gate tells it
+    (``verify_board._teardrop_key``): KiCad 10 saves it without a uuid and the refill draws it anew (issue 895). Every other
+    zone is told by its uuid. A zone that has neither cannot be followed through the refill: refused."""
+    if verify_board._is_teardrop(node):
+        if key := verify_board._teardrop_key(node):
+            return "teardrop", key
+    elif (uid := raw_geometry.direct_uuid(node)):
+        return uid, verify_board._zone_identity(node)
+    raise checkpoint.Failed("incomplete", f"a zone of net {net!r} has no uuid and no teardrop outline to tell it by, so its fill "
+                                          "cannot be compared before and after: nothing was written")
 
 
 def _zone_fills(root: Any) -> _Fills:
@@ -111,7 +124,8 @@ def _zone_fills(root: Any) -> _Fills:
             area = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1], strict=True))) / 2
             so_far, text = fills.get(node_layer(poly), (0.0, ""))
             fills[node_layer(poly)] = so_far + area, text + write_layer.serialise(poly, compact=True)
-        zid, net, identity = str(node.find("uuid").values[0]), raw_geometry.net_name(node, table), verify_board._zone_identity(node)
+        net = raw_geometry.net_name(node, table)
+        zid, identity = _zone_key(node, net)
         out.zones[(zid, net, identity)] += 1
         for layer, fill in fills.items():
             out.by_layer.setdefault((zid, layer, net, identity), []).append(fill)
