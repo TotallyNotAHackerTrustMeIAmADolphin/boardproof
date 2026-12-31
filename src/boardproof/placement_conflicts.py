@@ -32,8 +32,9 @@ _SAG = placement_anchor._OUTLINE_SAG_MM
 _EPS = 1e-6
 _SILK_SIDE = {"F.SilkS": ("F.Mask", "F.Cu"), "B.SilkS": ("B.Mask", "B.Cu")}
 
-_COPPER_KINDS = {"clearance", "physical_clearance", "mechanical_clearance", "creepage"}
-_HOLE_KINDS = {"hole_clearance", "physical_hole_clearance", "mechanical_hole_clearance"}
+# both names of a physical constraint: ``dru`` alone pairs them
+_COPPER_KINDS = {"clearance", "creepage", *(k for k in dru.PHYSICAL_KINDS if "hole" not in k)}
+_HOLE_KINDS = {"hole_clearance", *(k for k in dru.PHYSICAL_KINDS if "hole" in k)}
 
 
 @dataclass(frozen=True)
@@ -397,7 +398,7 @@ def _pads(feet: list[Foot], distances: Distances) -> tuple[list[Conflict], list[
             continue
         for rule in pending:
             # a physical clearance holds for one net too
-            if same_net and not rule.kind.startswith(("physical", "mechanical")):
+            if same_net and rule.kind not in dru.PHYSICAL_KINDS:
                 continue
             gap = min((g for _, _, g in holes), default=float("inf")) if rule.kind in _HOLE_KINDS else copper
             if gap < rule.min_mm - _EPS and _may_rule(rule, _ctx(distances, feet[i], a), _ctx(distances, feet[j], b)):

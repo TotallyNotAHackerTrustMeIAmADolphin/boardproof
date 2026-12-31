@@ -595,6 +595,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             + schematic_import.SWAP_SENTENCE + " "
             + schematic_import.COPPER_SENTENCE + " "
             + schematic_import.ALIGN_SENTENCE + " "
+            + schematic_import.DIFFERENCES_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
     )
@@ -613,6 +614,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         remove_conflicting_copper: bool = False,
         align: str = "origin",
         accept_broken_by: list[str] | None = None,
+        allow_orphaned_net_rules: bool = False,
     ) -> dict:
         from boardproof import schematic_import
 
@@ -631,6 +633,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             remove_conflicting_copper=remove_conflicting_copper,
             align=align,
             accept_broken_by=accept_broken_by,
+            allow_orphaned_net_rules=allow_orphaned_net_rules,
         )
 
     @mcp.tool(
@@ -754,7 +757,14 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "b (order of a and b irrelevant; a = b is allowed): each becomes a rule in a managed block at the end of the "
             "board's .kicad_dru (created when missing, hand-written rules are never touched). A rule REPLACES the class "
             "clearance and the board minimum for the pairs it matches, so a value below what the classes demand is a "
-            "loosening. remove_pair_clearances: [{a, b}] drops managed pairs. testpoint_probe_mm (0.5 suggested) writes one rule at the head of the same file: a pad of a test point (reference TP<digit> or a library id naming TestPoint, as check_testpoint_distances finds them) keeps at least this distance to pads of other nets or without a net, pads without copper (NPTH, mask only) included, so DRC and verify_board check it from then on. It replaces no class clearance or board minimum, and it does not hold vias, tracks, zones or pads of the same net away. 0 removes it; that or a smaller value is a loosening. testpoint_probe in the answer names the rule and the test points found. KiCad silently ignores a whole rules file "
+            "loosening. Every pair of nets is compared before and after, from all classes, clearance rules and the board minimum: "
+            "one proven to get smaller is in loosened (kind net_pair) whatever the cause, one that may get smaller but cannot "
+            "be worked out is in not_worked_out with the reason (both need allow_loosen), one held below a clearance this "
+            "request asks for is in below_requested with what wins (certain: false where not proven). Only rules on "
+            "NetClass, NetName and hasNetclass are evaluated. The pair gap of a differential pair counts; follows_from of an entry names the lowered value it only follows; except_pairs of an entry "
+            "names the pairs it does not speak of. "
+            "Clearance settings of single pads, footprints and zones are not part of it. "
+            "remove_pair_clearances: [{a, b}] drops managed pairs. testpoint_probe_mm (0.5 suggested) writes one rule at the head of the same file: a pad of a test point (reference TP<digit> or a library id naming TestPoint, as check_testpoint_distances finds them) keeps at least this distance to pads of other nets or without a net, pads without copper (NPTH, mask only) included, so DRC and verify_board check it from then on. It replaces no class clearance or board minimum, and it does not hold vias, tracks, zones or pads of the same net away. 0 removes it; that or a smaller value is a loosening. testpoint_probe in the answer names the rule and the test points found. KiCad silently ignores a whole rules file "
             "that has one defect: the confirm runs kicad-cli on the written file and refuses (the source stays untouched) "
             "when it is not loaded. report_clearance_coverage (verification toolset) lists the rule that applies to every "
             "net pair. Freerouting does not read the .kicad_dru itself (measured with Freerouting 2.5.0: the routing "

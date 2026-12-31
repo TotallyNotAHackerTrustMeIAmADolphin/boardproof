@@ -421,7 +421,7 @@ def propose_pad_stitching_vias(
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the pad stitching"):
         return _error(problem)
     limit = float(max_path_mm)
-    before = checkpoint.composite_hash(src)[0]
+    before = checkpoint._design_hash(src)
     try:
         with tempfile.TemporaryDirectory(prefix="pad_stitching_") as tmp:
             pcb = _refilled(src, Path(tmp) / "copy", fill)
@@ -439,7 +439,7 @@ def propose_pad_stitching_vias(
             return {"status": "incomplete", "revision_token": None, "reason": "no via can be planned, and not every pad asked for has a layer change near it: see without_via and not_found", **base}
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"every checked pad has a layer change within {limit} mm", **base}
     covered = [{"pad": v["for_pad"], "uuid": v["pad_uuid"]} for v in plan["vias"]] + [{"pad": r["pad"], "uuid": r["uuid"]} for r in plan["served_by_a_planned_via"]]
-    if before is None or checkpoint.composite_hash(src)[0] != before:
+    if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "vias": plan["vias"], "covered": covered, "without_via": plan["without_via"], "limit": limit})

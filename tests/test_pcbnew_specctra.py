@@ -763,7 +763,7 @@ def test_the_import_diffs_the_routed_copy_two_ways(stress_board, tmp_path, monke
     assert len(agreed["trace_specs"]) == 1 and [k[0] for k in agreed["expected_copper"]] == ["segment"]
 
     monkeypatch.setattr(routing_toolset.krt_backend, "route_delta",
-                        lambda original, routed: {"trace_specs": [], "via_specs": []})
+                        lambda original, routed, **_kw: {"trace_specs": [], "via_specs": []})
     with pytest.raises(routing_toolset.KicadSpecctraError, match="does not diff the same two ways"):
         _import(stress_board, ses, tmp_path / "disagreed")
 
@@ -826,8 +826,8 @@ def _route_delta_shifts_one_trace_end(monkeypatch) -> None:
     equal, so only the raw expected-copper comparison can tell."""
     real = routing_toolset.krt_backend.route_delta
 
-    def shifted(original, routed):
-        delta = real(original, routed)
+    def shifted(original, routed, **kw):
+        delta = real(original, routed, **kw)
         spec = delta["trace_specs"][0]
         delta["trace_specs"][0] = {**spec, "end": [spec["end"][0] + 0.001, spec["end"][1]]}
         return delta

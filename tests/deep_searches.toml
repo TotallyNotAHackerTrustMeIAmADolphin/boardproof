@@ -311,7 +311,6 @@
 "_item_text" = { uuid = 1 }
 "_new_property" = { at = 1, layer = 1 }
 "_pad_labels" = { uuid = 1 }
-"_read_lib_table" = { name = 1 }
 "_rename_copper" = { net = 1, net_name = 1 }
 "_shift_at" = { at = 1 }
 "_stale_net_evidence" = { net = 2 }
@@ -375,7 +374,6 @@
 
 ["stitching_vias.py"]
 "_verify" = { uuid = 2 }
-"_zone_fills" = { uuid = 1 }
 
 ["symbol_libs.py"]
 "_rows" = { name = 1 }

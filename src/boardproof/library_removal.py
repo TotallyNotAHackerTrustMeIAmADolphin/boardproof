@@ -461,7 +461,10 @@ def _children(library: Path) -> list[tuple[str | None, str]]:
 
 
 def _digest(plan: dict) -> str:
-    return hashlib.sha256(json.dumps([plan[k] for k in ("remove", "read", "not_read", "model_hashes")], sort_keys=True).encode()).hexdigest()
+    """What the confirm compares. The bytes of KiCad's view file do not count (a check of the project writes it); a name in it that
+    keeps an entry is in ``remove``."""
+    read = {kind: {f: sha for f, sha in files.items() if not f.casefold().endswith(".kicad_prl")} for kind, files in plan["read"].items()}
+    return hashlib.sha256(json.dumps([plan["remove"], read, plan["not_read"], plan["model_hashes"]], sort_keys=True).encode()).hexdigest()
 
 
 def _report(plan: dict, detail: bool) -> dict:

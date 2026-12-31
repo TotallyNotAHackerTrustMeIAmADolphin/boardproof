@@ -409,7 +409,7 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, psv._OUT_SUFFIX)
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the via grid"):
         return psv._error(problem, revision_token=None)
-    before = checkpoint.composite_hash(src)[0]
+    before = checkpoint._design_hash(src)
     try:
         with tempfile.TemporaryDirectory(prefix="via_grid_") as tmp:
             plan, notes = _plan(psv._refilled(src, Path(tmp) / "copy", fill), grids, fill)
@@ -424,7 +424,7 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
             "reasons": {k: REASONS[k] for k in left}, "not_measured": list(dict.fromkeys([*notes, *(u for g in plan for u in g["unsure"])]))}
     if not vias:
         return {"status": "incomplete", "revision_token": None, "reason": "no grid point can have a via: see left_out and reasons", **base}
-    if before is None or checkpoint.composite_hash(src)[0] != before:
+    if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
     try:
         token = psv._PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left})

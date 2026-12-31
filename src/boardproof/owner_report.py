@@ -29,7 +29,9 @@ FAB = "jlcpcb"  # what verify_board, which takes no fab, compares with
 # KiCad checks and rule rows that are only about how the print looks.
 _COSMETIC = re.compile(r"^(silk_|text_(height|thickness)|mirrored_text|nonmirrored_text|lib_footprint_issues)")
 _PARITY = {
-    "footprint_symbol_mismatch": ("a footprint on the board is not the one the schematic names", "the wrong package may be assembled"),
+    # KiCad reports one kind for the footprint, the value and a setting; _SYMBOL_MISMATCH tells them apart (issue 897)
+    "footprint_symbol_mismatch": ("a footprint, a value or a part setting differs between board and schematic",
+                                  "the wrong part may be bought or assembled"),
     "footprint_symbol_field_mismatch": ("a part field, such as the part number, differs between board and schematic",
                                         "the wrong part may be bought"),
     "missing_footprint": ("a part of the schematic is not on the board", "it will be missing from the assembled board"),
@@ -37,6 +39,27 @@ _PARITY = {
     "net_conflict": ("a pad is on another net than in the schematic", "the circuit on the board differs from the drawing"),
     "duplicate_footprints": ("two footprints have the same reference", "parts list and placement file are ambiguous"),
 }
+
+# The English texts of kicad-cli 10 for footprint_symbol_mismatch; a text that is none of them keeps the sentence above.
+_SYMBOL_MISMATCH = (
+    (re.compile(r"^Value \(.*\) doesn't match symbol value \("),
+     ("the value of a part differs between board and schematic", "the wrong part may be bought or fitted")),
+    (re.compile(r" doesn't match footprint given by symbol \("),
+     ("a footprint on the board is not the one the schematic names", "the wrong package may be assembled")),
+    (re.compile(r"^Footprint attributes don't match symbol: '.*' settings differ$"),
+     ("a part setting, such as do not populate or exclude from the parts list, differs between board and schematic",
+      "a part may be bought or fitted against the schematic")),
+)
+
+
+def _parity_words(finding: dict) -> tuple[str, str]:
+    kind = str(finding.get("type"))
+    if kind == "footprint_symbol_mismatch":
+        text = str(finding.get("description", ""))
+        for pattern, words in _SYMBOL_MISMATCH:
+            if pattern.search(text):
+                return words
+    return _PARITY[kind]
 
 
 # Issue 810: the report of the order shows each sentence also in full. While ``_FULL`` holds, nothing is shortened.
@@ -254,9 +277,12 @@ def _parity(result: dict) -> list[str]:
         out.append(Said(f"Schematic and board differ in the name of {len(renamed)} net(s), which connect the same pads "
                         f"({names}): the wiring is the same, the board is not up to date.", kind="net_names"))
     findings = [*(result.get("violations") or []), *warned]
-    for kind, found in _by_type(f for f in findings if f.get("type") in _PARITY):
-        what, consequence = _PARITY[kind]
-        out.append(Said(f"Schematic and board differ ({len(found)} case(s)): {what}: "
+    for _kind, of_kind in _by_type(f for f in findings if f.get("type") in _PARITY):
+        said: dict[tuple[str, str], list[dict]] = {}
+        for finding in of_kind:
+            said.setdefault(_parity_words(finding), []).append(finding)
+        for (what, consequence), found in said.items():
+            out.append(Said(f"Schematic and board differ ({len(found)} case(s)): {what}: "
                         f"{_listed(map(_finding_place, found), PLACES)}; {consequence}.", kind="parity"))
     if parity.get("status") != "required":
         out.append(Said(f"Schematic and board were not compared (comparison {parity.get('status')}: {parity.get('reason')}), "

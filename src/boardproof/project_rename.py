@@ -51,7 +51,7 @@ def _clock() -> float:
     return time.monotonic()
 
 
-_PENDING = checkpoint.Pending(clock=lambda: _clock())
+_PENDING = checkpoint.Pending(clock=lambda: _clock(), view_file="the rename moves and rewrites it")
 
 
 def _refuse(code: str, reason: str, **details: Any) -> SheetAuthoringError:

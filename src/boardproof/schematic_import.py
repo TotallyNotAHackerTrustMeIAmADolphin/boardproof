@@ -55,6 +55,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from boardproof import (
+    board_rules,
     checkpoint,
     courtyard_area,
     drc_compare,
@@ -70,6 +71,7 @@ from boardproof import (
 from boardproof.board_view import OUTLINE_SHAPES as OUTLINE_SHAPES  # one list of shapes, pinned by test_board_view
 from boardproof.board_view import read_board_view
 from boardproof import verify_board as gate
+from boardproof.ipc import discovery
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
 from boardproof.sheet_editing import pin_nodes
@@ -195,6 +197,16 @@ RENAME_SENTENCE = (
     "there it takes the new name too and is listed in renamed_copper_not_shown_linked with kind, uuid, layers, place and "
     "why. In any rename it also lists copper linked only through removed copper or a swapped footprint's pad. The list is "
     "judged without the conflicting_copper and without the pads of swapped footprints, and says nothing about what an item joins."
+)
+# Issue 897: what differs between the schematic and the board and is not repaired by the import.
+DIFFERENCES_SENTENCE = (
+    "A renamed net that would not keep its net class (net_class_changes: both names, classes and clearances) blocks the "
+    "proposal unless allow_orphaned_net_rules=true. pads_not_in_netlist names the pads that keep a net the netlist does not "
+    "give them (not cleared). Without update_fields, field_differences lists up to 10 values and fields that differ and are "
+    "not written, with their count. With replace_footprints, swap_settings_lost names local clearance, mask, paste and "
+    "thermal settings and user texts of an old footprint that the library footprint is not shown to bring (a pad override counts "
+    "as brought only when every library pad of its number has it). A library table entry "
+    "that cannot be resolved blocks, naming its path variable."
 )
 # Issue 431: the opt-in removal of the copper a swap would leave across the pads.
 COPPER_SENTENCE = (
@@ -421,30 +433,47 @@ def _netlist_digest(netlist: Any) -> str:
 # --- footprint resolution -----------------------------------------------------
 
 
-def _expand(uri: str, project_dir: Path) -> Path | None:
-    uri = uri.replace("${KIPRJMOD}", str(project_dir))
+def _tables_class() -> type:
+    """The reader of KiCad's library tables. Built on first use: ``footprint_proof`` imports this module."""
+    from boardproof import footprint_proof
 
-    def sub(match: re.Match) -> str:
-        return os.environ.get(match.group(1), match.group(0))
+    class _Tables(footprint_proof.ProvenResolver):
+        """KiCad's library tables and path variables as ``footprint_proof`` reads them, for every KiCad version the import
+        runs with (issue 897): nested tables, the variables of KiCad's settings, the global table of every system."""
 
-    uri = re.sub(r"\$\{([^}]+)\}", sub, uri)
-    return None if "${" in uri else Path(uri)
+        def __init__(self, project_dir: Path) -> None:
+            self.project_dirs, self.project_dir = [project_dir], project_dir
+            version = re.match(r"(\d+)\.(\d+)", kicad_cli._run(["version"]).stdout.strip())
+            if not version:
+                raise footprint_proof.Unproven("the version of kicad-cli cannot be read, so KiCad's configuration folder cannot be located")
+            self.major = version[1]
+            home = os.environ.get("KICAD_CONFIG_HOME")
+            root = Path(home) if home else discovery._config_root()
+            # no folder to locate (Windows without APPDATA): there are no settings and no global table to read
+            self.config = root.absolute() / f"{version[1]}.{version[2]}" if root is not None else project_dir / "no-kicad-config"
 
+        def rows(self, table: Path) -> list[tuple[str, tuple[str, str, bool]]]:
+            """``(nickname, (type, uri, disabled))`` of every library of ``table`` and the tables it nests; [] without one."""
+            self.text_variables = self._text_variables()
+            return self._read(table, ()) if os.path.lexists(table) else []
 
-def _read_lib_table(table: Path, project_dir: Path) -> dict[str, Path]:
-    if not table.is_file():
-        return {}
-    libs: dict[str, Path] = {}
-    for node in _parse(table).children:
-        if node.name != "lib":
-            continue
-        name, uri = node.find("name"), node.find("uri")
-        if name is None or uri is None or not name.values or not uri.values:
-            continue
-        path = _expand(str(uri.values[0]), project_dir)
-        if path is not None:
-            libs[str(name.values[0])] = path
-    return libs
+        def _variable(self, name: str) -> str:
+            # KiCad does not overwrite a variable of the environment with its settings (common/pgm_base.cpp, 10.0.0)
+            if os.environ.get(name) and name != "KIPRJMOD" and name not in self.text_variables:
+                return os.environ[name]
+            current = f"KICAD{self.major}_FOOTPRINT_DIR"
+            configured = self._configured()
+            # KiCad's KIwxExpandEnvVars (common/common.cpp, 10.0.0): a KICADn_FOOTPRINT_DIR that is not set is the current one
+            if re.fullmatch(r"KICAD\d+_FOOTPRINT_DIR", name) and name not in self.text_variables \
+                    and name not in os.environ and name not in configured:
+                name = current
+            if name == current and name not in self.text_variables and name not in os.environ and name not in configured:
+                stock = kicad_cli.stock_dir("footprints")
+                if stock is not None:
+                    return str(stock)
+            return super()._variable(name)
+
+    return _Tables
 
 
 def _installed_footprint_dirs() -> list[Path]:
@@ -462,44 +491,67 @@ def _installed_footprint_dirs() -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
-def _global_table_libs(project_dir: Path) -> dict[str, Path]:
-    appdata = os.environ.get("APPDATA")
-    if not appdata:
-        return {}
-    libs: dict[str, Path] = {}
-    for table in sorted(Path(appdata, "kicad").glob("*/fp-lib-table")):
-        libs.update(_read_lib_table(table, project_dir))
-    return libs
-
-
 class Resolver:
+    """The ``.kicad_mod`` of a library id: the project's fp-lib-table, then the global one, then the installed libraries.
+    A nickname a table declares, or a table that cannot be read, never falls through to another source (issue 897)."""
+
     def __init__(self, project_dir: Path, footprint_dirs: Sequence[str | Path] | None) -> None:
         self.project_dir = project_dir.resolve()
-        self.project = _read_lib_table(project_dir / "fp-lib-table", project_dir)
         dirs = [Path(d) for d in footprint_dirs] if footprint_dirs is not None else _installed_footprint_dirs()
         self.installed = dirs
         # The global table is only consulted for the real installed-library mode.
-        self.global_libs = _global_table_libs(project_dir) if footprint_dirs is None else {}
+        self._global = footprint_dirs is None
+        self._reader: Any = None
+        self._tables: dict[str, list | str] = {}  # source -> rows, or why the table cannot be read
 
-    # Resolution order, as in KiCad: project fp-lib-table, then the global fp-lib-table, then the
-    # installed standard libraries. A nickname found in a table never falls through to another source.
+    def _read(self, source: str) -> list | str:
+        from boardproof import footprint_proof
+
+        if source not in self._tables:
+            try:
+                reader = self._reader = self._reader or _tables_class()(self.project_dir)
+                folder = self.project_dir if source == "project" else reader.config
+                self._tables[source] = reader.rows(folder / "fp-lib-table")
+            except (footprint_proof.Unproven, kicad_cli.KicadCliError, OSError) as exc:
+                self._tables[source] = str(exc)
+        return self._tables[source]
+
+    def entries(self) -> list[tuple[str, str, str, str, bool]]:
+        """Every entry of the tables read so far, for the plan's hash."""
+        return sorted((source, nick, *entry) for source, rows in self._tables.items() if isinstance(rows, list)
+                      for nick, entry in rows)
+
     def resolve(self, library_id: str) -> tuple[Path | None, str, str]:
         """``(file, source, reason)``; ``file`` is None when unresolved."""
         if not library_id:
             return None, "", "the symbol has an empty Footprint field"
         if ":" not in library_id:
             return None, "", f"footprint {library_id!r} has no library nickname"
+        from boardproof import footprint_proof
+
         nick, name = library_id.split(":", 1)
-        if nick in self.project:
-            f = self.project[nick] / f"{name}.kicad_mod"
-            if f.is_file():
-                return f, "project", ""
-            return None, "", f"library {nick!r} (project fp-lib-table, {self.project[nick]}) has no {name}.kicad_mod"
-        if nick in self.global_libs:  # a global-table nickname is authoritative in KiCad
-            f = self.global_libs[nick] / f"{name}.kicad_mod"
-            if f.is_file():
-                return f, "global", ""
-            return None, "", f"library {nick!r} (global fp-lib-table, {self.global_libs[nick]}) has no {name}.kicad_mod"
+        for source in ("project", "global") if self._global else ("project",):
+            rows = self._read(source)
+            if isinstance(rows, str):
+                return None, "", f"the {source} fp-lib-table cannot be read, so which library {nick!r} is cannot be told: {rows}"
+            found = [entry for n, entry in rows if n == nick]
+            if not found:
+                continue
+            where = f"library {nick!r} ({source} fp-lib-table)"
+            if len(found) > 1:
+                return None, "", f"{where} is declared {len(found)} times"
+            kind, uri, disabled = found[0]
+            if disabled or kind != "KiCad":
+                return None, "", f"{where} is disabled or of type {kind!r}, not an enabled KiCad library"
+            try:
+                directory = self._reader._path(uri, f"the uri of {where}")
+            except (footprint_proof.Unproven, kicad_cli.KicadCliError, OSError) as exc:
+                return None, "", f"{where} cannot be resolved: {exc}"
+            f = directory / f"{name}.kicad_mod"
+            if not f.is_file():
+                return None, "", f"{where}, {directory}, has no {name}.kicad_mod"
+            stock = source == "global" and any(directory.parent == d for d in self.installed)
+            return f, "installed" if stock else source, ""
         for d in self.installed:
             f = d / f"{nick}.pretty" / f"{name}.kicad_mod"
             if f.is_file():
@@ -1301,6 +1353,150 @@ def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:
                        + ("; ".join(bad) or str(summary["reason"])) + f". First {gate.fill_repair(report.get('zones', []))}")
 
 
+def _pads_not_in_netlist(pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], refs: set[str]) -> list[dict]:
+    """Every pad of a footprint with a symbol that holds a net although the netlist gives its number none (issue 897,
+    B5): the import leaves the net on it, so it is named. KiCad's update would clear it."""
+    return [{"reference": ref, "pad": pad, "board_net": net}
+            for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1]))
+            if ref in refs and (ref, pad) not in pin_net
+            for net in sorted(board_nets - {""})]
+
+
+def _net_class_changes(
+    pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
+    netlist_nets: set[str],
+) -> tuple[list[dict], dict | None]:
+    """``(changes, rules_file_not_checked)`` for the nets the import renames (issue 897, B1), compared as the edit
+    tools compare them (``sheet_rename``). A net is judged under a new name when its old name is gone (from the
+    netlist, or from all its pads) or the new name is one the board does not have yet; a pin that moves to another
+    net that stays is rewiring, listed in renetted. Both classes come from the project file, which is what the
+    board's DRC reads (the netlist states no class for an old name). A class that cannot be resolved blocks."""
+    from boardproof import sheet_rename
+
+    on_board = set().union(*pads.values()) - {""}
+    targets: dict[str, set[str]] = {}
+    for (ref, pad), board_nets in pads.items():
+        for old in board_nets - {""}:
+            new = pin_net.get((ref, pad)) if ref in present else None
+            targets.setdefault(old, set()).add(old if new is None else new)
+    moved = {}
+    for old, news in targets.items():
+        judged = {n for n in news - {old} if old not in netlist_nets or old not in news or n not in on_board}
+        if judged:
+            moved[old] = next(iter(judged)) if len(judged) == 1 else sheet_rename._Split(judged)
+    if not moved:
+        return [], None
+    pro = pcb_path.with_suffix(".kicad_pro")
+    try:
+        data = board_rules._read_project(pro) if pro.is_file() else {}
+        settings = data.get("net_settings") or {}
+        if any(c.get("nets") for c in settings.get("classes") or []):
+            raise _Blocked(f"a net class of {pro.name} lists its nets itself (an old project form), which is not judged here; "
+                           "open and save the project in KiCad first")
+        before = sheet_rename._Nets({old: frozenset() for old in moved})
+        before.classes = {old: board_rules._effective_netclass(data, old) for old in moved}
+        after = sheet_rename._Nets()
+        after.classes = {new: board_rules._effective_netclass(data, new)
+                         for t in moved.values() for new in ([t] if isinstance(t, str) else t)}
+        changes = sheet_rename._class_changes(moved, before, after, data, data)
+        for change in changes:
+            for side, name in (("old", change["net"]), ("new", change["new_name"])):
+                change[f"{side}_clearance"] = board_rules._net_value(data, name, "clearance")[0]
+        dru_file = pcb_path.with_suffix(".kicad_dru")
+        dru_text = dru_file.read_text(encoding="utf-8", errors="replace") if dru_file.is_file() else ""
+    except _Blocked:
+        raise
+    except Exception as exc:  # noqa: BLE001 - unknown is never read as "no class lost"
+        raise _Blocked(f"nets are renamed and whether they keep their net class cannot be told, nothing was planned: {exc}") from exc
+    return changes, sheet_rename._condition_warning(dru_text, dru_file.name)
+
+
+def _class_refusal(changes: list[dict]) -> str:
+    named = "; ".join(f"{c['net']} -> {c['new_name']}: class {c['old_class']} (clearance {c['old_clearance']}) -> "
+                      f"{c['new_class']} (clearance {c['new_clearance']})" for c in changes[:5])
+    return (f"{len(changes)} net(s) would not keep their net class: {named}. Change the net class rules in KiCad's board "
+            "setup first, or repeat with allow_orphaned_net_rules true to import anyway; nothing was written")
+
+
+def _issue_lists(plan: dict) -> dict:
+    """``pads_not_in_netlist``, ``net_class_changes``, ``net_rules_not_checked`` (issue 897): in full, absent when empty."""
+    out: dict[str, Any] = {}
+    if plan.get("pads_not_in_netlist"):
+        out.update(output_detail.listing("pads_not_in_netlist", plan["pads_not_in_netlist"], True))
+    if plan.get("net_class_changes"):  # the keys of the edit tools
+        out.update(net_class_changes=plan["net_class_changes"], net_class_change_count=len(plan["net_class_changes"]))
+    if plan.get("net_rules_not_checked"):
+        out["net_rules_not_checked"] = plan["net_rules_not_checked"]
+    return out
+
+
+_DIFFERENCES_SHOWN = 10
+
+
+def _difference_listing(plan: dict, detail: bool) -> dict:
+    """The fields that differ and are not written without ``update_fields`` (issue 897, B4), 10 rows and the count."""
+    rows = plan.get("field_differences")
+    if not rows:
+        return {}
+    return {"field_differences": rows if detail else rows[:_DIFFERENCES_SHOWN], "field_differences_count": len(rows),
+            "field_differences_note": "these values and fields of footprints on the board differ from the schematic and are "
+                                      "not written; repeat with update_fields=true to write them"
+                                      + (" (not the variant_held rows: those parts may carry a variant and are never written)"
+                                         if any(r.get("variant_held") for r in rows) else "")}
+
+
+def _not_written_fields(root: Any, plan: dict) -> list[dict]:
+    """Of every footprint with a symbol; a row of a part that may carry a variant, which the import never writes, says so."""
+    held = set(plan.get("variant_held", ()))
+    rows = _field_changes(root, plan, _field_targets(plan, True) | held, False)
+    return [{**row, "variant_held": True} if row["reference"] in held else row for row in rows]
+
+
+_OWN_SETTINGS = ("clearance", "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "solder_paste_ratio",
+                 "zone_connect", "thermal_width", "thermal_gap", "thermal_bridge_width", "thermal_bridge_angle")
+
+
+def _own_values(fp: Any) -> tuple[dict[str, str], list[tuple[str, dict[str, str]]], Counter]:
+    """``(footprint overrides, [(pad number, overrides) per pad], user texts)`` of a footprint or its library file."""
+    own: dict[str, str] = {}
+    pads: list[tuple[str, dict[str, str]]] = []
+    texts: Counter = Counter()
+
+    def values(node: Any) -> dict[str, str]:
+        return {c.name: " ".join(str(v) for v in c.values) for c in node.children if not c.is_atom and c.name in _OWN_SETTINGS}
+
+    own.update(values(fp))
+    for c in fp.children:
+        if c.is_atom:
+            continue
+        if c.name == "pad" and c.values:
+            pads.append((str(c.values[0]), values(c)))
+        elif c.name == "fp_text" and len(c.values) > 1 and str(c.values[0]) == "user":
+            texts[str(c.values[1])] += 1
+        elif c.name == "fp_text_box" and c.values:
+            texts[str(c.values[0])] += 1
+    return own, pads, texts
+
+
+def _lost_in_swap(ref: str, fp: Any, lib: Any) -> list[dict]:
+    """What the old footprint has of its own that the library footprint is not shown to bring (issue 897, item 6).
+    Pads are told apart by number only, so a pad override counts as brought only when every library pad of that
+    number has the same value."""
+    old_own, old_pads, old_texts = _own_values(fp)
+    new_own, new_pads, new_texts = _own_values(lib)
+    lost = [{"reference": ref, "item": key, "board": value, "library": new_own.get(key)}
+            for key, value in old_own.items() if new_own.get(key) != value]
+    for number, overrides in old_pads:
+        for key, value in overrides.items():
+            brought = [new.get(key) for n, new in new_pads if n == number]
+            if not brought or any(v != value for v in brought):
+                lost.append({"reference": ref, "item": f"pad {number} {key}", "board": value,
+                             "library": next((v for v in brought if v != value), None)})
+    lost += [{"reference": ref, "item": f"text {text!r}", "board": text, "library": None}
+             for text in (old_texts - new_texts).elements()]
+    return lost
+
+
 def _net_map(
     pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
     renetted: list[dict], netlist_nets: set[str],
@@ -1530,13 +1726,6 @@ def _check_net_reconciliation(
         )
 
 
-def _rel(path: Path, base: Path) -> str:
-    try:
-        return Path(path).resolve().relative_to(base).as_posix()
-    except ValueError:
-        return str(path)
-
-
 def _plan(*args: Any, **kwargs: Any) -> dict:
     """``_plan_board`` with a net the board states in a form this reader does not know turned into
     ``_Blocked`` (ticket 224): unknown is never read as an empty or a guessed net name."""
@@ -1673,6 +1862,7 @@ def _plan_board(
     legacy = _sheet_as_property(root)  # rare: the view drops the properties, so such a board is read whole
     sheet_changes, sheet_kept = _sheet_changes(write_layer.load(pcb_path) if legacy else root, sheet_links)
     fab_text = _fab_text_defaults(pcb_path)
+    class_changes, rules_unchecked = _net_class_changes(pcb_path, pads, pin_net, present, set(nets))
     conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
     net_map, leaving, not_linked = _net_map(pcb_path, pads, pin_net, present, renetted, set(nets),
                                             {c["uuid"] for c in conflicting}, {w["reference"] for w in swaps})
@@ -1698,8 +1888,8 @@ def _plan_board(
                 "symbol_fields": symbol_fields,
                 "sheet_links": sheet_links,
                 "fab_text": fab_text,
-                "project_libs": sorted((k, _rel(v, resolver.project_dir)) for k, v in resolver.project.items()),
-                "global_libs": sorted((k, str(v)) for k, v in resolver.global_libs.items()),
+                "project_libs": [e for e in resolver.entries() if e[0] == "project"],
+                "global_libs": [e for e in resolver.entries() if e[0] == "global"],
             },
             sort_keys=True,
         ).encode()
@@ -1714,6 +1904,9 @@ def _plan_board(
         "swaps": swaps,
         "orphans": orphans,
         "renetted": renetted,
+        "pads_not_in_netlist": _pads_not_in_netlist(pads, pin_net, present & set(components)),
+        "net_class_changes": class_changes,
+        "net_rules_not_checked": rules_unchecked,
         "stale_nets": removable,
         "net_map": net_map,
         "not_linked": not_linked,
@@ -1787,7 +1980,7 @@ def _swap_plan(
             for n in sorted({str(p.values[0]) for p in pads if _copper_pad(p)} - pins)
         ]
         refused += [f"{ref}: netlist pin {n} has no pad in {m['schematic']}" for n in sorted(pins - numbers)]
-        spec = {**m, "source": source, "file": str(f), "file_sha256": _sha256(f)}
+        spec = {**m, "source": source, "file": str(f), "file_sha256": _sha256(f), "lost": _lost_in_swap(ref, fps[0], lib)}
         if align != "origin":
             try:
                 spec["offset"] = _align_offset(fps[0], lib, align)
@@ -2046,6 +2239,8 @@ def _swap_listing(plan: dict) -> dict:
     rows = [{**{k: w[k] for k in ("reference", "board", "schematic", "source")},
              **({"align": plan["align"], "offset": w["offset"]} if "offset" in w else {})} for w in plan["swaps"]]
     out = output_detail.listing("footprints_replaced", rows, True)
+    if lost := [row for w in plan["swaps"] for row in w.get("lost", ())]:
+        out.update(output_detail.listing("swap_settings_lost", lost, True))
     if plan.get("remove_conflicting_copper"):  # issue 431: always full, the caller decides on it
         out.update(output_detail.listing("conflicting_copper", plan["conflicting_copper"], True))
     return out
@@ -2100,6 +2295,8 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
     # declared on the board, used by no pad or copper, absent from the netlist (issue 69)
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
     out.update(_not_linked_listing(plan))
+    out.update(_issue_lists(plan))
+    out.update(_difference_listing(plan, detail))
     nets = plan["nets"]
     shown = nets if detail else dict(list(nets.items())[: output_detail.LIMIT])
     out.update(staging=plan["staging"], nets=shown, net_count=len(nets))
@@ -2136,6 +2333,7 @@ def propose_schematic_import(
     remove_conflicting_copper: bool = False,
     align: str = "origin",
     accept_broken_by: Sequence[str] | None = None,
+    allow_orphaned_net_rules: bool = False,
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
@@ -2184,11 +2382,13 @@ def propose_schematic_import(
                 "swap: only a swapped footprint (replace_footprints) can be named"}
     targets = _field_targets(plan, update_fields)
     plan["flag_differences"] = _flag_differences(plan, targets)
-    if update_fields:
-        try:  # the plan's board view drops the properties, so the whole board is read here
+    try:  # the plan's board view drops the properties, so the whole board is read here
+        if update_fields:
             plan["field_changes"] = _field_changes(write_layer.load(src), plan, targets, remove_extra_fields)
-        except Exception as exc:  # noqa: BLE001
-            return {"status": "incomplete", "reason": f"could not read the board's fields: {exc}"}
+        else:
+            plan["field_differences"] = _not_written_fields(write_layer.load(src), plan)
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "incomplete", "reason": f"could not read the board's fields: {exc}"}
     base = _proposal_lists(plan, detail)
     if plan["unresolved"]:
         return {"status": "blocked", "revision_token": None, "reason": _unresolved_reason(plan["unresolved"]), **base}
@@ -2201,7 +2401,11 @@ def propose_schematic_import(
             **base,
         }
 
+    if plan["net_class_changes"] and not allow_orphaned_net_rules:
+        return {"status": "blocked", "revision_token": None, "reason": _class_refusal(plan["net_class_changes"]), **base}
+
     payload = {
+        "allow_orphaned_net_rules": allow_orphaned_net_rules,
         "update_fields": update_fields,
         "remove_extra_fields": remove_extra_fields,
         "sch": _norm(sch),
@@ -2583,6 +2787,8 @@ def _build_inner(
             note="nothing was written; the proposal is stale and its revision_token is spent",
             stale=True,
         )
+    if plan["net_class_changes"] and not entry.get("allow_orphaned_net_rules"):
+        raise checkpoint.Failed("error", _class_refusal(plan["net_class_changes"]))
     gone = {c["uuid"] for c in plan.get("conflicting_copper", [])}
     swapped = _swap_all(tmp_pcb, plan["swaps"], gone)  # raw, saved, before kicad_tools reads its pads
     for ref in set(swapped["kept"]) & set(plan["sheet_links"]):  # synced below: _sheets_problem checks these against the netlist
@@ -2620,6 +2826,8 @@ def _build_inner(
     plan["flag_differences"] = _flag_differences(plan, sync["targets"])
     if entry.get("update_fields", False):
         plan["field_changes"] = _field_changes(board._sexp, plan, sync["targets"], sync["remove_extra"])
+    else:
+        plan["field_differences"] = _not_written_fields(board._sexp, plan)
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     _sync_sheets(board._sexp, plan["sheet_links"])
     stats = board.assign_nets_from_netlist(plan["netlist"])
@@ -3562,6 +3770,8 @@ def _confirm_lists(plan: dict, detail: bool) -> dict:
         out.update(output_detail.listing(key, plan[key], True))
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
     out.update(_not_linked_listing(plan))
+    out.update(_issue_lists(plan))
+    out.update(_difference_listing(plan, detail))
     out.update(_change_listing(plan, detail))
     out.update(_swap_listing(plan))
     out.update(staging=plan["staging"], nets=nets if detail else dict(list(nets.items())[: output_detail.LIMIT]), net_count=len(nets))
@@ -3610,6 +3820,10 @@ def confirm_schematic_import(
     plan = built["plan"]
     todo = built["needs_routing"]
     unfinished = (f"NOT FINISHED: somebody has to route what needs_routing lists ({len(todo)} entries); " if todo else "")
+    kept = plan["pads_not_in_netlist"]
+    if kept:
+        unfinished += (f"NOT AS THE SCHEMATIC: {len(kept)} pad(s), listed in pads_not_in_netlist, keep a net that the netlist "
+                       "does not give them; KiCad's Update PCB from Schematic would clear it; ")
     result = {
         "status": "imported",
         "apply_revision": built["apply_revision"],
@@ -3618,8 +3832,9 @@ def confirm_schematic_import(
         **output_detail.listing("needs_routing", todo, True),
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
         "verified": (
-            "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
-            "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
+            "reloaded from disk: footprint set, raw positions, the net of every pad the kicad-cli netlist names, its "
+            "pinfunction and pintype equal that netlist (added and swapped footprints have no other net"
+            + ("; the pads in pads_not_in_netlist keep a net it does not give them" if kept else "") + "); the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
             "their other properties changed only in value; the sheet name, sheet file and path of every footprint with a symbol equal the netlist (but those in sheet_values_kept), "
             "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, and "
             + ("the unconnected items and accepted losses that needs_routing lists" if todo else "no new unconnected item")

@@ -233,7 +233,9 @@ def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -
     result = {"runs": 1, "lowered_checks": [], "parity": {"status": "required", "renamed_nets": []},
               "under_width": {"status": "checked", "items": []}, "rule_loosening": {"status": "none_found"},
               "warnings": [{"type": "footprint_symbol_field_mismatch", "items": [item]},
-                           {"type": "footprint_symbol_mismatch", "items": [item]}, {"type": "silk_overlap", "items": [item]}],
+                           {"type": "footprint_symbol_mismatch", "items": [item],
+                            "description": "L:A doesn't match footprint given by symbol (L:B)"},
+                           {"type": "silk_overlap", "items": [item]}],
               own_warnings.KEY: {"kinds": []}}
     said = owner_report.section(owner_report.gate_entries(result))
     assert said["count"] == 2, said
@@ -242,6 +244,26 @@ def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -
     renamed = result | {"parity": {"status": "required", "renamed_nets": [{"board_net": "A", "schematic_net": "/A"}]},
                         "warnings": [{"type": "net_conflict", "items": [item]}]}
     assert "the wiring is the same" in _one(owner_report.section(owner_report.gate_entries(renamed)), "Schematic and board")
+
+
+@pytest.mark.parametrize("description, words, consequence", [
+    ("Value (10K) doesn't match symbol value (47K)", "the value of a part differs", "wrong part may be bought or fitted"),
+    ("L:A doesn't match footprint given by symbol (L:B)", "footprint on the board is not the one", "wrong package"),
+    # kicad-cli 10.0.9 `drc --schematic-parity` writes these two
+    ("Footprint attributes don't match symbol: 'Do not populate' settings differ", "a part setting", "against the schematic"),
+    ("Footprint attributes don't match symbol: 'Exclude from bill of materials' settings differ", "a part setting",
+     "against the schematic"),
+    ("Valeur (10K) differente", "a footprint, a value or a part setting differs", "bought or assembled"),
+])
+def test_a_mismatch_of_symbol_and_footprint_says_what_differs(description: str, words: str, consequence: str) -> None:
+    item = {"description": "Footprint R1", "pos": {"x": 1.0, "y": 2.0}}
+    result = {"runs": 1, "lowered_checks": [], "parity": {"status": "required", "renamed_nets": []},
+              "under_width": {"status": "checked", "items": []}, "rule_loosening": {"status": "none_found"},
+              "warnings": [{"type": "footprint_symbol_mismatch", "description": description, "items": [item]}],
+              own_warnings.KEY: {"kinds": []}}
+    said = _one(owner_report.section(owner_report.gate_entries(result)), "Schematic and board differ")
+    assert words in said and consequence in said, said
+    assert ("wrong package" in said) == ("wrong package" in consequence), said
 
 
 def test_very_many_findings_are_counted_and_the_size_limit_cuts_nothing_of_the_list(tmp_path: Path) -> None:
