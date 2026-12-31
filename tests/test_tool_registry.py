@@ -14,6 +14,8 @@ Each test names the mutant it kills in its docstring.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import sys
 import types
@@ -303,3 +305,40 @@ def test_build_returns_every_tool_it_registers(name):
     mcp = MCPServer("t295")
     returned = importlib.import_module(f"boardproof.toolsets.{name}").build(mcp)
     assert set(returned) == {t.name for t in asyncio.run(mcp.list_tools())}
+
+
+# --------------------------------------------------------------------------- issue 863: how to look at a change
+
+
+def test_loading_a_toolset_for_a_change_says_once_how_to_look():
+    """Kills: the line lost, repeated per set, or naming a tool its toolset does not have."""
+    from mcp import Client
+
+    from boardproof.server import build_server
+
+    async def answers():
+        async with Client(build_server()) as client:
+            out = {}
+            for names in ("schematic", "placement", "routing", ["schematic", "placement", "routing"], "sourcing"):
+                out[str(names)] = json.loads((await client.call_tool("load_toolset", {"name": names})).content[0].text)
+                for one in [names] if isinstance(names, str) else names:
+                    await client.call_tool("unload_toolset", {"name": one})
+            tools = {}
+            for one in ("diagnostics", "schematic", "verification"):
+                tools[one] = json.loads((await client.call_tool("load_toolset", {"name": one})).content[0].text)["tools"]
+            return out, tools
+
+    out, tools = asyncio.run(answers())
+    look = {key: value.get("look", "") for key, value in out.items()}
+    assert not look["sourcing"]
+    assert "render_region" in look["schematic"] and "diff_schematic" in look["schematic"]
+    for key in ("placement", "routing"):
+        assert "render_board_region" in look[key] and "compare_board_revisions" in look[key]
+    every = look["['schematic', 'placement', 'routing']"]
+    assert "diff_schematic" in every and "compare_board_revisions" in every and len(every) <= 250
+    assert not any("look" in one for one in out["['schematic', 'placement', 'routing']"]["toolsets"])
+    for text in filter(None, look.values()):
+        for toolset, names in (("diagnostics", r"render_\w+"), ("schematic", "diff_schematic"), ("verification", r"compare_\w+")):
+            found = set(re.findall(names, text))
+            assert found <= set(tools[toolset])
+            assert not found or toolset in text or toolset == "schematic", text

@@ -213,3 +213,74 @@ def test_shared_helpers_are_public():
     for module, name in ((net_groups, "pairs_per_net"), (dangling_copper, "net_of_uuids"), (track_edit, "xy"), (track_edit, "uuid"), (track_edit, "layer"), (track_edit, "frame")):
         assert callable(getattr(module, name)), name
         assert not hasattr(module, "_" + name), name
+
+
+# --- issue 863: the board's own layer names, and a window without layers ---
+
+
+def _named(own: dict[str, str]):
+    """Give the rows of the (layers ...) table the board's own names ``{KiCad name: own name}``."""
+
+    def edit(root):
+        table = raw_geometry.child(root, "layers")
+        for i, row in enumerate(table.children):
+            name = str(row.values[0])
+            if name in own:
+                table.children[i] = parse_sexp(f'({row.name} "{name}" {row.values[1]} "{own[name]}")')
+
+    return edit
+
+
+_C36 = {"x_min": 150.905, "y_min": 88.81, "x_max": 150.925, "y_max": 88.83}  # pad 1 of C36, on B.Cu only
+
+
+def _ask(pcb: Path, **window) -> dict:
+    return query_board_window(str(pcb), [{**_C36, **window}], detail=True)
+
+
+def test_the_boards_own_layer_names_are_taken(edited) -> None:
+    pcb = edited(_named({"F.Cu": "top_layer", "B.Cu": "bottom_layer"}))
+    out = _ask(pcb, layers=["bottom_layer", "B.Cu", "top_layer"])
+    assert out["status"] == "listed", out
+    win = out["windows"][0]
+    assert win["layers"] == ["B.Cu", "F.Cu"] and "layers_note" not in win
+    assert [p["number"] for p in _of(win, "pad") if p["reference"] == "C36"] == ["1"]
+    assert not [p for p in _of(_ask(pcb, layers=["top_layer"])["windows"][0], "pad") if p["reference"] == "C36"]
+
+
+def test_without_layers_all_copper_layers_are_taken_and_named(stickhub: Path) -> None:
+    win = _ask(stickhub)["windows"][0]
+    assert win["layers"] == ["F.Cu", "B.Cu"] and "all copper layers" in win["layers_note"]
+    assert [p for p in _of(win, "pad") if p["reference"] == "C36"]
+
+
+def test_an_unknown_name_is_refused_with_the_names_that_work(edited) -> None:
+    out = _ask(edited(_named({"F.Cu": "top_layer"})), layers=["Top_Layer"])
+    assert out["status"] == "error" and "windows" not in out
+    for word in ("'Top_Layer'", "F.Cu", "top_layer", "B.Cu"):
+        assert word in out["reason"], out
+
+
+@pytest.mark.parametrize(("own", "asked"), [
+    ({"F.Cu": "B.Cu"}, "B.Cu"),  # the own name of one copper layer is the KiCad name of the other
+    ({"F.Cu": "F.SilkS"}, "F.SilkS"),  # ... of a layer of the table that is not copper
+    ({"B.Cu": "In1.Cu"}, "In1.Cu"),  # ... of a copper layer this board does not have
+    ({"F.SilkS": "F.Cu"}, "F.Cu"),  # another layer's own name is this copper name
+    ({"F.Cu": "sig", "B.Cu": "sig"}, "sig"),  # two rows share an own name
+])
+def test_a_name_that_could_mean_two_layers_is_refused_by_name(edited, own: dict, asked: str) -> None:
+    out = _ask(edited(_named(own)), layers=[asked])
+    assert out["status"] == "error" and "windows" not in out, out
+    assert f"'{asked}'" in out["reason"] and "not guessed" in out["reason"], out
+
+
+def test_names_that_clash_do_not_stop_the_other_layer_or_a_window_without_layers(edited) -> None:
+    pcb = edited(_named({"F.Cu": "B.Cu"}))
+    assert _ask(pcb, layers=["F.Cu"])["windows"][0]["layers"] == ["F.Cu"]
+    assert _ask(pcb)["windows"][0]["layers"] == ["F.Cu", "B.Cu"]
+
+
+@pytest.mark.parametrize("window", [{"layers": None}, {"layers": []}, {"layer": ["F.Cu"]}])
+def test_only_a_missing_key_means_all_layers(stickhub: Path, window: dict) -> None:
+    out = _ask(stickhub, **window)
+    assert out["status"] == "error" and "windows" not in out, out
