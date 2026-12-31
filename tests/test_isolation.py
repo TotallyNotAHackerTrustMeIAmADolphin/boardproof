@@ -842,3 +842,9 @@ def test_a_slot_refused_over_a_text_says_that_its_box_was_used(tmp_path):
     out = propose(build(tmp_path, _nodes(cd.drawing("text", 148, 112))), tmp_path, slots=[SLOT])
     [c] = out["conflicts"]["items"]
     assert c["item"] == cd.uid("grtext") and "box" in c["reason"]
+
+
+def test_a_track_without_its_ends_is_not_skipped():
+    tree = write_layer.parse_string('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (segment (width 0.2) (layer "F.Cu")))')
+    with pytest.raises(isolation.raw_geometry.RawGeometryError, match="start"):
+        isolation._Copper(tree)

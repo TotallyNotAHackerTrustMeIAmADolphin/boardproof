@@ -325,3 +325,19 @@ def test_the_owner_report_keeps_the_findings_beside_a_text_that_is_not_decided(t
     pcb = _with(tmp_path, "both", [cd.drawing("text", 161, 85), TRACK])
     said = " ".join(map(str, owner_report._edge(pcb, 0.3, write_layer.load(pcb), "the fab", None)))
     assert "ON or PAST the board outline" in said and cd.uid("grtext") in said
+
+
+def test_a_misnamed_copper_row_is_unread():
+    tree = write_layer.parse_string('(kicad_pcb (layers (0 "Top" signal) (2 "B.Cu" signal)))')
+    assert [u["kind"] for u in copper_edge.read_drawings(tree)[1]] == ["layers"]
+
+
+def test_a_footprint_without_a_readable_position_is_unread():
+    tree = write_layer.parse_string(f'(kicad_pcb (footprint "T:G" (uuid "{cd.uid("noat")}") {cd.drawing("line", 0, 0, "fp")}))')
+    assert [u["item"] for u in copper_edge.read_drawings(tree)[1]] == [cd.uid("noat")]
+
+
+def test_a_dashed_line_is_not_read_as_exact():
+    line = cd.drawing("line", 100, 100).replace("(type solid)", "(type dash)")
+    [item], unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {line})"))
+    assert unread == [] and item["exact"] is False
