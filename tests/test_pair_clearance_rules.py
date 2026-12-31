@@ -325,7 +325,11 @@ def test_a_hand_rule_that_cannot_be_evaluated_gives_a_warning(board: Path) -> No
         '(rule "tracks" (condition "A.NetClass == \'Mains\' && A.Type == \'Track\'") (constraint clearance (min 2mm)))\n'
         '(rule "by net" (condition "A.NetName == \'VCC\'") (constraint clearance (min 2mm)))\n',
     )
-    result = board_rules.propose_board_rules(board, pair_clearances=PAIR)
+    # "by net" is evaluated per pair of nets (issue 896): the later pair rule takes GND / VCC from its 2 mm to 0.6
+    refused = board_rules.propose_board_rules(board, pair_clearances=PAIR)
+    assert refused["status"] == "refused", refused
+    assert [(e["kind"], e["before"], e["after"]) for e in refused["loosened"]] == [("net_pair", 2.0, 0.6)]
+    result = board_rules.propose_board_rules(board, pair_clearances=PAIR, allow_loosen=True)
     assert result["status"] == "proposed"
     [warning] = [w for w in result["warnings"] if "cannot evaluate" in w]
     assert "tracks" in warning and "by net" in warning
