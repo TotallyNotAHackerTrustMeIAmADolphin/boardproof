@@ -383,8 +383,9 @@ def gate_entries(result: dict) -> list[str]:
     return out
 
 
-def _fab_name(manufacturer: str, assumed: bool) -> str:
-    return f"{manufacturer.upper()} (assumed, with 1 oz copper; another fab may differ)" if assumed else manufacturer.upper()
+def _fab_name(manufacturer: str, assumed: bool, copper: float | None = None) -> str:
+    weight = "" if copper is None else f", with {copper:g} oz copper"
+    return f"{manufacturer.upper()} (assumed{weight}; another fab may differ)" if assumed else manufacturer.upper()
 
 
 def _rule_name(key: str) -> str:
@@ -488,6 +489,7 @@ def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *,
     try:
         root = write_layer.load(pcb) if board is None else board
         layers, copper, config = choice(root)
+        fab = _fab_name(manufacturer, assumed, copper)
     except Exception as exc:  # noqa: BLE001 - said, never silently left out
         return [Said(f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
                      f"checked ({type(exc).__name__}).", kind="fab_unchecked")]
@@ -508,7 +510,11 @@ def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *,
 
 
 def own_layers(root: Any) -> tuple:
-    return len(raw_geometry.board_copper_layers(root)), 1.0, None
+    """The board's own layer count and stated copper weight, for the assumed fab."""
+    from boardproof.manufacturing_profiles.compare import copper_weight
+
+    layers = len(raw_geometry.board_copper_layers(root))
+    return layers, copper_weight(root, FAB, layers, None, None)[0], None
 
 
 def _bounded(text: str) -> str:

@@ -63,7 +63,7 @@ from kicad_tools.placement.conflict import ConflictType
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
-from boardproof.manufacturing_profiles.compare import copper_weight
+from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.manufacturing_profiles import (
@@ -446,6 +446,8 @@ def _resolve_rules(
     if manufacturer:
         try:
             profile = get_profile(manufacturer)
+            if config_id is not None and Path(pcb_path).is_file():
+                check_config_layers(write_layer.load(Path(pcb_path)), manufacturer, config_id)
             fab_floor = profile.canonical_floor(layer_count, copper_weight_oz, config_id)
             if config_id is not None:  # echo the chosen config's values, not null (as compare_to_profile)
                 chosen = profile.get_rules(layer_count, copper_weight_oz, config_id)

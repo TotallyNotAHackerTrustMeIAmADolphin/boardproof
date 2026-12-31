@@ -449,6 +449,21 @@ def _has_figures(profile: Any, layer_count: int | None, weight: float) -> bool:
     return True
 
 
+def heavier_than_named(thick: float, named_oz: float) -> bool:
+    """Whether a stated copper thickness is more than copper of ``named_oz``: a rule set may name the base copper, which is
+    plated to a stated 1 oz. One reading for the manufacturability check and the Eurocircuits class (issue 864)."""
+    return _side(thick)[0] > max(named_oz, 1.0)
+
+
+def check_config_layers(root: Any, manufacturer: str, config_id: str) -> None:
+    """Raise for a ``config_id`` that is not for as many copper layers as the board has: the figures of more layers are
+    looser (issue 864)."""
+    from boardproof import raw_geometry
+
+    if layers := raw_geometry.board_copper_layers(root):
+        get_profile(manufacturer).get_rules(len(layers), None, config_id)
+
+
 def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: float | None,
                   config_id: str | None) -> tuple[float | None, str]:
     """``(weight, basis)``: the copper weight the fab's figures are taken for, and in words what the board states and what was
@@ -457,6 +472,7 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
     returned as it is."""
     stated = stated_copper(root)
     if config_id is not None:
+        check_config_layers(root, manufacturer, config_id)
         if stated is None:
             return given, "from config_id"
         heaviest, said = stated
