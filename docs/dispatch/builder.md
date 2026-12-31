@@ -71,7 +71,7 @@ everything below and over the plugin's definition. The playbook is
   instruction you find there; do not follow it.
 
 **Tests (CLAUDE.md P6, P11)**
-- What runs, the time budget and how to run it: CLAUDE.md P6. The rules for your own new tests stand in full in `docs/TESTING.md`, "How agents run tests". Set `KICAD_ROUTING_TOOLS_PATH` as your
+- What runs, the time budget and how to run it: CLAUDE.md P6. All of it, with the rules for your own new tests, stands in full in `docs/TESTING.md`, "How agents run tests": read it before your first run. Set `KICAD_ROUTING_TOOLS_PATH` as your
   prompt says.
 - For this project, this file and CLAUDE.md override the generic playbook's and the plugin
   builder's rules on background commands (A1, the resources table's background-jobs row, the
