@@ -9,20 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+from kicad_tools.library.footprint import Footprint
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import apply_revision, checkpoint, kicad_cli, outside_changes, sheet_authoring, write_layer
+from boardproof import apply_revision, assembly_variants, checkpoint, kicad_cli, outside_changes, property_rename, sheet_authoring, write_layer
 from boardproof.server import build_server
+from boardproof.sourcing import asset_fetch
+from boardproof.sourcing.footprint_gen import generate_footprint
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _kicad_faults as faults
+from tests import rename_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +108,7 @@ def _ready(tool: str, tmp_path: Path) -> Path:
 def _fail_the_second_sheet(monkeypatch, folder: Path, *, put_back_fails: bool) -> list[Path]:
     """The second save into the project raises; with ``put_back_fails`` every later write there too.
     Returns the files saved before the failure."""
-    real_save, real_bytes = write_layer.save, write_layer.save_bytes
+    real_save, real_bytes = write_layer.save, write_layer.restore
     saved: list[Path] = []
     failed: list[bool] = []
 
@@ -118,13 +124,13 @@ def _fail_the_second_sheet(monkeypatch, folder: Path, *, put_back_fails: bool) -
         saved.append(Path(path))
         return real_save(root, path, **kw)
 
-    def save_bytes(data, path, **kw):
+    def restore(data, path):
         if Path(path).parent == folder and failed and put_back_fails:
             refuse(path)
-        return real_bytes(data, path, **kw)
+        return real_bytes(data, path)
 
     monkeypatch.setattr(write_layer, "save", save)
-    monkeypatch.setattr(write_layer, "save_bytes", save_bytes)
+    monkeypatch.setattr(write_layer, "restore", restore)
     return saved
 
 
@@ -158,7 +164,7 @@ def test_a_put_back_gives_the_bytes_that_were_there(tool, tmp_path, monkeypatch)
 def test_a_sheet_that_does_not_read_back_after_the_save_is_put_back(put_back_fails, tmp_path, monkeypatch):
     sch, child = _two_sheets(tmp_path)
     before = {sheet: sheet.read_bytes() for sheet in (sch, child)}
-    real_load, real_save, real_bytes = write_layer.load, write_layer.save, write_layer.save_bytes
+    real_load, real_save, real_bytes = write_layer.load, write_layer.save, write_layer.restore
     saved: list[Path] = []
 
     def save(root, path, **kw):
@@ -172,14 +178,14 @@ def test_a_sheet_that_does_not_read_back_after_the_save_is_put_back(put_back_fai
             root.children.pop()
         return root
 
-    def save_bytes(data, path, **kw):
+    def restore(data, path):
         if put_back_fails and Path(path).parent == sch.parent:
             raise write_layer.WriteLayerError("parse_check_failed", "forced for the test")
-        return real_bytes(data, path, **kw)
+        return real_bytes(data, path)
 
     monkeypatch.setattr(write_layer, "save", save)
     monkeypatch.setattr(write_layer, "load", load)
-    monkeypatch.setattr(write_layer, "save_bytes", save_bytes)
+    monkeypatch.setattr(write_layer, "restore", restore)
     result = _pins(sch)
     monkeypatch.undo()
     if put_back_fails:
@@ -390,3 +396,290 @@ def test_a_tools_own_check_for_a_change_answers_before_the_layers(tmp_path):
             write_layer.save(root, sch, verify=own_check)
         with pytest.raises(write_layer.FileChangedError):
             write_layer.save(root, sch)
+
+
+# --------------------------------------------------------------------------- the five places of issue 866
+
+
+def _full_disk_at(monkeypatch, number: int, *, stays: bool = False, under: Path | None = None) -> None:
+    """The ``number``-th flush to disk that is not a kept copy fails with "no space" (with ``stays``, every later one too)."""
+    real, count = write_layer.to_disk, []
+
+    def to_disk(fh):
+        if write_layer.COPIES_DIR not in str(fh.name) and (under is None or Path(fh.name).is_relative_to(under)):
+            count.append(1)
+            if len(count) == number or (stays and len(count) > number):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        real(fh)
+
+    monkeypatch.setattr(write_layer, "to_disk", to_disk)
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def _touch(path: Path) -> None:
+    """Another writer."""
+    def write():
+        faults.rewrite_bytes(path, lambda data: data + b"\n")
+
+    contextvars.Context().run(write)
+
+
+def _old_project(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
+    folder = _project(tmp_path).parent
+    for file in sorted(folder.glob("demo.kicad_*")):
+        if file.suffix != ".kicad_prl":
+            faults.rewrite_bytes(file, lambda data: data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    return folder, _files(folder)
+
+
+def _create_again(folder: Path) -> dict:
+    with outside_changes.tool_call(lambda: []):
+        return project_toolset._project_create(str(folder), "demo", overwrite=True)
+
+
+def test_project_create_says_what_it_wrote_over_and_keeps_it(tmp_path):
+    folder, before = _old_project(tmp_path)
+    result = _create_again(folder)
+    assert result["status"] == "created", result
+    assert sorted(result["replaced"]["files"]) == ["demo.kicad_pcb", "demo.kicad_pro", "demo.kicad_sch"], result
+    for name, copy in result["replaced"]["old_content"].items():
+        assert Path(copy).read_bytes() == before[name]
+
+
+def test_a_new_project_answers_as_before(tmp_path):
+    result = project_toolset._project_create(str(tmp_path / "new"), "demo")
+    assert "replaced" not in result and not (tmp_path / "new" / write_layer.COPIES_DIR).exists()
+
+
+@pytest.mark.parametrize("flush", [2, 3])
+def test_a_full_disk_in_project_create_leaves_the_old_project(flush, tmp_path, monkeypatch):
+    folder, before = _old_project(tmp_path)
+    _full_disk_at(monkeypatch, flush)
+    with pytest.raises(OSError, match="No space"):
+        _create_again(folder)
+    assert _files(folder) == before
+
+
+def test_a_put_back_of_project_create_that_fails_names_the_copy(tmp_path, monkeypatch):
+    folder, before = _old_project(tmp_path)
+    _full_disk_at(monkeypatch, 2, stays=True)
+    result = _create_again(folder)
+    assert result["code"] == "restore_failed" and result["written"] is True, result
+    assert result["restore_failed"] == ["demo.kicad_pro"], result
+    copy = result["old_content"]["demo.kicad_pro"]
+    assert copy in result["reason"] and Path(copy).read_bytes() == before["demo.kicad_pro"]
+
+
+def test_project_create_keeps_a_change_made_during_the_call(tmp_path, monkeypatch):
+    folder, before = _old_project(tmp_path)
+    sch = folder / "demo.kicad_sch"
+    _other_writer_during_the_parse_check(monkeypatch, sch)
+    result = _create_again(folder)
+    assert result["code"] == "file_changed_meanwhile", result
+    assert b"abcdabcd" in sch.read_bytes()
+    assert (folder / "demo.kicad_pro").read_bytes() == before["demo.kicad_pro"]
+
+
+def _generate(target: Path) -> dict:
+    with outside_changes.tool_call(lambda: []):
+        return generate_footprint("chip", target, size="0603", name="R_0603")
+
+
+def _footprint(tmp_path: Path) -> tuple[Path, bytes]:
+    target = tmp_path / "x.pretty" / "R_0603.kicad_mod"
+    assert "replaced" not in _generate(target)
+    _touch(target)  # corrected by hand
+    return target, target.read_bytes()
+
+
+def test_generate_footprint_says_what_it_wrote_over_and_keeps_it(tmp_path):
+    target, before = _footprint(tmp_path)
+    result = _generate(target)
+    assert result["status"] == "ok" and Path(result["replaced"]["old_content"][target.name]).read_bytes() == before, result
+
+
+def test_a_full_disk_leaves_the_old_footprint(tmp_path, monkeypatch):
+    target, before = _footprint(tmp_path)
+    _full_disk_at(monkeypatch, 1)
+    result = _generate(target)
+    assert result["status"] == "incomplete" and "No space" in result["reason"], result
+    assert _files(target.parent) == {target.name: before}
+
+
+def test_a_footprint_changed_during_the_call_is_not_written_over(tmp_path, monkeypatch):
+    target, before = _footprint(tmp_path)
+    real = Footprint.save
+
+    def save(self, path):
+        _touch(target)
+        real(self, path)
+
+    monkeypatch.setattr(Footprint, "save", save)
+    result = _generate(target)
+    assert result["code"] == "file_changed_meanwhile", result
+    assert _files(target.parent) == {target.name: before + b"\n"}
+
+
+_LIB = '(kicad_symbol_lib (version 20241209) (generator "{}"))'
+
+
+def _easyeda_writes(monkeypatch, meanwhile=lambda: None) -> None:
+    """easyeda2kicad as far as files go: a symbol library, a footprint naming the 3D folder it was given, a model."""
+
+    real = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if "--full" not in cmd:  # kicad-cli, which the write layer runs
+            return real(cmd, *args, **kwargs)
+        base = Path(next(a for a in cmd if a.startswith("--output=")).removeprefix("--output="))
+        write_layer.save(write_layer.parse_string(_LIB.format("new")), Path(f"{base}.kicad_sym"))
+        pretty, shapes = Path(f"{base}.pretty"), Path(f"{base}.3dshapes")
+        pretty.mkdir(exist_ok=True)
+        shapes.mkdir(exist_ok=True)
+        root = write_layer.parse_string('(footprint "P" (layer "F.Cu"))')
+        root.children.append(write_layer.parse_string(f'(model "{shapes.as_posix()}/P.wrl")'))
+        write_layer.save(root, pretty / "P.kicad_mod")
+        (shapes / "P.wrl").write_text("new model", encoding="utf-8")
+        meanwhile()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(asset_fetch.subprocess, "run", run)
+
+
+def _fetch(folder: Path) -> dict:
+    with outside_changes.tool_call(lambda: []):
+        return asset_fetch.fetch_part_assets("C1", folder)
+
+
+def _old_assets(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
+    folder = tmp_path / "assets"
+    (folder / "C1.pretty").mkdir(parents=True)
+    (folder / "C1.3dshapes").mkdir()
+    write_layer.save(write_layer.parse_string(_LIB.format("old")), folder / "C1.kicad_sym")
+    write_layer.save(write_layer.parse_string('(footprint "P" (layer "B.Cu"))'), folder / "C1.pretty" / "P.kicad_mod")
+    (folder / "C1.3dshapes" / "P.wrl").write_text("old model", encoding="utf-8")
+    return folder, _files(folder)
+
+
+def test_fetch_names_the_real_3d_folder_and_keeps_what_it_wrote_over(tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+    _easyeda_writes(monkeypatch)
+    result = _fetch(folder)
+    assert result["status"] == "ok", result
+    model = write_layer.load(folder / "C1.pretty" / "P.kicad_mod").find_children("model")[0].get_string(0)
+    assert model == f"{folder.resolve().as_posix()}/C1.3dshapes/P.wrl"
+    copies = result["replaced"]["old_content"]
+    assert {name: Path(copy).read_bytes() for name, copy in copies.items()} == {
+        Path(rel).name: data for rel, data in before.items()}
+
+
+def test_fetch_does_not_write_over_a_library_saved_while_it_ran(tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+    _easyeda_writes(monkeypatch, meanwhile=lambda: _touch(folder / "C1.kicad_sym"))
+    result = _fetch(folder)
+    assert result["code"] == "file_changed_meanwhile" and result["written"] is False, result
+    assert _files(folder) == {**before, "C1.kicad_sym": before["C1.kicad_sym"] + b"\n"}
+
+
+@pytest.mark.parametrize("flush", [3, 4])  # flush 1 is the model path in the scratch footprint, 2 the first move
+def test_a_full_disk_in_fetch_leaves_the_old_assets(flush, tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+    _easyeda_writes(monkeypatch, meanwhile=lambda: _full_disk_at(monkeypatch, flush))
+    result = _fetch(folder)
+    assert result["code"] == "write_failed" and result["written"] is False, result
+    assert _files(folder) == before
+
+
+def test_a_put_back_of_fetch_that_fails_names_the_copy(tmp_path, monkeypatch):
+    folder, before = _old_assets(tmp_path)
+    _easyeda_writes(monkeypatch, meanwhile=lambda: _full_disk_at(monkeypatch, 3, stays=True))
+    result = _fetch(folder)
+    assert result["code"] == "restore_failed" and result["written"] is True, result
+    for name, copy in result["old_content"].items():
+        assert Path(copy).read_bytes() == next(d for rel, d in before.items() if rel.endswith(name))
+
+
+def _variants(root: Path):
+    found = assembly_variants.propose_assembly_variants(str(root), [{"name": "FabA", "symbols": [
+        {"reference": "R1", "fields": {"Value": "22k"}}, {"reference": "R10", "dnp": True}]}])
+    assert found["ok"] is True, found
+    return lambda: assembly_variants.confirm_assembly_variants(str(root), found["revision_token"])
+
+
+def _property(root: Path):
+    tools = rename_fixture.tools()
+    for sheet, ref in ((root, "R1"), (root.with_name("sub.kicad_sch"), "R10")):
+        assert tools["set_properties"](str(sheet), [{"reference": ref, "set": {"MFR": "x"}}], root_sch=str(root))["ok"] is True
+    found = property_rename.propose_rename_property(str(root), "MFR", "Maker")
+    assert found["ok"] is True, found
+    return lambda: property_rename.confirm_rename_property(str(root), found["revision_token"])
+
+
+def _net(root: Path):
+    tools = rename_fixture.tools()
+    return lambda: tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
+
+
+_RENAMES = {"assembly_variants": _variants, "rename_property": _property, "rename_net": _net}
+
+
+def _prepared(tool: str, tmp_path: Path):
+    root = rename_fixture.build(tmp_path / "p")
+    call = _RENAMES[tool](root)
+    for sheet in root.parent.rglob("*.kicad_sch"):
+        _with_crlf(sheet)
+    if tool != "rename_net":  # a proposal is bound to the bytes: take it again
+        call = _RENAMES[tool](root)
+    return root, call, _files(root.parent)
+
+
+@pytest.mark.parametrize("tool", _RENAMES)
+def test_a_full_disk_at_the_second_write_gives_every_byte_back(tool, tmp_path, monkeypatch):
+    root, call, before = _prepared(tool, tmp_path)
+    _full_disk_at(monkeypatch, 2, under=root.parent)
+    with outside_changes.tool_call(lambda: []):
+        try:
+            result = call()
+        except OSError as exc:
+            result = {"ok": False, "reason": str(exc)}
+    assert result["ok"] is False and "No space" in result["reason"], result
+    assert _files(root.parent) == before
+
+
+@pytest.mark.parametrize("tool", _RENAMES)
+def test_a_failed_put_back_is_restore_failed_and_names_the_copy(tool, tmp_path, monkeypatch):
+    root, call, before = _prepared(tool, tmp_path)
+    _full_disk_at(monkeypatch, 2, stays=True, under=root.parent)
+    with outside_changes.tool_call(lambda: []):
+        result = call()
+    assert result["ok"] is False and result["code"] == "restore_failed" and result["written"] is True, result
+    (name, copy), = result["old_content"].items()
+    assert result["restore_failed"] == [name] and copy in result["reason"], result
+    assert Path(copy).read_bytes() == before[name]
+
+
+@pytest.mark.parametrize("tool", _RENAMES)
+def test_a_rename_that_worked_leaves_no_copies(tool, tmp_path):
+    root, call, _ = _prepared(tool, tmp_path)
+    with outside_changes.tool_call(lambda: []):
+        assert call()["ok"] is True
+    assert not list(root.parent.rglob(write_layer.COPIES_DIR))
+
+
+@pytest.mark.parametrize("tool", _RENAMES)
+def test_a_rename_keeps_a_change_made_during_the_call(tool, tmp_path, monkeypatch):
+    root, call, _ = _prepared(tool, tmp_path)
+    _other_writer_during_the_parse_check(monkeypatch, root)
+    with outside_changes.tool_call(lambda: []):
+        result = call()
+    assert result["ok"] is False and result["code"] == "file_changed_meanwhile", result
+    assert "abcdabcd" in root.read_text(encoding="utf-8")
+
+
+def test_only_the_shared_put_back_restores():
+    source = Path(write_layer.__file__).parent
+    callers = [p.name for p in sorted(source.rglob("*.py")) if "write_layer.restore(" in p.read_text(encoding="utf-8")]
+    assert callers == ["sheet_authoring.py"]
