@@ -333,11 +333,10 @@ def _newer_than_kicad_10(file: Path, suffix: str) -> str | None:
 def _opaque(file: Path) -> bool:
     """True when ``file`` does not begin like a file of any KiCad: neither an S-expression nor, for a project, JSON."""
     try:
-        with open(file, "rb") as fh:
-            head = fh.read(64).removeprefix(b"\xef\xbb\xbf").lstrip()
+        head = file.read_bytes().removeprefix(b"\xef\xbb\xbf").lstrip()
     except OSError:
         return False
-    return not head.startswith((b"(", b"{"))
+    return bool(head) and not head.startswith((b"(", b"{"))
 
 
 def check_kicad_10_file(temp: str | Path, path: str | Path, *, opaque_ok: bool = False) -> None:

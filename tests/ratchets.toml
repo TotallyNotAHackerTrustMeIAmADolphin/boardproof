@@ -4496,3 +4496,11 @@ kind = "write_bytes"
 count = 2
 use = "fixture"
 note = "Scratch inputs under tmp_path for the stand-in's own upgrade (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_newer_file_behind_blank_bytes_does_not_pass_replace_file"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path in KiCad 11's version, with blank bytes in front, which replace_file must refuse (ticket 875)."

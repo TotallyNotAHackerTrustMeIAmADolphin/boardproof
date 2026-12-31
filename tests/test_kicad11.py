@@ -11,10 +11,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from kicad_tools.cli import runner as kicad_tools_runner
+from kicad_tools.export.gerber import GerberExporter
+from kicad_tools.schema import PCB
 from kicad_tools.sexp import parse_string
 
-from boardproof import board_outline, kicad_cli, pre_order_check, symbol_libs, verify_board, write_layer
-from boardproof.toolsets import manufacturing
+from boardproof import board_outline, kicad_cli, pre_order_check, schematic_import, symbol_libs, verify_board, write_layer
+from boardproof.toolsets import manufacturing, placement
 from tests import _kicad11
 
 SENTENCE = "is KiCad 11.0.0, which Boardproof does not support yet: install KiCad 10 beside it, or set KICAD_CLI_PATH"
@@ -253,3 +256,53 @@ def test_the_stock_folders_of_kicad_11_are_left_out_and_it_is_said(tmp_path, mon
     assert symbol_libs.kicad_symbol_dirs() == [] and board_outline._footprint_dirs() == []
     found = symbol_libs.resolve_symbol_libraries(tmp_path / "x.kicad_sch", ["Device:R"])
     assert "libraries of that KiCad install are left out" in found.reason and SENTENCE in found.reason
+
+
+def test_kicad_tools_runs_the_kicad_cli_boardproof_uses(tmp_path, monkeypatch):
+    """A KiCad 11 earlier on PATH than the KiCad 10 of KICAD_CLI_PATH: kicad_tools must not find it."""
+    eleven, ten = _kicad11.make(tmp_path / "11"), _kicad11.make(tmp_path / "10", "10.0.9")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(eleven.parent), str(ten.parent), os.environ["PATH"]]))
+    monkeypatch.setenv("KICAD_CLI_PATH", str(ten))
+    kicad_cli.ensure_kicad_cli_on_path()
+    kicad_tools_runner.find_kicad_cli.cache_clear()
+    assert kicad_tools_runner.find_kicad_cli() == ten
+    assert GerberExporter(_board(tmp_path / "p")).kicad_cli == ten
+    assert _kicad11.calls(eleven) == []
+
+
+def test_kicad_tools_finds_no_kicad_cli_when_ours_is_not_supported(cli11):
+    assert kicad_tools_runner.find_kicad_cli() is None
+    assert SENTENCE in kicad_tools_runner.kicad_cli_unavailable_message(kicad_tools_runner.locate_kicad_cli())
+
+
+def test_placement_names_no_footprint_folder_of_kicad_11(tmp_path, monkeypatch):
+    _install(tmp_path, monkeypatch, "11.0.0")
+    monkeypatch.setattr(placement, "_footprint_dir_checked", False)
+    placement._ensure_kicad_footprint_dir_set()
+    assert "KICAD_FOOTPRINT_DIR" not in os.environ
+    assert schematic_import._installed_footprint_dirs() == []
+
+
+def test_placement_and_the_import_name_the_footprint_folder_of_kicad_10(tmp_path, monkeypatch):
+    share = _install(tmp_path, monkeypatch, "10.0.9")
+    monkeypatch.setattr(placement, "_footprint_dir_checked", False)
+    assert schematic_import._installed_footprint_dirs() == [share / "footprints"]
+    placement._ensure_kicad_footprint_dir_set()
+    assert os.environ.pop("KICAD_FOOTPRINT_DIR") == str(share / "footprints")
+
+
+def test_a_hole_that_is_not_found_says_that_the_libraries_are_left_out(tmp_path, monkeypatch):
+    pcb = tmp_path / "b.kicad_pcb"
+    write_layer.save_pcb(PCB.create(width=40, height=30, center=False), pcb)  # before KiCad 11 is the one in use
+    _install(tmp_path, monkeypatch, "11.0.0")
+    result = board_outline.propose_board_outline(
+        pcb, {"x": 0, "y": 0, "width": 40, "height": 30}, [{"reference": "H1", "x": 5, "y": 5, "keepout_radius_mm": 3}])
+    assert "libraries of that KiCad install are left out" in str(result) and SENTENCE in str(result)
+
+
+@pytest.mark.parametrize("head", [b"", b" " * 70], ids=["no padding", "padded"])
+def test_a_newer_file_behind_blank_bytes_does_not_pass_replace_file(tmp_path, head):
+    temp = tmp_path / "t"
+    temp.write_bytes(head + b'(kicad_symbol_lib (version 20261130))\n')
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        write_layer.replace_file(temp, tmp_path / "a.kicad_sym")

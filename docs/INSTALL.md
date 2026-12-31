@@ -6,7 +6,7 @@ The short version is in the [README](../README.md#quick-start). This page holds 
 
 - Python 3.11 or newer.
 - KiCad 10 with `kicad-cli` (required). Tested with 10.0.7.
-- KiCad 11 is not supported yet. The version is read from `kicad-cli version`; with 11 or newer (10.99 included), or an answer that cannot be read, `kicad-cli` is not run and the tools that need it say so. Boardproof takes `KICAD_CLI_PATH`, else `kicad-cli` on the PATH, else the newest supported install under `C:/Program Files/KiCad` (the macOS application has one path). With both installed, set `KICAD_CLI_PATH` when the one on the PATH is 11. A file in KiCad 11's form is never written into a project.
+- KiCad 11 is not supported yet. The version is read from `kicad-cli version`; with 11 or newer (10.99 included), or an answer that cannot be read, `kicad-cli` is not run and the tools that need it say so. Boardproof takes `KICAD_CLI_PATH`, else `kicad-cli` on the PATH, else the newest supported install under `C:/Program Files/KiCad` (the macOS application has one path). With both installed, set `KICAD_CLI_PATH` when the one on the PATH is 11. Boardproof refuses to write a board, schematic, library or project file with a version newer than KiCad 10 writes; only putting back what a call found is exempt.
 - Windows or Linux. Tested on Windows 11 with KiCad 10.0.7, where every official measurement and gate run was made, and on Ubuntu 24.04 with KiCad 10.0.9: see [Running on Linux and in the cloud](wiki/setup-linux-cloud.md) and the Linux entry in the [known facts on the environment](known-facts/environment-and-server.md). macOS has not been run.
 
 ## Without a clone (uv)

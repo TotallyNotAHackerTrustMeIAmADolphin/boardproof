@@ -32,6 +32,8 @@ import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from kicad_tools.cli import runner as kicad_tools_runner
+
 from boardproof import rule_files
 
 # Version-tolerant candidate globs, checked newest-first. kicad_tools'
@@ -227,12 +229,23 @@ def locate_kicad_cli() -> Path:
     )
 
 
+def _lookup_for_kicad_tools() -> kicad_tools_runner.KiCadCLILookup:
+    try:
+        return kicad_tools_runner.KiCadCLILookup(find_kicad_cli(), kicad_tools_runner.KICAD_CLI_FOUND)
+    except KicadCliError as exc:
+        return kicad_tools_runner.KiCadCLILookup(None, kicad_tools_runner.KICAD_CLI_NOT_FOUND, str(exc))
+
+
+# Issue 875: kicad_tools looks for a kicad-cli of its own (PATH, then fixed install locations) and could run a KiCad 11
+# beside the supported one in use. Every lookup of it goes through this function, so it answers with ours.
+kicad_tools_runner.locate_kicad_cli = _lookup_for_kicad_tools
+
+
 def ensure_kicad_cli_on_path() -> Path:
     """Resolve kicad-cli and make sure its directory is on PATH.
 
-    Needed so that ``kicad_tools``' own internal kicad-cli calls (e.g.
-    ``Schematic.run_erc``) succeed even when only ``KICAD_CLI_PATH`` was
-    set or kicad-cli was found via a candidate glob rather than PATH.
+    Needed for programs that look for ``kicad-cli`` on PATH (``kicad_tools``
+    itself is given this module's choice, see above).
     Idempotent — safe to call repeatedly.
     """
     cli_path = find_kicad_cli()
