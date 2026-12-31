@@ -1391,9 +1391,10 @@ def build(mcp: MCPServer) -> list[str]:
         if config_id is None:  # echo what the boards were judged with; None where they differ
             judged_layers = {b.get("layer_count") for b in boards if "layer_count" in b}
             judged_copper = {b.get("copper_weight_oz") for b in boards if "copper_weight_oz" in b}
-            if given_layers is None and judged_layers:
+            read = any(Path(p).is_file() for p in pcb_paths)  # without a board file the defaults are echoed, as before
+            if given_layers is None and read:
                 layer_count = judged_layers.pop() if len(judged_layers) == 1 else None
-            if given_copper is None and judged_copper:
+            if given_copper is None and read:
                 copper_weight_oz = judged_copper.pop() if len(judged_copper) == 1 else None
         statuses = {b.get("status") for b in boards}
         failing = [b for b in boards if b.get("meets_fab_floor") is False]

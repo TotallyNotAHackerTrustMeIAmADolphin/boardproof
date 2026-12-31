@@ -225,6 +225,10 @@ def _export_manufacturing_package(
         lists = {key: getattr(checked, key) for key, _ in owner_report.SIDE_KEYS}
         content.verdict, content.entries, content.told = checked.verdict, owner_report.every_entry(lists), checked.told
         content.not_checked = checked.not_checked
+        from boardproof import pre_order_check
+
+        said["copper_weight"] = pre_order_check._copper_said(
+            lambda: write_layer.load(Path(pcb_path)), manufacturer, None, None, None)
         said[owner_report.KEY] = {"note": owner_report.PRE_ORDER_NOTE, "count": len(content.entries), **lists}
         if checked.stopped:
             content.first = (

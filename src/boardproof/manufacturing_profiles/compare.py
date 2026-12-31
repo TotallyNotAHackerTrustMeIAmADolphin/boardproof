@@ -436,7 +436,7 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
         if stated is None:
             return given, "from config_id"
         named = get_profile(manufacturer).get_rules(layer_count, given, config_id).copper_weight_oz
-        if stated > named:
+        if stated > max(named, 1.0):  # a rule set may name the base copper, which is plated to a stated 1 oz
             raise CopperWeight(f"the board's stackup states {stated:g} oz copper, more than the {named:g} oz of config_id {config_id}")
         return given, f"{named:g} oz, from config_id"
     if stated is None:

@@ -11,6 +11,7 @@ from kicad_tools.export.gerber import GerberExporter
 from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import export_checks
 from boardproof import pre_order_check as poc
 from boardproof import write_layer
 from boardproof.manufacturing_profiles.compare import CopperWeight, stated_copper_oz
@@ -165,3 +166,51 @@ def test_the_fab_figures_that_nothing_compares_are_named_as_not_checked():
     said = " ".join(map(str, poc.NOT_CHECKED))
     for what in ("board size", "non-plated holes", "largest plated drill", "via hole-to-hole", "solder mask bridge", "blind and micro vias"):
         assert what in said, what
+
+
+def test_a_rule_set_that_names_base_copper_judges_a_1_oz_stackup(tmp_path):
+    pcb = _project(tmp_path)
+    config = "2layer_18um_pattern6_drillC"
+    for thick in (0.018, 0.035):
+        _copper(pcb, thick)
+        assert poc._fab_choice(write_layer.load(pcb), None, None, config, manufacturer="eurocircuits") == (None, None, config)
+    _copper(pcb, 0.07)
+    with pytest.raises(CopperWeight, match="2 oz copper"):
+        poc._fab_choice(write_layer.load(pcb), None, None, config, manufacturer="eurocircuits")
+
+
+def test_a_thickness_on_one_side_only_is_no_weight(tmp_path):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.035)
+    root = write_layer.load(pcb)
+    back = root.find("setup").find("stackup").children[1]
+    back.remove(back.find("thickness"))
+    with pytest.raises(CopperWeight, match="front and back"):
+        stated_copper_oz(root)
+
+
+def test_the_pre_order_check_judges_with_the_callers_manufacturer(tmp_path, stubbed):
+    pcb = checked._project(tmp_path)
+    _copper(pcb, 0.035)
+    result = checked._run(pcb, tmp_path / "o", manufacturer="eurocircuits", config_id="2layer_35um_pattern6_drillC")
+    assert result["copper_weight"] == "1 oz, from config_id"
+    assert "the check raised" not in str(result["items"]["silkscreen_minimums"]["reasons"])
+
+
+@pytest.mark.asyncio
+async def test_the_manufacturability_echo_is_what_the_board_was_judged_with(tmp_path):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    whole = await _answer(pcb)
+    assert (whole["layer_count"], whole["copper_weight_oz"]) == (2, 2.0)
+    _copper(pcb, 0.035, 0.07)
+    refused = await _answer(pcb)
+    assert (refused["layer_count"], refused["copper_weight_oz"]) == (None, None)
+
+
+def test_the_export_answer_says_which_copper_weight_its_checks_took(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    monkeypatch.setattr(export_checks, "run", lambda *a, **k: export_checks.Checked())
+    result = mf._export_manufacturing_package(pcb, tmp_path / "out")
+    assert result["copper_weight"] == "2 oz, from the board's stackup"
