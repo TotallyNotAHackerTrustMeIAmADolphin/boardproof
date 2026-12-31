@@ -167,19 +167,21 @@ def _propose(src: Path, bundles: Any, output_dir: str | Path | None, drc: Any) -
     if report["status"] == "error":
         return {"status": "blocked", "revision_token": None, "reason": f"report_track_bundles failed: {report['reason']}"}
     try:
-        plan = _plan(write_layer.load(src), report, bundles)
+        root = write_layer.load(src)
+        plan = _plan(root, report, bundles)
     except _Refused as exc:
         return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
     except raw_geometry.RawGeometryError as exc:
         return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
     if not plan["moves"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "every bundle is already on its pitch", "moved": []}
+    contacts = te.drawing_contacts(root, plan)
     try:
         proof = _prove(src, plan, drc)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
-        return {"status": "incomplete", "revision_token": None, "reason": f"the clearance or connectivity check could not run: {exc}", "moved": plan["moved"]}
+        return {"status": "incomplete", "revision_token": None, "reason": f"the clearance or connectivity check could not run: {exc}", "moved": plan["moved"], **contacts}
     copper = proof["copper"]
-    shown = {"moved": plan["moved"], "clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
+    shown = {**contacts, "moved": plan["moved"], "clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
              "unconnected_before": proof["unconnected_before"], "unconnected_after": proof["unconnected_after"]}
     if copper.get("status") != "complete" or copper["summary"]["violations"] or copper["summary"]["rule_dependent"]:
         return {"status": "refused", "revision_token": None, **shown,

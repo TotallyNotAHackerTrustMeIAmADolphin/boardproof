@@ -11,7 +11,8 @@ Writing reuses ``track_edit``: each moved point becomes an end move with its exa
 segment ends there (``_plan_moves``: exact endpoint addressing and the hit-count check), applied and read back by
 ``track_edit._write`` / ``_verify``. A cluster is left out and listed in ``not_snapped`` (nothing of it is written)
 when its target is ambiguous, a point lies farther than ``max_miss_mm`` from the target (a via at any cluster point is
-always its target, so no via moves), an arc of the net ends at a moved point, an item there is locked, a segment would reach zero length, or a segment on the 45 degree
+always its target, so no via moves), an arc of the net ends at a moved point, an item there is locked,
+a moved segment is or may be touched by a copper drawing or footprint zone (``copper_edge.DrawingContacts``), a segment would reach zero length, or a segment on the 45 degree
 grid would leave it. A snap whose moved segments have a ``rule_dependent`` clearance row on a scratch copy is left
 out the same way, and the rest is checked again (issue 725). ``short_pieces`` reports moved segments shorter than ``min_piece_mm`` afterwards.
 
@@ -32,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, net_groups, raw_geometry, write_layer
+from boardproof import checkpoint, copper_edge, drc_compare, net_groups, raw_geometry, write_layer
 from boardproof import track_edit as te
 from boardproof.net_groups import counts, open_links
 from boardproof.changed_copper import check_changed_copper, required_words
@@ -83,7 +84,7 @@ def _clusters(rows: list[dict]) -> list[dict]:
     return sorted(groups.values(), key=lambda g: (g["net"], g["layer"], sorted(g["points"])))
 
 
-def _plan_cluster(g: dict, nodes: list, table: dict, max_miss: float) -> tuple[dict | None, str]:
+def _plan_cluster(g: dict, nodes: list, table: dict, max_miss: float, contacts: Any) -> tuple[dict | None, str]:
     """(snap row with its end-move specs, "") or (None, reason it is not snapped)."""
     net, on, points = g["net"], g["layer"], sorted(g["points"])
     ours = [n for n in nodes if raw_geometry.net_name(n, table) == net]
@@ -114,6 +115,8 @@ def _plan_cluster(g: dict, nodes: list, table: dict, max_miss: float) -> tuple[d
         for n, t in hits:
             if is_locked(n):
                 return None, f"segment {te.uuid(n)} is locked"
+            if why := contacts.node(n):
+                return None, f"segment {te.uuid(n)}: {why}"
             a, b = te.xy(n, "start"), te.xy(n, "end")
             new = [target if x == t else te.xy(n, x) for x in ("start", "end")]
             other = te.xy(n, "end" if t == "start" else "start")
@@ -138,8 +141,9 @@ def _plan(src: Path, nets: Any, max_miss: float, min_piece: float) -> dict:
         root = write_layer.load(src)
     nodes, table = te._copper(root)
     snapped, not_snapped, specs = [], [], []
+    contacts = copper_edge.DrawingContacts(root)
     for g in _clusters(rows):
-        planned, reason = _plan_cluster(g, nodes, table, max_miss)
+        planned, reason = _plan_cluster(g, nodes, table, max_miss, contacts)
         if planned is None:
             not_snapped.append({"net": g["net"], "layer": g["layer"], "points": [list(p) for p in sorted(g["points"])], "reason": reason})
         elif planned["specs"]:
