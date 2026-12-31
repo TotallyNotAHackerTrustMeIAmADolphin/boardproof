@@ -247,9 +247,15 @@ The lists of decisions "settled 2026-10-19" and "waiting for the owner" below ar
 > netlist-count guard is build ticket 50. Upstream issues are authorised without per-issue review
 > (P1).
 
+## Reasons of hard rules 1 and 2 before issue 903 (verbatim; the rules stand in `CLAUDE.md`)
+
+> 1. **Never hand-edit KiCad files.** `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`, `.kicad_pro` and `.kicad_dru` are never patched with Read/Write/Edit/sed, not even for a "small fix". KiCad reads tokens, not layout, but a text edit easily breaks what it does depend on: a raw line break inside a string silently drops a whole sub-sheet, a reordered token makes pads lose their nets with no error, an unquoted number or an unknown token fails the load, and pad angles are stored board-absolute. Make every mutation through this project's MCP tools, or, where none exists, through the write layer (scripts: inside `write_layer.guarded`) on `kicad_tools`' low-level S-expression API. Never mutate through the high-level models' setters or `save`. Do not write raw text.
+>
+> 2. **Never trust `kicad_tools` position or geometry convenience properties without cross-checking.** `Pad.position`, `Footprint.position` and `Zone.polygon` have all returned board-absolute coordinates that were wrong by the board/page origin. `pad.size = (...)` is silently not saved. Each of these has already led to a confident false claim, including "mounting holes 30-90 mm off the board" when they were not. Before you state, act on or report any position or geometry fact, read the raw `(at ...)`, `(size ...)` or `(polygon ...)` S-expression, or cross-check against it. Never base a mutation on a convenience property alone.
+
 ## Evidence (incidents, 2026-10-11)
 
-1. **Confident wrong claims from convenience properties** (history in CLAUDE.md rule 2); again
+1. **Confident wrong claims from convenience properties** (history above, in the old text of hard rule 2); again
    during rung 1: `PCB.add_footprint` silently adds the old Edge.Cuts corner to positions; the pour
    step first read `Zone.polygon` page-relative.
 2. **The pour step ran about 100 minutes and four review rounds** (expected: well under an hour):

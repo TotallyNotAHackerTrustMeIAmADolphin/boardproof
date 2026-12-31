@@ -14,7 +14,7 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
   If `git worktree add` fails, report it to whoever dispatched you, or use a `git init` copy with `git add -A`
   and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   Use your own directory name; the other worktrees belong to other agents.
-- Tests: CLAUDE.md P6 (budget and how to run), from the review worktree root. Do not repeat what the builder
+- Tests: CLAUDE.md P6 (budget and how to run), in full in `docs/TESTING.md`, "How agents run tests": read it before your first run. Run from the review worktree root. Do not repeat what the builder
   ran on the reviewed sha: take over its summary lines and name them in your report; a run without its
   `boardproof.__file__` and `rootdir:` evidence counts as not run. Run your mutations, each on the smallest
   selection that can go red, and the own tests nobody ran. No new virtual environment.
