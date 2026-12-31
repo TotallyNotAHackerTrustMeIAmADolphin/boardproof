@@ -34,7 +34,6 @@ from boardproof import checkpoint, drc_compare, dru, kicad_cli, rule_files, writ
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import BoardRulesError, find_rule_files, get_profile, read_project_rules
 from boardproof.manufacturing_profiles.compare import copper_weight
-from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 
 FAB_BEGIN = "# >>> boardproof fab rules (managed by propose_fab_rules and confirm_fab_rules; change them there) >>>"
 FAB_END = "# <<< boardproof fab rules <<<"
