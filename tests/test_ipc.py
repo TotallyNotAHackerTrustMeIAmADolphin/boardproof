@@ -301,8 +301,8 @@ class TestFileBackendSameShapeAsIpc:
         assert set(row) >= {
             "reference",
             "value",
-            "x_mm",
-            "y_mm",
+            "at_page_mm",
+            "at_local_mm",
             "rotation_degrees",
             "layer",
             "locked",

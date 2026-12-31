@@ -262,6 +262,9 @@ NO_SCHEMATIC_RUN = {
     # issue 838, the placement checks on a loaded board: kicad_tools.placement and optim.edge_placement
     "Conflict", "ConflictSeverity", "ConflictType", "DRCViolation", "PlacementAnalyzer", "PlacementCollision", "Point",
     "_is_connector",
+    # issue 875, the imports of kicad_cli.py: it replaces how these modules find kicad-cli and the library folders, and
+    # calls none of their functions. ``runner`` builds sch commands of its own: the next-but-one test keeps them unused.
+    "runner", "library_path", "footprints", "grid", "library", "registry", "symbol",
 }
 
 
@@ -289,6 +292,35 @@ def test_every_import_of_kicad_tools_is_judged():
             elif isinstance(node, ast.Import):
                 found |= {a.name for a in node.names if a.name.split(".")[0] == "kicad_tools"}
     assert found == ASKS | NO_SCHEMATIC_RUN
+
+
+def test_of_the_librarys_runner_only_the_lookup_is_touched():
+    """Issue 875: ``kicad_cli`` imports ``kicad_tools.cli.runner`` to give it its own lookup. It is the one module that
+    imports it, under the one name, nothing takes that name from it, the module is never handed on, and only the lookup is
+    used through it. The scan does not defend against evasion: names built from strings, getattr on a computed string,
+    exec, dunder or frame access."""
+    package = Path(kicad_cli.__file__).parent
+    imports: list[tuple] = []
+    used: set[str] = set()
+    handed_on: list[tuple] = []
+    for path in package.rglob("*.py"):
+        nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+        bases = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}
+        handed_on += [(path.name, n.lineno) for n in nodes if id(n) not in bases
+                      and "kicad_tools_runner" in (getattr(n, "id", None), getattr(n, "attr", None))]
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom):
+                imports += [(path.name, node.module, a.name, a.asname) for a in node.names
+                            if a.name in ("runner", "kicad_tools_runner") or (node.module or "").endswith("cli.runner")]
+            elif isinstance(node, ast.Import):
+                imports += [(path.name, None, a.name, a.asname) for a in node.names if a.name.endswith("cli.runner")]
+            elif isinstance(node, ast.Attribute):
+                owner = node.value.id if isinstance(node.value, ast.Name) else getattr(node.value, "attr", None)
+                if owner in ("kicad_tools_runner", "runner") and (owner == "kicad_tools_runner" or path.name == "kicad_cli.py"):
+                    used.add(node.attr)
+    assert imports == [("kicad_cli.py", "kicad_tools.cli", "runner", "kicad_tools_runner")]
+    assert handed_on == []
+    assert used == {"KiCadCLILookup", "KICAD_CLI_FOUND", "KICAD_CLI_NOT_FOUND", "locate_kicad_cli"}
 
 
 def test_no_call_runs_the_librarys_own_erc():

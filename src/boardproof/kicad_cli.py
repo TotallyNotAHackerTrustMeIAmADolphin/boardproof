@@ -32,6 +32,14 @@ import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from kicad_tools.cli import runner as kicad_tools_runner
+from kicad_tools.footprints import library_path as kicad_tools_library_path
+from kicad_tools.pcb import footprints as kicad_tools_footprints
+from kicad_tools.schematic import grid as kicad_tools_grid
+from kicad_tools.schematic import library as kicad_tools_symbol_library
+from kicad_tools.schematic import registry as kicad_tools_registry
+from kicad_tools.schematic.models import symbol as kicad_tools_symbol_model
+
 from boardproof import rule_files
 
 # Version-tolerant candidate globs, checked newest-first. kicad_tools'
@@ -120,11 +128,88 @@ def _version_sort_key(path: str) -> tuple:
     return tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path))
 
 
+# Issue 875: Boardproof is measured with KiCad 10 and older. 10.99 is the development line of KiCad 11.
+_FIRST_UNSUPPORTED = (10, 90)
+_VERSION_TIMEOUT_SECONDS = 60
+_versions: dict[tuple[str, int, int], str] = {}
+_USE_KICAD_10 = "install KiCad 10 beside it, or set KICAD_CLI_PATH to a KiCad 10 kicad-cli"
+
+
+class UnsupportedKicadError(KicadCliError):
+    """The kicad-cli in use is one Boardproof does not support, or its version cannot be read (issue 875)."""
+
+
+def _version_of(cli: Path) -> str:
+    """What ``kicad-cli version`` answers, asked once per process and binary (path, size, time). An answer that cannot
+    be read raises ``ValueError`` and is not remembered."""
+    try:
+        stat = cli.stat()
+        key = (str(cli), stat.st_mtime_ns, stat.st_size)
+        if key not in _versions:
+            proc = subprocess.run([str(cli), "version"], capture_output=True, encoding="utf-8", errors="replace",
+                                  check=False, timeout=_VERSION_TIMEOUT_SECONDS)
+            lines = (proc.stdout or "").strip().splitlines()
+            if proc.returncode != 0 or not lines or not re.match(r"\(?\d+\.\d+\.\d+", lines[0]):
+                raise ValueError(f"kicad-cli version exited {proc.returncode} and said {lines[:1]}")
+            _versions[key] = lines[0].strip()
+        return _versions[key]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def unsupported_reason(cli: Path) -> str | None:
+    """Why the kicad-cli ``cli`` is not to be used, in the one sentence every tool says, or None when it is supported."""
+    try:
+        version = _version_of(cli)
+    except ValueError as exc:
+        return (f"the version of the kicad-cli in use ({cli}) could not be read ({exc}), so it counts as not supported "
+                f"and was not used: {_USE_KICAD_10}")
+    major, minor = (int(part) for part in re.findall(r"\d+", version)[:2])
+    if (major, minor) < _FIRST_UNSUPPORTED:
+        return None
+    return f"the kicad-cli in use ({cli}) is KiCad {version}, which Boardproof does not support yet: {_USE_KICAD_10}"
+
+
+def unsupported_in_use() -> str | None:
+    """``unsupported_reason`` of the kicad-cli in use; None also when there is none (its callers say that themselves)."""
+    try:
+        cli = locate_kicad_cli()
+    except KicadCliError:
+        return None
+    return unsupported_reason(cli)
+
+
+def stock_dir(kind: str) -> Path | None:
+    """``share/kicad/<kind>`` of the install of the kicad-cli in use; None without one, and for an install that is not
+    supported, whose libraries are in KiCad 11's form (issue 875; ``stock_left_out`` says it)."""
+    try:
+        cli = locate_kicad_cli()
+    except KicadCliError:
+        return None
+    return None if unsupported_reason(cli) else cli.parent.parent / "share" / "kicad" / kind
+
+
+def stock_left_out() -> str:
+    """The sentence to add where a library was not found because ``stock_dir`` left the install's out; else empty."""
+    why = unsupported_in_use()
+    return f"the libraries of that KiCad install are left out: {why}" if why else ""
+
+
 def find_kicad_cli() -> Path:
-    """Resolve the kicad-cli executable.
+    """The kicad-cli to run: ``locate_kicad_cli``, refused with ``UnsupportedKicadError`` when it is not supported. Every
+    run takes its executable from here, so that no file a KiCad 11 produced can reach a project (issue 875)."""
+    cli = locate_kicad_cli()
+    if why := unsupported_reason(cli):
+        raise UnsupportedKicadError(why)
+    return cli
+
+
+def locate_kicad_cli() -> Path:
+    """Resolve the kicad-cli executable without asking whether it is supported: for its version and for the folders
+    of its install. Never run what this returns (``find_kicad_cli``).
 
     Resolution order: ``KICAD_CLI_PATH`` env var override, then PATH
-    (``shutil.which``), then common per-platform install-dir globs.
+    (``shutil.which``), then common per-platform install-dir globs, where the newest supported install wins.
     """
     env_override = os.environ.get("KICAD_CLI_PATH")
     if env_override:
@@ -139,6 +224,8 @@ def find_kicad_cli() -> Path:
 
     for pattern in _CANDIDATE_GLOBS.get(sys.platform, []):
         matches = sorted(glob.glob(pattern), key=_version_sort_key, reverse=True)
+        if len(matches) > 1:  # KiCad 11 beside 10: the newest supported one (issue 875)
+            return Path(next((m for m in matches if unsupported_reason(Path(m)) is None), matches[0]))
         if matches:
             return Path(matches[0])
 
@@ -148,12 +235,74 @@ def find_kicad_cli() -> Path:
     )
 
 
+def _lookup_for_kicad_tools() -> kicad_tools_runner.KiCadCLILookup:
+    try:
+        return kicad_tools_runner.KiCadCLILookup(find_kicad_cli(), kicad_tools_runner.KICAD_CLI_FOUND)
+    except KicadCliError as exc:
+        return kicad_tools_runner.KiCadCLILookup(None, kicad_tools_runner.KICAD_CLI_NOT_FOUND, str(exc))
+
+
+# Issue 875: kicad_tools looks for a kicad-cli of its own (PATH, then fixed install locations) and could run a KiCad 11
+# beside the supported one in use. Every lookup of it goes through this function, so it answers with ours.
+kicad_tools_runner.locate_kicad_cli = _lookup_for_kicad_tools
+
+
+def _install_libraries(kind: str) -> list[Path]:
+    """The ``kind`` library folder of the install of the kicad-cli in use, as ``stock_dir`` judges it; else none."""
+    if stock_dir(kind) is None:
+        return []
+    cli = locate_kicad_cli()
+    real = Path(os.path.realpath(cli))
+    homes = [cli.parent.parent / "share" / "kicad", real.parent.parent / "share" / "kicad"]
+    if real.parent.name == "MacOS":  # KiCad.app, also reached through a link
+        homes.append(real.parent.parent / "SharedSupport")
+    return [home / kind for home in homes if (home / kind).is_dir()][:1]
+
+
+# The footprint folders of the user's own that kicad_tools searches, under the home folder.
+_USER_FOOTPRINTS = (
+    ".local/share/kicad/footprints", ".local/share/kicad/8.0/footprints", ".var/app/org.kicad.KiCad/data/kicad/footprints",
+    "Library/Application Support/kicad/footprints", "Library/Application Support/kicad/8.0/footprints",
+    "Documents/KiCad/8.0/footprints",
+)
+
+
+def _user_folder() -> Path:
+    return Path.home()
+
+
+def _footprint_paths_for_kicad_tools() -> list[Path]:
+    return [*_install_libraries("footprints"), *(_user_folder() / rel for rel in _USER_FOOTPRINTS)]
+
+
+class _FootprintDefaults:
+    """In place of kicad_tools' table of install folders per system, which it reads with ``get``."""
+
+    def get(self, _system: str, _default: object = None) -> list[Path]:
+        return _footprint_paths_for_kicad_tools()
+
+
+def _symbol_paths_for_kicad_tools() -> list[Path]:
+    named = os.environ.get("KICAD_SYMBOL_DIR")
+    paths = [*([Path(named)] if named else []), *_install_libraries("symbols"), _user_folder() / ".local/share/kicad/symbols"]
+    return [p for p in paths if p.exists()]
+
+
+# The same for its libraries: kicad_tools also searches fixed install folders, on Windows the newest first, so a KiCad 11
+# beside the supported one would give the footprints and symbols. It gets the folders of the install in use instead.
+# The variables KICAD_FOOTPRINT_DIR and KICAD_SYMBOL_DIR and the folders under the user's home still count.
+kicad_tools_library_path._KICAD_LIBRARY_PATHS = _FootprintDefaults()
+kicad_tools_library_path.windows_kicad_install_roots = kicad_tools_library_path.windows_kicad_base_dirs = list
+kicad_tools_footprints.FootprintLibrary.KICAD_PATHS = property(lambda _self: [p for p in _footprint_paths_for_kicad_tools() if p.is_dir()])
+for _module in (kicad_tools_grid, kicad_tools_symbol_library, kicad_tools_symbol_model, kicad_tools_registry):
+    _module.get_symbol_search_paths = _symbol_paths_for_kicad_tools
+
+
 def ensure_kicad_cli_on_path() -> Path:
     """Resolve kicad-cli and make sure its directory is on PATH.
 
-    Needed so that ``kicad_tools``' own internal kicad-cli calls (e.g.
-    ``Schematic.run_erc``) succeed even when only ``KICAD_CLI_PATH`` was
-    set or kicad-cli was found via a candidate glob rather than PATH.
+    Needed for programs that look for ``kicad-cli`` on PATH (``kicad_tools``
+    itself is given this module's choice, see above).
     Idempotent — safe to call repeatedly.
     """
     cli_path = find_kicad_cli()
@@ -455,6 +604,7 @@ GERBER_FUNCTIONS = {  # the FileFunction of KiCad's Gerber job file per layer
     "B.SilkS": "Legend,Bot",
     "F.Cu": "Copper,Top",  # the job file also states the number of the layer, which is left out here
     "B.Cu": "Copper,Bot",
+    "Edge.Cuts": "Profile",
 }
 
 

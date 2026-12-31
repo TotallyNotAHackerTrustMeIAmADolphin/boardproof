@@ -104,8 +104,9 @@ def _commands(text: str) -> list[tuple[bool, str]]:
     return out
 
 
-def parse(text: str) -> Any:
-    """The dark area of one Gerber file as a shapely geometry, page mm, y down."""
+def parse(text: str, centres: list | None = None) -> Any:
+    """The dark area of one Gerber file as a shapely geometry, page mm, y down. With ``centres``, it also takes every point
+    of every stroke and region contour (page mm, y down), the centre lines without the pen width; a flash is then refused."""
     from shapely import make_valid
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
@@ -209,6 +210,8 @@ def parse(text: str) -> Any:
             if operation == "3":
                 if region or current is None:
                     raise GerberError("a flash inside a region or without an aperture")
+                if centres is not None:
+                    raise GerberError("a flash, which has no centre line")
                 add(_flash(current, here))
                 continue
             if before is None or mode is None:
@@ -219,6 +222,8 @@ def parse(text: str) -> Any:
                 if not multi_quadrant:
                     raise GerberError("an arc without G75")
                 path = _arc(before, here, (before[0] + words.get("I", 0.0), before[1] + words.get("J", 0.0)), mode == "G02")
+            if centres is not None:
+                centres.extend((x, -y) for x, y in [before, *path])
             if region:
                 if not contour:
                     raise GerberError("a region stroke without a start point")
@@ -239,7 +244,7 @@ def parse(text: str) -> Any:
     return mirror(area, xfact=1.0, yfact=-1.0, origin=(0, 0))
 
 
-def read_openings(pcb_path: str | Path, layers: tuple[str, ...] = LAYERS) -> dict[str, Any]:
+def read_openings(pcb_path: str | Path, layers: tuple[str, ...] = LAYERS, centres: list | None = None) -> dict[str, Any]:
     """{layer: dark area} for the four mask and paste layers of the board (or ``layers``; F.Cu and B.Cu: the copper), plotted by kicad-cli into a temporary
     folder. Raises ``GerberError`` or ``kicad_cli.KicadCliError``; never returns a layer it could not read. The plot runs on
     a copy of the board and its project file: kicad-cli leaves a ``.kicad_prl`` beside the board it plots."""
@@ -254,7 +259,7 @@ def read_openings(pcb_path: str | Path, layers: tuple[str, ...] = LAYERS) -> dic
         out = {}
         for layer in layers:
             try:
-                out[layer] = parse(files[layer].read_text(encoding="utf-8"))
+                out[layer] = parse(files[layer].read_text(encoding="utf-8"), centres=centres if layer == "Edge.Cuts" else None)
             except (GerberError, UnicodeDecodeError) as exc:
                 raise GerberError(f"the {layer} plot: {exc}") from exc
         return out

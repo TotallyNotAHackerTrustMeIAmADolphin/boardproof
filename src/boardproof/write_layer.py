@@ -277,6 +277,71 @@ def check_file_version(root: SExp, path: str | Path | None = None) -> None:
         )
 
 
+# The newest version KiCad 10 writes into each kind of file, by the ending of the target (issue 875; libraries: measured
+# with 10.0.9).
+_NEWEST_WRITTEN = {
+    ".kicad_pcb": NEWEST_MEASURED_VERSION["kicad_pcb"],
+    ".kicad_sch": NEWEST_MEASURED_VERSION["kicad_sch"],
+    ".kicad_sym": 20251024,
+    ".kicad_mod": 20260206,
+}
+_ONLY_KICAD_11_ROOTS = {"kicad_footprint_lib"}
+_NEWEST_PROJECT_META = {(): 3, ("board", "design_settings"): 2}  # ``meta.version`` in a .kicad_pro
+
+
+def _is_newer(version: Any, newest: int) -> bool:
+    return isinstance(version, int | float) and not isinstance(version, bool) and version > newest
+
+
+def _newer_than_kicad_10(file: Path, suffix: str) -> str | None:
+    """Why ``file``, about to get a name ending in ``suffix``, is proven to be in a newer form than KiCad 10 writes: a
+    version that is a number above KiCad 10's, or a root only KiCad 11 writes. Else None, also for a file that cannot be
+    read: the other checks of the layer decide on that. ``.kicad_dru`` and library tables carry no version that differs."""
+    if suffix == ".kicad_pro":
+        try:
+            data = json.loads(file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return None
+        for where, newest in _NEWEST_PROJECT_META.items():
+            node = data
+            for key in (*where, "meta", "version"):
+                node = node.get(key) if isinstance(node, dict) else None
+            if _is_newer(node, newest):
+                return f"{'.'.join((*where, 'meta.version'))} is {node!r}, and KiCad 10 writes {newest}"
+        return None
+    if suffix not in _NEWEST_WRITTEN:
+        return None
+    from boardproof import board_view
+
+    try:
+        text = file.read_text(encoding="utf-8-sig")
+        split = board_view.split_top_level(text)
+        if split is None:
+            root = parse_string(text)
+        else:
+            root = parse_string(f"({split[0]} " + chr(10).join(text[s:e] for n, s, e, _ in split[1] if n == "version") + ")")
+    except Exception:  # noqa: BLE001 - nothing is proven of a file that cannot be read
+        return None
+    if root.name in _ONLY_KICAD_11_ROOTS:
+        return f"its root is ({root.name} ...), which only KiCad 11 writes"
+    newest = _NEWEST_WRITTEN[suffix]
+    for node in root.children:
+        if not node.is_atom and node.name == "version" and node.values and _is_newer(node.values[0], newest):
+            return f"its file version is {node.values[0]!r}, and KiCad 10 writes {newest}"
+    return None
+
+
+def check_kicad_10_file(temp: str | Path, path: str | Path) -> None:
+    """Raise ``UnsupportedFileVersionError`` when the temporary file ``temp``, about to become ``path``, is proven to be in
+    a newer form than KiCad 10's (``_newer_than_kicad_10``; issue 875), whoever made it."""
+    if why := _newer_than_kicad_10(Path(temp), Path(path).suffix.lower()):
+        raise UnsupportedFileVersionError(
+            "unsupported_file_version",
+            f"{Path(path).name} was not written: {why}. Boardproof writes no file in a newer form than KiCad 10's",
+            file=str(path),
+        )
+
+
 # --------------------------------------------------------------------------- KiCad's lock files
 
 # The one sentence every writing tool's description carries (GitHub issue 68; pinned by
@@ -456,9 +521,10 @@ def is_sharing_denial(exc: BaseException) -> bool:
 
 
 def replace_file(temp: str | Path, path: str | Path) -> None:
-    """``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
+    """``check_kicad_10_file``, then ``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
     outlasts the budget raises ``WriteLayerError("file_busy")``: ``path`` is untouched. A read-only
     ``path`` raises ``ReadOnlyFileError``; otherwise ``temp`` takes its mode first."""
+    check_kicad_10_file(temp, path)
     _ready_to_replace(temp, path)
     try:
         with outside_changes.moving(temp, path):
@@ -872,6 +938,8 @@ def _kicad_cli() -> Path:
 
     try:
         return kicad_cli.find_kicad_cli()
+    except kicad_cli.UnsupportedKicadError as exc:
+        raise WriteLayerError("kicad_cli_unsupported", f"nothing was written: {exc}") from exc
     except kicad_cli.KicadCliError as exc:
         raise WriteLayerError(
             "kicad_cli_unavailable", f"cannot run the parse check without kicad-cli: {exc}"
@@ -1189,8 +1257,11 @@ def _sheet_pins_with_line_breaks(root: SExp) -> list[str]:
     return found
 
 
-def _commit(temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[Path], None] | None) -> Path:
-    """Run ``check()`` and ``verify(temp)`` once each, then move ``temp`` onto ``path``,
+def _commit(
+    temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[Path], None] | None, *, put_back: bool = False,
+) -> Path:
+    """Run ``check()``, refuse a file in a newer form than KiCad 10's (``check_kicad_10_file``; not for ``put_back``, the
+    bytes the call itself found there), then run ``verify(temp)`` once each, then move ``temp`` onto ``path``,
     retrying a transient Windows sharing denial (``_retry_sharing_denial``; only the move is
     retried, never the checks). On any failure, a denial that outlasts the budget included,
     remove ``temp`` and re-raise the error unchanged, leaving ``path`` untouched. The delete
@@ -1199,6 +1270,8 @@ def _commit(temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[
     build ticket 78: the delete's own error used to replace the move's)."""
     try:
         check()
+        if not put_back:
+            check_kicad_10_file(temp, path)
         if verify is not None:
             verify(temp)
         check_writable(path)  # KiCad may have opened the file while the checks ran
@@ -1398,7 +1471,7 @@ def restore(data: bytes | None, path: str | Path) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
-    _commit(temp, path, lambda: None, lambda t: same_bytes(t, data))
+    _commit(temp, path, lambda: None, lambda t: same_bytes(t, data), put_back=True)
 
 
 def save_pcb(board: Any, path: str | Path, *, verify: Callable[[Path], None] | None = None) -> Path:

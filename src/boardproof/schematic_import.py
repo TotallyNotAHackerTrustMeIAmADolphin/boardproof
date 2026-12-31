@@ -51,6 +51,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from boardproof import (
@@ -66,7 +67,8 @@ from boardproof import (
     whole_sheets,
     write_layer,
 )
-from boardproof.board_view import OUTLINE_SHAPES, read_board_view
+from boardproof.board_view import OUTLINE_SHAPES as OUTLINE_SHAPES  # one list of shapes, pinned by test_board_view
+from boardproof.board_view import read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
 from boardproof.report_nets import uuids_on_several_nets
@@ -451,10 +453,10 @@ def _installed_footprint_dirs() -> list[Path]:
     if env:
         dirs.append(Path(env))
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import stock_dir
 
-        cli = find_kicad_cli()
-        dirs.append(cli.parent.parent / "share" / "kicad" / "footprints")
+        if stock := stock_dir("footprints"):
+            dirs.append(stock)
     except Exception:  # noqa: BLE001
         pass
     return [d for d in dirs if d.is_dir()]
@@ -523,44 +525,25 @@ def _board_refs(root: Any) -> set[str]:
 
 
 def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
-    """Bounding box of the raw Edge.Cuts nodes (lines, arcs, rects, circles, polygons, curves).
-    A curve's box comes from its control points, so it can be slightly larger than the curve."""
-    xs: list[float] = []
-    ys: list[float] = []
-    for node in root.children:
-        if node.name not in OUTLINE_SHAPES:
-            continue
-        layer = node.find("layer")
-        if layer is None or not layer.values or str(layer.values[0]) != "Edge.Cuts":
-            continue
-        pts: list[Any] = []
-        if node.name == "gr_poly":
-            pts_node = node.find("pts")
-            pts = [c for c in (pts_node.children if pts_node is not None else []) if c.name == "xy"]
-            coords = [(float(p.values[0]), float(p.values[1])) for p in pts]
-        else:
-            coords = []
-            for key in ("start", "mid", "end", "center"):
-                n = node.find(key)
-                if n is not None and len(n.values) >= 2:
-                    coords.append((float(n.values[0]), float(n.values[1])))
-            pts_node = node.find("pts")  # gr_curve (pts (xy ..)): Bezier control points bound the curve
-            if pts_node is not None:
-                coords += [(float(c.values[0]), float(c.values[1])) for c in pts_node.children if c.name == "xy"]
-            if node.name == "gr_arc" and len(coords) == 3:
-                coords += raw_geometry.arc_axis_extremes(*coords)
-            if node.name == "gr_circle":
-                c, e = node.find("center"), node.find("end")
-                if c is not None and e is not None:
-                    r = max(abs(float(e.values[0]) - float(c.values[0])), abs(float(e.values[1]) - float(c.values[1])))
-                    cx, cy = float(c.values[0]), float(c.values[1])
-                    coords += [(cx - r, cy - r), (cx + r, cy + r)]
-        for x, y in coords:
-            xs.append(x)
-            ys.append(y)
-    if not xs:
-        return None
-    return min(xs), min(ys), max(xs), max(ys)
+    """The box of ``_read_outline``."""
+    return _read_outline(root)[0]
+
+
+def _read_outline(root: Any) -> tuple[tuple[float, float, float, float] | None, list[str]]:
+    """``(box, problems)`` of the board's outline as the shared reader reads it (``raw_geometry.outline_of``): Edge.Cuts
+    shapes of the board and of its footprints."""
+    outline = raw_geometry.outline_of(root)
+    return _rounded(outline.bbox_mm), list(outline.problems)
+
+
+def _rounded(box: tuple[float, float, float, float] | None) -> tuple[float, float, float, float] | None:
+    """Without the float noise of a fitted arc: KiCad's numbers end at 1 nm."""
+    return None if box is None else (round(box[0], 9), round(box[1], 9), round(box[2], 9), round(box[3], 9))
+
+
+def _staging_outline(view: Any) -> tuple[tuple[float, float, float, float] | None, list[str]]:
+    """``(box, problems)``: the outline box the staging goes beside, and what keeps it from being proven."""
+    return _read_outline(SimpleNamespace(children=[*view.children, *view.edge_extras]))
 
 
 def _is_board_only(fp: Any) -> bool:
@@ -1602,9 +1585,20 @@ def _plan_board(
                            f"the other parts, nothing was planned: {exc}") from exc
         if box is not None:
             extents[ref] = box
-    positions, staging = _stage(new_refs, _outline_bbox(root), staging_origin, columns, spacing, occupied, extents,
-                                # the view drops a footprint's graphics, so its courtyard is read from the whole board
+    try:
+        outline, outline_problems = _staging_outline(root)
+    except RawGeometryError as exc:
+        if staging_origin is None:
+            raise _Blocked(f"the board outline cannot be read, so nothing can be staged beside it: {exc}; "
+                           "give staging_origin, nothing was planned") from exc
+        outline, outline_problems = None, []  # a declared origin does not use the outline
+    positions, staging = _stage(new_refs, outline, staging_origin, columns, spacing, occupied, extents,
+                                # the view drops the graphics of a footprint without an edge, so courtyards are read from the whole board
                                 _board_extents(write_layer.load(pcb_path)) if extents else ())
+    if staging_origin is None and outline_problems:
+        staging["outline_unproven"] = outline_problems
+        staging["outline_note"] = ("the board outline is not proven (outline_unproven), so a staged part may lie on the "
+                                   "board; give staging_origin to choose the place")
 
     # (reference, attribute flags) per footprint of the board, then per new one from its library file
     board_flags = [(_reference_of(n), _attr_flags(n)) for n in root.children if n.name == "footprint"]

@@ -521,15 +521,7 @@ function = "_absolute_footprint_positions_by_net"
 kind = "position"
 count = 1
 path = "advisory"
-note = "Footprint.position for diagnose_placement_congestion (ticket 07: advisory)."
-
-[[convenience_read]]
-file = "ipc/adapter.py"
-function = "_file_footprint_row"
-kind = "position"
-count = 1
-path = "advisory"
-note = "getattr(fp, 'position') on a kicad_tools Footprint: copilot board state in file mode reports x_mm/y_mm without a cross-check. Missed by ticket 07's grep (getattr form)."
+note = "Footprint.position for diagnose_placement_congestion (ticket 07: advisory), only for a footprint without (at), with the raw outline origin added (ticket 876)."
 
 [[convenience_read]]
 file = "ipc/adapter.py"
@@ -1544,8 +1536,10 @@ reaches = [
 ]
 
 [read_only_tool_writes.sch_run_erc]
-reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder)."
+reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder). Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
 reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
     "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
@@ -1672,12 +1666,14 @@ reaches = [
 ]
 
 [read_only_tool_writes.report_clearance_coverage]
-reason = "Issue 131: the load probe (dru.load_probe) copies the project into a scratch directory, writes the board's rules text plus two probe rules there through write_layer.save_bytes and runs one kicad-cli DRC on it; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_clearance_coverage.py::test_the_report_never_writes)."
+reason = "Issue 131: the load probe (dru.load_probe) copies the project into a scratch directory, writes the board's rules text plus two probe rules there through write_layer.save_bytes and runs one kicad-cli DRC on it; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_clearance_coverage.py::test_the_report_never_writes). Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
 reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "write_layer.py | _commit | os.replace",
-    "write_layer.py | save_bytes | open",
     "write_layer.py | reserve_temp | os.open",
+    "write_layer.py | save_bytes | open",
 ]
 
 [read_only_tool_writes.propose_dangling_copper_removal]
@@ -4355,11 +4351,15 @@ reaches = [
 ]
 
 [read_only_tool_writes.check_connectivity]
-reason = "Issue 821: check_connectivity asks whether the sheets are whole before kicad_tools runs kicad-cli: they are copied into a TemporaryDirectory and load-checked there; the project is only read."
+reason = "Issue 821: check_connectivity asks whether the sheets are whole before kicad_tools runs kicad-cli: they are copied into a TemporaryDirectory and load-checked there; the project is only read. Issue 879: where something lies on the middle of a wire, the sheets are copied into a TemporaryDirectory, junction dots are written into that copy through the write layer and kicad-cli reads both netlists there; the project is only read (tests/test_version_reading.py compares its bytes)."
 reaches = [
     "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | parse_check | shutil.copyfile",
+    "sheet_authoring.py | _copy_project | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [[test_kicad_fault_call]]
@@ -4448,3 +4448,117 @@ function = "_touch.write"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(path, lambda data: data + b'\n')'''
 note = "Issue 866: another writer's change to a file during a call."
+
+[read_only_tool_writes.pcb_check_placement]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.pcb_check_collisions]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.check_decoupling_placement]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.check_ground_copper_paths]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.find_cut_off_zone_areas]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.report_critical_nets]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.find_default_class_power_nets]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "_board"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that no KiCad wrote (a board that only has to exist; a version no save may accept): the write layer cannot make them (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_newer_version_that_is_not_the_first_thing_read_is_still_refused"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that no KiCad wrote (a board that only has to exist; a version no save may accept): the write layer cannot make them (ticket 875)."
+
+[[test_kicad_write]]
+file = "_kicad11.py"
+function = "stamp"
+kind = "write_text"
+count = 1
+use = "fault"
+note = "The stand-in for KiCad 11 saves its own output with KiCad 11's version: a version the write layer refuses to save (ticket 875). Scratch files of a test only."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_no_route_of_the_write_layer_writes_a_newer_file"
+kind = "write_bytes"
+count = 2
+use = "fault"
+note = "Bytes under tmp_path in KiCad 11's version, which the layer must refuse (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_the_files_of_kicad_10_are_written"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "The bytes a generator would write in KiCad 10's version, handed to put_in_place under tmp_path (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_what_kicad_11_upgraded_does_not_reach_a_project"
+kind = "write_bytes"
+count = 2
+use = "fixture"
+note = "Scratch inputs under tmp_path for the stand-in's own upgrade (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_newer_file_behind_blank_bytes_does_not_pass_replace_file"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path in KiCad 11's version, with blank bytes in front, which replace_file must refuse (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_file_that_proves_nothing_is_left_to_the_other_checks"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that are no readable KiCad file, which the version check must let pass (ticket 875)."
+
