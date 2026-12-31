@@ -653,7 +653,7 @@ def _stage_footprints(tree: Any, mapping: dict[str, str]) -> _FootprintStage:
 
 def _other_uses(path: Path, tree: Any, mapping: dict[str, str]) -> tuple[dict | None, dict | None]:
     """(the keys for the answer, None) or (None, the refusal) for the symbols the mapping names (issue 892). Refused: the
-    parts cannot be proven (``sheet_uses``), or the call is on a child sheet that its project uses more often than the call,
+    parts cannot be proven (``sheet_uses``), or the call is on a child sheet that a project uses more often than the call,
     which reads it as its own root, sees. The references of other projects are named, not asked for."""
     from boardproof import sheet_authoring, sheet_editing, sheet_tree, sheet_uses
 
@@ -673,14 +673,21 @@ def _other_uses(path: Path, tree: Any, mapping: dict[str, str]) -> tuple[dict | 
             keys = sheet_editing.shared_keys(sheet, None, touched, set(), uses=uses)
         except sheet_authoring.SheetAuthoringError as exc:
             return None, _incomplete(str(exc), error=exc.code, **tree.report())
-        for uuid in touched if child and uses.roots else ():
+        seen = sum(1 for used, _path in tree.uses if used.resolve() == sheet.resolve())
+        more_often = [r for r, n in uses.uses_by_root.items() if n > seen] if child else []
+        for uuid in touched:
             refs, theirs = symbols[uuid], uses.parts.get(uuid, [])
-            if more := sorted(set(theirs) - set(refs)):
-                roots = ", ".join(str(r) for r in uses.roots if r.resolve() != path.resolve())
+            if not (more := sorted(set(theirs) - set(refs))):
+                continue
+            if more_often:
+                roots = ", ".join(str(r) for r in more_often)
                 return None, _incomplete(
                     f"{', '.join(dict.fromkeys(refs))} on {tree.rel(sheet)} is also {', '.join(more)} in {roots}: one symbol "
                     f"holds one footprint, so call assign_footprints on {roots} and name every reference it has there; "
                     "nothing was written", error="sheet_used_elsewhere", **tree.report())
+            if all(row["uuid"] != uuid for row in keys.get("shared_symbols", [])):  # once in each project, under another name
+                keys.setdefault("shared_symbols", []).append({"reference": refs[0], "uuid": uuid, "references": sorted({*refs, *theirs})})
+                keys["shared_symbols_count"] = keys.get("shared_symbols_count", 0) + 1
         sheet_editing.merge_shared_keys(said, keys)
     return said, None
 

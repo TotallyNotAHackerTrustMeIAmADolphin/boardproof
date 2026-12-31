@@ -1547,7 +1547,7 @@ def shared_keys(path: Path, root_sch: str | None, touched: dict[str, SExp], adde
     if rows:
         out["shared_symbols"] = rows[:MAX_LISTED]
         out["shared_symbols_count"] = len(rows)
-        out["shared_symbols_note"] = ("each symbol listed is more than one part, one per entry of references, and the change is a "
+        out["shared_symbols_note"] = ("each symbol listed is more than one part (references lists them), and the change is a "
                                       "change of all of them; those under by_the_sheets_own_data are not proven by a project that "
                                       "was read (old data of a project that is gone can stand there)")
     if len(uses.roots) > 1:  # the same references in two projects are still two parts

@@ -34,7 +34,7 @@ class Uses:
     ``unread_names``: their project names; ``reaches``: one of them reaches the sheet. ``explained``: the instance paths
     that the read projects (and the sheet on its own) account for. ``data``: symbol uuid -> (project, path, reference) of
     its own instance data. ``lone``: why a placed sheet that no project holds is not proven, or "". ``failed``: the question
-    itself raised, with this."""
+    itself raised, with this. ``uses_by_root``: the uses of the sheet in each project of ``roots``."""
 
     parts: dict[str, list[str]] = field(default_factory=dict)
     roots: list[Path] = field(default_factory=list)
@@ -46,6 +46,7 @@ class Uses:
     data: dict[str, list[tuple]] = field(default_factory=dict)
     lone: str = ""
     failed: str = ""
+    uses_by_root: dict[Path, int] = field(default_factory=dict)  # the uses of the sheet in each project of ``roots``
 
     def shared(self, uuid: str) -> list[str]:
         """The references of the parts ``uuid`` is by the projects read, when it is more than one."""
@@ -100,7 +101,10 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
         except Exception as exc:  # noqa: BLE001 - whether it holds the sheet is not known
             _unread(out, root, f"{type(exc).__name__}: {exc}")
             continue
-        holds = here in {f.resolve() for f in tree.files}
+        project = whole_sheets.read_project(tree)
+        for why in project.not_read:
+            _unread(out, root, why)
+        holds = here in {f.resolve() for f in project.tree.files}
         if gaps := [p for p in tree.problems if p not in {f[0] for f in tree.fileless}]:
             _unread(out, root, "; ".join(gaps))
             out.reaches |= holds
@@ -116,6 +120,7 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
         full = project.tree
         at = [path for used, path in full.uses if used.resolve() == here]
         out.uses = max(out.uses, len(at))
+        out.uses_by_root[root] = len(at)
         out.explained |= {sheet_tree.path_key(path) for path in at}
         names = {full.rel(f) for f in full.files if f.resolve() == here}
         refs: dict[str, list[str]] = {}
@@ -141,7 +146,8 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
 
 
 def _unread(out: Uses, root: Path, why: str) -> None:
-    out.unread.append(f"{root}: {why}")
+    if f"{root}: {why}" not in out.unread:
+        out.unread.append(f"{root}: {why}")
     out.unread_names.add(root.stem)
 
 

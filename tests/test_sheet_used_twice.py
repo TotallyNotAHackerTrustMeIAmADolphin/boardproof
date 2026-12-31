@@ -36,6 +36,7 @@ from boardproof import kicad_cli, sheet_uses, whole_sheets, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._kicad_demos import copy_demo
+from tests.test_further_sheets_843 import _list
 
 pytestmark = pytest.mark.usefixtures("_need_kicad_cli")
 FOOTPRINT = "Resistor_SMD:R_0603_1608Metric"
@@ -379,8 +380,8 @@ def test_rename_property_names_both_parts(tools, project):
     assert done.get("ok") and _shared(done) == [BOTH], done
 
 
-def test_two_projects_that_share_a_sheet_each_take_their_own_references(tools, project):
-    root, child = project
+def _second_project(root: Path, child: Path, suffix: str = "9") -> None:
+    """A project ``second`` beside ``root`` that uses ``child`` too, its references those of the first with ``suffix``."""
     second = root.parent / "second.kicad_sch"
     top = write_layer.load(root)
     mine, other = top.find_children("uuid")[0].get_string(0), "99999999-0000-0000-0000-000000000001"
@@ -398,13 +399,58 @@ def test_two_projects_that_share_a_sheet_each_take_their_own_references(tools, p
                         new = copy.deepcopy(path)
                         write_layer.set_string(new, 0, path.get_string(0).replace(mine, other))
                         ref = new.find_children("reference")[0]
-                        write_layer.set_string(ref, 0, ref.get_string(0) + "9")
+                        write_layer.set_string(ref, 0, ref.get_string(0) + suffix)
                         added.append(new)
             if added:
                 instances.append(SExp.list("project", write_layer.string("second"), *added))
     write_layer.save(sheet, child)
+
+
+def test_two_projects_that_share_a_sheet_each_take_their_own_references(tools, project):
+    root, child = project
+    _second_project(root, child)
     result = tools["assign_footprints"](str(root), dict.fromkeys(BOTH, FOOTPRINT))
     assert result.get("status") == "ok", result
     row = next(r for r in result["shared_symbols"] if "R201" in r["references"])
     assert {"R2019", "R3019"} <= set(row["references"]), result
     assert len(result["projects_sharing_the_sheet"]) == 2, result
+
+
+def test_a_further_top_sheet_of_the_given_root_is_read(tools, ecc83, kicad_demos_dir, tmp_path):
+    other = copy_demo(kicad_demos_dir, "complex_hierarchy", tmp_path / "c")
+    for name in ("complex_hierarchy.kicad_sch", "ampli_ht.kicad_sch"):
+        shutil.copyfile(other / name, ecc83.parent / name)
+    _list(ecc83, ecc83.name, "complex_hierarchy.kicad_sch")
+    result = tools["set_properties"](str(ecc83.parent / "ampli_ht.kicad_sch"), [{"reference": "R201", "set": {"Value": "X"}}], root_sch=str(ecc83))
+    assert result.get("ok"), result
+    assert _shared(result) == [BOTH] and "by_the_sheets_own_data" not in result["shared_symbols"][0], result
+
+
+def test_a_child_that_two_projects_each_use_once_takes_its_own_references(tools, kicad_demos_dir, tmp_path):
+    folder = copy_demo(kicad_demos_dir, "pic_programmer", tmp_path / "pic")
+    root, child = folder / "pic_programmer.kicad_sch", folder / "pic_sockets.kicad_sch"
+    _second_project(root, child)
+    result = tools["assign_footprints"](str(child), {"U6": "Package_DIP:DIP-8_W7.62mm"})
+    assert result.get("status") == "ok", result
+    assert any({"U6", "U69"} <= set(row["references"]) for row in result["shared_symbols"]), result
+
+
+def test_data_that_names_the_unread_project_refuses(tools, project):
+    root, child = project
+    sheet = write_layer.load(child)
+    for symbol in sheet.find_children("symbol"):
+        for instances in symbol.find_children("instances"):
+            paths = [copy.deepcopy(p) for old in instances.find_children("project") for p in old.find_children("path")]
+            instances.append(SExp.list("project", write_layer.string("second"), *paths))
+    write_layer.save(sheet, child)
+    _broken_project(root, root.parent, reaching=False)
+    result = _turn(tools, child)
+    assert result.get("code") == "sheet_uses_unproven", result
+
+
+def test_an_unread_further_top_sheet_is_named(tools, project, monkeypatch):
+    _root, child = project
+    real = whole_sheets.read_project
+    monkeypatch.setattr(whole_sheets, "read_project", lambda tree: real(tree)._replace(not_read=("further.kicad_sch: broken",)))
+    result = _turn(tools, child)
+    assert result.get("code") == "sheet_uses_unproven" and "further.kicad_sch" in result["reason"], result
