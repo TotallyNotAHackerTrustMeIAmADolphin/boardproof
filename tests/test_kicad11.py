@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 from kicad_tools.cli import runner as kicad_tools_runner
 from kicad_tools.export.gerber import GerberExporter
+from kicad_tools.footprints.library_path import detect_kicad_library_path
+from kicad_tools.pcb.footprints import FootprintLibrary
 from kicad_tools.schema import PCB
+from kicad_tools.schematic import library as kicad_tools_symbol_library
+from kicad_tools.schematic.registry import _default_symbol_paths
 from kicad_tools.sexp import parse_string
 
 from boardproof import board_outline, kicad_cli, pre_order_check, schematic_import, symbol_libs, verify_board, write_layer
@@ -306,3 +310,22 @@ def test_a_newer_file_behind_blank_bytes_does_not_pass_replace_file(tmp_path, he
     temp.write_bytes(head + b'(kicad_symbol_lib (version 20261130))\n')
     with pytest.raises(write_layer.UnsupportedFileVersionError):
         write_layer.replace_file(temp, tmp_path / "a.kicad_sym")
+
+
+@pytest.mark.parametrize("says", ["10.0.9", "11.0.0"])
+def test_kicad_tools_searches_the_libraries_of_the_supported_install_only(tmp_path, monkeypatch, says):
+    share = _install(tmp_path, monkeypatch, says)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    supported = says == "10.0.9"
+    assert detect_kicad_library_path().footprints_path == (share / "footprints" if supported else None)
+    assert FootprintLibrary().library_paths == ([share / "footprints"] if supported else [])
+    for found in (_default_symbol_paths(), kicad_tools_symbol_library.get_symbol_search_paths()):
+        assert found == ([share / "symbols"] if supported else [])
+
+
+@pytest.mark.parametrize("original", [b"", b"  \n"], ids=["empty", "blank"])
+def test_an_empty_original_can_be_put_back_with_replace_file(tmp_path, original):
+    temp, path = tmp_path / "t", tmp_path / "a.kicad_sym"
+    temp.write_bytes(original)
+    write_layer.replace_file(temp, path)
+    assert path.read_bytes() == original

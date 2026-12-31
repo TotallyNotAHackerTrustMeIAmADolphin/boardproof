@@ -33,6 +33,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kicad_tools.cli import runner as kicad_tools_runner
+from kicad_tools.footprints import library_path as kicad_tools_library_path
+from kicad_tools.pcb import footprints as kicad_tools_footprints
+from kicad_tools.schematic import grid as kicad_tools_grid
+from kicad_tools.schematic import library as kicad_tools_symbol_library
+from kicad_tools.schematic import registry as kicad_tools_registry
+from kicad_tools.schematic.models import symbol as kicad_tools_symbol_model
 
 from boardproof import rule_files
 
@@ -239,6 +245,40 @@ def _lookup_for_kicad_tools() -> kicad_tools_runner.KiCadCLILookup:
 # Issue 875: kicad_tools looks for a kicad-cli of its own (PATH, then fixed install locations) and could run a KiCad 11
 # beside the supported one in use. Every lookup of it goes through this function, so it answers with ours.
 kicad_tools_runner.locate_kicad_cli = _lookup_for_kicad_tools
+
+
+def _install_libraries(kind: str) -> list[Path]:
+    """The ``kind`` library folder of the install of the kicad-cli in use, as ``stock_dir`` judges it; else none."""
+    if stock_dir(kind) is None:
+        return []
+    cli = locate_kicad_cli()
+    homes = [cli.parent.parent / "share" / "kicad", Path(os.path.realpath(cli)).parent.parent / "share" / "kicad"]
+    if cli.parent.name == "MacOS":
+        homes.append(cli.parent.parent / "SharedSupport")
+    return [home / kind for home in homes if (home / kind).is_dir()][:1]
+
+
+class _FootprintDefaults:
+    """In place of kicad_tools' table of install folders per system, which it reads with ``get``."""
+
+    def get(self, _system: str, _default: object = None) -> list[Path]:
+        return _install_libraries("footprints")
+
+
+def _symbol_paths_for_kicad_tools() -> list[Path]:
+    named = os.environ.get("KICAD_SYMBOL_DIR")
+    paths = [*([Path(named)] if named else []), *_install_libraries("symbols"), Path.home() / ".local/share/kicad/symbols"]
+    return [p for p in paths if p.exists()]
+
+
+# The same for its libraries: kicad_tools also searches fixed install folders, on Windows the newest first, so a KiCad 11
+# beside the supported one would give the footprints and symbols. It gets the folders of the install in use instead.
+# The variables KICAD_FOOTPRINT_DIR and KICAD_SYMBOL_DIR and the folders under the user's home still count.
+kicad_tools_library_path._KICAD_LIBRARY_PATHS = _FootprintDefaults()
+kicad_tools_library_path.windows_kicad_install_roots = kicad_tools_library_path.windows_kicad_base_dirs = list
+kicad_tools_footprints.FootprintLibrary.KICAD_PATHS = property(lambda _self: _install_libraries("footprints"))
+for _module in (kicad_tools_grid, kicad_tools_symbol_library, kicad_tools_symbol_model, kicad_tools_registry):
+    _module.get_symbol_search_paths = _symbol_paths_for_kicad_tools
 
 
 def ensure_kicad_cli_on_path() -> Path:

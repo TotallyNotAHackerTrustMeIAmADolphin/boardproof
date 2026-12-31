@@ -336,7 +336,7 @@ def _opaque(file: Path) -> bool:
         head = file.read_bytes().removeprefix(b"\xef\xbb\xbf").lstrip()
     except OSError:
         return False
-    return bool(head) and not head.startswith((b"(", b"{"))
+    return not head.startswith((b"(", b"{"))
 
 
 def check_kicad_10_file(temp: str | Path, path: str | Path, *, opaque_ok: bool = False) -> None:
