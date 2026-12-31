@@ -213,8 +213,7 @@ def build_server() -> MCPServer:
         via_in_pad and decoupling_distance with the first places, and ground_copper_path, cut_off_zone_area (with_via_room and
         without_via_room: whether there is a point where a via keeps clearance and reaches the net's copper on another layer), default_class_power_net, testpoint_distance and passive_distance as one
         line each without places (most are no fault; detail=true lists them; unproven_count: items that could not be judged)
-        (all at their tools' defaults). Every kind keeps its row. In a long answer places give way before any other list:
-        places_left_out says how many and places_in where they stand (full_lists.path, without a file the tool); then, the five checks KiCad has at ignore by default
+        (all at their tools' defaults), the five checks KiCad has at ignore by default
         (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,
         tuning_profile_track_geometries: run with severity warning on a scratch copy, they enter no KiCad list and no pin) and
         tidiness, one line with the counts of report_board_tidiness per check (tidiness=false leaves it out). Further status
@@ -227,7 +226,9 @@ def build_server() -> MCPServer:
         did not run: cut_off_by_time, failed, switched_off, not_started_here (the other tidiness checks: call
         report_board_tidiness) and
         not_part_of_this_tool (read-only board tools, the schematic check sch_run_erc and find_floating_connections among
-        them): none of these was run here, so call them yourself.
+        them): none of these was run here, so call them yourself. Every kind that has a row keeps it. In a long answer places
+        give way before any other list: places_left_out says how many and places_in where they stand (full_lists.path, without
+        a file the tool).
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS

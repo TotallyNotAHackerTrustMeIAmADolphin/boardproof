@@ -760,3 +760,12 @@ def test_an_answer_that_fits_shows_the_places_of_via_in_pad_and_decoupling(tmp_p
     for kind in ("via_in_pad", "decoupling_distance"):
         assert len(rows[kind]["places"]) == 5 and rows[kind]["places_left_out"] == 4, rows[kind]
     assert "places" not in rows["passive_distance"] and rows["passive_distance"]["places_left_out"] == 9
+
+
+def test_dropping_places_alone_is_enough_where_it_is_enough(tmp_path: Path) -> None:
+    """Sixty violations fit once the places are gone: none of them is cut to make room for a place."""
+    rows = [{"kind": f"kind_{n}", "status": "read", "count": 9, "places": [{"where": "x" * 100}] * 9, "tool": "t"} for n in range(14)]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 500]} for n in range(60)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and len(out["violations"]) == 60, len(out["violations"])
