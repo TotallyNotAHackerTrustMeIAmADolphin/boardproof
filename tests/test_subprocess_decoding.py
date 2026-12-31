@@ -161,16 +161,27 @@ def _call_problems(call: ast.Call, shared_git: bool) -> list[str]:
 
 
 def _imports_the_shared_programs(tree: ast.Module) -> bool:
-    """``programs`` in this module is ``boardproof.programs``: imported under that name and bound by nothing else."""
-    imports = [(node, a) for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom)) for a in node.names
-               if (a.asname or a.name) == "programs"]
-    bound = any(
-        (isinstance(n, ast.Name) and n.id == "programs" and isinstance(n.ctx, ast.Store))
-        or (isinstance(n, ast.arg) and n.arg == "programs")
-        or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == "programs")
-        for n in ast.walk(tree)
-    )
-    return bool(imports) and not bound and all(isinstance(n, ast.ImportFrom) and n.module == "boardproof" and not n.level for n, _ in imports)
+    """``programs`` in this module is ``boardproof.programs``: every import of that name is ``from boardproof import
+    programs``, there is at least one, and no other node binds the name (a variable, argument, function, class,
+    ``except ... as``, ``match`` capture) or assigns to an attribute of it."""
+    good = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if (a.asname or a.name.split(".")[0]) != "programs":
+                    continue
+                if not (isinstance(node, ast.ImportFrom) and node.module == "boardproof" and not node.level
+                        and a.name == "programs" and a.asname is None):
+                    return False
+                good = True
+        elif isinstance(node, ast.Name) and node.id == "programs" and not isinstance(node.ctx, ast.Load):
+            return False
+        elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            if isinstance(node.value, ast.Name) and node.value.id == "programs":
+                return False
+        elif not isinstance(node, ast.alias) and "programs" in (getattr(node, f, None) for f in ("name", "arg", "rest")):
+            return False
+    return good
 
 
 def _is_the_shared_git_path_call(argv: ast.expr | None) -> bool:
@@ -288,6 +299,17 @@ _TOP = "programs.git_argv(p, 'rev-parse', '--show-toplevel')"
     _SHARED.replace("from boardproof import programs", "from boardproof import programs\nprograms = x").format(_TOP),
     _SHARED.replace("from boardproof import programs\n", "").format(_TOP),
     _SHARED.replace("subprocess.run", "subprocess.check_output").format(_TOP),
+    *(_SHARED.replace("from boardproof import programs", "from boardproof import programs\n" + more).format(_TOP) for more in (
+        "from boardproof import dru as programs",
+        "import programs.evil",
+        "programs.git_argv = other",
+        "try:\n    pass\nexcept E as programs:\n    pass",
+        "def f(programs):\n    pass",
+        "def programs():\n    pass",
+        "match x:\n    case programs:\n        pass",
+        "match x:\n    case {**programs}:\n        pass",
+    )),
+    _SHARED.replace("from boardproof import programs", "from boardproof import dru as programs").format(_TOP),
 ])
 def test_the_guard_refuses_what_it_cannot_prove(snippet) -> None:
     assert decoding_violations(snippet) != []
