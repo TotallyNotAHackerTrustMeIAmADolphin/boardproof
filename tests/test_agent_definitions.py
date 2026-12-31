@@ -307,15 +307,29 @@ def test_claude_md_alone_says_how_tests_run_and_who_changes_main():
     # Issue 698: an agent that reads nothing but CLAUDE.md runs the right tests and does not touch `main`.
     p6, p12 = _claude_answer("P6"), _claude_answer("P12")
     for sentence in (
-        "`python scripts/run_tests.py --changed` and `scripts/lint_gate.py` (with the `.venv` interpreter), before the review, and on the merged tree when it differs",
-        "10 minutes of test time per ticket, all stages together.",
-        "Foreground, one run at a time, each under 4 minutes.",
+        "`python scripts/run_tests.py --changed`, `scripts/lint_gate.py`",
         "Only exit code 0 is a pass",
-        "If it prints tests that reach the change and did not run, ask the manager for a full run.",  # review 1, B1
-        "A red test stops the merge.",
-        "`docs/TESTING.md`, \"How agents run tests\"",
+        "a red test stops the merge.",
+        # Issue 903: the budget and the way of running are read there, before any run.
+        "Read `docs/TESTING.md`, \"How agents run tests\", before you run any test",
     ):
         assert sentence in p6, sentence
+    full = _p6_in_full()
+    for sentence in (
+        "10 minutes of test time per ticket for all stages together",
+        "one test run at a time per machine or container",
+        "each aimed at under 4 minutes",
+        "exit 75: busy, do other work and try again",
+        "Nothing that passed runs again on the same tree, by anybody.",
+        "What was not run is named in one line",
+        "(with the `.venv` interpreter)",
+        "ask the manager for a full run",  # issue 698, review 1, B1
+        "Only exit code 0 is a pass",
+    ):
+        assert sentence in full, sentence
+    # Issue 903: the two files a ticket session and its reviewer read send them to that section.
+    for name in ("builder.md", "reviewer.md"):
+        assert "`docs/TESTING.md`, \"How agents run tests\": read it before your first run" in _read(AGENTS / name), name
     assert "`main` changes only in a landing: only the ticket session that got `LAND` from the manager squash-merges its own CLEAN ticket" in p12
     assert "No pull requests." in p12
     assert "Never force-push, never delete `main`" in _claude_answer("P2")
@@ -548,7 +562,7 @@ def test_the_landing_steps_stand_in_the_workflow_doc_only():
         "more than 30 changed lines or holds new logic, the same reviewer reviews it first",
         "`git merge --squash` of the exact reviewed head",
         "If that tree is the same as the tested head's, run nothing. Otherwise run "
-        "`python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6).",
+        "`python scripts/run_tests.py --changed` on it and lint, in the time left (`docs/TESTING.md`, \"How agents run tests\").",
         "A run that hits a time limit is no pass: split it, and never push on it.",
         "do not push, post it as a comment",
         "Push `main`, never with force.",
@@ -639,13 +653,18 @@ def test_the_review_rules_drop_the_unclassed_finding_rule(stale):
 def test_claude_md_points_to_the_finding_rule():
     text = _norm(CLAUDE.read_text(encoding="utf-8"))
     assert _norm("CLEAN means no BLOCKS finding") in text
-    assert _norm("A BLOCKS finding becomes a failing test before its fix") in text
     assert _norm("FOLLOW-UPs go into build tickets at the merge") not in text
-    assert _norm("A FOLLOW-UP that is a pure fix is fixed in the same ticket before the merge") in text
-    assert _norm("Re-review the delta until the verdict is CLEAN, with no limit on the number of rounds") in text
     assert _norm("Nothing is merged without CLEAN") in text
     assert _norm("Each finding becomes a failing test before its fix") not in text
     assert "`docs/dispatch/review-rules.md`" in text
+    # Issue 903: the loop itself stands in the file CLAUDE.md names, which a ticket session reads.
+    rules = _read(RULES)
+    for sentence in (
+        "Each BLOCKS finding becomes a failing test before its fix",
+        "is fixed on the ticket's branch before the merge",
+        "fix, then review the delta, until the verdict is CLEAN. There is no limit on the number of delta reviews",
+    ):
+        assert _norm(sentence) in rules, sentence
 
 
 @pytest.mark.parametrize("stale", ["stop rule", "fifth delta review", "third delta review"])
