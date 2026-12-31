@@ -675,7 +675,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             + "; ".join(pre_order_check.NOT_CHECKED) + ". not_applicable ({item: reason}) can leave out only "
             "schematic_check, vias_in_pads (only where no pad could be checked), decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it (decoupling_distance with shared nets it cannot class: warnings). "
             "parity not_applicable is a warning of its own, and incomplete when schematic_path names a schematic. "
-            "layer_count defaults to the board's own; copper_weight_oz to 1, except that a stackup stating heavier copper needs it given; config_id names a manufacturer rule set, as in "
+            "layer_count defaults to the board's own; copper_weight_oz to the weight the board's stackup states, else 1 (copper_weight says which); config_id names a manufacturer rule set, as in "
             "get_manufacturer_design_rules (required for eurocircuits). Without detail=true long lists are cut, each with its count; "
             "The answer stays under 40,000 characters: what is cut is named in truncated and written in full to the file full_lists.path. Takes as long as verify_board plus one "
             "zone refill and the export; sends verify_board's progress notifications."

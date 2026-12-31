@@ -49,7 +49,7 @@ from boardproof import (
     bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
-from boardproof.manufacturing_profiles.compare import HeavierCopper, check_assumed_copper, compare_to_profile
+from boardproof.manufacturing_profiles.compare import CopperWeight, compare_to_profile, copper_weight
 from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof import output_detail
 from boardproof.output_detail import listing
@@ -212,7 +212,7 @@ def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         return call()
     except Exception as exc:  # noqa: BLE001 - a check that raised did not run: incomplete, never clear
-        owner = str(exc) if isinstance(exc, HeavierCopper) else f"the check raised {type(exc).__name__}"
+        owner = str(exc) if isinstance(exc, CopperWeight) else f"the check raised {type(exc).__name__}"
         return _item("incomplete", [Said(f"the check raised {type(exc).__name__}: {exc}", owner=owner, kind=owner_report.RAISED)])
 
 
@@ -412,18 +412,30 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
                    parts_without_part_number=without, parts_with_lcsc_without_mpn=no_mpn, **listing("lines", lines, detail))
 
 
-def _fab_choice(root: Any, layer_count: int | None, copper_weight_oz: float | None, config_id: str | None) -> tuple:
-    """(layer_count, copper_weight_oz, config_id) for the profile: the board's own layer count unless ``config_id`` names the rules."""
+def _fab_choice(root: Any, layer_count: int | None, copper_weight_oz: float | None, config_id: str | None,
+                manufacturer: str = "jlcpcb") -> tuple:
+    """(layer_count, copper_weight_oz, config_id) for the profile: the board's own layer count and copper weight unless
+    ``config_id`` names the rules."""
     layers = raw_geometry.board_copper_layers(root)
     if not layers:
         raise ValueError("the board's copper layers could not be read")
     if layer_count is not None and layer_count != len(layers):
         raise ValueError(f"layer_count is {layer_count}, but the board has {len(layers)} copper layers")
-    if config_id is not None:
-        return layer_count, copper_weight_oz, config_id
-    if copper_weight_oz is None:
-        check_assumed_copper(root)
-    return len(layers), 1.0 if copper_weight_oz is None else copper_weight_oz, None
+    if config_id is None:
+        layer_count = len(layers)
+    weight, _ = copper_weight(root, manufacturer, layer_count, copper_weight_oz, config_id)
+    return layer_count, weight, config_id
+
+
+def _copper_said(root: Callable[[], Any], manufacturer: str, layer_count: int | None, copper_weight_oz: float | None,
+                 config_id: str | None) -> str:
+    """The answer's ``copper_weight``: which weight the fab's figures are taken for, and where it is from."""
+    try:
+        board = root()
+        layers = len(raw_geometry.board_copper_layers(board) or ()) if config_id is None else layer_count
+        return copper_weight(board, manufacturer, layers, copper_weight_oz, config_id)[1]
+    except Exception as exc:  # noqa: BLE001 - said; the items that need it are incomplete
+        return f"not known: {exc}"
 
 
 def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None) -> dict[str, Any]:
@@ -1334,7 +1346,7 @@ def run_pre_order_check(
             return write_layer.load(pcb) if board is None else board
 
         def choice() -> tuple:
-            return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
+            return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id, manufacturer=manufacturer)
 
         def revision(detail: bool) -> dict[str, Any]:
             names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
@@ -1379,6 +1391,7 @@ def run_pre_order_check(
         "status": worst(list(states.values())),
         owner_report.KEY: _guarded_owner(graded, items, pcb, manufacturer, layer_count, copper_weight_oz, config_id, board),
         "states": states,
+        "copper_weight": _copper_said(own_board, manufacturer, layer_count, copper_weight_oz, config_id),
         "output_dir": str(out),
         "items": items,
         "not_checked": list(NOT_CHECKED),
@@ -1394,7 +1407,7 @@ def _guarded_owner(graded: dict, items: dict, pcb: Path, manufacturer: str, laye
                    copper_weight_oz: float | None, config_id: str | None, board: Any) -> dict[str, Any]:
     try:
         return owner_report.for_pre_order(
-            graded, items, pcb, manufacturer, lambda root: _fab_choice(root, layer_count, copper_weight_oz, config_id), board)
+            graded, items, pcb, manufacturer, lambda root: _fab_choice(root, layer_count, copper_weight_oz, config_id, manufacturer=manufacturer), board)
     except Exception as exc:  # noqa: BLE001 - said, never at the cost of the items
         return owner_report.pre_order_section([f"The list of what the owner has to be told could not be made ({type(exc).__name__}): "
                                                "read the items before the board is ordered."])

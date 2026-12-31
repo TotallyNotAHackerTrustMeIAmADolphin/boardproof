@@ -63,7 +63,7 @@ from kicad_tools.placement.conflict import ConflictType
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
-from boardproof.manufacturing_profiles.compare import check_assumed_copper
+from boardproof.manufacturing_profiles.compare import copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.manufacturing_profiles import (
@@ -490,17 +490,21 @@ def _manufacturability(
     if not manufacturer:
         return None
     try:
-        if config_id is None and Path(pcb_path).is_file():
+        basis = None
+        if Path(pcb_path).is_file():
             root = write_layer.load(Path(pcb_path))
             layers = raw_geometry.board_copper_layers(root)
-            if layers and layer_count is not None and layer_count > len(layers):  # more layers, looser limits (audit 860)
-                return {"status": "incomplete", "pcb_path": str(pcb_path),
-                        "reason": f"layer_count is {layer_count}, but the board has {len(layers)} copper layers"}
-            if copper_weight_oz is None:
-                check_assumed_copper(root)
-        return compare_to_profile(
+            if config_id is None and layers:
+                if layer_count is None:  # the board's own, not an assumed 2 (audit 860)
+                    layer_count = len(layers)
+                elif layer_count > len(layers):  # more layers, looser limits (audit 860)
+                    return {"status": "incomplete", "pcb_path": str(pcb_path),
+                            "reason": f"layer_count is {layer_count}, but the board has {len(layers)} copper layers"}
+            copper_weight_oz, basis = copper_weight(root, manufacturer, layer_count, copper_weight_oz, config_id)
+        result = compare_to_profile(
             pcb_path, manufacturer, layer_count, copper_weight_oz, config_id=config_id
         )
+        return result if basis is None else {**result, "copper_weight_basis": basis}
     except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
         return {"status": "incomplete", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -643,7 +647,9 @@ def build(mcp: MCPServer) -> list[str]:
         `.kicad_pro`, which is a mutation and deliberately out of scope for
         a verification tool that changes no design file. `config_id` picks the fab's rule set
         by name as in `get_manufacturer_design_rules` (required for
-        eurocircuits; without it copper_weight_oz defaults to 1.0).
+        eurocircuits; without it copper_weight_oz defaults to 1.0, in the
+        manufacturability part to the weight the board's stackup states, and a
+        given weight that contradicts it makes that part incomplete).
 
         Each violation carries `labels`, candidate explanations read by item
         uuid from the raw board, never from the description: `net_tie_bridge`
@@ -809,7 +815,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
-        it layer_count and copper_weight_oz default to 2 and 1.0).
+        it layer_count and copper_weight_oz default to 2 and 1.0, in the
+        manufacturability part to the board's own, where a given weight that
+        contradicts the stackup makes that part incomplete).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -1344,9 +1352,12 @@ def build(mcp: MCPServer) -> list[str]:
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
         is not shown to apply as written, or a value or the structure of whose
         `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
-        it is compared; so is a board whose stackup states outer copper heavier
-        than 1 oz when no `copper_weight_oz` and no `config_id` is given, and one with
-        fewer copper layers than `layer_count`. With a custom rule that `pcb_get_design_rules` lists
+        it is compared. Left out, `layer_count` is the board's own, and
+        `copper_weight_oz` the weight its stackup states, else 1 oz
+        (`copper_weight_basis` says which). `incomplete`: `copper_weight_oz` or
+        `config_id` against a heavier or other stated weight, front and back that
+        differ, a stated weight without figures, or `layer_count` above the
+        board's. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 
@@ -1359,7 +1370,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
-        given_copper = copper_weight_oz
+        given_layers, given_copper = layer_count, copper_weight_oz
         if config_id is None:  # the pre-config_id defaults, echoed as before
             layer_count = 2 if layer_count is None else layer_count
             copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
@@ -1374,9 +1385,16 @@ def build(mcp: MCPServer) -> list[str]:
         if copper_weight_oz is None:
             copper_weight_oz = chosen.copper_weight_oz
         boards = [
-            _manufacturability(Path(p), manufacturer, layer_count, given_copper, config_id) or {}
+            _manufacturability(Path(p), manufacturer, given_layers, given_copper, config_id) or {}
             for p in pcb_paths
         ]
+        if config_id is None:  # echo what the boards were judged with; None where they differ
+            judged_layers = {b.get("layer_count") for b in boards if "layer_count" in b}
+            judged_copper = {b.get("copper_weight_oz") for b in boards if "copper_weight_oz" in b}
+            if given_layers is None and judged_layers:
+                layer_count = judged_layers.pop() if len(judged_layers) == 1 else None
+            if given_copper is None and judged_copper:
+                copper_weight_oz = judged_copper.pop() if len(judged_copper) == 1 else None
         statuses = {b.get("status") for b in boards}
         failing = [b for b in boards if b.get("meets_fab_floor") is False]
         return {
