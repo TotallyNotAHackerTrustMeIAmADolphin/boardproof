@@ -1385,6 +1385,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, t
     if not dry_run:
         write_layer.check_writable(path)
     tree, standalone = tree_for(path, root_sch)
+    sheet_authoring.parsed_memo().update(tree.parsed)  # what names the parts below does not parse these again
     write_layer.check_not_linked(path, tree.named(path))  # before the staged checks, which would fail on a link without naming it (issue 811)
     original = write_layer.load(path)
     new = write_layer.load(path)

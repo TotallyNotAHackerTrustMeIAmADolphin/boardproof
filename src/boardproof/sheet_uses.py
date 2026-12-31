@@ -59,7 +59,7 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
     unwalked = False
     for root in found.get("unread_roots", []):
         try:
-            tree = sheet_tree.walk(root)
+            tree = sheet_tree.walk(root, sheet_authoring.parsed_memo())
         except Exception:  # noqa: BLE001 - whether it holds the sheet is not known
             unwalked = True
             continue
@@ -70,7 +70,7 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
                 holders[root.resolve()] = (root, tree)
     if root_sch:
         try:
-            tree = sheet_tree.walk(Path(root_sch))
+            tree = sheet_tree.walk(Path(root_sch), sheet_authoring.parsed_memo())
             if here in {f.resolve() for f in whole_sheets.read_project(tree).tree.files}:
                 holders[Path(root_sch).resolve()] = (Path(root_sch), tree)
         except Exception as exc:  # noqa: BLE001 - the pipeline refuses a root that does not read; here it proves nothing

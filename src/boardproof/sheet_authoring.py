@@ -291,14 +291,24 @@ MAX_PARENTS_SEARCHED = 12
 _SEEN_PROJECTS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("seen_projects", default=None)
 
 
+_PARSED = "parsed"  # the one key that is not a sheet's path: resolved sheet -> parsed node, for every walk of the call
+
+
 @contextlib.contextmanager
 def remembering_projects() -> Iterator[None]:
-    """Within one call, ``projects_of`` answers from what ``discover_projects`` already read (issue 892)."""
-    token = _SEEN_PROJECTS.set({})
+    """Within one call that writes at its end, ``projects_of`` answers from what ``discover_projects`` already read, and a
+    sheet read by one walk is not parsed again by the next (issue 892)."""
+    token = _SEEN_PROJECTS.set({_PARSED: {}})
     try:
         yield
     finally:
         _SEEN_PROJECTS.reset(token)
+
+
+def parsed_memo() -> dict:
+    """The parsed sheets of the call inside ``remembering_projects``, for ``sheet_tree.walk``; empty outside it."""
+    seen = _SEEN_PROJECTS.get()
+    return {} if seen is None else seen[_PARSED]
 
 
 def projects_of(path: Path) -> dict[str, list]:
@@ -326,7 +336,7 @@ def discover_projects(path: Path) -> dict[str, list]:
             if not root.is_file():
                 continue
             try:
-                tree = sheet_tree.walk(root)
+                tree = sheet_tree.walk(root, parsed_memo())
             except Exception as exc:  # noqa: BLE001 - whatever the walk could not read
                 unreadable.append(f"{root}: {exc}")
                 unread_roots.append(root)
