@@ -267,8 +267,12 @@ _USER_FOOTPRINTS = (
 )
 
 
+def _user_folder() -> Path:
+    return Path.home()
+
+
 def _footprint_paths_for_kicad_tools() -> list[Path]:
-    return [*_install_libraries("footprints"), *(Path.home() / rel for rel in _USER_FOOTPRINTS)]
+    return [*_install_libraries("footprints"), *(_user_folder() / rel for rel in _USER_FOOTPRINTS)]
 
 
 class _FootprintDefaults:
@@ -280,7 +284,7 @@ class _FootprintDefaults:
 
 def _symbol_paths_for_kicad_tools() -> list[Path]:
     named = os.environ.get("KICAD_SYMBOL_DIR")
-    paths = [*([Path(named)] if named else []), *_install_libraries("symbols"), Path.home() / ".local/share/kicad/symbols"]
+    paths = [*([Path(named)] if named else []), *_install_libraries("symbols"), _user_folder() / ".local/share/kicad/symbols"]
     return [p for p in paths if p.exists()]
 
 

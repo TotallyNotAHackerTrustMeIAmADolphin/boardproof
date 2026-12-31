@@ -262,6 +262,9 @@ NO_SCHEMATIC_RUN = {
     # issue 838, the placement checks on a loaded board: kicad_tools.placement and optim.edge_placement
     "Conflict", "ConflictSeverity", "ConflictType", "DRCViolation", "PlacementAnalyzer", "PlacementCollision", "Point",
     "_is_connector",
+    # issue 875, the imports of kicad_cli.py: it replaces how these modules find kicad-cli and the library folders, and
+    # calls none of their functions. ``runner`` builds sch commands of its own: the next-but-one test keeps them unused.
+    "runner", "library_path", "footprints", "grid", "library", "registry", "symbol",
 }
 
 
@@ -289,6 +292,18 @@ def test_every_import_of_kicad_tools_is_judged():
             elif isinstance(node, ast.Import):
                 found |= {a.name for a in node.names if a.name.split(".")[0] == "kicad_tools"}
     assert found == ASKS | NO_SCHEMATIC_RUN
+
+
+def test_of_the_librarys_runner_only_the_lookup_is_touched():
+    """Issue 875: ``kicad_cli`` imports ``kicad_tools.cli.runner`` to give it its own lookup. Nothing else of it is used."""
+    package = Path(kicad_cli.__file__).parent
+    used = {
+        node.attr
+        for path in package.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "kicad_tools_runner"
+    }
+    assert used == {"KiCadCLILookup", "KICAD_CLI_FOUND", "KICAD_CLI_NOT_FOUND", "locate_kicad_cli"}
 
 
 def test_no_call_runs_the_librarys_own_erc():

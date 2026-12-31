@@ -345,7 +345,7 @@ def test_a_newer_file_behind_blank_bytes_does_not_pass_replace_file(tmp_path, he
 @pytest.mark.parametrize("says", ["10.0.9", "11.0.0"])
 def test_kicad_tools_searches_the_libraries_of_the_supported_install_only(tmp_path, monkeypatch, says):
     share = _install(tmp_path, monkeypatch, says)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kicad_cli, "_user_folder", lambda: tmp_path / "profile")
     supported = says == "10.0.9"
     assert detect_kicad_library_path().footprints_path == (share / "footprints" if supported else None)
     assert FootprintLibrary().library_paths == ([share / "footprints"] if supported else [])
@@ -356,9 +356,9 @@ def test_kicad_tools_searches_the_libraries_of_the_supported_install_only(tmp_pa
 @pytest.mark.parametrize("says", ["10.0.9", "11.0.0"])
 def test_kicad_tools_still_searches_the_users_own_footprint_folders(tmp_path, monkeypatch, says):
     share = _install(tmp_path, monkeypatch, says)
-    own = tmp_path / "home" / ".local" / "share" / "kicad" / "footprints"
+    own = tmp_path / "profile" / ".local" / "share" / "kicad" / "footprints"
     own.mkdir(parents=True)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kicad_cli, "_user_folder", lambda: tmp_path / "profile")
     install = [share / "footprints"] if says == "10.0.9" else []
     assert FootprintLibrary().library_paths == [*install, own]
     assert detect_kicad_library_path().footprints_path == [*install, own][0]
@@ -374,7 +374,7 @@ def test_a_linked_mac_app_keeps_its_libraries(tmp_path, monkeypatch):
     link.symlink_to(exe)
     monkeypatch.setenv("KICAD_CLI_PATH", str(link))
     monkeypatch.delenv("KICAD_SYMBOL_DIR", raising=False)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kicad_cli, "_user_folder", lambda: tmp_path / "profile")
     assert _default_symbol_paths() == [(app / "SharedSupport" / "symbols").resolve()]
 
 
