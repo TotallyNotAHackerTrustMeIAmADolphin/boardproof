@@ -1078,6 +1078,9 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         shutil.rmtree(before_dir, ignore_errors=True)
         shutil.rmtree(staged_dir, ignore_errors=True)
 
+    from boardproof import version_reading  # it imports this module
+
+    added = version_reading.added_places([(parent_key, parent_root), *child_roots.items()])  # issue 881, before the files change
     originals = {file: file.read_bytes() for file in child_roots}
     saved: list[Path] = []
     try:
@@ -1090,7 +1093,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         raise
     after = sheet_tree.walk(root)
     whole = not after.problems and not any(tree.rel(p["file"]) in after.unreferenced for p in plans)
-    return {"status": "ok", "ok": True, "inserted": report, "count": len(plans), **classes,
+    return {"status": "ok", "ok": True, "inserted": report, "count": len(plans), **classes, **added,
             **({"needs_kicad": f"KiCad 7: a sheet symbol states its page in (instances ..), known from file version {SHEET_INSTANCES_SINCE} on, "
                 f"so KiCad 6 no longer opens {parent.name} (file version {version})"} if version < SHEET_INSTANCES_SINCE else {}),
             "verified": {"sheet_tree_whole": whole, **proof}, **({"top_level_sheets_not_read": [unread]} if unread else {}), **after.report()}
