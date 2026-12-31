@@ -1124,7 +1124,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         `placements` maps reference designator to [x_mm, y_mm, rotation_deg].
         x_mm/y_mm are board-local, the frame of place_footprints (page minus its origin_mm), and so is
-        each `location` answered (`frame`, `origin_mm`); the `at_local_mm` of copilot_get_board_state
+        each `location` answered where `origin_mm` is not null (see `frame`); the `at_local_mm` of copilot_get_board_state
         is in this frame.
         A reference that several footprints share is refused (`ambiguous_reference`,
         `which` lists them), and so is one the board does not have

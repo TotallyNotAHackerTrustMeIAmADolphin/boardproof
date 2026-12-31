@@ -3987,7 +3987,8 @@ def build(mcp: MCPServer) -> list[str]:
             "items_count come first; items is cut to the first 50 unless detail=true (items_truncated says so). Zones "
             "are not read. An unreadable board or window returns status error, never an empty list. Coordinates are the "
             "file's own page coordinates in mm as the raw tokens store them; subtract the origin_mm the result carries "
-            "(frame: page) to get add_traces' board-local frame (add_traces writes page = local + origin_mm)."
+            "(frame: page) to get add_traces' board-local frame (add_traces writes page = local + origin_mm); where it is null, "
+            "origin_problem says why and there is nothing to subtract."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

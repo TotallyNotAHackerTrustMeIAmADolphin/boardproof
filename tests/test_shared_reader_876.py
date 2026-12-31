@@ -287,3 +287,10 @@ def test_the_track_tools_give_no_origin_that_is_not_proven(kicad_demo, edge):
     board = _with_item(kicad_demo(PIC[0]) / PIC[1], edge)
     out = track_edit.frame(board)
     assert out["frame"] == "page" and out["origin_mm"] is None and out["origin_problem"]
+
+
+def test_the_track_tools_text_gives_zero_origin_only_for_a_board_without_an_outline(kicad_demo):
+    bare = kicad_demo(ECC[0]) / ECC[1]
+    assert track_edit.frame(_without_outline(bare))["origin_mm"] == [0.0, 0.0]
+    assert "With no Edge.Cuts outline at all origin_mm is [0, 0]" in track_edit.FRAME_SENTENCE
+    assert "no readable" not in track_edit.FRAME_SENTENCE

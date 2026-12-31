@@ -34,7 +34,7 @@ FRAME_SENTENCE = (
     "Coordinates are the file's own page coordinates in mm, exactly as the raw (start ...), (end ...) and (at ...) "
     "tokens store them (no board origin is applied), matched after rounding to 1 nm; new coordinates are written rounded to 1 nm. add_traces and the placement tools use "
     "the board-local frame instead: convert one of their coordinates by adding the origin_mm that every result here "
-    "carries (frame: page). With no readable Edge.Cuts outline origin_mm is "
+    "carries (frame: page). With no Edge.Cuts outline at all origin_mm is "
     "[0, 0] (add_traces then uses page coordinates too); it is null when the outline does not give the origin "
     "exactly (origin_problem says why) or the board file cannot be read."
 )
