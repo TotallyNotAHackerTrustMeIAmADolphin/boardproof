@@ -10,7 +10,8 @@ from tests._hermetic_git import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = "src/boardproof/sourcing/data/jlcpcb_basic_index.json"
-# The title block of KiCad's demo ``pic_programmer``: finds a copy of its board or sheet under another name.
+# The title block of KiCad's demo ``pic_programmer``: finds a copy of its board or sheet under another name. A renamed copy of
+# another of its files (project, symbols) is not found.
 DEMO_TITLE = '(title "SERIAL PIC PROGRAMMER")'
 
 
@@ -65,7 +66,8 @@ def test_the_statements_about_copies_hold_for_the_tracked_files() -> None:
     def not_from_the_file_list() -> None:
         """A statement about where ideas or text came from: a list of files cannot decide it."""
 
-    # Every paragraph that speaks of a copy, by words of its own, with its check. A new one fails until it is listed.
+    # A paragraph with one of the words below needs a check here; a new one fails until it is listed. Not covered: a statement
+    # in other words, and a new sentence inside a listed paragraph.
     checks = {
         "a copyleft tool is only ever run as a separate process": copyleft,
         "| [KiCadRoutingTools]": krt,
