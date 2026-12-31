@@ -53,10 +53,10 @@ def test_same_is_said_only_for_three_identical_texts(tmp_path: Path, monkeypatch
 
 
 def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) -> None:
-    for name in ("HOME", "XDG_CONFIG_HOME"):  # not the machine's git configuration
-        monkeypatch.setenv(name, str(tmp_path))
+    config = f"[core]\n\texcludesFile = {(tmp_path / 'no-ignore-file').as_posix()}\n"  # nor a user's ignore file
+    (tmp_path / "gitconfig").write_text(config, encoding="utf-8")  # not the machine's git configuration
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     side = tmp_path.resolve() / "side"
     (side / "src" / "boardproof").mkdir(parents=True)
     with pytest.raises(SystemExit, match="holds no src"):
