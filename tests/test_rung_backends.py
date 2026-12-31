@@ -345,8 +345,8 @@ def test_freerouting_adapter_refuses_copper_that_is_not_the_routed_copys(stress_
     _freerouting_writes(monkeypatch, _ONE_TRACK_SESSION)
     real = krt_tools.route_delta
 
-    def shifted(original, routed):
-        delta = real(original, routed)
+    def shifted(original, routed, **kw):
+        delta = real(original, routed, **kw)
         spec = delta["trace_specs"][0]
         delta["trace_specs"][0] = {**spec, "end": [spec["end"][0] + 0.001, spec["end"][1]]}
         return delta
