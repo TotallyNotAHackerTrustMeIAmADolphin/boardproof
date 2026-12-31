@@ -21,6 +21,17 @@ from boardproof.bom_summary import BUDGET, LIMIT, Filled
 _HOW = "call again with detail=true: the complete answer, when it fits one answer or there is no file"
 _SEVERITIES = ("error", "warning")  # then everything else
 _NAMES = ("reference", "name", "footprint", "item", "net")  # the field that names what a reason is about
+SIZE_TEXT = """
+        Length of the answer (whatever is said above about lists): a short result is returned as described. One over 7000
+        characters is written to the file `full_lists.path` names (JSON, outside the project, the newest 20 are kept) with
+        every item, and the answer is short: status, every field that is no list, `finding_kinds` (every kind of finding
+        by list, severity and kind, with its count), `not_checked_by_reason` (every reason why something was not checked,
+        with its count) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
+        warnings. `left_out` counts what is not listed, per list of the file, and the item fields that are only there. No
+        text is cut: an answer whose fixed part alone is over 8000 characters says full_lists.over_size_limit. Report what
+        is left out from the file. detail=true returns the whole result when it is at most 40,000 characters, else the
+        short answer and the file.
+        """
 
 
 @dataclass(frozen=True)
@@ -192,7 +203,8 @@ def _put(node: dict, path: str, value: Any) -> Callable[[], None]:
 def _no_list_claims(node: Any) -> Any:
     """Takes out what says that a list is whole: in the short answer that is not so."""
     if isinstance(node, dict):
-        return {k: _no_list_claims(v) for k, v in node.items() if not (v is False and str(k).endswith("truncated")) and k != "listed_count"}
+        return {k: _no_list_claims(v) for k, v in node.items()
+                if not (v is False and (str(k).endswith("truncated") or k == "pairs_cut")) and k != "listed_count"}
     if isinstance(node, list):
         return [_no_list_claims(v) for v in node]
     return node
@@ -221,8 +233,10 @@ def _view_of(complete: dict, table: Table) -> dict:
         fields = tuple(f for f in table.item_fields_left_out.get(spec.path, ()) if f in table.view_omits)
         if fields and isinstance(items, list):
             slim = [_slim(item, fields) for item in items]
-            out = _without(out, spec.path)
             out = _replaced(out, spec.path, slim)
+            parent = spec.path.rpartition(".")[0]
+            if "pairs_cut" in (_get(out, parent) or {}):  # the list's own flag follows its rows
+                out = _replaced(out, f"{parent}.pairs_cut", any(row.get("pairs_cut") for row in slim))
     return out
 
 
@@ -367,9 +381,10 @@ def answer(tool: str, complete: dict, *, project: Path, detail: bool, view: dict
     """``view`` (the tool's own default answer) or ``complete`` if it holds everything and fits, else the short answer.
     ``detail=True`` returns ``complete`` when it fits one answer (output_detail.ANSWER_LIMIT) or there is no file for it."""
     table = TOOLS[tool]
-    if output_detail.size(complete) <= (output_detail.ANSWER_LIMIT if detail else BUDGET):
-        return complete if view is None or detail else view
-    if not detail:
+    if detail:
+        if output_detail.size(complete) <= output_detail.ANSWER_LIMIT:
+            return complete
+    else:
         brief = view if view is not None else _view_of(complete, table)
         if not _is_cut(brief) and output_detail.size(brief) <= BUDGET:
             return brief

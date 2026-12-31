@@ -564,6 +564,17 @@ def _eurocircuits_board_class(
     }
 
 
+def _listed(tool: str, form: Callable[[bool], dict], pcb_path: Path, detail: bool) -> dict:
+    """The answer of a check whose result ``form`` builds with every item (True) or as its short lists (False)."""
+    return list_answer.answer(tool, form(True), project=pcb_path.parent, detail=detail is True,
+                              view=None if detail is True else form(False))
+
+
+def _shortened(tool: str, result: dict, pcb_path: str, detail: bool) -> dict:
+    """The answer of a check whose function returned ``result`` with every item."""
+    return list_answer.answer(tool, result, project=Path(pcb_path).resolve().parent, detail=detail is True)
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the verification toolset. See toolsets/registry.py for the contract."""
 
@@ -834,24 +845,28 @@ def build(mcp: MCPServer) -> list[str]:
         violations, dependent = _split_rule_dependent(
             found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
         )
-        out = {
-            "status": "complete",
-            **found,
-            "violation_count": len(violations),
-            **_bounded_findings(violations, "violations", detail),
-            "rule_dependent_count": len(dependent),
-            "rule_dependent": [_with_which(f) for f in dependent[: None if detail else FINDINGS_CAP]],
-            "rules_applied": resolved["rules_applied"],
-            "not_applied_count": len(resolved["not_applied"]),
-            "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
-            "rule_precedence": resolved["rule_precedence"],
-            "design_rules": resolved["board_design_rules"],
-            "manufacturer_profile": resolved["manufacturer_profile"],
-        }
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
-        if manufacturability is not None:
-            out["manufacturability"] = manufacturability
-        return _edge_verdict(doubt, out)
+
+        def form(full: bool) -> dict:
+            out = {
+                "status": "complete",
+                **found,
+                "violation_count": len(violations),
+                **_bounded_findings(violations, "violations", full),
+                "rule_dependent_count": len(dependent),
+                "rule_dependent": [_with_which(f) for f in dependent[: None if full else FINDINGS_CAP]],
+                "rules_applied": resolved["rules_applied"],
+                "not_applied_count": len(resolved["not_applied"]),
+                "not_applied": resolved["not_applied"][: None if full else FINDINGS_CAP],
+                "rule_precedence": resolved["rule_precedence"],
+                "design_rules": resolved["board_design_rules"],
+                "manufacturer_profile": resolved["manufacturer_profile"],
+            }
+            if manufacturability is not None:
+                out["manufacturability"] = manufacturability
+            return _edge_verdict(doubt, out)
+
+        return _listed("pcb_check_placement", form, path, detail)
 
     def sch_run_erc(sch_path: str, detail: bool = False) -> dict:
         """Run KiCad's electrical rule check (`kicad-cli sch erc`, all severities) on a
@@ -890,12 +905,6 @@ def build(mcp: MCPServer) -> list[str]:
         map's weakened cells included (KiCad lists no finding of an ignored one), `off_by_default` the checks KiCad
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
-
-        Size: a result of up to 7000 characters is returned whole. A longer one is written to the file `full_lists.path`
-        names (JSON, outside the project, the newest 20 are kept) and the answer is short: status, the counts and every
-        field that is no list, `finding_kinds` (every kind by severity and type with its count) and, while they fit, whole
-        items under `listed`, errors before warnings, without their suggestions. `left_out` counts what is not listed, per
-        list of the file. No text is cut. detail=true returns the whole result when it is at most 40,000 characters.
 
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
@@ -1062,20 +1071,24 @@ def build(mcp: MCPServer) -> list[str]:
             [v for v in all_violations if v["type"] in _COLLISION_TYPES],
             lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
         )
-        return _edge_verdict(doubt, {
-            "status": "complete",
-            "collision_count": len(collisions),
-            **_bounded_findings(collisions, "collisions", detail),
-            "rule_dependent_count": len(dependent),
-            "rule_dependent": [_with_which(f) for f in dependent[: None if detail else FINDINGS_CAP]],
-            "silk_overlaps": _silk_overlaps(path),
-            "silk_edge": _silk_edge(path),
-            "copper_edge": copper_edge.find_copper_outside_edge(path),
-            "rules_applied": resolved["rules_applied"],
-            "not_applied_count": len(resolved["not_applied"]),
-            "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
-            "rule_precedence": resolved["rule_precedence"],
-        })
+        silk = {"silk_overlaps": _silk_overlaps(path), "silk_edge": _silk_edge(path),
+                "copper_edge": copper_edge.find_copper_outside_edge(path)}
+
+        def form(full: bool) -> dict:
+            return _edge_verdict(doubt, {
+                "status": "complete",
+                "collision_count": len(collisions),
+                **_bounded_findings(collisions, "collisions", full),
+                "rule_dependent_count": len(dependent),
+                "rule_dependent": [_with_which(f) for f in dependent[: None if full else FINDINGS_CAP]],
+                **silk,
+                "rules_applied": resolved["rules_applied"],
+                "not_applied_count": len(resolved["not_applied"]),
+                "not_applied": resolved["not_applied"][: None if full else FINDINGS_CAP],
+                "rule_precedence": resolved["rule_precedence"],
+            })
+
+        return _listed("pcb_check_collisions", form, path, detail)
 
     def pcb_validate_proposed_placements(
         pcb_path: str,
@@ -1492,7 +1505,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         return net_voltage_limits.check(sch_path, nets, limits, differences, root_sch, offset, max_pins)
 
-    def report_clearance_coverage(pcb_path: str, check_loading: bool = True, offset: int = 0, limit: int = 200) -> dict:
+    def report_clearance_coverage(pcb_path: str, check_loading: bool = True, offset: int = 0, limit: int = 200, detail: bool = False) -> dict:
         """Read-only: which clearance rule holds EVERY pair of nets apart, and does KiCad load the custom rules file at all?
 
         Resolves every unordered pair of the board's nets the way KiCad does (measured on kicad-cli 10.0.7): the LAST matching
@@ -1529,7 +1542,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import clearance_coverage
 
-        return clearance_coverage.report_clearance_coverage(pcb_path, check_loading=check_loading, offset=offset, limit=limit)
+        result = clearance_coverage.report_clearance_coverage(pcb_path, check_loading=check_loading, offset=offset, limit=limit)
+        return _shortened("report_clearance_coverage", result, pcb_path, detail)
 
     def report_measured_clearances(pcb_path: str, pairs: list[dict], probe_mm: float = 10.0, detail: bool = False) -> dict:
         """Read-only batch: the smallest copper-to-copper distance KiCad's own DRC measures between two net classes, per pair.
@@ -1637,7 +1651,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import decoupling_check
 
-        return decoupling_check.check_decoupling_placement(
+        every: dict = {}
+        view = decoupling_check.check_decoupling_placement(
             pcb_path,
             max_pad_gap_mm=max_pad_gap_mm,
             power_nets=power_nets,
@@ -1647,7 +1662,11 @@ def build(mcp: MCPServer) -> list[str]:
             offset=offset,
             limit=limit,
             detail=detail,
+            every=None if detail else every,
         )
+        if not every:  # detail=true (the page asked for), or a refusal
+            return _shortened("check_decoupling_placement", view, pcb_path, detail)
+        return list_answer.answer("check_decoupling_placement", every, project=Path(pcb_path).resolve().parent, detail=False, view=view)
 
     def check_passive_distance(
         pcb_path: str,
@@ -1747,11 +1766,12 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import pad_vias
 
-        return pad_vias.check_vias_in_pads(
+        result = pad_vias.check_vias_in_pads(
             pcb_path, references=references, manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz,
             config_id=config_id, min_pad_area_mm2=min_pad_area_mm2, stencil_mm=stencil_mm, metal_fraction=metal_fraction,
-            plating_mm=plating_mm, detail=detail,
+            plating_mm=plating_mm, detail=True if isinstance(detail, bool) else detail,
         )
+        return _shortened("check_vias_in_pads", result, pcb_path, detail)
 
     def check_ground_copper_paths(
         pcb_path: str,
@@ -1800,7 +1820,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import copper_path_check
 
-        return copper_path_check.check_ground_copper_paths(
+        result = copper_path_check.check_ground_copper_paths(
             pcb_path,
             grid_mm=grid_mm,
             max_detour_ratio=max_detour_ratio,
@@ -1810,8 +1830,9 @@ def build(mcp: MCPServer) -> list[str]:
             use_name_patterns=use_name_patterns,
             ics=ics,
             capacitors=capacitors,
-            detail=detail,
+            detail=True if isinstance(detail, bool) else detail,
         )
+        return _shortened("check_ground_copper_paths", result, pcb_path, detail)
 
     def find_cut_off_zone_areas(
         pcb_path: str,
@@ -1821,6 +1842,7 @@ def build(mcp: MCPServer) -> list[str]:
         margin_mm: float = 0.25,
         via_size_mm: float = 0.6,
         via_drill_mm: float = 0.3,
+        detail: bool = False,
     ) -> dict:
         """Read-only batch check: copper areas that a zone fill dropped because tracks enclose them with no connection (island removal), each with a proposed stitching via.
 
@@ -1844,9 +1866,10 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import zone_islands
 
-        return zone_islands.find_cut_off_zone_areas(
+        result = zone_islands.find_cut_off_zone_areas(
             pcb_path, nets, min_area_mm2, grid_mm=grid_mm, margin_mm=margin_mm, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm
         )
+        return _shortened("find_cut_off_zone_areas", result, pcb_path, detail)
 
     def find_track_jogs(
         pcb_path: str,
@@ -1934,6 +1957,7 @@ def build(mcp: MCPServer) -> list[str]:
         neighbour_max_mm: float = 1.0,
         parallel_tol_deg: float = 1.0,
         opposite_margin_mm: float = 0.0,
+        detail: bool = False,
     ) -> dict:
         """Read-only batch report for named critical nets (sense lines, differential pairs): per net its track length, via count, same-layer neighbour nets and opposite-layer copper, as text lines for diffing two board stages.
 
@@ -1960,7 +1984,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import critical_nets
 
-        return critical_nets.report_critical_nets(pcb_path, nets, neighbour_max_mm, parallel_tol_deg, opposite_margin_mm)
+        result = critical_nets.report_critical_nets(pcb_path, nets, neighbour_max_mm, parallel_tol_deg, opposite_margin_mm)
+        return _shortened("report_critical_nets", result, pcb_path, detail)
 
     def find_alignment_offsets(
         pcb_path: str,
@@ -2027,7 +2052,9 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import testpoint_distance
 
-        return testpoint_distance.check_testpoint_distances(pcb_path, testpoints, probe_mm, solder_mm, detail)
+        result = testpoint_distance.check_testpoint_distances(
+            pcb_path, testpoints, probe_mm, solder_mm, True if isinstance(detail, bool) else detail)
+        return _shortened("check_testpoint_distances", result, pcb_path, detail)
 
     def report_mask_opening_distances(pcb_path: str, min_mm: float | None = None, detail: bool = False) -> dict:
         """Read-only: how close tracks, vias and zone fills of other nets come to each solder mask opening, on both sides.
@@ -2694,9 +2721,11 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import default_class_nets
 
-        return default_class_nets.find_default_class_power_nets(
-            pcb_path, power_nets=power_nets, ignore_nets=ignore_nets, driver_refs=driver_refs, patterns=patterns, detail=detail
+        result = default_class_nets.find_default_class_power_nets(
+            pcb_path, power_nets=power_nets, ignore_nets=ignore_nets, driver_refs=driver_refs, patterns=patterns,
+            detail=True if isinstance(detail, bool) else detail,
         )
+        return _shortened("find_default_class_power_nets", result, pcb_path, detail)
 
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
@@ -2755,6 +2784,8 @@ def build(mcp: MCPServer) -> list[str]:
         find_default_class_power_nets,
     ]
     for tool_fn in tools:
+        if tool_fn.__name__ in list_answer.TOOLS:
+            tool_fn.__doc__ += list_answer.SIZE_TEXT
         mcp.add_tool(tool_fn, annotations=dict(_READ_ONLY_LOCAL))
 
     from boardproof import stitching_vias as _stitching
