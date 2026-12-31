@@ -419,3 +419,148 @@ def test_an_outline_without_an_exact_frame_is_refused_without_a_code_as_the_text
     assert result["status"] == "error" and "code" not in result and result["reason"], result
     assert pcb.read_bytes() == before
     assert "is refused with a reason and no code" in placement_toolset._EDGE_RULE
+
+
+# ---- the manager's two points: turned courtyards by their shape, graphic footprints by what they draw ----------
+
+_RING = """
+import json, sys
+import pcbnew
+board = pcbnew.LoadBoard(sys.argv[1])
+outline = pcbnew.SHAPE_POLY_SET()
+assert board.GetBoardPolygonOutlines(outline, False)
+out = {}
+for ref in sys.argv[2:]:
+    part = board.FindFootprintByReference(ref)
+    part.BuildCourtyardCaches()
+    yard = pcbnew.SHAPE_POLY_SET(part.GetCourtyard(pcbnew.F_CrtYd))
+    assert yard.Area() > 0, ref
+    yard.BooleanSubtract(outline)
+    out[ref] = yard.Area() > 0
+print(json.dumps(out))
+"""
+
+
+def _kicad_outside(pcb: Path, refs: list[str], tmp_path: Path) -> dict:
+    script = tmp_path / "oracle" / "ring.py"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(_RING, encoding="utf-8")
+    done = subprocess.run([str(kicad_python()), "-I", str(script), str(pcb), *refs], capture_output=True, text=True,
+                          timeout=300, env=_quiet_env(script.parent))
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def _courtyard_reach(pcb: Path, ref: str, x: float, y: float, angle: float) -> float:
+    """The farthest point of ``ref``'s courtyard from the board centre with the footprint at ``(x, y, angle)``."""
+    part = placement_anchor.read_parts(write_layer.load(pcb), {ref})[0]
+    local = placement_anchor._courtyard_points(part.node, (0.0, 0.0), 0.0)
+    if any(n.name == "fp_circle" for n in part.node.children if not n.is_atom and n.find("layer") is not None
+           and n.find("layer").values[:1] == ["F.CrtYd"]):
+        return math.dist((x, y), (XM, YM)) + (max(p[0] for p in local) - min(p[0] for p in local)) / 2
+    return max(math.dist(placement_anchor.raw_geometry.place((x, y), angle, p), (XM, YM)) for p in local)
+
+
+def test_a_ring_of_turned_parts_at_a_round_edge_is_judged_by_their_courtyards(tmp_path, tools):
+    radius = 19.0
+    pcb = _replace_outline(_golden(tmp_path), [_circle_node(XM, YM, radius)])
+    refs = [f"R9{k:02d}" for k in range(12)]
+    ids = ["Resistor_SMD:R_1206_3216Metric"] * 10 + ["TestPoint:TestPoint_Pad_D2.0mm"] * 2  # two round courtyards
+    turns = [k * 30.0 + 7.0 for k in range(12)]
+    park = [{"reference": r, "library_id": i, "x": 19.0, "y": 19.0, "rotation": (t + 90.0) % 360}
+            for r, i, t in zip(refs, ids, turns, strict=True)]
+    assert tools["place_footprints"](str(pcb), park)["status"] == "ok"
+
+    def pose(ref: str, turn: float, spare: float) -> dict:
+        """Radially turned at ``turn`` degrees, the courtyard's farthest point ``spare`` mm inside the edge."""
+        angle, low, high = (turn + 90.0) % 360, 0.0, radius
+        for _ in range(50):
+            mid = (low + high) / 2
+            at = (XM + mid * math.cos(math.radians(turn)), YM - mid * math.sin(math.radians(turn)))
+            low, high = (mid, high) if _courtyard_reach(pcb, ref, *at, angle) < radius - spare else (low, mid)
+        at = (XM + low * math.cos(math.radians(turn)), YM - low * math.sin(math.radians(turn)))
+        return {"reference": ref, "x": round(at[0] - (XM - radius), 6), "y": round(at[1] - (YM - radius), 6), "rotation": angle}
+
+    fits = [pose(r, t, 0.05) for r, t in zip(refs, turns, strict=True)]
+    result = tools["place_footprints"](str(pcb), fits)
+    assert result["status"] == "ok" and "over_edge" not in result, result
+    assert not any(_kicad_outside(pcb, refs, tmp_path).values())
+    sticks = [pose(r, t, -0.05) for r, t in zip(refs, turns, strict=True)]
+    before = pcb.read_bytes()
+    for spec in sticks:
+        refused = tools["place_footprints"](str(pcb), [spec])
+        assert refused["status"] == "error", (spec, refused)
+    assert pcb.read_bytes() == before
+    placement_anchor.write_poses(pcb, {s["reference"]: (s["x"] + XM - radius, s["y"] + YM - radius, s["rotation"]) for s in sticks})
+    assert all(_kicad_outside(pcb, refs, tmp_path).values())
+
+
+def test_a_turned_part_fits_beside_a_slanted_side(tmp_path, tools):
+    pcb = _replace_outline(_golden(tmp_path), _slanted())
+    turn = math.degrees(math.atan2(H, 20.0))  # the side's own direction on screen
+    part = placement_anchor.read_parts(write_layer.load(pcb), {"R1"})[0]
+    local = placement_anchor._courtyard_points(part.node, (0.0, 0.0), 0.0)
+    angle = -turn % 360
+    normal = (H / math.hypot(H, 20.0), -20.0 / math.hypot(H, 20.0))  # outward
+    reach = max(sum(a * b for a, b in zip(placement_anchor.raw_geometry.place((0, 0), angle, p), normal, strict=True)) for p in local)
+    on_side = (X1 - 10.0, YM)
+    for spare, status in ((0.05, "ok"), (-0.05, "error")):
+        at = (on_side[0] - (reach + spare) * normal[0], on_side[1] - (reach + spare) * normal[1])
+        result = tools["place_footprints"](str(pcb), [{**_spec(at), "rotation": angle}])
+        assert result["status"] == status, (spare, result)
+
+
+def _library(tmp_path: Path, name: str, body: str) -> str:
+    library = tmp_path / f"{name}.kicad_mod"
+    write_layer.save(write_layer.parse_string(
+        f'(footprint "{name}" (version 20241229) (generator "pcbnew") (layer "F.Cu") {body})'), library)
+    return str(library)
+
+
+_LOGO = ('(fp_line (start -3 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.SilkS")) '
+         '(fp_circle (center 0 0) (end 2 0) (stroke (width 0.2) (type solid)) (fill no) (layer "F.Cu"))')
+_WORDS = '(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))'
+
+
+@pytest.mark.parametrize("body, inside, across", [(_LOGO, (10.0, 10.0), (1.0, 10.0)), (_WORDS, (15.0, 10.0), (1.0, 10.0))],
+                         ids=["shapes", "text only"])
+def test_a_footprint_without_courtyard_and_pads_moves_and_is_measured_by_what_it_draws(tmp_path, tools, body, inside, across):
+    pcb = _golden(tmp_path)
+    spec = {"reference": "G1", "library_id": _library(tmp_path, "LOGO", body)}
+    result = tools["place_footprints"](str(pcb), [{**spec, "x": inside[0], "y": inside[1]}])
+    assert result["status"] == "ok" and "not_checked_against_outline" not in result, result
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": across[0], "y": across[1]}])
+    assert result["status"] == "error" and result["code"] == "outside_outline", result
+    assert pcb.read_bytes() == before
+
+
+def test_a_footprint_with_nothing_to_measure_moves_and_is_named(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(
+        '(footprint "EMPTY" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000001") (at 130 90) '
+        '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))))'))
+    write_layer.save(root, pcb)
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 10.0, "y": 10.0}])
+    assert result["status"] == "ok" and result["not_checked_against_outline"] == ["G1"], result
+
+
+def test_copper_zone_of_a_footprint_counts_to_what_it_draws(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(
+        '(footprint "ZONED" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000002") (at 130 90) '
+        '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
+        '(zone (net "") (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000003") (hatch edge 0.5) '
+        '(polygon (pts (xy 100 90) (xy 110 90) (xy 110 95)))))'))
+    write_layer.save(root, pcb)
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 10.0, "y": 10.0}])
+    assert result["status"] == "error" and result["code"] == "outside_outline", result  # its copper stays at x = 100
+
+
+def test_a_drawing_that_cannot_be_measured_is_still_refused(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    box = ('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))) '
+           '(border yes) (stroke (width 0.1) (type solid)))')
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "BOXED", box), "x": 10.0, "y": 10.0}])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result

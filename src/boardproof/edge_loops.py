@@ -438,30 +438,30 @@ class Area:
     loose: Any  # the outer loop plus its curve bands: what reaches past it is surely outside
     box: tuple[float, float, float, float]  # of the outer loop
 
-    def covers(self, box: tuple[float, float, float, float]) -> bool:
+    def covers(self, box: Any) -> bool:
         """Whether ``box`` lies on the board: inside the outer loop and clear of every slot."""
         return self.board.covers(_shape(box))
 
-    def covers_outer(self, box: tuple[float, float, float, float]) -> bool:
+    def covers_outer(self, box: Any) -> bool:
         return self.outer.covers(_shape(box))
 
-    def meets_slot(self, box: tuple[float, float, float, float]) -> bool:
+    def meets_slot(self, box: Any) -> bool:
         return not self.slots.is_empty and self.slots.intersects(_shape(box))
 
-    def hangs_over(self, box: tuple[float, float, float, float]) -> bool:
+    def hangs_over(self, box: Any) -> bool:
         """``box`` is partly on the board and surely partly outside the outer loop (a connector at the edge)."""
-        import shapely
-
-        inner = shapely.box(box[0] + _EPS, box[1] + _EPS, box[2] - _EPS, box[3] - _EPS)
-        return not self.loose.covers(_shape(box)) and self.outer.intersection(inner).area > 0
+        shape = _shape(box)
+        return not self.loose.covers(shape) and self.outer.intersection(shape).area > 0
 
 
-def _shape(box: tuple[float, float, float, float]) -> Any:
+def _shape(box: Any) -> Any:
+    """``box`` (four numbers, or a shapely geometry) as a geometry."""
     import shapely
 
-    if not all(map(math.isfinite, box)):
-        raise ValueError(f"not a finite box: {box}")
-    return shapely.box(*box)
+    bounds = box.bounds if hasattr(box, "bounds") else box
+    if len(bounds) != 4 or not all(map(math.isfinite, bounds)):
+        raise ValueError(f"not a finite shape: {bounds}")
+    return box if hasattr(box, "bounds") else shapely.box(*box)
 
 
 def _radius(a: Point, m: Point, b: Point) -> float:
