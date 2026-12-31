@@ -1,6 +1,6 @@
 """Follow-ups of issue 214 (GitHub issue 219): the Edge.Cuts chaining gap against KiCad's tolerance,
-the guards of ``placement_anchor.cutout_boxes`` pinned directly (through ``place_footprints`` the frame
-check shadows them), the ARCHITECTURE sentences on well-formed slots, and a ``gr_curve`` outer loop.
+the guards of ``edge_loops.proven_area`` pinned directly (through ``place_footprints`` the frame
+check shadows some of them), the ARCHITECTURE sentences on well-formed slots, and a ``gr_curve`` outer loop.
 
 Boards are the golden board (outline (123.5, 85) to (173.5, 125)) with Edge.Cuts items replaced or added
 through the write layer's tree API on a ``tmp_path`` copy; geometry is read off the raw tokens.
@@ -8,7 +8,6 @@ through the write layer's tree API on a ``tmp_path`` copy; geometry is read off 
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from pathlib import Path
 
@@ -17,7 +16,7 @@ from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
 from tests._docs_text import architecture_and_known_facts
-from boardproof import edge_loops, kicad_cli, placement_anchor, raw_geometry, write_layer
+from boardproof import edge_loops, kicad_cli, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_placement_rounded_outline import BOX, _golden, _line, _replace_outline
 
@@ -47,8 +46,8 @@ def _board(tmp_path: Path, name: str, nodes: list[SExp]) -> Path:
     return _replace_outline(_golden(tmp_path, name), nodes)
 
 
-def _cutouts(pcb: Path):
-    return placement_anchor.cutout_boxes(write_layer.load(pcb))
+def _area(pcb: Path):
+    return edge_loops.proven_area(write_layer.load(pcb))
 
 
 # ---- 1. the chaining gap -------------------------------------------------------------------------------
@@ -58,7 +57,7 @@ def test_a_corner_gap_of_5e_minus_4_mm_is_refused_with_its_size_not_as_a_kicad_e
     pcb = _board(tmp_path, "gap", _rect(5e-4))
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 10.0, "y": 5.0}])
-    assert result["status"] == "error" and result["code"] == "slots_unreadable", result
+    assert result["status"] == "error" and result["code"] == "outline_unproven", result
     reason = result["reason"]
     assert "0.0005 mm from another free end" in reason and "within 0.0001 mm" in reason, reason
     assert "KiCad reports invalid_outline" not in reason
@@ -178,13 +177,13 @@ def test_the_vme_wren_gap_is_refused_with_its_size(vme_wren, tmp_path, tools):
     assert tuple(edge_loops.classify(write_layer.load(pcb)).problems) == problems  # the same outline, the same findings
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 10.0, "y": 5.0}])
-    assert result["status"] == "error" and result["code"] == "slots_unreadable", result
+    assert result["status"] == "error" and result["code"] == "outline_unproven", result
     assert re.search(r"nearest free end is [0-9.e-]+ mm from another free end", result["reason"]), result["reason"]
     assert "KiCad reports invalid_outline" not in result["reason"]
     assert pcb.read_bytes() == before
 
 
-# ---- 2. the guards of cutout_boxes, called directly ----------------------------------------------------
+# ---- 2. the guards of proven_area, called directly ----------------------------------------------------
 
 
 def _add(pcb: Path, text: str) -> Path:
@@ -194,79 +193,42 @@ def _add(pcb: Path, text: str) -> Path:
     return pcb
 
 
-def test_cutout_boxes_guard_on_read_problems_a_stray_text(tmp_path):
+def test_proven_area_guard_on_read_problems_a_stray_text(tmp_path):
     pcb = _add(_golden(tmp_path), '(gr_text "EDGE" (at 150 90 0) (layer "Edge.Cuts") (effects (font (size 1 1) (thickness 0.15))))')
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="is not read exactly: gr_text on Edge.Cuts"):
-        _cutouts(pcb)
+    with pytest.raises(edge_loops.Unproven, match="is not read exactly: gr_text on Edge.Cuts"):
+        _area(pcb)
 
 
-def test_cutout_boxes_guard_on_a_footprint_carrying_edge_cuts(tmp_path):
+def test_proven_area_guard_on_a_footprint_carrying_edge_cuts(tmp_path):
     pcb = _golden(tmp_path)
     root = write_layer.load(pcb)
     fp = next(n for n in root.children if not n.is_atom and n.name == "footprint")
     fp.append(parse_string('(fp_line (start 0 0) (end 1 1) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))'))
     write_layer.save(root, pcb)
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="a footprint carries Edge.Cuts items"):
-        _cutouts(pcb)
+    with pytest.raises(edge_loops.Unproven, match="carries Edge.Cuts items"):
+        _area(pcb)
 
 
-def test_cutout_boxes_guard_on_an_open_outline_with_no_outer_loop(tmp_path):
-    pcb = _board(tmp_path, "open", _rect()[:3])
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="no outer loop that can be read: an open chain"):
-        _cutouts(pcb)
+def test_proven_area_guard_on_an_open_outline(tmp_path):
+    with pytest.raises(edge_loops.Unproven, match="an open chain"):
+        _area(_board(tmp_path, "open", _rect()[:3]))
 
 
-def test_cutout_boxes_guard_on_problems_besides_the_outer_loop(tmp_path):
+def test_proven_area_guard_on_problems_besides_the_outer_loop(tmp_path):
     pcb = _board(tmp_path, "stray", _rect() + [_line((130, 90), (140, 90))])  # a closed outer loop plus an open stray line
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="problems besides the outer loop: an open chain of gr_line"):
-        _cutouts(pcb)
+    with pytest.raises(edge_loops.Unproven, match="an open chain of gr_line"):
+        _area(pcb)
     touching = _board(tmp_path, "touch", _rect() + [_line((X0, Y0 + 5), (X0 + 5, Y0 + 5)), _line((X0 + 5, Y0 + 5), (X0 + 5, Y0 + 10)),
                                                     _line((X0 + 5, Y0 + 10), (X0, Y0 + 10)), _line((X0, Y0 + 10), (X0, Y0 + 5))])
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="problems besides the outer loop: Edge.Cuts loop .* touches"):
-        _cutouts(touching)
+    with pytest.raises(edge_loops.Unproven, match="Edge.Cuts loop .* touches"):
+        _area(touching)
 
 
-def test_cutout_boxes_guard_on_a_count_mismatch_between_items_and_nodes(tmp_path, monkeypatch):
-    pcb = _add(_add(_board(tmp_path, "count", []), CIRCLE), SLOT_CIRCLE)
-    real = raw_geometry.read_board_outline
-
-    def one_item_short(root):
-        read = real(root)
-        return dataclasses.replace(read, items=read.items[:-1], problems=())
-
-    monkeypatch.setattr(raw_geometry, "read_board_outline", one_item_short)
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="no outer loop that can be read"):
-        _cutouts(pcb)
-
-
-def test_cutout_boxes_guard_on_an_outer_loop_that_cannot_be_matched_to_its_items(tmp_path, monkeypatch):
-    pcb = _add(_board(tmp_path, "match", []), CIRCLE)
-    real = edge_loops.classify
-
-    def foreign_outer(root):
-        parts = real(root)
-        stranger = parse_string('(gr_line (start 0 0) (end 1 1) (layer "Edge.Cuts"))')
-        return dataclasses.replace(parts, outer=dataclasses.replace(parts.outer, nodes=(stranger,)))
-
-    monkeypatch.setattr(edge_loops, "classify", foreign_outer)
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="cannot be matched to its items"):
-        _cutouts(pcb)
-
-
-def test_cutout_boxes_still_returns_the_slot_of_a_well_formed_board(tmp_path):
+def test_proven_area_takes_the_slot_of_a_well_formed_board_out(tmp_path):
     pcb = _board(tmp_path, "slot", _rect() + [_line((130, 90), (140, 90)), _line((140, 90), (140, 100)),
                                               _line((140, 100), (130, 100)), _line((130, 100), (130, 90))])
-    assert _cutouts(pcb) == ((130.0, 90.0, 140.0, 100.0),)
-
-
-# ---- 3. the ARCHITECTURE sentences on well-formed slots ------------------------------------------------
-
-
-def test_architecture_states_what_well_formed_slots_are_and_that_they_are_not_refused():
-    arch = architecture_and_known_facts()
-    assert arch.count("well-formed slots") == 2
-    assert "circles, rectangular polygons, stadiums and well-formed slots (separate inner loops) are not refused" in arch
-    assert "a circle, a stadium or a rectangular `gr_poly` with well-formed slots (`placement_anchor.cutout_boxes`)" in arch
+    area = _area(pcb)
+    assert not area.covers((131, 91, 132, 92)) and area.covers((126, 91, 128, 92))
 
 
 # ---- 4. a gr_curve outer loop ---------------------------------------------------------------------------
@@ -277,11 +239,11 @@ def test_a_gr_curve_outer_loop_is_refused_by_name(tmp_path, tools, nodes):
     """The curve alone, or the curve as the missing first side of a rectangle: never read, so never an outline."""
     pcb = _board(tmp_path, "curve", nodes)
     _add(pcb, CURVE)
-    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match=r"gr_curve 22222222-2222-2222-2222-222222222222 is not read"):
-        _cutouts(pcb)
+    with pytest.raises(edge_loops.Unproven, match=r"gr_curve 22222222-2222-2222-2222-222222222222 is not read"):
+        _area(pcb)
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 10.0, "y": 5.0}])
-    # the frame check refuses first (no code), naming the curve; cutout_boxes above is the second wall
+    # the frame check refuses first (no code), naming the curve; proven_area above is the second wall
     assert result["status"] == "error" and "1 gr_curve" in result["reason"] and "nothing was moved" in result["reason"], result
     assert pcb.read_bytes() == before
 
