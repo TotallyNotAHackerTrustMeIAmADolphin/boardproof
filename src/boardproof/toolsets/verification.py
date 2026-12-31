@@ -490,8 +490,14 @@ def _manufacturability(
     if not manufacturer:
         return None
     try:
-        if copper_weight_oz is None and config_id is None and Path(pcb_path).is_file():
-            check_assumed_copper(write_layer.load(Path(pcb_path)))
+        if config_id is None and Path(pcb_path).is_file():
+            root = write_layer.load(Path(pcb_path))
+            layers = raw_geometry.board_copper_layers(root)
+            if layers and layer_count is not None and layer_count > len(layers):  # more layers, looser limits (audit 860)
+                return {"status": "incomplete", "pcb_path": str(pcb_path),
+                        "reason": f"layer_count is {layer_count}, but the board has {len(layers)} copper layers"}
+            if copper_weight_oz is None:
+                check_assumed_copper(root)
         return compare_to_profile(
             pcb_path, manufacturer, layer_count, copper_weight_oz, config_id=config_id
         )
@@ -1337,7 +1343,8 @@ def build(mcp: MCPServer) -> list[str]:
         is not shown to apply as written, or a value or the structure of whose
         `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
         it is compared; so is a board whose stackup states outer copper heavier
-        than 1 oz when no `copper_weight_oz` and no `config_id` is given. With a custom rule that `pcb_get_design_rules` lists
+        than 1 oz when no `copper_weight_oz` and no `config_id` is given, and one with
+        fewer copper layers than `layer_count`. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 

@@ -92,3 +92,12 @@ async def test_the_manufacturability_tool_asks_for_the_weight_of_heavier_copper(
     board = await _check(pcb)
     assert board["status"] == "incomplete" and "copper_weight_oz" in board["reason"]
     assert (await _check(pcb, copper_weight_oz=2.0))["fab_config_id"] == "2layer_2oz"
+
+
+@pytest.mark.asyncio
+async def test_a_layer_count_above_the_boards_is_not_judged_with_its_looser_limits(tmp_path):
+    pcb = _project(tmp_path)
+    board = await _check(pcb, layer_count=4)
+    assert board["status"] == "incomplete" and "2 copper layers" in board["reason"]
+    assert (await _check(pcb, layer_count=2))["fab_config_id"] == "2layer_1oz"
+    assert (await _check(pcb, layer_count=1))["fab_config_id"] == "1layer_1oz"
