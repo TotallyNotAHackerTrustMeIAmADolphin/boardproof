@@ -42,8 +42,9 @@ def how_to_look(loaded: list[str]) -> dict:
     pictures = (["render_schematic_diagnostic", "render_region"] if sch else []) + (
         ["render_board_region", "render_board_routing"] if pcb else [])
     compare = (["diff_schematic (symbols and nets only)"] if sch else []) + (
-        ["compare_board_revisions (copper and zones, not footprint moves; load_toolset verification)"] if pcb else [])
-    return {"look": f"Pictures: load_toolset diagnostics ({', '.join(pictures)}). Before/after: {', '.join(compare)}."}
+        ["compare_board_revisions (copper, not footprint moves; load_toolset verification)"] if pcb else [])
+    window = " Window: query_board_window." if "routing" in loaded else ""  # the set that has it
+    return {"look": f"Pictures: load_toolset diagnostics ({', '.join(pictures)}). Before/after: {', '.join(compare)}.{window}"}
 
 
 @dataclass

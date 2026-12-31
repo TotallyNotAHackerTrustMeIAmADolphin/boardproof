@@ -324,7 +324,7 @@ def test_loading_a_toolset_for_a_change_says_once_how_to_look():
                 for one in [names] if isinstance(names, str) else names:
                     await client.call_tool("unload_toolset", {"name": one})
             tools = {}
-            for one in ("diagnostics", "schematic", "verification"):
+            for one in ("diagnostics", "schematic", "verification", "routing"):
                 tools[one] = json.loads((await client.call_tool("load_toolset", {"name": one})).content[0].text)["tools"]
             return out, tools
 
@@ -338,10 +338,12 @@ def test_loading_a_toolset_for_a_change_says_once_how_to_look():
     for text in (look["placement"], look["routing"], every):
         assert "not footprint moves" in text  # compare_board_revisions has no row for them
     assert "symbols and nets" in look["schematic"] and "symbols and nets" in every
-    assert "diff_schematic" in every and "compare_board_revisions" in every and len(every) <= 280
+    assert "query_board_window" in look["routing"] and "query_board_window" in every
+    assert not any("query_board_window" in look[key] for key in ("schematic", "placement"))  # not loaded there
+    assert "diff_schematic" in every and "compare_board_revisions" in every and len(every) <= 300
     assert not any("look" in one for one in out["['schematic', 'placement', 'routing']"]["toolsets"])
     for text in filter(None, look.values()):
-        for toolset, names in (("diagnostics", r"render_\w+"), ("schematic", "diff_schematic"), ("verification", r"compare_\w+")):
+        for toolset, names in (("diagnostics", r"render_\w+"), ("schematic", "diff_schematic"), ("verification", r"compare_\w+"), ("routing", "query_board_window")):
             found = set(re.findall(names, text))
             assert found <= set(tools[toolset])
-            assert not found or toolset in text or toolset == "schematic", text
+            assert not found or toolset in text or toolset in ("schematic", "routing"), text
