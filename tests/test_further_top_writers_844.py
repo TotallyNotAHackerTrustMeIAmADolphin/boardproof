@@ -295,3 +295,15 @@ def test_the_board_title_block_is_not_asked_even_where_its_default_sheet_is_a_fu
     shutil.copyfile(root.with_suffix(".kicad_pcb"), board)
     answer = call(mcp, "propose_board_title_block", {"pcb_path": str(board), "fields": {"title": "x"}})
     assert answer.get("code") != CODE, answer
+
+
+@pytest.mark.parametrize("tool,args", [("set_properties", {"standalone": True}), ("run_pre_order_check", {})])
+def test_a_writer_that_is_there_from_the_start_is_asked_too(root, tool, args):
+    """Issue 849 registers some tools with nothing loaded: a server as it starts, no toolset asked for."""
+    from boardproof.server import build_server
+
+    registered = build_server()._tool_manager.get_tool(tool)  # noqa: SLF001
+    top = str(root.parent / "top2.kicad_sch")
+    named = ({"sch_path": top} if tool == "set_properties"
+             else {"schematic_path": top, "pcb_path": str(root.with_suffix(".kicad_pcb"))})
+    assert registered.fn(**named, **args)["code"] == CODE
