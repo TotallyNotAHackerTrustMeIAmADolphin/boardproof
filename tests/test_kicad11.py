@@ -223,6 +223,12 @@ def test_no_newer_project_file_is_written(tmp_path, project):
     _refused(path, lambda: write_layer.save_project(project, path))
 
 
+def test_a_newer_project_file_behind_a_byte_order_mark_is_not_written(tmp_path):
+    path = tmp_path / "p.kicad_pro"
+    data = b'\xef\xbb\xbf{"meta": {"version": 4}}'
+    _refused(path, lambda: write_layer.put_in_place(path, lambda temp: temp.write_bytes(data), expect=None))
+
+
 def test_the_files_of_kicad_10_are_written(tmp_path):
     write_layer.save_project({"meta": {"version": 3}, "board": {"design_settings": {"meta": {"version": 2}}}}, tmp_path / "p.kicad_pro")
     for name, root, version in [("a.kicad_sym", "kicad_symbol_lib", 20251024), ("b.kicad_mod", "footprint", 20260206)]:

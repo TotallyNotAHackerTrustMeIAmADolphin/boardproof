@@ -277,8 +277,8 @@ def check_file_version(root: SExp, path: str | Path | None = None) -> None:
         )
 
 
-_NEWEST_LIBRARY = {"kicad_symbol_lib": 20251024, "footprint": 20260206}  # what KiCad 10.0.9 writes (measured)
-# The newest version KiCad 10 writes into each kind of file, by the ending of the target (issue 875).
+# The newest version KiCad 10 writes into each kind of file, by the ending of the target (issue 875; libraries: measured
+# with 10.0.9).
 _NEWEST_WRITTEN = {
     ".kicad_pcb": NEWEST_MEASURED_VERSION["kicad_pcb"],
     ".kicad_sch": NEWEST_MEASURED_VERSION["kicad_sch"],
@@ -299,7 +299,7 @@ def _newer_than_kicad_10(file: Path, suffix: str) -> str | None:
     read: the other checks of the layer decide on that. ``.kicad_dru`` and library tables carry no version that differs."""
     if suffix == ".kicad_pro":
         try:
-            data = json.loads(file.read_text(encoding="utf-8"))
+            data = json.loads(file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError):
             return None
         for where, newest in _NEWEST_PROJECT_META.items():
