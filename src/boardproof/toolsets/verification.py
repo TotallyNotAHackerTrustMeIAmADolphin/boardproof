@@ -1325,7 +1325,9 @@ def build(mcp: MCPServer) -> list[str]:
         in a circle, rect, roundrect or oval pad (oval hole: rect pad only);
         a pad with an offset drill, a chamfered, custom or trapezoid shape or
         an unreadable drill or padstack makes its row `board_rule_ambiguous`.
-        NPTH pads are not measured.
+        NPTH pads are not measured. Not compared with any board: board size, the
+        drill of non-plated holes, the largest plated drill, via hole-to-hole
+        distance, solder mask bridge, and whether the fab makes blind or micro vias.
 
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`

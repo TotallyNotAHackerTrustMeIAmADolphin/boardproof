@@ -101,3 +101,9 @@ async def test_a_layer_count_above_the_boards_is_not_judged_with_its_looser_limi
     assert board["status"] == "incomplete" and "2 copper layers" in board["reason"]
     assert (await _check(pcb, layer_count=2))["fab_config_id"] == "2layer_1oz"
     assert (await _check(pcb, layer_count=1))["fab_config_id"] == "1layer_1oz"
+
+
+def test_the_fab_figures_that_nothing_compares_are_named_as_not_checked():
+    said = " ".join(map(str, poc.NOT_CHECKED))
+    for what in ("board size", "non-plated holes", "largest plated drill", "via hole-to-hole", "solder mask bridge", "blind and micro vias"):
+        assert what in said, what
