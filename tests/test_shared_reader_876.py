@@ -313,4 +313,6 @@ def test_the_track_tools_give_the_origin_that_add_traces_applies(kicad_demo, whi
 
 def test_the_track_tools_text_claims_no_more_than_what_add_traces_applies():
     assert "the origin that add_traces applies" in track_edit.FRAME_SENTENCE
+    # add_traces also refuses for a lock file or a bad spec, and the origin is given then
+    assert "where add_traces refuses the board's outline or layer table, or the board cannot be read" in track_edit.FRAME_SENTENCE
     assert "no Edge.Cuts outline" not in track_edit.FRAME_SENTENCE

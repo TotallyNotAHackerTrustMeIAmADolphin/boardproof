@@ -35,7 +35,7 @@ FRAME_SENTENCE = (
     "tokens store them (no board origin is applied), matched after rounding to 1 nm; new coordinates are written rounded to 1 nm. add_traces and the placement tools use "
     "the board-local frame instead: convert one of their coordinates by adding the origin_mm that every result here "
     "carries (frame: page). origin_mm is the origin that add_traces applies; it is null, with origin_problem, where add_traces "
-    "refuses or the board cannot be read."
+    "refuses the board's outline or layer table, or the board cannot be read."
 )
 
 
