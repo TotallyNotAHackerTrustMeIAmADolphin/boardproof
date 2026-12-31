@@ -77,7 +77,7 @@ def _run_process(args: list[str], *, cwd: str, env: dict[str, str], timeout: flo
 
 def _probe_imports(python: Path) -> list[str]:
     """The required packages the interpreter cannot import (tests replace it)."""
-    code = "import importlib.util as u,sys;print(' '.join(m for m in sys.argv[1:] if u.find_spec(m) is None))"
+    code = "import sys;sys.path[:]=[p for p in sys.path if p];import importlib.util as u;print(' '.join(m for m in sys.argv[1:] if u.find_spec(m) is None))"
     done = _run_process([str(python), "-c", code, *_REQUIRED_PACKAGES], cwd=str(Path(python).parent),
                         env=_minimal_env(), timeout=60)
     if done.returncode != 0:

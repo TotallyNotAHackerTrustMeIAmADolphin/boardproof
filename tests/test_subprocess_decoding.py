@@ -49,6 +49,7 @@ def decoding_violations(source: str) -> list[str]:
             if isinstance(value, ast.AST):
                 annotations |= {id(n) for n in ast.walk(value)}
     os_names = {"os"}
+    shared_git = _imports_the_shared_programs(tree)
     hits: list[str] = []
 
     def hit(node: ast.AST, why: str) -> None:
@@ -95,7 +96,7 @@ def decoding_violations(source: str) -> list[str]:
         if node.attr not in _SPAWNERS or not (isinstance(call, ast.Call) and call.func is node):
             hit(node, f"subprocess.{node.attr} is not a direct run/Popen/call/check_call/check_output call")
             continue
-        hits.extend(f"line {call.lineno}: {why}" for why in _call_problems(call))
+        hits.extend(f"line {call.lineno}: {why}" for why in _call_problems(call, shared_git))
     return hits
 
 
@@ -136,7 +137,7 @@ def _codec_problems(node: ast.AST, parents: dict, annotations: set[int]) -> list
     return []
 
 
-def _call_problems(call: ast.Call) -> list[str]:
+def _call_problems(call: ast.Call, shared_git: bool) -> list[str]:
     if len(call.args) > 1 or any(isinstance(a, ast.Starred) for a in call.args):
         return ["only the argv may be positional (an encoding could hide in the others)"]
     if any(k.arg is None for k in call.keywords):
@@ -154,15 +155,54 @@ def _call_problems(call: ast.Call) -> list[str]:
         problems.append('text mode without encoding="utf-8"')
     if literal("errors") not in _NON_STRICT:
         problems.append("text mode without a non-strict errors= handler")
-    if literal("errors") == "surrogateescape" and not _prints_a_git_path(call):
+    if literal("errors") == "surrogateescape" and not _prints_a_git_path(call, shared_git):
         problems.append("surrogateescape is only for the path git rev-parse prints")
     return problems
 
 
-def _prints_a_git_path(call: ast.Call) -> bool:
-    """A literal ``git ... rev-parse --show-toplevel`` run: its output is a path used again."""
+def _imports_the_shared_programs(tree: ast.Module) -> bool:
+    """``programs`` in this module is ``boardproof.programs``: every import of that name is ``from boardproof import
+    programs``, there is at least one, and no other node binds the name (a variable, argument, function, class,
+    ``except ... as``, ``match`` capture) or assigns to an attribute of it."""
+    good = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if (a.asname or a.name.split(".")[0]) != "programs":
+                    continue
+                if not (isinstance(node, ast.ImportFrom) and node.module == "boardproof" and not node.level
+                        and a.name == "programs" and a.asname is None):
+                    return False
+                good = True
+        elif isinstance(node, ast.Name) and node.id == "programs" and not isinstance(node.ctx, ast.Load):
+            return False
+        elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            if isinstance(node.value, ast.Name) and node.value.id == "programs":
+                return False
+        elif not isinstance(node, ast.alias) and "programs" in (getattr(node, f, None) for f in ("name", "arg", "rest")):
+            return False
+    return good
+
+
+def _is_the_shared_git_path_call(argv: ast.expr | None) -> bool:
+    """Exactly ``programs.git_argv(<folder>, "rev-parse", "--show-toplevel")``."""
+    if not (isinstance(argv, ast.Call) and isinstance(argv.func, ast.Attribute) and argv.func.attr == "git_argv"
+            and isinstance(argv.func.value, ast.Name) and argv.func.value.id == "programs"):
+        return False
+    if argv.keywords or len(argv.args) != 3 or isinstance(argv.args[0], ast.Starred):
+        return False
+    return [a.value if isinstance(a, ast.Constant) else None for a in argv.args[1:]] == ["rev-parse", "--show-toplevel"]
+
+
+def _prints_a_git_path(call: ast.Call, shared_git: bool) -> bool:
+    """A ``git ... rev-parse --show-toplevel`` run, written as a literal list or as the shared git call: its output is a
+    path used again."""
     argv = call.args[0] if call.args else None
-    if not (isinstance(argv, ast.List) and isinstance(call.func, ast.Attribute) and call.func.attr == "run"):
+    if not (isinstance(call.func, ast.Attribute) and call.func.attr == "run"):
+        return False
+    if shared_git and _is_the_shared_git_path_call(argv):
+        return True
+    if not isinstance(argv, ast.List):
         return False
     words = [e.value if isinstance(e, ast.Constant) else None for e in argv.elts]
     return words[:1] == ["git"] and words[-2:] == ["rev-parse", "--show-toplevel"]
@@ -177,6 +217,11 @@ def test_every_subprocess_call_in_src_names_its_decoding() -> None:
         if (hits := decoding_violations(f.read_text(encoding="utf-8")))
     }
     assert found == {}
+
+
+_SHARED = ("import subprocess\nfrom boardproof import programs\n"
+           "subprocess.run({}, encoding='utf-8', errors='surrogateescape')")
+_TOP = "programs.git_argv(p, 'rev-parse', '--show-toplevel')"
 
 
 @pytest.mark.parametrize("snippet", [
@@ -238,6 +283,33 @@ def test_every_subprocess_call_in_src_names_its_decoding() -> None:
     "open(f, encoding='locale')",
     "b.decode(encoding='mbcs')",
     "b.decode('oem')",
+    *(_SHARED.format(argv) for argv in (
+        "programs.git_argv(p, 'log')",
+        "programs.git_argv(p, 'rev-parse', 'HEAD')",
+        "programs.git_argv(p, 'log', 'rev-parse', '--show-toplevel')",
+        "programs.git_argv(p, 'rev-parse', '--show-toplevel', 'x')",
+        "programs.git_argv(*p, 'rev-parse', '--show-toplevel')",
+        "programs.git_argv(p, *a)",
+        "other.git_argv(p, 'rev-parse', '--show-toplevel')",
+        "git_argv(p, 'rev-parse', '--show-toplevel')",
+        "programs.other(p, 'rev-parse', '--show-toplevel')",
+    )),
+    _SHARED.replace("from boardproof import programs", "import programs").format(_TOP),
+    _SHARED.replace("from boardproof import programs", "from other import programs").format(_TOP),
+    _SHARED.replace("from boardproof import programs", "from boardproof import programs\nprograms = x").format(_TOP),
+    _SHARED.replace("from boardproof import programs\n", "").format(_TOP),
+    _SHARED.replace("subprocess.run", "subprocess.check_output").format(_TOP),
+    *(_SHARED.replace("from boardproof import programs", "from boardproof import programs\n" + more).format(_TOP) for more in (
+        "from boardproof import dru as programs",
+        "import programs.evil",
+        "programs.git_argv = other",
+        "try:\n    pass\nexcept E as programs:\n    pass",
+        "def f(programs):\n    pass",
+        "def programs():\n    pass",
+        "match x:\n    case programs:\n        pass",
+        "match x:\n    case {{**programs}}:\n        pass",
+    )),
+    _SHARED.replace("from boardproof import programs", "from boardproof import dru as programs").format(_TOP),
 ])
 def test_the_guard_refuses_what_it_cannot_prove(snippet) -> None:
     assert decoding_violations(snippet) != []
@@ -251,6 +323,7 @@ def test_the_guard_refuses_what_it_cannot_prove(snippet) -> None:
     "import subprocess\ndef f(p: subprocess.Popen) -> subprocess.CompletedProcess[str]:\n    pass",
     "import subprocess\ntry:\n    pass\nexcept subprocess.TimeoutExpired:\n    pass",
     "import os\nos.path.join('a', 'b')",
+    _SHARED.format(_TOP),
 ])
 def test_the_guard_accepts_the_safe_forms(snippet) -> None:
     assert decoding_violations(snippet) == []
@@ -384,7 +457,8 @@ def test_a_git_step_that_warns_reads_as_dirty(tmp_path, monkeypatch) -> None:
 
 
 def _git_printing(monkeypatch, toplevel: bytes) -> list:
-    """Fake git: ``--show-toplevel`` really prints ``toplevel``; later calls record their ``cwd``."""
+    """Fake git: ``--show-toplevel`` really prints ``toplevel``; later calls record the folder they are given (``-C``,
+    else ``cwd``)."""
     real_run = subprocess.run
     cwds: list = []
 
@@ -393,7 +467,7 @@ def _git_printing(monkeypatch, toplevel: bytes) -> list:
             kwargs.pop("cwd", None)
             code = f"import sys; sys.stdout.buffer.write({toplevel!r} + b'\\n')"
             return real_run([sys.executable, "-c", code], **kwargs)
-        cwds.append(kwargs["cwd"])
+        cwds.append(Path(argv[argv.index("-C") + 1]) if "-C" in argv else kwargs["cwd"])
         text = "encoding" in kwargs
         out = "" if "status" in argv else "0" * 40
         return subprocess.CompletedProcess(argv, 0, out if text else b"old", "" if text else b"")
