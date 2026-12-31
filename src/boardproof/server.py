@@ -22,6 +22,7 @@ from boardproof import (
     kicad_cli,
     outside_changes,
     read_from,
+    sheet_scope,
     unexpected_errors,
     usage_log,
     write_layer,
@@ -344,6 +345,7 @@ def build_server() -> MCPServer:
                                      retry="the file at baseline_path holds every pinned key")
 
     _gate_every_toolset_tool(mcp, gate_state)
+    sheet_scope.install(mcp)  # after the gate wrapper: innermost, so its refusal carries ``gate`` too (issue 844)
 
     # Input preparation is always available (not a lazy toolset) and, unlike the gate
     # tools above, is registered AFTER the gate-field wrapper is installed so its

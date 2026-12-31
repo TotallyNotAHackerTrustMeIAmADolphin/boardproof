@@ -505,6 +505,7 @@ def test_a_footprint_without_a_path_is_judged_by_its_reference(board):
     write_layer.save(root, board)
     proposal = orphans.propose_orphan_footprint_removal(board)
     assert proposal["orphans_removed"] == ["R999"] and proposal["judged_by_reference_alone"] == 2, proposal
+    assert proposal["removable_without_path"] == ["R999"], proposal
     assert "renumbered" not in proposal
 
 
