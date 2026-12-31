@@ -78,6 +78,12 @@ def test_parts_not_checked_are_counted_when_every_reason_differs(tmp_path: Path)
     assert "parts_not_checked" not in short and short["not_checked_by_reason"]
 
 
+def test_references_that_are_not_found_are_counted(tmp_path: Path) -> None:
+    complete = {**_complete(), "not_found": [f"X{n}" for n in range(500)]}
+    short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
+    assert short["not_found_count"] == 500 and len(short["not_found_shown"]) < 500 and output_detail.size(short) <= LIMIT
+
+
 def test_a_short_result_and_a_refusal_are_returned_whole(tmp_path: Path) -> None:
     for complete in (_complete(2, errors=1), {"status": "refused", "reason": "r" * 20_000}):
         if "lines" in complete:
@@ -106,6 +112,7 @@ def test_without_a_file_the_answer_says_so_and_detail_cuts_nothing(tmp_path: Pat
     complete = _complete()
     short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
     assert "detail=true" in short["full_lists"]["error"] and "path" not in short["full_lists"]
+    assert "in the file" not in json.dumps(short)
     whole = bom_summary.answer(complete, project=tmp_path / "project", detail=True)
     assert whole["lines"] == complete["lines"] and "error" in whole["full_lists"]
 

@@ -43,7 +43,7 @@ def _references(references: list[str], keep: int | None) -> dict[str, Any]:
 
 def _entries(entries: list[dict], keep: int | None) -> list[Any]:
     left = len(entries) - len(entries[:keep])
-    return [*entries[:keep], *([f"and {left} more, in the file"] if left else [])]
+    return [*entries[:keep], *([f"and {left} more, not shown"] if left else [])]
 
 
 def _build(complete: dict, full_lists: dict, step: tuple, error_step: tuple) -> dict:

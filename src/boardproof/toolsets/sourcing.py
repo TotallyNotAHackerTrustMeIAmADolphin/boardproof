@@ -538,7 +538,8 @@ def build(mcp: MCPServer) -> list[str]:
         pcb_path: str | None = None, include_stock: bool = False, max_stock_lookups: int = 50, detail: bool = False,
     ) -> dict:
         """Read-only, one call for the whole project: check the placed parts against LCSC data. Never loop
-        it per part. It writes nothing and takes no write lock.
+        it per part. It writes nothing into the project and takes no write lock; a long answer writes the
+        complete one to a file outside it (see Size).
 
         sch_path: any sheet of the project; the read starts at the root sheet (root_sch when it cannot be
         found) and follows the sheet symbols, so every sheet is read. references: exact references to
@@ -641,12 +642,15 @@ def build(mcp: MCPServer) -> list[str]:
         the BOM can be built. Refusals: invalid_spec, file_not_found, parent_not_in_tree, root_not_found,
         sheet_tree_incomplete, pcb_unreadable.
         """
-        from boardproof import bom_lcsc, bom_summary, field_check
+        from boardproof import bom_lcsc, bom_summary, field_check, sheet_authoring
 
         result = bom_lcsc.check_bom(sch_path, references, root_sch, pcb_path, include_stock, max_stock_lookups)
         if "lines" not in result:  # a refusal
             return result
-        root_file, _ = field_check._resolve_project(sch_path, root_sch)  # noqa: SLF001 - the file of the answer lies outside its folder
+        try:
+            root_file, _ = field_check._resolve_project(sch_path, root_sch)  # noqa: SLF001 - the answer file lies outside its folder
+        except sheet_authoring.SheetAuthoringError as exc:  # the project changed since the check read it
+            return sheet_authoring.refusal(exc)
         return bom_summary.answer(result, project=root_file.parent, detail=detail is True)
 
     def jlcpcb_library_status() -> dict:
