@@ -4382,3 +4382,10 @@ function = "_top_unloadable"
 kind = "rewrite_bytes"
 code = '''_kicad_faults.rewrite_bytes(top, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
 note = "Issue 824: a further top-level sheet our parser reads and KiCad does not load; a save refuses to write it."
+
+[[test_kicad_fault_call]]
+file = "test_lost_work.py"
+function = "_with_crlf"
+kind = "rewrite_bytes"
+code = """faults.rewrite_bytes(sheet, lambda data: data.replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n'))"""
+note = "Issue 857: a sheet with CRLF line ends, as KiCad writes it on Windows; only a byte-exact put-back leaves it unchanged on Linux."
