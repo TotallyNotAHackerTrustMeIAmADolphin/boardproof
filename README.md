@@ -120,6 +120,8 @@ Check first that I have KiCad 10. Ask me before you install anything else.
 When it runs, tell me what I can ask it.
 ```
 
+Boardproof supports KiCad 10. KiCad 11 is not supported yet: with its `kicad-cli` in use, nothing is checked, exported or written. Install KiCad 10 beside it; if `kicad-cli` on your PATH is still 11, set `KICAD_CLI_PATH` to the one of KiCad 10.
+
 **As a Claude Code plugin (server and skills together).** You need [KiCad 10](https://www.kicad.org/download/) and [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```

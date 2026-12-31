@@ -116,9 +116,9 @@ def _footprint_dirs() -> list[Path]:
         if _ENV_DIR.match(name) and os.environ[name]:
             dirs.append(Path(os.environ[name]))
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import locate_kicad_cli
 
-        dirs.append(find_kicad_cli().parent.parent / "share" / "kicad" / "footprints")
+        dirs.append(locate_kicad_cli().parent.parent / "share" / "kicad" / "footprints")
     except Exception:  # noqa: BLE001
         pass
     return dirs

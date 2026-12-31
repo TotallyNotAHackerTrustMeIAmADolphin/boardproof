@@ -61,9 +61,9 @@ def _ensure_kicad_footprint_dir_set() -> None:
         return
     _footprint_dir_checked = True
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import locate_kicad_cli
 
-        cli_path = find_kicad_cli()
+        cli_path = locate_kicad_cli()
     except Exception:  # noqa: BLE001 - best-effort; let the real error surface downstream if this fails
         return
     footprint_dir = cli_path.parent.parent / "share" / "kicad" / "footprints"

@@ -36,9 +36,9 @@ def kicad_symbol_dirs() -> list[Path]:
     if env:
         dirs.append(Path(env))
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import locate_kicad_cli
 
-        dirs.append(find_kicad_cli().parent.parent / "share" / "kicad" / "symbols")
+        dirs.append(locate_kicad_cli().parent.parent / "share" / "kicad" / "symbols")
     except Exception:  # noqa: BLE001 - no install found: the project tables still work
         pass
     out: list[Path] = []

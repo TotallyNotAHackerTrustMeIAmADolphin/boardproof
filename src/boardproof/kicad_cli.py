@@ -120,11 +120,72 @@ def _version_sort_key(path: str) -> tuple:
     return tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path))
 
 
+# Issue 875: Boardproof is measured with KiCad 10 and older. 10.99 is the development line of KiCad 11.
+_FIRST_UNSUPPORTED = (10, 90)
+_VERSION_TIMEOUT_SECONDS = 60
+_versions: dict[tuple[str, int, int], str] = {}
+_USE_KICAD_10 = "install KiCad 10 beside it, or set KICAD_CLI_PATH to a KiCad 10 kicad-cli"
+
+
+class UnsupportedKicadError(KicadCliError):
+    """The kicad-cli in use is one Boardproof does not support, or its version cannot be read (issue 875)."""
+
+
+def _version_of(cli: Path) -> str:
+    """What ``kicad-cli version`` answers, asked once per process and binary (path, size, time). An answer that cannot
+    be read raises ``ValueError`` and is not remembered."""
+    try:
+        stat = cli.stat()
+        key = (str(cli), stat.st_mtime_ns, stat.st_size)
+        if key not in _versions:
+            proc = subprocess.run([str(cli), "version"], capture_output=True, encoding="utf-8", errors="replace",
+                                  check=False, timeout=_VERSION_TIMEOUT_SECONDS)
+            lines = (proc.stdout or "").strip().splitlines()
+            if proc.returncode != 0 or not lines or not re.match(r"\(?\d+\.\d+\.\d+", lines[0]):
+                raise ValueError(f"kicad-cli version exited {proc.returncode} and said {lines[:1]}")
+            _versions[key] = lines[0].strip()
+        return _versions[key]
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def unsupported_reason(cli: Path) -> str | None:
+    """Why the kicad-cli ``cli`` is not to be used, in the one sentence every tool says, or None when it is supported."""
+    try:
+        version = _version_of(cli)
+    except ValueError as exc:
+        return (f"the version of the kicad-cli in use ({cli}) could not be read ({exc}), so it counts as not supported "
+                f"and was not used: {_USE_KICAD_10}")
+    major, minor = (int(part) for part in re.findall(r"\d+", version)[:2])
+    if (major, minor) < _FIRST_UNSUPPORTED:
+        return None
+    return f"the kicad-cli in use ({cli}) is KiCad {version}, which Boardproof does not support yet: {_USE_KICAD_10}"
+
+
+def unsupported_in_use() -> str | None:
+    """``unsupported_reason`` of the kicad-cli in use; None also when there is none (its callers say that themselves)."""
+    try:
+        cli = locate_kicad_cli()
+    except KicadCliError:
+        return None
+    return unsupported_reason(cli)
+
+
 def find_kicad_cli() -> Path:
-    """Resolve the kicad-cli executable.
+    """The kicad-cli to run: ``locate_kicad_cli``, refused with ``UnsupportedKicadError`` when it is not supported. Every
+    run takes its executable from here, so that no file a KiCad 11 produced can reach a project (issue 875)."""
+    cli = locate_kicad_cli()
+    if why := unsupported_reason(cli):
+        raise UnsupportedKicadError(why)
+    return cli
+
+
+def locate_kicad_cli() -> Path:
+    """Resolve the kicad-cli executable without asking whether it is supported: for its version and for the folders
+    of its install. Never run what this returns (``find_kicad_cli``).
 
     Resolution order: ``KICAD_CLI_PATH`` env var override, then PATH
-    (``shutil.which``), then common per-platform install-dir globs.
+    (``shutil.which``), then common per-platform install-dir globs, where the newest supported install wins.
     """
     env_override = os.environ.get("KICAD_CLI_PATH")
     if env_override:
@@ -139,6 +200,8 @@ def find_kicad_cli() -> Path:
 
     for pattern in _CANDIDATE_GLOBS.get(sys.platform, []):
         matches = sorted(glob.glob(pattern), key=_version_sort_key, reverse=True)
+        if len(matches) > 1:  # KiCad 11 beside 10: the newest supported one (issue 875)
+            return Path(next((m for m in matches if unsupported_reason(Path(m)) is None), matches[0]))
         if matches:
             return Path(matches[0])
 

@@ -2190,6 +2190,9 @@ def _graded(
     limit, note = time_limit(time_limit_s)
     record = _Progress(progress)
     record.record["time_limit_s"] = limit
+    if why := kicad_cli.unsupported_in_use():  # issue 875: nothing it would say is measured, so it is the one reason
+        return _incomplete_result(parity, parity_reason, [why]) | {
+            "progress": record.record, "rule_loosening": rule_loosening.not_compared(why), "scope": VERDICT_SCOPE}
     if refill is kicad_refill_in_place or (refill is None and drc is None):
         refill = functools.partial(kicad_refill_in_place, timeout=limit, compare_only=True)
     if drc is None:

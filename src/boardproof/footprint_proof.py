@@ -190,7 +190,7 @@ class ProvenResolver:
                  f"KICAD{self.major}_3DMODEL_DIR": "3dmodels"}.get(name)
         if stock is None:
             raise Unproven(f"the path variable {name} is not set")
-        cli = kicad_cli.find_kicad_cli().absolute()
+        cli = kicad_cli.locate_kicad_cli().absolute()
         share = cli.parent.parent / "share" / "kicad" / stock
         if os.path.realpath(share) != os.path.realpath(Path(os.path.realpath(cli)).parent.parent / "share" / "kicad" / stock):
             raise Unproven(f"kicad-cli ({cli}) is a link into another folder, so KiCad's stock folder for {name} cannot be told")
