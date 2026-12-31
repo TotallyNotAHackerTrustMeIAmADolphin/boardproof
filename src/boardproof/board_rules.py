@@ -720,10 +720,10 @@ def _demands(new: dict, wanted: dict, classes: list[dict], set_pairs: dict) -> l
     return out
 
 
-def _local_clearances(src: Path) -> int:
+def _local_clearances(root: Any) -> int:
     """How many footprints and pads of the board carry a clearance setting of their own."""
     count = 0
-    for footprint in write_layer.load(src).children:
+    for footprint in root.children:
         if footprint.is_atom or footprint.name != "footprint":
             continue
         pads = [c for c in footprint.children if not c.is_atom and c.name == "pad"]
@@ -732,7 +732,7 @@ def _local_clearances(src: Path) -> int:
 
 
 def _net_pair_report(
-    src: Path, data: dict, new: dict, wanted: dict, classes: list[dict], set_pairs: dict, rules_text: str | None, nets: set[str]
+    src: Path, data: dict, new: dict, wanted: dict, classes: list[dict], set_pairs: dict, rules_text: str | None, nets: set[str], root: Any
 ) -> dict:
     """``{"loosened", "not_worked_out", "below_requested", "warnings"}``: every pair of nets that KiCad holds apart by
     less than before (proven), may hold apart by less, or holds apart by less than asked, whatever rule or class is the
@@ -775,7 +775,7 @@ def _net_pair_report(
     empty = sorted({c for key in set_pairs for c in key if not any(c in s.classes for s in after.values() if s.net)})
     if empty:
         warnings.append(f"no net of the board is in net class(es) {empty}: a pair clearance for them holds nothing apart yet")
-    if (demands or loosened or unsure) and (own := _local_clearances(src)):
+    if (demands or loosened or unsure) and (own := _local_clearances(root)):
         warnings.append(
             f"{own} footprint(s) or pad(s) carry a clearance setting of their own: for their copper it can apply "
             "instead of the values reported here"
@@ -1472,7 +1472,8 @@ def propose_board_rules(
     if data is None:
         return {"status": "incomplete", "reason": f"{why}: nothing was proposed. Correct it in KiCad's board setup, then retry"}
     try:
-        known = _board_net_names(src)
+        root = write_layer.load(src)
+        known = _board_net_names(src, root)
         dru_name, dru_rules = _custom_rules(src)
     except Exception as exc:  # noqa: BLE001
         return {"status": "error", "reason": f"could not read the board or its project: {exc}"}
@@ -1518,7 +1519,7 @@ def propose_board_rules(
         return {"status": "error", **{k: v for k, v in pair_plan.items() if k != "error"}, "reason": pair_plan["error"]}
     changes += pair_plan["changes"]
     loosened += pair_plan["loosened"]
-    pairs_report = _net_pair_report(src, data, new, wanted, classes, pair_set, pair_plan["text"], known)
+    pairs_report = _net_pair_report(src, data, new, wanted, classes, pair_set, pair_plan["text"], known, root)
     loosened += pairs_report["loosened"]
     probe_report = None if probe_mm is None else _probe_report(src, pair_plan, probe_mm)
     old_incoherent, old_moot = _coherence(data)
@@ -1775,7 +1776,8 @@ def confirm_board_rules(
     # Recomputed from the source so the report never trusts the proposal's own numbers.
     data = _read_project(project)
     new = _apply_request(data, entry["wanted"], entry["classes"])
-    nets = _board_net_names(src)
+    root = write_layer.load(src)
+    nets = _board_net_names(src, root)
     changes, loosened = _plan(data, new, entry["wanted"], entry["classes"], nets)
     rules_text = None
     if pairs is not None:
@@ -1783,7 +1785,7 @@ def confirm_board_rules(
         changes += recomputed.get("changes", [])
         loosened += recomputed.get("loosened", [])
         rules_text = recomputed.get("text")
-    pairs_report = _net_pair_report(src, data, new, entry["wanted"], entry["classes"], pair_set, rules_text, nets)
+    pairs_report = _net_pair_report(src, data, new, entry["wanted"], entry["classes"], pair_set, rules_text, nets, root)
     loosened += pairs_report["loosened"]
     dru_name, dru_rules = _custom_rules(src)
     raw = project.read_bytes()
