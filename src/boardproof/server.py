@@ -256,6 +256,8 @@ def build_server() -> MCPServer:
         verdict is then never PASS. A board is never PASS (incomplete reason
         project_file_missing) unless a .kicad_pro of its own name beside it is readable and states
         the clearance of its Default net class: KiCad may have graded it against its defaults.
+        Never PASS either when a file of the project (the board, a sheet, the project, rules or library files) is written
+        while the gate runs, also with the same content: save, leave the project alone and run it again.
         Duration: up to five full kicad-cli runs, one more with custom rules or a clearance near zero and one more with a renamed
         net (the first of these two, without refill, took 3 to 4 s of 15 to 33 s in all on two boards of up to 5.8 MB; plus
         short netlist and schematic-upgrade calls
