@@ -1100,6 +1100,8 @@ def build(mcp: MCPServer) -> list[str]:
         """Check a batch of proposed footprint placements for collisions before committing them.
 
         `placements` maps reference designator to [x_mm, y_mm, rotation_deg].
+        x_mm/y_mm are board-local, the frame of place_footprints (page minus its origin_mm), and so is
+        each `location` answered; copilot_get_board_state answers page coordinates.
         A reference that several footprints share is refused (`ambiguous_reference`,
         `which` lists them), and so is one the board does not have
         (`unknown_reference`); nothing is checked then. In a collision with such a

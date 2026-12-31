@@ -168,7 +168,8 @@ def _copilot_get_board_state(
     :mod:`boardproof.ipc.adapter`.
 
     Footprint x_mm/y_mm are page coordinates (frame: "page"), as in the file, from both sources. origin_mm is the
-    page point that board-local tools such as place_footprints count from (local = page - origin_mm); it is null
+    page point that the board-local tools (place_footprints, add_traces, pcb_validate_proposed_placements) count
+    from (local = page - origin_mm); it is null
     for a live read and when it cannot be read. A copper layer count that cannot be read from the file is null,
     with status "incomplete".
 

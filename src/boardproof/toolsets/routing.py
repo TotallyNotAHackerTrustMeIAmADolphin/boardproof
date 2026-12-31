@@ -2164,15 +2164,8 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
     """Real (ref, x_mm, y_mm) footprint anchors per net name, keyed by every
     net each footprint has at least one pad on.
 
-    Uses `footprint.position` (the whole-footprint placement anchor every
-    other tool in this project's placement.py already trusts and mutates)
-    rather than individual `Pad.position` -- kicad_tools has repeatedly been
-    found to report per-pad positions as footprint-local rather than
-    absolute for some footprints (docs/ARCHITECTURE.md's "Eighth kicad_tools
-    finding"; the M-02 bulk-cap and M-03 SMD-pad cases on this exact board).
-    A footprint's own anchor doesn't have that problem, and is precise
-    enough for "which footprint is near this congestion" -- exact per-pad
-    geometry isn't needed for a placement suggestion.
+    The anchor is the raw ``(at)`` of the footprint, in page coordinates: ``footprint.position`` of the model is
+    relative to the outline's origin (ticket 876).
 
     Pad nets come from the raw board ``root`` through the shared reader (hard rule 2); an
     unknown net form, or a footprint the raw board lacks, raises ``raw_geometry.RawGeometryError``.
@@ -2188,7 +2181,7 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
                                  if not p.is_atom and p.name == "pad") if n}
         if not nets_here:
             continue
-        x, y = fp.position
+        x, y = raw_geometry.at_of(raw_fp, "footprint")[:2]
         ref = getattr(fp, "reference", None) or getattr(fp, "ref", None) or "?"
         for net in nets_here:
             by_net.setdefault(net, []).append((ref, x, y))
@@ -2295,6 +2288,7 @@ def suggest_placement_fixes_for_congestion(
         "status": "complete",
         "suggestion_count": len(suggestions),
         "suggestions": suggestions,
+        "frame": "page",
         **({"not_suggested": {"pairs": len(left), "named": left[:10], "nets_without_footprint": {"count": len(unplaced), "named": unplaced[:10]}}} if left or unplaced else {}),
         **told,
         "note": (
@@ -3408,7 +3402,8 @@ def build(mcp: MCPServer) -> list[str]:
         times, and the real board distance to the nearest footprint on each
         of the two nets involved. Diagnostic only -- never moves anything
         itself; apply a suggestion via place_footprints and re-verify with
-        pcb_check_collisions.
+        pcb_check_collisions. x_mm/y_mm are page coordinates (frame: "page"); place_footprints takes
+        board-local ones (page minus the origin_mm it answers).
         """
         log_file = Path(krt_log_path)
         if not log_file.is_file():
@@ -3428,7 +3423,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Diagnose PLACEMENT congestion from a real KiCadRoutingTools route log: parses its "
             "'Blocking obstacles' evidence and correlates blocking nets with real footprint "
             "positions on the board, producing specific, evidence-cited footprint-move "
-            "suggestions (which ref, how far, why) -- does NOT modify the board."
+            "suggestions (which ref, how far, why) -- does NOT modify the board. x_mm/y_mm are page "
+            "coordinates (frame: \"page\"); place_footprints takes board-local ones (page minus its origin_mm)."
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )

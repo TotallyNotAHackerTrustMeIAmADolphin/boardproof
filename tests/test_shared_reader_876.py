@@ -10,7 +10,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import schematic_import as si
-from boardproof import write_layer
+from boardproof import raw_geometry, write_layer
 from boardproof.board_view import read_board_view
 from boardproof.ipc import adapter
 from boardproof.toolsets import routing
@@ -101,3 +101,18 @@ def test_a_proposal_names_what_keeps_the_outline_box_unproven(kicad_demo, declar
     else:
         assert any("gr_text" in p for p in staging["outline_unproven"])
         assert "outline_note" in staging
+
+
+def test_the_placement_hints_give_page_positions_and_say_so(kicad_demo):
+    board = kicad_demo(PIC[0]) / PIC[1]
+    root = write_layer.load(board)
+    at = {raw_geometry.reference_of(n): raw_geometry.at_of(n, "footprint")[:2] for n in root.children if n.name == "footprint"}
+    nets = raw_geometry.net_table(root)
+    pair = sorted({raw_geometry.net_name(p, nets) for n in root.children if n.name == "footprint"
+                   for p in n.children if not p.is_atom and p.name == "pad"} - {""})[:2]
+    log = f"[1/1] Routing {pair[0]} (id=3)\n  Blocking obstacles: {pair[1]}(3 pad)\n"
+    out = routing.suggest_placement_fixes_for_congestion(board, log, proximity_mm=1000.0)
+    assert out["frame"] == "page"
+    assert out["suggestions"], out
+    for row in (out["suggestions"][0]["near_footprint_on_failing_net"], out["suggestions"][0]["candidate_to_move"]):
+        assert (row["x_mm"], row["y_mm"]) == pytest.approx(at[row["ref"]], abs=0.001)
