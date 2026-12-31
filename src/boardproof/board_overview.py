@@ -90,7 +90,7 @@ def overview(src: Path, short_step_max_mm: float, detail: bool) -> dict[str, Any
         return _error(f"could not read the board: {type(exc).__name__}: {exc}")
     gaps: list[str] = []
     try:
-        widths = track_width_changes.find_track_width_changes(src, detail=True, all_joints=True)
+        widths = track_width_changes.find_track_width_changes(src, detail=True, all_joints=True, board_root=root)
         if widths.get("status") not in ("findings", "none_found", "incomplete", "nothing_checked"):
             raise ValueError(widths.get("reason") or f"unexpected status {widths.get('status')!r}")
         joints = widths["all_joints"]

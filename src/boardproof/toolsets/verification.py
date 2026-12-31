@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import functools
 import json
 import re
 import time
@@ -337,17 +338,17 @@ def _erc_grouping(raw: Any, listed: list[dict], sheets: list[str] | None = None)
         return erc_groups.unavailable(f"grouping failed: {exc}", len(listed))
 
 
-def _silk_overlaps(path: Path) -> dict:
+def _silk_overlaps(path: Path, root: Any = None) -> dict:
     """Silk-to-silk pre-check at the board setup ``min_silk_clearance`` (KiCad's default 0 when unset)."""
-    out = _at_silk_clearance(path, silk_overlap.find_overlaps, "overlaps")
+    out = _at_silk_clearance(path, functools.partial(silk_overlap.find_overlaps, root=root), "overlaps")
     if "clearance_source" in out:
         out["kicad_severity"], out["kicad_severity_note"] = _silk_severity(path)
     return out
 
 
-def _silk_edge(path: Path) -> dict:
+def _silk_edge(path: Path, root: Any = None) -> dict:
     """Silk-to-edge pre-check (issue 416): KiCad's silk_edge_clearance uses the same silk clearance constraint."""
-    return _at_silk_clearance(path, silk_overlap.find_edge_clearance, "findings")
+    return _at_silk_clearance(path, functools.partial(silk_overlap.find_edge_clearance, root=root), "findings")
 
 
 def _at_silk_clearance(path: Path, check: Any, listed: str) -> dict:
@@ -1090,8 +1091,12 @@ def build(mcp: MCPServer) -> list[str]:
             [v for v in all_violations if v["type"] in _COLLISION_TYPES],
             lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
         )
-        silk = {"silk_overlaps": _silk_overlaps(path), "silk_edge": _silk_edge(path),
-                "copper_edge": copper_edge.find_copper_outside_edge(path)}
+        try:  # one tree for the three raw-token checks below (issue 877); they only read it
+            root = write_layer.load(path)
+        except Exception:  # noqa: BLE001 - then each of them reads for itself and gives its own reason
+            root = None
+        silk = {"silk_overlaps": _silk_overlaps(path, root), "silk_edge": _silk_edge(path, root),
+                "copper_edge": copper_edge.find_copper_outside_edge(path, root=root)}
         located = board_frame.fields(board._sexp, board_frame.LOCATION)
 
         def form(full: bool) -> dict:

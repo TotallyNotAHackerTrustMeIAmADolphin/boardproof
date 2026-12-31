@@ -46,6 +46,7 @@ from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
 DEFAULT_MAX_EXPOSED_MM2 = 0.003  # the peer report's figure for "fully covered" (issue 301)
 DEFAULT_MIN_OVERLAP_MM = 1.0
 DEFAULT_PARALLEL_TOL_DEG = 1.0
+_AREA_DOUBT_MM2 = 1e-9  # an estimate, not a proof: far above the float noise seen between the two unions (6e-14)
 SHORT_AT_NODE_MM = 0.6  # abzweig.py's figure (issue 491, ported with the owner's go-ahead of 2026-12-16)
 DEFAULTS = ("max_exposed_mm2 0.003, min_overlap_mm 1.0, parallel_tol_deg 1.0: coordinator proposal, 2026-12-03, "
             "pending owner confirmation")
@@ -100,7 +101,10 @@ def find_redundant_copper(
     min_overlap_mm: float = DEFAULT_MIN_OVERLAP_MM,
     parallel_tol_deg: float = DEFAULT_PARALLEL_TOL_DEG,
     detail: bool = False,
+    *,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -113,7 +117,7 @@ def find_redundant_copper(
     if nets is not None and (not isinstance(nets, list) or not nets or not all(isinstance(n, str) for n in nets)):
         return _error("nets must be a non-empty list of net names, or omitted for every net")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         table = raw_geometry.net_table(root)
         board_copper = raw_geometry.board_copper_layers(root)
         footprints = raw_geometry.read_footprints(root)
@@ -167,6 +171,7 @@ def find_redundant_copper(
 
     declared = set(table.values()) | set(tracks) | {p[0] for p in pads}
     unknown = sorted(set(nets or []) - declared)
+    from shapely import STRtree
     from shapely.ops import unary_union
 
     gaps: list[str] = []
@@ -248,9 +253,14 @@ def find_redundant_copper(
         for layer in sorted({it[0] for it in items}):
             idx = [k for k, it in enumerate(items) if it[0] == layer]
             shapes = {k: _shape(items[k][1], items[k][2], items[k][3]) for k in idx}
+            # a shape whose box does not meet this one covers none of it, so it is left out of the union (issue 877)
+            tree = STRtree([shapes[k] for k in idx])
             for k in idx:
-                others = unary_union([shapes[m] for m in idx if m != k])
+                others = unary_union([shapes[idx[n]] for n in sorted(tree.query(shapes[k]).tolist()) if idx[n] != k])
                 exposed = shapes[k].difference(others).area
+                # the two unions can differ in the last bits: where that could show, take the union of all (issue 877)
+                if abs(exposed - max_exposed_mm2) <= _AREA_DOUBT_MM2 or abs(exposed * 1e4 % 1 - 0.5) <= _AREA_DOUBT_MM2 * 1e4:
+                    exposed = shapes[k].difference(unary_union([shapes[m] for m in idx if m != k])).area
                 if exposed <= max_exposed_mm2:
                     covered.add(k)
                     _l, a, b, _w = items[k]

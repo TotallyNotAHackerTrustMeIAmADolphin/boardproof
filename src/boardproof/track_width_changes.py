@@ -55,7 +55,10 @@ def find_track_width_changes(
     straight_tol_mm: float = DEFAULT_STRAIGHT_TOL_MM,
     detail: bool = False,
     all_joints: bool = False,
+    *,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -66,7 +69,7 @@ def find_track_width_changes(
     if nets is not None and (not isinstance(nets, list) or not nets or not all(isinstance(n, str) for n in nets)):
         return _error("nets must be a non-empty list of net names, or omitted for every net")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         table = raw_geometry.net_table(root)
         board_copper = raw_geometry.board_copper_layers(root)
         footprints = raw_geometry.read_footprints(root)
@@ -75,7 +78,7 @@ def find_track_width_changes(
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     copper = {name for name, _user in board_copper}
-    pads = [p for fp in footprints for p in fp.pads]
+    pads = raw_geometry.PadIndex([p for fp in footprints for p in fp.pads])
     unproven = 0  # joints cut because a pad there has a copper outline that is not proven
 
     unreadable: list[str] = []

@@ -176,6 +176,10 @@ KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 python -m pytest -m "not n
 python -m pytest -m network                                                              # live network, run deliberately
 ```
 
+### Old and new answers on the demo boards
+
+For a change that must not alter an answer (a faster loop, a shared read), `python scripts/compare_answers.py OLD NEW WORK` runs the same tools from two checkouts (for example a `git worktree` of `origin/main` and your own) on copies of the demo boards and compares the answers byte for byte, the tool list (names, texts, schemas) included. The old side runs twice. Exit 0 needs three byte-identical texts for every board and answer; a pair whose old runs differ is UNSTABLE (the places are named) and, like an old run that did not finish, gives exit 2, never "same"; so does a refusal. Exit 1 is a difference, or a new side that failed or did not finish. Exit 2 also comes from a cut `collisions` answer: it names a list file whose name the tool makes up, so exit 2 there is no fault (the file's content is compared). A commit or a file under `src/` that changes during the run also ends it with exit 2. Both checkouts must have their `src` committed, and each run records the `boardproof` and commit it used. For a board that does not finish, compare a part (`--without-largest N` for `redundant` and `jogs`) or the function underneath. A ticket about other tools adds its answers to `ANSWERS` in the script.
+
 ### How agents run tests
 
 The answer P6 of CLAUDE.md in full. **Targeted tests** are the tests before a merge. Budget: 10 minutes of test time per ticket for all stages together (before the review, the reviews, the landing), `critical` tickets too (owner, 2026-12-24: "10 minutes should be all tests."); as a guide 4 + 4 + 2. When the whole suite keeps its time limit (issue 650), a ticket runs it once before the merge instead of these lists.
