@@ -44,6 +44,6 @@ Part of the `kicad-route-finishing` skill (SKILL.md beside this file). Each tool
 | Zones | `propose_zone_refill`, `propose_zone_outline_edits`, `propose_add_or_merge_zones` | |
 | Parts | `place_footprints` (placement) | tracks, vias and zone outlines do not follow: run `pcb_check_placement` after every move |
 
-Each `propose_...` has its `confirm_...`. No confirm is a done claim.
+Confirms: `confirm_track_edit` takes the proposals of `propose_track_end_moves`, `propose_via_edits`, `propose_track_window_clear`, `propose_bundle_pitch` and `propose_track_width_edits`; `confirm_pad_stitching_vias` those of `propose_pad_stitching_vias` and `propose_via_grid`; `confirm_zone_outline_edits` those of `propose_zone_outline_edits` and `propose_add_or_merge_zones`. Every other `propose_...` has the `confirm_...` of its own name. No confirm is a done claim.
 
 Planned, not built: a project file check after a save, and new or existing marking of DRC findings inside the proposal tools (issue 317, parked; meanwhile `compare_drc_results`). Use neither until it lands, and never script a stand-in; do the part by hand through `propose_track_end_moves` or `propose_track_window_clear` with `add_traces`, by image, or put the change on the blocked list.

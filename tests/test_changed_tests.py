@@ -337,6 +337,7 @@ def scan_ids():
     ("src/boardproof/server.py", "test_argument_hints.py"),
     ("tests/tool_cases/add_text.py", "test_object_keys.py::test_every_tool_that_takes_an_object_has_an_example"),
     (".claude/skills/kicad-pcb/SKILL.md", "test_skill_tool_names.py"),
+    (".claude/skills/kicad-pcb/placement.md", "test_skill_texts.py"),
     ("evals/run.py", "test_rung2_batch.py::test_evals_write_kicad_files_only_through_the_write_layer"),
     ("docs/dispatch/dispatching.md", "test_workflow_docs.py"),
     ("CLAUDE.md", "test_workflow_docs.py"),

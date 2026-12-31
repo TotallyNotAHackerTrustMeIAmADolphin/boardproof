@@ -27,6 +27,7 @@ from boardproof.toolsets import placement as placement_toolset
 from tests.test_isolation import GOLDEN_DIR, GOLDEN_NAME, SQUARE, apply
 from tests.test_board_outline import _no_outline_drc
 from tests._fixture_copy import copy_fixture
+from tests._skill_texts import whole
 
 X0, Y0, W, H = 123.5, 85.0, 50.0, 40.0
 BOX = (X0, Y0, X0 + W, Y0 + H)
@@ -587,7 +588,7 @@ def test_the_new_codes_are_named_in_the_description_and_the_skill():
         assert code in text and code in skill and code in doc, code
     rule = "an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked"
     assert rule in text and rule in doc and rule in skill
-    assert "not recognised" not in text and "not recognised" not in skill
+    assert "not recognised" not in text and "not recognised" not in whole("kicad-pcb")
 
 
 def test_architecture_states_the_arc_rule_and_no_longer_the_limit():

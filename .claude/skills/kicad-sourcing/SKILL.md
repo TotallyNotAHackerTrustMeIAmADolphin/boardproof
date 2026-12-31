@@ -20,7 +20,7 @@ This project's real differentiator over other KiCad tooling is **verifying a par
 
 6. **Check the whole BOM in one call** with `check_bom_against_lcsc(sch_path)`: `status: ok` is not "every part has an order number" (report `lines_without_lcsc_number`); unknown means no data, never a pass (`bom-and-index.md`).
 
-7. **Find parts by parameters in a local index** with `list_part_filters`, then `filter_parts`, when the user has the jlcparts cache; every hit is a candidate only, so verify it against its datasheet (`bom-and-index.md`).
+7. **Find parts by parameters in a local index** with `list_part_filters`, then `filter_parts`, when the user has the jlcparts cache; every hit is a candidate only, so verify it against its datasheet; when `index.index_stale`, do not present stock or price as current (`bom-and-index.md`).
 
 8. **Getting or updating that index (`refresh_parts_index`)** only when the user asks for it or agrees: the download is large. Show the dry-run plan first (`bom-and-index.md`).
 

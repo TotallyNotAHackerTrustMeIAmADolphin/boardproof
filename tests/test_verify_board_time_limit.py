@@ -9,6 +9,7 @@ import pytest
 from boardproof import kicad_cli
 from boardproof import verify_board as gate
 from tests._fixture_copy import copy_fixture
+from tests._skill_texts import whole
 
 OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
 _CLEAN = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
@@ -92,4 +93,4 @@ def test_measured_run_times_are_not_extrapolated_to_larger_boards():
     for text in ((root / "src" / "boardproof" / "server.py").read_text(encoding="utf-8"),
                  (root / ".claude" / "skills" / "kicad-verification" / "reading-the-gate.md").read_text(encoding="utf-8")):
         flat = " ".join(text.split())
-        assert "or larger" not in flat
+        assert "or larger" not in flat and "or larger" not in whole("kicad-verification")

@@ -193,10 +193,7 @@ def test_an_absolute_link_is_taken_from_the_repository_root(tmp_path):
 # routing tools never clear it: `confirm_route` refuses until `acknowledge_router_flags=True`.
 # A doc sentence that says the flag is cleared must name that function.
 
-CLAIM_DOCS = PUBLIC_DOCS + [
-    ".claude/skills/kicad-pcb/SKILL.md",
-    ".claude/skills/kicad-verification/SKILL.md",
-]
+CLAIM_DOCS = PUBLIC_DOCS + sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".claude" / "skills").rglob("*.md"))
 _QUALIFIERS = ("with_under_width_check", "never clear", "nothing ever clears", "never clears")
 
 

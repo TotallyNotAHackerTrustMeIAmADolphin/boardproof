@@ -61,10 +61,10 @@ Do it before the first change, again before you say "tidy", and again after ever
 7. **Geometry**: 45 degrees, no small steps or acute angles; `propose_jog_straightening`, before the zones are drawn.
    Done: `off_angle`, `hook` and `jog` are 0 or each is justified as forced; acute angles checked by image.
 8. **Follow each net pad to pad**; bundles on a fixed pitch (`report_track_bundles`, `propose_bundle_pitch`). Each track leaves its pad along the pad axis. Connectors and mounting holes stay where the owner put them.
-   Done: what remains is on a not-improvable list with reasons; no `uneven_pitch`; the ground report is not worse.
+   Done: what remains is on a not-improvable list with reasons; no `uneven_pitch`, and each bundle's pitch matches `target_pitch_mm` where that is not null; the ground report is not worse.
 9. **Unify widths, align vias, test points and repeated cells** (`propose_track_widening`, `propose_track_width_edits`, `find_alignment_offsets`; rerun after every move).
-   Done: every net has the table's width, narrower only at the named pins.
-10. **Silkscreen last**, because parts still move before it. Only the full DRC shows `silk_over_copper` and courtyard overlaps.
+   Done: every net has the table's width, narrower only at the named pins; `find_alignment_offsets` lists only a justified rest; check by image what these lists do not read.
+10. **Silkscreen last**, because parts still move before it. Run the full DRC: a small part offset once showed `silk_over_copper` there and not in a clearance check of the touched pieces.
     Done: `compare_drc_results` shows nothing new, `pcb_check_placement` no overlap, every reference text beside its own part.
 11. **Finish**: `propose_zone_refill` / `confirm_zone_refill` (never `kicad-cli` or pcbnew on the board itself), then `pcb_run_drc` on the new revision (it judges the stored fill; never judge with `--refill-zones`), then `verify_board` on that file, with every zone matching in `stored_fill.comparison`. Export fabrication files only from that file (`kicad-manufacture`). If the board is open in KiCad, ask the owner to reload without saving. Repeat the whole-board pass.
     Done: `verify_board` returns PASS on that file; without it, report the complete per-net unconnected list and the complete violation list (of a cut answer: each count and the file it names).
@@ -76,9 +76,9 @@ One stage, one goal (one bundle, net, cell or kind of defect), one commit. Never
 1. **Look**: render the region and follow a net pad to pad.
 2. **Plan** in coordinates from `query_board_window`, with asserted preconditions. Ask first whether moving a part removes the problem.
 3. **Change through the tools** onto a new revision. A count mismatch stops the stage; never change `expected` to the count the tool reported.
-4. **Quick check**: `check_changed_copper` (any `violation`, `rule_dependent` or `incomplete` fails it), `find_copper_shorts`, `pcb_check_placement` if a part moved, project file unchanged, finder diffs.
+4. **Quick check**: unconnected items, `check_changed_copper` (any `violation`, `rule_dependent` or `incomplete` fails it), `find_copper_shorts`, `pcb_check_placement` if a part moved, project file unchanged, finder diffs.
 5. **Prove**: full DRC, then `compare_drc_results` against the baseline; `incomplete` proves nothing.
-6. **Promote, discard or block.** A rejected stage is discarded, not patched. A change that cannot be made goes on the blocked list with what blocks it, at what distance, under which clearance.
+6. **Promote, discard or block.** Only a stage with no new finding, zero unconnected items, the intended report diff and a looked-at image becomes the new base. A rejected stage is discarded, not patched. A change that cannot be made goes on the blocked list with what blocks it, at what distance, under which clearance.
 
 ## The mistakes that cost most
 

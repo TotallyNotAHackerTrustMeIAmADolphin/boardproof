@@ -5,6 +5,7 @@ implicit string concatenation is joined), so changing any one of them turns a te
 """
 import ast
 from pathlib import Path
+from tests._skill_texts import whole
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
@@ -23,7 +24,7 @@ def _having(name, *needles):
 
 def test_skill_pins_unverified():
     assert "`false` means the numbering is UNVERIFIED (pin diagrams" in SKILL
-    assert "NOT verified" not in SKILL
+    assert "NOT verified" not in whole("kicad-sourcing")
 
 
 def test_inspect_datasheet_description_pins_unverified():
@@ -39,7 +40,7 @@ NOT_CAUGHT = "shifted sideways or rotated about the vertical axis is not caught 
 
 def test_skill_pins_not_caught_by():
     assert NOT_CAUGHT + " the machine check" in SKILL
-    assert "still passes the machine check" not in SKILL
+    assert "still passes the machine check" not in whole("kicad-sourcing")
 
 
 def test_confirm_adopt_parts_description_pins_not_caught_by():

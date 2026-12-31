@@ -19,6 +19,7 @@ from boardproof import sheet_property_arrange as spa
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._refusal_table import RefusalTable
+from tests._skill_texts import whole
 
 
 @pytest.fixture(autouse=True)
@@ -319,4 +320,4 @@ def test_the_schematic_skill_names_the_arrange_mode_in_items_9_and_10():
                    "hidden and `do_not_autoplace` texts are skipped"):
         assert phrase in nine, phrase
     assert "arrange them with `set_property_positions` and `arrange`, item 9" in ten
-    assert "check them with `set_property_positions`" not in ten
+    assert "check them with `set_property_positions`" not in whole("kicad-schematic")

@@ -18,6 +18,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_property_arrange import _rendered_texts
 from tests._refusal_table import RefusalTable
+from tests._skill_texts import whole
 
 
 @pytest.fixture(autouse=True)
@@ -303,7 +304,7 @@ def test_the_texts_say_the_words_are_stored_in_kicad_order():
         assert sentence in text and "written as given" not in text, name
     skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "editing.md").read_text(encoding="utf-8")
     assert "stored with its words in KiCad order (`left` or `right`, then `top` or `bottom`, then `mirror`: `bottom right` is stored as `right bottom`)" in skill
-    assert "stored as given" not in skill
+    assert "stored as given" not in whole("kicad-schematic")
 
 
 def test_a_non_string_label_justify_message_does_not_offer_the_empty_string(tmp_path, tools):

@@ -15,6 +15,7 @@ from boardproof import sheet_overlaps, write_layer
 from kicad_tools.sexp import SExp
 from boardproof import kicad_cli
 from tests.test_find_overlaps_pin_text import _export, _overlap, _project, _svg_texts, _tools
+from tests._skill_texts import whole
 
 
 @pytest.fixture(autouse=True)
@@ -265,4 +266,5 @@ def test_the_wording_of_tool_text_skill_and_architecture_is_pinned():
     arch = (root / "docs/known-facts/schematic.md").read_text(encoding="utf-8")
     assert "`find_overlaps`, issue 225 (`sheet_overlaps.py`, kicad-cli 10.0.7;" in arch
     assert "`schematic_readability._ADVANCE` is a per-character advance table" in arch
+    assert "TEXT_ADVANCE" not in whole("kicad-schematic") and "times font size times 0.6" not in whole("kicad-schematic")
     assert "so a box is shorter than the drawn text" not in arch

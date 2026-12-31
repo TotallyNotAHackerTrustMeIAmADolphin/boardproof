@@ -51,3 +51,26 @@ def test_each_fault_is_found(tmp_path: Path) -> None:
     text = "\n".join(_problems(tmp_path))
     for needle in ("over 12000", "names gone.md", "unnamed.md is not named", "unnamed.md names missing.md"):
         assert needle in text, needle
+
+
+@pytest.mark.parametrize(("skill", "phrase"), [
+    ("kicad-verification", "never from memory"),  # a voltage limit of check_net_voltage_limits
+    ("kicad-schematic", "never from memory"),
+    ("kicad-verification", "only together with `coverage_complete`"),
+    ("kicad-verification", "must be stated in the ORDER"),  # a via marked filled or capped
+    ("kicad-verification", "only when the user decided it"),
+    ("kicad-pcb", "never fill the map from the board you are labelling"),
+    ("kicad-pcb", "`flag_differences`"),  # read before a part swap is confirmed
+    ("kicad-pcb", "rung-1 input or a pinned ladder board"),
+    ("kicad-sourcing", "do not present stock or price as current"),
+    ("kicad-schematic", "before declaring a schematic done"),
+])
+def test_a_rule_whose_breach_costs_a_board_is_in_the_main_text(skill: str, phrase: str) -> None:
+    assert phrase in " ".join((SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split())
+
+
+def test_no_text_says_only_the_full_drc_shows_a_courtyard_overlap() -> None:
+    """pcb_check_placement and pcb_check_collisions report them too."""
+    for path in SKILLS.rglob("*.md"):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert not re.search(r"[Oo]nly the full DRC shows[^.]*courtyard", text), path

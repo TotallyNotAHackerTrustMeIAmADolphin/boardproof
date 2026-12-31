@@ -19,6 +19,7 @@ from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_part_adoption import COMMON, _part_assets
+from tests._skill_texts import whole
 
 REPO = Path(__file__).resolve().parents[1]
 SCHEMATIC = " ".join((REPO / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
@@ -72,7 +73,7 @@ def test_the_walk_states_when_a_placed_symbol_has_an_empty_footprint():
     assert "takes over the Footprint, Datasheet and LCSC of its library symbol" in walk
     assert "has an empty Footprint only when its library symbol has none (`Device:R` has none)" in walk
     assert "until `assign_footprints`" in walk
-    assert "empty Footprint until assign_footprints" not in SCHEMATIC  # the old, wrong blanket claim
+    assert "empty Footprint until assign_footprints" not in whole("kicad-schematic")  # the old, wrong blanket claim
 
 
 def test_the_walk_states_the_rotation_and_the_pin_side():
@@ -160,8 +161,9 @@ def test_the_hierarchical_item_describes_the_guard_not_an_unsafe_toolset():
     sheets = " ".join((REPO / ".claude/skills/kicad-schematic/sheets.md").read_text(encoding="utf-8").split())
     start = sheets.index("**Hierarchical (multi-sheet) projects")
     item = sheets[start:sheets.index("**Change the pins")]
-    assert "these tools are unsafe" not in SCHEMATIC and "Until the tools guard against this" not in SCHEMATIC
-    assert "low-level `kicad_tools.schema.Schematic`" not in SCHEMATIC
+    every = whole("kicad-schematic")
+    assert "these tools are unsafe" not in every and "Until the tools guard against this" not in every
+    assert "low-level `kicad_tools.schema.Schematic`" not in every
     for needle in ("the tools that place symbols are guarded", "`add_symbols` and `add_labels` with kind `power` attach it",
                    "`instance_data` (`reattached`, `reason`, `note`)", "`unproven_instance_data`",
                    "`instance_reason`: `tree_problems`, `root_not_found` or `walk_failed`) and write nothing",
