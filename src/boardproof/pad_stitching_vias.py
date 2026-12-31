@@ -43,7 +43,7 @@ from kicad_tools.sexp import SExp
 from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer
 from boardproof import testpoint_placement as tpp
 from boardproof.decoupling_check import classify_net
-from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fill, _via_node, _zone_fills
+from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fill, _via_node, _zone_fills, shared_uuid_refusal
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -428,6 +428,7 @@ def propose_pad_stitching_vias(
             copper = _Copper(pcb, write_layer.load(pcb))
             chosen, missing = _select(copper, nets, pads, exclude_pads)
             plan = _plan(copper, chosen, limit)
+            shared = shared_uuid_refusal(pcb) if plan["vias"] else None
     except Exception as exc:  # noqa: BLE001 - what cannot be read or refilled gives no proposal
         return {"status": "incomplete", "revision_token": None, "reason": f"no proposal: {exc}"}
     base = {"summary": {"pads_checked": len(chosen), "vias": len(plan["vias"]), **{k: len(plan[k]) for k in ("served_by_a_planned_via", "without_via", "near_a_layer_change")}},
@@ -438,6 +439,8 @@ def propose_pad_stitching_vias(
         if plan["without_via"] or missing:
             return {"status": "incomplete", "revision_token": None, "reason": "no via can be planned, and not every pad asked for has a layer change near it: see without_via and not_found", **base}
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"every checked pad has a layer change within {limit} mm", **base}
+    if shared:
+        return {**shared, **base}
     covered = [{"pad": v["for_pad"], "uuid": v["pad_uuid"]} for v in plan["vias"]] + [{"pad": r["pad"], "uuid": r["uuid"]} for r in plan["served_by_a_planned_via"]]
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}

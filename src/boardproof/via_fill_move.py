@@ -29,9 +29,11 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import testpoint_placement as tpp
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
-from boardproof.stitching_vias import _measure
+from boardproof.pad_stitching_vias import _via_item
+from boardproof.stitching_vias import _measure, shared_uuid_refusal_of
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -40,14 +42,19 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_vias_moved"
 _GRID = 0.1
+_CHUNK = 256  # raster points judged at a time, nearest first
+_NEAREST = 20000  # raster points judged per via, at most
 
 MOVE_SENTENCE = (
     "A via is listed when its net has a zone on a layer the via spans and the via's centre lies outside that net's "
     "STORED fill there (refill first; a zone with no stored fill on such a layer makes the result incomplete). The "
     "proposed point is the nearest point of a 0.1 mm search raster (aligned to the fill, not to the board origin) that "
     "lies inside the same-net stored fill polygons on every zone layer the via spans and keeps the via radius plus the "
-    "zone clearance plus 0.25 mm from all foreign copper, measured on that raster (about one cell); the confirm's DRC "
-    "run is the clearance check. A via a track ends on (an end within the via radius), or "
+    "zone clearance plus 0.25 mm from all foreign copper, measured on that raster (about one cell). It also keeps "
+    "the board's clearances, the hole to hole distance to every hole, the board edge and every rule area that forbids "
+    "something, to the board as it is and to the other proposed moves (their old places stay taken, so any of them may "
+    "be left out); the confirm's DRC run is the check of all of it. A board with items that share a uuid and a DRC error "
+    "naming one gives no proposal. A via a track ends on (an end within the via radius), or "
     "with no such point, is listed in no_point with the reason. Locked vias are moved only when the confirm names them "
     "in move_locked."
 )
@@ -74,6 +81,8 @@ def _plan(pcb: Path) -> dict:
             net = raw_geometry.net_name(node, table)
             ends += [(net, x, y) for x, y in (node_xy(node, "start"), node_xy(node, "end"))]
     moves, no_point, incomplete = [], [], []
+    copper = None  # the board's rules and every item, read only when a via has to move
+    keys: dict[int, str] = {}
     for node in root.children:
         if node.is_atom or node.name != "via":
             continue
@@ -129,15 +138,32 @@ def _plan(pcb: Path) -> dict:
             continue
         rows, cols = np.nonzero(ok)
         cx, cy = x0 + cols * _GRID, y0 + rows * _GRID  # PIL draws pixel i at coordinate i, so the cell's point is x0 + i * grid
-        to = None
-        for k in np.argsort((cx - x) ** 2 + (cy - y) ** 2, kind="stable")[:200]:
-            p = (round(float(cx[k]), 3), round(float(cy[k]), 3))
-            if all(_inside(p, fills[lay]) for lay in zone_layers):  # the raster's pick, checked against the real polygons
-                to = list(p)
+        if copper is None:
+            copper = tpp._Board(pcb, root, courtyards=False)
+            keys = {id(item.node): key for key, item in copper.items.items()}
+        size, drill = node_num(node, "size"), node_num(node, "drill")
+        item = _via_item("moved via", {"net": net, "x": 0.0, "y": 0.0, "size": size, "drill": drill}, span)
+        order = np.argsort((cx - x) ** 2 + (cy - y) ** 2, kind="stable")[:_NEAREST]
+        to, inside = None, False
+        for start in range(0, len(order), _CHUNK):
+            some = order[start: start + _CHUNK]
+            points = np.round(np.stack([cx[some], cy[some]], axis=1), 3)
+            blocked = copper.copper_blocked(item, points, {keys[id(node)]}, same_net=False)[0]
+            for p, taken in zip(points.tolist(), blocked, strict=True):
+                if all(_inside(tuple(p), fills[lay]) for lay in zone_layers):  # the raster's pick, checked against the real polygons
+                    inside = True
+                    if not taken:
+                        to = p
+                        break
+            if to is not None:
                 break
         if to is None:
-            no_point.append(row | {"reason": "no grid point near the via lies inside the same-net fill polygons on every zone layer"})
+            why = ("comes too close to a hole, to other copper, to the board edge or into a rule area (the other proposed moves count)"
+                   if inside else "lies outside the same-net fill polygons on a zone layer")
+            no_point.append(row | {"reason": f"each of the {len(order)} grid points tried, nearest first, {why}"})
             continue
+        planned = _via_item(f"planned move {len(moves)}", {"net": net, "x": to[0], "y": to[1], "size": size, "drill": drill}, span)
+        copper.items[planned.uuid] = planned
         moves.append(row | {"to": to, "distance_mm": round(math.hypot(to[0] - x, to[1] - y), 3)})
     return {"moves": moves, "no_point": no_point, "incomplete": incomplete, "unreadable": scene.reasons}
 
@@ -163,6 +189,12 @@ def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None =
     if not plan["moves"]:
         status = "incomplete" if plan["incomplete"] or plan["unreadable"] else "nothing_to_do"
         return {"status": status, "revision_token": None, "reason": "no via outside its fill with a legal point", **plan}
+    try:
+        if refused := shared_uuid_refusal_of(src):
+            return {**refused, **plan}
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run gives no proposal
+        return {"status": "incomplete", "revision_token": None, "reason": f"no proposal: the board holds items that share a uuid, and the check "
+                                                                         f"of them could not run: {exc}", **plan}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "moves": plan["moves"]})
     except checkpoint.Refused as exc:

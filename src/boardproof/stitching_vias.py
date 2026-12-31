@@ -22,6 +22,7 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 
 from __future__ import annotations
 
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -42,6 +43,39 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_stitched"
 _AREA_TOL_MM2 = 1e-6  # float noise of the shoelace sum only; any real shrink refuses
+
+def shared_uuid_refusal(pcb: Path, drc: Any = None) -> dict | None:
+    """The answer of a via proposal whose confirm would refuse for shared uuids alone, else None (issue 901). ``pcb``: a copy
+    refilled as the confirm's baseline is. The confirm counts an error-level DRC finding on a uuid that two items share as
+    new (``drc_compare``), so one that is there now refuses it. A board without such a uuid gets no DRC run here."""
+    root = write_layer.load(pcb)
+    if not drc_compare._uuids(root)[1]:
+        return None
+    judged = drc_compare.judged_run((drc or kicad_cli.run_drc)(pcb), pcb, root)
+    found = [v["reported"] for v in judged["violations"] if isinstance(v, dict) and v.get("reported", {}).get("shared_uuid")]
+    if not found:
+        return None
+    rows = [{"type": v.get("type"), "description": v.get("description"),
+             "items": [{k: i.get(k) for k in ("uuid", "description", "pos")} for i in v.get("items", [])]} for v in found]
+    uuids = sorted({str(i.get("uuid")) for v in found for i in v.get("items", []) if drc_compare.shared_uuid(root, str(i.get("uuid")))})
+    said = ", ".join(uuids[:10]) + (f" and {len(uuids) - 10} more" if len(uuids) > 10 else "")
+    return {"status": "incomplete", "revision_token": None, "shared_uuid_findings": rows,
+            "reason": f"no proposal: {len(rows)} DRC finding(s) name a uuid that two items of the board share ({said}), so the confirm "
+                      "could not tell them from new ones and would refuse. In KiCad give each of those items a uuid of its own "
+                      "(delete it and paste it again, or place it anew) or repair the findings; KiCad names the last item of a "
+                      "shared uuid, whichever one a finding means"}
+
+
+def shared_uuid_refusal_of(src: Path, fill: Any = None) -> dict | None:
+    """``shared_uuid_refusal`` for a proposal that has no refilled copy of its own."""
+    if not drc_compare._uuids(write_layer.load(src))[1]:
+        return None
+    with tempfile.TemporaryDirectory(prefix="shared_uuid_") as tmp:
+        pcb = checkpoint.copy_project(src, Path(tmp) / "copy", outputs=(f"{src.parent.name}{_OUT_SUFFIX}",), skip_suffixes=(".kicad_net",),
+                                      max_bytes=_MAX_COPY_BYTES)
+        (fill or kicad_cli.refill_and_save)(pcb)
+        return shared_uuid_refusal(pcb)
+
 
 CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and "
@@ -83,6 +117,12 @@ def propose_stitching_vias(
             "coverage": found["summary"], "not_checked": found["not_checked"]}
     if not vias:
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"no cut-off area with a via point (find status {found['status']})", **base}
+    try:
+        if refused := shared_uuid_refusal_of(src):
+            return {**refused, **base}
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run gives no proposal
+        return {"status": "incomplete", "revision_token": None, "reason": f"no proposal: the board holds items that share a uuid, and the check "
+                                                                         f"of them could not run: {exc}", **base}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias})
     except checkpoint.Refused as exc:
