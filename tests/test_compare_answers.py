@@ -92,6 +92,14 @@ def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) 
     assert not (tmp_path / "work" / "new" / "__tool_list.json").exists()
 
 
+def test_a_failure_of_the_script_is_no_difference(monkeypatch) -> None:
+    def broken(_argv):
+        raise ValueError("x")
+
+    monkeypatch.setattr(compare, "_compare", broken)
+    assert compare.main([]) == 2
+
+
 def test_a_question_that_asks_nothing_is_not_answered(tmp_path: Path) -> None:
     pcb = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
     assert compare._without_largest(pcb, 0) is None
