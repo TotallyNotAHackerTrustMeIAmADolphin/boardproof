@@ -5,6 +5,7 @@ not_measured, gate, refusal reasons) never go through here."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import secrets
@@ -108,6 +109,20 @@ def _write_complete(complete: dict, project: Path) -> tuple[str | None, str | No
     except OSError:
         pass  # a file too many is kept; the one just written stands
     return str(path), None
+
+
+def keep_complete(complete: dict, project: Path) -> dict[str, Any]:
+    """The ``full_lists`` entry for a tool that shortens its own answer (issue 852): the file that holds ``complete``
+    with its sha256, or why there is none."""
+    path, error = _write_complete(complete, project)
+    if path is not None:
+        try:
+            digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except OSError as exc:
+            path, error = None, f"{type(exc).__name__}: {exc}"
+    if path is None:
+        return {"error": f"the complete lists could not be written to a file ({error}); call again with detail=true"}
+    return {"path": path, "sha256": digest, "holds": "the complete answer, every list in full"}
 
 
 def _key(node: Any) -> str:

@@ -61,7 +61,7 @@ from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictType
 
 from boardproof import board_rules, dru, rule_files, write_layer
-from boardproof import passive_distance, placement_edge
+from boardproof import drc_summary, passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -575,15 +575,17 @@ def build(mcp: MCPServer) -> list[str]:
         layer_count: int = 2,
         copper_weight_oz: float | None = None,
         config_id: str | None = None,
+        detail: bool = False,
         ctx: Context | None = None,
     ) -> dict:
         plan = (
             f"plan: one kicad-cli DRC run without zone refill on {board_size(pcb_path)}; "
             f"expected duration: not measured for this tool; {DRC_RUN_MEASURED}"
         )
-        return announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
+        result = announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
             pcb_path, severity_all, manufacturer, layer_count, copper_weight_oz, config_id,
         ))
+        return drc_summary.answer(result, project=Path(pcb_path).parent, detail=detail)
 
     def _pcb_run_drc(
         pcb_path: str,
@@ -651,6 +653,13 @@ def build(mcp: MCPServer) -> list[str]:
         settings that cannot be read make status incomplete, with `incomplete_reasons`. `excluded_count` counts the
         findings the user excluded, which are listed and marked excluded; with severity_all=false KiCad leaves
         them out and `excluded_not_listed` is the number of exclusions the project holds (null: not readable).
+
+        Length of the answer: a short result is returned whole. A longer one holds `counts` by severity and type of
+        every finding, `serious_findings` (one line per finding with its places, errors first, as many as fit),
+        `open_connections_by_net` (the number of open connections of each net) and `left_out`, what is not shown,
+        counted by type. The lists `violations` and `unconnected_items` are then not in the answer: `full_lists.path`
+        names a file outside the project that holds the complete answer, and detail=true returns it when it fits one
+        answer. `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean at least.
 
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
@@ -2545,7 +2554,8 @@ def build(mcp: MCPServer) -> list[str]:
     def compare_drc_results(baseline: dict, current: dict) -> dict:
         """Read-only: mark every finding of a pcb_run_drc result as new or existing against a baseline pcb_run_drc result, so a step's own breakage is visible.
 
-        Pass two results that pcb_run_drc returned (for example before and after one finishing step). A finding is existing
+        Pass two results that pcb_run_drc returned (for example before and after one finishing step); of a short result the
+        complete one is read from the file its full_lists names (a missing or changed file: incomplete). A finding is existing
         when the baseline has one in the same section (violations or unconnected_items) with the same type, severity,
         description and items (description and position, rounded to 0.0001 mm; uuids ignored), matched one to one;
         otherwise it is new. A finding whose fields cannot be read counts as new, never as existing. resolved lists baseline
