@@ -54,14 +54,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
 from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictType
 
 from boardproof import board_rules, dru, rule_files, write_layer
-from boardproof import drc_summary, passive_distance, placement_edge
+from boardproof import drc_summary, passive_distance, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -520,7 +519,7 @@ def announced_and_timed(ctx: Context | None, plan: str, call: Callable[[], dict]
     error = None
     if ctx is not None:
         try:
-            anyio.from_thread.run(ctx.report_progress, 0, None, plan)
+            progress.sender(ctx)(plan)
         except Exception as exc:  # noqa: BLE001 - the notification only reports
             error = f"{type(exc).__name__}: {exc}"
     result = call()
