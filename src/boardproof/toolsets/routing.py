@@ -321,6 +321,7 @@ as advisory noise, not acted on.
 
 from __future__ import annotations
 
+import copy
 import glob
 import hashlib
 import os
@@ -2850,10 +2851,7 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(reason)
         if not isinstance(check_copper, bool):
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
-        try:
-            unchanged = write_layer.load(path)  # the board before the new tracks, only read
-        except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
-            return _incomplete(f"could not load board: {exc}")
+        unchanged = copy.deepcopy(board._sexp) if check_copper else None  # the board before the new tracks
         added = 0
         skipped: list[int] = []
         errors: list[dict] = []

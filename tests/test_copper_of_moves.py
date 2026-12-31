@@ -228,3 +228,31 @@ def test_a_zone_without_fill_is_never_ok_and_is_named_where_it_reaches(pcb, corn
     write_layer.save(root, pcb)
     result = _tool("place_footprints")(str(pcb), [FREE])  # R1 to page (141, 80.5)
     assert result["status"] == "incomplete" and bool(result["zone_refill"]) == named, result
+
+
+def _resistor(ref: str, x: float, y: float, n: int) -> str:
+    pads = " ".join(f'(pad "{p}" smd rect (at {dx} 0) (size 1 1) (layers "F.Cu") (net {net} "{dict([(1, 'VCC'), (3, 'GND')])[net]}") (uuid "00000000-0000-4000-8000-{n + p:012d}"))'
+                    for p, dx, net in ((1, -1, 1), (2, 1, 3)))
+    return (f'(footprint "Test:R" (layer "F.Cu") (at {x} {y}) (uuid "00000000-0000-4000-8000-{n:012d}") '
+            f'(property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))) {pads})')
+
+
+def test_a_short_between_two_footprints_of_one_reference_is_named(pcb) -> None:
+    root = write_layer.load(pcb)
+    for text in (_resistor("R7", 141, 80, 100), _resistor("R7", 155, 80, 200)):
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+    result = _tool("place_footprints")(str(pcb), [{"reference": "R7", "x": 21.0, "y": 2.5}])  # the first onto the second, mirrored nets
+    assert result["status"] == "incomplete" and result["copper_hits"], result
+
+
+def test_a_second_part_from_the_same_library_file_is_still_checked(pcb, tmp_path) -> None:
+    """Its pads carry the uuids of the first one's: the items are matched by identity, not by the reading's keys."""
+    library = tmp_path / "part.kicad_mod"
+    write_layer.save(parse_string(
+        '(footprint "PART" (version 20241229) (generator "test") (layer "F.Cu") '
+        '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (uuid "00000000-0000-4000-8000-000000000300")))'), library)
+    place = _tool("place_footprints")
+    for ref, x in (("P1", 20.0), ("P2", 23.0)):
+        result = place(str(pcb), [{"reference": ref, "library_id": str(library), "x": x, "y": 3.0}])
+        assert result["copper_check"]["status"] == "complete" and result["status"] == "ok", result

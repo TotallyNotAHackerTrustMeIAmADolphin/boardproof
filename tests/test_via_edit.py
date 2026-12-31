@@ -255,7 +255,7 @@ def test_the_track_first_and_the_via_second_keeps_the_net_in_a_pour(poured: Path
     """The advice of the message, followed (issue 695). add_traces counts from the board origin (136, 77.5)."""
     tools = _tools()
     track = tools["add_traces"](str(poured), [{"start": [16, 16.5], "end": [15, 16.5], "width_mm": 0.25, "layer": "F.Cu", "net": "VCC"}])
-    assert track["status"] == "complete", track
+    assert track["status"] == "incomplete", track
     proposal = _propose(poured, ADD | {"at": [151, 94]})
     done = tools["confirm_track_edit"](str(poured), proposal["revision_token"])
     assert "net_differences" not in done, done

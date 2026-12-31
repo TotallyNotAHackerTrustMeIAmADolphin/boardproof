@@ -94,7 +94,7 @@ def _check(pcb, before) -> dict[str, tuple[str, list[str]]]:
 def test_place_footprints_moves_zone_at_whole_nanometres(ecc83):
     before = _raw(ecc83)
     result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 10.2, "y": 16.3}])
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
     assert set(_check(ecc83, before)) == {"C1"}
 
 
@@ -122,7 +122,7 @@ def test_filled_polygon_points_move_at_whole_nanometres(ecc83_bare):
     before = _raw(ecc83_bare)
     assert len(before["C1"][1]) == 8
     result = _tools()["place_footprints"](str(ecc83_bare), [{"reference": "C1", "x": 10.2, "y": 16.3}])
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
     _check_c1(ecc83_bare, before)
 
 
@@ -139,7 +139,7 @@ def test_arc_points_of_a_zone_outline_move_at_whole_nanometres(ecc83_bare):
     before = _raw(ecc83_bare)
     assert len(before["C1"][1]) == 4
     result = _tools()["place_footprints"](str(ecc83_bare), [{"reference": "C1", "x": 10.2, "y": 16.3}])
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
     _check_c1(ecc83_bare, before)
 
 
@@ -147,6 +147,6 @@ def test_rotating_a_footprint_turns_its_zone_about_the_anchor(ecc83):
     before = _raw(ecc83)
     assert before["C1"][0].endswith(" 90")
     result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 10.2, "y": 16.3, "rotation": 45}])
-    assert result["status"] == "ok", result
+    assert result["status"] == "incomplete", result
     assert _raw(ecc83)["C1"][0] == "131.485 106.47 45"
     _check_c1(ecc83, before, delta_deg=45 - 90)

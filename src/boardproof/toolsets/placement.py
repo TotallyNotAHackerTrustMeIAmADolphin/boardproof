@@ -641,10 +641,10 @@ _COPPER_RULE = (
     "(status incomplete).")
 
 
-def _posed_or_none(path: Path, targets: dict[str, tuple[float, float, float]], check: bool) -> Any:
+def _posed_or_none(path: Path, root: Any, targets: dict[str, tuple[float, float, float]], check: bool) -> Any:
     """The board with the proposed poses, in memory; None when it cannot be built (the copper report then says so)."""
     try:
-        return placement_anchor.posed_tree(path, targets) if check else None
+        return placement_anchor.posed_tree(path, targets, root) if check else None
     except Exception:  # noqa: BLE001
         return None
 
@@ -1073,8 +1073,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         if not isinstance(show_hidden, bool):
             return {"status": "error", "reason": f"show_hidden must be a boolean, got {show_hidden!r}"}
-        if not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r for r in refs):
-            return {"status": "error", "code": "invalid_argument", "reason": "refs must be a non-empty list of reference strings"}
+        if not isinstance(refs, list) or not all(isinstance(r, str) and r for r in refs):
+            return {"status": "error", "code": "invalid_argument", "reason": "refs must be a list of reference strings"}
         path = Path(pcb_path)
         if not path.exists():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
@@ -1433,7 +1433,7 @@ def build(mcp: MCPServer) -> list[str]:
         if placement_anchor.collisions(new_boxes, parts, path):
             return {**frame, "status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
-        posed = _posed_or_none(path, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in proposed.items()}, check_copper)
+        posed = _posed_or_none(path, root, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in proposed.items()}, check_copper)
         copper = decoupling_copper.of_change(path, root, posed, set(proposed), check=check_copper, detail=detail)
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
@@ -1647,7 +1647,7 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
-        copper = decoupling_copper.of_change(path, root, _posed_or_none(path, {r: delta[r] for r in proposed}, check_copper),
+        copper = decoupling_copper.of_change(path, root, _posed_or_none(path, root, {r: delta[r] for r in proposed}, check_copper),
                                              set(proposed), check=check_copper, detail=detail)
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
@@ -1756,9 +1756,10 @@ def build(mcp: MCPServer) -> list[str]:
                 _PENDING_PLACEMENTS[revision_token] = entry  # nothing was written: the token stays valid
                 return locked
             return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **fields}
+        after_root = _raw_or_none(path)  # one read of the written file for both reports
         collision = placement_anchor.collision_fields(
-            placement_anchor.collision_report(root, _raw_or_none(path), set(proposed), path), detail)
-        copper = decoupling_copper.of_change(path, root, _raw_or_none(path) if check_copper else None, set(proposed),
+            placement_anchor.collision_report(root, after_root, set(proposed), path), detail)
+        copper = decoupling_copper.of_change(path, root, after_root, set(proposed),
                                              check=check_copper, detail=detail)
         return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
                 "applied": list(proposed.keys()), **collision, "drc_before": drc_before,

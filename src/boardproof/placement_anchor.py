@@ -19,6 +19,7 @@ unless every other node is unchanged and every changed footprint holds exactly t
 
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 from collections import Counter
 from dataclasses import astuple, dataclass, replace
@@ -979,10 +980,11 @@ def _set_pose(part: Part, pose: tuple[float, float, float]) -> None:
         write_layer.set_number(at, 2, _wrap(angle))
 
 
-def posed_tree(path: Path, targets: dict[str, tuple[float, float, float]]) -> Any:
+def posed_tree(path: Path, targets: dict[str, tuple[float, float, float]], tree: Any = None) -> Any:
     """The tree of ``path`` with each footprint of ``targets`` at its pose, in memory only, to measure a proposal.
-    Nothing is written; ``write_poses`` writes and proves a pose."""
-    root = write_layer.load(path)
+    Nothing is written; ``write_poses`` writes and proves a pose. ``tree``: the file as already read, which is copied
+    and not changed."""
+    root = write_layer.load(path) if tree is None else deepcopy(tree)
     for part in read_parts(root, unmeasured=[]):
         if part.reference in targets:
             _set_pose(part, targets[part.reference])
