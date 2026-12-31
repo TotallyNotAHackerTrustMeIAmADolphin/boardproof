@@ -209,7 +209,6 @@ def _run(path: Path, items: Any, root_sch: str | None, dry_run: Any) -> dict[str
 
 
 def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dry_run: bool) -> dict[str, Any]:
-    originals: dict[Path, SExp] = {}
     staged: dict[Path, SExp] = {}
     expected: dict[Path, tuple[float, float]] = {}
     listed: list[dict] = []
@@ -232,7 +231,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dr
         _staged_check(original, new, new_text, new_page, who)
         fit = fit_report(new, new_page, old_page, who)
         changed = old_text != new_text
-        originals[file], staged[file] = original, new
+        staged[file] = new
         if changed:
             expected[file] = new_page
         listed.append({"sheet": who, "action": "changed" if changed else "unchanged", "paper_from": old_text, "paper_to": new_text,
@@ -275,6 +274,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dr
     if dry_run:
         return result
     write_layer.check_not_read_only(*map(tree.named, edited))  # all sheets before the first write
+    original_bytes = {file: file.read_bytes() for file in edited}
     written: list[Path] = []
     try:
         for file in edited:
@@ -282,14 +282,10 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dr
             written.append(file)
         for file in edited:
             if write_layer.serialise(write_layer.load(file), compact=True) != write_layer.serialise(staged[file], compact=True):
-                raise SheetAuthoringError("write_not_verified", f"check reload_equals_serialised: {tree.rel(file)} does not read back as the edited tree; the sheets written so far were restored",
+                raise SheetAuthoringError("write_not_verified", f"check reload_equals_serialised: {tree.rel(file)} does not read back as the edited tree; the sheets written so far are being put back",
                                           check="reload_equals_serialised")
-    except BaseException:
-        for file in written:  # one write failed: no sheet may keep a change the call did not finish
-            try:
-                write_layer.save(originals[file], file)
-            except Exception:  # noqa: BLE001 - the original failure is the one to report
-                pass
+    except BaseException as failure:
+        sheet_authoring.put_back(original_bytes, written, failure)  # no sheet may keep a change the call did not finish
         raise
     result["written"] = True
     return result
