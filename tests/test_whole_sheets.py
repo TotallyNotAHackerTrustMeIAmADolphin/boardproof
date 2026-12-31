@@ -296,12 +296,19 @@ def test_every_import_of_kicad_tools_is_judged():
 
 def test_of_the_librarys_runner_only_the_lookup_is_touched():
     """Issue 875: ``kicad_cli`` imports ``kicad_tools.cli.runner`` to give it its own lookup. It is the one module that
-    imports it, under the one name, nothing takes that name from it, and only the lookup is used through it."""
+    imports it, under the one name, nothing takes that name from it, the module is never handed on, and only the lookup is
+    used through it. The scan does not defend against evasion: names built from strings, getattr on a computed string,
+    exec, dunder or frame access."""
     package = Path(kicad_cli.__file__).parent
     imports: list[tuple] = []
     used: set[str] = set()
+    handed_on: list[tuple] = []
     for path in package.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+        bases = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}
+        handed_on += [(path.name, n.lineno) for n in nodes if id(n) not in bases
+                      and "kicad_tools_runner" in (getattr(n, "id", None), getattr(n, "attr", None))]
+        for node in nodes:
             if isinstance(node, ast.ImportFrom):
                 imports += [(path.name, node.module, a.name, a.asname) for a in node.names
                             if a.name in ("runner", "kicad_tools_runner") or (node.module or "").endswith("cli.runner")]
@@ -312,6 +319,7 @@ def test_of_the_librarys_runner_only_the_lookup_is_touched():
                 if owner in ("kicad_tools_runner", "runner") and (owner == "kicad_tools_runner" or path.name == "kicad_cli.py"):
                     used.add(node.attr)
     assert imports == [("kicad_cli.py", "kicad_tools.cli", "runner", "kicad_tools_runner")]
+    assert handed_on == []
     assert used == {"KiCadCLILookup", "KICAD_CLI_FOUND", "KICAD_CLI_NOT_FOUND", "locate_kicad_cli"}
 
 
