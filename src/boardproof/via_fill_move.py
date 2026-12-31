@@ -36,7 +36,7 @@ from boardproof import testpoint_placement as tpp
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
 from boardproof.pad_stitching_vias import _via_item
-from boardproof.stitching_vias import _measure, shared_uuid_refusal_of
+from boardproof.stitching_vias import _measure, shared_uuid_trial
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -56,8 +56,9 @@ MOVE_SENTENCE = (
     "zone clearance plus 0.25 mm from all foreign copper, measured on that raster (about one cell). It also keeps "
     "the board's clearances, the hole to hole distance to every hole, the board edge (where the outline is understood) and every rule area that forbids "
     "something, to the board as it is and to the other proposed moves (their old places stay taken, so any of them may "
-    "be left out); the confirm's DRC run is the check of all of it. A board with items that share a uuid and a DRC error "
-    "naming one gives no proposal. A via a track ends on (an end within the via radius), or "
+    "be left out); the confirm's DRC run is the check of all of it. On a board where items share a uuid the propose tries the "
+    "confirm on a scratch copy (with the unlocked vias, so another move_locked choice can still differ) and gives no "
+    "proposal when it does not succeed. A via a track ends on (an end within the via radius), or "
     "with no such point, is listed in no_point with the reason. Locked vias are moved only when the confirm names them "
     "in move_locked."
 )
@@ -210,12 +211,9 @@ def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None =
     if not plan["moves"]:
         status = "incomplete" if plan["incomplete"] or plan["unreadable"] else "nothing_to_do"
         return {"status": status, "revision_token": None, "reason": "no via outside its fill with a legal point", **plan}
-    try:
-        if refused := shared_uuid_refusal_of(src):
-            return {**refused, **plan}
-    except Exception as exc:  # noqa: BLE001 - a check that cannot run gives no proposal
-        return {"status": "incomplete", "revision_token": None, "reason": f"no proposal: the board holds items that share a uuid, and the check "
-                                                                         f"of them could not run: {exc}", **plan}
+    tried = [m for m in plan["moves"] if not m["locked"]] or plan["moves"]  # what a confirm without move_locked moves
+    if refused := shared_uuid_trial(src, lambda tmp: _write(src, tried, tmp, None, None), _verify):
+        return {**refused, **plan}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "moves": plan["moves"]})
     except checkpoint.Refused as exc:
@@ -235,7 +233,7 @@ def _write(src: Path, moves: list[dict], tmp: Path, fill: Any, drc: Any) -> dict
     for m in moves:
         node = vias.get(m["uuid"])
         if node is None or list(node_xy(node, "at")) != m["at"]:
-            raise checkpoint.Failed("error", f"via {m['uuid']} is not where the proposal found it: nothing was written")
+            raise checkpoint.Failed("error", f"via {m['uuid']} is not where the proposal found it, or another item has its uuid: nothing was written")
         at = node.find("at")
         write_layer.set_number(at, 0, m["to"][0])
         write_layer.set_number(at, 1, m["to"][1])

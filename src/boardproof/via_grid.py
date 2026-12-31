@@ -36,7 +36,7 @@ from boardproof import board_rules, checkpoint, drc_compare, dru, pour_step, rul
 from boardproof import pad_stitching_vias as psv
 from boardproof import testpoint_placement as tpp
 from boardproof import zone_outline_edit as zo
-from boardproof.stitching_vias import shared_uuid_refusal
+from boardproof.stitching_vias import shared_uuid_trial
 
 _Refusal = zo._Refusal
 
@@ -413,9 +413,7 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
     before = checkpoint._design_hash(src)
     try:
         with tempfile.TemporaryDirectory(prefix="via_grid_") as tmp:
-            pcb = psv._refilled(src, Path(tmp) / "copy", fill)
-            plan, notes = _plan(pcb, grids, fill)
-            shared = shared_uuid_refusal(pcb) if any(g["vias"] for g in plan) else None
+            plan, notes = _plan(psv._refilled(src, Path(tmp) / "copy", fill), grids, fill)
     except _Refusal as exc:
         return {"status": "refused", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - what cannot be read or refilled gives no proposal
@@ -427,12 +425,13 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
             "reasons": {k: REASONS[k] for k in left}, "not_measured": list(dict.fromkeys([*notes, *(u for g in plan for u in g["unsure"])]))}
     if not vias:
         return {"status": "incomplete", "revision_token": None, "reason": "no grid point can have a via: see left_out and reasons", **base}
-    if shared:
-        return {**shared, **base}
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
+    entry = {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left}
+    if refused := shared_uuid_trial(src, lambda tmp: psv._write(src, entry, tmp, fill, None), psv._verify):
+        return {**refused, **base}
     try:
-        token = psv._PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left})
+        token = psv._PENDING.issue(src, entry)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),

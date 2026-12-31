@@ -373,6 +373,7 @@
 "_logical_lines" = { computed = 1 }
 
 ["stitching_vias.py"]
+"_shared_uuids" = { iter_all = 1 }
 "_verify" = { uuid = 2 }
 
 ["symbol_libs.py"]

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -95,7 +96,7 @@ def test_a_proposal_says_that_a_shared_uuid_would_refuse_its_confirm(tmp_path: P
     before = pcb.read_bytes()
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
     assert SHARED in found["reason"] and "uuid of its own" in found["reason"], found
-    assert {i["uuid"] for f in found["shared_uuid_findings"] for i in f["items"]} == {SHARED}, found
+    assert found["shared_uuids"] == [SHARED] and "DRC finding(s) on a uuid" in found["reason"], found
     assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
 
 
@@ -168,7 +169,7 @@ def test_a_shared_uuid_check_that_cannot_run_gives_no_proposal(tmp_path: Path, p
     monkeypatch.setattr(kicad_cli, "run_drc", broken)
     _pcb, found = propose(tmp_path, CLOSE)
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
-    assert "could not run: no DRC today" in found["reason"], found
+    assert "no DRC today" in found["reason"], found
 
 
 def test_a_changed_file_outside_the_project_is_named(tmp_path: Path) -> None:
@@ -184,3 +185,27 @@ def test_a_changed_file_outside_the_project_is_named(tmp_path: Path) -> None:
     drift(outside)
     reason = pending.claim(token, project / "b.kicad_pcb", drift_reason="the board changed since X")[1]["reason"]
     assert reason == f"{outside.resolve()} changed since X", reason
+
+
+def test_a_shared_uuid_finding_that_the_move_itself_removes_is_no_refusal(tmp_path: Path) -> None:
+    close = (_track(1, 147, 77.8, 149, 77.8), _track(1, 138, 96, 141, 96))  # one uuid; the first is too close to the via
+    pcb = island_board(tmp_path, ring=None, extra=(_via(1, 148, 78.3), *close))
+    before = {f: f.read_bytes() for f in pcb.parent.rglob("*") if f.is_file()}
+    found = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
+    assert found["status"] == "proposed", found
+    assert {f: f.read_bytes() for f in pcb.parent.rglob("*") if f.is_file()} == before and not (tmp_path / "out").exists()
+    done = vm.confirm_via_fill_moves(pcb, found["revision_token"])
+    assert done["status"] == "moved", done
+
+
+def test_two_vias_with_one_uuid_are_not_proposed_and_the_trial_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = island_board(tmp_path, ring=None, extra=(_via(1, 148, 78.3), _via(1, 152, 78.3)))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    before = {f: f.read_bytes() for f in pcb.parent.rglob("*") if f.is_file()}
+    found = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert "has its uuid" in found["reason"] and found["shared_uuids"], found
+    assert not list(scratch.glob("shared_uuid_*")) and not (tmp_path / "out").exists()
+    assert {f: f.read_bytes() for f in pcb.parent.rglob("*") if f.is_file()} == before

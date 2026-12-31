@@ -538,7 +538,7 @@ def test_a_loss_of_fill_is_not_made_up_for_by_a_zone_with_the_same_uuid(tmp_path
 
 @pytest.mark.parametrize(("net", "status"), [("GND", "error"), ("VCC", "stitched")])
 def test_zones_that_cannot_be_told_apart_are_refused_on_a_stitched_net_only(tmp_path: Path, net: str, status: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(psv, "shared_uuid_refusal", lambda *_a: None)  # the confirm's DRC is a fake; KiCad's names the twins (issue 901)
+    monkeypatch.setattr(psv, "shared_uuid_trial", lambda *_a: None)  # the confirm's DRC is a fake; KiCad's names the twins (issue 901)
     box = (138, 92, 142, 96)
     twins = [pour(net, "B.Cu", box).replace("(clearance 0.3)", f"(clearance {c})").replace(uid(f"zone{net}B.Cu"), uid("twins")).replace("(hatch", "(priority 1) (hatch")
              for c in (0.3, 0.8)]
