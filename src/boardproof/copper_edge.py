@@ -293,6 +293,7 @@ _OVERHANG = 0.2  # ink past the advances of a line (measured 0.124), with a marg
 _PITCH = 1.62  # from line to line at line_spacing 1 (measured 1.61)
 # how far ink reaches above or below the anchor line, markup included, whichever way the text is turned over
 _CENTRED, _JUSTIFIED = 0.93, 1.52  # measured 0.889 and 1.474
+_BOX_SPILL = 0.35  # how far a line may reach past the text box it fits (markup measured 0.3 past the anchor line)
 
 
 def _check_words(words: str) -> None:
@@ -362,7 +363,7 @@ def _text_area(node: Any, ref: str | None, place: Any) -> Any:
 
 
 def _box_area(node: Any, ref: str | None, place: Any) -> Any:
-    """A text box and whatever its wrapped text can reach past it: KiCad draws text that does not fit the box."""
+    """A text box and whatever its lines can reach above or below it. A box whose text KiCad may wrap raises."""
     words = _words(node).replace("${REFERENCE}", ref) if ref else _words(node)
     if "knockout" in _strings(node, "layer")[1:]:
         raise ValueError("a knockout text is not measured")
@@ -387,19 +388,13 @@ def _box_area(node: Any, ref: str | None, place: Any) -> Any:
     margins = [raw_geometry.num(v, "margins") for v in m.values] if (m := _child(node, "margins")) is not None else [0.0] * 4
     width -= margins[0] + margins[2]
     height -= margins[1] + margins[3]
-    lines, widest = 0, 0.0
-    for paragraph in words.split("\n"):
-        line = ""
-        lines += 1
-        for word in paragraph.split(" "):
-            joined = f"{line} {word}" if line else word
-            if line and _advance(joined, size) > width:
-                lines, joined = lines + 1, word
-            line = joined
-            widest = max(widest, _advance(line, size))
-    tall = ((lines - 1) * _PITCH * spacing + 2 * _CENTRED) * size
-    over = max(0.0, widest + _OVERHANG * size + thick - width, tall + thick - height)
-    return area.buffer(over + half + thick / 2, join_style="mitre") if over + half else area
+    paragraphs = words.split("\n")
+    # where KiCad wraps is not proven (spaces, markup, the stroke), so a box whose text might wrap is not read
+    if max(_advance(line, size) for line in paragraphs) + _OVERHANG * size + 2 * thick > width:
+        raise ValueError("a text box whose text may wrap is not measured")
+    tall = ((len(paragraphs) - 1) * _PITCH * spacing + 2 * _CENTRED) * size
+    over = max(_BOX_SPILL * size, tall + thick - height)  # an overbar or a descender passes the box even where the text fits
+    return area.buffer(over + half + thick / 2, join_style="mitre")
 
 
 def read_drawings(root: Any) -> tuple[list[dict], list[dict]]:

@@ -259,12 +259,30 @@ def test_a_text_of_a_turned_footprint_is_placed_by_the_footprint(tmp_path):
     assert cd.uid("turned") in _kicad_items(pcb)
 
 
-def test_text_that_overflows_its_text_box_is_measured(tmp_path):
-    box = (f'(gr_text_box "WWWWWWWWWW" (start 158 84) (end 160 86) (margins 0.1 0.1 0.1 0.1) (layer "F.Cu")'
-           f' (uuid "{cd.uid("overflow")}") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border no))')
-    pcb = _with(tmp_path, "overflow", [box])
-    assert cd.uid("overflow") in _kicad_items(pcb)
-    assert [u["item"] for u in copper_edge.find_copper_outside_edge(pcb)["not_decided"]] == [cd.uid("overflow")]
+def _text_box(words, width, height, thickness=0.15, x=148, y=85):
+    node = parse_string(f'(gr_text_box "" (start {x} {y}) (end {x + width} {y + height}) (margins 0.1 0.1 0.1 0.1) (layer "F.Cu")'
+                        f' (uuid "{cd.uid("tb")}") (effects (font (size 1 1) (thickness {thickness})) (justify left top)) (border no))')
+    node.children[0] = write_layer.string(words)
+    return node
+
+
+@pytest.mark.parametrize(("words", "width", "thickness"), [
+    ("WWWWWWWWWW", 2, 0.15), (" " * 30 + "W", 4, 0.15), ("a" + " " * 30 + "b", 4, 0.15),
+    ("~{aaaa bbbb cccc dddd eeee}", 4, 0.15), ("00 00 00 00 00 00 00 00", 4.9, 0.6), ("00 00 00 00 00 00 00 00", 5.09, 0.6),
+])
+def test_a_text_box_that_may_wrap_is_unread(words, width, thickness):
+    items, unread = copper_edge.read_drawings(SExp.list("kicad_pcb", _text_box(words, width, 1, thickness)))
+    assert items == [] and "may wrap" in unread[0]["reason"], (items, unread)
+
+
+def test_lines_that_overflow_the_height_of_a_text_box_are_measured(tmp_path):
+    pcb = _board(tmp_path, "tall", [])
+    root = write_layer.load(pcb)
+    root.append(_text_box("W\nW\nW\nW", 3, 1, x=150, y=94))  # the outline ends at y = 97.5
+    write_layer.save(root, pcb)
+    plotted = kicad_cli.export_gerber_layers(pcb, tmp_path / "plot", ("F.Cu",), [])["F.Cu"]
+    assert gerber_openings.parse(plotted.read_text(encoding="utf-8")).bounds[3] > 97.5  # KiCad's DRC judges the box only
+    assert [u["item"] for u in copper_edge.find_copper_outside_edge(pcb)["not_decided"]] == [cd.uid("tb")]
 
 
 UNREAD = {
