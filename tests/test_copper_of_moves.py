@@ -302,9 +302,10 @@ def test_a_pair_of_two_new_tracks_is_counted_once(pcb) -> None:
 def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
     monkeypatch.setattr(decoupling_copper, "ROW_CAP", 1)
     specs = [{"start": [2, 2], "end": [6, 2], "net": "GND"}, {"start": [4, 1], "end": [4, 3], "net": "VCC"}]
+    start = shutil.copy(pcb, pcb.with_suffix(".start"))
     cut = _tool("add_traces")(str(pcb), specs)
     assert sum(map(len, cut["copper_hits"].values())) == 1 and cut["copper_rows_cut"]["copper_hits"] == 2, cut
-    pcb.write_bytes(FIXTURES.joinpath("simple_led.kicad_pcb").read_bytes())
+    shutil.copy(start, pcb)  # the board the first call saw
     full = _tool("add_traces")(str(pcb), specs, detail=True)
     assert sum(map(len, full["copper_hits"].values())) == 2 and "copper_rows_cut" not in full, full
     assert full["copper_check"]["skip_with"] == "check_copper=false", full
