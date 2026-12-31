@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_lock, own_warnings, write_layer
+from boardproof import checkpoint, copy_measure, kicad_lock, own_warnings, write_layer
 
 PROTOCOL_FILE = Path(__file__).with_name("autonomy_protocol.json")
 # The committed, sanitised history of the batches already measured (protocols 2 onward), written
@@ -788,6 +788,7 @@ def run_rung(
             if kicad_lock.is_lock_name(n) or (Path(directory) / n).resolve() == runs_resolved
         ]
 
+    copy_measure.measure(board.parent, _ignore)  # issue 906: no special file, no link out of the project
     shutil.copytree(board.parent, frozen_dir, ignore=_ignore)
     frozen_files = _tree_hashes(frozen_dir)
     watched = {p.name: p for p in [board, *rule_files]}
