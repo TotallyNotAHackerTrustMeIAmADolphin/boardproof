@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, owner_report, own_warnings, raw_geometry, rule_files, rule_loosening,
+    copy_measure, drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, output_detail, owner_report, own_warnings, raw_geometry, rule_files, rule_loosening,
     schematic_parity, whole_sheets, write_layer,
 )
 from boardproof.drc_limits import truncated_codes as _truncated_codes
@@ -48,8 +48,15 @@ _Drc = Callable[..., dict]
 # --- the graded copy ---------------------------------------------------------
 
 
-def _directory_size(root: Path) -> int:
-    return sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
+def _left_out(directory: str, names: list[str]) -> list[str]:
+    """What no copy of a project takes."""
+    return [n for n in names if n in _SKIP_DIRS or n.endswith("-backups") or kicad_lock.is_lock_name(n)]
+
+
+def _directory_size(root: Path, ignore: copy_measure.Ignore = _left_out, max_bytes: int | None = None, purpose: str = "",
+                    named: str | None = None) -> int:
+    """``copy_measure.measure`` of a project folder: the bytes a copy of it reads, or ``CopyRefused``."""
+    return copy_measure.measure(root, ignore, max_bytes, purpose=purpose, named=named)
 
 
 def _copy_project(pcb_path: Path, dest: Path) -> Path:
@@ -57,15 +64,14 @@ def _copy_project(pcb_path: Path, dest: Path) -> Path:
     tables) so ``kicad-cli`` sees what it would see in place, and the original is
     never touched. Other boards in the same directory are left out."""
     source = pcb_path.parent
-    if _directory_size(source) > _MAX_COPY_BYTES:
-        raise ValueError(f"project directory {source} is too large to copy for grading")
 
     def _ignore(directory: str, names: list[str]) -> list[str]:
-        skipped = [n for n in names if n in _SKIP_DIRS or n.endswith("-backups") or kicad_lock.is_lock_name(n)]
+        skipped = _left_out(directory, names)
         if Path(directory) == source:
             skipped += [n for n in names if n.endswith(".kicad_pcb") and n != pcb_path.name]
         return skipped
 
+    _directory_size(source, _ignore, _MAX_COPY_BYTES, " for grading", named=pcb_path.name)
     shutil.copytree(source, dest, ignore=_ignore, dirs_exist_ok=True)
     return dest / pcb_path.name
 

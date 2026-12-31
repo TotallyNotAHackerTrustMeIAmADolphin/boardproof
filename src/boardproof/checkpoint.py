@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import gate_state, kicad_lock, write_layer
+from boardproof import copy_measure, gate_state, kicad_lock, write_layer
 
 if not hasattr(gate_state.GateState, "_fingerprint"):  # the gate field's hashing is reused, not copied
     raise ImportError("checkpoint reuses boardproof.gate_state.GateState._fingerprint, which no longer exists")
@@ -548,6 +548,7 @@ _NAMED: set[str] = set()
 # (project folder, numbered default given out) -> the plain default name, for ``copy_project``
 _PLAIN: dict[tuple[str, str], str] = {}
 _NAMED_LOCK = threading.Lock()
+_MAX_COPY_BYTES = 512 * 1024 * 1024  # for a copy whose caller names no limit
 
 
 def _is_free(folder: Path) -> bool:
@@ -704,18 +705,19 @@ def copy_project(
     outputs: Iterable[str] = (),
     skip_suffixes: Iterable[str] = (),
     max_bytes: int | None = None,
+    leave_outside_folders: bool = False,
 ) -> Path:
     """Copy the board's project directory to ``dest`` (which must not exist) and return the
     copied board. Left out: VCS, cache and virtualenv directories, ``*-backups``, the other
     boards in the project directory, the top-level ``outputs`` (earlier tool revisions kept
-    inside the project) and any file ending in one of ``skip_suffixes``. A project larger than
-    ``max_bytes`` is refused with ``ValueError`` before anything is copied."""
+    inside the project) and any file ending in one of ``skip_suffixes``. A copy that would read more than
+    ``max_bytes`` (else ``_MAX_COPY_BYTES``), or that meets a link out of the project or a special file, is refused
+    with ``ValueError`` before anything is copied (``copy_measure``). With ``leave_outside_folders`` a folder link out
+    of the project is left out instead, for a tool that names the linked folders it does not look into."""
     from boardproof import verify_board
 
     src_pcb = Path(src_pcb)
     source = src_pcb.parent
-    if max_bytes is not None and verify_board._directory_size(source) > max_bytes:
-        raise ValueError(f"project directory {source} is too large to copy")
     outputs = set(outputs)
     # a numbered default this process gave out also leaves out the plain ``<project>_<tag>``
     outputs |= {_PLAIN[key] for name in outputs if (key := (_norm(source), name)) in _PLAIN}
@@ -732,7 +734,9 @@ def copy_project(
             skipped += [n for n in names if n.endswith(".kicad_pcb") and n != src_pcb.name]
         return skipped
 
-    shutil.copytree(source, dest, ignore=_ignore)
+    ignore = copy_measure.without_outside_folders(source, _ignore) if leave_outside_folders else _ignore
+    verify_board._directory_size(source, ignore, _MAX_COPY_BYTES if max_bytes is None else max_bytes, named=src_pcb.name)
+    shutil.copytree(source, dest, ignore=ignore)
     make_tree_writable(dest)
     sink = _COPY_SINK.get()
     if sink is not None and sink[0] == _norm(dest):

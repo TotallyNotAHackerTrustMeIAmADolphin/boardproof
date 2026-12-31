@@ -310,6 +310,7 @@ def find_kicad_routing_tools_python() -> Path:
 # bootstraps sys.path from its own location, so the probe reproduces that
 # layout rather than importing anything from the checkout into our process.
 _PROBE_SCRIPT = r"""
+import sys; sys.path[:] = [p for p in sys.path if p]  # -c puts the start folder first (issue 906)
 import json, sys
 checkout = sys.argv[1]
 sys.path.insert(0, checkout + "/rust_router")
@@ -1450,6 +1451,7 @@ KRT_PARSE_GAP = "KRT_PARSE_GAP"
 
 # Runs inside the KRT interpreter (same sys.path layout as route.py), never this process.
 _PARSE_PADS_SCRIPT = r"""
+import sys; sys.path[:] = [p for p in sys.path if p]  # -c puts the start folder first (issue 906)
 import json, sys
 checkout, pcb = sys.argv[1], sys.argv[2]
 sys.path.insert(0, checkout + "/rust_router")

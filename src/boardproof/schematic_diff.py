@@ -37,7 +37,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import field_check, sheet_authoring, sheet_editing, sheet_tree, whole_sheets
+from boardproof import field_check, programs, sheet_authoring, sheet_editing, sheet_tree, whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 DEFAULT_LIMIT = 200
@@ -234,25 +234,19 @@ class _GitError(Exception):
     pass
 
 
-_REDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
-                "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS")
-
-
 def _git_env() -> dict[str, str]:
-    """The environment git runs in: the caller's, minus every variable that redirects git to another repository or object
-    store or injects configuration, with the system and the user's global configuration cut off (the same approach as
+    """``programs.git_env`` with the system and the user's global configuration cut off too (the same approach as
     tests/_hermetic_git.py). A repository owned by another user is then refused by git's own safe.directory check and
     reported as a state that does not load."""
-    env = {k: v for k, v in os.environ.items() if k not in _REDIRECTING and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
-    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_COUNT="0")
+    env = programs.git_env()
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     return env
 
 
 def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     env = _git_env()
     try:
-        done = subprocess.run(["git", "-C", str(cwd), *args], input=stdin, capture_output=True, timeout=GIT_TIMEOUT_S, check=False, env=env)
+        done = subprocess.run(programs.git_argv(cwd, *args), input=stdin, capture_output=True, timeout=GIT_TIMEOUT_S, check=False, env=env)
     except FileNotFoundError as exc:
         raise _GitError("git is not installed or not on PATH") from exc
     except (OSError, subprocess.SubprocessError) as exc:

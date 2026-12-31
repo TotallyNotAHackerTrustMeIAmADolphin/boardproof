@@ -770,7 +770,7 @@ note = "Issue 763: moves the downloaded temporary .part file to its name in the 
 file = "reduced_tables.py"
 function = "_copy_settings"
 kind = "shutil.copytree"
-code = '''shutil.copytree(config, folder, copy_function=shutil.copyfile, ignore=lambda parent, names: [name for name in names if os.path.join(parent, name) in left_out or name.endswith(('.bak', '.lck'))])'''
+code = '''shutil.copytree(config, folder, copy_function=shutil.copyfile, ignore=ignore)'''
 note = "Issue 651: copies the user's KiCad configuration folder INTO a new folder under the system temp directory for one kicad-cli run; the user's folder is only read."
 
 [[commit]]
@@ -917,7 +917,7 @@ note = "Issue 482: copies the part's 3D model file (.step/.stp/.wrl, not a KiCad
 file = "checkpoint.py"
 function = "copy_project"
 kind = "shutil.copytree"
-code = '''shutil.copytree(source, dest, ignore=_ignore)'''
+code = '''shutil.copytree(source, dest, ignore=ignore)'''
 note = "The shared checkpoint helper (build ticket 22): copies the source project INTO the new revision's temporary sibling directory (dest must not exist); the source is only read. Replaces the _copy_project copies in board_outline, board_rules, input_prep and schematic_import."
 
 [[commit]]
@@ -4577,3 +4577,19 @@ function = "test_a_net_class_in_the_board_file_leaves_every_change_open"
 kind = "write_unchecked"
 code = '''write_unchecked(root, pcb)'''
 note = "Issue 896: an old board's (net_class) node in a KiCad 10 format board, which kicad-cli pcb upgrade crashes on; the tool only reads the node."
+
+[[test_kicad_write]]
+file = "test_untrusted_project_folder.py"
+function = "_project"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 906: 100 bytes under tmp_path named like a board; only its size and name matter to the copy under test, it is never parsed as KiCad does."
+
+[[test_kicad_write]]
+file = "test_untrusted_project_folder.py"
+function = "_repo_that_names_a_command"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 906: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) and a library table, committed so that git has a blob to lose."
