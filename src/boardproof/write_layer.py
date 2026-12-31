@@ -81,7 +81,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack, contextmanager, suppress
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -1300,6 +1300,105 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         temp.unlink(missing_ok=True)
         raise
     return _commit(temp, path, lambda: None, verify)
+
+
+# --------------------------------------------------------------------------- what a call writes over (issue 866)
+
+# Beside the files, and left out of revision copies and gate digests like every ``*-backups`` folder.
+COPIES_DIR = "boardproof-backups"
+
+
+def keep_copies(paths: Iterable[str | Path]) -> tuple[dict[Path, bytes | None], dict[Path, Path]]:
+    """Before the first write of a call: read every file of ``paths`` it is about to write over (so ``read_guard`` judges
+    it from here) and copy it into a new folder of ``COPIES_DIR`` beside it. Returns the bytes read (None: there is no
+    file) and, for each file that was there, its copy. When a copy cannot be made the copies made so far are removed and
+    ``WriteLayerError("backup_failed")`` is raised: the caller has written nothing yet."""
+    originals: dict[Path, bytes | None] = {}
+    copies: dict[Path, Path] = {}
+    token = uuid.uuid4().hex[:12]
+    path = Path()
+    try:
+        for path in map(Path, paths):
+            if not os.path.isfile(path):
+                originals[path] = None
+                continue
+            data = originals[path] = path.read_bytes()
+            folder = path.parent / COPIES_DIR / token
+            folder.mkdir(parents=True, exist_ok=True)
+            copy = copies[path] = folder / path.name
+            reserve_temp(copy, path)  # no more open than the file itself
+            with open(copy, "wb") as fh:
+                fh.write(data)
+                to_disk(fh)
+            same_bytes(copy, data)
+    except (OSError, WriteLayerError) as exc:
+        drop_copies(copies)
+        raise WriteLayerError("backup_failed", f"the copy of {path.name} that is kept before it is written over could not be "
+                              f"made ({exc}), so nothing was written", file=str(path)) from exc
+    return originals, copies
+
+
+def drop_copies(copies: dict[Path, Path]) -> None:
+    """Remove copies of ``keep_copies`` that nothing needs: the files hold what was there. A folder that is not empty stays."""
+    for copy in copies.values():
+        with suppress(OSError):
+            copy.unlink(missing_ok=True)
+        for folder in (copy.parent, copy.parent.parent):
+            with suppress(OSError):
+                folder.rmdir()
+
+
+def replaced_note(copies: dict[Path, Path]) -> dict[str, Any]:
+    """The answer key for files that a call wrote over: their names and where each old content is."""
+    return {"files": [p.name for p in copies], "old_content": {p.name: str(c) for p, c in copies.items()},
+            "note": "these files existed and were written over; old_content holds each as it was (delete the copies when "
+                    "they are not wanted)"}
+
+
+def put_in_place(path: str | Path, write: Callable[[Path], Any], *, expect: bytes | None) -> None:
+    """For a file that a generator or another program makes: ``write(temporary sibling of path)``, then move it onto
+    ``path``, only if ``path`` still holds ``expect`` (None: still is not there). Else ``FileChangedError``."""
+    path = Path(path)
+    check_writable(path)
+    _check_replaceable(path)
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
+    try:
+        reserve_temp(temp, path)
+        write(temp)
+        with open(temp, "ab") as fh:
+            to_disk(fh)
+
+        def unchanged(_temp: Path) -> None:
+            if (path.read_bytes() if os.path.lexists(path) else None) != expect:
+                raise FileChangedError(path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    _commit(temp, path, lambda: None, unchanged)
+
+
+def restore(data: bytes | None, path: str | Path) -> None:
+    """Give ``path`` back what the running call found there: ``data``, byte for byte, or nothing (None: the call made the
+    file, so it is removed). Refused as any write when the file is linked, locked, read-only or was changed by another
+    writer since the call wrote it. Only ``sheet_authoring.put_back`` calls this (tests/test_lost_work.py): ``data`` is
+    what the same call read, never new or hand-made text (hard rule 1)."""
+    path = Path(path)
+    check_writable(path)
+    _check_replaceable(path)
+    if data is None:
+        check_unchanged(path)
+        path.unlink(missing_ok=True)
+        return
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
+    try:
+        reserve_temp(temp, path)
+        with open(temp, "wb") as fh:
+            fh.write(data)
+            to_disk(fh)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    _commit(temp, path, lambda: None, lambda t: same_bytes(t, data))
 
 
 def save_pcb(board: Any, path: str | Path, *, verify: Callable[[Path], None] | None = None) -> Path:
