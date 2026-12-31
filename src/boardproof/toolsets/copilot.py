@@ -762,7 +762,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_propose_moves,
             "copilot_propose_moves",
-            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); an unknown key is refused by name. A reference that several live footprints carry is refused (ambiguous_reference, which lists them).",
+            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); they are page coordinates, the at_page_mm of a state row, never its at_local_mm; an unknown key is refused by name. A reference that several live footprints carry is refused (ambiguous_reference, which lists them).",
             read_only,
         ),
         (
