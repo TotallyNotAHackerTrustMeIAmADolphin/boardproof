@@ -55,6 +55,8 @@ def _in_call():
 
 def _project(data: dict, path: Path) -> Path:
     with _in_call():
+        if path.exists():
+            path.read_bytes()  # a call replaces only a file it has read (issue 880)
         return write_layer.save_project(data, path)
 
 
@@ -142,6 +144,7 @@ def test_a_file_put_back_with_replace_file_is_no_outside_change(tmp_path: Path) 
     kept = shutil.copy(path, tmp_path / "kept")
     _project({"meta": {}}, path)
     with _in_call():
+        path.read_bytes()  # as above (issue 880)
         write_layer.replace_file(kept, path)
     assert _state(path) == SAME
 
@@ -494,8 +497,10 @@ def test_a_tool_that_may_not_write_leaves_no_entry_for_its_scratch_copy(tmp_path
         return {"ok": True}
 
     for fn, read_only in ((tool, True), (tidy_tool, False)):
+        scratch.unlink(missing_ok=True)  # each call makes its own: none replaces a file it never read (issue 880)
         gate_state.attach_gate_field(fn, {"readOnlyHint": read_only}, gate_state.GateState())(sch_path="x.kicad_sch")
         assert not record.exists(), fn.__name__
+    scratch.unlink(missing_ok=True)
     gate_state.attach_gate_field(tool, {"readOnlyHint": False}, gate_state.GateState())(sch_path="x.kicad_sch")
     assert _state(scratch) == SAME
 

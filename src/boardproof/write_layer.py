@@ -221,6 +221,27 @@ class FileChangedError(WriteLayerError):
         )
 
 
+UNOWNED_CODE = "replace_not_allowed"
+_UNOWNED = {
+    "read_only_call": "this tool call says it is read-only and did not create the file",
+    "never_read": "this call never read the file, so it cannot know what it would write over",
+}
+
+
+class UnownedFileError(WriteLayerError):
+    """The running call must not replace this KiCad file, changed or not (issue 880, ``read_guard.unowned``): nothing was
+    written over it. Its own code: nothing was seen to change, and a second call would be refused again."""
+
+    def __init__(self, path: str | Path, why: str) -> None:
+        hint = "This is a fault of the tool or script, not of the file: report it. A script loads the file inside write_layer.guarded."
+        super().__init__(
+            UNOWNED_CODE,
+            f"{Path(path).name} was not replaced: {_UNOWNED[why]}. {hint}",
+            file=str(path),
+            hint=hint,
+        )
+
+
 def check_unchanged(*paths: str | Path) -> None:
     """Raise ``FileChangedError`` for the first of ``paths`` that the running tool call read and that was changed
     since, other than by this call (``read_guard``). It is asked right before each move onto a target; what is left is
@@ -351,9 +372,11 @@ def reserve_temp(temp: str | Path, path: str | Path) -> None:
 
 
 def _ready_to_replace(temp: str | Path, path: str | Path) -> None:
-    """Right before the move: refuse a read-only or meanwhile changed ``path`` and give ``temp`` its mode, which the
-    replace would otherwise reset to the umask default."""
+    """Right before the move: refuse a read-only or meanwhile changed ``path``, one this call may not replace at all
+    (``read_guard.unowned``), and give ``temp`` its mode, which the replace would otherwise reset to the umask default."""
     check_not_read_only(path)
+    if why := read_guard.unowned(path):
+        raise UnownedFileError(path, why)
     if os.path.exists(path):
         shutil.copymode(path, temp)
 
@@ -372,11 +395,11 @@ def check_project_writable(pcb: str | Path) -> None:
 
 def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
     """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad``, the
-    ``file_read_only``, the ``file_changed_meanwhile`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
+    ``file_read_only``, the ``file_changed_meanwhile``, the ``replace_not_allowed`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
     A tool that wraps a write in ``except Exception`` calls this first, so every tool answers a lock
     with the same fields (``status``, ``ok``, ``code``, ``reason``, ``file``, ``lock_file``,
     ``locks``, ``hint``) instead of the text inside ``reason``."""
-    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE, CHANGED_CODE):
+    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE, CHANGED_CODE, UNOWNED_CODE):
         return lock_refusal_result(exc)
     if isinstance(exc, WriteLayerError) and exc.code == "file_busy":
         return busy_refusal_result(exc)
@@ -447,6 +470,16 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
             stack.callback(lock.release)
             if not held:
                 read_guard.locked(originals[key])
+        yield
+
+
+@contextmanager
+def guarded(*paths: str | Path) -> Iterator[None]:
+    """For a script that uses the write layer: the write lock (``path_lock``) of each of ``paths`` together with the
+    guard of a tool call. Load and save inside it: a save then refuses a file changed since the load
+    (``file_changed_meanwhile``) and one that was never read inside it (``replace_not_allowed``). The lock holds other
+    threads of this process only; other programs are caught by the guard and by KiCad's lock files."""
+    with read_guard.guarding(), path_lock(paths):
         yield
 
 

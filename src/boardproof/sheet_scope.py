@@ -14,7 +14,7 @@ import inspect
 from pathlib import Path
 from typing import Any
 
-from boardproof import sheet_tree, whole_sheets
+from boardproof import read_guard, sheet_tree, whole_sheets
 
 CODE = "further_top_level_sheet"
 NOTES_KEY = "project_files_not_read"
@@ -73,8 +73,9 @@ def _guarded(name: str, fn):
             arguments = dict(signature.bind_partial(*args, **kwargs).arguments)
         except TypeError:
             arguments = dict(kwargs)
-        refusal, notes = check(name, arguments, "schematic_path" in signature.parameters,
-                               any(a in signature.parameters for a in WRITTEN_SHEET_ARGS))
+        with read_guard.unrecorded():  # what is read to decide whether the tool runs is no read of the tool's (issue 880)
+            refusal, notes = check(name, arguments, "schematic_path" in signature.parameters,
+                                   any(a in signature.parameters for a in WRITTEN_SHEET_ARGS))
         if refusal is not None:
             return refusal
         result = fn(*args, **kwargs)
