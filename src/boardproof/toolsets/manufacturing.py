@@ -221,9 +221,10 @@ def _export_manufacturing_package(
     said: dict[str, Any] = {}
     if run_checks:
         checked = export_checks.run(pcb_path, output_dir, result, manufacturer=manufacturer, schematic_path=schematic_path)
-        content.verdict, content.entries, content.told = checked.verdict, checked.entries, checked.told
+        lists = {key: getattr(checked, key) for key, _ in owner_report.SIDE_KEYS}
+        content.verdict, content.entries, content.told = checked.verdict, owner_report.every_entry(lists), checked.told
         content.not_checked = checked.not_checked
-        said[owner_report.KEY] = {"note": owner_report.NOTE, "count": len(checked.entries), "entries": checked.entries}
+        said[owner_report.KEY] = {"note": owner_report.PRE_ORDER_NOTE, "count": len(content.entries), **lists}
         if checked.stopped:
             content.first = (
                 f"The checks did not finish: {checked.stopped}. Finished: {', '.join(checked.finished) or 'none'}. Not finished: "
@@ -609,7 +610,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         out = Path(output_dir)
         content = order_report.Content(
             verdict=result["items"].get("board_gate", {}).get("verdict"), told=told,
-            entries=result.get(owner_report.KEY, {}).get("entries", [_NO_LIST]),
+            entries=owner_report.every_entry(result[owner_report.KEY]) if owner_report.KEY in result else [_NO_LIST],
             not_checked=[owner_report.owner_form(t) for t in result.get("not_checked", [])])
         files = [p for p in out.rglob("*") if p.is_file() and p.name != order_report.NAME]
         return {**result, **_report(pcb_path, out, board_sha, files, content,
@@ -649,7 +650,8 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "BOM or placement file that has another name than the fresh one; pass subtract_soldermask as the existing Gerbers were exported, "
             "otherwise their silkscreen is a difference). Each item has a state, best to worst: not_applicable and "
             "no_findings, warnings, incomplete (it could not run or prove its point), findings. order, the first field, "
-            "says what stands against ordering (not yet: ...) or that nothing was found; it is never a yes. Report every item that is not "
+            "says what stands against ordering (not yet: ...) or that no blocker was found; it is never a yes. small_or_to_judge and "
+            "not_known list every further point. Report every item that is not "
             "no_findings with its reasons. no_findings is not a full fab check; the answer's not_checked names what was not looked at: "
             + "; ".join(pre_order_check.NOT_CHECKED) + ". not_applicable ({item: reason}) can leave out only "
             "schematic_check, vias_in_pads (only where no pad could be checked), decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it (decoupling_distance with shared nets it cannot class: warnings). "

@@ -995,33 +995,62 @@ def _it(state: str, *reasons: str) -> dict:
 _GIVEN = poc.Said("no folder", kind="not_given")
 _NOTHING = "nothing found against it (no yes: see not_checked)"
 _SEE = "(no yes: see not_checked)"
+_UNPINNED = poc.Said("rules not pinned", kind="unpinned")
+_HEADER = poc.Said("verify_board verdict INCOMPLETE", kind="header")
+_NOPASS = "no verify_board PASS (INCOMPLETE)"
 
 
-@pytest.mark.parametrize(("verdict", "items", "said"), [
-    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING),
-    ("INCOMPLETE", {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (INCOMPLETE)"),
-    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none)"),
-    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: open: board_gate"),
-    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: open: a, b, c"),
-    ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", poc.Said("x", kind="judge"), "it also raised")}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
-    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"no blocker found; judge the warnings of: w; not looked at: a {_SEE}"),
+@pytest.mark.parametrize(("verdict", "items", "said", "less", "unknown"), [
+    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING, 0, 0),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, "the copper was not read")},
+     f"not yet: {_NOPASS}: the copper was not read", 0, 0),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED)},
+     f"no blocker found in what was checked; {_NOPASS}, so the board is not routed or done; not known: 1 point(s), see not_known {_SEE}", 0, 1),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED, "stored fill not compared")},
+     f"not yet: {_NOPASS}: stored fill not compared; not known: 1 point(s), see not_known", 0, 1),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER)}, f"not yet: {_NOPASS}", 0, 0),
+    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none): x", 0, 0),
+    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: Main board check: x", 0, 0),
+    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: a: x | b: y | c: z", 0, 0),
+    ("PASS", {"a": _it("incomplete")}, "not yet: a: it gave no reason", 0, 0),
+    ("PASS", {"a": _it("findings")}, "not yet: a: it gave no reason", 0, 0),
+    ("PASS", {"silkscreen_minimums": _it("findings", "2 small texts")},
+     f"no blocker found; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 0),
+    ("PASS", {"silkscreen_minimums": _it("incomplete", "not read"), "decoupling_distance": _it("incomplete", "raised")},
+     f"no blocker found in what was checked; not known: 2 point(s), see not_known {_SEE}", 0, 2),
+    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")},
+     f"no blocker found in what was checked; not known: 1 point(s), see not_known; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 1),
+    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: a: no folder", 0, 0),
     ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), "other")},
-     f"nothing found against ordering the bare board; for assembly, change needed: bom_fields {_SEE}"),
-    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change"))}, "not yet: change needed: order_files"),
-    ("FAIL", {"copper_to_edge": _it("findings", poc.Said("looser", kind="looser_edge"))},
-     "not yet: no verify_board PASS (FAIL); open: copper_to_edge (the project allows copper closer to the edge than the fab)"),
+     f"nothing found against ordering the bare board; for assembly, change needed: Parts list: no number; small, or for you to judge: 1 point(s), see small_or_to_judge {_SEE}", 1, 0),
+    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change", where="X9"))}, "not yet: Order files: unmatched (X9)", 0, 0),
 ])
-def test_the_word_on_the_order(verdict, items, said):
-    assert poc._order(items, verdict) == said
+def test_the_word_on_the_order(verdict, items, said, less, unknown):
+    line, small, not_known = poc._order(items, verdict)
+    assert (line, len(small), len(not_known)) == (said, less, unknown)
+
+
+def test_a_reason_keeps_the_side_of_the_state_it_was_made_with():
+    item = poc._judged([("findings", "a short"), ("warnings", "an odd name"), ("incomplete", "one not read")])
+    line, small, not_known = poc._order({"schematic_check": item}, "PASS")
+    assert line.startswith("not yet: Schematic check (ERC and connections): a short; one not read; small") and not not_known
+    assert small == ["Schematic check (ERC and connections): an odd name"]
+
+
+def test_every_standing_point_is_named_and_the_line_stays_short():
+    item = poc._judged([("findings", f"point {n} " + "x" * 600) for n in range(9)])
+    line = poc._order({"a": item}, "PASS")[0]
+    assert "and 4 more reason(s) of this item" in line and len(line) < 1800
 
 
 def test_the_answer_says_the_order_first_and_has_no_note(tmp_path, stubbed):
     result = _run(_project(tmp_path), tmp_path / "order")
     assert next(iter(result)) == "order" and "note" not in result
-    assert result["order"].startswith("not yet: ") and "bom_fields" in result["order"]
+    # nothing here stands against an order: the stubbed board has only warnings and points that are not known
+    assert result["order"].startswith("no blocker found in what was checked; "), result["order"]
+    assert list(result)[1:3] == ["small_or_to_judge", "not_known"]
+    assert any(p.startswith("Parts list: ") for p in result["small_or_to_judge"]), result
+    assert any(p.startswith("Decoupling capacitors: ") for p in result["not_known"]), result
     refused = _run(tmp_path / "none.kicad_pcb", tmp_path / "o2")
     assert (refused["status"], refused["order"]) == ("refused", "not yet: the check did not run")
 
@@ -1032,11 +1061,13 @@ def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypat
                         lambda *a, **k: {**good(*a, **k), "parts_without_part_number": ["R1"], "lcsc_overrides_unmatched": ["X9"]})
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.01))
-    order = _run(pcb, tmp_path / "order")["order"]
-    assert "change needed: order_files" in order and "for assembly, change needed: bom_fields" in order, order
-    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
-    not_looked = order.split("not looked at: ")[1]
-    assert not_looked == "order_files_match", order  # the root sheet states a revision, the board none
+    result = _run(pcb, tmp_path / "order")
+    order = result["order"]
+    assert "Order files: " in order and "X9" in order and "for assembly, change needed: Parts list: " in order, order
+    # the loose edge rule is small where all copper was measured; the root sheet states a revision, the board none
+    assert any("the board's copper to edge rule is 0.01 mm" in p for p in result["small_or_to_judge"]), result
+    assert "copper to edge rule" not in order, order
+    assert any(p.startswith("Order files compared with the board: ") for p in result["not_known"]), result
 
 
 @pytest.mark.parametrize("view_file", ["created", "changed"])
@@ -1091,7 +1122,8 @@ def test_decoupling_that_judged_nothing_stays_open(tmp_path, monkeypatch, unclas
                                  "unrecognised_voltage_nets": [], "capacitors": []}}
     monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
     item = poc._decoupling(tmp_path / "b.kicad_pcb", power_nets, None)
-    assert poc._order({"d": item}, "PASS") == "not yet: open: d"
+    line, _, not_known = poc._order({"decoupling_distance": item}, "PASS")
+    assert line.startswith("no blocker found in what was checked") and not_known, item
 
 
 def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
@@ -1119,27 +1151,34 @@ def test_a_rules_file_edited_during_the_run_is_a_change(tmp_path, monkeypatch, s
 def test_an_unused_given_position_is_a_change_needed(tmp_path, stubbed, monkeypatch):
     good = mf.export_manufacturing_package
     monkeypatch.setattr(mf, "export_manufacturing_package", lambda *a, **k: {**good(*a, **k), "position": {"unused_keys": ["X9"]}})
-    assert "change needed: order_files" in _run(_project(tmp_path), tmp_path / "order")["order"]
+    assert "Order files: given positions without a part: X9" in _run(_project(tmp_path), tmp_path / "order")["order"]
 
 
-def test_an_edge_rule_of_zero_says_that_the_project_allows_it(tmp_path, stubbed):
+@pytest.mark.parametrize("not_measured", [0, 3])
+def test_an_edge_rule_of_zero_is_small_only_when_all_copper_was_measured(tmp_path, stubbed, monkeypatch, not_measured):
+    real = poc.copper_edge.find_copper_near_edge
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *a, **k: {**real(*a, **k), "not_measured": not_measured})
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.0))
-    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in _run(pcb, tmp_path / "order")["order"]
+    result = _run(pcb, tmp_path / "order")
+    assert ("Copper to board edge" in result["order"]) == bool(not_measured), result["order"]
+    assert any("Copper to board edge" in p for p in result["small_or_to_judge"]) != bool(not_measured), result
 
 
-@pytest.mark.parametrize(("board_rev", "sheet_rev", "said"), [
-    ("", "", "no blocker found; not looked at: r (no yes: see not_checked)"),
-    ("", "1.4", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
-    ("1.5", "1.4", "not yet: open: r"),
-    ("1.4", "", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+@pytest.mark.parametrize(("board_rev", "sheet_rev", "stands", "less", "unknown"), [
+    ("", "", False, 0, 1),
+    ("", "1.4", False, 0, 1),
+    ("1.5", "1.4", True, 0, 0),
+    ("1.4", "", False, 1, 0),
 ])
-def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, said):
+def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, stands, less, unknown):
     pcb = _project(tmp_path)
     _title(pcb, board_rev)
     _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
     item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
-    assert poc._order({"r": item}, "PASS") == said, item
+    line, small, not_known = poc._order({"revision_marking": item}, "PASS")
+    assert line.startswith("not yet: Revision marking: ") == stands, item
+    assert (len(small) >= less, len(not_known)) == (True, unknown), (small, not_known, item)
 
 
 @pytest.mark.parametrize(("skipped", "unrecognised", "state"), [([], [], "warnings"), (["C1"], [], "incomplete"), ([], ["VX"], "incomplete")])
@@ -1152,7 +1191,8 @@ def test_a_declaration_over_unclassed_nets_is_a_warning_that_names_them(tmp_path
     assert item["state"] == state, item
     if state == "warnings":
         assert "/RAIL_A" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
-        assert poc._order({"d": item}, "PASS") == "no blocker found; judge the warnings of: d (no yes: see not_checked)"
+        line, small, _ = poc._order({"decoupling_distance": item}, "PASS")
+        assert line.startswith("no blocker found; small, or for you to judge: 1") and "/RAIL_A" in small[0]
 
 
 @pytest.mark.parametrize(("declared", "gaps", "state"), [

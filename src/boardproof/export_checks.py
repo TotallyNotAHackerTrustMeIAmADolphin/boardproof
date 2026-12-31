@@ -26,7 +26,9 @@ class Checked:
     """What the checks said. ``stopped`` None: all of them ran; else why they did not finish."""
 
     verdict: str | None = None
-    entries: list[str] = field(default_factory=list)
+    entries: list[str] = field(default_factory=list)  # what stands against an order
+    small_or_to_judge: list[str] = field(default_factory=list)
+    not_known: list[str] = field(default_factory=list)
     told: list[list] = field(default_factory=list)  # [kind, sentence, sentence in full], for the report
     not_checked: list[str] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)  # names for the owner
@@ -96,14 +98,14 @@ def _partial(parts: dict[str, Any], request: dict[str, Any], stopped: str) -> Ch
     token = owner_report.FULL_SINK.set(told)
     try:
         # no look at the fab's limits and the edge here: this process has no limit left to hold it to
-        entries = owner_report.for_pre_order(
+        said = owner_report.for_pre_order(
             graded, items, Path(request["pcb_path"]), request["manufacturer"],
-            lambda root: poc._fab_choice(root, None, None, None), fab=False)["entries"]
+            lambda root: poc._fab_choice(root, None, None, None), fab=False)
     except Exception as exc:  # noqa: BLE001 - said
-        entries = [f"The list of what you have to be told could not be made ({type(exc).__name__}), and {stopped}."]
+        said = owner_report.pre_order_section([f"The list of what you have to be told could not be made ({type(exc).__name__}), and {stopped}."])
     finally:
         owner_report.FULL_SINK.reset(token)
-    return Checked(verdict=graded.get("verdict"), entries=entries, told=told,
+    return Checked(verdict=graded.get("verdict"), **{key: said[key] for key, _ in owner_report.SIDE_KEYS}, told=told,
                    not_checked=[owner_report.owner_form(t) for t in poc.NOT_CHECKED],
                    finished=[_title(n) for n in finished], unfinished=[_title(n) for n in poc.ITEMS if n not in finished],
                    stopped=stopped)
@@ -127,7 +129,8 @@ def main(argv: list[str]) -> int:
         if "items" not in result:
             return 1
         done = [_title(n) for n in result["items"]]
-        step("done", {"verdict": result["items"]["board_gate"].get("verdict"), "entries": result[owner_report.KEY]["entries"],
+        step("done", {"verdict": result["items"]["board_gate"].get("verdict"),
+                      **{key: result[owner_report.KEY][key] for key, _ in owner_report.SIDE_KEYS},
                       "told": told, "not_checked": [owner_report.owner_form(t) for t in result["not_checked"]],
                       "finished": done})
     return 0
