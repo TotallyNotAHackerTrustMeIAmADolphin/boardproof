@@ -685,7 +685,8 @@ def compare_to_profile(
         "measured_limits": {name: verdict for name, (verdict, _) in measured.items()},
         "measured_findings": [{"check": name, "verdict": verdict, "detail": detail}
                               for name, (verdict, detail) in measured.items() if verdict in (fab_measure.OUTSIDE, fab_measure.NOT_PROVEN)],
-        "limits_not_checked": [f"{field}: {why}" for field, (how, why) in FIELD_JUDGEMENT.items() if how == "not_checked"],
+        "limits_not_checked": [*(f"{field}: {why}" for field, (how, why) in FIELD_JUDGEMENT.items() if how == "not_checked"),
+                               "solder mask: narrow places inside one connected opening; via to pad holes: the pad figure's board rule only"],
         "board_rules_status": board.get("status"),
         "board_rules_warnings": board.get("warnings", []),
     }
