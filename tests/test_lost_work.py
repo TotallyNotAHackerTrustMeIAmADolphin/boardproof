@@ -11,6 +11,7 @@ import asyncio
 import contextvars
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -333,3 +334,14 @@ def test_the_new_content_is_on_disk_before_it_replaces_the_file(tmp_path, monkey
     write_layer.save(write_layer.load(sch), sch)
     temp = done[-1][1]
     assert done[-1][0] == "replace" and ("fsync", temp) in done[:-1], done
+
+
+def test_a_scratch_copy_of_the_call_is_not_judged(tmp_path):
+    """kicad-cli or a router changes a tool's scratch copy between two saves of it: nobody's work is in it."""
+    sch = _project(tmp_path)
+    with outside_changes.tool_call(lambda: []):
+        copy = Path(shutil.copy(sch, tmp_path / "scratch.kicad_sch"))
+        root = write_layer.load(copy)
+        contextvars.Context().run(_add_text, copy, "otherone")
+        write_layer.save(root, copy)
+    assert "otherone" not in copy.read_text(encoding="utf-8")

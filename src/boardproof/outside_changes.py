@@ -344,6 +344,7 @@ def moving(source: str | Path, target: str | Path) -> Iterator[None]:
         for new, path in pairs:
             if is_kicad_file(path):
                 key = _place(path)
+                read_guard.creating(path)
                 _begin(path, key)
                 pending.append((path, key, _digest(new), _identity(new)))
     try:
