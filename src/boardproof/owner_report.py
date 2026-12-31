@@ -47,15 +47,90 @@ FULL_SINK: ContextVar[list | None] = ContextVar("boardproof_owner_sink", default
 class Said(str):
     """A sentence or a reason as it is written, with what is known where it is made (issue 810): ``owner``, the plain words
     for the person who orders the board where the text names a tool or a field, and ``kind``, what the report sorts it by.
+    Of a reason of ``run_pre_order_check`` also ``level``, the state it was made with, and ``where``, the places (issue 847).
     No finished sentence is ever rewritten: it holds names and numbers of the project that no pattern can tell from ours."""
 
     owner: str | None
     kind: str | None
 
-    def __new__(cls, text: str, *, owner: str | None = None, kind: str | None = None) -> "Said":
+    level: str | None
+    where: str | None
+
+    def __new__(cls, text: str, *, owner: str | None = None, kind: str | None = None, level: str | None = None,
+                where: str | None = None) -> "Said":
         made = super().__new__(cls, text)
-        made.owner, made.kind = owner, kind
+        made.owner, made.kind, made.level, made.where = owner, kind, level, where
         return made
+
+
+# --------------------------------------------------------------------------- what stands against an order (issue 847)
+
+STANDS, SMALL, UNKNOWN_SIDE, ASSEMBLY_SIDE = "stands", "small", "unknown", "assembly"
+# The kinds of a reason of run_pre_order_check. A reason without one is placed by its state and item.
+OPEN, CHANGE, ASSEMBLY, JUDGE, NOT_GIVEN = "open", "change", "assembly", "judge", "not_given"
+MINOR, NOT_KNOWN, UNPINNED, HEADER, RAISED = "minor", "not_known", "unpinned", "header", "raised"
+# Items whose worst possible point is cosmetic or a person's to judge: what they could not read is no "not yet".
+_UNREAD_IS_NOT_STANDING = ("silkscreen_minimums", "decoupling_distance", "revision_marking")
+_FINDINGS_ARE_SMALL = ("silkscreen_minimums",)
+
+
+def side(item: str, reason: str, state: str) -> str | None:
+    """Where a reason of an item goes: it stands against an order, against an assembly order, is small or for a person to
+    judge, or is not known. None: it is no point. Whatever is not recognised or not marked stands: a warning is small or not
+    known only where its site says so."""
+    level = getattr(reason, "level", None) or state
+    kind = getattr(reason, "kind", None)
+    if kind in (OPEN, CHANGE):
+        return STANDS
+    if level in ("no_findings", "not_applicable"):
+        return None
+    if level not in ("warnings", "incomplete", "findings"):
+        return STANDS
+    if level != "findings":
+        if kind == ASSEMBLY:
+            return ASSEMBLY_SIDE
+        if kind in (NOT_KNOWN, UNPINNED, NOT_GIVEN) or (kind == JUDGE and level == "incomplete"):
+            return UNKNOWN_SIDE
+    if kind in (MINOR, JUDGE):
+        return SMALL
+    if kind == RAISED:  # a check that did not run: its revision part could have stood (a root sheet of another revision)
+        return UNKNOWN_SIDE if item in ("silkscreen_minimums", "decoupling_distance") else STANDS
+    if level == "warnings":
+        return STANDS
+    if level == "incomplete":
+        return UNKNOWN_SIDE if item in _UNREAD_IS_NOT_STANDING else STANDS
+    return SMALL if item in _FINDINGS_ARE_SMALL else STANDS
+
+
+# The sentences of tell_the_owner that stand against no order; every other kind, and a sentence without one, stands.
+_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within"})
+_UNKNOWN_SENTENCES = frozenset({"guarded", "not_certified_unpinned", "parity_not_compared", "lowered_unread", "width_unchecked",
+                                "loosening_unknown", "own_missing", "own_unread", "own_gaps", "fab_unchecked",
+                                "fab_unproven", "edge_unmeasured", "no_part_check"})
+
+
+def gate_standing(item: dict, verdict: Any) -> tuple[bool, list]:
+    """``(stands, reasons)``: whether the main board check stands against an order, and the reasons it does so with. The line
+    on the order and ``tell_the_owner`` both ask here, so that neither has a standing point the other lacks."""
+    state, reasons = item["state"], item["reasons"]
+    if not reasons and state not in ("no_findings", "not_applicable"):
+        reasons = [Said("it gave no reason", level=state)]
+    standing = [r for r in reasons if getattr(r, "kind", None) != HEADER and side("board_gate", r, state) == STANDS]
+    unpinned = any(getattr(r, "kind", None) == UNPINNED for r in reasons)
+    return bool(standing) or (verdict != "PASS" and not (verdict == "INCOMPLETE" and unpinned)), standing
+
+
+def sentence_side(kind: str | None) -> str:
+    """Which of the three lists a sentence of ``tell_the_owner`` belongs to. An item's kind ends with it."""
+    text = str(kind)
+    if text.startswith(("minor:", "stands:")):  # moved by _pre_order_entries to where the line on the order has it
+        return SMALL if text.startswith("minor:") else STANDS
+    if text.startswith("item:"):
+        end = text.rsplit(":", 1)[-1]
+        return end if end in (SMALL, UNKNOWN_SIDE) else STANDS
+    if text in _SMALL_SENTENCES or text.startswith("own:"):
+        return SMALL
+    return UNKNOWN_SIDE if text in _UNKNOWN_SENTENCES else STANDS
 
 
 def owner_form(text: str) -> str:
@@ -66,7 +141,7 @@ def owner_form(text: str) -> str:
 def pack(value: Any) -> Any:
     """``value`` for JSON, keeping what a ``Said`` knows (the export's checks run in another process)."""
     if isinstance(value, Said):
-        return {"__said__": [str(value), value.owner, value.kind]}
+        return {"__said__": [str(value), value.owner, value.kind, value.level, value.where]}
     if isinstance(value, dict):
         return {k: pack(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -77,8 +152,8 @@ def pack(value: Any) -> Any:
 def unpack(value: Any) -> Any:
     if isinstance(value, dict):
         if set(value) == {"__said__"}:
-            text, owner, kind = value["__said__"]
-            return Said(text, owner=owner, kind=kind)
+            text, owner, kind, level, where = value["__said__"]
+            return Said(text, owner=owner, kind=kind, level=level, where=where)
         return {k: unpack(v) for k, v in value.items()}
     if isinstance(value, list):
         return [unpack(v) for v in value]
@@ -366,7 +441,12 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
     stale = _stale_zones(stored_fill)
     out = []
     sure, unsure = copper_edge.split_items(found["findings"])  # one per item, not one per layer
+    error = copper_edge.curve_error(pcb)
+    barely = [f for f in sure if copper_edge.within_curve_error(f["distance_mm"], limit, error)]
+    sure = [f for f in sure if f not in barely]
     for kind, rows, head, tail in (
+        ("edge_within", barely, f"copper item(s) lie closer to the board edge than the {limit} mm of {fab} by no more than "
+         f"KiCad's error for curves ({error:g} mm)", "a small shortfall, for you to judge"),
         ("edge_on", [f for f in sure if not f["distance_mm"]],
          "copper item(s) lie ON or PAST the board outline", "cutting the board will cut this copper, even where the "
          "project's own rules let it pass"),
@@ -442,6 +522,22 @@ def section(entries: list[str]) -> dict[str, Any]:
     return {"note": NOTE, "count": len(entries), "entries": entries}
 
 
+PRE_ORDER_NOTE = "Pass on all three lists to the owner before an order; empty lists are no go-ahead."
+SIDE_KEYS = (("entries", STANDS), ("small_or_to_judge", SMALL), ("not_known", UNKNOWN_SIDE))
+
+
+def pre_order_section(entries: list[str]) -> dict[str, Any]:
+    """The section of ``run_pre_order_check``: the same sentences in three lists (issue 847)."""
+    lists = {key: [_bounded(owner_form(e)) for e in entries if sentence_side(getattr(e, "kind", None)) == where]
+             for key, where in SIDE_KEYS}
+    return {"note": PRE_ORDER_NOTE, "count": len(entries), **lists}
+
+
+def every_entry(said: dict[str, Any]) -> list[str]:
+    """Every sentence of a section, the standing ones first."""
+    return [e for key, _ in SIDE_KEYS for e in said.get(key, [])]
+
+
 def for_gate(result: dict, pcb_path: str | Path) -> dict[str, Any]:
     """The section of ``verify_board``."""
     entries = gate_entries(result)
@@ -452,16 +548,15 @@ def for_gate(result: dict, pcb_path: str | Path) -> dict[str, Any]:
     return section(entries)
 
 
-# run_pre_order_check's items: (name for the owner, what a finding means). No meaning: only cosmetic, said only when the item
-# did not run.
-_ITEMS: dict[str, tuple[str, str | None]] = {
+# run_pre_order_check's items: (name for the owner, what a finding means).
+_ITEMS: dict[str, tuple[str, str]] = {
     "schematic_check": ("Schematic check (ERC and connections)", "a fault there is a fault in the circuit"),
     "vias_in_pads": ("Holes in solder pads", "solder can run into a hole and the joint fails"),
     "bom_fields": ("Parts list", "a wrong or missing part number means a wrong part or none is fitted"),
-    "silkscreen_minimums": ("Silkscreen texts", None),
+    "silkscreen_minimums": ("Silkscreen texts", "such a print may not be readable"),
     "decoupling_distance": ("Decoupling capacitors", "a capacitor far from its part, or not measured, may filter badly"),
     "copper_to_edge": ("Copper to board edge", "copper at the edge may be exposed or damaged"),
-    "revision_marking": ("Revision marking", None),
+    "revision_marking": ("Revision marking", "one revision of the board may be taken for another"),
     "order_files": ("Order files", "they are what the fab would build"),
     "order_files_match": ("Order files compared with the board", "other files would give another board"),
 }
@@ -480,10 +575,12 @@ def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufact
     the fab's limits and the board edge are not looked at here, and a sentence says so."""
 
     def made() -> list[str]:
-        return _pre_order_entries(graded, items, pcb_path, manufacturer, choice, board, fab)
+        entries = _pre_order_entries(graded, items, pcb_path, manufacturer, choice, board, fab)
+        order = [where for _, where in SIDE_KEYS]
+        return sorted(entries, key=lambda e: order.index(sentence_side(getattr(e, "kind", None))))
 
     short = made()
-    result = section(short)
+    result = pre_order_section(short)
     if (sink := FULL_SINK.get()) is not None:
         try:
             with _full():
@@ -496,41 +593,97 @@ def for_pre_order(graded: dict, items: dict[str, dict], pcb_path: Path, manufact
 
 def _pre_order_entries(graded: dict, items: dict[str, dict], pcb_path: Path, manufacturer: str,
                        choice: Callable[[Any], tuple], board: Any, fab: bool) -> list[str]:
+    verdict = graded.get("verdict")
+    stands, standing = gate_standing(items["board_gate"], verdict)
     entries: list[str] = []
     if graded:
-        entries += gate_entries(graded)
+        # the verdict's reasons are said here, each on its side: gate_entries leaves some to other sentences
+        entries += [e if stands else _demoted(e) for e in gate_entries(graded) if getattr(e, "kind", None) != "not_certified"]
+        entries += _uncertified(graded)
     else:
         entries.append(Said("The main board check did not run: "
                             f"{'; '.join(map(owner_form, items['board_gate']['reasons']))}.", kind="gate_not_run"))
+    if stands and graded:
+        entries += _gate_sentences(standing, items["board_gate"]["state"], verdict)
     if fab:
         entries += fab_entries(pcb_path, manufacturer, choice, stored_fill=graded.get("stored_fill"), board=board)
     else:
         # the board edge has its own item above: here only what no item says
         entries.append(Said("The design rules against the fab's limits were not checked.", kind="fab_unchecked"))
-    # what only the pre-order check knows about its gate run: a schematic it did not compare
-    entries += [Said(f"{owner_form(r)}.", kind="parity_not_compared") for r in items["board_gate"]["reasons"]
-                if r.startswith("verify_board did not compare")]
+    vias = items.get("vias_in_pads")
+    if vias and any(side("vias_in_pads", r, vias["state"]) == STANDS for r in vias["reasons"]):
+        entries = [Said(str(e), owner=e.owner, kind=f"stands:{e.kind}") if getattr(e, "kind", None) == "own:via_in_pad" else e
+                   for e in entries]
     for name, item in items.items():
-        if name == "board_gate":
-            continue
-        state, (title, meaning) = item["state"], _ITEMS.get(name, (f"Item {name}", "see its reasons"))
-        did_not_run = state == "incomplete"
-        if state == "not_applicable":
-            entries.append(Said(f"{title} did not run: {_listed_reasons(item['reasons'])}.",
-                                kind=f"item:{name}:incomplete"))
-            continue
-        # copper_to_edge's findings are the sentences of fab_entries; where those are not made, its own reasons say them
-        if not did_not_run and (state not in ("findings", "warnings") or meaning is None or (name == "copper_to_edge" and fab)):
-            continue
-        said = _listed_reasons(item["reasons"])
-        if did_not_run:
-            text = f"{title} could not be completed, so it may hide faults: {said}."
-        else:
-            text = f"{title}, {meaning}: {said}."
-        if name == "vias_in_pads" and item.get("findings"):
-            pads = dict.fromkeys(f"{f['pad']} ({f['side']})" for f in item["findings"])
-            text = f"{title}, {meaning}: at pads {_listed(pads, PLACES)}; {said}."
-        entries.append(Said(text, kind=f"item:{name}:{'incomplete' if did_not_run else state}"))
+        if name != "board_gate":
+            entries += _item_sentences(name, item, fab, entries)
     entries.append(Said("No part number was compared with the supplier's catalogue; what else was not checked is listed "
                         "separately.", kind="no_part_check"))
     return entries
+
+
+def _demoted(entry: str) -> str:
+    """A sentence on the main board check while nothing of it stands against the order: small, or as not known as it was."""
+    kind = getattr(entry, "kind", None)
+    if sentence_side(kind) != STANDS or str(kind).startswith(("edge_", "not_graded")):
+        return entry
+    return Said(str(entry), owner=getattr(entry, "owner", None), kind=f"minor:{kind}")
+
+
+def _gate_sentences(standing: list, state: str, verdict: Any) -> list[str]:
+    """What the line on the order says of the main board check, as sentences."""
+    def level(reason: str) -> str:
+        return getattr(reason, "level", None) or state
+
+    out = [Said(f"{(text := owner_form(r).rstrip('.'))[:1].upper()}{text[1:]}.", kind="gate_stands")
+           for r in standing if level(r) == "findings"]
+    if causes := [r for r in standing if level(r) != "findings"]:
+        causes = sorted(causes, key=lambda r: not re.search("schematic|parity", str(r)))
+        out.append(Said(f"The main board check could not certify the board for {len(causes)} reason(s): "
+                        f"{_listed(map(owner_form, causes), PLACES, 2 * MAX_ITEM)}.", kind="not_certified"))
+    return out or [Said(f"The main board check gave no PASS ({verdict}).", kind="gate_stands")]
+
+
+def _uncertified(graded: dict) -> list[str]:
+    """What of a missing PASS only is not known."""
+    found = [r for r in graded.get("incomplete_reasons") or [] if getattr(r, "kind", None) == UNPINNED]
+    if not found:
+        return []
+    return [Said(f"The main board check could not certify the board for {len(found)} reason(s): "
+                 f"{_listed(map(owner_form, found), PLACES, 2 * MAX_ITEM)}.", kind="not_certified_unpinned")]
+
+
+def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str]:
+    """One sentence per side of an item's reasons."""
+    state, (title, meaning) = item["state"], _ITEMS.get(name, (f"Item {name}", "see its reasons"))
+    if state == "not_applicable":
+        return [Said(f"{title} did not run: {_listed_reasons(item['reasons'])}.", kind=f"item:{name}:unrun:{UNKNOWN_SIDE}")]
+    sides: dict[str, list] = {}
+    reasons = item["reasons"]
+    if not reasons and state != "no_findings":  # as the line on the order has it
+        reasons = [Said("it gave no reason", level=state)]
+    for reason in reasons:
+        if where := side(name, reason, state):
+            sides.setdefault(STANDS if where == ASSEMBLY_SIDE else where, []).append(reason)
+    out = []
+    for where, reasons in sides.items():
+        unrun = [r for r in reasons if (r.level if isinstance(r, Said) and r.level else state) == "incomplete"]
+        # the copper near the edge and the loose rule have sentences of their own, where they were made
+        if fab and name == "copper_to_edge" and where == SMALL and any(getattr(e, "kind", None) == "edge_within" for e in entries):
+            reasons = [r for r in reasons if "error for curves" not in r]  # said with the copper near the edge
+        covered = fab and name == "copper_to_edge" and (
+            (where == STANDS and any(getattr(e, "kind", None) in ("edge_on", "edge_close") for e in entries))
+            or (where == SMALL and any(getattr(e, "kind", None) == "looser" and "edge clearance" in e for e in entries)))
+        for found, did_not_run in (([r for r in reasons if r not in unrun], False), (unrun, True)):
+            if not found or (covered and not did_not_run):
+                continue
+            said = _listed_reasons(found)
+            # what a finding means is said once, with what stands against the order
+            head = f"{title}, {meaning}" if where == STANDS else title
+            hides = ", so it may hide faults" if where == STANDS else ""
+            text = f"{title} could not be completed{hides}: {said}." if did_not_run else f"{head}: {said}."
+            if name == "vias_in_pads" and item.get("findings") and not did_not_run and where == STANDS:
+                pads = dict.fromkeys(f"{f['pad']} ({f['side']})" for f in item["findings"])
+                text = f"{title}, {meaning}: at pads {_listed(pads, PLACES)}; {said}."
+            out.append(Said(text, kind=f"item:{name}:{'unrun' if did_not_run else 'found'}:{where}"))
+    return out

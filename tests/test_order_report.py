@@ -109,7 +109,7 @@ async def test_the_pre_order_check_writes_every_entry_into_the_report(stubbed, t
     result = await _call("run_pre_order_check", {"pcb_path": str(pcb), "output_dir": str(out), "parity": "required"})
     assert result["report"] == str(out / order_report.NAME) and "owner" in result["report_note"]
     page = _page(out)
-    entries = result["tell_the_owner"]["entries"]
+    entries = owner_report.every_entry(result["tell_the_owner"])
     assert entries and all(html.escape(e) in page for e in entries)
     assert html.escape("/<script>8") in page  # all nine nets, in the sentence in full
     assert "<script>8" not in page and "FAIL. The main check found faults." in page
@@ -129,7 +129,7 @@ def test_a_check_that_failed_stands_in_the_report_and_is_no_pass(stubbed, tmp_pa
         result = poc.run_pre_order_check(pcb, out, parity="required")
     finally:
         owner_report.FULL_SINK.reset(token)
-    content = order_report.Content(verdict="INCOMPLETE", entries=result["tell_the_owner"]["entries"], told=full)
+    content = order_report.Content(verdict="INCOMPLETE", entries=owner_report.every_entry(result["tell_the_owner"]), told=full)
     page = order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
     assert "INCOMPLETE. The main check could not finish" in page
     assert "kicad-cli timed out" in page and "Revision marking could not be completed" in page
@@ -147,7 +147,7 @@ def test_project_text_is_escaped_and_no_folder_of_this_machine_is_named(tmp_path
     text = page.read_text(encoding="utf-8")
     assert "<script>alert" not in text and "&lt;script&gt;alert(1)" in text
     assert str(tmp_path) not in text and "no schematic at" not in text  # the whole sentence is left out, never edited
-    assert html.escape(order_report.WITHHELD) in text and "Tracks narrower than planned" in text and "<b>1</b>Look at" in text
+    assert html.escape(order_report.WITHHELD) in text and "Tracks narrower than planned" in text and "<b>1</b>Small, or" in text
     assert "Net /media/SDA on net add_traces is open." in text and "Further finding" in text
     assert "default-src &#x27;none&#x27;" not in text and "default-src 'none'" in text
     assert not re.search(r'(?:src|href)="(?!data:)', text)
@@ -174,10 +174,11 @@ def test_no_sentence_is_rewritten_and_the_plain_form_is_taken_where_one_is_writt
 
 def test_every_kind_of_sentence_has_a_group_and_a_short_headline():
     source = Path(owner_report.__file__).read_text(encoding="utf-8")
-    kinds = set(re.findall(r'kind="([a-z_]+)"', source)) | {"switched_off", "turned_down", "edge_on", "edge_close", "edge_maybe"}
+    kinds = set(re.findall(r'kind="([a-z_]+)"', source)) | {"switched_off", "turned_down", "edge_on", "edge_close", "edge_maybe", "edge_within"}
     told = {k.name for k in (*own_warnings.KINDS, *own_checks.FURTHER) if k.consequence}
     told |= {name for name, consequence in own_checks.IGNORED_CHECKS.items() if consequence}
-    kinds |= {f"own:{name}" for name in told} | {f"item:{name}:incomplete" for name in poc.ITEMS if name != "board_gate"}
+    kinds |= {f"own:{name}" for name in told} | {f"item:{name}:{how}:{end}" for name in poc.ITEMS if name != "board_gate"
+                                                  for how in ("found", "unrun") for end in ("stands", "small", "unknown")}
     assert not sorted(kinds - set(order_report.KINDS))
     assert all(2 <= len(headline.split()) <= 5 for _, headline in order_report.KINDS.values())
 
@@ -185,7 +186,7 @@ def test_every_kind_of_sentence_has_a_group_and_a_short_headline():
 def test_the_page_groups_folds_and_says_a_problem_once(tmp_path):
     pcb, out = _project(tmp_path), tmp_path / "order"
     names = ", ".join(f"C{n}" for n in range(30))
-    entries = [owner_report.Said(f"Parts without a number: {names}.", kind="item:bom_fields:warnings"),
+    entries = [owner_report.Said(f"Parts without a number: {names}.", kind="item:bom_fields:found:small"),
                owner_report.Said("1 connection(s) are missing, on +5V.", kind="unconnected"),
                "Order files: 3 in the placement file but not in the BOM: W1, W2, W3."]
     content = order_report.Content(entries=entries, problems=["3 part(s) are in the placement file but not in the BOM: W1, W2, W3",
@@ -194,7 +195,7 @@ def test_the_page_groups_folds_and_says_a_problem_once(tmp_path):
     (out / "old" / "bom_pcbway.csv").write_text("x", encoding="utf-8")
     page = order_report.publish(pcb, out, board_sha=order_report.sha256(pcb), files=[], content=content).read_text("utf-8")
     assert page.index("Connections are missing") < page.index("Gaps in parts list")
-    assert "<b>2</b>Fix before ordering" in page and "<b>1</b>Look at this" in page and "<b>0</b>Could not" in page
+    assert "<b>2</b>Stands against an order" in page and "<b>1</b>Small, or" in page and "<b>0</b>Not known" in page
     assert "C0, C1, C2, C3, C4 and 25 more." in page and f"<details><summary>Show all of it</summary><p>Parts without a number: {names}." in page
     assert page.count("in the placement file but not in the BOM") == 1 and "something only the export says" in page
     assert "old/bom_pcbway.csv" in page and "Do not send them" in page
@@ -274,7 +275,7 @@ def test_an_export_runs_the_checks_on_its_own_files_and_a_finding_does_not_stop_
     before = _tree(pcb.parent)
     result = mf._export_manufacturing_package(pcb, out)
     assert result["status"] == "ok" and "checks_incomplete" not in result, result
-    entries = result["tell_the_owner"]["entries"]
+    entries = owner_report.every_entry(result["tell_the_owner"])
     page = _page(out)
     assert entries and all(html.escape(e) in page for e in entries)
     assert any("No part number" in e for e in entries) and not any("could not be made" in e for e in entries)
@@ -293,7 +294,7 @@ def test_checks_over_the_time_limit_leave_the_files_and_say_so_first(tmp_path, m
     assert "time limit" in said and "Main board check" in said.split("Not finished:")[1]
     first = re.search(r'<p class="first">(.*?)</p>', _page(out)).group(1)
     assert first == html.escape(said)
-    assert any("could not be completed" in e and "time limit" in e for e in result["tell_the_owner"]["entries"])
+    assert any("could not be completed" in e and "time limit" in e for e in owner_report.every_entry(result["tell_the_owner"]))
 
 
 def test_what_finished_before_the_limit_is_kept(tmp_path):
@@ -310,8 +311,8 @@ def test_a_finding_at_the_board_edge_survives_a_run_that_did_not_finish(tmp_path
     said = export_checks._partial({"graded": {}, "copper_to_edge": finding},
                                   {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"}, "the limit was reached")
     assert any("reach past the board outline" in e for e in said.entries)
-    assert [row for row in said.told if row[0] == "item:copper_to_edge:findings"]
-    assert "The design rules against the fab's limits were not checked." in said.entries  # nothing against the edge finding
+    assert [row for row in said.told if row[0] == "item:copper_to_edge:found:stands"]
+    assert "The design rules against the fab's limits were not checked." in said.not_known  # nothing against the edge finding
 
 
 def test_why_the_checks_stopped_holds_no_message_of_an_exception(tmp_path, monkeypatch):
@@ -332,7 +333,7 @@ def test_the_checks_of_an_export_read_only_the_files_it_names(stubbed, tmp_path)
 
 
 def test_failed_order_files_are_to_be_fixed_and_a_problem_is_dropped_only_when_it_is_said(tmp_path):
-    assert order_report.KINDS["item:order_files:incomplete"][0] == order_report.FIX
+    assert order_report.KINDS["item:order_files:unrun:stands"][0] == order_report.FIX
     told = [[None, "3 part(s) are in the BOM: U10", "3 part(s) are in the BOM: U10"],
             [None, f"Names at {tmp_path}: R1", f"Names at {tmp_path}: R1"]]
     folders = order_report._known([tmp_path])
@@ -340,3 +341,14 @@ def test_failed_order_files_are_to_be_fixed_and_a_problem_is_dropped_only_when_i
     assert not order_report._said_already("1 part(s) are Names at x: R1", told, folders)
     assert order_report._said_already("3 part(s) are in the BOM: U10", told, folders)
     assert not order_report._said_already(f"Names at {tmp_path}: R1", told, folders)
+
+
+@pytest.mark.parametrize("kind", ["minor:loosened", "minor:parity", "stands:own:via_in_pad"])
+def test_a_sentence_moved_to_another_group_keeps_its_headline(kind):
+    assert order_report._headed(kind)[1] == order_report._headed(kind.split(":", 1)[1])[1] != order_report._UNKNOWN_HEAD
+
+
+def test_a_revision_check_that_was_not_reached_stands(tmp_path):
+    said = export_checks._partial({"graded": {}}, {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"},
+                                  "the limit was reached")
+    assert any("Revision marking" in e for e in said.entries), said

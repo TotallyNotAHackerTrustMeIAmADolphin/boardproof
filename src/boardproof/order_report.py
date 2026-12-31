@@ -5,7 +5,7 @@ sentence of ``tell_the_owner`` as ``owner_report`` made it (no second list), wha
 the SHA-256 of the board file and of every order file. A report of an export without the checks says in its first line that
 nothing was checked. ``check`` compares the fingerprints with the files on disk.
 
-The sentences stand in three groups (``KINDS``), each under a short headline; long lists are folded. The page loads nothing:
+The sentences stand in three groups, what stands against an order first (``KINDS``), each under a short headline; long lists are folded. The page loads nothing:
 the style is inside, the pictures are data, and a content policy refuses the rest. Every text is escaped. No sentence is
 ever edited: one that holds a folder of this machine is left out as a whole, with its headline kept.
 """
@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from boardproof import kicad_cli, title_block, write_layer
+from boardproof import kicad_cli, owner_report, title_block, write_layer
 
 NAME = "boardproof_report.html"
 NOTE = ("This report is for the owner of the board, not for the assistant: tell them where it is and that they open it with "
@@ -36,66 +36,77 @@ SWITCHED_OFF = ("Nothing was checked: the checks were switched off for this expo
                 "assistant to run the checks before an order and open the report that this run writes.")
 NO_GO_AHEAD = "An empty or short list is no go-ahead for an order."
 WITHHELD = "This point holds a folder of this computer and is left out here; ask your assistant for it."
-FIX, DECIDE, UNCHECKED = "Fix before ordering", "Look at this and decide", "Could not be checked"
-# What each kind of sentence (``owner_report.Said.kind``) is for the person: the group and the headline. A kind that is not
-# listed here, and a sentence without one, goes into the first group.
-KINDS: dict[str, tuple[str, str]] = {
-    "unconnected": (FIX, "Connections are missing"),
-    "violations": (FIX, "Design rule errors"),
-    "file_nets": (FIX, "Wrong nets in file"),
-    "stale_fill": (FIX, "Copper pour out of date"),
-    "parity": (FIX, "Board and schematic differ"),
-    "edge_on": (FIX, "Copper on board edge"),
-    "edge_close": (FIX, "Copper near board edge"),
-    "item:copper_to_edge:findings": (FIX, "Copper near board edge"),
-    "item:order_files:incomplete": (FIX, "Order files not complete"),
-    "item:schematic_check:findings": (FIX, "Schematic errors"),
-    "item:bom_fields:findings": (FIX, "Wrong part in list"),
-    "item:order_files:findings": (FIX, "Order files are wrong"),
-    "item:order_files_match:findings": (FIX, "Order files differ"),
-    "net_names": (DECIDE, "Net names differ"),
-    "warnings": (DECIDE, "Further KiCad warnings"),
-    "switched_off": (DECIDE, "KiCad checks switched off"),
-    "turned_down": (DECIDE, "KiCad checks turned down"),
-    "rules_lower": (DECIDE, "Custom rules lower checks"),
-    "narrow": (DECIDE, "Tracks narrower than planned"),
-    "loosened": (DECIDE, "Design rules were loosened"),
-    "looser": (DECIDE, "Rules looser than fab"),
-    "edge_maybe": (DECIDE, "Copper perhaps near edge"),
-    "own:via_in_pad": (DECIDE, "Holes under solder paste"),
-    "own:testpoint_distance": (DECIDE, "Test points too close"),
-    "own:tuning_profile_track_geometries": (DECIDE, "Controlled impedance tracks"),
-    "item:schematic_check:warnings": (DECIDE, "Schematic warnings"),
-    "item:vias_in_pads:findings": (DECIDE, "Holes in solder pads"),
-    "item:vias_in_pads:warnings": (DECIDE, "Holes in solder pads"),
-    "item:bom_fields:warnings": (DECIDE, "Gaps in parts list"),
-    "item:decoupling_distance:findings": (DECIDE, "Capacitors far from parts"),
-    "item:decoupling_distance:warnings": (DECIDE, "Capacitors far from parts"),
-    "item:order_files:warnings": (DECIDE, "Check the order files"),
-    "item:order_files_match:warnings": (DECIDE, "Order files differ slightly"),
-    "not_certified": (UNCHECKED, "No pass is possible"),
-    "not_graded": (UNCHECKED, "Board could not be graded"),
-    "parity_not_compared": (UNCHECKED, "Schematic was not compared"),
-    "lowered_unread": (UNCHECKED, "Switched-off checks unknown"),
-    "width_unchecked": (UNCHECKED, "Track widths not checked"),
-    "loosening_unknown": (UNCHECKED, "Rule changes not compared"),
-    "own_missing": (UNCHECKED, "Own checks did not run"),
-    "own_unread": (UNCHECKED, "Own check not complete"),
-    "own_gaps": (UNCHECKED, "Further checks not complete"),
-    "guarded": (UNCHECKED, "A check failed"),
-    "gate_not_run": (UNCHECKED, "Main check did not run"),
-    "fab_unchecked": (UNCHECKED, "Fab limits not checked"),
-    "fab_unproven": (UNCHECKED, "Fab limits not proven"),
-    "edge_unmeasured": (UNCHECKED, "Some copper not measured"),
-    "no_part_check": (UNCHECKED, "Part numbers not compared"),
-    **{f"item:{name}:incomplete": (UNCHECKED, headline) for name, headline in (
-        ("schematic_check", "Schematic check not complete"), ("vias_in_pads", "Solder pads not checked"),
-        ("bom_fields", "Parts list not checked"), ("silkscreen_minimums", "Silkscreen texts not checked"),
-        ("decoupling_distance", "Capacitors not checked"), ("copper_to_edge", "Board edge not checked"),
-        ("revision_marking", "Revision not checked"),
-        ("order_files_match", "Order files not compared"))},
+FIX, DECIDE, UNCHECKED = "Stands against an order", "Small, or for you to judge", "Not known"
+_GROUPS = {owner_report.STANDS: FIX, owner_report.SMALL: DECIDE, owner_report.UNKNOWN_SIDE: UNCHECKED}
+# The headline of each kind of sentence (``owner_report.Said.kind``); the group is its side (``owner_report.sentence_side``).
+_HEADLINES: dict[str, str] = {
+    "unconnected": "Connections are missing",
+    "violations": "Design rule errors",
+    "file_nets": "Wrong nets in file",
+    "stale_fill": "Copper pour out of date",
+    "parity": "Board and schematic differ",
+    "edge_on": "Copper on board edge",
+    "edge_close": "Copper near board edge",
+    "edge_within": "Copper barely near edge",
+    "net_names": "Net names differ",
+    "warnings": "Further KiCad warnings",
+    "switched_off": "KiCad checks switched off",
+    "turned_down": "KiCad checks turned down",
+    "rules_lower": "Custom rules lower checks",
+    "narrow": "Tracks narrower than planned",
+    "loosened": "Design rules were loosened",
+    "looser": "Rules looser than fab",
+    "edge_maybe": "Copper perhaps near edge",
+    "own:via_in_pad": "Holes under solder paste",
+    "own:testpoint_distance": "Test points too close",
+    "own:tuning_profile_track_geometries": "Controlled impedance tracks",
+    "not_certified": "No pass is possible",
+    "gate_stands": "Main check not passed",
+    "not_graded": "Board could not be graded",
+    "parity_not_compared": "Schematic was not compared",
+    "lowered_unread": "Switched-off checks unknown",
+    "width_unchecked": "Track widths not checked",
+    "loosening_unknown": "Rule changes not compared",
+    "own_missing": "Own checks did not run",
+    "own_unread": "Own check not complete",
+    "own_gaps": "Further checks not complete",
+    "guarded": "A check failed",
+    "gate_not_run": "Main check did not run",
+    "fab_unchecked": "Fab limits not checked",
+    "fab_unproven": "Fab limits not proven",
+    "edge_unmeasured": "Some copper not measured",
+    "no_part_check": "Part numbers not compared",
+    "not_certified_unpinned": "No pass is possible",
 }
-_UNKNOWN = (FIX, "Further finding")
+# The headlines of an item's sentences: (with findings or warnings, when it could not be completed).
+_ITEM_HEADLINES = {
+    "schematic_check": ("Schematic check findings", "Schematic check not complete"),
+    "vias_in_pads": ("Holes in solder pads", "Solder pads not checked"),
+    "bom_fields": ("Gaps in parts list", "Parts list not checked"),
+    "silkscreen_minimums": ("Small silkscreen texts", "Silkscreen texts not checked"),
+    "decoupling_distance": ("Capacitors far from parts", "Capacitors not checked"),
+    "copper_to_edge": ("Copper near board edge", "Board edge not checked"),
+    "revision_marking": ("Revision marking differs", "Revision not checked"),
+    "order_files": ("Check the order files", "Order files not complete"),
+    "order_files_match": ("Order files differ", "Order files not compared"),
+}
+_UNKNOWN_HEAD = "Further finding"
+
+
+def _headed(kind: str | None) -> tuple[str, str]:
+    """(group, headline) of a sentence; one of an unknown kind, or without one, stands against the order."""
+    group = _GROUPS[owner_report.sentence_side(kind)]
+    text = str(kind).removeprefix("minor:").removeprefix("stands:")  # moved to another group: the headline stays
+    if text.startswith("item:"):
+        _, name, how, *_ = [*text.split(":"), "", ""]
+        heads = _ITEM_HEADLINES.get(name)
+        return group, heads[how == "unrun"] if heads else _UNKNOWN_HEAD
+    return group, _HEADLINES.get(text, _UNKNOWN_HEAD)
+
+
+KINDS: dict[str, tuple[str, str]] = {kind: _headed(kind) for kind in [*_HEADLINES, *(
+    f"item:{name}:{how}:{end}" for name in _ITEM_HEADLINES for how in ("found", "unrun")
+    for end in (owner_report.STANDS, owner_report.SMALL, owner_report.UNKNOWN_SIDE))]}
 _NAMES = re.compile(r"((?:[^\s,;:()]+, ){8,})[^\s,;:()]+")  # a long run of names inside one sentence
 _FINGERPRINT = re.compile(r'<script type="application/json" id="boardproof-fingerprint">(.*?)</script>', re.DOTALL)
 # silkscreen (top, bottom) and board outline of KiCad's default theme, in colours that show on white
@@ -253,7 +264,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
 
     checked = content.entries is not None
     told = _told(content)
-    groups = {group: [row for row in told if KINDS.get(row[0], _UNKNOWN)[0] == group] for group in (FIX, DECIDE, UNCHECKED)}
+    groups = {group: [row for row in told if _headed(row[0])[0] == group] for group in (FIX, DECIDE, UNCHECKED)}
     out = ['<!DOCTYPE html>', '<html lang="en">', '<head>', '<meta charset="utf-8">',
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -291,7 +302,7 @@ def _page(name: str, facts: dict[str, str] | None, when: str, content: Content, 
         for group, rows in groups.items():
             out.append(f'<h2>{e(group)} ({len(rows)})</h2>')
             for kind, sentence, full in rows:
-                out.append(f'<h3>{e(KINDS.get(kind, _UNKNOWN)[1])}</h3>{point(sentence, full)}')
+                out.append(f'<h3>{e(_headed(kind)[1])}</h3>{point(sentence, full)}')
     problems = [p for p in content.problems if not _said_already(p, told, folders)]
     if problems:
         out.append('<h2>Problems while the order files were made</h2>')
