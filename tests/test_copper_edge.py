@@ -14,7 +14,7 @@ from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 from shapely import Point
 
-from boardproof import copper_edge, kicad_cli, write_layer
+from boardproof import copper_edge, kicad_cli, owner_report, pre_order_check, write_layer
 from boardproof.toolsets import verification
 from tests import _copper_drawings as cd
 from tests.test_silk_overlap import _board, _uid
@@ -221,13 +221,14 @@ def test_a_drawing_or_text_across_the_outline_is_found_and_kicad_agrees(tmp_path
     item = cd.drawing(kind, 161, 85) if where == "board" else cd.footprint(cd.drawing(kind, 0, 0, "fp"), 161, 85)
     pcb = _with(tmp_path, "draw", [INSIDE, item])
     wanted = cd.uid(("gr" if where == "board" else "fp") + kind)
-    result = copper_edge.find_copper_outside_edge(pcb)
-    assert result["status"] == "complete", result
-    assert [f["item"] for f in result["findings"]] == [wanted]
     assert wanted in _kicad_items(pcb)
-    near = copper_edge.find_copper_near_edge(pcb, 0.5)
-    assert near["status"] == "complete" and near["not_measured"] == 0
-    assert wanted in [f["item"] for f in near["findings"]]
+    for result in (copper_edge.find_copper_outside_edge(pcb), copper_edge.find_copper_near_edge(pcb, 0.5)):
+        if kind.startswith("text"):  # only its box is measured: named, never a finding
+            assert result["status"] == "incomplete" and result["findings"] == [], result
+            assert [u["item"] for u in result["not_decided"]] == [wanted] and wanted in result["reason"]
+        else:
+            assert result["status"] == "complete", result
+            assert [f["item"] for f in result["findings"]] == [wanted]
 
 
 def test_a_drawing_inside_the_board_is_no_finding(tmp_path):
@@ -253,7 +254,7 @@ def test_the_arc_of_a_polygon_outline_is_measured(tmp_path):
 def test_a_text_of_a_turned_footprint_is_placed_by_the_footprint(tmp_path):
     text = f'(fp_text user "LIVE" (at 3 0 90) (layer "F.Cu") (uuid "{cd.uid("turned")}") {cd.FONT})'
     pcb = _with(tmp_path, "turned", [cd.footprint(text, 161, 89, 90)])  # the anchor lands at (161, 86)
-    assert [f["item"] for f in copper_edge.find_copper_outside_edge(pcb)["findings"]] == [cd.uid("turned")]
+    assert [u["item"] for u in copper_edge.find_copper_outside_edge(pcb)["not_decided"]] == [cd.uid("turned")]
     assert cd.uid("turned") in _kicad_items(pcb)
 
 
@@ -262,7 +263,7 @@ def test_text_that_overflows_its_text_box_is_measured(tmp_path):
            f' (uuid "{cd.uid("overflow")}") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border no))')
     pcb = _with(tmp_path, "overflow", [box])
     assert cd.uid("overflow") in _kicad_items(pcb)
-    assert [f["item"] for f in copper_edge.find_copper_outside_edge(pcb)["findings"]] == [cd.uid("overflow")]
+    assert [u["item"] for u in copper_edge.find_copper_outside_edge(pcb)["not_decided"]] == [cd.uid("overflow")]
 
 
 UNREAD = {
@@ -300,3 +301,27 @@ def test_a_rounded_rectangle_is_read_with_its_round_corners(fill):
     d = 3 - 3 * math.cos(math.pi / 4)  # the middle of the corner arc, off both sharp sides by 0.9 mm
     assert unread == [] and item["geom"].covers(Point(100 + d, 100 + d))
     assert item["geom"].covers(Point(100, 105))  # a straight side
+
+
+def test_a_text_that_only_nears_the_limit_is_not_decided_with_the_distance_of_its_box(tmp_path):
+    pcb = _with(tmp_path, "neartext", [cd.drawing("text", 157, 85), TRACK])
+    assert copper_edge.find_copper_outside_edge(pcb)["status"] == "complete"  # the box stays inside the outline
+    near = copper_edge.find_copper_near_edge(pcb, 3.0)
+    [u] = near["not_decided"]
+    assert near["status"] == "incomplete" and near["not_measured"] == 0 and 0 < u["box_distance_mm"] < 3
+    assert f"its box is {u['box_distance_mm']:g} mm from the edge" in near["reason"]
+    found = [f["item"] for f in near["findings"]]  # the fixture's own pads are within 3 mm too
+    assert _uid("t1") in found and cd.uid("grtext") not in found
+
+
+def test_the_pre_order_item_keeps_the_findings_beside_a_text_that_is_not_decided(tmp_path):
+    pcb = _with(tmp_path, "both", [cd.drawing("text", 161, 85), TRACK])
+    item = pre_order_check._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    assert any("reach past the board outline" in r for r in item["reasons"]), item["reasons"]
+    assert any(cd.uid("grtext") in r for r in item["reasons"]), item["reasons"]
+
+
+def test_the_owner_report_keeps_the_findings_beside_a_text_that_is_not_decided(tmp_path):
+    pcb = _with(tmp_path, "both", [cd.drawing("text", 161, 85), TRACK])
+    said = " ".join(map(str, owner_report._edge(pcb, 0.3, write_layer.load(pcb), "the fab", None)))
+    assert "ON or PAST the board outline" in said and cd.uid("grtext") in said

@@ -139,10 +139,11 @@ def _copper(root: Any) -> list[dict]:
 def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
     """Every copper item (track, via, pad, zone fill) that reaches past the Edge.Cuts outline, one
     finding per item: ``kind``, ``item`` (uuid), ``layer``, ``footprint`` (pads), ``wholly_outside``,
-    ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside); ``over_approximated`` for a text or a
-    drawing read as more than it may be. ``status`` is complete or incomplete: the board, its outline or a copper item
-    could not be read (no findings), or a drawing or text could not be (``reason`` names it; the other findings stand). ``root``: the board's raw
-    tree when the caller has read it; it is only read."""
+    ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside). A text, a text box or a drawing read as
+    more than it may be is never a finding: where only its box reaches past, it is in ``not_decided``. ``status`` is
+    complete or incomplete: the board, its outline or a copper item could not be read (no findings), or a drawing or text
+    could not be read or is not decided (``reason`` names it; the findings stand). ``root``: the board's raw tree when
+    the caller has read it; it is only read."""
     try:
         root = write_layer.load(pcb_path) if root is None else root
         area = _board_area(root)
@@ -151,21 +152,21 @@ def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
     grown = area.buffer(_SLACK)
-    findings = []
+    findings, undecided = [], []
     for it in items:
         out = it["geom"].difference(grown)
         if out.is_empty:
+            continue
+        if _only_a_box(it):
+            undecided.append(_not_decided(it, 0.0))
             continue
         p = out.representative_point()
         findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
                          "wholly_outside": not it["geom"].intersects(area),
                          "outside_area_mm2": round(it["geom"].difference(area).area, 6),
-                         "position_mm": [round(p.x, 6), round(p.y, 6)], **it.get("which", {}),
-                         **({"over_approximated": True} if it["kind"].startswith(("gr_", "fp_", "property")) and not it["exact"] else {})})
+                         "position_mm": [round(p.x, 6), round(p.y, 6)], **it.get("which", {})})
     findings.sort(key=lambda f: (f["kind"], f["footprint"] or "", f["item"]))
-    if unread:
-        return {"status": "incomplete", "reason": unread_reason(unread), "finding_count": len(findings), "findings": findings}
-    return {"status": "complete", "finding_count": len(findings), "findings": findings}
+    return _closed({"status": "complete", "finding_count": len(findings), "findings": findings}, unread, undecided)
 
 
 _SHAPES = ("line", "arc", "circle", "rect", "poly", "curve")
@@ -409,6 +410,31 @@ def unread_reason(unread: list[dict]) -> str:
     return f"{len(unread)} item(s) that may be copper cannot be read: " + "; ".join(names) + more
 
 
+def _only_a_box(item: dict) -> bool:
+    """Whether ``item`` is a drawing or text of which only something larger is known: too near the edge, it decides nothing."""
+    return "node" in item and item["kind"].startswith(("gr_", "fp_", "property")) and not item["exact"]
+
+
+def _not_decided(item: dict, distance: float) -> dict:
+    return {"kind": item["kind"], "item": item["item"], "layer": item["layer"], "footprint": item["footprint"],
+            "box_distance_mm": distance, **item.get("which", {})}
+
+
+def _closed(result: dict, unread: list[dict], undecided: list[dict]) -> dict:
+    """``result``, incomplete where something was not read or is not decided, each by name."""
+    reasons = [unread_reason(unread)] if unread else []
+    if undecided:
+        names = [f"{u['kind']} {u['item']}" + (f" of {u['footprint']}" if u["footprint"] else "")
+                 + (f" (its box is {u['box_distance_mm']:g} mm from the edge)" if u["box_distance_mm"] else " (its box reaches the edge)")
+                 for u in undecided[:5]]
+        more = f", and {len(undecided) - 5} more" if len(undecided) > 5 else ""
+        reasons.append(f"{len(undecided)} copper item(s) are not decided, only a box round each was measured: " + "; ".join(names) + more)
+        result["not_decided"] = undecided
+    if reasons:
+        result.update(status="incomplete", reason="; ".join(reasons))
+    return result
+
+
 def _drawn(root: Any) -> tuple[list[dict], list[dict]]:
     """``read_drawings`` in the form of ``_copper``'s entries."""
     items, unread = read_drawings(root)
@@ -476,7 +502,8 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
     outline or its cut-outs, or past it: one finding per item (a pad: per copper layer too) and filled polygon with ``net`` (tracks, vias, zone fill).
     ``exact`` true: the outline of the copper is read, and ``distance_mm`` is its distance (0 when it reaches the outline).
     ``exact`` false (``_exact_pad``, a via with removed rings): only a box round it is known, so the copper MAY be that
-    close; ``at_least_mm`` is the box's distance. A copper text or text box is such a box. ``status`` incomplete: nothing
+    close; ``at_least_mm`` is the box's distance. A copper text or text box is such a box, but no finding:
+    where its box is that close it is in ``not_decided`` with ``box_distance_mm``. ``status`` incomplete: nothing
     could be read, or ``not_measured`` copper drawings and texts could not be (``reason`` names them; the findings of the
     rest stand)."""
     try:
@@ -486,7 +513,7 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
         items = _copper(root) + drawings
         far = prep(area.buffer(-(limit_mm - _SLACK)))  # copper wholly in here is at least the limit away
         outline = area.boundary
-        findings = []
+        findings, undecided = [], []
         for n, it in enumerate(items):
             physical = it.get("physical") or (f"{it['kind']} {it['item']} {it['layer']}" if it["kind"] == "zone_fill" else f"item {n}")
             gaps = []
@@ -501,6 +528,9 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
             distance, p = min(gaps, key=lambda g: g[0])
             if distance >= limit_mm - _SLACK:
                 continue
+            if _only_a_box(it):
+                undecided.append(_not_decided(it, round(distance, 4)))
+                continue
             findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
                              "physical": physical, "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
                              "exact": it["exact"], ("distance_mm" if it["exact"] else "at_least_mm"): round(distance, 4),
@@ -508,7 +538,5 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
         findings.sort(key=lambda f: (f.get("distance_mm", f.get("at_least_mm")), f["kind"], f["item"]))
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
-    result = {"status": "complete", "finding_count": len(findings), "findings": findings, "not_measured": len(unread)}
-    if unread:
-        result.update(status="incomplete", reason=unread_reason(unread))
-    return result
+    return _closed({"status": "complete", "finding_count": len(findings), "findings": findings, "not_measured": len(unread)},
+                   unread, undecided)

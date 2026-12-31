@@ -437,7 +437,8 @@ def _slot_conflicts(label: str, ring: list[tuple[float, float]], copper: _Copper
         slot = Polygon(ring)
         for d in copper.drawings:
             if _hit(slot.distance(d["geom"]), margin):
-                add(d["kind"], d["item"], layer=d["layer"], **({"footprint": d["footprint"]} if d["footprint"] else {}))
+                add(d["kind"], d["item"], layer=d["layer"], **({"footprint": d["footprint"]} if d["footprint"] else {}),
+                    **({} if d["exact"] else {"reason": "a box round it was used, which is larger than what is drawn"}))
     return found
 
 

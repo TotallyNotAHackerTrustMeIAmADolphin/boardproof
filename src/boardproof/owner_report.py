@@ -457,10 +457,12 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
     from boardproof import copper_edge  # lazy: it imports checkpoint, which imports verify_board
 
     found = copper_edge.find_copper_near_edge(pcb, limit, root=root)
-    if found["status"] != "complete":
+    if found["status"] != "complete" and not (found["findings"] or found.get("not_decided") or found.get("not_measured")):
         raise ValueError(found["reason"])
     stale = _stale_zones(stored_fill)
     out = []
+    if found["status"] != "complete":
+        out.append(Said(f"Not all copper was judged against the board edge: {found['reason']}", kind="fab_unchecked"))
     sure, unsure = copper_edge.split_items(found["findings"])  # one per item, not one per layer
     error = copper_edge.curve_error(pcb)
     barely = [f for f in sure if copper_edge.within_curve_error(f["distance_mm"], limit, error)]

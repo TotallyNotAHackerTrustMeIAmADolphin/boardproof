@@ -836,3 +836,9 @@ def test_a_slot_is_incomplete_where_copper_cannot_be_read_but_a_keepout_is_not(t
     out = propose(pcb, tmp_path, slots=[SLOT])
     assert out["status"] == "incomplete" and cd.uid("u") in out["reason"] and out["revision_token"] is None, out
     assert propose(pcb, tmp_path, keepouts=[MAINS])["status"] == "proposed"
+
+
+def test_a_slot_refused_over_a_text_says_that_its_box_was_used(tmp_path):
+    out = propose(build(tmp_path, _nodes(cd.drawing("text", 148, 112))), tmp_path, slots=[SLOT])
+    [c] = out["conflicts"]["items"]
+    assert c["item"] == cd.uid("grtext") and "box" in c["reason"]
