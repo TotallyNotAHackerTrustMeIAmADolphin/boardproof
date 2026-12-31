@@ -281,7 +281,9 @@ def test_pre_order_answer_fits_names_every_cut_and_the_file_is_complete(detail: 
 
     assert _chars(out) <= LIMIT and "_short_items" not in out
     assert json.loads(Path(out["full_lists"]["path"]).read_text(encoding="utf-8")) == complete
-    _held(complete, _without_marks(out), out["truncated"])
+    # issue 847: the standard answer leaves a reason that a list holds out of its item; that is no cut
+    held = complete if detail else {**complete, "items": pre_order_check._listed_once(complete["items"])}
+    _held(held, _without_marks(out), out["truncated"])
     assert out["truncated"]["items.board_gate.verify_board.under_width.items"]["count"] == len(graded["under_width"]["items"])
     assert out["truncated"]["items.bom_fields.lines"]["count"] == 300
     assert out["items"]["bom_fields"]["lines_truncated"] is True
