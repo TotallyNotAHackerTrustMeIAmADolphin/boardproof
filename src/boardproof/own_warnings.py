@@ -93,7 +93,7 @@ def read(pcb_path: str | Path) -> dict[str, Any]:
 def shorten(section: dict, *, lines: bool = True) -> dict:
     """The section of the short answer: no places for the kinds of ``ONE_LINE``, the first places of every other kind with the
     number left out. Status, count and reason stay as they are. ``lines=False``: for detail=true over the size limit, where
-    the kinds of ``ONE_LINE`` show their first places as the others do."""
+    the kinds of ``ONE_LINE`` show their first places as the others do, as long as the answer has room."""
     kinds = []
     for row in section["kinds"]:
         row = dict(row)

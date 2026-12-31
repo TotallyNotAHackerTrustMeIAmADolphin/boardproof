@@ -1983,8 +1983,7 @@ def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool,
     view = short_of(complete)
     if detail and own_warnings.KEY in view:  # over the limit, detail=true still shows places of every kind
         view[own_warnings.KEY] = own_warnings.shorten(complete[own_warnings.KEY], lines=False)
-    return output_detail.limited(complete, view, detail=detail, project=project, reserve=reserve, rows=("kinds",),
-                                 spare=("via_in_pad", "decoupling_distance"))
+    return output_detail.limited(complete, view, detail=detail, project=project, reserve=reserve, rows=("kinds",))
 
 
 def verify_board(

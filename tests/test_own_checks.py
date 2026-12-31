@@ -724,22 +724,39 @@ def test_the_places_of_the_warnings_go_before_a_list_of_the_verdict_gets_shorter
     assert [r["kind"] for r in out[own_warnings.KEY]["kinds"]] == [r["kind"] for r in rows]
 
 
-def test_detail_over_the_limit_still_shows_places_of_the_one_line_kinds(tmp_path: Path) -> None:
-    rows = [{"kind": k, "status": "read", "count": 30, "places": [{"where": "x" * 60}] * 30, "tool": "t"} for k in _ONE_LINE]
-    many = [{"net": f"N{n}", "items": ["pad " + "y" * 200]} for n in range(400)]
-    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
-    out = verify_board.tool_answer(result, {}, detail=True, project=tmp_path)
-    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and "why" in out["full_lists"]
-    assert all(r["places"] for r in out[own_warnings.KEY]["kinds"]), out[own_warnings.KEY]
+def _crowded(violations: int, kinds: tuple = (*_ONE_LINE, "via_in_pad", "decoupling_distance", *"abcdefgh")) -> dict:
+    """A result whose answer is over the limit: the sizes at which a review found places lost without a word (issue 854)."""
+    rows = [{"kind": k, "status": "read", "count": 9, "places": [{"where": "x" * 100}] * 9, "tool": f"tool_{k}"} for k in kinds]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 650]} for n in range(violations)]
+    return {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
 
 
-def test_via_in_pad_and_decoupling_keep_their_places_when_the_others_give_theirs_up(tmp_path: Path) -> None:
-    kept = ("via_in_pad", "decoupling_distance")
-    rows = [{"kind": k, "status": "read", "count": 9, "places": [{"where": "x" * 300}] * 9, "tool": "t"}
-            for k in [*kept, *(f"kind_{n}" for n in range(11))]]
-    many = [{"net": f"N{n}", "items": ["pad " + "y" * 650]} for n in range(200)]
-    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
-    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("violations", [40, 44, 400])
+def test_places_give_way_before_a_list_of_the_verdict_and_every_row_says_so(tmp_path: Path, detail: bool,
+                                                                          violations: int) -> None:
+    result = _crowded(violations)
+    out = verify_board.tool_answer(result, {}, detail=detail, project=tmp_path)
+    alone = verify_board.tool_answer({k: v for k, v in result.items() if k != own_warnings.KEY}, {}, detail=detail,
+                                     project=tmp_path)
     assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
-    places = {r["kind"]: len(r["places"]) for r in out[own_warnings.KEY]["kinds"]}
-    assert all(places[k] for k in kept) and not places["kind_0"], places
+    assert len(out["violations"]) >= min(len(alone["violations"]), 20)
+    shown = out[own_warnings.KEY]["kinds"]
+    assert [r["kind"] for r in shown] == [r["kind"] for r in result[own_warnings.KEY]["kinds"]]
+    for row in shown:
+        assert len(row.get("places", [])) + row.get("places_left_out", 0) == 9, row
+        assert row.get("places") != [] and (row.get("places_in") == "full_lists.path") is bool(row.get("places_left_out")), row
+
+
+def test_without_a_file_a_row_names_the_tool_that_shows_its_places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(output_detail.ENV_VAR, "relative")
+    out = verify_board.tool_answer(_crowded(400), {}, detail=False, project=tmp_path)
+    assert [r["places_in"] for r in out[own_warnings.KEY]["kinds"]] == [r["tool"] for r in out[own_warnings.KEY]["kinds"]]
+
+
+def test_an_answer_that_fits_shows_the_places_of_via_in_pad_and_decoupling(tmp_path: Path) -> None:
+    out = verify_board.tool_answer(_crowded(3), {}, detail=False, project=tmp_path)
+    rows = {r["kind"]: r for r in out[own_warnings.KEY]["kinds"]}
+    for kind in ("via_in_pad", "decoupling_distance"):
+        assert len(rows[kind]["places"]) == 5 and rows[kind]["places_left_out"] == 4, rows[kind]
+    assert "places" not in rows["passive_distance"] and rows["passive_distance"]["places_left_out"] == 9
