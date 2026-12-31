@@ -209,18 +209,19 @@ def _set_flags(node: Any, path: str, cut: Collection[str]) -> None:
             _set_flags(item, f"{path}[]", cut)
 
 
-def _shrink(node: Any, cap: int) -> Any:
-    """``node`` with every list, large map and long text cut to ``cap``."""
+def _shrink(node: Any, cap: int, rows: Collection[str] = ()) -> Any:
+    """``node`` with every list, large map and long text cut to ``cap``; a list under a key of ``rows`` keeps every item."""
     if isinstance(node, str):
         keep = _TEXT if cap > 1 else _TEXT // 10
         return node[:keep]
     if isinstance(node, (list, tuple)):
-        return [_shrink(item, cap) for item in node[:cap]]
+        return [_shrink(item, cap, rows) for item in node[:cap]]
     if isinstance(node, dict):
         keys = list(node)
         if len(keys) > max(cap, _MAP_KEYS):
             keys = keys[:cap]
-        return {k: node[k] if k in NEVER_CUT else _shrink(node[k], cap) for k in keys}
+        return {k: node[k] if k in NEVER_CUT else [_shrink(item, cap, rows) for item in node[k]] if k in rows
+                else _shrink(node[k], cap, rows) for k in keys}
     return node
 
 
@@ -278,14 +279,15 @@ def _ordered(answer: dict) -> dict:
 
 
 def limited(complete: dict, view: dict | None = None, *, project: Path, detail: bool = False, keep: Collection[str] = (),
-            reserve: int = 0, retry: str = "call again with detail=true for every item") -> dict:
+            reserve: int = 0, rows: Collection[str] = (), retry: str = "call again with detail=true for every item") -> dict:
     """The answer of a tool, within ``ANSWER_LIMIT`` (issue 792): the last step, after every field is in ``complete``.
     ``complete`` holds every item, ``view`` is the default answer made from it (itself when not given). ``detail=True``
     gives ``complete`` when it fits. Whenever the answer does not hold all of ``complete``, that goes to a file outside
     ``project``, and the answer carries ``truncated`` (compared here, ``differences``) and ``full_lists``. A file that
     cannot be written is said; with ``detail=True`` the complete answer is then returned uncut. The keys of ``NEVER_CUT``
     and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so. ``reserve``: the
-    characters of the fields that are added to the answer after this step."""
+    characters of the fields that are added to the answer after this step. ``rows``: keys of lists with one short row per
+    thing that was looked at; no row is cut, only what a row holds."""
     limit = ANSWER_LIMIT - reserve
     if detail and size(complete) <= limit:
         return _ordered(complete)
@@ -315,7 +317,7 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
     for cap in _CAPS:
         if size(out) <= limit:
             return out
-        out = assemble({k: v if k in protected else _shrink(v, cap) for k, v in view.items()})
+        out = assemble({k: v if k in protected else _shrink(v, cap, rows) for k, v in view.items()})
     if size(out) <= limit:
         return out
     out = assemble(_skeleton(view, protected) or {})

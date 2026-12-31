@@ -1979,7 +1979,8 @@ def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool,
     """The answer of the MCP tool ``verify_board``: ``shape_for_display`` plus ``counts`` and the keys ``beside`` the
     library result, within the size limit (``output_detail.limited``, issue 792). The library result is unchanged."""
     complete = {**shape_for_display(result, detail=True), "counts": answer_counts(result), **beside}
-    return output_detail.limited(complete, short_of(complete), detail=detail, project=project, reserve=reserve)
+    # "kinds" of boardproof_warnings: one row per kind, each keeps its line (issue 854)
+    return output_detail.limited(complete, short_of(complete), detail=detail, project=project, reserve=reserve, rows=("kinds",))
 
 
 def verify_board(

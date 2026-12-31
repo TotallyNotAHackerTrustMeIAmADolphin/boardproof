@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import copper_path_check, own_checks, own_warnings, owner_report, verify_board, write_layer, zone_islands
+from boardproof import copper_path_check, output_detail, own_checks, own_warnings, owner_report, verify_board, write_layer, zone_islands
 from tests import test_copper_path_check as paths
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
@@ -699,3 +699,15 @@ def test_the_answer_says_how_many_places_it_left_out_and_detail_shows_them(tmp_p
     assert Path(short["full_lists"]["path"]).is_file()
     full = verify_board.tool_answer(result, {}, detail=True, project=tmp_path)
     assert full[own_warnings.KEY]["kinds"][0]["places"] == row["places"] and "truncated" not in full
+
+
+def test_the_size_guard_leaves_every_kind_its_line(tmp_path: Path) -> None:
+    rows = [{"kind": k, "status": "read", "count": 40, "places": [{"where": "x" * 60}] * 40, "tool": "t"}
+            for k in [*_ONE_LINE, "via_in_pad", "decoupling_distance", "duplicate_track"]]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 1900] * 3} for n in range(200)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "unconnected": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and len(out["unconnected"]) < len(rows)  # the guard cut lists this short
+    shown = out[own_warnings.KEY]["kinds"]
+    assert [(r["kind"], r["count"]) for r in shown] == [(r["kind"], 40) for r in rows]
+    assert f"{own_warnings.KEY}.kinds" not in out["truncated"]
