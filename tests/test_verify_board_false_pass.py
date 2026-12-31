@@ -59,3 +59,42 @@ def test_a_sheet_added_while_graded_gets_no_pass(tmp_path: Path) -> None:
 
     assert result["verdict"] == "INCOMPLETE"
     assert any("new.kicad_sch" in r for r in result["incomplete_reasons"])
+
+
+# --- "no schematic" claimed for a board that came from one -------------------
+
+
+def _not_applicable(board: Path):
+    baseline = snapshot_rules(board, drc=lambda *_a, **_kw: _report())
+    return verify_board(board, parity="not_applicable", parity_reason="imported board", baseline=baseline,
+                        drc=lambda *_a, **_kw: _report())
+
+
+def test_no_schematic_is_refused_for_a_copy_of_the_board_under_another_name(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN.parent / "multi_sheet_unit", tmp_path / "board")  # its footprints name their sheet
+    board = tmp_path / "board" / "rev2.kicad_pcb"
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        (board.parent / f"verify_pass_base{suffix}").rename(board.with_suffix(suffix))
+
+    result = _not_applicable(board)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("came from a schematic" in r and "rejected" in r for r in result["incomplete_reasons"])
+
+
+def test_no_schematic_is_accepted_for_footprints_without_a_sheet_beside_a_schematic(tmp_path: Path) -> None:
+    board = _golden(tmp_path)  # its footprints carry no sheet path
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        board.with_suffix(suffix).rename(board.with_name("imported" + suffix))
+
+    assert _not_applicable(board.with_name("imported.kicad_pcb"))["verdict"] == "PASS"
+
+
+def test_no_schematic_stays_true_for_a_folder_without_one(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN.parent / "multi_sheet_unit", tmp_path / "board")
+    for sheet in (tmp_path / "board").rglob("*.kicad_sch"):
+        sheet.unlink()
+
+    result = _not_applicable(tmp_path / "board" / "verify_pass_base.kicad_pcb")
+
+    assert not any("rejected" in r for r in result["incomplete_reasons"])

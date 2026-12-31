@@ -141,7 +141,8 @@ def build_server() -> MCPServer:
 
         parity: "required" (a missing or unannotated schematic, or one with stale instance
         paths, is INCOMPLETE) or "not_applicable" (give parity_reason, e.g. an imported board
-        with no schematic). With "required", a part missing, extra or doubled on the board and a wrong
+        with no schematic). "not_applicable" is rejected (INCOMPLETE) with a .kicad_sch of the board's name, and with
+        any .kicad_sch in its folder when footprints of the board carry a sheet path or file. With "required", a part missing, extra or doubled on the board and a wrong
         connection make the verdict FAIL and are in violations, although KiCad calls them warnings; one of these
         checks set to ignore is INCOMPLETE. parity.renamed_nets: nets with another name than in the schematic but
         the same pads; they stay warnings, but INCOMPLETE if a net class or rule can tell the two names apart, or if one

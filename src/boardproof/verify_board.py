@@ -843,6 +843,31 @@ def _reference_of(path_node: Any) -> str:
     return _node_atom(refs[0], 0) if refs else ""
 
 
+def _from_schematic(pcb_path: Path) -> str | None:
+    """Issue 859: why the board's folder does not bear out "this board has no schematic", or None. A board whose
+    footprints carry a sheet path or file came from a schematic; with any ``.kicad_sch`` in its folder, that one may be
+    it under another name (a copy of the board saved as a new revision). Read from the raw tokens; a board that cannot
+    be read is a reason. A board that is not there is left to the runs' own reasons."""
+    folder = pcb_path.parent
+    sheets = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.kicad_sch") if not any(
+        part in _SKIP_DIRS or part.endswith("-backups") for part in p.relative_to(folder).parts[:-1]))
+    if not sheets or not pcb_path.is_file():
+        return None
+    try:
+        root = write_layer.load(pcb_path)
+        linked = [f for f in root.children if f.name in ("footprint", "module")
+                  and (f.find("path") is not None or f.find("sheetfile") is not None
+                       or _property_value(f, _SHEET_FILE_KEYS) is not None)]
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return f"the board could not be read to tell whether it came from a schematic ({type(exc).__name__}: {exc})"
+    if not linked:
+        return None
+    listed = ", ".join(sheets[:3]) + (f" and {len(sheets) - 3} more" if len(sheets) > 3 else "")
+    return (f"{len(linked)} footprint(s) of the board came from a schematic and its folder holds {listed}: give the "
+            "schematic of this board the board's own name and grade with parity 'required', or move the board to a folder "
+            "without a schematic")
+
+
 def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool, list[str]]:
     """``(run_parity, problems)``: whether kicad-cli should run schematic parity, plus
     reasons the parity claim is not evidence. Parity is run unless the caller
@@ -861,6 +886,8 @@ def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool
         return True, ["parity 'not_applicable' needs a parity_reason"]
     if schematic.is_file():
         return True, ["schematic exists: the 'not_applicable' parity claim is rejected"]
+    if why := _from_schematic(pcb_path):
+        return True, [f"the 'not_applicable' parity claim is rejected: {why}"]
     return False, problems
 
 
