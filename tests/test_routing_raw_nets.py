@@ -13,6 +13,8 @@ from kicad_tools.sexp import parse_string
 from boardproof import raw_geometry, write_layer
 from boardproof.toolsets import routing as routing_toolset
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 FIXTURES = Path(__file__).parent / "fixtures"
 KICAD10 = FIXTURES / "zone_obstacle" / "zone_obstacle.kicad_pcb"  # (net "GND"), version 20260206
 OLDER = FIXTURES / "simple_led.kicad_pcb"  # version 20240108

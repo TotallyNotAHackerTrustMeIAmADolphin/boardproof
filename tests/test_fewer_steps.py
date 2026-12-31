@@ -14,6 +14,7 @@ from mcp.client.client import Client
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.server import build_server
 from boardproof.toolsets import routing
+from boardproof.toolsets.project import _project_create
 
 AT_START = {"run_pre_order_check", "set_properties", "propose_route_with_retry", "confirm_route"}
 SETS = ("manufacturing", "schematic", "routing")
@@ -166,11 +167,7 @@ def test_a_krt_call_without_krt_names_freerouting_only_when_it_can_run(tmp_path,
 
 
 def _empty_board(tmp_path) -> str:
-    from kicad_tools.schema.pcb import PCB
-
-    board = PCB.create(width=30, height=20, layers=2)
-    path = tmp_path / "b.kicad_pcb"
-    board.save(path)
-    (tmp_path / "b.kicad_pro").write_text(
-        '{"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}]}}', encoding="utf-8")
-    return str(path)
+    """An empty board with its project file, made by the project tool."""
+    answer = _project_create(str(tmp_path), "b", width_mm=30, height_mm=20)
+    assert answer["status"] == "created", answer
+    return str(tmp_path / "b.kicad_pcb")

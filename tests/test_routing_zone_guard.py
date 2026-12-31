@@ -39,6 +39,8 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import write_layer
 from boardproof.toolsets import routing as routing_toolset
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 NO_ZONE_PCB = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 ZONE_PCB = Path(__file__).parent / "fixtures" / "zone_obstacle" / "zone_obstacle.kicad_pcb"
 

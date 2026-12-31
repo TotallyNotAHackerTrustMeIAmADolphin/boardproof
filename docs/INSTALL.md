@@ -135,7 +135,7 @@ Every restart of the server unloads the toolsets. To have some loaded at the sta
 
 **What it costs:** the descriptions of a loaded toolset's tools fill the context of every session, whether the session uses them or not. Name only what most sessions need; `load_toolset` still loads the rest, and `unload_toolset` unloads one of the named toolsets until the next restart of the server.
 
-Names are those `list_toolsets` shows, written exactly. A name that no toolset has does not stop the server: `list_toolsets` shows it with `"unknown": true` and the known names, and the server's log (stderr) says the same. Without the variable only `project` is loaded at the start.
+Names are those `list_toolsets` shows, written exactly. A name that no toolset has does not stop the server: `list_toolsets` shows it with `"unknown": true` and the known names, and the server's log (stderr) says the same. Without the variable only `project` is loaded at the start, plus single tools of other toolsets for the everyday tasks.
 
 ## Usage log (local, anonymous, off with one variable)
 
