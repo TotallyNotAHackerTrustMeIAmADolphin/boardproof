@@ -44,6 +44,8 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -180,7 +182,7 @@ def export_manufacturing_package(
     if formulas:
         response["spreadsheet_formula_values"] = formulas
         response["spreadsheet_formula_note"] = fab_assembly.FORMULA_NOTE
-    if warnings := _export_warnings(response):
+    if warnings := [*_export_warnings(response), *filter(None, [gerbers and _left_beside(gerbers)])]:
         response["warnings"] = warnings
     if errors:
         response["errors"] = errors
@@ -283,7 +285,22 @@ def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_sold
 
     preset = MANUFACTURER_PRESETS.get(fab_family)
     config = replace(preset.config if preset else GerberConfig(), subtract_soldermask=subtract_soldermask)
-    return GerberExporter(pcb_path).export(config, folder)
+    # Audit 860: the exporter zips every file of the folder it writes to and then deletes them, so it gets an empty
+    # folder of its own.
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".boardproof-gerbers-", dir=folder.parent) as scratch:
+        made = GerberExporter(pcb_path).export(config, Path(scratch))
+        return Path(shutil.move(made, folder / made.name))
+
+
+def _left_beside(package: Path) -> str | None:
+    """The sentence on what lies in the folder of the Gerber package and is not in it, else None."""
+    others = sorted(p.name for p in package.parent.iterdir() if p.name != package.name)
+    if not others:
+        return None
+    listed = ", ".join(others[:10]) + (f" and {len(others) - 10} more" if len(others) > 10 else "")
+    what = f"{len(others)} other file(s) in the folder of the Gerber package are not part of this package"
+    return Said(f"{what}: {listed}. Send the fab {package.name} only", owner=f"{what}: {listed}")
 
 
 def _override_problem(overrides: dict[str, str] | None) -> str | None:
