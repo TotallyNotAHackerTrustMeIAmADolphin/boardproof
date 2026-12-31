@@ -156,7 +156,7 @@ async def test_the_digest_of_read_from_is_no_read_of_the_tool(project):
 
 @pytest.mark.parametrize("name", ["fp-lib-table", "FP-LIB-TABLE", "Sym-Lib-Table"])
 def test_a_library_table_is_judged_however_its_name_is_cased(tmp_path, name):
-    (tmp_path / name).write_text("", encoding="utf-8")
+    (tmp_path / name).touch()
     with read_guard.guarding():
         assert read_guard.unowned(tmp_path / name) == "never_read"
 
