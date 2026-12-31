@@ -132,6 +132,15 @@ def test_a_part_that_must_be_there_and_is_over_the_limit_is_returned_and_said(tm
     _left_out_adds_up(short)
 
 
+def test_what_fits_is_all_there_references_of_every_row_and_an_example(tmp_path: Path) -> None:
+    missed = [{"reference": f"R{n}", "reason": "the units disagree"} for n in range(5)]
+    short = bom_summary.answer({**_complete(40), "parts_not_checked": missed}, project=tmp_path / "project", detail=False)
+    assert "left_out" not in short
+    assert [len(row["references"]) for row in short["finding_kinds"]] == [3, 20, 40]
+    assert [bool(row.get("example")) for row in short["finding_kinds"]] == [False, True, True]
+    assert [row["references"] for row in short["not_checked_by_reason"]] == [[f"R{n}" for n in range(5)]]
+
+
 def test_references_that_are_not_found_are_counted(tmp_path: Path) -> None:
     complete = {**_complete(), "not_found": [f"X{n}" for n in range(500)]}
     short = bom_summary.answer(complete, project=tmp_path / "project", detail=False)
@@ -192,3 +201,10 @@ def test_the_tool_answers_short_and_keeps_the_file_out_of_the_project(tmp_path: 
     assert output_detail.size(short) <= LIMIT and json.loads(Path(short["full_lists"]["path"]).read_text("utf-8")) == complete
     monkeypatch.setenv(output_detail.ENV_VAR, str(project / "answers"))
     assert "inside the project" in tool(str(project / "simple_led.kicad_sch"))["full_lists"]["error"]
+    from boardproof import field_check, sheet_authoring
+
+    def gone(*_args):
+        raise sheet_authoring.SheetAuthoringError("root_not_found", "gone since the check")
+
+    monkeypatch.setattr(field_check, "_resolve_project", gone)
+    assert "gone since the check" in tool(str(project / "simple_led.kicad_sch"))["reason"]
