@@ -113,6 +113,18 @@ def _summary(plan: list[dict]) -> dict[str, Any]:
     return out
 
 
+def _shared(plan: list[dict], root_file: Path) -> dict[str, Any]:
+    """The keys that name every part of each symbol the plan renames a field of; refuses where that cannot be proven (issue 892)."""
+    out: dict[str, Any] = {}
+    with sheet_authoring.remembering_projects():
+        for item in plan:
+            path = Path(item["path"])
+            ids = {r["uuid"] for r in item["renamed"] if not r["library"]}
+            nodes = {sheet_editing._uuid(n): n for n in write_layer.load(path).find_children("symbol") if sheet_editing._uuid(n) in ids}
+            sheet_editing.merge_shared_keys(out, sheet_editing.shared_keys(path, str(root_file), nodes, set()))
+    return out
+
+
 def _require_what_the_comparison_copies(tree: Any, plan: list[dict], old: str, new: str) -> None:
     """The confirm compares net classes on scratch copies where ``class_scope`` says so (``_class_changes``)."""
     from boardproof import sheet_rename
@@ -133,6 +145,7 @@ def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sc
         root_file, tree, plan = _plan(sch_path, old, new, root_sch)
         if not plan:
             raise SheetAuthoringError("property_not_found", f"no placed symbol or library symbol of the project has a field {old!r}")
+        shared = _shared(plan, root_file)
         _require_what_the_comparison_copies(tree, plan, old, new)
         try:  # the sheets the confirm would write: refused now, not after the user confirmed (issue 811)
             write_layer.check_not_linked(*(tree.named(f) for f in tree.files if tree.rel(f) in {row["sheet"] for row in plan}))
@@ -143,7 +156,7 @@ def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sc
         except checkpoint.Refused as exc:
             return {"status": "incomplete", "ok": False, "written": False, "code": "no_project_hash", "reason": str(exc)}
         return {"status": "ok", "ok": True, "written": False, "old_name": old, "new_name": new, "revision_token": token,
-                "root": tree.rel(root_file), **_summary(plan)}
+                "root": tree.rel(root_file), **_summary(plan), **shared}
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
 
@@ -208,9 +221,10 @@ def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any
                 return {**refusal, "ok": False, "written": False}
             old, new = payload["old"], payload["new"]
             _, tree, plan = _plan(sch_path, old, new, payload["root_sch"])
+            shared = _shared(plan, Path(payload["root_sch"]))
             written, classes = _write(tree, plan, old, new)
         _PENDING.spend(revision_token)
-        return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan), **classes}
+        return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan), **classes, **shared}
     except SheetAuthoringError as exc:
         return {"written": False, **sheet_authoring.refusal(exc)}
     except kicad_cli.KicadCliError as exc:  # the netlist export for the net classes

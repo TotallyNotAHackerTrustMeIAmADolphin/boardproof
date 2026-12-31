@@ -651,6 +651,51 @@ def _stage_footprints(tree: Any, mapping: dict[str, str]) -> _FootprintStage:
     return _FootprintStage([], changed, reasons)
 
 
+def _other_uses(path: Path, tree: Any, mapping: dict[str, str]) -> tuple[dict | None, dict | None]:
+    """(the keys for the answer, None) or (None, the refusal) for the symbols the mapping names (issue 892). Refused: the
+    parts cannot be proven (``sheet_uses``), or the call is on a child sheet that a project uses more often than the call,
+    which reads it as its own root, sees. The references of other projects are named, not asked for."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_tree, sheet_uses
+
+    own: dict[str, dict[str, list[str]]] = {}
+    for record in sheet_tree.placed_instances(tree):
+        own.setdefault(record["sheet"], {}).setdefault(record["uuid"], []).append(record["ref"])
+    child = sheet_uses.was_a_child(path)  # a root is the caller's own project; a child given alone is not
+    said: dict = {}
+    for sheet in tree.files:
+        symbols = own.get(tree.rel(sheet), {})
+        if not any(ref in mapping for refs in symbols.values() for ref in refs):
+            continue
+        uses = sheet_uses.parts_of(sheet, None if child else str(path))
+        touched = {sheet_editing._uuid(n): n for n in write_layer.load(sheet).find_children("symbol")  # noqa: SLF001
+                   if any(ref in mapping for ref in symbols.get(sheet_editing._uuid(n), []))}  # noqa: SLF001
+        try:
+            keys = sheet_editing.shared_keys(sheet, None, touched, set(), uses=uses)
+        except sheet_authoring.SheetAuthoringError as exc:
+            return None, _incomplete(str(exc), error=exc.code, **tree.report())
+        seen = sum(1 for used, _path in tree.uses if used.resolve() == sheet.resolve())
+        more_often = [r for r, n in uses.uses_by_root.items() if n > seen] if child else []
+        for uuid in touched:
+            refs, theirs = symbols[uuid], uses.parts.get(uuid, [])
+            if (more := sorted(set(theirs) - set(refs))) and more_often:
+                roots = ", ".join(str(r) for r in more_often)
+                return None, _incomplete(
+                    f"{', '.join(dict.fromkeys(refs))} on {tree.rel(sheet)} is also {', '.join(more)} in {roots}: one symbol "
+                    f"holds one footprint, so call assign_footprints on {roots} and name every reference it has there; "
+                    "nothing was written", error="sheet_used_elsewhere", **tree.report())
+        sheet_editing.merge_shared_keys(said, keys)
+    return said, None
+
+
+def _footprint_warnings(tree: Any, assigned: dict[str, str]) -> dict:
+    """``warnings`` naming each assigned footprint id that no library found here holds (issue 892)."""
+    from boardproof import board_outline
+
+    missing = [f"{ref}: no footprint library found here has {fp!r}; it is written as given" for ref, fp in sorted(assigned.items())
+               if fp and board_outline.footprint_file(fp, tree.root.parent) is None]
+    return {"warnings": missing[:20]} if missing else {}
+
+
 def _writable(text: str) -> bool:
     """Whether the write layer takes ``text`` as a new string value."""
     from boardproof import write_layer
@@ -1338,6 +1383,20 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
 
 
 _AXIS = spec_check.one_of("horizontal", "vertical")
+_SHEET_MM = 3048.0  # KiCad's largest page is 120000 mil a side: a coordinate beyond it is on no sheet
+
+
+def _far_refusal(places: Any) -> dict | None:
+    """Refuse the (name, number) pairs of ``places`` that lie on no sheet (issue 892)."""
+    from boardproof import sheet_authoring
+
+    far = [name for name, value in places if isinstance(value, (int, float)) and not abs(value) <= _SHEET_MM]
+    if not far:
+        return None
+    return {**sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+        "invalid_spec", f"{', '.join(far[:10])}: more than {_SHEET_MM:g} mm from the origin, which is on no sheet; nothing was written")), "count": 0}
+
+
 _WIRE_SHAPE = {
     "p1": spec_check.need(spec_check.point), "p2": spec_check.need(spec_check.point),
     "route": spec_check.may(spec_check.one_of("orthogonal", "direct")), "snap": spec_check.may(spec_check.flag),
@@ -1564,6 +1623,40 @@ def _duplicate_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
         "duplicate reference; use another reference, or the next unit of the part; nothing was written"))
 
 
+def _unit_refusal(sch: Any, specs: list[dict]) -> dict | None:
+    """Refuse a spec whose unit its library symbol, as the sheet would embed it, does not have (issue 892)."""
+    from boardproof import sheet_authoring, sheet_tree
+
+    counts = sheet_tree._unit_counts(write_layer.parse_string(sch.to_sexp()))  # noqa: SLF001
+    for i, spec in enumerate(specs):
+        have, unit = counts.get(spec["lib_id"]), spec.get("unit", 1)
+        if have is None or not 1 <= unit <= have:
+            units = "its number of units cannot be read" if have is None else f"it has units 1 to {have}"
+            return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+                "invalid_spec", f"specs[{i}] asks unit {unit} of {spec['lib_id']}, and {units}; nothing was written"))
+    return None
+
+
+def _junction_refusal(path: Path, points: Any) -> dict | None:
+    """Why ``points`` (add_junctions input) is refused before anything is read into the model (issue 892)."""
+    from boardproof import sheet_authoring, sheet_editing
+
+    def refused(reason: str) -> dict:
+        return {**sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("invalid_spec", reason + "; nothing was written")), "count": 0}
+
+    if not isinstance(points, list) or not all(
+            isinstance(p, (list, tuple)) and len(p) == 2 and all(sheet_editing.is_mm(v) for v in p) for p in points):
+        return refused("points must be a list of [x, y] pairs of numbers")
+    if (far := _far_refusal((f"points[{i}]", v) for i, p in enumerate(points) for v in p)) is not None:
+        return far
+    have = [sheet_editing._at(j)[:2] for j in write_layer.load(path).find_children("junction")]  # noqa: SLF001
+    for i, point in enumerate(points):
+        if any(sheet_editing._same(point, other) for other in have):  # noqa: SLF001
+            return refused(f"points[{i}] {list(point)} already has a junction, on the sheet or earlier in this call")
+        have.append((point[0], point[1]))
+    return None
+
+
 def _further_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
     """Refuse a spec whose annotated reference a further top-level sheet of the sheet's project holds (issue 844)."""
     from boardproof import sheet_authoring, sheet_tree, whole_sheets
@@ -1574,8 +1667,11 @@ def _further_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
         # a sheet the root does not reach is no part of it yet: add_sheet_symbols asks when it is attached
         if not (beyond or unread) or path.resolve() not in {f.resolve() for f in sheet_tree.walk(root).files}:
             return None
-    except Exception:  # noqa: BLE001 - no project is found for the sheet, so there are no further sheets to ask
+    except sheet_authoring.SheetAuthoringError:  # no project is found for the sheet, so there are no further sheets to ask
         return None
+    except Exception as exc:  # noqa: BLE001 - what the further sheets hold is then not known (issue 892)
+        return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+            "sheet_tree_incomplete", f"the further top-level sheets could not be asked ({type(exc).__name__}: {exc}); nothing was written"))
     if unread and any(not s["ref"].startswith("#") and not s["ref"].endswith("?") for s in specs):  # a part with its own reference
         return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
             "sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written"))
@@ -2413,11 +2509,19 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once each new symbol is one part per use, all with the same reference: shared_symbols names
+        them. Refused: sheet_uses_unproven (a project that was
+        not read reaches the sheet and unproven_instance_data did not already stop the call; repair it or take it out of the
+        folder; one that shows no use is named in parts_unproven), a unit the library
+        symbol lacks, and x or y beyond 3048 mm from the origin.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
         if (refused := _symbol_spec_refusal(specs)) is not None:
+            return refused
+        if (refused := _far_refusal((f"specs[{i}].{k}", s[k]) for i, s in enumerate(specs) for k in ("x", "y"))) is not None:
             return refused
         if (refused := _refuse_carriage_returns(specs, "specs")) is not None:
             return refused
@@ -2437,6 +2541,10 @@ def build(mcp: MCPServer) -> list[str]:
             left_out: dict[str, list[str]] = {}
             proven = symbol_libs.seed_symbol_defs(sch, path, libs, lib_ids, left_out)
             placed = []
+            from boardproof import sheet_editing, sheet_uses
+
+            uses = sheet_uses.parts_of(path)
+            parts_placed = any(not str(spec["ref"]).startswith("#") for spec in specs)
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
             snapped_refs: list[dict] = []
@@ -2460,8 +2568,15 @@ def build(mcp: MCPServer) -> list[str]:
                     dnp=spec.get("dnp", False),
                 )
                 placed.append(instance.reference)
+            if refused := _unit_refusal(sch, specs):
+                return refused
             stage: dict = {}
             notice = {} if dry_run else _layout_notice(path)
+            if uses.refuses(()) and parts_placed:  # the instance-data check speaks first: it names its own reason
+                _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
+                                      mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
+                                      field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=True, report={}, proven=proven, notice={})
+                return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written"))
             instance_data = _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
                                   mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
                                   field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage, proven=proven, notice=notice)
@@ -2488,6 +2603,10 @@ def build(mcp: MCPServer) -> list[str]:
             entry["snapped"] = index in moved if by_spec else None
         shown = symbols if detail else [{k: v for k, v in e.items() if k != "pins"} for e in symbols[:output_detail.LIMIT]]
         stale = _stale_instance_refs(path, before_uuids)
+        written_root = write_layer.parse_string(stage["content"]) if dry_run else write_layer.load(path)
+        new_nodes = {sheet_editing._uuid(n): n for n in _new_symbol_nodes(written_root, before_uuids)}
+        # refused above where it must be; after the write nothing is refused any more
+        shared = sheet_editing.shared_keys(path, None, new_nodes, set(new_nodes), alone_asked=True, uses=uses)
         result = {"status": "ok", **output_detail.listing("placed", placed, detail), "count": len(placed),
                   "symbols": shown, "symbols_count": len(symbols),
                   **({"symbols_truncated": True} if len(shown) < len(symbols) else {}),
@@ -2506,7 +2625,8 @@ def build(mcp: MCPServer) -> list[str]:
                                "use connect_pins, get_symbol_pins or detail=true; do not compute them."),
                   "nets": _nets_shown(stage["nets"], detail), "written": not dry_run, **notice,
                   **{k: stage[k] for k in ("position_flag_not_stated",) if k in stage},
-                  **({"private_fields_left_out": left_out} if left_out else {})}
+                  **({"private_fields_left_out": left_out} if left_out else {}),
+                  **shared}
         return _as_dry_run(result, {"placed": "would_place", "placed_count": "would_place_count", "placed_truncated": "would_place_truncated"}) if dry_run else result
 
     def add_wires(sch_path: str, specs: list[dict], dry_run: bool = False, auto_junction: bool = False) -> dict:
@@ -2611,11 +2731,15 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        A wire of length 0 (after snap) and a point beyond 3048 mm from the origin refuse the whole call.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
         if (refused := _wire_or_label_refusal(specs, _WIRE_SHAPE)) is not None:
+            return refused
+        if (refused := _far_refusal((f"specs[{i}].{k}", v) for i, s in enumerate(specs) for k in ("p1", "p2") for v in s[k])) is not None:
             return refused
         if (refused := _refuse_carriage_returns(specs, "specs")) is not None:
             return refused
@@ -2638,6 +2762,7 @@ def build(mcp: MCPServer) -> list[str]:
         old_wires = [sheet_editing._wire_ends(w) for w in raw.find_children("wire")]
         have_junctions = [sheet_editing._at(j)[:2] for j in raw.find_children("junction")]
         drawn: list[list[tuple[float, float]]] = []
+        empty_wires: list[str] = []
 
         added, segments = 0, 0
         errors: list[dict] = []
@@ -2662,6 +2787,9 @@ def build(mcp: MCPServer) -> list[str]:
                         (landed if how == "pin" else snapped).append(
                             {"spec": i, "point": label, "asked": [asked[0], asked[1]], "now": [got[0], got[1]]})
                 p1, p2 = got_pts
+                if sheet_editing._same(p1, p2):
+                    empty_wires.append(f"specs[{i}]")
+                    continue
                 route = spec.get("route", "orthogonal")
                 if route not in _ROUTE_MODES:
                     raise ValueError(f"unknown route mode {route!r} (expected one of {list(_ROUTE_MODES)})")
@@ -2687,6 +2815,9 @@ def build(mcp: MCPServer) -> list[str]:
             except Exception as exc:  # noqa: BLE001 - evidence-gated, per-spec
                 errors.append({"index": i, "reason": str(exc)})
 
+        if empty_wires:
+            return _incomplete(f"{', '.join(empty_wires[:10])}: a wire of length 0 (both ends on one point); nothing was written",
+                               error="invalid_spec", count=0, segments=0)
         junctions_added: list[list[float]] = []
         if auto_junction:
             segs = [(a, b) for ends in old_wires for a, b in zip(ends, ends[1:], strict=False)]
@@ -2734,10 +2865,14 @@ def build(mcp: MCPServer) -> list[str]:
             return _as_dry_run(result, {})
         return result
 
-    def add_junctions(sch_path: str, points: list[list[float]]) -> dict:
+    def add_junctions(sch_path: str, points: list[list[float]], dry_run: bool = False) -> dict:
         """Add one or more junctions to an existing schematic in one call.
 
-        `points` is a list of [x, y] pairs. Batch-oriented.
+        `points` is a list of [x, y] pairs. Batch-oriented. A junction where wires only cross joins their nets:
+        `nets`, as add_wires returns it (nets_before, nets_after, changed, merged, renamed, extended, split, removed),
+        says which. dry_run true makes the same checks and returns the same `nets` with `written` false, `dry_run`
+        true and `would_add` ({junctions}) in place of `count`, and writes nothing. Refused as invalid_spec: a point
+        that already has a junction or is given twice, and a point beyond 3048 mm from the origin.
 
         Refuses a sheet older than KiCad 8's format (error old_sheet_format, nothing
         written): kicad_tools would rewrite it and drop what it does not model. Before
@@ -2770,12 +2905,15 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"file not found: {sch_path}")
         if (refused := _old_format_refusal(path)) is not None:
             return refused
+        if (refused := _junction_refusal(path, points)) is not None:
+            return refused
+        stage: dict = {}
         try:
             sch = symbol_libs.load_sheet_model(path)
             for x, y in points:
                 sch.add_junction(x, y)
-            notice = _layout_notice(path)
-            _write_schematic_utf8(sch, path, notice=notice)
+            notice = {} if dry_run else _layout_notice(path)
+            _write_schematic_utf8(sch, path, dry_run=dry_run, report=stage, notice=notice)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
@@ -2785,7 +2923,11 @@ def build(mcp: MCPServer) -> list[str]:
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
             return _incomplete(f"could not add junctions: {exc}")
-        return {"status": "ok", "count": len(points), **notice}
+        result = {"status": "ok", "count": len(points), "nets": stage["nets"], "written": not dry_run, **notice}
+        if dry_run:
+            result["would_add"] = {"junctions": result.pop("count")}
+            return _as_dry_run(result, {})
+        return result
 
     def add_labels(sch_path: str, specs: list[dict], dry_run: bool = False) -> dict:
         """Add one or more labels/power symbols/no-connects to an existing
@@ -2887,11 +3029,15 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        x or y beyond 3048 mm from the origin refuses the whole call.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
         if (refused := _wire_or_label_refusal(specs, _LABEL_SHAPE)) is not None:
+            return refused
+        if (refused := _far_refusal((f"specs[{i}].{k}", s[k]) for i, s in enumerate(specs) for k in ("x", "y"))) is not None:
             return refused
         if (refused := _refuse_carriage_returns(specs, "specs")) is not None:
             return refused
@@ -3029,6 +3175,12 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
+
+        Refused as sheet_used_elsewhere when a named symbol is also a part that this call's sheet does not see (a call on a
+        sheet used more than once): the reason names the root sheet to call. References that other projects have for the same
+        symbol are named in shared_symbols, not asked for. Refused as sheet_uses_unproven when a project that was not read
+        reaches the sheet, or the symbol's own data names it or a path no read project has; otherwise it is written and
+        parts_unproven names what was not read. warnings names each assigned footprint id that no library found here holds (it is written as given).
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -3053,6 +3205,9 @@ def build(mcp: MCPServer) -> list[str]:
             # kicad_tools_writes=True keeps build ticket 26's refusal of a tree reached through
             # KiCad 6's "Sheet file" key, although kicad_tools no longer writes here (ticket 25).
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
+                return refused
+            said, refused = _other_uses(path, tree, mapping)
+            if refused is not None:
                 return refused
             try:
                 stage = _stage_footprints(tree, mapping)
@@ -3147,6 +3302,8 @@ def build(mcp: MCPServer) -> list[str]:
             "not_assigned": missing,
             "backup_dir": str(backup_dir),
             **classes,
+            **_footprint_warnings(tree, assigned),
+            **said,
             **tree.report(),
         }
         if missing:
@@ -3660,6 +3817,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -3977,6 +4140,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4564,6 +4733,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4624,6 +4799,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4661,6 +4842,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4766,6 +4953,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4937,6 +5130,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -5000,6 +5199,12 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+
+        On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
+        (dry_run too); by_the_sheets_own_data lists references that only the symbol's own data holds. parts_unproven names each
+        project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
+        goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
+        names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_flags
 
@@ -5363,6 +5568,9 @@ def build(mcp: MCPServer) -> list[str]:
         lib_symbols:<name>, uuid, value, library), and renamed_count. Refusals: invalid_spec (equal names, a name
         with white space at the ends, or a KiCad standard field: Reference, Value, Footprint, Datasheet,
         Description), property_not_found (no symbol has old_name), file_not_found, parent_not_in_tree.
+
+        A symbol that is more than one part is named in shared_symbols with all its references (here and at confirm);
+        parts_unproven and the refusal sheet_uses_unproven are as for set_properties.
         """
         from boardproof import property_rename
 

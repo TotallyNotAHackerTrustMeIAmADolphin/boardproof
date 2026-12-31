@@ -40,20 +40,22 @@ def _prop(name: str, value: str, hidden: bool = False) -> str:
     return f'(property "{name}" "{value}" (at 0 0 0) (effects (font (size 1.27 1.27)){" (hide yes)" if hidden else ""}))'
 
 
-def _symbol(name: str, props: list[str], pin_x: float = 0) -> str:
+def _symbol(name: str, props: list[str], pin_x: float = 0, units: int = 1) -> str:
     return (f'(symbol "{name}" (pin_numbers hide) (pin_names (offset 0)) (in_bom yes) (on_board yes) '
             + _prop("Reference", "D") + " " + _prop("Value", name) + " " + " ".join(props) + " "
             + f'(symbol "{name}_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))) '
             + f'(symbol "{name}_1_1" (pin passive line (at {pin_x} 3.81 270) (length 1.27) (name "A" (effects (font (size 1.27 1.27)))) '
               '(number "1" (effects (font (size 1.27 1.27))))) '
               f'(pin passive line (at {pin_x} -3.81 90) (length 1.27) (name "B" (effects (font (size 1.27 1.27)))) '
-              '(number "2" (effects (font (size 1.27 1.27))))))) ')
+              '(number "2" (effects (font (size 1.27 1.27)))))) '
+            + "".join(f'(symbol "{name}_{n}_1" (pin passive line (at {pin_x} 3.81 270) (length 1.27) (name "A" (effects (font (size 1.27 1.27)))) '
+                      f'(number "{n + 1}" (effects (font (size 1.27 1.27)))))) ' for n in range(2, units + 1)) + ") ")
 
 
 _FULL = [_prop("Footprint", "Diode_SMD:D_SOD-123", True), _prop("Datasheet", "https://example.com/d.pdf", True),
          _prop("Description", "Schottky diode"), _prop("LCSC", "C8598", True), _prop("MPN", "SS14")]
 _LIB = ('(kicad_symbol_lib (version 20231120) (generator "test") (generator_version "8.0") '
-        + _symbol("Full", _FULL) + _symbol("Bare", [_prop("Footprint", ""), _prop("Datasheet", "~")])
+        + _symbol("Full", _FULL, units=2) + _symbol("Bare", [_prop("Footprint", ""), _prop("Datasheet", "~")], units=2)
         + _symbol("Shown", [_prop("Footprint", "Diode_SMD:D_SMA"), _prop("Datasheet", "https://example.com/s.pdf")])
         + _symbol("Legacy", [_prop("Footprint", "Diode_SMD:D_SMB").replace("(hide yes)", "")[:-2] + " hide))", _prop("LCSC", "C7", True).replace("(hide yes)", "hide")])
         + _symbol("Valued", [_prop("Footprint", "Diode_SMD:D_SOD-123", True)]).replace('(property "Value" "Valued"', '(property "Value" "1N5819"') + ")")
