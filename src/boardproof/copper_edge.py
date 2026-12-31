@@ -341,6 +341,11 @@ def _words(node: Any) -> str:
     return str(values[skip].value)
 
 
+def _check_spacing(lines: list[str], spacing: float) -> None:
+    if len(lines) > 1 and spacing < 1:  # KiCad plots such lines taller than the spacing says
+        raise ValueError("several lines with a line_spacing below 1 are not measured")
+
+
 def _text_area(node: Any, ref: str | None, place: Any) -> Any:
     """A box that holds the drawn text (it over-reports, never under), or None for an empty text. ``ref``: the reference of
     the footprint it lies in, None for a board text, where KiCad draws ``${REFERENCE}`` as it stands."""
@@ -352,6 +357,7 @@ def _text_area(node: Any, ref: str | None, place: Any) -> Any:
         return None
     size, stroke, spacing, sides = _text_font(node)
     lines = words.split("\n")
+    _check_spacing(lines, spacing)
     wide = max(_advance(line, size) for line in lines)
     # left, right, top and bottom: mirroring and keep-upright may turn the text to the other side, so both sides get it all
     half_w = (wide if sides & {"left", "right"} else wide / 2) + _OVERHANG * size + stroke / 2
@@ -368,6 +374,8 @@ def _box_area(node: Any, ref: str | None, place: Any) -> Any:
     if "knockout" in _strings(node, "layer")[1:]:
         raise ValueError("a knockout text is not measured")
     _check_words(words)
+    if node.name == "fp_text_box" and math.dist(place((1.0, 0.0)), [v + d for v, d in zip(place((0.0, 0.0)), (1.0, 0.0), strict=True)]) > 1e-9:
+        raise ValueError("a text box of a turned footprint is not measured")  # KiCad turns its text with it
     if _child(node, "start") is not None:
         (x0, y0), (x1, y1) = _pt(_child(node, "start"), "start"), _pt(_child(node, "end"), "end")
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -389,6 +397,7 @@ def _box_area(node: Any, ref: str | None, place: Any) -> Any:
     width -= margins[0] + margins[2]
     height -= margins[1] + margins[3]
     paragraphs = words.split("\n")
+    _check_spacing(paragraphs, spacing)
     # where KiCad wraps is not proven (spaces, markup, the stroke), so a box whose text might wrap is not read
     if max(_advance(line, size) for line in paragraphs) + _OVERHANG * size + 2 * thick > width:
         raise ValueError("a text box whose text may wrap is not measured")

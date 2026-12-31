@@ -423,3 +423,20 @@ def test_a_text_that_is_not_proven_against_the_plot_is_unread(words):
 def test_an_arc_whose_ends_meet_is_unread(node):
     items, unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
     assert items == [] and "ends meet" in unread[0]["reason"]
+
+
+@pytest.mark.parametrize("angle", [60, 90, 180, 270])
+def test_a_text_box_of_a_turned_footprint_is_unread(angle):
+    box_ = cd.drawing("text_box", 0, 0, "fp")
+    tree = write_layer.parse_string(f"(kicad_pcb {cd.footprint(box_, 100, 100, angle)})")
+    items, unread = copper_edge.read_drawings(tree)
+    assert items == [] and "turned footprint" in unread[0]["reason"], (items, unread)
+
+
+@pytest.mark.parametrize("box_", [False, True])
+def test_several_lines_drawn_closer_than_single_spacing_are_unread(box_):
+    node = _text_box("gggg\ngggg", 20, 1) if box_ else _text_node("gggg\ngggg", 100, 100)
+    font = node.find("effects").find("font")
+    font.children.append(write_layer.parse_string("(line_spacing 0.6)"))
+    items, unread = copper_edge.read_drawings(SExp.list("kicad_pcb", node))
+    assert items == [] and "line_spacing below 1" in unread[0]["reason"], (items, unread)
