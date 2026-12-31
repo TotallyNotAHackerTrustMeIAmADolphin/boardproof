@@ -146,7 +146,9 @@ def _conflicts(board: Any, root: Any, resolved: dict) -> tuple[list, list, str |
         min_pad_clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"],
         min_edge_clearance=rules["edge_clearance_mm"], min_hole_to_hole=rules["hole_to_hole_mm"]),
         origin, distances=resolved["distances"], name_of=name_of)
-    if any(not c.is_atom and c.name == "net_class" for c in root.children) and resolved["distances"].data is not None:
+    distances = resolved["distances"]  # the classes matter where pads are held to them or a rule may read them
+    if (distances.data is not None and (distances.classes or distances.pending)
+            and any(not c.is_atom and c.name == "net_class" for c in root.children)):
         unread.append("the board file carries its own net class, which KiCad applies in place of the project's: its "
                       "clearances are not read")
     hint = [c for c in found if c.severity == ConflictSeverity.INFO]
@@ -892,7 +894,8 @@ def build(mcp: MCPServer) -> list[str]:
         board-wide clearance, their nets' class clearances and their local
         clearance; the two nets of a differential pair keep the class's pair gap
         where KiCad takes it; an unconditioned `clearance` rule replaces the
-        classes and pair gaps. Every drilled hole keeps the hole clearance
+        other net classes' values and the pair gaps, and never lowers the
+        board-wide value. Every drilled hole keeps the hole clearance
         (`min_hole_clearance` and unconditioned `hole_clearance` rules, 0.25 mm
         where unset or with `use_board_rules=False`) from copper of another net. An explicit `clearance_mm`, or
         `use_board_rules=False`, leaves classes and local clearances out, and

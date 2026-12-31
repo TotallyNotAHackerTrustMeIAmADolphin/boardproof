@@ -377,6 +377,8 @@ def test_a_net_class_in_the_board_file_is_named(tmp_path):
     write_layer.save(root, Path(path))
     out = _tool("pcb_check_placement")(path)
     assert out["status"] == "incomplete" and "net class" in out["reason"], out
+    # with the caller's value and no rule that reads a class, the classes are not used
+    assert _tool("pcb_check_placement")(path, clearance_mm=0.2)["status"] == "complete"
 
 
 def test_a_silk_clearance_rule_is_a_gap_of_the_silk_part(tmp_path):
