@@ -559,12 +559,35 @@ def test_copper_zone_of_a_footprint_counts_to_what_it_draws(tmp_path, tools):
     assert result["status"] == "error" and result["code"] == "outside_outline", result  # its copper stays at x = 100
 
 
-def test_a_drawing_that_cannot_be_measured_is_still_refused(tmp_path, tools):
-    pcb = _golden(tmp_path)
-    box = ('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))) '
-           '(border yes) (stroke (width 0.1) (type solid)))')
-    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "BOXED", box), "x": 10.0, "y": 10.0}])
-    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+_BOXED = ('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))) '
+          '(border yes) (stroke (width 0.1) (type solid)))')
+
+
+def _unmeasurable(tmp_path: Path, tools: dict, nodes: list | None, x: float, y: float) -> tuple[dict, bool]:
+    """Adding a part that cannot be measured, at board-local ``(x, y)``: the answer and whether nothing was written."""
+    pcb = _golden(tmp_path) if nodes is None else _replace_outline(_golden(tmp_path), nodes)
+    before = pcb.read_bytes()
+    spec = {"reference": "G1", "library_id": _library(tmp_path, "BOXED", _BOXED), "x": x, "y": y}
+    return tools["place_footprints"](str(pcb), [spec]), pcb.read_bytes() == before
+
+
+@pytest.mark.parametrize("nodes", [None, [_circle_node(XM, YM, 19.0)]], ids=["rectangle", "circle"])
+def test_what_cannot_be_measured_moves_as_before_and_is_named(tmp_path, tools, nodes):
+    result, _same = _unmeasurable(tmp_path, tools, nodes, 19.0, 19.0)
+    assert result["status"] == "ok" and result["not_checked_against_outline"] == ["G1"], result
+
+
+def test_what_cannot_be_measured_is_refused_with_its_position_off_the_board(tmp_path, tools):
+    result, same = _unmeasurable(tmp_path, tools, None, W + 5.0, 10.0)
+    assert result["status"] == "error" and result["code"] == "outside_outline" and same, result
+
+
+@pytest.mark.parametrize("name", ["slot", "notch", "slanted"])
+def test_what_cannot_be_measured_is_refused_where_the_outline_was_not_free_before(tmp_path, tools, name):
+    nodes = {"slot": _rect_loop(X0, Y0, W, H) + _rect_loop(X0 + 20, Y0 + 18, 10, 4), "notch": _loop(*_notch_points()),
+             "slanted": _slanted()}[name]
+    result, same = _unmeasurable(tmp_path, tools, nodes, 10.0, 30.0)
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable" and same, result
 
 
 # ---- review of the shape measurement ---------------------------------------------------------------------
@@ -647,11 +670,13 @@ def test_a_round_courtyard_holds_every_point_of_its_true_curve(tmp_path, body):
     assert all(shape.covers(shapely.Point(140 + 7 * math.cos(a), 100 + 7 * math.sin(a))) for a in angles[1:-1])
 
 
-@pytest.mark.parametrize("font", ['(font (face "Arial") (size 1 1))'])
-def test_a_text_whose_width_is_not_known_is_refused(tmp_path, tools, font):
-    body = f'(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects {font}))'
-    pcb = _golden(tmp_path)
-    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 20.0, "y": 20.0}])
+def test_a_text_whose_width_is_not_known_is_not_measured(tmp_path, tools):
+    body = '(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects (font (face "Arial") (size 1 1))))'
+    spec = {"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 10.0, "y": 30.0}
+    result = tools["place_footprints"](str(_golden(tmp_path)), [spec])
+    assert result["status"] == "ok" and result["not_checked_against_outline"] == ["G1"], result
+    pcb = _replace_outline(_golden(tmp_path, "slot"), _rect_loop(X0, Y0, W, H) + _rect_loop(X0 + 20, Y0 + 18, 10, 4))
+    result = tools["place_footprints"](str(pcb), [spec])
     assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
 
 

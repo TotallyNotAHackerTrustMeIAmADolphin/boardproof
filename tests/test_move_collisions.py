@@ -103,7 +103,7 @@ def test_a_partial_answer_keeps_every_collision(tmp_path, chip_footprint):
 
 
 def test_an_unmeasured_footprint_is_named_never_read_as_clear(logo_board):
-    result = _tools()["place_footprints"](str(logo_board), [{"reference": "R1", "x": 150.0, "y": 90.0}])
+    result = _tools()["place_footprints"](str(logo_board), [{"reference": "R1", "x": 12.0, "y": 15.0}])
     assert result["collisions_not_measured"] == ["LOGO1"], result
 
 
