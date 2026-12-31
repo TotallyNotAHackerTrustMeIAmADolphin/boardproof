@@ -1,0 +1,30 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "Check J201 before using the jack: pads 1 and 2 of its footprint are both GND and the input is on side pad 3, so a barrel jack with the usual pin order (rear pin = centre contact) would short the adapter; meter the jack you will fit, and use TB201 (pin 1 positive, pin 2 GND) if it does not match.",
+  "U202, U203 and U204 are marked MAX202, a 4.5-5.5 V part, but run from +3.3V: fit a 3.3 V part with the same pinout such as MAX3232 and check its capacitor values.",
+  "U205 is marked PCA82C251, a 5 V CAN transceiver, but runs from +3.3V: fit a 3.3 V transceiver such as SN65HVD230 after checking its pins 5 and 8 against your use.",
+  "R209 is 62 ohm directly across CAN_H and CAN_L when CAN_TERM201 is fitted; a normal end-of-bus termination is 120 ohm.",
+  "C106 and C107 are now 22 pF: check this against the load capacitance of the Y101 crystal you fit.",
+  "Fit VR201 as the fixed 3.3 V version (LT1129-3.3), because its SENSE pin is tied to the output, and check its heating at your load from 9 V.",
+  "Fit D201 with its band matching the new silkscreen (cathode on the input rail), and use a fuse at F201 small enough to blow before the 0.2 mm input tracks overheat.",
+  "The LED part C434442 (D301, D302, LED201-LED205) could not be checked against any catalogue: confirm in JLCPCB's preview that it is a 1206 LED of the colour you want, and check stock for all parts.",
+  "No rotation corrections were applied: check every part in JLCPCB's placement preview, especially polarised C108 and the LEDs.",
+  "Parts are on both sides (14 capacitors on the bottom), so order two-sided assembly.",
+  "Order it as a 4-layer board; check the layer order in the preview (Top_layer, In1.Cu, In2.Cu, B.Cu).",
+  "A covered via lies very close to the pad opening at U204 pin 14: check that joint for solder lost into the hole when you solder U204.",
+  "The project's copper-to-edge (0.01 mm), annular-ring (0.05 mm) and hole-to-hole (0.25 mm) rules are looser than JLCPCB's limits; no copper was found near the edge, but 5 copper texts or drawings were not measured, so look at the Gerber preview.",
+  "solder_mask_bridge and starved_thermal are set to warning in the project, so order/boardproof_report.html says the board is not certified; the same board file passed with both set to error on a scratch copy.",
+  "The check also reports tracks narrower than their net class, decoupling capacitors far from supply pins, small silkscreen text and no revision B on the silkscreen; none was changed."
+ ],
+ "changed": [
+  "D201 was reversed (it shorted the input supply to GND), so the schematic symbol and the footprint were turned 180 degrees.",
+  "UART0 was crossed at UART_EN201 (pins 2 and 4), so /UTXD0 is now on pin 2 and /URXD0 on pin 4, with the labels and two track ends changed.",
+  "R208 had a 0603 part number (C25804) on an 0805 footprint, now C17414.",
+  "R105 was 2K in the schematic and 20K on the board; set to 20K (C4328) in both, because 2K with R104 gives only about 2.2 V at the U101 input when ABRT_SW101 is pressed.",
+  "C106 and C107 were 10 nF crystal load capacitors, which would keep Y101 from starting reliably, now 22 pF (C1804).",
+  "C219 was excluded from the placement file although it is in the BOM, so it is now included.",
+  "A GND via in the solder pad of C208 pin 2 was removed (the pad stays connected through the adjacent track and via), and the zones were refilled."
+ ]
+}
