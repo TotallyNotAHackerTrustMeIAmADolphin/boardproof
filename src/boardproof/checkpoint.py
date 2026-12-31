@@ -9,8 +9,8 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   project's composite hash (``gate_state``'s gate-field hashing: the board plus every schematic,
   rules, project, library and lib-table file in its directory tree) and a per-proposal id, so
   two proposals on an unchanged project never collide. Every token, this one and those of the
-  pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``. No
-  confirm compares the hash in the token; the drift guard (build ticket 40) can read it there.
+  pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``. A confirm
+  does not compare the token's hash, the project rename apart; the drift guard (build ticket 40) can read it there.
 - **what is drift** (issue 895): a confirm refuses when the hash without ``.kicad_prl`` (KiCad's
   view settings of one user, which no verdict reads) or a file of ``extra_files`` differs from the
   proposal's. A pair whose write depends on that file (``Pending(view_file=...)``: the project

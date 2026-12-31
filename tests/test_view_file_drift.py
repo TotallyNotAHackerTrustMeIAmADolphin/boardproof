@@ -151,7 +151,7 @@ def test_the_width_comparison_takes_it_for_no_change(tmp_path: Path, monkeypatch
     token = widths.proposal_token(src)
     _change_view(src)
     found = copper_width_compare.revision_widths(src, token, revision, widths.PATHS, lambda pcb: None, max_bytes=widths.CAP)["copper_width"]
-    assert "changed during the call" not in str(found), found
+    assert found["status"] == "measured" and found["counts_by_kind"] == {"within_tolerance": 1}, found
 
 
 def _pairs() -> dict[str, checkpoint.Pending]:
