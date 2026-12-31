@@ -14,6 +14,8 @@ from boardproof.toolsets import routing as routing_toolset
 from tests.test_dsn_class_class import _golden_with_pair
 from tests.test_pcbnew_specctra import _session, _tools, needs_kicad_python
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 
 def _fake_freerouting(monkeypatch) -> list[str]:
     seen: list[str] = []

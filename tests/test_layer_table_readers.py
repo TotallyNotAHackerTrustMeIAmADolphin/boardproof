@@ -20,6 +20,8 @@ from boardproof.toolsets import verification as verification_toolset
 from tests import test_copper_path_check as paths
 from tests import test_import_net_rename as rename
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 REFUSED = "'Bottom' that KiCad takes for B.Cu"
 _TRACK = '(segment (start {}) (end {}) (width 0.4) (layer "B.Cu") (net {}) (uuid "00000000-0000-4000-8000-{:012d}"))'
 CROSSING = (_TRACK.format("108 85", "116 85", 1, 101), _TRACK.format("112 84", "112 88", 3, 102))  # VCC over GND

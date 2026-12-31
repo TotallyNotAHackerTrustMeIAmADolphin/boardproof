@@ -7,6 +7,8 @@ description: Use when building, wiring, or editing a KiCad schematic -- e.g. "dr
 
 **ERC-clean is not the same as correct, and neither one means readable.** Both halves of that have already cost this project a rebuild, so treat them as two separate checks you owe every schematic you touch:
 
+`set_properties` is there from the start. Every other `schematic` tool needs `load_toolset`, which takes a list of names to load several at once.
+
 1. **The walk from a fetched part to a wired symbol: one tool per step, in this order.** Steps a and b belong to the `library` toolset (the kicad-sourcing skill has the details); the rest is this toolset.
    - a. `propose_adopt_parts` once with every part of the batch: the datasheet is mandatory (a symbol that has none needs `datasheet` in its part, else that part and with it the whole call is rejected).
    - b. `confirm_adopt_parts` with the token: it writes a NEW revision folder (`<project folder>_adopted` beside the source unless `output_dir` was given to `propose_adopt_parts`), leaves the source untouched and returns the revision's board as `pcb_path`. The revision holds a copy of the project with its schematic, so every later call uses the schematic in that folder, never the source.

@@ -330,11 +330,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -523,6 +524,90 @@ def find_freerouting_jar() -> Path:
         "FREEROUTING_JAR_PATH to it. Freerouting is GPLv3 -- deliberately not "
         "bundled with or auto-downloaded by this project, see docs/ARCHITECTURE.md."
     )
+
+
+# The route proposals say this themselves: an agent that starts with them has read nothing on the baseline.
+BASELINE_NOTE = (" verify_board gives a PASS only against a rules baseline pinned before the change; none is pinned "
+                 "by this call (pin_rule_baseline pins one, before confirm_route).")
+
+
+# ---------------------------------------------------------------------------
+# Which router can run here (issue 820). "found" means the checks below passed, not that a
+# route will succeed; whatever a check could not show is "not_usable" with its reason.
+# ---------------------------------------------------------------------------
+
+
+def _freerouting_problem(java_path: str | None = None) -> str | None:
+    """Why Freerouting cannot run here (its jar, then Java), or None. Cheap: no export."""
+    try:
+        find_freerouting_jar()
+        find_java(java_path) if java_path else find_java()
+    except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+        return str(exc)
+    return None
+
+
+def _freerouting_state() -> dict:
+    """"found" only when the jar ran and named its version and KiCad's Python imported pcbnew:
+    the probe of the rung runner, which starts them."""
+    from boardproof import rung_backends  # it imports this module
+
+    found = rung_backends.freerouting_availability()
+    if found.get("available") is True:
+        return {"state": "found", "use": 'propose_route_with_retry, backend="freerouting" (the default)'}
+    return {"state": "not_usable", "reason": str(found.get("reason"))}
+
+
+def _krt_state() -> dict:
+    found = krt_backend.check_availability()
+    if found.get("status") == "complete":
+        return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
+    reason = str(found.get("reason"))
+    steps = [step for step in found.get("install_hints") or [] if step not in reason]
+    if "router_version" in found and krt_backend.min_version_problem(found["router_version"]):  # no hint of its own
+        steps.append(krt_backend.INSTALL_CHECKOUT_HINT)
+    return {"state": "not_usable", "reason": reason + ("".join(f" To install: {step}" for step in steps))}
+
+
+ROUTER_PROBE_TIMEOUT_S = 20  # for the report on the routers; a route run has its own limits
+
+
+def _probed(states: dict[str, Callable[[], dict]]) -> dict[str, dict]:
+    """The answer of each probe, run side by side within ``ROUTER_PROBE_TIMEOUT_S``. A probe that
+    breaks or does not answer in time is not_usable with that as its reason. A late one is left to
+    end by its subprocess' own limit."""
+    answers: dict[str, dict] = {}
+
+    def run(name: str, state: Callable[[], dict]) -> None:
+        try:
+            answers[name] = state()
+        except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+            answers[name] = {"state": "not_usable", "reason": f"the check failed: {type(exc).__name__}: {exc}"}
+
+    threads = [threading.Thread(target=run, args=item, daemon=True) for item in states.items()]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + ROUTER_PROBE_TIMEOUT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    late = {"state": "not_usable", "reason": f"did not answer within {ROUTER_PROBE_TIMEOUT_S} s"}
+    return {name: answers.get(name, late) for name in states}
+
+
+def router_state() -> dict:
+    """``{"freerouting": {...}, "kicad_routing_tools": {...}}``, each with ``state`` and, when it
+    cannot run, the ``reason``."""
+    return _probed({"freerouting": _freerouting_state, "kicad_routing_tools": _krt_state})
+
+
+def _other_router(missing: str) -> str:
+    """One sentence on the router other than ``missing``: how to use it, or why it cannot run either."""
+    name, key, probe = (("KiCadRoutingTools", "kicad_routing_tools", _krt_state) if missing == "freerouting"
+                        else ("Freerouting", "freerouting", _freerouting_state))
+    state = _probed({key: probe})[key]
+    if state["state"] == "found":
+        return f" {name} can run here: call {state['use']}."
+    return f" {name} cannot run here either: {state['reason']}"
 
 
 # ---------------------------------------------------------------------------
@@ -2276,7 +2361,7 @@ def _propose_with_kicad_routing_tools(
     availability = krt_backend.check_availability()
     if availability.get("status") != "complete":
         return _incomplete(
-            f"KiCadRoutingTools is not usable: {availability.get('reason')}",
+            f"KiCadRoutingTools is not usable: {availability.get('reason')}" + _other_router("kicad_routing_tools"),
             router_availability=availability,
             install_hints=availability.get("install_hints", []),
         )
@@ -2477,7 +2562,7 @@ def _propose_with_kicad_routing_tools(
             "Autorouted output -- review before trusting, even the best-scoring attempt. "
             "Call confirm_route with this revision_token to actually apply it, then run "
             "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-            "counts here are single runs, not the gate)."
+            "counts here are single runs, not the gate)." + BASELINE_NOTE
         ),
     }
     if best_flags:
@@ -2844,6 +2929,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         if refused := rule_files.refusal(path, "autorouting"):
             return refused
+        if problem := _freerouting_problem(java_path):  # before the export: name the real obstacle
+            return _incomplete(f"Freerouting cannot run here: {problem}" + _other_router("freerouting"))
         with tempfile.TemporaryDirectory() as tmp_dir:
             work = Path(tmp_dir)
             try:
@@ -2853,7 +2940,8 @@ def build(mcp: MCPServer) -> list[str]:
             except BoardChangedDuringRouting as exc:
                 return _board_changed(exc)
             except KicadSpecctraError as exc:
-                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}")
+                other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
+                return _incomplete(f"KiCad's Specctra export or SES import failed: {exc}" + other)
             except FreeroutingError as exc:
                 return _incomplete(f"Freerouting failed: {exc}")
 
@@ -2880,7 +2968,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "quality is inconsistent, especially on dense/high-speed/differential-pair "
                 "boards (see archived research notes). Call confirm_route with this revision_token to "
                 "actually apply it, then run verify_board on the board: only its PASS is a "
-                "verdict (a pcb_run_drc run is not the gate)."
+                "verdict (a pcb_run_drc run is not the gate)." + BASELINE_NOTE
             ),
         }
 
@@ -3001,6 +3089,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"unknown backend {backend!r}; choose one of {list(ROUTING_BACKENDS)}")
         if escalation not in krt_backend.VALID_ESCALATIONS:
             return _incomplete(f"unknown escalation {escalation!r}; choose one of {list(krt_backend.VALID_ESCALATIONS)}")
+        if backend == "freerouting" and (problem := _freerouting_problem(java_path)):
+            return _incomplete(f"Freerouting cannot run here: {problem}" + _other_router("freerouting"))
         try:
 
             board = write_layer.load_pcb(path)
@@ -3089,7 +3179,8 @@ def build(mcp: MCPServer) -> list[str]:
             try:
                 export = export_dsn_with_kicad(path, tmp_root / "dsn")
             except KicadSpecctraError as exc:
-                return _incomplete(f"KiCad's Specctra export failed: {exc}", attempts=attempts)
+                other = _other_router("freerouting") if isinstance(exc, KicadPythonUnavailable) else ""
+                return _incomplete(f"KiCad's Specctra export failed: {exc}" + other, attempts=attempts)
 
             for attempt_index in range(1, max_attempts + 1):
                 if attempt_index == 1:
@@ -3187,7 +3278,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "Autorouted output -- review before trusting, even the best-scoring attempt. "
                 "Call confirm_route with this revision_token to actually apply it, then run "
                 "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-                "counts here are single runs, not the gate)."
+                "counts here are single runs, not the gate)." + BASELINE_NOTE
             ),
         }
         if zone_obstacle_warning:

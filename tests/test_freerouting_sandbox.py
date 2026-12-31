@@ -664,6 +664,7 @@ def test_a_failed_session_import_names_the_dropped_variables(tmp_path, monkeypat
 
 
 @needs_kicad_python
+@pytest.mark.usefixtures("freerouting_present")
 def test_a_retry_attempt_that_fails_after_the_run_names_the_dropped_variables(tmp_path, monkeypatch):
     for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
         shutil.copy(FIXTURE.parent / f"krt_stress_congestion{suffix}", tmp_path)

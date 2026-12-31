@@ -216,3 +216,12 @@ def kicad_demo(
         )
 
     return copy
+
+
+@pytest.fixture
+def freerouting_present(monkeypatch):
+    """For a test that fakes the Freerouting run: the jar and Java check before the export (issue 820)
+    passes, so the test does not depend on a router installed here."""
+    from boardproof.toolsets import routing
+
+    monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a, **_k: None)

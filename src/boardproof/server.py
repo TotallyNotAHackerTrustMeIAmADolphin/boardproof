@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+import anyio
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import (
@@ -32,9 +33,31 @@ from boardproof.toolsets.registry import ToolsetRegistry, startup_names
 # Toolsets always available at startup — kept deliberately small.
 STARTER_TOOLSETS = ["project"]
 
+# Single tools of other toolsets registered at the start: the ones the everyday tasks need
+# (issue 849; with the always-loaded tools nothing has to be loaded for those tasks).
+STARTER_TOOLS = {
+    "manufacturing": ("run_pre_order_check",),
+    "schematic": ("set_properties",),
+    "routing": ("propose_route_with_retry", "confirm_route"),
+}
+
+# What the client reads at the start of a session: which tool does which task. Under 2,048
+# characters, or a client may cut it.
+INSTRUCTIONS = (
+    "Boardproof changes and checks KiCad projects. Only a verify_board PASS means routed or done. "
+    "For these tasks call the tool right away; nothing has to be loaded or opened first:\n"
+    "- Check a board before ordering: run_pre_order_check (it runs verify_board and writes the order files).\n"
+    "- Change a value and update the board: set_properties on the schematic, then propose_schematic_import "
+    "with update_fields, confirm_schematic_import, and propose_apply_revision with confirm_apply_revision "
+    "to put the new revision into the project.\n"
+    "- Route a board: propose_route_with_retry, confirm_route, verify_board. "
+    "load_toolset routing says in `routers` which router can run here.\n"
+    "For anything else: list_toolsets, then load_toolset (it takes a list of names)."
+)
+
 
 def build_server() -> MCPServer:
-    mcp = MCPServer("boardproof")
+    mcp = MCPServer("boardproof", instructions=INSTRUCTIONS)
     argument_hints.install(mcp)
     unexpected_errors.install(mcp)
     read_from.install(mcp)
@@ -49,10 +72,18 @@ def build_server() -> MCPServer:
         return registry.list_toolsets()
 
     @mcp.tool()
-    async def load_toolset(name: str, ctx: Context) -> dict:
-        """Load a tool group's tools into this session, e.g. 'sourcing', 'schematic', 'pcb', 'verification'."""
-        result = registry.load_toolset(name)
-        if result.get("status") == "loaded":
+    async def load_toolset(name: str | list[str], ctx: Context) -> dict:
+        """Load a tool group's tools into this session, e.g. 'sourcing', 'schematic', 'placement', 'verification';
+        a list of names loads several in one call (the answer then holds one entry per name in `toolsets`)."""
+        names = [name] if isinstance(name, str) else list(dict.fromkeys(name))
+        if not names:
+            return {"error": "no toolset named: give a name or a list of names"}
+        answers = [registry.load_toolset(one) for one in names]
+        loaded = any(one.get("status") == "loaded" for one in answers)
+        for one, answer in zip(names, answers, strict=True):
+            answer.update(await anyio.to_thread.run_sync(registry.further, one))
+        result = answers[0] if isinstance(name, str) else {"toolsets": answers}
+        if loaded:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must
             # explicitly publish the change or clients won't see new tools
@@ -62,7 +93,8 @@ def build_server() -> MCPServer:
 
     @mcp.tool()
     async def unload_toolset(name: str, ctx: Context) -> dict:
-        """Unload a tool group's tools to free up the session's tool-schema budget."""
+        """Unload a tool group's tools to free up the session's tool-schema budget. The tools that are
+        there from the start stay (`kept` in the answer)."""
         result = registry.unload_toolset(name)
         if result.get("status") == "unloaded":
             await ctx.notify_tools_changed()
@@ -486,6 +518,7 @@ def build_server() -> MCPServer:
 
     for name in STARTER_TOOLSETS:
         registry.load_toolset(name)
+    registry.add_at_start(STARTER_TOOLS)
     registry.load_at_start(startup_names())
 
     # Last, so it is the outermost wrapper of call_tool: every tool, sync or async, raising or not.
@@ -1066,8 +1099,9 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "routing",
-            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does",
+            "Track/via placement and a checkpointed Freerouting autorouting proposal (real local subprocess, review required before applying) -- no routing tool gives a verdict: only verify_board does; load_toolset says which router can run here",
             routing_toolset.build,
+            status=lambda: {"routers": routing_toolset.router_state()},
         )
 
     try:
