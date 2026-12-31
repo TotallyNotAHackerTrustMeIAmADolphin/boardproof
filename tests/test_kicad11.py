@@ -5,6 +5,7 @@ KiCad 11 is played by ``tests/_kicad11.py``: it answers ``version`` with 11 and 
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import kicad_cli, pre_order_check, verify_board, write_layer
+from boardproof import board_outline, kicad_cli, pre_order_check, symbol_libs, verify_board, write_layer
 from boardproof.toolsets import manufacturing
 from tests import _kicad11
 
@@ -225,3 +226,30 @@ def test_what_kicad_11_upgraded_does_not_reach_a_project(tmp_path, cli11, monkey
         target = project / "R.kicad_mod"
     assert any(str(v).encode() in scratch.read_bytes() for v in _kicad11.VERSIONS.values()), "the stand-in saved as 11"
     _refused(target, lambda: write_layer.put_in_place(target, lambda temp: shutil.copyfile(scratch, temp), expect=None))
+
+
+# --------------------------------------------------------------------------- the libraries of an install of KiCad 11
+
+
+def _install(tmp_path, monkeypatch, says: str) -> Path:
+    exe = _kicad11.make(tmp_path / "install" / "bin", says)
+    for kind in ("symbols", "footprints"):
+        (tmp_path / "install" / "share" / "kicad" / kind).mkdir(parents=True)
+    monkeypatch.setenv("KICAD_CLI_PATH", str(exe))
+    for name in [n for n in os.environ if n.endswith(("_SYMBOL_DIR", "_FOOTPRINT_DIR"))]:
+        monkeypatch.delenv(name)
+    return tmp_path / "install" / "share" / "kicad"
+
+
+def test_the_stock_folders_of_kicad_10_are_searched(tmp_path, monkeypatch):
+    share = _install(tmp_path, monkeypatch, "10.0.9")
+    assert symbol_libs.kicad_symbol_dirs() == [share / "symbols"]
+    assert board_outline._footprint_dirs() == [share / "footprints"]
+    assert kicad_cli.stock_left_out() == ""
+
+
+def test_the_stock_folders_of_kicad_11_are_left_out_and_it_is_said(tmp_path, monkeypatch):
+    _install(tmp_path, monkeypatch, "11.0.0")
+    assert symbol_libs.kicad_symbol_dirs() == [] and board_outline._footprint_dirs() == []
+    found = symbol_libs.resolve_symbol_libraries(tmp_path / "x.kicad_sch", ["Device:R"])
+    assert "libraries of that KiCad install are left out" in found.reason and SENTENCE in found.reason

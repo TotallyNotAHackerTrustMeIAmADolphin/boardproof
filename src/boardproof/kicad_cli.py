@@ -171,6 +171,22 @@ def unsupported_in_use() -> str | None:
     return unsupported_reason(cli)
 
 
+def stock_dir(kind: str) -> Path | None:
+    """``share/kicad/<kind>`` of the install of the kicad-cli in use; None without one, and for an install that is not
+    supported, whose libraries are in KiCad 11's form (issue 875; ``stock_left_out`` says it)."""
+    try:
+        cli = locate_kicad_cli()
+    except KicadCliError:
+        return None
+    return None if unsupported_reason(cli) else cli.parent.parent / "share" / "kicad" / kind
+
+
+def stock_left_out() -> str:
+    """The sentence to add where a library was not found because ``stock_dir`` left the install's out; else empty."""
+    why = unsupported_in_use()
+    return f"the libraries of that KiCad install are left out: {why}" if why else ""
+
+
 def find_kicad_cli() -> Path:
     """The kicad-cli to run: ``locate_kicad_cli``, refused with ``UnsupportedKicadError`` when it is not supported. Every
     run takes its executable from here, so that no file a KiCad 11 produced can reach a project (issue 875)."""

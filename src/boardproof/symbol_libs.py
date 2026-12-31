@@ -36,9 +36,10 @@ def kicad_symbol_dirs() -> list[Path]:
     if env:
         dirs.append(Path(env))
     try:
-        from boardproof.kicad_cli import locate_kicad_cli
+        from boardproof.kicad_cli import stock_dir
 
-        dirs.append(locate_kicad_cli().parent.parent / "share" / "kicad" / "symbols")
+        if stock := stock_dir("symbols"):
+            dirs.append(stock)
     except Exception:  # noqa: BLE001 - no install found: the project tables still work
         pass
     out: list[Path] = []
@@ -222,6 +223,11 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
                 + _searched(project_table, project_rows, globals_, kicad_dirs)
             )
             failed.add(nick)
+    if failed:
+        from boardproof.kicad_cli import stock_left_out
+
+        if left := stock_left_out():
+            out.problems.append(left)
     out.hint = embedded_hint(sheet, [i for i in lib_ids if isinstance(i, str) and ":" in i and i.split(":", 1)[0] in failed])
     return out
 

@@ -277,13 +277,14 @@ def check_file_version(root: SExp, path: str | Path | None = None) -> None:
         )
 
 
+_NEWEST_LIBRARY = {"kicad_symbol_lib": 20251024, "footprint": 20260206}  # what KiCad 10.0.9 writes (measured)
 # The newest version KiCad 10 writes into each kind of file, by the ending of the target (issue 875): the root names it
 # may have and the newest (version N). KiCad 11 writes a newer one, or another root (``kicad_footprint_lib``).
 _NEWEST_WRITTEN = {
     ".kicad_pcb": ({"kicad_pcb"}, NEWEST_MEASURED_VERSION["kicad_pcb"]),
     ".kicad_sch": ({"kicad_sch"}, NEWEST_MEASURED_VERSION["kicad_sch"]),
-    ".kicad_sym": ({"kicad_symbol_lib"}, 20251024),
-    ".kicad_mod": ({"footprint", "module"}, 20260206),
+    ".kicad_sym": ({"kicad_symbol_lib"}, _NEWEST_LIBRARY["kicad_symbol_lib"]),
+    ".kicad_mod": ({"footprint", "module"}, _NEWEST_LIBRARY["footprint"]),
 }
 _NEWEST_PROJECT_META = {(): 3, ("board", "design_settings"): 2}  # ``meta.version`` in a .kicad_pro
 
