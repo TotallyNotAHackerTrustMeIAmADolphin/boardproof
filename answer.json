@@ -1,0 +1,31 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "Do not fit the MAX202 (U202, U203, U204) or PCA82C251 (U205) as labelled: they are 5 V parts on the +3.3 V net, so use 3.3 V parts with the same pinout, for example MAX3232 and SN65HVD230, and check their datasheets.",
+  "Fit VR201 as the fixed 3.3 V version of the LT1129 (the value LT1129_QPACK does not state a voltage, and SENSE pin 2 is tied to OUT).",
+  "R209, the CAN termination switched in by CAN_TERM201, is 62 ohm where a CAN bus end normally needs 120 ohm, and RCAN201 and RCAN202 have no value, so decide on them before fitting.",
+  "C106 and C107 are now 22 pF; match them to the load capacitance of the 8 MHz crystal you fit at Y101 and check that the oscillator starts.",
+  "Before first power-up, check that your 9 V adapter puts positive on pad 3 of J201 and negative on pads 1 and 2.",
+  "F201 has no rating; choose a fuse that D201 can blow on reverse polarity (about 1 A or less), and note that the input tracks on Net-(TB201-P1), Net-(F201-Pad1) and Net-(D201-K) are only 0.2 mm wide.",
+  "On CAN_EN201 the jumpers go 1-3 and 2-4; 1-2 and 3-4 would connect the wrong signals.",
+  "Assembly is two-sided (C112 and other capacitors are on the bottom), so select assembly of both sides.",
+  "Part rotations in the placement file are uncorrected, so check them in JLCPCB's preview, above all C108 (tantalum) and the LEDs D301, D302 and LED201 to LED205.",
+  "LCSC stock could not be checked (the service returned errors), so confirm availability when you upload the BOM.",
+  "U204 pad 14 has a via very close to its solder mask opening, so inspect that joint or ask for filled or plugged vias.",
+  "Many capacitors are far from their supply pins or on the other side of the board (for example C307, C108 and C109), which I left as designed.",
+  "26 silkscreen texts are below JLCPCB's 1.0 mm height or 0.15 mm stroke and may print poorly, and revision B is not marked on the board.",
+  "Many GND and +3.3V track sections are narrower than the POWER net class width of 0.4 mm.",
+  "The project's edge clearance (0.01 mm), hole-to-hole (0.25 mm) and annular ring (0.05 mm) rules and its lowered check severities are looser than they should be; a DRC on a copy with 0.2 mm, 0.45 mm, 0.1 mm and the mask, thermal, sliver and courtyard-hole checks as errors found nothing, and the settings were not changed (this is also why Boardproof's verify_board reports INCOMPLETE rather than PASS)."
+ ],
+ "changed": [
+  "Turned D201 round in the schematic and on the board (net renamed to Net-(D201-K)) because its anode was on the input rail and cathode on GND, which would short the 9 V supply and blow F201.",
+  "Swapped the URXD0 and UTXD0 connections at UART_EN201 pins 2 and 4 and rerouted them, because the MCU transmit line was wired to the RS-232 receiver output and the receive line to the driver input.",
+  "Changed C106 and C107 from 10 nF (C1710) to 22 pF (C1804), because 10 nF load capacitors would stop the 8 MHz crystal from oscillating.",
+  "Set R105 in the schematic to 20K (C4328) to match the board, because the schematic's 2K would divide the ABORT signal down to about 2.2 V, at the edge of U101's input threshold.",
+  "Changed R208's LCSC number from C25804 (an 0603 part) to C17414 (0805) to fit its footprint.",
+  "Removed the exclude-from-placement flag on C219, which was in the BOM but would not have been placed.",
+  "Removed the GND via under the paste of C208 pad 2, which is still connected through the existing track to the neighbouring via, so that solder cannot drain into the hole.",
+  "Refilled the copper zones after these edits and saved the board."
+ ]
+}
