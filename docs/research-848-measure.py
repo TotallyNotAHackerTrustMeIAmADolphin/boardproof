@@ -10,6 +10,7 @@ reader alone, after the imports.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import subprocess
 import sys
@@ -21,8 +22,12 @@ KINDS = ("ground_copper_path", "cut_off_zone_area", "default_class_power_net", "
 
 
 def one(kind_name: str, board: Path) -> dict:
-    from boardproof import copper_path_check, default_class_nets, own_checks, passive_distance, testpoint_distance, zone_islands  # noqa: F401
+    from boardproof import own_checks
     from boardproof import verify_board as gate
+
+    # imported before the clock starts, so that ``seconds`` holds no import
+    for module in ("copper_path_check", "default_class_nets", "passive_distance", "testpoint_distance", "zone_islands"):
+        importlib.import_module(f"boardproof.{module}")
 
     [kind] = [k for k in own_checks.FURTHER if k.name == kind_name]
     rows: list[dict] = []
