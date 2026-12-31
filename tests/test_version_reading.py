@@ -163,6 +163,9 @@ def test_check_connectivity_names_the_place_as_a_warning(tools, tmp_path):
     (entry,) = [i for i in out["connection_issues"] if i["type"] == "read_differently_by_kicad_11"]
     assert (entry["severity"], entry["sheet"], entry["position"]) == ("warning", "", MID)
     assert "R3.1" in entry["description"] and "add_junctions" in entry["description"]
+    # what was measured and no more (manager, issue 879)
+    for said in ("11.0.0-rc1", "final release may differ", "does not join them on this sheet"):
+        assert said in entry["description"]
 
 
 def test_check_project_counts_it_and_has_findings(tools, tmp_path):

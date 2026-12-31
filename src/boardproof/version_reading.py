@@ -262,9 +262,9 @@ def _description(place: dict[str, Any]) -> str:
     what = _WHAT[place["kind"]]
     if place["layer"] == "bus":
         what = what.replace("wires", "buses").replace("wire", "bus")
-        joins = "KiCad 11 joins the two buses there and KiCad 10 does not (their members are not compared)"
+        joins = "KiCad 11.0.0-rc1 joins the two buses there (the final release may differ) and KiCad 10 does not join them on this sheet (their members are not compared)"
     else:
-        joins = ("KiCad 11 puts these on one net and KiCad 10 keeps them apart: "
+        joins = ("KiCad 11.0.0-rc1 joins these there (the final release may differ) and KiCad 10 does not join them on this sheet: "
                  + " | ".join(", ".join(group[:6]) + (f" and {len(group) - 6} more" if len(group) > 6 else "") for group in place["nets"]))
     if place["kind"] == "wires_along_each_other":
         fix = "delete the overlapping wires (delete_wires) and draw them again so they do not lie along each other"
