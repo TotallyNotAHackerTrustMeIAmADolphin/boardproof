@@ -1354,10 +1354,10 @@ def build(mcp: MCPServer) -> list[str]:
         `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
         it is compared. Left out, `layer_count` is the board's own, and
         `copper_weight_oz` the weight its stackup states, else 1 oz
-        (`copper_weight_basis` says which). `incomplete`: `copper_weight_oz` or
-        `config_id` against a heavier or other stated weight, front and back that
-        differ, a stated weight without figures, or `layer_count` above the
-        board's. With a custom rule that `pcb_get_design_rules` lists
+        (`copper_weight_basis` says which). `incomplete`: `copper_weight_oz`
+        against another stated weight, a stated weight heavier than both the
+        `config_id`'s and 1 oz, front and back that differ, a stated weight
+        without figures, or `layer_count` above the board's. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 
