@@ -633,7 +633,7 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
 
 
 _COPPER_RULE = (
-    "What the change does to copper is in copper_hits (per part: new shorts, touches=true, and clearance faults), "
+    "What the change does to copper is in copper_hits (per part, one record per pair of items, each with finding (short, clearance_fault or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole), copper_counts (each pair once), "
     "lost_connections and zone_refill, with copper_check and copper_summary; what the board had before is not counted. "
     "status is incomplete when any of them holds something or the copper was not fully checked (a connection through a "
     "zone fill is not judged). Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics. The "
@@ -888,7 +888,7 @@ def build(mcp: MCPServer) -> list[str]:
         the file: position, rotation, side and net of every flipped pad, and every other item unchanged; a mismatch is
         write_not_verified and the board stays untouched. Tracks and vias do not move with the footprint.
 
-        What the call does to copper is in copper_hits (new shorts, touches=true, and clearance faults),
+        What the call does to copper is in copper_hits (one record per pair of items: short, clearance_fault or not_judged),
         lost_connections and zone_refill, with copper_check and copper_summary; status is then incomplete, and
         so it is when the copper was not fully checked. check_copper=false skips the check (status incomplete).
 

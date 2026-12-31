@@ -208,63 +208,80 @@ def _check(src: Path, root: Any, moved: set[str], new: list[str], uuids: dict[st
     return changed_copper.check_items(src, root, select)
 
 
-def _loose(side: dict) -> bool:
-    """A track or via without a net: KiCad gives it the net of what it touches, so a contact is not judged."""
-    return side["kind"] in _COPPER and not side["net"]
-
-
-def _hits(found: dict, selected: set[str]) -> dict[str, list[dict]]:
-    """``changed_copper``'s rows per moved reference or new item (its place); ``_mine`` and ``id`` are places."""
-    hits: dict[str, list[dict]] = {}
+def _pairs(found: dict, selected: set[str]) -> dict[frozenset, list[tuple[dict, bool]]]:
+    """``changed_copper``'s rows that concern a changed item, per pair of items (places): ``(row, rule_dependent)``."""
+    pairs: dict[frozenset, list[tuple[dict, bool]]] = {}
     for rule_dependent, rows in ((False, found["violations"]), (True, found["rule_dependent"])):
         for row in rows:
-            for mine, other in ((row["changed"], row["other"]), (row["other"], row["changed"])):
-                if mine["uuid"] not in selected or other["kind"] == "zone":
-                    continue
-                pad = mine["kind"] == "pad"
-                if pad and other["kind"] == "pad" and _footprint(mine["uuid"]) == _footprint(other["uuid"]):
-                    continue  # two pads of one footprint: no matter of the place
-                hit = {"_mine": mine["uuid"], **({"pad": mine["owner"]} if pad else {}), "layer": row["layer"],
-                       "kind": other["kind"], "net": other["net"], "id": other["uuid"], "distance_mm": row["distance_mm"],
-                       "required_mm": row["required_mm"],
-                       "touches": row["distance_mm"] is not None and row["distance_mm"] <= 0}
-                if other["owner"]:
-                    hit["owner"] = other["owner"]
-                if "hole_of" in row:
-                    hit["hole_clearance"] = True
-                if _loose(mine) or _loose(other):
-                    hit["no_net"] = True
-                if rule_dependent:
-                    hit |= {"rule_dependent": True, "reason": row.get("reason")}
-                name = (mine["owner"] or "").rsplit(" pad ", 1)[0] if pad else mine["uuid"]
-                hits.setdefault(name, []).append(hit)
-    return hits
+            a, b = row["changed"], row["other"]
+            if "zone" in (a["kind"], b["kind"]) or not {a["uuid"], b["uuid"]} & selected:
+                continue
+            if a["kind"] == b["kind"] == "pad" and _footprint(a["uuid"]) == _footprint(b["uuid"]):
+                continue  # two pads of one footprint: no matter of the place
+            pairs.setdefault(frozenset((a["uuid"], b["uuid"])), []).append((row, rule_dependent))
+    return pairs
 
 
-def _was_there(hit: dict, old: list[dict]) -> bool:
-    """Whether the board had this finding between the same two items before, at least as bad."""
-    return any(all(o.get(k) == hit.get(k) for k in ("_mine", "id", "layer", "hole_clearance"))
-               and o["distance_mm"] <= hit["distance_mm"] + _TOUCH
-               and (hit.get("rule_dependent") or not o.get("rule_dependent"))
-               for o in old if o["distance_mm"] is not None and hit["distance_mm"] is not None)
+def _covered(row: dict, dependent: bool, old: list[tuple[dict, bool]]) -> bool:
+    """Whether the pair had this finding before, at least as bad."""
+    return any(o["layer"] == row["layer"] and ("hole_of" in o) == ("hole_of" in row)
+               and o["distance_mm"] <= row["distance_mm"] + _TOUCH and (dependent or not old_dependent)
+               for o, old_dependent in old)
+
+
+def _finding(a: dict, b: dict, rows: list[tuple[dict, bool]]) -> str:
+    """The one kind of a pair's record; counts and words come from it alone. A track or via without a net takes in KiCad
+    the net of what it touches, and a box round a pad's copper can touch where the copper does not: neither is judged."""
+    touching = [dependent for row, dependent in rows if "hole_of" not in row and row["distance_mm"] <= 0]
+    if not touching:
+        return "clearance_fault"
+    if any(side["kind"] in _COPPER and not side["net"] for side in (a, b)) or all(touching):
+        return "not_judged"
+    return "short"
+
+
+def _record(mine: dict, other: dict, rows: list[tuple[dict, bool]]) -> dict:
+    """One pair as it is listed under ``mine``; ``id`` is the other item's place."""
+    nearest, _dependent = min(rows, key=lambda found: found[0]["distance_mm"])
+    record = {**({"pad": mine["owner"]} if mine["kind"] == "pad" else {}), "finding": _finding(mine, other, rows),
+              "layers": sorted({row["layer"] for row, _ in rows}), "kind": other["kind"], "net": other["net"],
+              "id": other["uuid"], "distance_mm": nearest["distance_mm"], "required_mm": nearest["required_mm"],
+              "touches": any("hole_of" not in row and row["distance_mm"] <= 0 for row, _ in rows),
+              "touches_hole": any("hole_of" in row and row["distance_mm"] <= 0 for row, _ in rows)}
+    if other["owner"]:
+        record["owner"] = other["owner"]
+    if any("hole_of" in row for row, _ in rows):
+        record["hole_clearance"] = True
+    if all(dependent for _, dependent in rows):
+        record |= {"rule_dependent": True, "reason": nearest.get("reason")}
+    return record
 
 
 def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], selected: set[str],
               uuids: dict[str, str]) -> tuple[dict[str, list[dict]], dict[str, int]]:
-    """The hits the board did not have before, and their counts per pair of items."""
-    hits = _hits(found, selected)
-    if hits:  # only then is the board as it was measured too; if that fails, every hit stays
+    """The records of the pairs with a finding the board did not have before, listed under each changed part or new item
+    of the pair, and their counts, each pair once."""
+    pairs = _pairs(found, selected)
+    if pairs:  # only then is the board as it was measured too; if that fails, every pair stays
         old = _check(src, root_before, moved, [], {})
         if "summary" in old:
-            prior = [h for rows in _hits(old, selected).values() for h in rows]
-            hits = {name: kept for name, rows in hits.items() if (kept := [h for h in rows if not _was_there(h, prior)])}
-    pairs = {(frozenset((h["_mine"], h["id"])), h["layer"], h.get("hole_clearance")):
-             "no_net_contacts" if h.get("no_net") else "shorts" if h["touches"] else "clearance_faults"
-             for rows in hits.values() for h in rows}
-    counted = Counter(pairs.values())
-    named = {uuids.get(name, name): [{k: uuids[v] if k == "id" else v for k, v in h.items() if k != "_mine"} for h in rows]
-             for name, rows in hits.items()}
-    return named, {kind: counted[kind] for kind in ("shorts", "clearance_faults", "no_net_contacts")}
+            prior = _pairs(old, selected)
+            pairs = {pair: rows for pair, rows in pairs.items()
+                     if not all(_covered(row, dependent, prior.get(pair, [])) for row, dependent in rows)}
+    hits: dict[str, list[dict]] = {}
+    counts = Counter()
+    for rows in pairs.values():
+        a, b = rows[0][0]["changed"], rows[0][0]["other"]
+        for mine, other in ((a, b), (b, a)):
+            if mine["uuid"] not in selected:
+                continue
+            record = _record(mine, other, rows)
+            name = (mine["owner"] or "").rsplit(" pad ", 1)[0] if mine["kind"] == "pad" else uuids[mine["uuid"]]
+            hits.setdefault(name, []).append(record | {"id": uuids[record["id"]]})
+        counts[record["finding"]] += 1
+        counts["also_touching_a_hole"] += record["touches"] and record["touches_hole"]
+    return hits, {"shorts": counts["short"], "clearance_faults": counts["clearance_fault"],
+                  "not_judged": counts["not_judged"], "also_touching_a_hole": counts["also_touching_a_hole"]}
 
 
 def _unread(reason: str) -> dict:
@@ -325,11 +342,14 @@ def _summary(out: dict, key_name: str) -> str:
                     f"The copper check is incomplete: {why}.")
     if hits:
         counts = out["copper_counts"]
-        text.append(f"New: {counts['shorts']} short(s) and {counts['clearance_faults']} clearance fault(s) at "
-                    f"{', '.join(sorted(hits))} (copper_hits).")
-        if counts["no_net_contacts"]:
-            text.append(f"{counts['no_net_contacts']} contact(s) with a track or via without a net are not judged: KiCad "
-                        "gives such copper the net it touches, which is a short where that is more than one net.")
+        text.append(f"New: {counts['shorts']} short(s), {counts['clearance_faults']} clearance fault(s) and "
+                    f"{counts['not_judged']} contact(s) not judged at {', '.join(sorted(hits))} (copper_hits).")
+        if counts["not_judged"]:
+            text.append("Not judged means that copper touches and it was not checked whether that is a short: a track or via "
+                        "without a net takes the net it touches in KiCad, or a pad is measured by a box round its copper.")
+        if counts["also_touching_a_hole"]:
+            text.append(f"{counts['also_touching_a_hole']} of these pairs also touch a hole: KiCad lists a hole clearance "
+                        "finding for each besides.")
     if lost:
         text.append(f"Connections are lost at {', '.join(sorted({r[key_name] for r in lost}))} (lost_connections).")
     elif lost is None:

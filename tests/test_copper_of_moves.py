@@ -289,7 +289,8 @@ def test_a_lost_connection_between_footprints_of_one_reference_is_named(pcb) -> 
 def test_a_netless_track_on_pads_is_not_called_a_short(pcb) -> None:
     result = _tool("add_traces")(str(pcb), [{"start": [5.0, 8.73], "end": [11.5, 8.0], "layer": "F.Cu"}])
     assert result["status"] == "incomplete" and result["copper_counts"]["shorts"] == 0, result
-    assert result["copper_counts"]["no_net_contacts"] and "without a net" in result["copper_summary"], result
+    assert result["copper_counts"]["not_judged"] and "without a net" in result["copper_summary"], result
+    assert {h["finding"] for rows in result["copper_hits"].values() for h in rows} == {"not_judged"}, result
 
 
 def test_a_pair_of_two_new_tracks_is_counted_once(pcb) -> None:
@@ -324,3 +325,17 @@ def test_items_that_are_not_where_they_were_are_not_checked(pcb, name) -> None:
     after.children = nodes
     out = decoupling_copper.report(pcb, before, after, {"R1"})
     assert out["copper_check"]["status"] == "not_checked" and out["copper_hits"] is None, out
+
+
+def test_a_pair_through_a_hole_is_one_record_that_says_both(pcb) -> None:
+    """A track over the through-hole J1 pad 1: one short, and it touches the hole, which KiCad lists as a second finding."""
+    result = _tool("add_traces")(str(pcb), [{"start": [3.0, 8.73], "end": [7.0, 8.73], "layer": "F.Cu", "net": "GND"}])
+    [record] = [h for rows in result["copper_hits"].values() for h in rows if h.get("owner") == "J1 pad 1"]
+    assert record["finding"] == "short" and record["touches"] and record["touches_hole"], record
+    counts = result["copper_counts"]
+    assert counts["shorts"] == 2 and counts["also_touching_a_hole"] == 1 and "hole clearance" in result["copper_summary"], result  # the pad and the VCC track
+
+
+def test_a_netless_track_that_only_comes_near_is_a_clearance_fault(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [10.775, 7.35], "end": [10.775, 7.6], "layer": "F.Cu"}])  # 0.1 mm from R1 pad 1
+    assert result["copper_counts"] == {"shorts": 0, "clearance_faults": 1, "not_judged": 0, "also_touching_a_hole": 0}, result

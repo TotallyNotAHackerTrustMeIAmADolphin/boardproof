@@ -2827,8 +2827,8 @@ def build(mcp: MCPServer) -> list[str]:
         corrected; the board file is never saved by KiCad. The check costs one kicad-cli DRC with
         zone refill per call that writes; if it fails or times out, the result is incomplete.
 
-        The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; touches=true
-        is a short), zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
+        The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; one record per
+        pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
         the copper was not fully checked. At most 50 rows of copper_hits are listed; detail=true lists every one. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
         graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
         """
@@ -3466,7 +3466,7 @@ def build(mcp: MCPServer) -> list[str]:
         add_traces,
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
-            "The new tracks are measured against other nets' copper: copper_hits (per new track; touches=true is a short), zone_refill, "
+            "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
             "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
             "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "

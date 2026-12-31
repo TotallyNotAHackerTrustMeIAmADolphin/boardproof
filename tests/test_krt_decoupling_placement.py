@@ -190,6 +190,16 @@ def test_a_kicad_lock_file_refuses_the_confirm(board, placer):
     assert not (board.parent.parent / "out").exists()
 
 
+def test_an_output_folder_taken_since_the_proposal_refuses_the_confirm(board, placer):
+    placer({"C3": RULE_C3})
+    found = _propose(board)
+    out = board.parent.parent / "out"
+    out.mkdir(exist_ok=True)
+    (out / "theirs.txt").write_text("x", encoding="utf-8")
+    done = kdp.confirm_decoupling_placement(board, found["revision_token"])
+    assert done["status"] == "error" and sorted(p.name for p in out.iterdir()) == ["theirs.txt"], done
+
+
 def test_a_revision_that_reloads_other_poses_is_not_verified(board, placer, monkeypatch):
     placer({"C3": RULE_C3})
     before = board.read_bytes()
