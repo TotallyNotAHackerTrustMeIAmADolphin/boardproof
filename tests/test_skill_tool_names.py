@@ -79,7 +79,7 @@ async def test_every_backticked_tool_name_in_a_skill_is_registered() -> None:
     assert {"pcb_path", "compare_values"} <= params, "the schema allow-list came back empty"
     offenders = {
         str(path.relative_to(SKILLS)): sorted(unknown)
-        for path in sorted(SKILLS.glob("*/SKILL.md"))
+        for path in sorted(SKILLS.glob("*/*.md"))
         if (unknown := _unknown(path.read_text(encoding="utf-8"), registered, params))
     }
     assert not offenders, offenders

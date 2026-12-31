@@ -117,8 +117,8 @@ def test_skills_and_manifests_have_no_submodule_or_checkout_only_paths():
         text = manifest.read_text(encoding="utf-8")
         assert not _SUBMODULE_PATH.search(text), f"submodule path in {manifest.name}"
 
-    skill_files = sorted(SKILLS_DIR.glob("*/SKILL.md"))
-    assert len(skill_files) >= 6
+    assert len(sorted(SKILLS_DIR.glob("*/SKILL.md"))) >= 6
+    skill_files = sorted(SKILLS_DIR.glob("*/*.md"))
     problems: list[str] = []
     for path in skill_files:
         text = path.read_text(encoding="utf-8")

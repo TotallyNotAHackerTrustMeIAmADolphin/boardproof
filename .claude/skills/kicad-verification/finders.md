@@ -12,7 +12,7 @@ Part of the `kicad-verification` skill (SKILL.md beside this file; the item numb
 
 13. **KiCad's parity message "exclude from BOM differs" (or its dnp variant): `check_symbol_flag_parity`** (library toolset) lists it for the whole project. Fix the symbol side with `set_symbol_flags`.
 
-14. **A routing can improve in via count and length and still look worse: `find_track_jogs`** lists jogs, hooks and off-angle segments as diffable lines.
+14. **A routing can improve in via count and length and still look worse: `find_track_jogs`** lists jogs, hooks and off-angle segments, each with a diffable `line`.
 
 15. **Odd track widths on a straight run: `find_track_width_changes`.** DRC does not report these.
 
@@ -28,7 +28,7 @@ Part of the `kicad-verification` skill (SKILL.md beside this file; the item numb
 
 21. **Sense or Kelvin pairs: `report_sense_pairs`** (its defaults are a proposal pending owner confirmation).
 
-All of 14 to 21 are lists for looking, not verdicts on the board and not `verify_board`. Two stages diff by their `line` or `lines` text.
+All of 14 to 21 are lists for looking, not verdicts on the board and not `verify_board`. Two stages diff by the text of each finding.
 
 22. **A clean DRC says nothing about power nets nobody classed: `find_default_class_power_nets`.** Run it before routing and again before you call a layout finished. It is a heuristic list; `incomplete` is never clean.
 
