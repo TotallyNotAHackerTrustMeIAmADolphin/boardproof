@@ -11,6 +11,9 @@ header -- then confirms it's ERC-clean via the existing
 from __future__ import annotations
 
 import ast
+import builtins
+import io
+import os
 import shutil
 from pathlib import Path
 
@@ -524,19 +527,56 @@ def test_a_write_that_cannot_be_encoded_leaves_the_schematic_byte_identical(tmp_
     assert sorted(p.name for p in tmp_path.iterdir()) == ["sch.kicad_sch"], "no temporary file left behind"
 
 
+class _Writes:
+    """A file opened for writing whose text goes through ``keep`` first."""
+
+    def __init__(self, handle, keep) -> None:
+        self._handle, self._keep = handle, keep
+
+    def write(self, data):
+        self._handle.write(self._keep(data))
+        return len(data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._handle.close()
+
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
+
+
+def _spy_on_opens_for_writing(monkeypatch, folder: Path, *, keep=None, seen: list[Path] | None = None) -> list:
+    """Record every file of ``folder`` that Python opens for writing, however it is written: ``open`` and ``io.open``
+    (which ``Path.write_text`` and ``write_bytes`` use). Returns ``[(path, encoding)]``, filled as it happens;
+    ``seen`` gets the paths too. With ``keep`` only ``keep(text)`` of each write reaches the file."""
+    opened: list[tuple[Path, str | None]] = []
+    real = io.open
+
+    def spy(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        handle = real(file, mode, buffering, encoding, *args, **kwargs)
+        if not isinstance(file, (str, os.PathLike)) or not set(mode) & set("wax+") or Path(file).parent != folder:
+            return handle
+        opened.append((Path(file), encoding))
+        if seen is not None:
+            seen.append(Path(file))
+        return handle if keep is None else _Writes(handle, keep)
+
+    monkeypatch.setattr(io, "open", spy)
+    monkeypatch.setattr(builtins, "open", spy)
+    return opened
+
+
 def test_a_short_write_is_caught_by_the_read_back_and_the_schematic_is_untouched(tmp_path, sch_tools, monkeypatch):
     dest = tmp_path / "sch.kicad_sch"
     shutil.copy(FIXTURE, dest)
     before = dest.read_bytes()
-    real_write_text = Path.write_text
-
-    def truncating_write_text(self, data, *a, **kw):
-        return real_write_text(self, data[: len(data) // 2], *a, **kw)
-
-    monkeypatch.setattr(Path, "write_text", truncating_write_text)
+    cut = _spy_on_opens_for_writing(monkeypatch, tmp_path, keep=lambda data: data[: len(data) // 2])
     result = sch_tools["add_labels"](str(dest), [{"kind": "label", "text": "X", "x": 220, "y": 100}])
     monkeypatch.undo()
 
+    assert cut, "the short write was never made, so nothing was tried"
     assert result["status"] == "incomplete", result
     assert "read-back" in result["reason"]
     assert dest.read_bytes() == before
@@ -561,19 +601,14 @@ def test_every_write_is_utf8_into_a_sibling_then_os_replace(tmp_path, sch_tools,
     # encoding is dropped or the original is written in place.
     dest = tmp_path / "sch.kicad_sch"
     shutil.copy(FIXTURE, dest)
-    writes: list[tuple[Path, dict]] = []
     replaces: list[tuple[Path, Path]] = []
-    real_write_text, real_replace = Path.write_text, schematic_toolset.os.replace
-
-    def spy_write_text(self, data, *args, **kwargs):
-        writes.append((Path(self), {**dict(zip(("encoding", "errors", "newline"), args)), **kwargs}))
-        return real_write_text(self, data, *args, **kwargs)
+    real_replace = schematic_toolset.os.replace
+    writes = _spy_on_opens_for_writing(monkeypatch, tmp_path)
 
     def spy_replace(src, dst):
         replaces.append((Path(src), Path(dst)))
         return real_replace(src, dst)
 
-    monkeypatch.setattr(Path, "write_text", spy_write_text)
     monkeypatch.setattr(schematic_toolset.os, "replace", spy_replace)
     result = sch_tools["add_labels"](str(dest), [{"kind": "label", "text": "X", "x": 220, "y": 100}])
     monkeypatch.undo()
@@ -583,7 +618,7 @@ def test_every_write_is_utf8_into_a_sibling_then_os_replace(tmp_path, sch_tools,
     src, dst = replaces[0]
     assert dst == dest and src.parent == dest.parent and src.name != dest.name
     assert [path for path, _ in writes] == [src], "only the sibling is written; the original only replaced"
-    assert writes[0][1].get("encoding") == "utf-8"
+    assert writes[0][1] == "utf-8"
     assert not src.exists()
 
 
@@ -683,22 +718,19 @@ def test_the_carriage_return_backstop_fires_on_any_kicad_tools_version(tmp_path,
 
 
 def _spy_on_file_writes(monkeypatch, dest):
-    """Record every Path.write_text target and every write_layer.replace_file call (issue 60)."""
+    """Record every file opened for writing beside ``dest`` and every write_layer.replace_file call (issue 60)."""
     from boardproof import write_layer
 
     written: list[Path] = []
     replaced: list[tuple[Path, Path]] = []
-    real_write, real_replace = Path.write_text, write_layer.replace_file
-
-    def write_text(self, *a, **k):
-        written.append(Path(self))
-        return real_write(self, *a, **k)
+    real_replace = write_layer.replace_file
+    opened = _spy_on_opens_for_writing(monkeypatch, dest.parent, seen=written)
+    assert opened == []
 
     def replace_file(temp, path):
         replaced.append((Path(temp), Path(path)))
         return real_replace(temp, path)
 
-    monkeypatch.setattr(Path, "write_text", write_text)
     monkeypatch.setattr(write_layer, "replace_file", replace_file)
     return written, replaced
 
