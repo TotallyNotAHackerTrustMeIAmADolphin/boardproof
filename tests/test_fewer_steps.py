@@ -80,6 +80,25 @@ def test_the_instructions_name_only_tools_an_agent_has_at_the_start():
         assert AT_START <= named
 
     _session(work, server)
+    # no task line sends the agent to open a project or pin a baseline first (issue 849, manager)
+    assert "project_open" not in text and "pin_rule_baseline" not in text
+
+
+def test_a_route_proposal_says_that_a_pass_needs_a_baseline(tmp_path, monkeypatch, freerouting_present):
+    """Kills: the baseline left unsaid by the call an agent now starts with."""
+    monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *a, **k: {"exporter": "x"})
+    monkeypatch.setattr(routing, "_freerouting_attempt",
+                        lambda *a, **k: {"trace_specs": [], "via_specs": [], "expected_copper": None,
+                                         "import": {}, "freerouting_log": {}})
+    pcb = _empty_board(tmp_path)
+
+    async def work(client):
+        await _call(client, "load_toolset", name="routing")
+        return await _call(client, "propose_route_with_freerouting", pcb_path=pcb)
+
+    answer = _session(work)
+    assert answer["status"] == "pending_confirmation", answer
+    assert "pin_rule_baseline" in answer["warning"]
 
 
 def test_load_toolset_takes_several_names_and_says_the_unknown_one():

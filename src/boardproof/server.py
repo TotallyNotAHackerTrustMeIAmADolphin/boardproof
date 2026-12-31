@@ -45,13 +45,12 @@ STARTER_TOOLS = {
 # characters, or a client may cut it.
 INSTRUCTIONS = (
     "Boardproof changes and checks KiCad projects. Only a verify_board PASS means routed or done. "
-    "These tasks need no load_toolset and no project_open:\n"
-    "- Check a board before ordering: run_pre_order_check (it runs verify_board and writes the order files); "
-    "call pin_rule_baseline first and give it the baseline_path.\n"
+    "For these tasks call the tool right away; nothing has to be loaded or opened first:\n"
+    "- Check a board before ordering: run_pre_order_check (it runs verify_board and writes the order files).\n"
     "- Change a value and update the board: set_properties on the schematic, then propose_schematic_import "
     "with update_fields, confirm_schematic_import, and propose_apply_revision with confirm_apply_revision "
     "to put the new revision into the project.\n"
-    "- Route a board: pin_rule_baseline, propose_route_with_retry, confirm_route, verify_board. "
+    "- Route a board: propose_route_with_retry, confirm_route, verify_board. "
     "load_toolset routing says in `routers` which router can run here.\n"
     "For anything else: list_toolsets, then load_toolset (it takes a list of names)."
 )
