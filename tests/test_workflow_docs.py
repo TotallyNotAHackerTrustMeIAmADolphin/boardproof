@@ -16,7 +16,9 @@ OLD_PLANNING_DIR = "." + "scratch"  # built, so this file names no quoted path
 # Changed on purpose (tidy, 2026-10-29): rule 3 names the testing doc by its path under docs/; nothing else.
 # Changed on purpose (557e37c, pinned by issue 547): rule 4, the freeze of one external board, was removed
 # whole; rules 1 to 3 are byte identical.
-HARD_RULES_SHA256 = "7c8ae46d9ae226a6523ccab0d3858f30fc01b11fd6d6656cb9511a651354114c"
+# Changed on purpose (issue 880): rule 1's sentence on how to change a file names ``write_layer.guarded`` for scripts;
+# the ban on text edits and rules 2 and 3 are byte identical.
+HARD_RULES_SHA256 = "3b50c21f394d8832487292cf31843efa1df2a33275482636d7314e444ce025f9"
 
 
 def _text(rel: str) -> str:

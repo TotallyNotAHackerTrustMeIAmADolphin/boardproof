@@ -117,7 +117,8 @@ def _entry_file(key: str, folder: Path | None = None) -> Path | None:
 def _digest(path: str | Path) -> str | None:
     from boardproof import gate_state  # late: gate_state imports the gate, which imports the write layer
 
-    return gate_state._hash_file(Path(path))
+    with read_guard.unrecorded():  # a digest for the record is no read of the tool's (issue 880)
+        return gate_state._hash_file(Path(path))
 
 
 def _read(key: str) -> dict[str, str] | None:
