@@ -259,4 +259,4 @@ def test_the_short_answer_of_a_long_check_keeps_the_frame_at_the_top(kicad_demo,
     out = _tool(verification, name)(pcb_path=str(board))
     assert "full_lists" in out, sorted(out)
     assert out["frame"] and "origin_mm" in out and out["origin_problem"]
-    assert "of_the_file" not in str({k: out[k] for k in ("frame", "origin_mm", "origin_problem")})
+    assert not {"frame", "origin_mm", "origin_problem"} & set(out.get("of_the_file", {}))
