@@ -8,6 +8,7 @@ polygon, and ``kicad-cli pcb drc`` (``copper_edge_clearance``) for a part across
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from pathlib import Path
 
@@ -360,6 +361,17 @@ def test_a_part_only_within_the_band_of_a_curve_does_not_count_as_hanging(tmp_pa
     box = (XM - 1e-4, Y0 + 2 + 5e-4, XM + 1e-4, Y0 + 3)  # 0.5 um inside the true curve
     assert not area.covers(box) and not area.hangs_over(box)
     assert area.hangs_over((XM - 1e-4, Y0 + 1.9, XM + 1e-4, Y0 + 3))
+
+
+def test_a_part_between_a_chord_and_a_round_edge_does_not_count_as_hanging(tmp_path):
+    """The outer side of the band: a circle's sampled chords lie inside the true curve."""
+    pcb = _replace_outline(_golden(tmp_path), [_circle_node(XM, YM, 19.0)])
+    area = edge_loops.proven_area(write_layer.load(pcb))
+    half = math.pi / max(8, edge_loops._steps(19.0, 2 * math.pi))  # half the angle of one chord
+    r = (19.0 * math.cos(half) + 19.0) / 2  # past the first chord, short of the circle
+    x, y = XM + r * math.cos(half), YM + r * math.sin(half)
+    assert not area.covers((x - 1, y - 1, x, y))
+    assert not area.hangs_over((x - 1, y - 1, x, y))
 
 
 def test_a_box_between_a_chord_and_its_arc_is_outside(tmp_path):
