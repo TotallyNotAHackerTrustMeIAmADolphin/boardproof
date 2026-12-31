@@ -16,6 +16,13 @@ kicad-cli 10.0.7 accepts with 0 ERC violations and a clean netlist, it gave thes
 It also missed one real defect: a pin that only lies on the middle of a wire (no wire end, no junction)
 counted as connected, but joins nothing (measured for issue 86).
 
+And it listed what KiCad joins off the wire ends (issue 889, measured with kicad-cli 10.0.9, netlist and ERC):
+
+* a label of any kind or a sheet pin on the middle of a wire (or on a crossing) joins that wire, unless a pin or a
+  no-connect marker lies on the same point;
+* a wire end on a bus entry whose other end lies on a bus, or under a directive label, is not dangling;
+* the same hidden power pin on another unit of a part is a member of its net.
+
 The functions here read the raw nodes only (``sheet_editing.pin_positions`` and the ``(at ...)`` of
 the sheet's items), never ``kicad_tools``' position properties. Two points match when they lie within
 ``sheet_editing.TOL`` (1 micrometre) of each other, because KiCad connects by exact internal units.
@@ -30,8 +37,8 @@ from kicad_tools.sexp import SExp
 from boardproof import sheet_editing as se
 
 FLOATING_NOTE = (
-    "no symbol pin, sheet pin, label, junction, no-connect marker or second wire end lies on this wire "
-    "end, so it joins nothing"
+    "no symbol pin, sheet pin, label, junction, no-connect marker, second wire end or bus entry to a bus lies "
+    "on this wire end, so it joins nothing"
 )
 BODY_NOTE = (
     "this wire end lies on the middle of another wire without a junction; KiCad 10 joins nothing there "
@@ -77,6 +84,23 @@ def _labels(root: SExp) -> list[SExp]:
     return se.Sheet(root).labels
 
 
+def _unit(symbol: SExp) -> int:
+    found = symbol.find_children("unit")
+    return (found[0].get_int(0) if found else 1) or 1
+
+
+def _entry_ends(root: SExp) -> list[tuple[float, float]]:
+    """The ends of the bus entries whose other end lies on a bus: the wire end there is not dangling."""
+    buses = [ends for ends in (se._wire_ends(n) for n in se._kids(root, "bus")) if len(ends) >= 2]
+    found: list[tuple[float, float]] = []
+    for entry in se._kids(root, "bus_entry"):
+        x, y, _angle = se._at(entry)
+        size = se._kids(entry, "size")[0]
+        ends = (x, y), (x + size.get_float(0), y + size.get_float(1))
+        found += [end for end, other in (ends, ends[::-1]) if any(se._segment_contains(a[0], a[-1], other) for a in buses)]
+    return found
+
+
 class Points:
     """Everything that can sit on a point of one sheet, read from the raw nodes."""
 
@@ -92,11 +116,12 @@ class Points:
         self.pins: list[tuple[str, str, float, float]] = []  # (reference, number, x, y)
         self.names: dict[tuple[str, str], str] = {}  # (reference, number) -> pin name
         # what can prove a hidden power pin connected (``hidden_proven``)
-        self.proof_pins: list[tuple[str, str, tuple[float, float]]] = []  # (reference, number, point)
+        self.proof_pins: list[tuple[str, str, tuple[float, float], int, bool]] = []  # (reference, number, point, unit, hidden)
         self.named: list[tuple[tuple[float, float], str, bool]] = []  # (point, global net name, on a power symbol)
         for symbol in _placed(root):
             power = is_power(root, symbol)
             alternates = _alternates(symbol)
+            unit = _unit(symbol)
             for pin in se.pin_positions(root, symbol, with_type=True, with_hidden=True):
                 point = (pin["x"], pin["y"])
                 if power:
@@ -106,7 +131,7 @@ class Points:
                     if _hidden_power_in(pin) and pin["name"] not in ("", "~"):
                         self.named.append((point, pin["name"], False))
                     if _hidden_power_in(pin) or (not pin.get("hidden") and pin.get("type") != "no_connect"):
-                        self.proof_pins.append((se._ref(symbol), pin["number"], point))
+                        self.proof_pins.append((se._ref(symbol), pin["number"], point, unit, _hidden_power_in(pin)))
             for pin in se.pin_positions(root, symbol):
                 self.pins.append((se._ref(symbol), pin["number"], pin["x"], pin["y"]))
                 self.names[(se._ref(symbol), pin["number"])] = pin["name"]
@@ -114,10 +139,14 @@ class Points:
         self.junctions = [se._at(n)[:2] for n in sheet.junctions]
         self.no_connects = [se._at(n)[:2] for n in sheet.no_connects]
         self.sheet_pins = [se._at(p)[:2] for s in sheet.sheets for p in se._kids(s, "pin")]
+        # where a wire passing over is joined: a junction, and a label or sheet pin with no pin or marker on its point
+        blocked = [(x, y) for _r, _n, x, y in self.pins] + self.no_connects
+        self.ties = self.junctions + [p for p in self.labels + self.sheet_pins if not _any(p, blocked)]
+        self.wire_end_marks = [se._at(n)[:2] for n in se._kids(root, "netclass_flag")] + _entry_ends(root)
 
     def pin_joined(self, point: tuple[float, float], reference: str, number: str) -> bool:
         """True when another pin, a label or a sheet pin lies on ``point`` or is reached from it over wires
-        (wire ends meet, or a junction joins a wire passing over it). A wire that leads nowhere is a
+        (wire ends meet, or a junction, label or sheet pin joins a wire passing over it: ``ties``). A wire that leads nowhere is a
         dangling stub and joins nothing: ERC flags the pin (measured with kicad-cli 10.0.7, issue 183).
         A pin stacked on this one (same symbol, same point, same name; KiCad's ``SCH_PIN::IsStacked``)
         is no other connection: ERC flags the stack (measured)."""
@@ -139,10 +168,10 @@ class Points:
     def _onward(self, p: tuple[float, float]) -> list[tuple[float, float]]:
         """The points that the wires at ``p`` lead to."""
         found: list[tuple[float, float]] = []
-        junction = _any(p, self.junctions)
+        tie = _any(p, self.ties)
         for a, b in self.wires:
-            if se._same(p, a) or se._same(p, b) or (junction and se._segment_contains(a, b, p)):
-                found += [a, b] + [j for j in self.junctions if se._segment_contains(a, b, j)]
+            if se._same(p, a) or se._same(p, b) or (tie and se._segment_contains(a, b, p)):
+                found += [a, b] + [t for t in self.ties if se._segment_contains(a, b, t)]
         return found
 
     def stacked(self, reference: str, number: str, other_ref: str, other_number: str,
@@ -152,12 +181,13 @@ class Points:
                 and self.names.get((other_ref, other_number)) == self.names.get((reference, number)))
 
     def wire_end_attached(self, point: tuple[float, float], own: tuple[int, int]) -> bool:
-        """True when a pin, a sheet pin, a label, a junction, a no-connect marker or the end of a
-        second wire lies on ``point``. ``own`` is (wire index, end index) of the wire end under test,
+        """True when a pin, a sheet pin, a label (a directive label too), a junction, a no-connect marker, a bus
+        entry that reaches a bus or the end of a second wire lies on ``point``. ``own`` is (wire index, end index) of the wire end under test,
         which does not count."""
         if any(se._same(point, (x, y)) for _r, _n, x, y in self.pins):
             return True
-        if any(_any(point, group) for group in (self.sheet_pins, self.labels, self.junctions, self.no_connects)):
+        groups = (self.sheet_pins, self.labels, self.junctions, self.no_connects, self.wire_end_marks)
+        if any(_any(point, group) for group in groups):
             return True
         return any(
             (i, j) != own and se._same(point, end) for i, pair in enumerate(self.wires) for j, end in enumerate(pair)
@@ -173,11 +203,12 @@ class Points:
         symbols (their Value), so wires can merge two names.
 
         Proof is: a visible pin of a part that is not of type ``no_connect``, another invisible ``power_in`` pin (not
-        stacked on this one), a label (any kind on the wires; a plain or global one whose text is a name of the net), a
+        stacked on this one, or the same pin of the part on another unit), a label (any kind on the wires; a plain or global one whose text is a name of the net), a
         sheet pin, or a no-connect marker on a power symbol's pin. A power symbol, a PWR_FLAG included, proves nothing
         by itself (measured with kicad-cli 10.0.9, issue 553; dangling stubs, issue 183). A hidden pin of another type
         and a pin with an alternate function selected are not proof: not measured or not read, so the pin is listed."""
         todo, seen, names = [point], set(), set()
+        own_units = {u for r, n, at, u, _hidden in self.proof_pins if (r, n) == (reference, number) and se._same(at, point)}
         texts = {n.get_string(0) for n in _labels(self.root) if n.name in ("global_label", "label")}
         while todo:
             p = todo.pop()
@@ -187,8 +218,9 @@ class Points:
             seen.add(key)
             if _any(p, self.labels) or _any(p, self.sheet_pins):
                 return True
-            if any(se._same(p, at) for r, n, at in self.proof_pins
-                   if (r, n) != (reference, number) and not self.stacked(reference, number, r, n, at, point)):
+            if any(se._same(p, at) for r, n, at, unit, hidden in self.proof_pins
+                   if ((r, n) != (reference, number) or (hidden and unit not in own_units))
+                   and not self.stacked(reference, number, r, n, at, point)):
                 return True
             for at, name, power in self.named:
                 if not se._same(p, at):
