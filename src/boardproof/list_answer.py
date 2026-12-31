@@ -144,6 +144,10 @@ TOOLS: dict[str, Table] = {
             _fixed("silk_overlaps.overlaps", "silk_overlap", "warning", "footprints layer items " + _WHICH),
             Missed("silk_overlaps.not_checked", _SILK_NOT_CHECKED, "reason"),
             Missed("silk_edge.not_checked", _SILK_NOT_CHECKED, "reason"),
+            _fixed("silk_over_pads.findings", "silk_over_pad", "warning", "footprint layer item pad_footprint pad " + _WHICH),
+            _fixed("silk_over_pads.possible", "silk_may_cover_pad", "info", "footprint layer item pad_footprint pad " + _WHICH),
+            Missed("silk_over_pads.not_checked", _SILK_NOT_CHECKED, "reason"),
+            Missed("not_read", why=_ITEM), Plain("kicad_ignores", _ITEM),
             _NOT_APPLIED, Plain("groups", _GROUPS, listed=False),
         ),
     ),
@@ -194,7 +198,8 @@ TOOLS: dict[str, Table] = {
         view_omits=("hole_list",),
     ),
     "pcb_check_placement": Table(
-        lists=(_by_severity("violations"), _by_severity("rule_dependent"), _NOT_APPLIED, Plain("groups", _GROUPS, listed=False)),
+        lists=(_by_severity("violations"), _by_severity("rule_dependent"), _NOT_APPLIED, Plain("groups", _GROUPS, listed=False),
+               Missed("not_read", why=_ITEM), Plain("hints", "type severity description components"), Plain("kicad_ignores", _ITEM)),
         optional=("design_rules.effective_rules",),
     ),
     "find_default_class_power_nets": Table(
@@ -229,7 +234,7 @@ TOOLS: dict[str, Table] = {
 }
 
 _ERC_REPORT = "kicad-cli sch erc, read by kicad_tools.erc.report.parse_json_report"
-_CONFLICT = "toolsets/verification._run_checks (kicad_tools DRCViolation.from_conflict, placement_edge.conflicts)"
+_CONFLICT = "toolsets/verification._run_checks (kicad_tools DRCViolation.from_conflict, placement_conflicts, placement_edge)"
 _VIA_FINDING = "pad_vias.check_vias_in_pads, its add()"
 _DEFAULT_ROW = "default_class_nets.find_default_class_power_nets, the findings rows"
 # A file_only entry is enough for a code, a name or a number: a value with whitespace is a sentence and is shown as a reason,
