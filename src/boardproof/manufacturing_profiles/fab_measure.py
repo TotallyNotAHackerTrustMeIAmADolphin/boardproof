@@ -159,9 +159,29 @@ def npth_drill(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return (OUTSIDE, f"non-plated holes under {limit:g} mm: {_named(small)}") if small else (OK, "")
 
 
+def pth_drill_max(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
+    limit = rules.max_pth_drill_mm
+    if limit is None:
+        return UNPUBLISHED, ""
+    holes = list(_pads(root, "thru_hole")) + [("a via", v) for v in _vias(root)]
+    large, unsure = [], []
+    for what, node in holes:
+        low, high = _drill(node, what)
+        if low > limit + _EPS:
+            large.append(f"{what}: {low:g} mm")
+        elif high > limit + _EPS:
+            unsure.append(f"{what}: a slot of {low:g} x {high:g} mm, longer than the largest drill")
+        elif _extra_drilling(node):
+            unsure.append(f"{what}: a second drill or counterbore is not measured")
+    if large:
+        return OUTSIDE, f"plated holes over {limit:g} mm: {_named(large)}"
+    return (NOT_PROVEN, _named(unsure)) if unsure else (OK, "")
+
+
 CHECKS = {
     "board_size": board_size,
     "npth_drill": npth_drill,
+    "pth_drill_max": pth_drill_max,
 }
 
 

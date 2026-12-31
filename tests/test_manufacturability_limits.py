@@ -168,3 +168,11 @@ def test_non_plated_holes_against_the_smallest_drill(tmp_path: Path, drill: tupl
     _footprint(pcb, "np_thru_hole", *drill)
     found, got = _measured(pcb, "npth_drill")
     assert found == verdict, got["measured_findings"]
+
+
+@pytest.mark.parametrize(("drill", "verdict"), [((6.3,), "ok"), ((6.4,), "outside_fab_limits"), (("oval", 1.0, 8.0), "not_proven")])
+def test_the_largest_plated_drill(tmp_path: Path, drill: tuple, verdict: str) -> None:
+    pcb = _project(tmp_path)
+    _footprint(pcb, "thru_hole", *drill)
+    found, got = _measured(pcb, "pth_drill_max")
+    assert found == verdict, got["measured_findings"]
