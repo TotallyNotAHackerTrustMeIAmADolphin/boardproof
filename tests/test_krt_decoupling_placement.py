@@ -78,7 +78,7 @@ def test_the_rule_pose_is_the_raw_pose_of_the_rung1_board():
 def test_propose_seats_every_other_footprint_records_the_seed_and_grades_before_and_after(board, placer):
     seen = placer({"C3": RULE_C3})
     found = _propose(board, seed=7)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     assert found["seed"] == 7 and seen["seed"] == 7 and found["placer"]["seed"] == 7
     all_refs = set(kicad_placer_tools._raw_poses(board)[0])
     assert seen["locked"] == all_refs - {"C3"}  # every footprint but the target is held on the copy
@@ -104,7 +104,7 @@ def test_a_capacitor_still_flagged_after_the_placer_is_listed(board, placer):
 def test_a_capacitor_moved_next_to_another_ic_is_ic_changed_and_not_clean(board, placer):
     placer({"C2": RULE_C3})  # C2 serves U2 pin 3; this pose is within bound of U1 pin 4 instead
     found = _propose(board, capacitors=["C2"])
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     assert found["grading_after"]["C2"][0]["status"] == "ok" and found["grading_after"]["C2"][0]["ic"] == "U1"
     assert found["ic_changed"] == ["C2"]
     assert found["not_within_bound_after"] == ["C2"]
@@ -115,7 +115,7 @@ def test_confirm_writes_a_new_revision_and_leaves_the_source_untouched(board, pl
     before = board.read_bytes()
     found = _propose(board)
     done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["status"] == "placed", done
+    assert done["status"] == "incomplete", done
     assert board.read_bytes() == before
     old, _ = kicad_placer_tools._raw_poses(board)
     new, _ = kicad_placer_tools._raw_poses(done["output_pcb"])
@@ -140,7 +140,7 @@ def test_the_overlap_check_reads_the_rules_of_a_board_that_is_there(board, place
     there, real = [], placement_anchor.courtyard_gap
     monkeypatch.setattr(placement_anchor, "courtyard_gap", lambda pcb: there.append(pcb.is_file()) or real(pcb))
     placer({"C3": RULE_C3})
-    assert _propose(board)["status"] == "proposed" and there == [True]
+    assert _propose(board)["status"] == "incomplete" and there == [True]
 
 
 def test_a_locked_capacitor_is_refused(board, placer):
@@ -157,7 +157,7 @@ def test_an_unknown_capacitor_is_a_parse_gap(board, placer):
 def test_a_capacitor_the_check_cannot_judge_is_a_parse_gap(board, placer):
     placer({"C3": RULE_C3})
     found = _propose(board, capacitors=["C3"], power_nets=None)
-    assert found["status"] == "proposed"
+    assert found["status"] == "incomplete"
     assert _propose(board, capacitors=["R3"])["code"] == "parse_gap"  # not a capacitor on a supply net
 
 
@@ -232,7 +232,7 @@ def test_the_pair_is_registered_without_a_seam():
 def test_the_real_placer_places_c3_and_holds_everything_else(board):
     _krt.require_placer()  # skips, or fails under KICAD_ROUTING_TOOLS_REQUIRED
     found = _propose(board, seed=0)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     assert set(found["moved"]) == {"C3"} and found["grading_after"]["C3"][0]["status"] == "ok"
     again = _propose(board, seed=0)
     assert again["moved"] == found["moved"]  # deterministic per seed
@@ -269,7 +269,7 @@ def test_an_answer_with_targets_names_the_unrecognised_rail_too(board, placer, p
     _on_rail(board, "C1", "+5V_ESP")
     placer({"C3": pose})
     found = _propose(board)
-    assert found["status"] == ("proposed" if pose == RULE_C3 else "nothing_to_do"), found
+    assert found["status"] == ("incomplete" if pose == RULE_C3 else "nothing_to_do"), found
     assert found["unrecognised_voltage_nets"] == ["+5V_ESP"] and found["coverage_complete"] is False
     if pose == RULE_C3:
         done = kdp.confirm_decoupling_placement(board, found["revision_token"])
@@ -317,13 +317,13 @@ def test_a_placer_pose_is_judged_against_the_real_board(board, placer, edges, co
     if code:
         assert "C3 lies outside the outline" in found["reason"]
     else:
-        assert found["status"] == "proposed" and "board_edge" not in found
+        assert found["status"] == "incomplete" and "board_edge" not in found
 
 
 def test_a_pose_inside_an_l_shaped_board_is_proposed(board, placer):
     _redraw(board, _l_shape)
     placer({"C3": RULE_C3})
-    assert _propose(board)["status"] == "proposed"
+    assert _propose(board)["status"] == "incomplete"
 
 
 @pytest.mark.parametrize("edges", [
@@ -342,7 +342,7 @@ def test_without_an_edge_the_answer_says_it_was_not_looked_at(board, placer):
     _redraw(board, lambda *box: [])
     placer({"C3": RULE_C3})
     found = _propose(board)
-    assert found["status"] == "proposed" and "no Edge.Cuts" in found["board_edge"]
+    assert found["status"] == "incomplete" and "no Edge.Cuts" in found["board_edge"]
     assert "no Edge.Cuts" in found["summary"]
 
 

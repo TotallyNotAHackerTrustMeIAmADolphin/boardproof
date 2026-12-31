@@ -190,3 +190,41 @@ def test_connector_pin_labels_names_one_unknown_reference(tmp_path, given) -> No
     given(labels._sch())
     result = labels._propose(pcb, ["J9", "NOPE"])
     assert "NOPE" in repr(result["refused"]), result
+
+
+def _with_footprint(pcb: Path, *items: str) -> None:
+    root = write_layer.load(pcb)
+    root.append(parse_string(
+        '(footprint "Test:G1" (layer "F.Cu") (at 140 80) (uuid "00000000-0000-4000-8000-000000000010") '
+        '(property "Reference" "G1" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))) '
+        f'{" ".join(items)})'))
+    write_layer.save(root, pcb)
+
+
+def test_moving_a_footprint_without_copper_is_ok(pcb) -> None:
+    _with_footprint(pcb, '(fp_line (start -1 0) (end 1 0) (stroke (width 0.1) (type default)) (layer "F.SilkS"))')
+    result = _tool("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
+    assert result["status"] == "ok" and result["copper_check"]["status"] == "complete", result
+
+
+def test_the_copper_zone_of_a_moved_footprint_needs_a_refill(pcb) -> None:
+    ring = "(pts (xy 139 79) (xy 141 79) (xy 141 81) (xy 139 81))"  # a footprint zone is stored in page mm
+    _with_footprint(pcb, '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000011") '
+                         '(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) '
+                         f'(polygon {ring}) (filled_polygon (layer "F.Cu") {ring}))')
+    result = _tool("place_footprints")(str(pcb), [{"reference": "G1", "x": 20, "y": 3}])
+    assert result["status"] == "incomplete", result
+    assert [z["references"] for z in result["zone_refill"]] == [["G1"]], result
+
+
+@pytest.mark.parametrize("corner, named", [((158, 79), False), ((140.5, 79.5), True)])
+def test_a_zone_without_fill_is_never_ok_and_is_named_where_it_reaches(pcb, corner, named) -> None:
+    x, y = corner
+    root = write_layer.load(pcb)
+    root.append(parse_string(
+        '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000012") (hatch edge 0.5) '
+        f'(connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes) (polygon (pts (xy {x} {y}) (xy {x + 2} {y}) '
+        f'(xy {x + 2} {y + 2}) (xy {x} {y + 2}))))'))
+    write_layer.save(root, pcb)
+    result = _tool("place_footprints")(str(pcb), [FREE])  # R1 to page (141, 80.5)
+    assert result["status"] == "incomplete" and bool(result["zone_refill"]) == named, result

@@ -134,11 +134,18 @@ def _selected(items: dict[str, Any], moved: set[str], new: list[str]) -> list[st
     return [*_pads(items, moved), *(key for key in new if key in items)]
 
 
-def _zones(before: dict[str, Any], after: dict[str, Any], keys: list[str], reach: float, layers: list[str], key_name: str) -> list[dict]:
+def _zones(before: dict[str, Any], after: dict[str, Any], keys: list[str], moved: set[str], reach: float, layers: list[str],
+           key_name: str) -> list[dict]:
     rows = []
-    for zone in before.values():
+    for zone_key, zone in after.items():
         if zone.kind != "zone":
             continue
+        if zone.parent is not None and (ref := _reference(zone)) in moved:  # it went along: its stored fill is not proven
+            rows.append({"id": zone.uuid, "net": zone.net, "name": "", f"{key_name}s": [ref]})
+            continue
+        if zone_key not in before:
+            continue
+        zone = before[zone_key]
         shapes, own = _zone_area(zone, layers)
         area = SimpleNamespace(shapes=shapes)
         limit = max(reach, own + 0.01)
@@ -212,9 +219,9 @@ def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_na
             raise raw_geometry.RawGeometryError("items of the board before the change cannot be matched after it")
         new = [k for k, item in after.items() if k not in before and item.kind in _COPPER]
         keys = _selected(after, moved, new)
-        if not keys:
-            raise raw_geometry.RawGeometryError(f"no copper of {sorted(moved)} was found to check") if moved else \
-                raw_geometry.RawGeometryError("no new track or via was found to check")
+        on_board = {raw_geometry.reference_of(c) for c in root_after.children if not c.is_atom and c.name == "footprint"}
+        if moved - on_board or not (moved or new):  # nothing to measure is no clean result
+            raise raw_geometry.RawGeometryError(f"what changed was not found on the board ({sorted(moved - on_board)})")
         found = changed_copper.check_items(src, root_after, lambda items, _named: _selected(items, moved, new))
         lost = _lost(before, after, moved, key_name)
         try:
@@ -222,7 +229,7 @@ def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_na
             reach = clearances.reach(before.values()) + 0.01
         except changed_copper.ProjectNotApplied:  # the check says why the rules are not read
             reach = 1.0
-        zones = _zones(before, after, keys, reach, raw_geometry.copper_stack(root_before), key_name)
+        zones = _zones(before, after, keys, moved, reach, raw_geometry.copper_stack(root_before), key_name)
         out: dict = {"lost_connections": lost, "zone_refill": zones}
         if "summary" not in found:  # no pair was measured
             out["copper_check"] = {"status": "not_checked", "reasons": found.get("incomplete_reasons") or [found.get("reason")]}

@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
 from boardproof.toolsets import routing
+from tests._project import give_project
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 GOOD = {"start": [5.0, 8.73], "end": [10.0, 8.73], "width_mm": 0.4, "layer": "B.Cu", "net": "VCC"}
@@ -23,6 +24,7 @@ GOOD = {"start": [5.0, 8.73], "end": [10.0, 8.73], "width_mm": 0.4, "layer": "B.
 def pcb(tmp_path):
     path = tmp_path / "simple_led.kicad_pcb"
     shutil.copy(FIXTURE, path)
+    give_project(path)
     return path
 
 

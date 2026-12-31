@@ -84,7 +84,7 @@ def test_a_place_on_foreign_copper_is_marked_with_the_items_it_hits(board, place
     _routed(board)
     placer({"C3": RULE_C3})
     found = _propose(board)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     hits = {(h["pad"], h["id"]): h for h in found["copper_hits"]["C3"]}
     assert set(hits) == {("C3 pad 1", _id(1)), ("C3 pad 2", _id(2))}, hits
     assert hits["C3 pad 1", _id(1)]["touches"] and hits["C3 pad 1", _id(1)]["net"] == "GND"
@@ -220,7 +220,7 @@ def test_confirm_carries_the_findings_and_names_no_item_as_changed(board, placer
     placer({"C3": RULE_C3})
     found = _propose(board)
     done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["status"] == "placed", done
+    assert done["status"] == "incomplete", done
     for key in ("copper_hits", "lost_connections", "zone_refill", "copper_check", "board_routed", "summary", "not_calculated"):
         assert done[key] == found[key]
     assert changed_copper._confirm_uuids(done) == []  # check_changed_copper must not take a hit item as the change
@@ -290,7 +290,7 @@ def test_the_batches_are_fixed_sizes() -> None:
 def test_a_later_run_sees_the_earlier_capacitors_placed_and_locked(board, batched) -> None:
     runs = batched({"C1": C1_POSE, "C3": RULE_C3})
     found = _two(board, timeout_seconds=100)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     assert [r["free"] for r in runs] == [["C1"], ["C3"]] and found["placer"]["runs"] == 2
     assert "C1" in runs[1]["locked"] and runs[1]["at"]["C1"] == pytest.approx(C1_POSE[:2])
     assert set(found["moved"]) == {"C1", "C3"} and found["not_calculated"] == []
@@ -300,19 +300,19 @@ def test_a_later_run_sees_the_earlier_capacitors_placed_and_locked(board, batche
 def test_the_time_limit_returns_the_finished_capacitors_and_names_the_others(board, batched) -> None:
     runs = batched({"C1": C1_POSE, "C3": RULE_C3}, took=95.0)
     found = _two(board, timeout_seconds=100)
-    assert len(runs) == 1 and found["status"] == "partial", found
+    assert len(runs) == 1 and found["status"] == "incomplete", found
     assert set(found["moved"]) == {"C1"} and set(found["grading_after"]) == {"C1"}
     [left] = found["not_calculated"]
     assert left["capacitor"] == "C3" and left["reason"].startswith("time_limit")
     assert "PARTIAL: 1 of 2 capacitors were not calculated" in found["summary"]
     done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["status"] == "placed" and done["applied"] == ["C1"] and done["not_calculated"] == found["not_calculated"]
+    assert done["status"] == "incomplete" and done["applied"] == ["C1"] and done["not_calculated"] == found["not_calculated"]
 
 
 def test_a_timeout_in_a_later_run_keeps_the_earlier_ones(board, batched) -> None:
     batched({"C1": C1_POSE, "C3": RULE_C3}, fail={2: "place_simple timed out after 99 s and was killed"})
     found = _two(board, timeout_seconds=100)
-    assert found["status"] == "partial" and set(found["moved"]) == {"C1"}, found
+    assert found["status"] == "incomplete" and set(found["moved"]) == {"C1"}, found
     assert found["not_calculated"][0]["reason"].startswith("time_limit")
 
 
