@@ -10,14 +10,17 @@ from pathlib import Path
 import pytest
 
 import boardproof
-from boardproof import apply_revision, checkpoint, kicad_cli, library_removal, pad_stitching_vias, track_merge, write_layer
-from tests import test_library_removal, test_pad_stitching_vias, test_rename_project
+from boardproof import (apply_revision, board_texts, board_title_block, checkpoint, copper_width_compare, kicad_cli, library_removal,
+                        pad_stitching_vias, track_merge, track_width_edit, via_grid, write_layer)
+from tests import (test_board_texts, test_library_removal, test_pad_stitching_vias, test_rename_project, test_track_width_edit, test_via_grid,
+                   test_width_paths_of_writers)
 from tests._kicad_faults import drift
 
 _template = test_rename_project._template
 root = test_rename_project.root
 tools = test_rename_project.tools
 canned = test_rename_project.canned
+board = test_track_width_edit.board
 
 
 def _change_view(pcb: Path) -> None:
@@ -101,6 +104,54 @@ def test_a_view_file_that_starts_to_name_an_entry_still_ends_a_library_removal(t
     done = library_removal.confirm_library_removal(pcb, found["revision_token"])
     assert done["status"] == "error", done
     assert not (tmp_path / "out").exists()
+
+
+def _view_changes_before_the_token(monkeypatch, pcb: Path) -> None:
+    """The view file changes after the proposal read the project and before its last look at it."""
+    real = checkpoint.Pending.issue
+
+    def issue(self, *args, **kwargs) -> str:
+        _change_view(pcb)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(checkpoint.Pending, "issue", issue)
+
+
+def test_board_texts_and_title_block_take_it_for_no_change(tmp_path: Path, monkeypatch) -> None:
+    pcb = test_board_texts._board(tmp_path, [])
+    _view_changes_before_the_token(monkeypatch, pcb)
+    texts = board_texts.propose_board_texts(pcb, [{"action": "add", "text": "A", "x": 150, "y": 90, "layer": "F.SilkS"}], tmp_path / "texts")
+    assert texts["status"] == "proposed", texts
+    title = board_title_block.propose_board_title_block(pcb, fields={"rev": "2"}, output_dir=tmp_path / "title")
+    assert title["status"] == "proposed", title
+
+
+def test_track_widths_take_it_for_no_change(board: Path, monkeypatch) -> None:
+    _view_changes_before_the_token(monkeypatch, board)
+    found = track_width_edit.propose_track_width_edits(board, [{"width_mm": 0.3, "uuids": [test_track_width_edit.U.format(1)]}],
+                                                       fill=test_track_width_edit._clean)
+    assert found["status"] == "proposed", found
+
+
+def test_a_via_grid_takes_it_for_no_change(tmp_path: Path) -> None:
+    pcb = test_via_grid.board(tmp_path, *test_via_grid.BOTH)
+
+    def fill(copy: Path) -> None:
+        kicad_cli.refill_and_save(copy)
+        _change_view(pcb)
+
+    found = via_grid.propose_via_grid(pcb, [test_via_grid.SPEC | {"zone": test_via_grid.ZONE, "pitch": 4}], output_dir=tmp_path / "out", fill=fill)
+    assert found["status"] == "proposed", found
+
+
+def test_the_width_comparison_takes_it_for_no_change(tmp_path: Path, monkeypatch) -> None:
+    widths = test_width_paths_of_writers
+    widths.stub_refill(monkeypatch)
+    src, revision = widths.board(tmp_path / "a", *widths.ENDS, widths.TRACK), widths.board(tmp_path / "b", *widths.ENDS, widths.TRACK)
+    token = widths.proposal_token(src)
+    _change_view(src)
+    found = copper_width_compare.revision_widths(src, token, revision, widths.PATHS, lambda pcb: None, max_bytes=widths.CAP)["copper_width"]
+    assert "changed during the call" not in str(found), found
 
 
 def _pairs() -> dict[str, checkpoint.Pending]:

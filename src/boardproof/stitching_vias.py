@@ -164,7 +164,8 @@ def _refuse_lost_fill(changes: list[dict], name: str) -> None:
 
 
 def _fill_areas(root: Any) -> dict[str, float]:
-    """``"<zone uuid> <layer>" -> mm2`` of the stored fill; zones that share a uuid are summed."""
+    """``"<zone uuid> <layer>" -> mm2`` of the stored fill; zones that share a uuid are summed, and so are all teardrops of a
+    layer, under ``teardrop`` (``_zone_key``)."""
     out: dict[str, float] = {}
     for (zid, layer, *_), fills in _zone_fills(root).by_layer.items():
         out[f"{zid} {layer}"] = out.get(f"{zid} {layer}", 0.0) + sum(area for area, _text in fills)

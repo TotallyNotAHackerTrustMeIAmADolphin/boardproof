@@ -31,6 +31,9 @@ def _imported(pcb: Path, tmp_path: Path, monkeypatch, routed_specs: list[dict]) 
     def importer(_action, routed, _ses):
         board = write_layer.load_pcb(routed)
         for spec in routed_specs:
+            if "x" in spec:
+                board.add_via(spec["x"], spec["y"], net=spec["net"], dedupe=False)
+                continue
             board.add_trace(tuple(spec["start"]), tuple(spec["end"]), width=spec["width_mm"], layer=spec["layer"], net=spec["net"], dedupe=False)
         write_layer.save_pcb(board, routed)
         return {"ok": True}
@@ -56,6 +59,13 @@ def test_a_routed_segment_close_to_copper_already_there_is_written(kicad_demo, t
     imported = _imported(pcb, tmp_path, monkeypatch, [_spec("GND", 20.00001)])
     routing._apply_specs(pcb, imported["trace_specs"], imported["via_specs"], expected_copper=imported["expected_copper"])
     assert sum((_segments(pcb) - before).values()) == 1
+
+
+def test_two_routed_vias_closer_than_1um_are_both_written(kicad_demo, tmp_path: Path, monkeypatch) -> None:
+    pcb = kicad_demo("ecc83") / BOARD
+    imported = _imported(pcb, tmp_path, monkeypatch, [{"x": 20.0, "y": 20.0, "net": "GND"}, {"x": 20.0001, "y": 20.0, "net": "GND"}])
+    routing._apply_specs(pcb, imported["trace_specs"], imported["via_specs"], expected_copper=imported["expected_copper"])
+    assert sum(n for k, n in routing.raw_copper(write_layer.load(pcb)).items() if k[0] == "via") == 2
 
 
 @pytest.mark.parametrize("twin", [20.0, 20.0001], ids=["identical", "within-1um"])
