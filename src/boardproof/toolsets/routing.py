@@ -2798,7 +2798,7 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
-    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True) -> dict:
+    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False) -> dict:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
@@ -2829,7 +2829,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; touches=true
         is a short), zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
-        the copper was not fully checked. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
+        the copper was not fully checked. At most 50 rows of copper_hits are listed; detail=true lists every one. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
         graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
         """
         path = Path(pcb_path)
@@ -2889,7 +2889,7 @@ def build(mcp: MCPServer) -> list[str]:
                 after = write_layer.load(path) if check_copper else None
             except Exception:  # noqa: BLE001 - the copper report then says so
                 after = None
-            copper = decoupling_copper.of_change(path, unchanged, after, set(), check=check_copper)
+            copper = decoupling_copper.of_change(path, unchanged, after, set(), check=check_copper, detail=detail)
             written = {str(u.values[0]) for c in board._sexp.children if id(c) not in before
                        and c.name == "segment" and (u := c.find("uuid")) is not None and u.values}
             check = net_propagation.check_written(path, written)
@@ -3469,7 +3469,7 @@ def build(mcp: MCPServer) -> list[str]:
             "The new tracks are measured against other nets' copper: copper_hits (per new track; touches=true is a short), zone_refill, "
             "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
             "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
-            "check_copper=false skips this measurement (status incomplete: nothing was checked). "
+            "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
             "Only a verify_board PASS may be reported as routed or done. "
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),

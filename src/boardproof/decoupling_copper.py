@@ -161,17 +161,68 @@ def _zones(before: dict[str, Any], after: dict[str, Any], keys: list[str], moved
     return rows
 
 
-def _hits(found: dict, moved: set[str], new: set[str], shared: set[str]) -> dict[str, list[dict]]:
-    """``changed_copper``'s rows per moved reference or new item; each hit holds its own item's id under ``_mine``."""
+def _places(items: dict[str, Any], root: Any) -> dict[str, str]:
+    """``{place: key}``. An item's place is what it is in the file (the n-th pad of the n-th footprint, the n-th track or
+    via, the n-th zone), never a uuid or reference: copied footprints share both (issue 894). The changes made here keep
+    the order and append what is new, which ``report`` checks item by item."""
+    places: dict[int, str] = {}
+    footprints = tracks = zones = 0
+    for node in root.children:
+        if node.is_atom:
+            continue
+        if node.name == "footprint":
+            inner: Counter = Counter()
+            for child in node.children:
+                if not child.is_atom and child.name in ("pad", "zone"):
+                    places[id(child)] = f"{child.name} {footprints}.{inner[child.name]}"
+                    inner[child.name] += 1
+            footprints += 1
+        elif node.name in ("segment", "arc", "via"):
+            places[id(node)] = f"track {tracks}"
+            tracks += 1
+        elif node.name == "zone":
+            places[id(node)] = f"zone {zones}"
+            zones += 1
+    return {places[id(item.node)]: key for key, item in items.items()}
+
+
+def _footprint(place: str) -> str:
+    """The footprint of a pad's place."""
+    return place.split(".")[0]
+
+
+def _read(root: Any) -> dict[str, Any]:
+    items = changed_copper._read_items(root, [])[0]
+    return {place: items[key] for place, key in _places(items, root).items()}
+
+
+def _check(src: Path, root: Any, moved: set[str], new: list[str], uuids: dict[str, str]) -> dict:
+    """``changed_copper``'s check of the changed items, whose rows name every item by its place; ``uuids`` gets the uuid
+    of each place."""
+    def select(items: dict[str, Any], _named: Any) -> list[str]:
+        places = _places(items, root)
+        for place, key in places.items():
+            uuids[place], items[key].uuid = items[key].uuid, place
+        return [places[place] for place in _selected({p: items[k] for p, k in places.items()}, moved, new)]
+
+    return changed_copper.check_items(src, root, select)
+
+
+def _loose(side: dict) -> bool:
+    """A track or via without a net: KiCad gives it the net of what it touches, so a contact is not judged."""
+    return side["kind"] in _COPPER and not side["net"]
+
+
+def _hits(found: dict, selected: set[str]) -> dict[str, list[dict]]:
+    """``changed_copper``'s rows per moved reference or new item (its place); ``_mine`` and ``id`` are places."""
     hits: dict[str, list[dict]] = {}
     for rule_dependent, rows in ((False, found["violations"]), (True, found["rule_dependent"])):
         for row in rows:
             for mine, other in ((row["changed"], row["other"]), (row["other"], row["changed"])):
-                ref = (mine["owner"] or "").rsplit(" pad ", 1)[0]
-                pad = mine["kind"] == "pad" and ref in moved
-                if not (pad or mine["uuid"] in new) or other["kind"] == "zone":
+                if mine["uuid"] not in selected or other["kind"] == "zone":
                     continue
-                if pad and ref not in shared and other["kind"] == "pad" and (other["owner"] or "").rsplit(" pad ", 1)[0] == ref:
+                pad = mine["kind"] == "pad"
+                if pad and other["kind"] == "pad" and _footprint(mine["uuid"]) == _footprint(other["uuid"]):
                     continue  # two pads of one footprint: no matter of the place
                 hit = {"_mine": mine["uuid"], **({"pad": mine["owner"]} if pad else {}), "layer": row["layer"],
                        "kind": other["kind"], "net": other["net"], "id": other["uuid"], "distance_mm": row["distance_mm"],
@@ -181,28 +232,39 @@ def _hits(found: dict, moved: set[str], new: set[str], shared: set[str]) -> dict
                     hit["owner"] = other["owner"]
                 if "hole_of" in row:
                     hit["hole_clearance"] = True
+                if _loose(mine) or _loose(other):
+                    hit["no_net"] = True
                 if rule_dependent:
                     hit |= {"rule_dependent": True, "reason": row.get("reason")}
-                hits.setdefault(ref if pad else mine["uuid"], []).append(hit)
+                name = (mine["owner"] or "").rsplit(" pad ", 1)[0] if pad else mine["uuid"]
+                hits.setdefault(name, []).append(hit)
     return hits
 
 
 def _was_there(hit: dict, old: list[dict]) -> bool:
-    """Whether the board had this finding before, at least as bad."""
+    """Whether the board had this finding between the same two items before, at least as bad."""
     return any(all(o.get(k) == hit.get(k) for k in ("_mine", "id", "layer", "hole_clearance"))
                and o["distance_mm"] <= hit["distance_mm"] + _TOUCH
                and (hit.get("rule_dependent") or not o.get("rule_dependent"))
                for o in old if o["distance_mm"] is not None and hit["distance_mm"] is not None)
 
 
-def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], new: set[str], shared: set[str]) -> dict[str, list[dict]]:
-    hits = _hits(found, moved, new, shared)
+def _new_hits(src: Path, root_before: Any, found: dict, moved: set[str], selected: set[str],
+              uuids: dict[str, str]) -> tuple[dict[str, list[dict]], dict[str, int]]:
+    """The hits the board did not have before, and their counts per pair of items."""
+    hits = _hits(found, selected)
     if hits:  # only then is the board as it was measured too; if that fails, every hit stays
-        old = changed_copper.check_items(src, root_before, lambda items, _named: list(_pads(items, moved)))
+        old = _check(src, root_before, moved, [], {})
         if "summary" in old:
-            prior = [h for rows in _hits(old, moved, set(), shared).values() for h in rows]
+            prior = [h for rows in _hits(old, selected).values() for h in rows]
             hits = {name: kept for name, rows in hits.items() if (kept := [h for h in rows if not _was_there(h, prior)])}
-    return {name: [{k: v for k, v in h.items() if k != "_mine"} for h in rows] for name, rows in hits.items()}
+    pairs = {(frozenset((h["_mine"], h["id"])), h["layer"], h.get("hole_clearance")):
+             "no_net_contacts" if h.get("no_net") else "shorts" if h["touches"] else "clearance_faults"
+             for rows in hits.values() for h in rows}
+    counted = Counter(pairs.values())
+    named = {uuids.get(name, name): [{k: uuids[v] if k == "id" else v for k, v in h.items() if k != "_mine"} for h in rows]
+             for name, rows in hits.items()}
+    return named, {kind: counted[kind] for kind in ("shorts", "clearance_faults", "no_net_contacts")}
 
 
 def _unread(reason: str) -> dict:
@@ -210,34 +272,25 @@ def _unread(reason: str) -> dict:
             "copper_hits": None, "lost_connections": None, "zone_refill": None}
 
 
-def _identity(items: dict[str, Any]) -> dict[tuple, str]:
-    """``{identity: key}``, to find an item again in another tree: the keys of ``_read_items`` change when a footprint
-    is added (an item without a uuid is numbered by its place, and a uuid that is now shared gets a number too)."""
-    found: dict[tuple, str] = {}
-    seen: Counter = Counter()
-    for key, item in items.items():
-        same = (item.kind, "" if item.uuid.startswith("no-uuid-") else item.uuid, _reference(item), item.owner)
-        found[(*same, seen[same])] = key
-        seen[same] += 1
-    return found
+def _said(item: Any) -> tuple:
+    """What the file says of an item, which a change of place leaves alone."""
+    return item.kind, "" if item.uuid.startswith("no-uuid-") else item.uuid, item.owner, item.net
 
 
 def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_name: str = "capacitor") -> dict:
     """See the module docstring. ``src`` gives the project and the custom rules; both trees are only read. ``moved``
     holds the references of the moved, flipped and added footprints; new tracks and vias are found by comparing."""
     try:
-        read_before = changed_copper._read_items(root_before, [])[0]
-        after = changed_copper._read_items(root_after, [])[0]
-        was, now = _identity(read_before), _identity(after)
-        before = {now[who]: read_before[key] for who, key in was.items() if who in now}  # under the keys of ``after``
-        if len(before) != len(read_before):
+        before, after = _read(root_before), _read(root_after)
+        if any(place not in after or _said(item) != _said(after[place]) for place, item in before.items()):
             raise raw_geometry.RawGeometryError("items of the board before the change cannot be matched after it")
-        new = [k for k, item in after.items() if k not in before and item.kind in _COPPER]
+        new = [place for place, item in after.items() if place not in before and item.kind in _COPPER]
         keys = _selected(after, moved, new)
-        on_board = Counter(raw_geometry.reference_of(c) for c in root_after.children if not c.is_atom and c.name == "footprint")
-        if moved - set(on_board) or not (moved or new):  # nothing to measure is no clean result
-            raise raw_geometry.RawGeometryError(f"what changed was not found on the board ({sorted(moved - set(on_board))})")
-        found = changed_copper.check_items(src, root_after, lambda items, _named: _selected(items, moved, new))
+        on_board = {raw_geometry.reference_of(c) for c in root_after.children if not c.is_atom and c.name == "footprint"}
+        if moved - on_board or not (moved or new):  # nothing to measure is no clean result
+            raise raw_geometry.RawGeometryError(f"what changed was not found on the board ({sorted(moved - on_board)})")
+        uuids: dict[str, str] = {}
+        found = _check(src, root_after, moved, new, uuids)
         lost = _lost(before, after, moved, key_name)
         try:
             clearances = changed_copper.PairClearances(src, [])
@@ -251,8 +304,7 @@ def report(src: Path, root_before: Any, root_after: Any, moved: set[str], key_na
             out["copper_hits"] = None
         else:
             out["copper_check"] = {"status": found["status"], "reasons": found["incomplete_reasons"]}
-            out["copper_hits"] = _new_hits(src, root_before, found, moved, {after[k].uuid for k in new},
-                                            {ref for ref, count in on_board.items() if count > 1})
+            out["copper_hits"], out["copper_counts"] = _new_hits(src, root_before, found, moved, set(keys), uuids)
     except Exception as exc:  # noqa: BLE001 - unread copper is no check at all
         return _unread(f"could not read the copper: {exc}")
     return out
@@ -272,9 +324,12 @@ def _summary(out: dict, key_name: str) -> str:
         text.append(f"Copper was NOT checked: {why}." if check["status"] == "not_checked" else
                     f"The copper check is incomplete: {why}.")
     if hits:
-        rows = [h for found in hits.values() for h in found]
-        shorts = sum(h["touches"] for h in rows)
-        text.append(f"New: {shorts} short(s) and {len(rows) - shorts} clearance fault(s) at {', '.join(sorted(hits))} (copper_hits).")
+        counts = out["copper_counts"]
+        text.append(f"New: {counts['shorts']} short(s) and {counts['clearance_faults']} clearance fault(s) at "
+                    f"{', '.join(sorted(hits))} (copper_hits).")
+        if counts["no_net_contacts"]:
+            text.append(f"{counts['no_net_contacts']} contact(s) with a track or via without a net are not judged: KiCad "
+                        "gives such copper the net it touches, which is a short where that is more than one net.")
     if lost:
         text.append(f"Connections are lost at {', '.join(sorted({r[key_name] for r in lost}))} (lost_connections).")
     elif lost is None:
@@ -296,6 +351,8 @@ def of_change(src: Path, root_before: Any, root_after: Any, moved: set[str], *, 
         out = {"copper_check": {"status": "complete", "reasons": []}, "copper_hits": {}, "lost_connections": [], "zone_refill": []}
     else:
         out = report(src, root_before, root_after, moved, "reference")
+    if check:
+        out["copper_check"]["skip_with"] = "check_copper=false"
     out["copper_summary"] = _summary(out, "reference")
     total = {"copper_hits": sum(map(len, (out["copper_hits"] or {}).values())),
              "lost_connections": sum(len(r["items"]) for r in out["lost_connections"] or [])}

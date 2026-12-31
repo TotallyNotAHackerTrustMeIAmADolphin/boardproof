@@ -230,8 +230,9 @@ def test_a_zone_without_fill_is_never_ok_and_is_named_where_it_reaches(pcb, corn
     assert result["status"] == "incomplete" and bool(result["zone_refill"]) == named, result
 
 
-def _resistor(ref: str, x: float, y: float, n: int) -> str:
-    pads = " ".join(f'(pad "{p}" smd rect (at {dx} 0) (size 1 1) (layers "F.Cu") (net {net} "{name}") (uuid "00000000-0000-4000-8000-{n + p:012d}"))'
+def _resistor(ref: str, x: float, y: float, n: int, pad_ids: int | None = None) -> str:
+    ids = n if pad_ids is None else pad_ids
+    pads = " ".join(f'(pad "{p}" smd rect (at {dx} 0) (size 1 1) (layers "F.Cu") (net {net} "{name}") (uuid "00000000-0000-4000-8000-{ids + p:012d}"))'
                     for p, dx, net, name in ((1, -1, 1, "VCC"), (2, 1, 3, "GND")))
     return (f'(footprint "Test:R" (layer "F.Cu") (at {x} {y}) (uuid "00000000-0000-4000-8000-{n:012d}") '
             f'(property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))) {pads})')
@@ -247,7 +248,7 @@ def test_a_short_between_two_footprints_of_one_reference_is_named(pcb) -> None:
 
 
 def test_a_second_part_from_the_same_library_file_is_still_checked(pcb, tmp_path) -> None:
-    """Its pads carry the uuids of the first one's: the items are matched by identity, not by the reading's keys."""
+    """The check still runs after a second footprint of one library file is added."""
     library = tmp_path / "part.kicad_mod"
     write_layer.save(parse_string(
         '(footprint "PART" (version 20241229) (generator "test") (layer "F.Cu") '
@@ -256,3 +257,60 @@ def test_a_second_part_from_the_same_library_file_is_still_checked(pcb, tmp_path
     for ref, x in (("P1", 20.0), ("P2", 23.0)):
         result = place(str(pcb), [{"reference": ref, "library_id": str(library), "x": x, "y": 3.0}])
         assert result["copper_check"]["status"] == "complete" and result["status"] == "ok", result
+
+
+def _append(pcb: Path, *texts: str) -> None:
+    root = write_layer.load(pcb)
+    for text in texts:
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+
+
+def test_shared_pad_uuids_hide_no_new_short(pcb) -> None:
+    """P1 stands on the GND track already; P2, whose pads carry the same uuids, is moved onto it in the same call."""
+    _append(pcb, _resistor("P1", 146, 93.5, 100, 500), _resistor("P2", 155, 80, 200, 500))
+    result = _tool("place_footprints")(str(pcb), [{"reference": "P1", "x": 10.0, "y": 16.0}, {"reference": "P2", "x": 15.0, "y": 16.0}])
+    assert set(result["copper_hits"] or {}) == {"P2"}, result
+
+
+def test_a_fault_made_worse_is_named(pcb) -> None:
+    place = _tool("place_footprints")
+    place(str(pcb), [{"reference": "R1", "x": 13.0, "y": 15.125}])  # 0.1 mm from the GND track
+    worse = place(str(pcb), [{"reference": "R1", "x": 13.0, "y": 15.175}])  # 0.05 mm
+    assert worse["status"] == "incomplete" and worse["copper_counts"]["clearance_faults"] == 2, worse
+
+
+def test_a_lost_connection_between_footprints_of_one_reference_is_named(pcb) -> None:
+    _append(pcb, _resistor("R7", 141, 80, 100), _resistor("R7", 141.5, 80, 200))
+    result = _tool("place_footprints")(str(pcb), [{"reference": "R7", "x": 15.0, "y": 2.5}])
+    assert result["lost_connections"] and result["lost_connections"][0]["reference"] == "R7", result
+
+
+def test_a_netless_track_on_pads_is_not_called_a_short(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [5.0, 8.73], "end": [11.5, 8.0], "layer": "F.Cu"}])
+    assert result["status"] == "incomplete" and result["copper_counts"]["shorts"] == 0, result
+    assert result["copper_counts"]["no_net_contacts"] and "without a net" in result["copper_summary"], result
+
+
+def test_a_pair_of_two_new_tracks_is_counted_once(pcb) -> None:
+    result = _tool("add_traces")(str(pcb), [{"start": [2, 2], "end": [6, 2], "net": "GND"},
+                                           {"start": [4, 1], "end": [4, 3], "net": "VCC"}])
+    assert result["copper_counts"]["shorts"] == 1, result
+
+
+def test_the_rows_are_cut_and_detail_lists_them(pcb, monkeypatch) -> None:
+    from boardproof import decoupling_copper
+
+    monkeypatch.setattr(decoupling_copper, "ROW_CAP", 1)
+    specs = [{"start": [2, 2], "end": [6, 2], "net": "GND"}, {"start": [4, 1], "end": [4, 3], "net": "VCC"}]
+    cut = _tool("add_traces")(str(pcb), specs)
+    assert sum(map(len, cut["copper_hits"].values())) == 1 and cut["copper_rows_cut"]["copper_hits"] == 2, cut
+    pcb.write_bytes(FIXTURES.joinpath("simple_led.kicad_pcb").read_bytes())
+    full = _tool("add_traces")(str(pcb), specs, detail=True)
+    assert sum(map(len, full["copper_hits"].values())) == 2 and "copper_rows_cut" not in full, full
+    assert full["copper_check"]["skip_with"] == "check_copper=false", full
+
+
+def test_a_flipped_part_is_still_matched(pcb) -> None:
+    result = _tool("place_footprints")(str(pcb), [{"reference": "R1", "x": 5.0, "y": 3.0, "side": "back"}])
+    assert result["copper_check"]["status"] == "complete" and result["status"] == "ok", result
