@@ -212,7 +212,7 @@ def test_the_pre_order_check_says_the_list_once_and_adds_what_it_alone_checks(tm
     stands, small, unknown = ("\n".join(said[key]) for key in ("entries", "small_or_to_judge", "not_known"))
     assert "switched off in the project settings" in small and "narrower than their net class" in small
     assert "copper check clearance is set to ignore" in stands and "neither an LCSC number" in stands
-    assert "no IC on the board" in small and "the design rules were not recorded" in unknown
+    assert "no IC on the board" in unknown and "the design rules were not recorded" in unknown
     assert "Order files compared with the board could not be completed" in unknown
 
 

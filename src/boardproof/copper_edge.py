@@ -164,9 +164,13 @@ def _unmeasured_copper(root: Any) -> list[str]:
     found = []
     for holder in [root, *raw_geometry._children(root, "footprint")]:
         for node in holder.children:
-            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension")):
+            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension", "barcode", "table")):
                 continue
-            layers = [v for name in ("layer", "layers") if (c := raw_geometry.child(node, name)) is not None for v in c.values]
+            holders, layers = [node], []
+            while holders:  # a table names its layer in its cells
+                part = holders.pop()
+                holders += [c for c in part.children if not c.is_atom] if node.name == "table" else []
+                layers += [v for name in ("layer", "layers") if (c := raw_geometry.child(part, name)) is not None for v in c.values]
             hidden = (h := raw_geometry.child(node, "hide")) is not None and h.values[:1] != ["no"]
             if not hidden and any(str(v).endswith(".Cu") for v in layers):
                 found.append(node.name)

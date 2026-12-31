@@ -60,6 +60,7 @@ _HEADLINES: dict[str, str] = {
     "own:testpoint_distance": "Test points too close",
     "own:tuning_profile_track_geometries": "Controlled impedance tracks",
     "not_certified": "No pass is possible",
+    "gate_stands": "Main check not passed",
     "not_graded": "Board could not be graded",
     "parity_not_compared": "Schematic was not compared",
     "lowered_unread": "Switched-off checks unknown",
@@ -75,7 +76,6 @@ _HEADLINES: dict[str, str] = {
     "edge_unmeasured": "Some copper not measured",
     "no_part_check": "Part numbers not compared",
     "not_certified_unpinned": "No pass is possible",
-    "gate_compare": "Schematic was not compared",
 }
 # The headlines of an item's sentences: (with findings or warnings, when it could not be completed).
 _ITEM_HEADLINES = {

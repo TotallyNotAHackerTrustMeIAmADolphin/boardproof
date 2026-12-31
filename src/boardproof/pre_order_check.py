@@ -141,7 +141,6 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
     words and never a plain yes (issues 842, 847), and every other point in one of the two lists."""
     points: dict[str, dict[str, list[str]]] = {w: {} for w in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE,
                                                                owner_report.SMALL, owner_report.UNKNOWN_SIDE)}
-    unpinned = False
     for name, item in items.items():
         state, reasons = item["state"], item["reasons"]
         if not reasons and state not in ("no_findings", "not_applicable"):
@@ -150,7 +149,6 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
         for reason in reasons:
             if getattr(reason, "kind", None) == owner_report.HEADER:
                 continue
-            unpinned = unpinned or (name == "board_gate" and getattr(reason, "kind", None) == owner_report.UNPINNED)
             if where := owner_report.side(name, reason, state):
                 if where in (owner_report.STANDS, owner_report.ASSEMBLY_SIDE):
                     text = _point(reason)
@@ -164,7 +162,7 @@ def _order(items: dict[str, dict], verdict: Any) -> tuple[str, list[str], list[s
         missing = f"no verify_board PASS ({verdict or 'none'})"
         if gate_stands:
             stands = {missing: gate_stands, **stands}
-        elif not (verdict == "INCOMPLETE" and unpinned):
+        elif owner_report.gate_standing(items.get("board_gate", {"state": "no_findings", "reasons": []}), verdict)[0]:
             stands = {missing: [], **stands}
 
     def said(found: dict[str, list[str]]) -> list[str]:
@@ -201,7 +199,7 @@ def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         return call()
     except Exception as exc:  # noqa: BLE001 - a check that raised did not run: incomplete, never clear
-        return _item("incomplete", [Said(f"the check raised {type(exc).__name__}: {exc}", owner=f"the check raised {type(exc).__name__}")])
+        return _item("incomplete", [Said(f"the check raised {type(exc).__name__}: {exc}", owner=f"the check raised {type(exc).__name__}", kind=owner_report.RAISED)])
 
 
 # --------------------------------------------------------------------------- the existing checks
@@ -245,12 +243,12 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     if verdict == "PASS":
         parts = []
         if result.get("warnings"):
-            parts.append(("warnings", Said(f"verify_board verdict PASS with {len(result['warnings'])} DRC warning(s)", owner=f"the main board check passed with {len(result['warnings'])} warning(s)")))
+            parts.append(("warnings", Said(f"verify_board verdict PASS with {len(result['warnings'])} DRC warning(s)", owner=f"the main board check passed with {len(result['warnings'])} warning(s)", kind=owner_report.MINOR)))
         if result.get("lowered_checks"):
-            parts.append(("warnings", Said(f"{len(result['lowered_checks'])} check(s) below KiCad's default severity (lowered_checks)", owner=f"{len(result['lowered_checks'])} check(s) below KiCad's default severity")))
+            parts.append(("warnings", Said(f"{len(result['lowered_checks'])} check(s) below KiCad's default severity (lowered_checks)", owner=f"{len(result['lowered_checks'])} check(s) below KiCad's default severity", kind=owner_report.MINOR)))
         loosening = (result.get("rule_loosening") or {}).get("status")
         if loosening != "none_found":
-            parts.append(("warnings", Said(f"rule loosening since the baseline: {loosening} (rule_loosening)", owner=f"whether the rules were loosened: {loosening}")))
+            parts.append(("warnings", Said(f"rule loosening since the baseline: {loosening} (rule_loosening)", owner=f"whether the rules were loosened: {loosening}", kind=owner_report.MINOR if loosening == "loosened" else owner_report.NOT_KNOWN)))
         return _judged(parts, **shown)
     if verdict == "FAIL":
         counts = {"unconnected item(s)": len(result.get("unconnected") or []), "violation(s)": len(result.get("violations") or []),
@@ -306,7 +304,7 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
         return _item("incomplete", [Said(f"check_project did not run: {result.get('reason') or result.get('status')}", owner=f"the schematic check did not run: {result.get('reason') or result.get('status')}")])
     parts: list[tuple[str, str]] = []
     if declared:
-        parts.append(("warnings", f"declared not applicable ({declared}), but there is a schematic, so it was checked"))
+        parts.append(("warnings", Said(f"declared not applicable ({declared}), but there is a schematic, so it was checked", kind=owner_report.MINOR)))
     if result.get("status") != "ok":
         parts.append(("incomplete", Said(f"check_project is incomplete: {result.get('reason')}", owner=f"the schematic check is incomplete: {result.get('reason')}")))
     violations = [v for s in result["sheets"] for v in (s.get("erc") or {}).get("violations", [])]
@@ -316,7 +314,7 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
         places = owner_report._listed((f"{v.get('description') or v.get('type')}: {owner_report._finding_place(v)}" for v in errors), 3)
         parts.append(("findings", Said(f"{len(errors)} ERC error(s): {', '.join(sorted({str(v.get('type')) for v in errors}))}", where=places)))
     if excluded := result["totals"].get("excluded_count"):
-        parts.append(("warnings", f"{excluded} ERC finding(s) are excluded in the project"))
+        parts.append(("warnings", Said(f"{excluded} ERC finding(s) are excluded in the project", kind=owner_report.MINOR)))
     lowered = result.get("lowered_checks") or []
     # ignoring pin_to_pin also drops the errors of the pin conflict map (KiCad's ERC skips the whole test)
     errors_gone = [e["kicad_default"] not in ("warning", "ignore")
@@ -324,9 +322,9 @@ def _schematic_check(root: Path, declared: str | None, detail: bool, shared: tup
     if gone := sorted({e["check"] for e, lost in zip(lowered, errors_gone, strict=True) if lost}):
         parts.append(("incomplete", f"ERC check(s) that report errors are switched off or lowered: {', '.join(gone)}"))
     if weak := sorted({e["check"] for e, lost in zip(lowered, errors_gone, strict=True) if not lost}):
-        parts.append(("warnings", f"ERC check(s) below KiCad's default: {', '.join(weak)}"))
+        parts.append(("warnings", Said(f"ERC check(s) below KiCad's default: {', '.join(weak)}", kind=owner_report.MINOR)))
     if not result.get("no_findings") and not parts:
-        parts.append(("warnings", Said("check_project has other findings, none of them an ERC error: see its totals (ERC warnings, connectivity, sheets, model paths)", owner="the schematic check has other findings (warnings, connections, sheets or 3D model paths), none of them an ERC error")))
+        parts.append(("warnings", Said("check_project has other findings, none of them an ERC error: see its totals (ERC warnings, connectivity, sheets, model paths)", owner="the schematic check has other findings (warnings, connections, sheets or 3D model paths), none of them an ERC error", kind=owner_report.MINOR)))
     return _judged(parts, totals=result["totals"], lowered_checks=lowered, off_by_default=result.get("off_by_default", []),
                    **listing("erc_errors", errors, detail))
 
@@ -346,8 +344,8 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
     if declared and status == "incomplete" and summary.get("coverage_gaps") == ["nothing_checked"] and not findings:
         names = summary.get("pads_not_judged") or []
         pads = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") or "none that could be named"
-        return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
-                                  f"no pad was judged for holes, among them: {pads}"], **shown)
+        return _item("warnings", [Said(f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                  f"no pad was judged for holes, among them: {pads}", kind=owner_report.NOT_KNOWN)], **shown)
     if status not in states:
         why = result.get("reason") or ", ".join(summary.get("coverage_gaps") or []) or f"status {status!r}"
         said = result.get("reason") or _gaps(summary.get("coverage_gaps")) or "no result"
@@ -357,7 +355,7 @@ def _vias_in_pads(pcb: Path, manufacturer: str, choice: Callable[[], tuple], det
         pads = owner_report._listed(dict.fromkeys(f"{f.get('pad')} ({f.get('side')})" for f in findings if not f.get("accepted")), 5)
         parts.append(("findings", Said(f"{summary.get('findings')} finding(s) on holes in solder pads (check_vias_in_pads)", owner=f"{summary.get('findings')} finding(s) on holes in solder pads", where=f"at pads {pads}" if pads else None)))
     elif status == "findings_accepted":
-        parts.append(("warnings", f"{summary.get('accepted')} finding(s) on holes in solder pads that were accepted before"))
+        parts.append(("warnings", Said(f"{summary.get('accepted')} finding(s) on holes in solder pads that were accepted before", kind=owner_report.MINOR)))
     if summary.get("coverage_complete") is not True:
         parts.append(("incomplete", Said(f"not every hole was judged: {', '.join(summary.get('coverage_gaps') or [])}", owner=f"not every hole was judged: {_gaps(summary.get('coverage_gaps'))}")))
     return _judged(parts, **shown)
@@ -379,12 +377,12 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
     for found in result["value_findings"]:  # both named in full: the list of lines may be cut
         parts.append(("findings" if found["code"] == "lcsc_on_different_values" else "incomplete", found["message"]))
     if result["warning_count"]:
-        parts.append(("warnings", f"{result['warning_count']} warning(s), for example an empty LCSC field"))
+        parts.append(("warnings", Said(f"{result['warning_count']} warning(s), for example an empty LCSC field", kind=owner_report.MINOR)))
     if result["skipped_counts"].get("no_lib_id"):
-        parts.append(("warnings", f"{result['skipped_counts']['no_lib_id']} symbol(s) without a library id were not checked"))
+        parts.append(("warnings", Said(f"{result['skipped_counts']['no_lib_id']} symbol(s) without a library id were not checked", kind=owner_report.OPEN)))
     unknown = result["fit_summary"]["unknown"]
     if unknown:
-        parts.append(("warnings", f"package against footprint is unknown for {unknown} line(s): no data, not a match"))
+        parts.append(("warnings", Said(f"package against footprint is unknown for {unknown} line(s): no data, not a match", kind=owner_report.NOT_KNOWN)))
     without = export.get("parts_without_part_number") if export.get("bom") else None
     if without is None:
         parts.append(("incomplete", "empty MPN fields were not checked: the export wrote no BOM"))
@@ -392,7 +390,7 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
         parts.append(("warnings", Said(f"neither an LCSC number nor an MPN: {', '.join(without)}", kind=owner_report.ASSEMBLY)))
     no_mpn = [ln["reference"] for ln in result["lines"] if ln["lcsc"] and ln.get("name_check", {}).get("status") == "no_name_field"]
     if no_mpn:
-        parts.append(("warnings", f"an LCSC number but no MPN field: {', '.join(no_mpn)}"))
+        parts.append(("warnings", Said(f"an LCSC number but no MPN field: {', '.join(no_mpn)}", kind=owner_report.MINOR)))
     lines = [{"reference": ln["reference"], "lcsc": ln["lcsc"], "placed_footprint": ln["placed_footprint"], "findings": found}
              for ln in result["lines"] if (found := [f for f in ln["findings"] if f["severity"] in ("error", "warning")])]
     lines.sort(key=lambda ln: all(f["severity"] != "error" for f in ln["findings"]))
@@ -499,8 +497,8 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                 doubts.append("parts on supply nets that are neither U<digits> nor C<digits> were not judged: "
                               + ", ".join(shown["not_judged_on_supply_nets"]))
             if doubts:
-                return _item("warnings", [f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
-                                          + "; ".join(doubts)], **shown)
+                return _item("warnings", [Said(f"declared not applicable by the caller ({declared}), a declaration and not a measurement; "
+                                          + "; ".join(doubts), kind=owner_report.NOT_KNOWN)], **shown)
             return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
         if unrecognised := shown["unrecognised_voltage_nets"]:
             found_none = ("no capacitor on a supply net shared with an IC was found, and these voltage nets are not recognised "
@@ -531,8 +529,8 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                                        for ref in sorted(named)]
         shown["supply_pins_without_near_capacitor"] = bare
         if bare:
-            parts.append(("warnings", f"without the capacitors left out by the caller, {len(bare)} IC supply pin(s) have no capacitor near them on their side: "
-                                      + ", ".join(f"{b['ic']}.{b['ic_pin']} ({b['net']})" for b in bare)))
+            parts.append(("warnings", Said(f"without the capacitors left out by the caller, {len(bare)} IC supply pin(s) have no capacitor near them on their side: "
+                                      + ", ".join(f"{b['ic']}.{b['ic_pin']} ({b['net']})" for b in bare), kind=owner_report.MINOR)))
         said = f"{len(named)} capacitor(s) left out on the caller's word, not judged: {', '.join(sorted(named))}"
         parts.append(("no_findings", said))
     far = {r["net"] for r in rows if r["status"] != "ok" and r["capacitor"] not in named}
@@ -543,9 +541,9 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if undecided:
         parts.append(("incomplete", f"{undecided} of {checked} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
     if flagged > undecided:
-        parts.append(("warnings", f"{flagged - undecided} of {checked} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
+        parts.append(("warnings", Said(f"{flagged - undecided} of {checked} capacitor supply pad(s) too far from an IC supply pin or on the other side", kind=owner_report.MINOR)))
     if not summary["coverage_complete"]:
-        parts.append(("warnings", Said(f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}", owner=f"not every part on a supply net was judged: {_gaps(summary['coverage_gaps'])}")))
+        parts.append(("warnings", Said(f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}", owner=f"not every part on a supply net was judged: {_gaps(summary['coverage_gaps'])}", kind=owner_report.NOT_KNOWN)))
     return _judged(parts, **shown)
 
 
@@ -736,15 +734,15 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     if on_silk == "absent" and unresolved:
         parts.append(("incomplete", f"revision {stated} was not found on the silkscreen, but {len(unresolved)} text(s) hold variables that could not be resolved"))
     elif on_silk == "absent":
-        parts.append(("warnings", f"revision {stated} of the title block appears nowhere in the silkscreen texts"))
+        parts.append(("warnings", Said(f"revision {stated} of the title block appears nowhere in the silkscreen texts", kind=owner_report.MINOR)))
     elif on_silk == "bare":
-        parts.append(("warnings", f"{stated} stands on the silkscreen, but no text calls it a revision (rev, ver, v): it may be a value or a pin number"))
+        parts.append(("warnings", Said(f"{stated} stands on the silkscreen, but no text calls it a revision (rev, ver, v): it may be a value or a pin number", kind=owner_report.MINOR)))
 
     if root.is_file():
         sheet = _expand(title_block.read_fields(write_layer.load(root), root.name).get("rev", ""), variables).strip()
         if normal_revision(sheet) != revision:
             parts.append(("warnings", Said(f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}",
-                                           kind=owner_report.OPEN if sheet else None)))
+                                           kind=owner_report.OPEN if sheet else owner_report.MINOR)))
 
     other: dict[str, list[str]] = {}
     undecided: dict[str, list[str]] = {}
@@ -754,14 +752,14 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
             for version in found:
                 where.setdefault(version, []).append(name)
     if undecided:
-        parts.append(("warnings", "file names carry numbers or markers that may be another version: "
-                                  + ", ".join(f"{token} ({files[0]})" for token, files in sorted(undecided.items())[:5])))
+        parts.append(("warnings", Said("file names carry numbers or markers that may be another version: "
+                                  + ", ".join(f"{token} ({files[0]})" for token, files in sorted(undecided.items())[:5]), kind=owner_report.MINOR)))
     for version, files in sorted(other.items()):
-        parts.append(("warnings", f"{len(files)} file name(s) carry version {version}, the title block says {stated}: for example {files[0]}"))
+        parts.append(("warnings", Said(f"{len(files)} file name(s) carry version {version}, the title block says {stated}: for example {files[0]}", kind=owner_report.MINOR)))
     weak = sorted({v for t in texts for m in _V_NUMBER.finditer(t) if _weak(v := normal_revision(m.group("a")))} - {revision})
     silk_versions = sorted({v for t in texts for v in strong_versions(t)} - {revision})
     if silk_versions:
-        parts.append(("warnings", f"silkscreen text(s) read as another version: {', '.join(silk_versions)}"))
+        parts.append(("warnings", Said(f"silkscreen text(s) read as another version: {', '.join(silk_versions)}", kind=owner_report.MINOR)))
     return _judged(parts, revision=stated, on_silkscreen=on_silk, other_versions_on_silkscreen=silk_versions, v_numbers_on_silkscreen_not_judged=weak,
                    file_names_with_another_version={v: files if detail else files[:5] for v, files in sorted(other.items())},
                    file_names_undecided={t: files if detail else files[:5] for t, files in sorted(undecided.items())})
@@ -1047,7 +1045,7 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     if extra:
         parts.append(("findings", f"{len(extra)} existing order file(s) have no fresh one of the same name: for example {extra[0]}"))
     if version_only:
-        parts.append(("warnings", f"{len(version_only)} existing order file(s) {'differ' if offset is None else 'differ, the origin aside,'} only in the KiCad version that wrote them"))
+        parts.append(("warnings", Said(f"{len(version_only)} existing order file(s) {'differ' if offset is None else 'differ, the origin aside,'} only in the KiCad version that wrote them", kind=owner_report.MINOR)))
     origin = {} if offset is None else {"origin_offset_mm": offset, **listing("shifted", shifted, detail)}
     return _judged(parts, same_count=len(same), subtract_soldermask=subtracted, order_file_names=used, **origin, **listing("different", different, detail), **listing("only_fresh", missing, detail),
                    **listing("only_existing", extra, detail), **listing("other_kicad_version", version_only, detail),
@@ -1066,7 +1064,7 @@ def _named_parts(export: dict[str, Any]) -> list[tuple[str, str]]:
         if rows := export.get(key):
             names = ", ".join((row["reference"] if isinstance(row, dict) else row) or "(none)" for row in rows)
             plain_what = what.replace("from lcsc_overrides", "from the numbers given to the export")
-            out.append(("warnings", Said(f"{len(rows)} {what} ({key}): {names}", owner=f"{len(rows)} {plain_what}: {names}")))
+            out.append(("warnings", Said(f"{len(rows)} {what} ({key}): {names}", owner=f"{len(rows)} {plain_what}: {names}", kind=owner_report.MINOR)))
     return out
 
 
@@ -1095,7 +1093,7 @@ def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any
         if export.get(key):
             parts.append(("warnings", Said(f"{len(export[key])} {what} ({key})",
                                            owner=f"{len(export[key])} {what.replace('lcsc_overrides', 'given part number(s)')}",
-                                           kind=owner_report.CHANGE if key == "lcsc_overrides_unmatched" else None,
+                                           kind=owner_report.CHANGE if key == "lcsc_overrides_unmatched" else owner_report.MINOR,
                                            where=", ".join(str(n) for n in export[key][:10]) if key == "lcsc_overrides_unmatched" else None)))
     if unused := (export.get("position") or {}).get("unused_keys"):
         parts.append(("warnings", Said(f"position_offsets without a part: {', '.join(unused)}", owner=f"given positions without a part: {', '.join(unused)}", kind=owner_report.CHANGE)))
