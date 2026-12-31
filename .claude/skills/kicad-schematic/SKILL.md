@@ -35,7 +35,7 @@ description: Use when building, wiring, or editing a KiCad schematic -- e.g. "dr
 
 4. **Render it and actually look at it** (`render_schematic_diagnostic`, `diagnostics` toolset). ERC never complains about diagonal or overlapping wires. Look at one before declaring a schematic done. A render is `authoritative: false`: not a correctness check, as ERC is not a readability check. One area: `render_region`. What you changed in symbols and nets: `diff_schematic`, not your own script.
 
-5. **Run the readability checker; it is a module, not an MCP tool:** `python -m boardproof.schematic_readability <root.kicad_sch | directory>` (under a plugin install: the `uvx` form in `checking.md`). It is not ERC.
+5. **Run the readability checker; it is a module, not an MCP tool:** `python -P -m boardproof.schematic_readability <root.kicad_sch | directory>` (under a plugin install: the `uvx` form in `checking.md`). It is not ERC.
 
 6. **Check connectivity, then run the authoritative ERC.** `check_connectivity` right after wiring; then `sch_run_erc` (`verification` toolset), or `check_project` for a hierarchy; `check_symbol_fields` for empty Footprint, LCSC and Datasheet, which neither reports; `find_overlaps` (item 11). `incomplete` and `no_gaps` are not verdicts. To prove the connections you meant exist, read an exported netlist (`diff_schematic` shows what changed). A net above a few volts: compare its voltage with the limit of every pin on it with `check_net_voltage_limits` before the layout, taking each limit from a datasheet you read, never from memory, and never raising one to get rid of a finding (`unknown` stays open).
 

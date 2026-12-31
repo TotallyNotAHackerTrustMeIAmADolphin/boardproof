@@ -24,10 +24,12 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(os.path.join(root, ""))
 
 
-def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_bytes: int | None = None, *, confined: bool = True) -> int:
+def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_bytes: int | None = None, *, confined: bool = True,
+            purpose: str = "") -> int:
     """The bytes ``copytree(source, ..., ignore=ignore)`` reads. Raises ``CopyRefused``, naming the entries, for a special
     file (device, FIFO, socket), a link that leads nowhere or to a folder above itself, and, when ``confined``, a link
-    that leaves ``source``; also when the copy would exceed ``max_bytes`` or ``_MAX_ENTRIES`` files and folders."""
+    that leaves ``source``; also when the copy would exceed ``max_bytes`` or ``_MAX_ENTRIES`` files and folders. ``purpose``
+    ends the reason of a copy that is too large."""
     top = os.fspath(Path(source))
     root = os.path.realpath(top)
     total = entries = 0
@@ -62,7 +64,7 @@ def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_by
             elif stat.S_ISREG(info.st_mode):
                 total += info.st_size
                 if max_bytes is not None and total > max_bytes:
-                    raise CopyRefused(f"project directory {top} is too large to copy")
+                    raise CopyRefused(f"project directory {top} is too large to copy{purpose}")
             else:
                 refused.append(f"{shown} is a device, a pipe or a socket, not a file")
     if refused:

@@ -169,4 +169,4 @@ def test_the_subprocess_runs_the_module_that_was_found(tmp_path, monkeypatch):
 
     monkeypatch.setattr(af.subprocess, "run", fake)
     fetch_part_assets("C2040", tmp_path)
-    assert seen["cmd"][1:3] == ["-m", "json"]
+    assert seen["cmd"][1:4] == ["-P", "-m", "json"]  # -P: not from the start folder (issue 906)

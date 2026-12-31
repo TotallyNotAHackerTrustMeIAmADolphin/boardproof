@@ -122,7 +122,7 @@ While the library's own generator is broken (issue 41), the Basic and Preferred 
 }
 ```
 
-On Linux the folder is `.venv/bin` instead of `.venv/Scripts`. The installed script does the same: `"command": "path/to/.venv/Scripts/boardproof"` with no arguments.
+On Linux the folder is `.venv/bin` instead of `.venv/Scripts`. The installed script does the same: `"command": "path/to/.venv/Scripts/boardproof"` with no arguments. Keep `-P`: without it Python imports from the folder the server is started in first, so a file there named like a module runs; a configuration made before `-P` was added needs it too.
 
 Renamed from kicad-mcp (package `kicad_mcp`, environment prefix `KICAD_MCP_`) in build ticket 74: the package, the start command and the MCP server name are `boardproof`, and the environment variables `KICAD_MCP_*` are now `BOARDPROOF_*` with no fallback. After pulling the rename run `pip install -e .` again in the virtual environment and change the MCP client configuration (`-m kicad_mcp.server` becomes `-m boardproof.server`). Schematic backups made before the rename stay in the old backup directory (`%LOCALAPPDATA%\kicad-mcp\schematic-backups`) and are not read by the new name.
 

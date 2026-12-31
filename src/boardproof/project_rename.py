@@ -647,7 +647,7 @@ def _propose(path: str, new_name: Any) -> dict[str, Any]:
         folder = given if given.is_dir() else given.parent
         try:
             if any(folder.glob("*.kicad_pro")):
-                verify_board._directory_size(folder, max_bytes=verify_board._MAX_COPY_BYTES)  # before every file of it is hashed
+                verify_board._directory_size(folder, verify_board._left_out, verify_board._MAX_COPY_BYTES)  # before every file of it is hashed
                 checkpoint.mark_tree(folder)
         except OSError as exc:
             raise _refuse("copy_failed", f"the project could not be copied for the check ({exc}); nothing was written") from exc

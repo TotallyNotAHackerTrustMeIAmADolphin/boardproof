@@ -135,7 +135,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 
 **Measurement code:** the rung runner (`rung_runner.py`, `rung_backends.py`, `autonomy_run.py`) and the frozen plan it follows (`autonomy_protocol.json`, protocol 8: the "PASS (necked)" policy of protocol 6, build ticket 109, rung 1's own USB-C asset, publish-prep ticket 02a, and the placement of its decoupling capacitor, build ticket 114). `evals/` holds the rung inputs and records. Run data: the runs root defaults to the git-ignored `runs/` folder at the repository root (a different root is unofficial); `evals/ladder_results.json` is the committed, sanitised history of protocols 2 to 6, read by `rung_result` before the live `index.jsonl`.
 
-**Schematic readability checker:** `schematic_readability.py` is a read-only module, not an MCP tool; run it as `python -m boardproof.schematic_readability <root.kicad_sch | directory>`.
+**Schematic readability checker:** `schematic_readability.py` is a read-only module, not an MCP tool; run it as `python -P -m boardproof.schematic_readability <root.kicad_sch | directory>`.
 
 **Not built:** a general zone tool (rest of P3-07; outlines, new zones (`propose_add_or_merge_zones`), merges and via grids (`propose_via_grid`) have their tools, a change of a zone's settings or its removal has none), a general track removal tool (rest of P3-12; segments in a window, duplicate tracks, dangling copper and named vias have their own tools) and the general drift guard (build ticket 40; the confirms built on `checkpoint.py` already refuse a changed project).
 

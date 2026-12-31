@@ -24,7 +24,7 @@ As of 2026-12-16 no board has passed the acceptance gate as a plain PASS. The fi
 | `routers/` | Wrappers around KiCadRoutingTools and its placer, and KiCad's own Specctra export and import for Freerouting |
 | `rung_runner.py`, `rung_backends.py`, `autonomy_run.py`, `autonomy_protocol.json` | The rung runner: one measured attempt of one rung on one backend, and the frozen protocol it follows |
 | `sourcing/`, `manufacturing_profiles/`, `ipc/` | Part search and assets, fab capability profiles, the live-IPC adapter. `sourcing/data/jlcpcb_basic_index.json` is the JLCPCB part-tier index; the library it was built from is the optional submodule `third_party/JLCPCB-Kicad-Library` (see [INSTALL.md](INSTALL.md)) |
-| `schematic_readability.py` | A read-only schematic readability checker, run as `python -m boardproof.schematic_readability` |
+| `schematic_readability.py` | A read-only schematic readability checker, run as `python -P -m boardproof.schematic_readability` |
 
 The server starts with a small set of tools; the rest sit in toolsets that load on demand:
 
