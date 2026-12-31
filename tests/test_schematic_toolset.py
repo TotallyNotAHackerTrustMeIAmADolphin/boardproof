@@ -537,6 +537,10 @@ class _Writes:
         self._handle.write(self._keep(data))
         return len(data)
 
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
     def __enter__(self):
         return self
 
@@ -548,7 +552,7 @@ class _Writes:
 
 
 def _spy_on_opens_for_writing(monkeypatch, folder: Path, *, keep=None, seen: list[Path] | None = None) -> list:
-    """Record every file of ``folder`` that Python opens for writing, however it is written: ``open`` and ``io.open``
+    """Record every file under ``folder`` that Python opens for writing, however it is written: ``open`` and ``io.open``
     (which ``Path.write_text`` and ``write_bytes`` use). Returns ``[(path, encoding)]``, filled as it happens;
     ``seen`` gets the paths too. With ``keep`` only ``keep(text)`` of each write reaches the file."""
     opened: list[tuple[Path, str | None]] = []
@@ -556,7 +560,7 @@ def _spy_on_opens_for_writing(monkeypatch, folder: Path, *, keep=None, seen: lis
 
     def spy(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
         handle = real(file, mode, buffering, encoding, *args, **kwargs)
-        if not isinstance(file, (str, os.PathLike)) or not set(mode) & set("wax+") or Path(file).parent != folder:
+        if not isinstance(file, (str, os.PathLike)) or not set(mode) & set("wax+") or folder not in Path(file).parents:
             return handle
         opened.append((Path(file), encoding))
         if seen is not None:
@@ -724,8 +728,7 @@ def _spy_on_file_writes(monkeypatch, dest):
     written: list[Path] = []
     replaced: list[tuple[Path, Path]] = []
     real_replace = write_layer.replace_file
-    opened = _spy_on_opens_for_writing(monkeypatch, dest.parent, seen=written)
-    assert opened == []
+    _spy_on_opens_for_writing(monkeypatch, dest.parent, seen=written)
 
     def replace_file(temp, path):
         replaced.append((Path(temp), Path(path)))
