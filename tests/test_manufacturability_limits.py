@@ -146,3 +146,25 @@ def test_the_owner_section_says_a_board_beyond_the_fab_size(tmp_path: Path) -> N
     _outline(pcb, 700.0, 100.0)
     said = owner_report.pre_order_section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
     assert any("Beyond the limits" in e and "board size" in e for e in said["entries"]), said
+
+
+# --- holes and vias
+
+
+def _footprint(pcb: Path, kind: str, *drill: float | str) -> None:
+    """A footprint with one pad of ``kind`` and this drill."""
+    root = write_layer.load(pcb)
+    size = max(float(d) for d in drill if d != "oval") + 1.0
+    pad = SExp.list("pad", "" if kind == "np_thru_hole" else "1", kind, "circle", SExp.list("at", 0.0, 0.0),
+                    SExp.list("size", size, size), SExp.list("drill", *drill), SExp.list("layers", "*.Cu", "*.Mask"))
+    root.append(SExp.list("footprint", "test:hole", SExp.list("layer", "F.Cu"), SExp.list("at", 110.0, 110.0),
+                          SExp.list("property", "Reference", "H9"), pad))
+    write_layer.save(root, pcb)
+
+
+@pytest.mark.parametrize(("drill", "verdict"), [((0.5,), "ok"), ((0.49,), "outside_fab_limits"), (("oval", 2.0, 0.49), "outside_fab_limits")])
+def test_non_plated_holes_against_the_smallest_drill(tmp_path: Path, drill: tuple, verdict: str) -> None:
+    pcb = _project(tmp_path)
+    _footprint(pcb, "np_thru_hole", *drill)
+    found, got = _measured(pcb, "npth_drill")
+    assert found == verdict, got["measured_findings"]

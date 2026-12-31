@@ -523,7 +523,7 @@ FIELD_JUDGEMENT: dict[str, tuple[str, str]] = {
     "min_solder_mask_to_trace_mm": ("not_checked", "no check measures it"),
     "min_pad_size_mm": ("not_checked", "no profile states it"),
     "max_pth_drill_mm": ("not_checked", "no check measures it"),
-    "min_npth_drill_mm": ("not_checked", "no check measures it"),
+    "min_npth_drill_mm": ("measured", "npth_drill"),
     "min_via_hole_to_hole_mm": ("not_checked", "no check measures it"),
     "min_solder_mask_dam_mm": ("not_checked", "no check measures it"),
     "max_board_width_mm": ("measured", "board_size"),

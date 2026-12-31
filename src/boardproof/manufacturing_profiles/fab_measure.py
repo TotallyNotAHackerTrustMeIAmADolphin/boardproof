@@ -99,8 +99,69 @@ def board_size(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return OK, said
 
 
+# --------------------------------------------------------------------------- holes
+
+
+def _atoms(node: Any) -> list[str]:
+    return [str(c.value) for c in node.children if c.is_atom]
+
+
+def _drill(node: Any, what: str) -> tuple[float, float]:
+    """(smaller, larger) side of the hole of a pad or via."""
+    found = [c for c in node.children if not c.is_atom and c.name == "drill"]
+    if len(found) != 1:
+        raise _Unread(f"{what}: it has no single (drill ...)")
+    words = _atoms(found[0])
+    try:
+        if words[:1] == ["oval"] and len(words) == 3:
+            x, y = float(words[1]), float(words[2])
+        elif len(words) == 1:
+            x = y = float(words[0])
+        else:
+            raise ValueError
+    except ValueError:
+        raise _Unread(f"{what}: its drill cannot be read") from None
+    if not 0 < min(x, y) <= max(x, y) < float("inf"):
+        raise _Unread(f"{what}: its drill is not a size")
+    return min(x, y), max(x, y)
+
+
+def _extra_drilling(node: Any) -> bool:
+    return any(not c.is_atom and c.name in ("backdrill", "tertiary_drill", "front_post_machining", "back_post_machining")
+               for c in node.children)
+
+
+def _pads(root: Any, kind: str):
+    """(what, node) of every footprint pad of ``kind``."""
+    for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
+        ref = raw_geometry.reference_of(fp) or "?"
+        for pad in (c for c in fp.children if not c.is_atom and c.name == "pad"):
+            words = _atoms(pad)
+            if len(words) < 2:
+                raise _Unread(f"a pad of {ref} has no type")
+            if words[1] == kind:
+                yield f"pad {words[0] or '(no number)'} of {ref}", pad
+
+
+def _vias(root: Any) -> list[Any]:
+    return [c for c in root.children if not c.is_atom and c.name == "via"]
+
+
+def npth_drill(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
+    limit = rules.min_npth_drill_mm
+    if limit is None:
+        return UNPUBLISHED, ""
+    small = []
+    for what, pad in _pads(root, "np_thru_hole"):
+        low, _ = _drill(pad, what)
+        if low < limit - _EPS:
+            small.append(f"{what}: {low:g} mm")
+    return (OUTSIDE, f"non-plated holes under {limit:g} mm: {_named(small)}") if small else (OK, "")
+
+
 CHECKS = {
     "board_size": board_size,
+    "npth_drill": npth_drill,
 }
 
 
