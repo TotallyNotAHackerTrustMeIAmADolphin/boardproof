@@ -18,17 +18,18 @@ from boardproof import sheet_tree, whole_sheets
 
 CODE = "further_top_level_sheet"
 NOTES_KEY = "project_files_not_read"
-SHEET_ARGS = ("sch_path", "parent_sch", "root_sch", "schematic_path")
-# These write no sheet but the one they are given (the shared pipeline of sheet_editing), or no sheet at all. Every other
-# writer is asked about every sheet of the given sheet's project tree: a sheet shared with a further top-level sheet could
-# be written through the root.
+# a tool with one of these can write sheets; ``schematic_path`` names what a board tool reads, and it writes no sheet
+WRITTEN_SHEET_ARGS = ("sch_path", "parent_sch", "root_sch")
+SHEET_ARGS = (*WRITTEN_SHEET_ARGS, "schematic_path")
+# These write no sheet but the one they are given (the shared pipeline of sheet_editing), or propose such a write. Every
+# other tool that can write sheets is asked about every sheet of the given sheet's project tree: a sheet shared with a
+# further top-level sheet could be written through the root.
 GIVEN_SHEET_ONLY = frozenset({
     "add_symbols", "add_wires", "add_junctions", "add_labels", "add_no_connects", "add_text", "connect_pins",
     "delete_symbols", "delete_wires", "delete_labels", "delete_junctions", "delete_no_connects", "delete_text",
     "move_symbols", "move_labels", "move_nets_to_pins", "move_sheet_symbols", "move_text", "mirror_items", "rotate_items",
     "set_property_positions", "set_text", "set_symbol_flags", "replace_symbols", "refresh_lib_symbols", "replicate_group",
-    "propose_move_region", "confirm_move_region", "propose_label_stubs",
-    "propose_schematic_import", "export_manufacturing_package", "run_pre_order_check",
+    "propose_move_region", "confirm_move_region", "propose_label_stubs", "confirm_label_stubs",
 })
 # These read the whole project, the further top-level sheets too (issues 837, 840, 843), and write or refuse by what it
 # holds. They are let through for a sheet of the very project they read.
@@ -66,7 +67,8 @@ def _guarded(name: str, fn):
             arguments = dict(signature.bind_partial(*args, **kwargs).arguments)
         except TypeError:
             arguments = dict(kwargs)
-        refusal, notes = check(name, arguments, "schematic_path" in signature.parameters)
+        refusal, notes = check(name, arguments, "schematic_path" in signature.parameters,
+                               any(a in signature.parameters for a in WRITTEN_SHEET_ARGS))
         if refusal is not None:
             return refusal
         result = fn(*args, **kwargs)
@@ -118,7 +120,8 @@ def _project_sheets(sheet: Path, root: Any) -> list[Path]:
     return [Path(f) for f in files]
 
 
-def check(name: str, arguments: dict, takes_schematic_path: bool = False) -> tuple[dict | None, list[str]]:
+def check(name: str, arguments: dict, takes_schematic_path: bool = False,
+          writes_sheets: bool = True) -> tuple[dict | None, list[str]]:
     """(the refusal or None, the project files that could not be read and say nothing about these sheets)."""
     memo: dict[Path, Any] = {}
     notes: dict[str, None] = {}
@@ -149,7 +152,7 @@ def check(name: str, arguments: dict, takes_schematic_path: bool = False) -> tup
     for sheet in given:
         if refusal := refused(sheet):
             return refusal, list(notes)
-    if name not in GIVEN_SHEET_ONLY and name not in READ_THE_WHOLE_PROJECT:
+    if writes_sheets and name not in GIVEN_SHEET_ONLY and name not in READ_THE_WHOLE_PROJECT:
         for sheet in given:
             for other in _project_sheets(sheet, arguments.get("root_sch")):
                 if refusal := refused(other):

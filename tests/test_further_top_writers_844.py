@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import sheet_scope, write_layer
+from boardproof import sheet_scope, whole_sheets, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests._fixture_copy import copy_fixture
 from tests._helpers_837 import call, server
@@ -237,3 +237,37 @@ def test_set_properties_standalone_does_not_write_a_further_sheet(mcp, root):
                                           "items": [{"reference": "R900", "set": {"Manuf": "x"}}]})
     assert answer["code"] == CODE, answer
     assert _files(root) == before
+
+
+@pytest.mark.parametrize("tool,args", [("propose_board_title_block", {"fields": {"title": "x"}}), ("propose_connector_pin_labels", {})])
+def test_a_tool_that_writes_only_the_board_is_not_refused_for_a_shared_child(mcp, root, tool, args):
+    answer = call(mcp, tool, {"pcb_path": str(root.with_suffix(".kicad_pcb")), **args})
+    assert answer.get("code") != CODE, answer
+
+
+def test_the_default_schematic_of_a_board_tool_is_asked_too(root):
+    board = root.parent / "top2.kicad_pcb"  # its default schematic is the further top-level sheet
+    shutil.copyfile(root.with_suffix(".kicad_pcb"), board)
+    refusal, _notes = sheet_scope.check("propose_schematic_import", {"pcb_path": str(board)}, takes_schematic_path=True, writes_sheets=False)
+    assert refusal is not None and refusal["code"] == CODE, refusal
+
+
+def test_an_unreadable_project_further_up_whose_root_tree_holds_the_sheet_refuses(root):
+    """The child lies a folder below the project, so only the root's tree says the project is the sheet's own."""
+    sheet = root.parent / "sub" / "leaf.kicad_sch"
+    sheet.parent.mkdir()
+    shutil.copyfile(root.parent / "child.kicad_sch", sheet)
+    further = write_layer.load(root)
+    node = further.find_children("sheet")[0]
+    write_layer.set_string(next(p for p in node.find_all("property") if p.get_string(0) == "Sheetfile"), 1, "sub/leaf.kicad_sch")
+    write_layer.save(further, root)
+    assert not whole_sheets.further_holders(sheet).unknown
+    _broken(root.with_suffix(".kicad_pro"))
+    assert whole_sheets.further_holders(sheet).unknown
+
+
+def test_a_further_tree_that_is_not_read_whole_leaves_it_unknown(root):
+    shutil.copyfile(root.parent / "child.kicad_sch", root.parent / "kept.kicad_sch")
+    shutil.copyfile(root.with_suffix(".kicad_pro"), root.parent / "child.kicad_sch")  # no schematic
+    found = whole_sheets.further_holders(root.parent / "kept.kicad_sch")
+    assert found.unknown and "top2.kicad_sch" in found.unknown[0][1], found
