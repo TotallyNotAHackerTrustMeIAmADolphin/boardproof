@@ -7,9 +7,9 @@ twice. "same" is said only for three byte-identical texts; a random revision tok
 the ``boardproof`` it imported and that checkout's commit, and counts only when they are those of its side. The demos
 are only read; every run works on a fresh copy.
 
-Exit code: 0 every board and answer compared and the same; 1 the new side failed, or differs where both old runs agree;
-2 anything else: refused, a run that did not finish, a commit or ``src`` that changed during the run, or old runs that
-differ (the places are named). An answer that names a list file (a cut ``collisions`` answer) holds that file's random
+Exit code: 0 every board and answer compared and the same; 1 the new side failed (not finished included), or differs
+where both old runs agree; 2 anything else: refused, an old run that did not finish, a commit or ``src`` that changed
+during the run, old runs that differ (the places are named), or the script itself failed. An answer that names a list file (a cut ``collisions`` answer) holds that file's random
 name, so it ends at 2: no fault; the file's content is compared as ``list_file``.
 """
 
@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -247,6 +248,18 @@ def differences(one: object, two: object, new: object, at: str = "$") -> tuple[l
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return _compare(argv)
+    except SystemExit as stop:
+        if not isinstance(stop.code, str):
+            raise
+        print(stop.code, file=sys.stderr)  # a refusal: nothing was compared
+    except Exception:  # noqa: BLE001 - a failure of the script is no difference
+        traceback.print_exc()
+    return 2
+
+
+def _compare(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)

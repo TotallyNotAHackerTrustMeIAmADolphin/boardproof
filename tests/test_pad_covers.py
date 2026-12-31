@@ -179,5 +179,5 @@ def test_a_pad_index_keeps_the_edge_margin_and_takes_an_absurdly_large_pad() -> 
     edge = pad('(pad "1" smd custom (at 0.999999 0) (size 1.2 1.6) (layers "F.Cu"))')
     assert raw_geometry.pads_cover([edge], "F.Cu", (102.0, 50.0)) is None
     assert raw_geometry.pads_cover(raw_geometry.PadIndex([edge]), "F.Cu", (102.0, 50.0)) is None
-    vast = smd("rect", size="1e19 1e19")
+    vast = smd("rect", size="1e20 1e20")
     assert raw_geometry.pads_cover(raw_geometry.PadIndex([vast]), "F.Cu", (900.0, 900.0)) is True

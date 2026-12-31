@@ -277,3 +277,18 @@ def test_an_exactly_covered_piece_is_listed_at_an_exposed_limit_of_zero(tmp_path
     pcb = board(tmp_path, *(seg(*a, *b, width=w) for a, b, w in pieces))
     covered = [f["start"] for f in find(pcb, max_exposed_mm2=0, detail=True)["findings"] if f["kind"] == "fully_covered"]
     assert [271.8, 101.8] in covered
+
+
+def test_an_area_near_a_rounding_step_is_taken_from_the_union_of_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # issue 877: with a doubt as wide as half a step every area is near one; none is near the limit
+    import shapely.ops
+
+    calls = []
+    real = shapely.ops.unary_union
+    monkeypatch.setattr(shapely.ops, "unary_union", lambda shapes: calls.append(1) or real(shapes))
+    pcb = board(tmp_path, seg(140, 80, 144, 80), seg(160, 90, 170, 90))
+    for doubt, unions in ((0.0, 2), (0.5e-4, 4)):
+        calls.clear()
+        monkeypatch.setattr(redundant_copper, "_AREA_DOUBT_MM2", doubt)
+        find(pcb)
+        assert len(calls) == unions

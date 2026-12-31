@@ -53,6 +53,10 @@ def test_same_is_said_only_for_three_identical_texts(tmp_path: Path, monkeypatch
 
 
 def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) -> None:
+    for name in ("HOME", "XDG_CONFIG_HOME"):  # not the machine's git configuration
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     side = tmp_path.resolve() / "side"
     (side / "src" / "boardproof").mkdir(parents=True)
     with pytest.raises(SystemExit, match="holds no src"):
@@ -64,6 +68,12 @@ def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) 
     compare._git(side, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t")
     package.write_text("x = 1", encoding="utf-8")
     assert compare._identity(side)["uncommitted"] is True
+    inner = side / "inner"
+    (inner / "src" / "boardproof").mkdir(parents=True)
+    (inner / "src" / "boardproof" / "__init__.py").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not the top"):
+        compare._identity(inner)
+    assert compare.main([str(tmp_path / "nowhere"), str(side), str(tmp_path / "refused"), "--answers", "tool_list"]) == 2
     compare._git(side, "add", "src")
     compare._git(side, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t")
     code = compare._identity(side)
@@ -80,3 +90,20 @@ def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) 
     (tmp_path / "work" / "new").mkdir(parents=True)
     compare._run(side, "new", ("", "tool_list"), {}, SimpleNamespace(work=tmp_path / "work", without_largest=0, timeout=9), code)
     assert not (tmp_path / "work" / "new" / "__tool_list.json").exists()
+
+
+def test_a_question_that_asks_nothing_is_not_answered(tmp_path: Path) -> None:
+    pcb = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
+    assert compare._without_largest(pcb, 0) is None
+    with pytest.raises(SystemExit, match="no net is left"):
+        compare._without_largest(pcb, 99)
+    with pytest.raises(SystemExit, match="no uneven bundle"):
+        compare._answer("pitch", pcb, tmp_path, 0)
+
+
+def test_the_list_file_of_an_answer_is_part_of_it(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "list.json").write_text('{"rows": [1]}', encoding="utf-8")
+    monkeypatch.setattr(compare, "_identity", lambda _checkout: {})
+    monkeypatch.setattr(compare, "_answer", lambda *_a: {"full_lists": {"path": str(tmp_path / "list.json")}})
+    compare._worker("collisions", "board", str(tmp_path / "out.json"), str(tmp_path), "0")
+    assert json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["list_file"] == {"rows": [1]}
