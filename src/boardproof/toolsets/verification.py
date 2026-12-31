@@ -62,7 +62,7 @@ from kicad_tools.placement.conflict import ConflictType
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, list_answer, passive_distance, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
-from boardproof.manufacturing_profiles.compare import copper_weight
+from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.manufacturing_profiles import (
@@ -445,6 +445,8 @@ def _resolve_rules(
     if manufacturer:
         try:
             profile = get_profile(manufacturer)
+            if config_id is not None and Path(pcb_path).is_file():
+                check_config_layers(write_layer.load(Path(pcb_path)), manufacturer, config_id)
             fab_floor = profile.canonical_floor(layer_count, copper_weight_oz, config_id)
             if config_id is not None:  # echo the chosen config's values, not null (as compare_to_profile)
                 chosen = profile.get_rules(layer_count, copper_weight_oz, config_id)
@@ -1349,9 +1351,14 @@ def build(mcp: MCPServer) -> list[str]:
         in a circle, rect, roundrect or oval pad (oval hole: rect pad only);
         a pad with an offset drill, a chamfered, custom or trapezoid shape or
         an unreadable drill or padstack makes its row `board_rule_ambiguous`.
-        NPTH pads are not measured. Not compared with any board: board size, the
-        drill of non-plated holes, the largest plated drill, via hole-to-hole
-        distance, solder mask bridge, and whether the fab makes blind or micro vias.
+        Measured on the board itself (`measured_limits`, one verdict per check;
+        `measured_findings` says what and where): board size, the smallest
+        non-plated drill, the largest plated drill, the distance between via
+        holes, the solder mask bridge between two openings, and vias that do not
+        go through the whole board (`not_proven`: no profile says the fab makes
+        them). `outside_fab_limits` makes `meets_fab_floor` false, `not_proven`
+        (also whatever could not be read) keeps it from being true;
+        `limits_not_checked` names the rest.
 
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`
@@ -1374,7 +1381,8 @@ def build(mcp: MCPServer) -> list[str]:
         (`copper_weight_basis` says which). `incomplete`: a `copper_weight_oz` or
         `config_id` below the stated weight (an 18 um `config_id` still takes
         1 oz), a thickness that cannot be read, without a `config_id` a weight
-        above all the fab's figures, or `layer_count` above the board's. With a custom rule that `pcb_get_design_rules` lists
+        above all the fab's figures, `layer_count` above the board's, or a `config_id`
+        for another number of copper layers than the board has. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 
