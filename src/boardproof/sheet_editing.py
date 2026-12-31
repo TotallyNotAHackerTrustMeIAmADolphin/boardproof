@@ -1534,24 +1534,42 @@ def shared_keys(path: Path, root_sch: str | None, touched: dict[str, SExp], adde
     if not touched:
         return {}
     uses = uses or sheet_uses.parts_of(path, root_sch)
-    if (uses.refuse or uses.failed) and not alone_asked:
-        raise SheetAuthoringError("sheet_uses_unproven", f"{uses.unproven}; nothing was written")
+    if uses.refuses(set(touched) - added) and not alone_asked:
+        raise SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written")
     rows = []
     for uuid, node in touched.items():
-        refs = [_ref(node)] * uses.uses if uuid in added and uses.uses > 1 else uses.shared(uuid)
-        if refs:
-            rows.append({"reference": _ref(node), "uuid": uuid, "references": refs})
+        proven = [_ref(node)] * uses.uses if uuid in added and uses.uses > 1 else uses.shared(uuid)
+        own = uses.own_data(uuid)
+        if proven or own:
+            refs = sorted(proven or uses.parts.get(uuid, [])) + [ref for ref in own if ref not in proven]
+            rows.append({"reference": _ref(node), "uuid": uuid, "references": refs, **({"by_the_sheets_own_data": own} if own else {})})
     out: dict[str, Any] = {}
     if rows:
         out["shared_symbols"] = rows[:MAX_LISTED]
         out["shared_symbols_count"] = len(rows)
-        out["shared_symbols_note"] = ("this sheet is used more than once: each symbol listed is one part per entry of references, "
-                                      "and the change is a change of all of them")
+        out["shared_symbols_note"] = ("each symbol listed is more than one part, one per entry of references, and the change is a "
+                                      "change of all of them; those under by_the_sheets_own_data are not proven by a project that "
+                                      "was read (old data of a project that is gone can stand there)")
     if len(uses.roots) > 1:  # the same references in two projects are still two parts
         out["projects_sharing_the_sheet"] = sorted(str(root) for root in uses.roots)
     if uses.unproven:
         out["parts_unproven"] = uses.unproven
     return out
+
+
+def merge_shared_keys(into: dict[str, Any], keys: dict[str, Any]) -> None:
+    """Add the ``shared_keys`` of one more sheet to ``into``."""
+    for key, value in keys.items():
+        if key == "shared_symbols":
+            into[key] = (into.get(key, []) + value)[:MAX_LISTED]
+        elif key == "shared_symbols_count":
+            into[key] = into.get(key, 0) + value
+        elif key == "projects_sharing_the_sheet":
+            into[key] = sorted({*into.get(key, []), *value})
+        elif key == "parts_unproven" and key in into:
+            into[key] = into[key] if value in into[key] else f"{into[key]}; {value}"
+        else:
+            into[key] = value
 
 
 def _judge_classes(tree: sheet_tree.SheetTree, standalone: str, changed: dict[Path, SExp], outcome: Outcome, told: Told | None,

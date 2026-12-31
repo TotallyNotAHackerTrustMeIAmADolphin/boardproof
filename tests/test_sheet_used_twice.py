@@ -33,6 +33,7 @@ from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_uses, whole_sheets, write_layer
+from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._kicad_demos import copy_demo
 
@@ -177,7 +178,7 @@ def test_a_project_that_uses_the_sheet_and_does_not_read_whole_refuses(tools, pr
     before = child.read_bytes()
     result = tools["rotate_items"](str(child), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False)
     assert result.get("code") == "sheet_uses_unproven", result
-    assert "root_sch" in result["reason"], result
+    assert "second.kicad_sch" in result["reason"], result
     assert child.read_bytes() == before
 
 
@@ -306,10 +307,10 @@ def test_an_unread_project_that_shows_no_use_of_the_sheet_is_named_and_stops_not
 def test_paths_that_no_read_project_explains_refuse_beside_an_unread_project(tools, project, tmp_path):
     root, child = project
     folder = tmp_path / "alone"
-    folder.mkdir()
-    lone = folder / child.name
+    (folder / "below").mkdir(parents=True)
+    lone = folder / "below" / child.name
     shutil.copyfile(child, lone)
-    _broken_project(root, folder, reaching=False)
+    _broken_project(root, folder, reaching=False)  # above: in the same folder the tools would take it for the sheet's root
     before = lone.read_bytes()
     result = _turn(tools, lone)
     assert result.get("code") == "sheet_uses_unproven", result
@@ -337,7 +338,7 @@ def test_tools_without_root_sch_refuse_and_do_not_ask_for_it(tools, project, too
     else:
         result = tools[tool](str(root), dict.fromkeys(BOTH, FOOTPRINT))
     assert "sheet_uses_unproven" in (result.get("code"), result.get("error")), result
-    assert "root_sch" not in result["reason"], result
+    assert "give root_sch" not in result["reason"] and "repair" in result["reason"], result
     assert child.read_bytes() == before
 
 
@@ -380,7 +381,8 @@ def test_two_projects_that_share_a_sheet_each_take_their_own_references(tools, p
     mine, other = top.find_children("uuid")[0].get_string(0), "99999999-0000-0000-0000-000000000001"
     write_layer.set_string(top.find_children("uuid")[0], 0, other)
     write_layer.save(top, second, sub_sheets=False)
-    shutil.copyfile(root.with_suffix(".kicad_pro"), second.with_suffix(".kicad_pro"))
+    made = Path(project_toolset._project_create(str(root.parent.parent / "other"), "second")["schematic_path"])
+    shutil.copyfile(made.with_suffix(".kicad_pro"), second.with_suffix(".kicad_pro"))
     sheet = write_layer.load(child)
     for symbol in sheet.find_children("symbol"):
         for instances in symbol.find_children("instances"):

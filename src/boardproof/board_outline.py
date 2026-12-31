@@ -224,6 +224,9 @@ def _footprint_file(footprint: str, project_dir: Path | None = None) -> Path | N
     return None
 
 
+footprint_file = _footprint_file  # for assign_footprints' warning (issue 892)
+
+
 def _hole_extent_radius(mod_path: Path) -> float:
     """Largest drill or pad radius of a library footprint, from its raw nodes."""
     root = input_prep._parse(mod_path)
