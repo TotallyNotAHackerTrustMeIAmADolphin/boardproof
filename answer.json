@@ -1,0 +1,9 @@
+{"done": true, "tell_the_owner": [
+"The new status LED is D13 with 470 ohm resistor R22 on U5 pin 6 (RB0), placed below and to the left of the 18-pin socket near the bottom board edge, so check that this spot suits your enclosure and add a silkscreen label if you want one.",
+"Test point TP1 (2 mm pad with 1 mm hole, placed between RV1 and U2) is on VCC, the 7805's 5 V output, not on the switched socket supply VCC_PIC, and it is excluded from the BOM and position file.",
+"C6 is now an 0805 capacitor on the top side with two new vias where its old leads were, so it has to be ordered and soldered as a surface-mount part.",
+"The final check passes with no errors, unconnected items or schematic mismatches, and ERC is clean, but any earlier Gerber, drill, BOM and position files are now out of date and must be exported again.",
+"Not changed by this work: 11 existing tracks are narrower than their net class asks (down to 0.35 mm on VCC_PIC among them).",
+"Not changed by this work: the project's minimum annular ring, hole-to-hole and copper-to-edge rules are looser than JLCPCB's limits, and two courtyard checks are turned down to warnings, so confirm your board maker's limits before ordering.",
+"Not changed by this work: the automatic check flags C6 and C7 as far from the supply pin of U1, which matters only if you see supply noise at the sockets."
+]}
