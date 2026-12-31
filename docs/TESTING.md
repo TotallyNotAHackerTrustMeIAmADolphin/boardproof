@@ -19,7 +19,7 @@ The only way to call a board routed or done. Contract (decided 2026-10-11):
   - it is always loaded, not part of a lazy toolset;
   - every run refills zones itself (`--refill-zones` on a fresh copy);
   - schematic parity is required unless declared not applicable with a reason, and a missing or unannotated schematic is `INCOMPLETE`;
-  - the claim `not_applicable` is rejected when a `.kicad_sch` of the board's name exists, and when footprints of the board carry a sheet path or file while its folder holds any `.kicad_sch` (a copy of the board under another name; issue 859);
+  - the claim `not_applicable` is rejected when a `.kicad_sch` of the board's name exists, and when footprints of the board carry a sheet path or file while its folder holds any `.kicad_sch` (a copy of the board under another name; issue 859). Accepted although footprints carry one, the answer says so in `parity.not_compared`, and the verdict stays;
   - every DRC report must hold the lists it was asked for (violations, unconnected items and, with parity, `schematic_parity`); a missing list is never read as empty (issue 859);
   - a file of the project (board, sheet, project, rules, library, library table) written while the gate runs, also with the same content, is `INCOMPLETE`: the runs, the rules and the comparisons read the files at different moments. `.kicad_prl`, `_autosave-` files, backups and lock files are not looked at (issue 859);
   - with parity required, a schematic parity finding counts by its kind, although KiCad's default severity for it is `warning` (one that the project raises to `error` is a `FAIL` like any other error; issue 592, `src/boardproof/schematic_parity.py`):

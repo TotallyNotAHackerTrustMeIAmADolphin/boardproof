@@ -204,7 +204,7 @@ def test_files_that_cannot_be_told_or_read_get_no_pass(tmp_path: Path, monkeypat
     board = _golden(tmp_path)
     if function == "_scan":
         monkeypatch.setattr(gate_state, "_MAX_FILES", 0)
-        failing = "could not be shown"
+        failing = f"no more than 0 project files of 300 MiB in all in the folder {board.parent}"
     else:
         monkeypatch.setattr(gate_state, "_hash_file", lambda _path: None)
 
@@ -260,3 +260,21 @@ def test_a_board_that_cannot_be_read_refuses_no_schematic(tmp_path: Path, monkey
     monkeypatch.setattr(write_layer, "load", broken)
 
     assert "could not be read" in (gate._from_schematic(board) or "")
+
+
+def test_an_accepted_no_schematic_says_that_the_board_came_from_one(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN.parent / "multi_sheet_unit", tmp_path / "board")
+    for sheet in (tmp_path / "board").rglob("*.kicad_sch"):
+        sheet.unlink()
+
+    linked = _not_applicable(tmp_path / "board" / "verify_pass_base.kicad_pcb")["parity"]["not_compared"]
+
+    assert linked.startswith("2 footprint(s)") and "amp_a.kicad_sch" in linked and "not compared" in linked
+    assert "not_compared" not in _not_applicable(_golden_without_sheets(tmp_path))["parity"]
+
+
+def _golden_without_sheets(tmp_path: Path) -> Path:
+    board = _golden(tmp_path / "golden")
+    for sheet in board.parent.rglob("*.kicad_sch"):
+        sheet.unlink()
+    return board

@@ -855,6 +855,38 @@ def _reference_of(path_node: Any) -> str:
     return _node_atom(refs[0], 0) if refs else ""
 
 
+def _sheet_links(pcb_path: Path) -> tuple[int, list[str]]:
+    """``(footprints that carry a sheet path or file, the sheet file names they state)`` of the board, from the raw
+    tokens. Raises when the board cannot be read."""
+    linked, stated = 0, set()
+    for footprint in write_layer.load(pcb_path).children:
+        if footprint.name not in ("footprint", "module"):
+            continue
+        node = raw_geometry.child(footprint, "sheetfile")
+        name = (node.get_string(0) if node is not None else None) or _property_value(footprint, _SHEET_FILE_KEYS)
+        if raw_geometry.child(footprint, "path") is not None or node is not None or name is not None:
+            linked += 1
+            stated.update([name] if name else [])
+    return linked, sorted(stated)
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _not_compared(pcb_path: Path) -> str | None:
+    """Issue 859: what the answer says beside an accepted 'not_applicable' about a board that came from a schematic,
+    or None. It changes no verdict: a schematic can lie anywhere, and the gate looks in the board's folder."""
+    try:
+        linked, stated = _sheet_links(pcb_path)
+    except Exception as exc:  # noqa: BLE001 - said, never silent
+        return f"whether the board came from a schematic could not be read ({type(exc).__name__}: {exc})"
+    if not linked:
+        return None
+    named = f"and state the sheet file {_some(stated)}" if stated else "but state no sheet file"
+    return f"{linked} footprint(s) of the board carry a sheet path or file {named}: the board was not compared with that schematic"
+
+
 def _from_schematic(pcb_path: Path) -> str | None:
     """Issue 859: why the board's folder does not bear out "this board has no schematic", or None. A board whose
     footprints carry a sheet path or file came from a schematic; with any ``.kicad_sch`` in its folder, that one may be
@@ -867,16 +899,12 @@ def _from_schematic(pcb_path: Path) -> str | None:
         sheets = sorted(name for name, path, _ in _judged_files(folder) if path.suffix.lower() == ".kicad_sch")
         if not sheets:
             return None
-        root = write_layer.load(pcb_path)
-        linked = [f for f in root.children if f.name in ("footprint", "module")
-                  and (raw_geometry.child(f, "path") is not None or raw_geometry.child(f, "sheetfile") is not None
-                       or _property_value(f, _SHEET_FILE_KEYS) is not None)]
+        linked, _ = _sheet_links(pcb_path)
     except Exception as exc:  # noqa: BLE001 - fail closed
         return f"the board could not be read to tell whether it came from a schematic ({type(exc).__name__}: {exc})"
     if not linked:
         return None
-    listed = ", ".join(sheets[:3]) + (f" and {len(sheets) - 3} more" if len(sheets) > 3 else "")
-    return (f"{len(linked)} footprint(s) of the board came from a schematic and its folder holds {listed}: give the "
+    return (f"{linked} footprint(s) of the board came from a schematic and its folder holds {_some(sheets)}: give the "
             "schematic of this board, if it has one, the board's own name and grade with parity 'required', or else move "
             "the board, with its .kicad_pro and .kicad_dru, into a folder without a schematic")
 
@@ -2038,7 +2066,10 @@ def _judged_files(folder: Path) -> list[tuple[str, Path, Any]]:
 
     scan = gate_state._scan(folder)  # noqa: SLF001 - the one walk that mirrors _copy_project
     if scan.error:
-        raise ValueError(scan.error)
+        limit = (f": the gate looks at no more than {gate_state._MAX_FILES} project files of {_MAX_COPY_BYTES // 2**20} MiB in "  # noqa: SLF001
+                 f"all in the folder {folder} and below; move the board with its project into a folder of its own"
+                 ) if scan.error.startswith(gate_state._TOO_LARGE) else ""  # noqa: SLF001
+        raise ValueError(scan.error + limit)
     return [(name, path, info) for name, path, info in scan.inputs if not (
         path.name.lower().endswith(".kicad_prl") or path.name.startswith("_autosave-") or ".history" in name.split("/")[:-1])]
 
@@ -2575,7 +2606,8 @@ def _verify_board(
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
         "parity": {"status": parity, "reason": parity_reason,
-                   **({"renamed_nets": parity_grade.renamed} if parity == "required" else {})},
+                   **({"renamed_nets": parity_grade.renamed} if parity == "required" else {}),
+                   **({"not_compared": why} if not check_parity and (why := _not_compared(pcb_path)) else {})},
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "lowered_checks": lowered,
