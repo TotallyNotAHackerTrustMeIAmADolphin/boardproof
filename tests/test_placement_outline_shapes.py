@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import edge_loops, kicad_cli, placement_anchor, write_layer
 from boardproof.toolsets import placement as placement_toolset
+from tests._fixture_copy import copy_fixture
 from tests._kicad_oracle import _quiet_env, kicad_python
 from tests.test_placement_rounded_outline import (BOX, H, W, _arc, _circle_node, _golden, _line, _poly, _rect_loop,
                                                   _replace_outline)
@@ -292,3 +293,22 @@ def test_autoplacement_does_not_promise_it_for_an_unproven_outline(tmp_path, too
     pcb = _replace_outline(_golden(tmp_path), _l_shape()[:-1])
     result = tools["propose_autoplacement"](str(pcb), ["R1"])
     assert "place_footprints refuses this outline too" in result["reason"], result
+
+
+# ---- the board of issue 814 ------------------------------------------------------------------------------
+
+
+def test_three_new_parts_go_into_free_room_on_the_pic_programmer_demo(tmp_path, tools, kicad_demos_dir):
+    """Its outline is a rectangle with a step, which was refused as outline_not_rectangular."""
+    copy_fixture(kicad_demos_dir / "pic_programmer", tmp_path / "demo")
+    pcb = tmp_path / "demo" / "pic_programmer.kicad_pcb"
+    refs = ["R901", "R902", "R903"]
+    specs = [{"reference": ref, "library_id": "Resistor_SMD:R_0805_2012Metric", "x": x, "y": 4.0}
+             for ref, x in zip(refs, (12.0, 18.0, 24.0), strict=True)]
+    result = tools["place_footprints"](str(pcb), specs)
+    assert result["status"] == "ok" and result["collisions"] == [], result
+    report = kicad_cli.run_drc(pcb)
+    named = [v for v in report["violations"] if v["type"] in ("copper_edge_clearance", "courtyards_overlap")
+             and any(ref in json.dumps(v["items"]) for ref in refs)]
+    assert not named, named
+    assert all(not _pcbnew_outside(pcb, ref, tmp_path) for ref in refs)
