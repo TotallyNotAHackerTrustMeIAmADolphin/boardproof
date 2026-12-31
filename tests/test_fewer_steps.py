@@ -7,11 +7,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
+import threading
+from pathlib import Path
 
 import pytest
 from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import rung_backends
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.server import build_server
 from boardproof.toolsets import routing
@@ -155,12 +159,45 @@ def test_a_router_probe_that_breaks_is_not_found(monkeypatch, no_jar):
     assert state["state"] == "not_usable" and "PROBE-BROKE" in state["reason"]
 
 
-def test_load_toolset_routing_needs_kicads_python_for_freerouting(monkeypatch):
-    """Kills: the KiCad Python check left out of the report."""
+@pytest.mark.parametrize("ran, kicad, state", [(True, False, "not_usable"), (False, True, "not_usable"),
+                                                (True, True, "found")])
+def test_freerouting_is_found_only_when_it_ran_and_kicads_python_answers(monkeypatch, ran, kicad, state):
+    """Kills: found without a run of the jar, or without KiCad's Python."""
     _krt(monkeypatch, True)
-    monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a: None)
-    monkeypatch.setattr(routing, "kicad_specctra_availability", lambda: {"available": False, "reason": "NO-PCBNEW"})
-    assert routing.router_state()["freerouting"] == {"state": "not_usable", "reason": "NO-PCBNEW"}
+    monkeypatch.setattr(rung_backends, "_freerouting_probe", lambda: (None, "2.5.0") if ran else ("DID-NOT-RUN", None))
+    monkeypatch.setattr(rung_backends, "_kicad_specctra_problem", lambda: (None, {}) if kicad else ("NO-PCBNEW", {}))
+    monkeypatch.setattr(routing, "find_java", lambda *_a: "java")
+    monkeypatch.setattr(routing, "find_freerouting_jar", lambda: Path(__file__))
+    assert routing.router_state()["freerouting"]["state"] == state
+
+
+def test_a_java_that_runs_nothing_is_not_found(tmp_path, monkeypatch):
+    """Kills: found from the files alone (review round 1: JAVA_PATH=/bin/false, any jar)."""
+    _krt(monkeypatch, True)
+    jar = tmp_path / "freerouting.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv("FREEROUTING_JAR_PATH", str(jar))
+    monkeypatch.setenv("JAVA_PATH", shutil.which("false") or "/bin/false")
+    assert routing.router_state()["freerouting"]["state"] == "not_usable"
+
+
+def test_a_probe_that_does_not_answer_is_not_usable_and_loading_goes_on(monkeypatch):
+    """Kills: no time limit of the report; the limit read as found or raised out of load_toolset."""
+    release = threading.Event()
+    monkeypatch.setattr(routing, "ROUTER_PROBE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(rung_backends, "freerouting_availability", lambda: release.wait(5) and {"available": True})
+    _krt(monkeypatch, True)
+
+    async def work(client):
+        return await _call(client, "load_toolset", name="routing")
+
+    try:
+        answer = _session(work)
+    finally:
+        release.set()
+    assert answer["status"] == "loaded"
+    assert answer["routers"]["freerouting"] == {"state": "not_usable", "reason": "did not answer within 0.2 s"}
+    assert answer["routers"]["kicad_routing_tools"]["state"] == "found"
 
 
 def test_a_missing_krt_dependency_comes_with_its_install_step(monkeypatch):

@@ -330,11 +330,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -547,40 +548,61 @@ def _freerouting_problem(java_path: str | None = None) -> str | None:
 
 
 def _freerouting_state() -> dict:
-    problem = _freerouting_problem()
-    if problem is None:
-        try:
-            kicad = kicad_specctra_availability()
-            problem = None if kicad.get("available") is True else str(kicad.get("reason"))
-        except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
-            problem = f"KiCad's Python could not be checked: {exc}"
-    if problem is None:
+    """"found" only when the jar ran and named its version and KiCad's Python imported pcbnew:
+    the probe of the rung runner, which starts them."""
+    from boardproof import rung_backends  # it imports this module
+
+    found = rung_backends.freerouting_availability()
+    if found.get("available") is True:
         return {"state": "found", "use": 'propose_route_with_retry, backend="freerouting" (the default)'}
-    return {"state": "not_usable", "reason": problem}
+    return {"state": "not_usable", "reason": str(found.get("reason"))}
 
 
 def _krt_state() -> dict:
-    try:
-        found = krt_backend.check_availability()
-        if found.get("status") == "complete":
-            return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
-        reason = str(found.get("reason"))
-        steps = [step for step in found.get("install_hints") or [] if step not in reason]
-        return {"state": "not_usable", "reason": reason + ("".join(f" To install: {step}" for step in steps))}
-    except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
-        return {"state": "not_usable", "reason": f"KiCadRoutingTools could not be checked: {exc}"}
+    found = krt_backend.check_availability()
+    if found.get("status") == "complete":
+        return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
+    reason = str(found.get("reason"))
+    steps = [step for step in found.get("install_hints") or [] if step not in reason]
+    return {"state": "not_usable", "reason": reason + ("".join(f" To install: {step}" for step in steps))}
+
+
+ROUTER_PROBE_TIMEOUT_S = 20  # for the report on the routers; a route run has its own limits
+
+
+def _probed(states: dict[str, Callable[[], dict]]) -> dict[str, dict]:
+    """The answer of each probe, run side by side within ``ROUTER_PROBE_TIMEOUT_S``. A probe that
+    breaks or does not answer in time is not_usable with that as its reason. A late one is left to
+    end by its subprocess' own limit."""
+    answers: dict[str, dict] = {}
+
+    def run(name: str, state: Callable[[], dict]) -> None:
+        try:
+            answers[name] = state()
+        except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
+            answers[name] = {"state": "not_usable", "reason": f"the check failed: {type(exc).__name__}: {exc}"}
+
+    threads = [threading.Thread(target=run, args=item, daemon=True) for item in states.items()]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + ROUTER_PROBE_TIMEOUT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    late = {"state": "not_usable", "reason": f"did not answer within {ROUTER_PROBE_TIMEOUT_S} s"}
+    return {name: answers.get(name, late) for name in states}
 
 
 def router_state() -> dict:
     """``{"freerouting": {...}, "kicad_routing_tools": {...}}``, each with ``state`` and, when it
-    cannot run, the ``reason`` that says how to install it."""
-    return {"freerouting": _freerouting_state(), "kicad_routing_tools": _krt_state()}
+    cannot run, the ``reason``."""
+    return _probed({"freerouting": _freerouting_state, "kicad_routing_tools": _krt_state})
 
 
 def _other_router(missing: str) -> str:
     """One sentence on the router other than ``missing``: how to use it, or why it cannot run either."""
-    name, state = (("KiCadRoutingTools", _krt_state()) if missing == "freerouting"
-                   else ("Freerouting", _freerouting_state()))
+    name, key, probe = (("KiCadRoutingTools", "kicad_routing_tools", _krt_state) if missing == "freerouting"
+                        else ("Freerouting", "freerouting", _freerouting_state))
+    state = _probed({key: probe})[key]
     if state["state"] == "found":
         return f" {name} can run here: call {state['use']}."
     return f" {name} cannot run here either: {state['reason']}"
