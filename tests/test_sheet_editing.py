@@ -432,7 +432,7 @@ def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
     import boardproof.toolsets.schematic as mod
     src = " ".join(inspect.getsource(mod).split())
     assert "Returns a short result by default: count" in src and "detail true lists every entry" in src
-    skill = " ".join((_P(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((_P(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "editing.md").read_text(encoding="utf-8").split())
     assert "the default result is short: counts, every changed reference and the first 20 entries; `detail: true` lists every entry" in skill
     assert sheet_editing.PROPERTY_SAMPLE == 20
 

@@ -31,7 +31,7 @@ This project's core design principle is **geometry over vision**: correctness co
 | Power nets left in Default; path got narrower | `find_default_class_power_nets` (22), `compare_copper_width` (24) |
 | Open holes under paste | `check_vias_in_pads` (23) |
 | Test points and mask openings | `check_testpoint_distances`, `report_mask_opening_distances` (25) |
-| Pin voltage limits | `check_net_voltage_limits` (26, and rule 10) |
+| Pin voltage limits | `check_net_voltage_limits` (26, and "Voltage limits" below) |
 | Schematic against a SPICE netlist (topology only) | `compare_spice_netlist` (28) |
 
 ## Rules
@@ -45,5 +45,7 @@ This project's core design principle is **geometry over vision**: correctness co
 7. **Never hand-edit a KiCad file** (`.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`, `.kicad_pro`, `.kicad_dru`), and never take positions from `kicad_tools` convenience properties without checking the raw S-expression.
 8. **A clearance rule that never fires proves nothing** (`report_clearance_coverage`): KiCad drops every rule of a `.kicad_dru` with one defect, silently. Report `partial` and `may_be_overridden_by`, never a guess.
 9. Load and save a board only as `<project>.kicad_pcb` beside its `.kicad_pro` and `.kicad_dru`, or netclasses and custom rules go missing and a DRC still looks clean. A save keeps the stale zone fill: refill before saving, and read every `.kicad_dru` diff line by line (`traps.md`).
-10. **Voltage limits** (`check_net_voltage_limits`): take a limit only from a datasheet you read, never from memory, and never raise one to get rid of a finding; leave a pin `unknown` and report it open when you did not find its limit. `ok` means within the limits you gave, not that the circuit is safe.
-11. **Vias in pads** (`check_vias_in_pads`): a via marked filled or capped must be stated in the ORDER, so tell the user. Record a finding as accepted only when the user decided it, with their reason.
+**Two more rules** (not item numbers of the files):
+
+- **Voltage limits** (`check_net_voltage_limits`): take a limit only from a datasheet you read, never from memory, and never raise one to get rid of a finding; leave a pin `unknown` and report it open when you did not find its limit. `ok` means within the limits you gave, not that the circuit is safe.
+- **Vias in pads** (`check_vias_in_pads`): a via marked filled or capped must be stated in the ORDER, so tell the user. Record a finding as accepted only when the user decided it, with their reason.
