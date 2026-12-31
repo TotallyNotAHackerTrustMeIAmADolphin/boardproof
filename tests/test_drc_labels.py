@@ -114,7 +114,8 @@ async def test_openair_max_labels_and_no_finding_removed(kicad_demo, mcp) -> Non
     board = kicad_demo("openair-max") / "One-Air-Max.kicad_pcb"
     raw = kicad_cli.run_drc(board)["violations"]
     result = await mcp.call_tool("pcb_run_drc", {"pcb_path": str(board)})
-    out = json.loads(result.content[0].text)
+    short = json.loads(result.content[0].text)
+    out = json.loads(Path(short["full_lists"]["path"]).read_text(encoding="utf-8"))  # issue 852: the answer is cut
     assert out["labels_error"] is None
     assert out["violation_count"] == len(out["violations"]) == len(raw)
     # two kicad-cli runs: the same findings, not always in the same order

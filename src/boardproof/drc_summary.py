@@ -18,7 +18,7 @@ from boardproof import output_detail
 from boardproof.drc_limits import truncated_codes
 
 # The client gets gate, read_from and rules_warning beside this, so it stays well under the 8000 of the ticket.
-BUDGET = 6800
+BUDGET = 7000
 # Errors that mean copper that touches or misses, or a board that cannot be made; other types follow in name order.
 _FIRST_TYPES = ("shorting_items", "tracks_crossing", "clearance", "hole_clearance", "copper_edge_clearance",
                 "hole_to_hole", "zones_intersect", "track_dangling", "via_dangling")
@@ -62,7 +62,7 @@ def _line(entry: Any) -> str:
     try:
         places = [f"({i['pos']['x']}, {i['pos']['y']}) {i['description']}" for i in entry["items"]]
         words = entry["description"]
-        labels = sorted({str(label.get("label")) if isinstance(label, dict) else str(label) for label in entry.get("labels") or []})
+        labels = sorted({str(label.get("label")) if isinstance(label, dict) else str(label) for label in entry.get("labels") or []} - {"unknown"})
     except (KeyError, TypeError):
         return f"{_severity(entry)} {_type(entry)} | not read: {json.dumps(entry, default=str)}"[:400]
     said = [f"{_severity(entry)} {_type(entry)}", *places, words, *([f"labels: {', '.join(labels)}"] if labels else [])]
@@ -79,28 +79,38 @@ def _net(entry: Any) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
-def _fab(audit: Any) -> Any:
-    """The manufacturability audit without its texts and sources: every verdict and count, one short row per rule."""
+def _fab(audit: Any, tight: bool) -> Any:
+    """The manufacturability audit without its texts and sources: every verdict and count, one short row per rule
+    (``tight``: per rule that is not met or not known)."""
     if not isinstance(audit, dict) or "findings" not in audit:
         return audit
     drop = ("precedence", "verdict_meanings", "board_value_method", "findings", "below_fab_floor", "pcb_path",
             "source_url", "source_fetched_date", "manufacturer_display_name")
-    rows = [{k: row.get(k) for k in ("rule", "verdict", "board_value_mm", "fab_floor_mm")} for row in audit["findings"]]
+    rows = [{k: row.get(k) for k in ("rule", "verdict", "board_value_mm", "fab_floor_mm")} for row in audit["findings"]
+            if not (tight and row.get("verdict") in ("ok", "not_published_by_fab"))]
     return {**{k: v for k, v in audit.items() if k not in drop}, "findings": rows,
-            "findings_hold": "rule, verdict and the two values; sources and notes are in full_lists"}
+            "findings_hold": ("the rules not met or not known" if tight else "every rule") + "; sources and notes are in full_lists"}
 
 
-def _fixed(complete: dict) -> dict:
-    """Every field that is no list of findings, the long fixed texts shortened."""
-    out = {k: v for k, v in complete.items() if k not in (
-        "violations", "unconnected_items", "schematic_parity", "labels_note", "checked_against", "rule_precedence")}
+_LISTS = ("violations", "unconnected_items", "schematic_parity")
+
+
+def _fixed(complete: dict, tight: bool = False) -> dict:
+    """Every field that is no list of findings, the long fixed texts shortened; ``tight`` leaves out more, to make
+    room for the findings."""
+    out = {k: v for k, v in complete.items() if k not in (*_LISTS, "labels_note", "checked_against", "rule_precedence")}
     out["off_by_default"] = [c.get("check") if isinstance(c, dict) else c for c in complete.get("off_by_default") or []]
     rules = complete.get("design_rules")
     if isinstance(rules, dict):
         out["design_rules"] = {k: rules[k] for k in ("status", "project_file", "custom_rules_file", "netclass_count",
                                                      "custom_rule_count", "warnings", "rules_digest") if k in rules}
+        if "effective_rules" in rules and not tight:  # the values KiCad's run used; their sources' other candidates are in full_lists
+            held = rules["effective_rules"]
+            out["design_rules"]["effective_rules"] = {
+                name: {k: rule[k] for k in ("value_mm", "source") if k in rule} if isinstance(rule, dict) else rule
+                for name, rule in held.items()} if isinstance(held, dict) else held
     if "manufacturability" in complete:
-        out["manufacturability"] = _fab(complete["manufacturability"])
+        out["manufacturability"] = _fab(complete["manufacturability"], tight)
     progress = complete.get("progress")
     if isinstance(progress, dict):
         out["progress"] = {**progress, "plan": str(progress.get("plan", "")).split(";")[0]}
@@ -131,11 +141,16 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
     by_count = sorted(nets.items(), key=lambda kv: (-kv[1], kv[0]))
     at_limit = truncated_codes(complete)
 
-    counts = {name: _counts(complete.get(name) or []) for name in ("violations", "unconnected_items", "schematic_parity")}
+    counts = {name: _counts(complete.get(name) or []) for name in _LISTS}
     head = {"status": complete.get("status"), "counts": counts, "full_lists": full_lists}
     if at_limit:
         head["kicad_list_limit_reached"] = {"types": sorted(at_limit),
                                             "meaning": "KiCad stops listing there: these counts mean at least"}
+    # Few findings: the lists stay as they are, and only the fixed texts around them are shortened.
+    whole = {**head, **{k: complete[k] for k in _LISTS if k in complete},
+             **{k: v for k, v in _fixed(complete).items() if k not in head}}
+    if output_detail.size(whole) <= BUDGET:
+        return whole
 
     lines = [_line(e) for e in findings]
 
@@ -152,7 +167,7 @@ def answer(complete: dict, *, project: Path, detail: bool) -> dict:
             "left_out": {"violations_by_type": dict(sorted(left.items())),
                          "open_connections": {"nets": len(rest), "connections": sum(n for _, n in rest)},
                          "how_to_see": _HOW},
-            **{k: v for k, v in _fixed(complete).items() if k not in head},
+            **{k: v for k, v in _fixed(complete, tight=True).items() if k not in head},
         }
 
     def most(upper: int, fits) -> int:
@@ -180,11 +195,11 @@ def complete_of(result: Any) -> tuple[Any, str | None]:
     named = result.get("full_lists")
     path = Path(str(named.get("path"))) if isinstance(named, dict) and named.get("path") else None
     if path is None or path.parent != output_detail.answers_dir() or not path.name.startswith("answer-"):
-        return result, "it is a short answer that names no answer file: run pcb_run_drc again"
+        return result, "it is a short answer that names no answer file: run the DRC again"
     try:
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != named.get("sha256"):
-            return result, f"its answer file {path.name} has changed since that run: run pcb_run_drc again"
+            return result, f"its answer file {path.name} has changed since that run: run the DRC again"
         return json.loads(data), None
     except (OSError, ValueError) as exc:
-        return result, f"its answer file {path.name} cannot be read ({type(exc).__name__}): run pcb_run_drc again"
+        return result, f"its answer file {path.name} cannot be read ({type(exc).__name__}): run the DRC again"
