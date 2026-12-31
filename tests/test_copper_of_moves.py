@@ -231,8 +231,8 @@ def test_a_zone_without_fill_is_never_ok_and_is_named_where_it_reaches(pcb, corn
 
 
 def _resistor(ref: str, x: float, y: float, n: int) -> str:
-    pads = " ".join(f'(pad "{p}" smd rect (at {dx} 0) (size 1 1) (layers "F.Cu") (net {net} "{dict([(1, 'VCC'), (3, 'GND')])[net]}") (uuid "00000000-0000-4000-8000-{n + p:012d}"))'
-                    for p, dx, net in ((1, -1, 1), (2, 1, 3)))
+    pads = " ".join(f'(pad "{p}" smd rect (at {dx} 0) (size 1 1) (layers "F.Cu") (net {net} "{name}") (uuid "00000000-0000-4000-8000-{n + p:012d}"))'
+                    for p, dx, net, name in ((1, -1, 1, "VCC"), (2, 1, 3, "GND")))
     return (f'(footprint "Test:R" (layer "F.Cu") (at {x} {y}) (uuid "00000000-0000-4000-8000-{n:012d}") '
             f'(property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))) {pads})')
 
