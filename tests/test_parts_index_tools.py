@@ -20,7 +20,7 @@ from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, build_fixtur
 from tests._parts_index_zip import FakeOpener, single_files
 
 REPO = Path(__file__).resolve().parents[1]
-SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
+SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "bom-and-index.md").read_text(encoding="utf-8").split())
 
 
 @pytest.fixture

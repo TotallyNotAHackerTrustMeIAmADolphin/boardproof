@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
+BOM = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "bom-and-index.md").read_text(encoding="utf-8").split())
 TOOLS = REPO / "src" / "boardproof" / "toolsets"
 
 
@@ -58,11 +59,11 @@ def test_description_and_skill_agree_on_missing_package():
 
 
 def test_skill_pins_the_bom_check_and_its_offline_behaviour():
-    assert "`check_bom_against_lcsc(sch_path)`" in SKILL
-    assert "a package that disagrees with the footprint is an ERROR line" in SKILL
-    assert "unknown means no data, never a pass" in SKILL
-    assert "the stock only with `include_stock=true`" in SKILL
-    assert "wide, exposed-pad and connector packages" in SKILL and "have unknown fit" in SKILL
+    assert "`check_bom_against_lcsc(sch_path)`" in BOM
+    assert "a package that disagrees with the footprint is an ERROR line" in BOM
+    assert "unknown means no data, never a pass" in BOM
+    assert "the stock only with `include_stock=true`" in BOM
+    assert "wide, exposed-pad and connector packages" in BOM and "have unknown fit" in BOM
 
 
 def test_bom_check_description_and_skill_agree():
@@ -75,6 +76,6 @@ def test_bom_check_description_and_skill_agree():
 
 def test_same_size_note_is_pinned_in_skill_description_and_docstring():
     note = "does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match)"
-    assert note in SKILL
+    assert note in BOM
     assert _having("sourcing.py", "Read-only batch check of every placed part", note)
     assert _having("sourcing.py", "Offline behaviour, also stated in the result under data", note)
