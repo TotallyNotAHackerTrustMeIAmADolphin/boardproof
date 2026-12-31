@@ -26,6 +26,7 @@ import json
 import math
 import os
 import re
+import secrets
 import tempfile
 import threading
 from pathlib import Path
@@ -369,7 +370,8 @@ def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] 
 
 @contextlib.contextmanager
 def _check_repair_writes(module: Any, tree: Any):
-    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only before
+    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only, linked and
+    meanwhile changed (issue 857: kicad_tools writes them in place, past the write layer) before
     the first write (issue 534): the sheets the per-use step will renumber, and the sheets the
     library's repair is about to write, read from the file map it builds before writing. A library
     without that step has every sheet checked. Use inside ``_stock_power_rule`` (it holds the pin lock)."""
@@ -1877,10 +1879,12 @@ def _write_schematic_utf8(
     if "\r" in content:  # backstop: the tools refuse \r in their input before this
         raise ValueError("carriage return in the schematic text; kicad_tools would write it unescaped")
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
-    tmp = (Path(scratch.name) if scratch is not None else path.parent) / (path.name + ".utf8.tmp")
+    tmp = (Path(scratch.name) if scratch is not None else path.parent) / f"{path.name}.{secrets.token_hex(6)}.utf8.tmp"  # per call (issue 857)
     try:
         write_layer.reserve_temp(tmp, path)
-        tmp.write_text(content, encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            write_layer.to_disk(fh)
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
         nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}),
