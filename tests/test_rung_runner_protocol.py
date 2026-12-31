@@ -8,13 +8,12 @@ backend, 300 s router cap, backends never pooled.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
 from boardproof import rung_runner
 
-from test_rung_runner import PASS, Clock, project  # noqa: F401  (fixture reuse)
+from test_rung_runner import project  # noqa: F401  (fixture reuse)
 
 
 def test_protocol_file_declares_the_ticket_constants():

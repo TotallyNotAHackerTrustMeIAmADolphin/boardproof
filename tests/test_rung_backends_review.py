@@ -15,7 +15,7 @@ from boardproof import write_layer
 from boardproof import rung_backends, rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 
-from test_rung_backends import FIXTURES, KRT_BASELINE, needs_krt, stress_board  # noqa: F401
+from test_rung_backends import KRT_BASELINE, needs_krt, stress_board  # noqa: F401
 
 
 def _sha(path):

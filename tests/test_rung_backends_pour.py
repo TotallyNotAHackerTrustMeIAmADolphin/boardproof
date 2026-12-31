@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import write_layer
-from boardproof import rung_backends, rung_runner
+from boardproof import rung_backends
 
 from test_rung_backends import KRT_BASELINE, needs_krt  # noqa: F401
 from tests._fixture_copy import copy_fixture

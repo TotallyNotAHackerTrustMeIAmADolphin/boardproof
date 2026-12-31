@@ -10,7 +10,7 @@ import pytest
 
 from boardproof import autonomy_run, rung_runner
 
-from test_autonomy_run_review import OK_INFO, _drc, _measure, _ok_backend, board  # noqa: F401
+from test_autonomy_run_review import _measure, board  # noqa: F401
 from test_input_prep import GOLDEN_DIR, GOLDEN_NAME
 from tests._fixture_copy import copy_fixture
 
