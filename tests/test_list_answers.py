@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
 from pathlib import Path
@@ -187,6 +188,32 @@ def test_a_view_with_a_shortened_list_and_no_flag_is_not_given_as_whole(tmp_path
     view = {"status": "complete", "not_applied": complete["not_applied"][:2]}
     out = list_answer.answer("pcb_check_placement", complete, project=tmp_path / "p", detail=False, view=view)
     assert "full_lists" in out and out["not_checked_by_reason"][0]["count"] == 400
+
+
+def test_a_view_that_says_it_is_truncated_is_not_given_as_whole(tmp_path: Path) -> None:
+    complete = {"status": "complete", "note": "n" * 8000}
+    view = {"status": "complete", "findings_truncated": True}
+    assert "full_lists" in list_answer.answer("check_vias_in_pads", complete, project=tmp_path / "p", detail=False, view=view)
+
+
+@pytest.mark.parametrize(("tool", "module", "name"), [
+    ("check_vias_in_pads", "pad_vias", "check_vias_in_pads"),
+    ("check_ground_copper_paths", "copper_path_check", "check_ground_copper_paths"),
+    ("check_testpoint_distances", "testpoint_distance", "check_testpoint_distances"),
+    ("find_default_class_power_nets", "default_class_nets", "find_default_class_power_nets"),
+])
+def test_the_tool_asks_its_function_for_every_item(tool: str, module: str, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list = []
+
+    def fake(*args: object, **kwargs: object) -> dict:
+        asked.append(kwargs.get("detail", args[-1]))
+        return {"status": "error"}
+
+    monkeypatch.setattr(importlib.import_module(f"boardproof.{module}"), name, fake)
+    mcp = MCPServer("test")
+    verification.build(mcp)
+    next(t.fn for t in mcp._tool_manager.list_tools() if t.name == tool)(str(tmp_path / "b.kicad_pcb"))  # noqa: SLF001
+    assert asked == [True]
 
 
 def test_a_short_answer_without_the_pairs_says_the_rows_were_cut(tmp_path: Path) -> None:

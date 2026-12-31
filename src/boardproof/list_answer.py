@@ -24,7 +24,7 @@ _NAMES = ("reference", "name", "footprint", "item", "net")  # the field that nam
 SIZE_TEXT = """
         Length of the answer (whatever is said above about lists): a short result is returned as described. One over 7000
         characters is written to the file `full_lists.path` names (JSON, outside the project, the newest 20 are kept) with
-        every item, and the answer is short: status, every field that is no list, `finding_kinds` (every kind of finding
+        every item of the result (of a paged list: the page asked for), and the answer is short: status, every field that is no list, `finding_kinds` (every kind of finding
         by list, severity and kind, with its count), `not_checked_by_reason` (every reason why something was not checked,
         with its count) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
         warnings. `left_out` counts what is not listed, per list of the file, and the item fields that are only there. No
