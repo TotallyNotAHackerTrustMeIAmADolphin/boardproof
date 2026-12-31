@@ -14,7 +14,7 @@ The rule behind the table: a copyleft tool is only ever run as a separate proces
 | KiCad 10 and `kicad-cli` | GPLv3 or later (the application); libraries under CC BY-SA 4.0 with a linking exception | The required judge: DRC, ERC, netlists, exports. A subprocess. Its bundled Python runs the Specctra export and import for Freerouting. Not included. |
 | [CDFER/JLCPCB-Kicad-Library](https://github.com/CDFER/JLCPCB-Kicad-Library), a git submodule at `third_party/JLCPCB-Kicad-Library` | MIT | Symbols, footprints and 3D models of JLCPCB's Basic and Preferred parts. **Fetched on demand, not part of this repository's own content**: the repository holds only the gitlink (pinned to commit `e37fb96f4a4b54013293b80963efb1208d573d43`, 2026-08-08) and `.gitmodules`; `git submodule update --init --depth 1 third_party/JLCPCB-Kicad-Library` downloads it. Read at run time, never modified. Full licence text below. |
 | `jlcpcb_basic_index.json` in `src/boardproof/sourcing/data/` | MIT | Index of JLCPCB Basic and Preferred parts, derived from the library above at the same commit `e37fb96f4a4b54013293b80963efb1208d573d43` (`scripts/refresh_jlcpcb_index.py` regenerates it). Copyright (c) 2023 Chris. The file carries its source, licence and copyright line in its header. |
-| `pic_programmer` demo project from KiCad's demos | CC BY-SA 4.0 (KiCad demos are licensed CC BY-SA 4.0; see the KiCad project's documentation for demos) | The input of ladder rung 2. It is read from the user's KiCad install and staged into a scratch copy with its tracks, vias and zones removed. This repository does not contain a copy. **Any modified copy you publish stays CC BY-SA 4.0 and needs the attribution below.** |
+| `pic_programmer` demo project from KiCad's demos | CC BY-SA 4.0 (KiCad demos are licensed CC BY-SA 4.0; see the KiCad project's documentation for demos) | The input of ladder rung 2. It is read from the user's KiCad install and staged into a scratch copy with its tracks, vias and zones removed. The test boards in `tests/fixtures/uw/r2krt/` are modified copies of it, listed under Attribution below. **Any modified copy you publish stays CC BY-SA 4.0 and needs the attribution below.** |
 | Python packages `mcp`, `pydantic`, `httpx`, `pdfplumber` | MIT, MIT, BSD-3-Clause, MIT | Core dependencies, imported normally. |
 | `pytest`, `pytest-asyncio`, `pytest-xdist` (with `execnet`), `ruff` | MIT | Development dependencies (`dev` extra). |
 
@@ -34,7 +34,7 @@ The pictures `docs/images/openmppt-*.png` show [openMPPT](https://github.com/Tot
 
 ## Licence text: CDFER/JLCPCB-Kicad-Library
 
-The library is not copied into this repository; it is linked as a git submodule and its licence is reproduced here as MIT requires of copies and derived data (the index above). Upstream commit `e37fb96f4a4b54013293b80963efb1208d573d43`, file `LICENSE`:
+The library is not copied into this repository; it is linked as a git submodule and its licence is reproduced here as MIT requires of copies and derived data (the index above). The same text also lies beside the index, in `src/boardproof/sourcing/data/jlcpcb_basic_index.LICENSE.txt`, so an installed package carries it. Upstream commit `e37fb96f4a4b54013293b80963efb1208d573d43`, file `LICENSE`:
 
 ```
 MIT License
@@ -66,7 +66,9 @@ Boards derived from KiCad's `pic_programmer` demo (rung 2) are modified copies o
 
 - **Authors:** the KiCad project and its contributors.
 - **Licence:** Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0), KiCad's licence for its demo projects: https://creativecommons.org/licenses/by-sa/4.0/
-- **Changes made by this project:** all tracks and vias removed (placement kept), the project's rules prepared for routing, and in measurement runs routed by automated routers.
+- **Changes made by this project:** all tracks, vias and zones removed (placement kept), the project's rules prepared for routing, and in measurement runs routed by automated routers.
+- **Copies in this repository:** `tests/fixtures/uw/r2krt/in/pic_programmer.kicad_pcb`, `tests/fixtures/uw/r2krt/in/pic_programmer.kicad_pro` and `tests/fixtures/uw/r2krt/out/pic_programmer.kicad_pcb`. A checkout and a source distribution carry them; the wheel does not.
+- **Changes in these copies**, against the demo of KiCad 10.0.9: in both boards the tracks, vias and zone are removed, a table of numbered nets is added, and 19 texts are moved from a copper layer to the silkscreen of the same side; the board under `out/` then has the tracks and vias that KiCadRoutingTools routed. The project file has settings keys added and two format version numbers raised.
 - **Licence of the modified files:** CC BY-SA 4.0, the same licence.
 
 No endorsement by the KiCad project is implied.
