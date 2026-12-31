@@ -103,7 +103,7 @@ def side(item: str, reason: str, state: str) -> str | None:
 
 
 # The sentences of tell_the_owner that stand against no order; every other kind, and a sentence without one, stands.
-_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser"})
+_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within"})
 _UNKNOWN_SENTENCES = frozenset({"guarded", "not_certified_unpinned", "parity_not_compared", "lowered_unread", "width_unchecked",
                                 "loosening_unknown", "own_missing", "own_unread", "own_gaps", "fab_unchecked",
                                 "fab_unproven", "edge_unmeasured", "no_part_check"})
@@ -441,7 +441,12 @@ def _edge(pcb: Path, limit: float, root: Any, fab: str, stored_fill: dict | None
     stale = _stale_zones(stored_fill)
     out = []
     sure, unsure = copper_edge.split_items(found["findings"])  # one per item, not one per layer
+    error = copper_edge.curve_error(pcb)
+    barely = [f for f in sure if copper_edge.within_curve_error(f["distance_mm"], limit, error)]
+    sure = [f for f in sure if f not in barely]
     for kind, rows, head, tail in (
+        ("edge_within", barely, f"copper item(s) lie closer to the board edge than the {limit} mm of {fab} by no more than "
+         f"KiCad's error for curves ({error:g} mm)", "a small shortfall, for you to judge"),
         ("edge_on", [f for f in sure if not f["distance_mm"]],
          "copper item(s) lie ON or PAST the board outline", "cutting the board will cut this copper, even where the "
          "project's own rules let it pass"),
@@ -664,6 +669,8 @@ def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str
     for where, reasons in sides.items():
         unrun = [r for r in reasons if (r.level if isinstance(r, Said) and r.level else state) == "incomplete"]
         # the copper near the edge and the loose rule have sentences of their own, where they were made
+        if fab and name == "copper_to_edge" and where == SMALL and any(getattr(e, "kind", None) == "edge_within" for e in entries):
+            reasons = [r for r in reasons if "error for curves" not in r]  # said with the copper near the edge
         covered = fab and name == "copper_to_edge" and (
             (where == STANDS and any(getattr(e, "kind", None) in ("edge_on", "edge_close") for e in entries))
             or (where == SMALL and any(getattr(e, "kind", None) == "looser" and "edge clearance" in e for e in entries)))

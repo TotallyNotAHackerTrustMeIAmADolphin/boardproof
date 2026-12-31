@@ -585,17 +585,20 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
     # issue 847: where all copper was measured against the fab's figure, what the board's own rule says is a small point
     settled = measured is not None and measured["status"] == "complete" and measured.get("not_measured") == 0
     minor = owner_report.MINOR if settled else None
+    error = copper_edge.curve_error(pcb)
+    # a rule that falls short by no more than KiCad's own error for curves is a small point, and so is what it lets by
+    barely = bool(rule and rule["verdict"] == "below_fab_floor" and copper_edge.within_curve_error(rule["board_value_mm"], rule["fab_floor_mm"], error))
     if rule is None:
         parts.append(("incomplete", f"the board's edge rule was not compared with the fab's figure: {compared.get('reason')}"))
     elif rule["verdict"] == "below_fab_floor":
         parts.append(("findings", Said(f"the board's copper to edge rule is {rule['board_value_mm']} mm, below the fab's {rule['fab_floor_mm']} mm: "
-                                       "KiCad does not report copper between the two", kind=minor)))
+                                       "KiCad does not report copper between the two", kind=owner_report.MINOR if barely else minor)))
     elif rule["verdict"] != "ok":
         parts.append(("incomplete", Said(f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}", owner=f"the board's edge rule could not be compared with the fab's figure: {rule['verdict'].replace('_', ' ')}",
                                          kind=minor)))
     elif compared["board_rules_status"] != "complete":
         parts.append(("incomplete", Said(f"not all of the board's own rules are known: {'; '.join(compared['board_rules_warnings'])}", kind=minor)))
-    if rule and rule["verdict"] in ("below_fab_floor", "board_rule_zero") and measured and measured.get("not_measured"):
+    if rule and not barely and rule["verdict"] in ("below_fab_floor", "board_rule_zero") and measured and measured.get("not_measured"):
         parts.append(("incomplete", f"{measured['not_measured']} copper drawing(s) or text(s) were not measured against the board edge, "
                                     "and the board's own rule does not cover them"))
     if measured is not None:
@@ -603,6 +606,12 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         sure, unsure = copper_edge.split_items(close)  # the reasons count items, not their rows per layer
         if measured["status"] != "complete":
             parts.append(("incomplete", str(measured.get("reason"))))
+        close_by = [f for f in sure if copper_edge.within_curve_error(f["distance_mm"], rule["fab_floor_mm"], error)]
+        sure = [f for f in sure if f not in close_by]
+        if close_by:
+            parts.append(("findings", Said(f"{len(close_by)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm "
+                                      f"by no more than KiCad's error for curves ({error:g} mm), the closest {close_by[0]['distance_mm']} mm "
+                                      "(copper_near_edge)", kind=owner_report.MINOR, where=_copper_places(close_by))))
         if sure:
             parts.append(("findings", Said(f"{len(sure)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "
                                       f"the closest {sure[0]['distance_mm']} mm (copper_near_edge)", owner=f"{len(sure)} copper item(s) lie closer to the board edge than the fab's {rule['fab_floor_mm']} mm, "

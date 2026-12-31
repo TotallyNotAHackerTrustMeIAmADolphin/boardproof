@@ -174,7 +174,7 @@ def test_no_sentence_is_rewritten_and_the_plain_form_is_taken_where_one_is_writt
 
 def test_every_kind_of_sentence_has_a_group_and_a_short_headline():
     source = Path(owner_report.__file__).read_text(encoding="utf-8")
-    kinds = set(re.findall(r'kind="([a-z_]+)"', source)) | {"switched_off", "turned_down", "edge_on", "edge_close", "edge_maybe"}
+    kinds = set(re.findall(r'kind="([a-z_]+)"', source)) | {"switched_off", "turned_down", "edge_on", "edge_close", "edge_maybe", "edge_within"}
     told = {k.name for k in (*own_warnings.KINDS, *own_checks.FURTHER) if k.consequence}
     told |= {name for name, consequence in own_checks.IGNORED_CHECKS.items() if consequence}
     kinds |= {f"own:{name}" for name in told} | {f"item:{name}:{how}:{end}" for name in poc.ITEMS if name != "board_gate"

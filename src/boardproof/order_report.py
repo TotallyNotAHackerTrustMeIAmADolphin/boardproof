@@ -47,6 +47,7 @@ _HEADLINES: dict[str, str] = {
     "parity": "Board and schematic differ",
     "edge_on": "Copper on board edge",
     "edge_close": "Copper near board edge",
+    "edge_within": "Copper barely near edge",
     "net_names": "Net names differ",
     "warnings": "Further KiCad warnings",
     "switched_off": "KiCad checks switched off",

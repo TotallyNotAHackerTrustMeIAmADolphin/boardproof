@@ -17,6 +17,8 @@ read, or an outline that encloses no area, makes the result ``incomplete``, neve
 
 from __future__ import annotations
 
+import json
+
 from dataclasses import replace
 from functools import reduce
 from pathlib import Path
@@ -203,6 +205,26 @@ def split_items(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     sure = one_per_item([r for r in rows if r["exact"]])
     named = {r["physical"] for r in sure}
     return sure, one_per_item([r for r in rows if r["physical"] not in named])
+
+
+CURVE_ERROR_MM = 0.005  # KiCad's default error for curves (the project's ``max_error``)
+
+
+def curve_error(pcb_path: str | Path) -> float:
+    """The error KiCad allows itself in curves of this board: the project's ``max_error`` where it is read and is a number
+    KiCad takes (up to 1 mm), else KiCad's default."""
+    try:
+        data = json.loads(Path(pcb_path).with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        value = data["board"]["design_settings"]["rules"]["max_error"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return CURVE_ERROR_MM
+    return float(value) if type(value) in (int, float) and 0 < value <= 1 else CURVE_ERROR_MM
+
+
+def within_curve_error(found_mm: float, limit_mm: float, error_mm: float) -> bool:
+    """Whether ``found_mm`` falls short of ``limit_mm`` by no more than ``error_mm`` (issue 847). Copper on or past the
+    outline, at 0, never does."""
+    return found_mm > 0 and round(limit_mm - found_mm, 6) <= error_mm
 
 
 def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:

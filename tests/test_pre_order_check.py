@@ -1350,3 +1350,32 @@ def test_a_barcode_or_table_on_copper_counts_as_not_measured(kind):
     node = f"(barcode {layer})" if kind == "barcode" else f"(table (cells (table_cell {layer})))"
     tree = write_layer.parse_string(f"(kicad_pcb {node})")
     assert poc.copper_edge._unmeasured_copper(tree) == [kind]
+
+
+@pytest.mark.parametrize(("distance", "max_error", "stands"), [
+    (0.195, None, False), (0.1949, None, True), (0.19, 0.01, False), (0.1899, 0.01, True), (0.0, 1, True),
+])
+def test_a_shortfall_within_kicads_error_for_curves_is_small(tmp_path, stubbed, monkeypatch, distance, max_error, stands):
+    """Issue 847, the manager's limit: 0.005 mm, or the board's max_error; the fab's figure here is 0.2 mm."""
+    row = {"kind": "zone_fill", "item": "z", "layer": "F.Cu", "footprint": None, "physical": "z", "net": "GND",
+           "exact": True, "distance_mm": distance, "position_mm": [1.0, 2.0]}
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *_a, **_k: {"status": "complete", "findings": [row], "not_measured": 0})
+    pcb = _project(tmp_path)
+    if max_error is not None:
+        _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(max_error=max_error))
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    reason = next(r for r in item["reasons"] if "lie closer" in r)
+    assert poc.owner_report.side("copper_to_edge", reason, item["state"]) == ("stands" if stands else "small"), reason
+    assert f"{distance} mm" in reason
+    said = poc.owner_report._edge(pcb, 0.2, None, "the fab", None)
+    assert [poc.owner_report.sentence_side(e.kind) for e in said] == ["stands" if stands else "small"], said
+
+
+@pytest.mark.parametrize(("value", "stands"), [(0.195, False), (0.1949, True)])
+def test_an_edge_rule_within_kicads_error_of_the_fabs_figure_is_small(tmp_path, stubbed, monkeypatch, value, stands):
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *_a, **_k: {"status": "complete", "findings": [], "not_measured": 2})
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=value))
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    assert poc._order({"copper_to_edge": item}, "PASS")[0].startswith("not yet") == stands, item["reasons"]
+    assert any(f"{value} mm" in r for r in item["reasons"]), item["reasons"]
