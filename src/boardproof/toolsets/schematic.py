@@ -677,17 +677,12 @@ def _other_uses(path: Path, tree: Any, mapping: dict[str, str]) -> tuple[dict | 
         more_often = [r for r, n in uses.uses_by_root.items() if n > seen] if child else []
         for uuid in touched:
             refs, theirs = symbols[uuid], uses.parts.get(uuid, [])
-            if not (more := sorted(set(theirs) - set(refs))):
-                continue
-            if more_often:
+            if (more := sorted(set(theirs) - set(refs))) and more_often:
                 roots = ", ".join(str(r) for r in more_often)
                 return None, _incomplete(
                     f"{', '.join(dict.fromkeys(refs))} on {tree.rel(sheet)} is also {', '.join(more)} in {roots}: one symbol "
                     f"holds one footprint, so call assign_footprints on {roots} and name every reference it has there; "
                     "nothing was written", error="sheet_used_elsewhere", **tree.report())
-            if all(row["uuid"] != uuid for row in keys.get("shared_symbols", [])):  # once in each project, under another name
-                keys.setdefault("shared_symbols", []).append({"reference": refs[0], "uuid": uuid, "references": sorted({*refs, *theirs})})
-                keys["shared_symbols_count"] = keys.get("shared_symbols_count", 0) + 1
         sheet_editing.merge_shared_keys(said, keys)
     return said, None
 
