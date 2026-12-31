@@ -43,7 +43,7 @@ NOT_CHECKED = [
     "Approximate: a 0.25 mm grid (grid_mm), so areas and via points are good to about one cell; a cut-off area, or a gap between its enclosing copper, narrower than 3 grid cells (0.75 mm at the default grid) is dropped by the 3x3 opening and not reported. Lower grid_mm or margin_mm to look closer.",
     "It reads the STORED fill. A fill older than the last board change is not detected here (refill, then run it); a zone "
     "with no stored fill on a layer makes that net and layer incomplete.",
-    "Clearance is the zone's own (connect_pads (clearance ..)), default 0.5 mm when absent, not a net class or a custom rule. "
+    "Clearance is the zone's own (connect_pads (clearance ..)), default 0.5 mm when absent, or the larger one a pad of another net or its footprint states; not a net class or a custom rule. "
     "Board-level copper text (by an estimated box: font width per character, 1.5 line heights) and copper lines, arcs, rectangles, circles and polygons are read as foreign copper; a text box, a curve or any footprint item on a copper layer is listed in unreadable (coverage incomplete). Board-edge clearance, zones inside footprints and non-through holes are not read; a rule area is a "
     "keepout only when it forbids copper pour.",
     "Cells outside the board outline (Edge.Cuts) or within the zone clearance plus margin of it are not looked at (the fill is "
@@ -67,6 +67,26 @@ def _zone_clearance(node: Any) -> float:
     if found is not None and found.values:
         return raw_geometry.num(found.values[0], "(connect_pads (clearance))")
     return DEFAULT_ZONE_CLEARANCE_MM
+
+
+def _stated_clearance(node: Any) -> float | None:
+    """The value of the node's own ``(clearance ...)``, None where it has none; only a direct child counts (a custom pad has
+    ``(options (clearance outline))``). Anything else than one number of at least 0 is refused."""
+    found = [c for c in node.children if not c.is_atom and c.name == "clearance"]
+    if not found:
+        return None
+    if len(found) != 1 or len(found[0].values) != 1:
+        raise raw_geometry.RawGeometryError("(clearance ...) does not state one value")
+    value = raw_geometry.num(found[0].values[0], "(clearance)")
+    if not math.isfinite(value) or value < 0:
+        raise raw_geometry.RawGeometryError(f"(clearance {value}) is not a distance")
+    return value
+
+
+def _local_clearance(pad: Any, footprint: Any) -> float | None:
+    """The clearance a pad asks for itself, as KiCad 10.0.9 takes it (measured, issue 850): the pad's value, and where it has
+    none or 0 the footprint's. None: neither states one."""
+    return _stated_clearance(pad) or _stated_clearance(footprint)
 
 
 def _keepout_blocks_pour(node: Any) -> bool:
@@ -134,6 +154,8 @@ class _Scene:
         self.sure: list[tuple[str, str, tuple]] = []  # the same with each pad as the copper that is surely there: what a via can join
         self.fills: list[tuple[str, str, list[tuple[float, float]]]] = []  # (layer, net, ring) of every stored filled_polygon
         self.keepouts: list[tuple[list[str], list[tuple[float, float]]]] = []
+        self.wide: list[tuple[float, str, str, tuple]] = []  # (clearance, layer, net, item): copper with a clearance of its own
+        self.unclear: list[tuple[str, str]] = []  # (net, reason): a pad whose own clearance cannot be read
         self.reasons: list[str] = []
         self.unflashed: list[str] = []  # pads drawn on a layer where KiCad may have no copper of them
         self.outline: Any = None  # edge_loops.Outline, set by the caller
@@ -144,14 +166,24 @@ class _Scene:
             pad_nodes = [n for n in node.children if not n.is_atom and n.name == "pad"]
             for pad, pnode in zip(fp.pads, pad_nodes, strict=True):
                 net = dc.pad_net(pnode, table)
+                try:
+                    own = _local_clearance(pnode, node)
+                except raw_geometry.RawGeometryError as exc:
+                    own, where = None, f"{fp.reference or 'a footprint'} pad {pad.number or '?'}"
+                    self.unclear.append((net, f"the clearance of {where} could not be read: {exc}"))
+                before = len(self.items)
                 if pad.kind == "np_thru_hole":  # a hole: the fill keeps its clearance from it like from copper
                     self.items += [(name, "\0hole", ("poly", cp.ellipse(pad.at_mm, pad.size_mm, pad.angle_deg))) for name in board]
                     if not pad.carries_copper:
+                        if own:
+                            self.wide += [(own, *item) for item in self.items[before:]]
                         continue
                 for name in board:
                     hold, sure = self._pad(fp.reference, pad, name)
                     self.items += [(name, net, item) for item in hold]
                     pads_of += [(name, net, item) for item in sure]
+                if own:
+                    self.wide += [(own, *item) for item in self.items[before:]]
         if self.unflashed:
             self.reasons.append(f"{len(self.unflashed)} pad ring(s) are read as copper although KiCad draws them only where a track or via connects "
                                 f"(remove_unused_layers) or their layer is not resolved, so an area under one can be missed: "
@@ -367,6 +399,8 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
                 _corners(hole, f"zone {geo.name or geo.uuid}")
         except raw_geometry.RawGeometryError as exc:
             reasons.append(str(exc))
+    # how far the fill keeps off such a pad is not known, so no gap of this net is known to be one
+    reasons += [why for other, why in scene.unclear if other != net]
     frame = _grid([(n, g) for n, g, _c in ok_zones], grid)
     layers_of = sorted({lay for _n, g, _c in ok_zones for lay in raw_geometry.zone_copper_layers(g.layers, board)}, key=board.index)
     if reasons or frame is None:
@@ -399,6 +433,17 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
         same_raw[lay] = draw([s for la, n, s in scene.sure if la == lay and n == net] + fills)
         same[lay] = ndimage.binary_dilation(draw([s for la, n, s in scene.items if la == lay and n == net] + fills))
         d_foreign[lay] = dist(foreign[lay])
+    # round a pad that asks for more than the zone, KiCad leaves a wider ring empty on purpose (issue 850)
+    wider: dict[tuple[float, str], list] = {}
+    for own, lay, n, shape in scene.wide:
+        if n != net and own > clearance:
+            wider.setdefault((own, lay), []).append(shape)
+    ringed = {lay: np.zeros((h, w), dtype=bool) for lay in board}  # inside such a ring
+    via_ringed = np.zeros((h, w), dtype=bool)
+    for (own, lay), shapes in wider.items():
+        apart = dist(draw(shapes))
+        ringed[lay] |= apart <= own + margin
+        via_ringed |= apart < via_size / 2 + own + margin
     # the fill is kept back from Edge.Cuts: cells outside the board or within the clearance of its edge are no gap
     inboard = dist(~(draw([("poly", list(scene.outline.outer.points))]) & ~draw([("poly", list(sl.points)) for sl in scene.outline.slots]))) > reach
     hard = {lay: ndimage.binary_dilation(draw([("poly", p) for ls, p in scene.keepouts if lay in ls])) for lay in board}
@@ -414,11 +459,11 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
         zone = draw([("poly", ring) for _n, _g, ring in mine])
         holes = draw([("poly", _corners(hc, "hole")) for _n, g, _c in mine for hc in g.holes])
         zone = zone & ~holes
-        candidates[lay] = zone & inboard & ~same[lay] & (d_foreign[lay] > reach) & ~hard[lay]
+        candidates[lay] = zone & inboard & ~same[lay] & (d_foreign[lay] > reach) & ~ringed[lay] & ~hard[lay]
         rows.append({"net": net, "layer": lay, "status": "ok", "reasons": [], "areas": 0})
 
     via_r = via_size / 2
-    via_ok = np.ones((h, w), dtype=bool)
+    via_ok = ~via_ringed
     for lay in board:
         via_ok &= d_foreign[lay] >= via_r + reach
     covered_d = {lay: dist(~same_raw[lay]) if same_raw[lay].any() else None for lay in board}  # inside same copper: mm to its edge

@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import own_checks, own_warnings, owner_report, verify_board, write_layer
+from boardproof import copper_path_check, own_checks, own_warnings, owner_report, verify_board, write_layer
+from tests import test_copper_path_check as paths
 from tests import test_default_class_nets as classes
 from tests import test_pad_vias as vias
 from tests import test_passive_distance as passive
@@ -628,3 +629,17 @@ def test_a_count_of_a_check_that_measured_only_a_part_is_said_as_partly(monkeypa
         "status": "findings", "checks": {"detours": {"status": "findings", "count": 2}}, "not_measured": [{"check": "detours"}]})
     row = own_checks._tidiness_row([own_checks._tidy_part("detours", Path("b"))], None)
     assert row["counts"] == {"detours": 2} and row["status"] == "partly_read" and "detours" in row["reason"], row
+
+
+def test_a_capacitor_row_of_the_ground_paths_names_both_parts_with_their_pads(tmp_path: Path) -> None:
+    pcb = paths.build(tmp_path, [(105, 95, 119, 105)])  # no copper path from C1's ground pad to U1
+    wheres = [p["where"] for p in _row("ground_copper_path", pcb)["places"]]
+    assert any(w.startswith("C1 pad 2 to U1 pad 1 on GND: no copper path") for w in wheres), wheres
+    assert any(w.startswith("U1 ground pads 1-2 on GND") for w in wheres), wheres
+
+
+def test_an_unproven_capacitor_row_is_named_by_the_capacitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"capacitor": "C1", "ic": "U1", "net": "GND", "status": "incomplete", "reasons": ["no fill"]}
+    monkeypatch.setattr(copper_path_check, "check_ground_copper_paths", lambda *_a, **_k: {
+        "status": "findings", "summary": _PARTLY, "ics": {"items": []}, "capacitors": {"items": [row]}})
+    assert _row("ground_copper_path", Path("b.kicad_pcb"))["unproven"][0]["where"].startswith("C1 (to U1) on GND")

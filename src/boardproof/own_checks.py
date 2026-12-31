@@ -91,15 +91,19 @@ def _ground_paths(pcb: Path) -> tuple[list[dict], list, str | None]:
 
     r = copper_path_check.check_ground_copper_paths(pcb, detail=True)
     _refused(r)
-    rows = [(row, str(row.get("ic") or row.get("capacitor"))) for key in ("ics", "capacitors") for row in r[key]["items"]]
+    rows = [row for key in ("ics", "capacitors") for row in r[key]["items"]]
     places, unproven = [], []
-    for row, ref in rows:
+    for row in rows:
         pair = row.get("worst") or row.get("nearest") or {}
         if row["status"] in ("long_path", "no_copper_path"):
             path = "no copper path" if pair.get("path_mm") is None else f"copper path {pair['path_mm']:g} mm"
-            places.append({"where": f"{ref} ground pads {pair.get('pad_a')}-{pair.get('pad_b')} on {row['net']}: {path}, "
+            # a capacitor's row names its IC too, but its path runs from its own pad to the IC's (issue 851)
+            pads = (f"{row['capacitor']} pad {pair.get('pad_a')} to {row['ic']} pad {pair.get('pad_b')}" if "capacitor" in row
+                    else f"{row['ic']} ground pads {pair.get('pad_a')}-{pair.get('pad_b')}")
+            places.append({"where": f"{pads} on {row['net']}: {path}, "
                                     f"straight {pair.get('straight_mm')} mm"})
         elif row["status"] != "ok":
+            ref = f"{row['capacitor']} (to {row['ic']})" if "capacitor" in row else row["ic"]
             unproven.append({"where": f"{ref} on {row['net']}: {'; '.join(map(str, row.get('reasons') or []))}"})
     gap = _not_whole(r)
     if not rows:
