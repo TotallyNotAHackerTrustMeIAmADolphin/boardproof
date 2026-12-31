@@ -204,7 +204,8 @@ DIFFERENCES_SENTENCE = (
     "proposal unless allow_orphaned_net_rules=true. pads_not_in_netlist names the pads that keep a net the netlist does not "
     "give them (not cleared). Without update_fields, field_differences lists up to 10 values and fields that differ and are "
     "not written, with their count. With replace_footprints, swap_settings_lost names local clearance, mask, paste and "
-    "thermal settings and user texts of an old footprint that the library footprint does not bring. A library table entry "
+    "thermal settings and user texts of an old footprint that the library footprint is not shown to bring (a pad override counts "
+    "as brought only when every library pad of its number has it). A library table entry "
     "that cannot be resolved blocks, naming its path variable."
 )
 # Issue 431: the opt-in removal of the copper a swap would leave across the pads.
@@ -457,6 +458,9 @@ def _tables_class() -> type:
             return self._read(table, ()) if os.path.lexists(table) else []
 
         def _variable(self, name: str) -> str:
+            # KiCad does not overwrite a variable of the environment with its settings (common/pgm_base.cpp, 10.0.0)
+            if os.environ.get(name) and name != "KIPRJMOD" and name not in self.text_variables:
+                return os.environ[name]
             current = f"KICAD{self.major}_FOOTPRINT_DIR"
             configured = self._configured()
             # KiCad's KIwxExpandEnvVars (common/common.cpp, 10.0.0): a KICADn_FOOTPRINT_DIR that is not set is the current one
@@ -1436,45 +1440,61 @@ def _difference_listing(plan: dict, detail: bool) -> dict:
         return {}
     return {"field_differences": rows if detail else rows[:_DIFFERENCES_SHOWN], "field_differences_count": len(rows),
             "field_differences_note": "these values and fields of footprints on the board differ from the schematic and are "
-                                      "not written; repeat with update_fields=true to write them"}
+                                      "not written; repeat with update_fields=true to write them"
+                                      + (" (not the variant_held rows: those parts may carry a variant and are never written)"
+                                         if any(r.get("variant_held") for r in rows) else "")}
 
 
 def _not_written_fields(root: Any, plan: dict) -> list[dict]:
-    return _field_changes(root, plan, _field_targets(plan, True), False)
+    """Of every footprint with a symbol; a row of a part that may carry a variant, which the import never writes, says so."""
+    held = set(plan.get("variant_held", ()))
+    rows = _field_changes(root, plan, _field_targets(plan, True) | held, False)
+    return [{**row, "variant_held": True} if row["reference"] in held else row for row in rows]
 
 
 _OWN_SETTINGS = ("clearance", "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "solder_paste_ratio",
                  "zone_connect", "thermal_width", "thermal_gap", "thermal_bridge_width", "thermal_bridge_angle")
 
 
-def _own_values(fp: Any) -> dict[str, str]:
-    """The local overrides and the user texts of a footprint, or of its library file, from the raw nodes."""
-    out: dict[str, str] = {}
+def _own_values(fp: Any) -> tuple[dict[str, str], list[tuple[str, dict[str, str]]], Counter]:
+    """``(footprint overrides, [(pad number, overrides) per pad], user texts)`` of a footprint or its library file."""
+    own: dict[str, str] = {}
+    pads: list[tuple[str, dict[str, str]]] = []
     texts: Counter = Counter()
+
+    def values(node: Any) -> dict[str, str]:
+        return {c.name: " ".join(str(v) for v in c.values) for c in node.children if not c.is_atom and c.name in _OWN_SETTINGS}
+
+    own.update(values(fp))
     for c in fp.children:
         if c.is_atom:
             continue
-        if c.name in _OWN_SETTINGS:
-            out[c.name] = " ".join(str(v) for v in c.values)
-        elif c.name == "pad" and c.values:
-            for child in c.children:
-                if not child.is_atom and child.name in _OWN_SETTINGS:
-                    out[f"pad {c.values[0]} {child.name}"] = " ".join(str(v) for v in child.values)
+        if c.name == "pad" and c.values:
+            pads.append((str(c.values[0]), values(c)))
         elif c.name == "fp_text" and len(c.values) > 1 and str(c.values[0]) == "user":
             texts[str(c.values[1])] += 1
         elif c.name == "fp_text_box" and c.values:
             texts[str(c.values[0])] += 1
-    for text, count in texts.items():
-        for i in range(count):
-            out[f"text {text!r}" + (f" ({i + 1})" if i else "")] = text
-    return out
+    return own, pads, texts
 
 
 def _lost_in_swap(ref: str, fp: Any, lib: Any) -> list[dict]:
-    """What the old footprint has of its own that the library footprint does not bring (issue 897, item 6)."""
-    new = _own_values(lib)
-    return [{"reference": ref, "item": key, "board": value, "library": new.get(key)}
-            for key, value in _own_values(fp).items() if new.get(key) != value]
+    """What the old footprint has of its own that the library footprint is not shown to bring (issue 897, item 6).
+    Pads are told apart by number only, so a pad override counts as brought only when every library pad of that
+    number has the same value."""
+    old_own, old_pads, old_texts = _own_values(fp)
+    new_own, new_pads, new_texts = _own_values(lib)
+    lost = [{"reference": ref, "item": key, "board": value, "library": new_own.get(key)}
+            for key, value in old_own.items() if new_own.get(key) != value]
+    for number, overrides in old_pads:
+        for key, value in overrides.items():
+            brought = [new.get(key) for n, new in new_pads if n == number]
+            if not brought or any(v != value for v in brought):
+                lost.append({"reference": ref, "item": f"pad {number} {key}", "board": value,
+                             "library": next((v for v in brought if v != value), None)})
+    lost += [{"reference": ref, "item": f"text {text!r}", "board": text, "library": None}
+             for text in (old_texts - new_texts).elements()]
+    return lost
 
 
 def _net_map(

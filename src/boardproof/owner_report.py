@@ -46,7 +46,7 @@ _SYMBOL_MISMATCH = (
      ("the value of a part differs between board and schematic", "the wrong part may be bought or fitted")),
     (re.compile(r" doesn't match footprint given by symbol \("),
      ("a footprint on the board is not the one the schematic names", "the wrong package may be assembled")),
-    (re.compile(r"^'.*' settings differ\.?$"),
+    (re.compile(r"^Footprint attributes don't match symbol: '.*' settings differ$"),
      ("a part setting, such as do not populate or exclude from the parts list, differs between board and schematic",
       "a part may be bought or fitted against the schematic")),
 )

@@ -249,7 +249,10 @@ def test_findings_of_schematic_parity_and_part_fields_are_said(tmp_path: Path) -
 @pytest.mark.parametrize("description, words, consequence", [
     ("Value (10K) doesn't match symbol value (47K)", "the value of a part differs", "wrong part may be bought or fitted"),
     ("L:A doesn't match footprint given by symbol (L:B)", "footprint on the board is not the one", "wrong package"),
-    ("'Do not populate' settings differ.", "a part setting", "against the schematic"),
+    # kicad-cli 10.0.9 `drc --schematic-parity` writes these two
+    ("Footprint attributes don't match symbol: 'Do not populate' settings differ", "a part setting", "against the schematic"),
+    ("Footprint attributes don't match symbol: 'Exclude from bill of materials' settings differ", "a part setting",
+     "against the schematic"),
     ("Valeur (10K) differente", "a footprint, a value or a part setting differs", "bought or assembled"),
 ])
 def test_a_mismatch_of_symbol_and_footprint_says_what_differs(description: str, words: str, consequence: str) -> None:
