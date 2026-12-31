@@ -357,11 +357,11 @@ def _short(complete: dict, table: Table, full_lists: dict) -> dict:
         out["left_out"][path] = "not listed"
         taken: list[Callable[[], None]] = []
 
-        def apply(path: str = path, value: Any = value) -> None:
+        def apply(path: str = path, value: Any = value, taken: list = taken) -> None:
             taken.append(_put(out, path, value))
             del out["left_out"][path]
 
-        def undo(path: str = path) -> None:
+        def undo(path: str = path, taken: list = taken) -> None:
             taken.pop()()
             out["left_out"][path] = "not listed"
 

@@ -59,7 +59,7 @@ async def test_report_clearance_coverage_is_a_read_only_verification_tool() -> N
     assert "report_clearance_coverage" in verification.build(server)
     tool = next(t for t in await server.list_tools() if t.name == "report_clearance_coverage")
     assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
-    assert set(tool.input_schema["properties"]) == {"pcb_path", "check_loading", "offset", "limit"}
+    assert set(tool.input_schema["properties"]) == {"pcb_path", "check_loading", "offset", "limit", "detail"}
     assert tool.input_schema["required"] == ["pcb_path"]
     text = " ".join(tool.description.split())
     for phrase in (
