@@ -264,11 +264,11 @@ def test_a_proposed_place_for_a_reference_the_board_does_not_have_is_refused(tmp
 
 def test_the_nets_of_a_namesake_do_not_decide_whether_a_rule_may_change_a_finding(tmp_path: Path, tools: dict) -> None:
     """A rule for net HV may change the finding of the R1 on HV, not that of the R1 on LV."""
-    nets = '(net 1 "HV")', '(net 2 "LV")'
+    nets = '(net 1 "HV")', '(net 2 "LV")', '(net 3 "SIG")'
 
     def part(ref: str, x: float, net: int, name: str) -> str:
         return _pads(ref, x).replace('"F.Cu" "F.Mask")', f'"F.Cu" "F.Mask") (net {net} "{name}")', 1)
-    path = Path(board(tmp_path / "b.kicad_pcb", part("R1", 130, 1, "HV"), part("Q1", 132, 2, "LV"), part("R1", 160, 2, "LV"), part("Q2", 162, 2, "LV")))
+    path = Path(board(tmp_path / "b.kicad_pcb", part("R1", 130, 1, "HV"), part("Q1", 132, 2, "LV"), part("R1", 160, 2, "LV"), part("Q2", 162, 3, "SIG")))
     root = write_layer.load(path)
     at = next(i for i, n in enumerate(root.children) if not n.is_atom and n.name == "footprint")
     for text in nets:

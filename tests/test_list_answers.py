@@ -53,6 +53,8 @@ def _results() -> dict[str, dict]:
             "silk_edge": {"status": "complete", "findings": silk, "not_checked": []},
             "copper_edge": {"status": "complete", "findings": _many(20, "kind", ("via",))},
             "not_applied": [{"name": f"rule{i}", "reason": "condition or layer limits it"} for i in range(60)],
+            "silk_over_pads": {"status": "partial", "findings": silk, "possible": silk, "not_checked": _missed()},
+            "not_read": [f"footprint U{i}: unread" for i in range(40)], "kicad_ignores": ["clearance"],
         },
         "check_ground_copper_paths": {
             "ics": {"total": 100, "pairs_cut": False, "items": _many(100, "status", ("ok", "long_path"), pairs=[{"p": "p" * 200}] * 2)},
@@ -80,6 +82,7 @@ def _results() -> dict[str, dict]:
             "unmeasured": [{"item": "L1.1", "reason": "a custom pad outline is not supported"}],
         },
         "pcb_check_placement": {
+            "not_read": [f"footprint U{i}: unread" for i in range(40)], "hints": [{"type": "edge_connector_placement"}], "kicad_ignores": ["clearance"],
             "violation_count": 400, "violations": _many(400, "type", ("courtyard_overlap", "edge_clearance"), severity="warning"),
             "rule_dependent": _many(100, "type", ("pad_clearance",), severity="error"), "groups": _many(100, "type", ("courtyard_overlap",)),
             "not_applied": [{"name": "r", "reason": "larger than Default"}] * 50,
