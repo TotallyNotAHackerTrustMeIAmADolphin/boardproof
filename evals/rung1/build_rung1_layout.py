@@ -298,6 +298,13 @@ def _loosened_key(item: dict) -> tuple:
     return (item.get("where"), item.get("key"), item.get("before"), item.get("after"))
 
 
+def _flag_is_approved(probe: dict) -> bool:
+    """Whether a refused proposal holds only owner-approved loosenings, so that allow_loosen may be passed."""
+    loosened = {_loosened_key(i) for i in probe.get("loosened", [])}
+    return (probe.get("status") == "refused" and bool(loosened) and loosened <= APPROVED_LOOSENED
+            and not probe.get("incoherent") and not probe.get("not_worked_out"))
+
+
 async def _call(client, tool: str, **kw) -> dict:
     r = await client.call_tool(tool, kw)
     if r.structured_content is not None:
@@ -424,8 +431,7 @@ async def flow() -> dict:
             if probe.get("status") == "proposed" and probe.get("revision_token"):
                 flag = False  # nothing loosens: no flag needed
                 p = probe
-            elif probe.get("status") == "refused" and loosened and not extra_items and not probe.get("incoherent") \
-                    and not probe.get("not_worked_out"):
+            elif _flag_is_approved(probe):
                 flag = True
                 p = await _call(c, "propose_board_rules", pcb_path=str(board), output_dir=str(RUN / "04_rules"),
                                 allow_loosen=True, **RULES)
