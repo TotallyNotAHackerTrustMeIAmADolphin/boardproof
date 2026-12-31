@@ -2587,7 +2587,8 @@ def build(mcp: MCPServer) -> list[str]:
         stale = _stale_instance_refs(path, before_uuids)
         written_root = write_layer.parse_string(stage["content"]) if dry_run else write_layer.load(path)
         new_nodes = {sheet_editing._uuid(n): n for n in _new_symbol_nodes(written_root, before_uuids)}
-        shared = sheet_editing.shared_keys(path, None, new_nodes, set(new_nodes), uses=uses)
+        # refused above where it must be; after the write nothing is refused any more
+        shared = sheet_editing.shared_keys(path, None, new_nodes, set(new_nodes), alone_asked=True, uses=uses)
         result = {"status": "ok", **output_detail.listing("placed", placed, detail), "count": len(placed),
                   "symbols": shown, "symbols_count": len(symbols),
                   **({"symbols_truncated": True} if len(shown) < len(symbols) else {}),

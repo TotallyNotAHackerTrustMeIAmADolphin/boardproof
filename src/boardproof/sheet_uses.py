@@ -25,7 +25,7 @@ _INSTANCES_SINCE = 20221002  # a sheet below this version keeps no (instances ..
 class Uses:
     """``parts``: symbol uuid -> the reference of every use in every project asked, one per use (a project that uses the
     sheet once adds nothing that another already named). ``roots``: the root sheets asked that hold the sheet.
-    ``unproven``: why ``parts`` may be short, or "". ``refuse``: a write must not go ahead on that. ``uses``: the most uses
+    ``unproven``: why ``parts`` may be short, or "". ``refuse``: a write must not go ahead on that (nor on ``failed``). ``uses``: the most uses
     of the sheet in one project."""
 
     parts: dict[str, list[str]]
@@ -33,6 +33,7 @@ class Uses:
     unproven: str
     refuse: bool
     uses: int
+    failed: bool = False  # the question itself raised: ``unproven`` says with what
 
     def shared(self, uuid: str) -> list[str]:
         """The references of the parts ``uuid`` is, when it is more than one."""
@@ -42,12 +43,16 @@ class Uses:
 
 def parts_of(sheet: Path, root_sch: str | None = None) -> Uses:
     with read_guard.unrecorded():  # asked to name parts, not a read of the tool's (issue 880)
-        return _parts_of(Path(sheet), root_sch)
+        try:
+            return _parts_of(Path(sheet), root_sch)
+        except Exception as exc:  # noqa: BLE001 - what cannot be asked is not proven
+            why = f"which parts the symbols of {Path(sheet).name} are could not be asked ({type(exc).__name__}: {exc})"
+            return Uses({}, [], why, False, 0, failed=True)
 
 
 def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
     here = sheet.resolve()
-    found = sheet_authoring.discover_projects(sheet)
+    found = sheet_authoring.projects_of(sheet)
     holders = {root.resolve(): (root, tree) for root, tree in found["contains"]}
     failed: list[str] = list(found["unreadable"])
     if root_sch:
@@ -59,7 +64,7 @@ def _parts_of(sheet: Path, root_sch: str | None) -> Uses:
             failed.append(f"{root_sch}: {exc}")
     per_holder: list[dict[str, list[str]]] = []
     uses = 0
-    for root, tree in holders.values():
+    for _root, tree in holders.values():
         project = whole_sheets.read_project(tree)
         failed += project.not_read
         full = project.tree

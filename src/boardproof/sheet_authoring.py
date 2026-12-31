@@ -21,6 +21,8 @@ netlist export must see every new sheet. A failed check restores the files this 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import os
 import re
@@ -29,6 +31,7 @@ import tempfile
 import unicodedata
 import uuid
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -285,6 +288,26 @@ def _require_tree(root: Path) -> sheet_tree.SheetTree:
 MAX_PARENTS_SEARCHED = 12
 
 
+_SEEN_PROJECTS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("seen_projects", default=None)
+
+
+@contextlib.contextmanager
+def remembering_projects() -> Iterator[None]:
+    """Within one call, ``projects_of`` answers from what ``discover_projects`` already read (issue 892)."""
+    token = _SEEN_PROJECTS.set({})
+    try:
+        yield
+    finally:
+        _SEEN_PROJECTS.reset(token)
+
+
+def projects_of(path: Path) -> dict[str, list]:
+    """``discover_projects``, not asked twice within ``remembering_projects``."""
+    seen = _SEEN_PROJECTS.get()
+    found = None if seen is None else seen.get(path.resolve())
+    return found or discover_projects(path)
+
+
 def discover_projects(path: Path) -> dict[str, list]:
     """Every project around ``path``: the ``.kicad_pro`` files in its folder and in the folders above it
     (at most ``MAX_PARENTS_SEARCHED`` levels), each with the root sheet of the same name, whose sheet tree is walked.
@@ -312,7 +335,10 @@ def discover_projects(path: Path) -> dict[str, list]:
                 contains.append((root, tree))
             else:
                 excluded.append(str(root))
-    return {"contains": contains, "excluded": excluded, "unreadable": unreadable}
+    found = {"contains": contains, "excluded": excluded, "unreadable": unreadable}
+    if (seen := _SEEN_PROJECTS.get()) is not None:
+        seen[here] = found
+    return found
 
 
 def find_root(path: Path, root_sch: str | None) -> Path:

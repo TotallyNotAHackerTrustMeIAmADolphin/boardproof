@@ -1365,7 +1365,8 @@ def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: b
         tree_for=_tree_for) -> dict[str, Any]:
     """The shared pipeline; ``mutate(Sheet, new_root)`` changes the tree and returns an ``Outcome``."""
     try:
-        return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, tree_for)
+        with sheet_authoring.remembering_projects():
+            return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, tree_for)
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
     except write_layer.WriteLayerError as exc:
@@ -1532,7 +1533,7 @@ def shared_keys(path: Path, root_sch: str | None, touched: dict[str, SExp], adde
     if not touched:
         return {}
     uses = uses or sheet_uses.parts_of(path, root_sch)
-    if uses.refuse and not alone_asked:
+    if (uses.refuse or uses.failed) and not alone_asked:
         raise SheetAuthoringError("sheet_uses_unproven", f"{uses.unproven}; nothing was written")
     rows = []
     for uuid, node in touched.items():
