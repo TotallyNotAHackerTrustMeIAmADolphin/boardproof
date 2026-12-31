@@ -206,11 +206,37 @@ def via_hole_to_hole(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return (OUTSIDE, f"{len(close)} pair(s) of via holes closer than {limit:g} mm: {_named(close)}") if close else (OK, "")
 
 
+def via_types(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
+    """Blind, buried and micro vias: no profile records that the fab makes them, so any is not proven."""
+    layers = raw_geometry.board_copper_layers(root)
+    if not layers:
+        raise _Unread("the board's copper layers could not be read")
+    ends = {layers[0][0], layers[-1][0]}
+    found: dict[str, int] = {}
+    for via in _vias(root):
+        words = [w for w in _atoms(via) if w in ("blind", "micro", "buried")]
+        node = via.find("type")
+        words += _atoms(node) if node is not None else []
+        span = via.find("layers")
+        if words:
+            kind = words[0]
+        elif span is None or {str(v) for v in span.values} != ends:
+            kind = "not through the whole board"
+        else:
+            continue
+        found[kind] = found.get(kind, 0) + 1
+    if not found:
+        return OK, ""
+    counts = ", ".join(f"{n} {kind}" for kind, n in sorted(found.items()))
+    return NOT_PROVEN, f"vias that do not go through the whole board ({counts}): the profile records no process for them"
+
+
 CHECKS = {
     "board_size": board_size,
     "npth_drill": npth_drill,
     "pth_drill_max": pth_drill_max,
     "via_hole_to_hole": via_hole_to_hole,
+    "via_types": via_types,
 }
 
 

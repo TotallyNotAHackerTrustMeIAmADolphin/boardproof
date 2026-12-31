@@ -193,3 +193,13 @@ def test_via_holes_apart(tmp_path: Path, second: float, verdict: str) -> None:
     _via(pcb, 150.0 + second)
     found, got = _measured(pcb, "via_hole_to_hole")
     assert found == verdict, got["measured_findings"]
+
+
+@pytest.mark.parametrize("kind", [("blind",), ("micro",), ("buried",), ()])
+def test_a_via_that_does_not_go_through_the_board_is_not_proven(tmp_path: Path, kind: tuple) -> None:
+    pcb = _project(tmp_path)
+    _via(pcb, 150.0, *kind)
+    found, got = _measured(pcb, "via_types")
+    assert found == ("not_proven" if kind else "ok"), got["measured_findings"]
+    if kind:
+        assert kind[0] in got["measured_findings"][0]["detail"] and got["meets_fab_floor"] is not True
