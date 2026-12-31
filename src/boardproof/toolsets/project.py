@@ -130,11 +130,12 @@ def _project_create(
             written.append(pcb_path)
         except BaseException as failure:
             try:
-                if written and not sheet_authoring.put_back(originals, written, failure, copies=copies):
-                    raise  # an interrupt, and not every file is back: the copies stay
+                if written:
+                    sheet_authoring.put_back(originals, written, failure, copies=copies)
             except sheet_authoring.SheetAuthoringError as stuck:
                 return sheet_authoring.refusal(stuck)
-            write_layer.drop_copies(copies)
+            if isinstance(failure, Exception):  # after an interrupt the copies stay
+                write_layer.drop_copies(copies)
             if isinstance(failure, write_layer.WriteLayerError) and failure.code in (write_layer.CHANGED_CODE, "backup_failed"):
                 return {**write_layer.lock_refusal_result(failure), "written": False}
             raise

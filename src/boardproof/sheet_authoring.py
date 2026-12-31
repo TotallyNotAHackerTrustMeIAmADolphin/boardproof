@@ -110,8 +110,9 @@ def put_back(originals: dict[Path, bytes | None], written: list[Path], failure: 
     """After a failed write of several files: give each file of ``written`` what the call found there (``originals``, read
     under its path_lock before its first write; None: the call made the file, which is removed). Every file is tried; if one
     cannot be put back, ``restore_failed`` names them all, apart those another program changed after this call wrote them
-    (that change is kept), and where ``copies`` (``write_layer.keep_copies``) hold what was there. Else it returns True, and
-    the caller raises its own failure (issues 857, 866). False: not all are back and ``failure`` is an interrupt."""
+    (that change is kept), and where ``copies`` (``write_layer.keep_copies``) hold what was there. Else it returns, and the
+    caller raises its own failure (issues 857, 866). It returns True when the copies are no longer needed: all are back and
+    ``failure`` is no interrupt (an interrupt can follow a move that ``written`` does not name yet)."""
     name = name or (lambda file: file.name)
     stuck: list[Path] = []
     foreign: list[Path] = []
@@ -136,7 +137,7 @@ def put_back(originals: dict[Path, bytes | None], written: list[Path], failure: 
         raise SheetAuthoringError(
             "restore_failed", f"the write failed ({failure}) and {'; '.join(parts)}; every other written file is as it was",
             **details) from failure
-    return not (stuck or foreign)
+    return not (stuck or foreign) and isinstance(failure, Exception)
 
 
 def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:
