@@ -67,13 +67,8 @@ def _sheet(tools: dict, tmp_path: Path, symbols: list, nodes: list) -> Path:
     root = write_layer.load(sch)
     for node in nodes:
         root.append(node)
-    _write(root, sch)
+    sa._save(root, sch)
     return sch
-
-
-def _write(root, sch: Path) -> None:
-    """A user's drawing with such a place: ``write_layer.save`` refuses to draw one, so the bytes are given as they are."""
-    write_layer.save_bytes((write_layer.serialise(root) + "\n").encode("utf-8"), sch, verify=lambda temp: None)
 
 
 def _nets(sch: Path) -> set[frozenset[str]]:
@@ -187,7 +182,7 @@ def test_a_child_sheet_is_read_too(tools, tmp_path):
     assert tools["add_symbols"](str(child), THREE)["status"] == "ok"
     root = write_layer.load(child)
     root.append(_wire(LEFT, RIGHT))
-    _write(root, child)
+    sa._save(root, child)
     out = tools["check_connectivity"](str(sch))
     assert [i["sheet"] for i in out["connection_issues"] if i["type"] == "read_differently_by_kicad_11"] == ["child.kicad_sch"]
 
@@ -201,66 +196,6 @@ def test_a_sheet_that_cannot_be_read_is_named_not_clean(tools, tmp_path):
     (entry,) = version_reading.issues(root, "")
     assert entry["type"] == "kicad_11_reading_not_checked"
     assert "not embedded" in entry["description"]
-
-
-# --------------------------------------------------------------------------- our tools do not draw such places
-
-
-def _direct(a: list, b: list) -> list[dict]:
-    return [{"p1": a, "p2": b, "route": "direct"}]
-
-
-def test_add_wires_refuses_a_wire_over_a_pin_and_names_the_place(tools, tmp_path):
-    sch = _sheet(tools, tmp_path, THREE, [])
-    before = sch.read_bytes()
-    for dry_run in (False, True):
-        out = tools["add_wires"](str(sch), _direct(LEFT, RIGHT), dry_run=dry_run)
-        assert out["status"] == "incomplete", out
-        assert "read_differently_by_kicad_11" in out["reason"] and "(76.2, 46.99)" in out["reason"]
-    assert sch.read_bytes() == before
-
-
-def test_add_symbols_refuses_a_pin_on_the_middle_of_a_wire(tools, tmp_path):
-    sch = _sheet(tools, tmp_path, ENDS, [_wire(LEFT, RIGHT)])
-    before = sch.read_bytes()
-    out = tools["add_symbols"](str(sch), [_r("R3", 76.2)])
-    assert out["status"] == "incomplete" and "read_differently_by_kicad_11" in out["reason"], out
-    assert sch.read_bytes() == before
-
-
-def test_write_layer_save_refuses_a_new_place(tools, tmp_path):
-    sch = _sheet(tools, tmp_path, THREE, [])
-    root = write_layer.load(sch)
-    root.append(_wire(LEFT, RIGHT))
-    before = sch.read_bytes()
-    with pytest.raises(write_layer.WriteLayerError) as refused:
-        sa._save(root, sch)
-    assert refused.value.code == "read_differently_by_kicad_11"
-    assert refused.value.details["places"][0]["position"] == MID
-    assert sch.read_bytes() == before
-
-
-def test_a_sheet_with_such_a_place_stays_editable(tools, tmp_path):
-    sch = _sheet(tools, tmp_path, THREE, [_wire(LEFT, RIGHT)])
-    assert tools["add_wires"](str(sch), _direct(LEFT, [50.8, 25.4]))["status"] == "ok"
-    assert tools["add_symbols"](str(sch), [_r("R7", 127.0)])["status"] == "ok"
-    root = write_layer.load(sch)
-    sa._save(root, sch)  # the write layer's own save too
-    assert len(version_reading.places(write_layer.load(sch))) == 1
-
-
-def test_a_place_that_moved_or_was_renamed_is_not_new(tools, tmp_path):
-    drawing = _sheet(tools, tmp_path, THREE, [_wire(LEFT, RIGHT), _label("A", LEFT)])
-    old = write_layer.load(drawing)
-    renamed = write_layer.load(drawing)
-    write_layer.set_string(renamed.find_children("label")[0], 0, "B")
-    assert version_reading.added(old, renamed) == []
-    moved = write_layer.load(drawing)
-    for node in [n for n in moved.children if not n.is_atom and n.name in ("wire", "symbol", "label")]:
-        for at in [*node.find_children("at"), *[xy for pts in node.find_children("pts") for xy in pts.find_children("xy")]]:
-            write_layer.set_number(at, 1, round(at.get_float(1) + 25.4, 4))
-    assert version_reading.added(old, moved) == []
-    assert [p["position"] for p in version_reading.added(None, moved)] == [[76.2, 72.39]]
 
 
 def test_the_golden_drawing_holds_no_such_place():

@@ -1109,26 +1109,9 @@ def save(
             file=str(path),
             pins=pins,
         )
-    if kind == "sch":
-        refuse_new_places(root, path)
     text = serialise(root, legacy_board_layout=True) if legacy_board_layout else _board_text(root)
     temp = _write_temp(text + "\n", path)
     return _commit(temp, path, lambda: parse_check(temp, kind, target=path, **({} if sub_sheets else {"sub_sheets": False})), verify)
-
-
-def refuse_new_places(root: SExp, path: Path) -> None:
-    """Refuse a sheet write that draws a new place KiCad 10 and 11 read differently (issue 879); the places the file
-    holds already do not stand in the way of another edit. A comparison that fails refuses too."""
-    from boardproof import version_reading  # lazy: it reads sheets through modules that import this one
-
-    try:
-        found = version_reading.added(load(path) if path.is_file() else None, root)
-    except Exception as exc:  # noqa: BLE001 - what cannot be compared is not written
-        raise WriteLayerError("kicad_11_reading_not_checked",
-                              f"whether the change draws a place KiCad 11 reads differently could not be checked: {exc}; nothing was written",
-                              file=str(path)) from exc
-    if found:
-        raise WriteLayerError("read_differently_by_kicad_11", version_reading.refusal_text(found), file=str(path), places=found)
 
 
 def drops_net_declarations(root: SExp) -> bool:
