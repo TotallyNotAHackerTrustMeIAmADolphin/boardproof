@@ -40,7 +40,7 @@ from typing import Any, Callable
 from kicad_tools.library import generators as kt_generators
 from kicad_tools.library.footprint import Footprint
 
-from boardproof import outside_changes, write_layer
+from boardproof import write_layer
 
 # package_type -> underlying kicad_tools generator function. Each function's
 # real keyword-argument shape varies (chip takes a size string; soic/qfp/qfn
@@ -104,17 +104,25 @@ def generate_footprint(package_type: str, output_path: str | Path, **kwargs: Any
         return write_layer.lock_refusal_result(exc)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    copies: dict[Path, Path] = {}
     try:
         footprint = generator(**kwargs)
-        with outside_changes.running(output_path):
-            footprint.save(output_path)
+        with write_layer.path_lock([output_path]):
+            originals, copies = write_layer.keep_copies([output_path])
+            write_layer.put_in_place(output_path, lambda temp: footprint.save(temp), expect=originals[output_path])
     except Exception as exc:  # noqa: BLE001 -- report, don't crash the tool call
+        write_layer.drop_copies(copies)  # the move is the last step: the file was not written
+        if (refused := write_layer.as_lock_refusal(exc)) is not None:
+            return refused
         return {"status": "incomplete", "reason": str(exc)}
 
-    return {
+    result = {
         "status": "ok",
         "package_type": package_type,
         "footprint_name": footprint.name,
         "path": str(output_path.resolve()),
         "pad_count": len(footprint.pads),
     }
+    if copies:
+        result["replaced"] = write_layer.replaced_note(copies)
+    return result

@@ -623,14 +623,14 @@ def test_a_failing_parent_save_puts_the_child_back_byte_for_byte(root, tools, mo
             raise OSError("disk full")
         return real(node, path, *a, **k)
 
-    real_bytes = write_layer.save_bytes
+    real_restore = write_layer.restore
 
-    def save_bytes(data, path, **k):
+    def restore(data, path):
         seen.append(Path(path).name)
-        return real_bytes(data, path, **k)
+        return real_restore(data, path)
 
     monkeypatch.setattr(write_layer, "save", save)
-    monkeypatch.setattr(write_layer, "save_bytes", save_bytes)
+    monkeypatch.setattr(write_layer, "restore", restore)
     with pytest.raises(OSError, match="disk full"):
         tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
     monkeypatch.undo()

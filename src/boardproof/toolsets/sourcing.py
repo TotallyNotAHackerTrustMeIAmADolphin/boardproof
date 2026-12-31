@@ -1043,7 +1043,9 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Retrieve a ready KiCad symbol/footprint/3D model for an LCSC-numbered part via easyeda2kicad. "
             "Prefer resolve_jlcpcb_assets first for JLCPCB Basic/Preferred parts -- no network round-trip needed when a local asset already covers the part. "
-            "If the easyeda2kicad package is missing from the server's Python environment the result is status incomplete with the install command, and nothing is fetched. " + write_layer.LOCK_SENTENCE
+            "If the easyeda2kicad package is missing from the server's Python environment the result is status incomplete with the install command, and nothing is fetched. "
+            "Existing files of the part are written over only if they did not change while the fetch ran (else file_changed_meanwhile, nothing written); "
+            "`replaced` in the answer names them and the copies kept of them; the copies stay until the user deletes them. " + write_layer.LOCK_SENTENCE
         ),
         annotations={
             "readOnlyHint": False,  # writes assets to output_dir
@@ -1063,7 +1065,8 @@ def build(mcp: MCPServer) -> list[str]:
             "package_type. Every generator parameter goes inside params. A name inside params that is unknown, "
             "that the package_type does not take, or that the generator would ignore next to another, is "
             "refused by name and nothing is written; an argument outside params other than package_type and "
-            "output_path is refused by name too, with nothing written." + " " + write_layer.LOCK_SENTENCE)
+            "output_path is refused by name too, with nothing written. A file already at output_path is written over; "
+            "`replaced` in the answer names it and the copy kept of it; the copy stays until the user deletes it." + " " + write_layer.LOCK_SENTENCE)
         ),
         annotations={
             "readOnlyHint": False,  # writes output_path
