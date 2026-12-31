@@ -13,9 +13,8 @@ result be misread as a full DRC pass:
   wrong; they are not the acceptance gate. Only ``verify_board`` decides
   whether a board passes.
 - ``pcb_check_placement``/``pcb_check_collisions``/
-  ``pcb_validate_proposed_placements`` — ``kicad_tools``' fast, pure-Python
-  placement-geometry checker (pad clearance, courtyard, edge, hole-to-hole,
-  silkscreen-over-pad, off-board). Useful as a quick check right after
+  ``pcb_validate_proposed_placements`` — a fast placement-geometry check on the
+  project's own readers (``placement_conflicts``, ``placement_edge``). Useful as a quick check right after
   moving/placing footprints, NOT a substitute for `pcb_run_drc`.
 
 Every tool here follows the "evidence-gated verdicts" principle: a check
@@ -821,6 +820,20 @@ def build(mcp: MCPServer) -> list[str]:
         """Check footprint placement geometry only (pad clearance, courtyard
         overlap, edge clearance, hole-to-hole) — NOT a full DRC.
 
+        Compared between footprints, from the file's own shapes: pads with
+        their turn and custom outline against pads of another net (and against
+        holes without copper); courtyard outlines, front against front and back
+        against back; a drilled hole inside another footprint's courtyard on
+        either side (`courtyard_overlap`); drill holes against each other. A
+        footprint without courtyard artwork, which KiCad's courtyard rules skip,
+        counts as the box of its pads on its side, grown by the courtyard margin.
+        Not compared: tracks, vias, zones, board-level drawings. What cannot be
+        read or is not proven (an open courtyard, a pad outline known only as a
+        box, footprint copper drawings or text that could reach a pad) is listed
+        in `not_read`: `status` is then `incomplete` and `passed` never true.
+        `kicad_ignores` names the DRC checks of these kinds that the project
+        sets to ignore, so `pcb_run_drc` does not report them.
+
         Narrower and faster than `pcb_run_drc`: useful as a quick check
         immediately after moving/placing footprints, before routing exists
         to check. Does not catch routing, connectivity, or manufacturing
@@ -841,6 +854,9 @@ def build(mcp: MCPServer) -> list[str]:
         "no limit". The board's own value comes from the board setup, the
         Default net class and `.kicad_dru` rules without a condition or
         layer; a conditioned custom rule never sets the board-wide limit.
+
+        The edge connector rule guesses from the reference letter: its rows are
+        in `hints`, not in `violations`, and change neither `passed` nor a count.
 
         The edge rules (edge_clearance, off_board, edge_connector_placement)
         are judged against the board's area read from Edge.Cuts (arcs,
@@ -868,8 +884,8 @@ def build(mcp: MCPServer) -> list[str]:
         it to footprints), and
         whose constraint type can change that kind (pad_clearance: clearance,
         hole_clearance; courtyard_overlap: courtyard_clearance; edge_clearance:
-        edge_clearance; hole_to_hole: hole_to_hole; silkscreen_pad:
-        silk_clearance; other kinds: any type) is not counted as a violation: it is
+        edge_clearance; hole_to_hole: hole_to_hole; other kinds: any type)
+        is not counted as a violation: it is
         counted in `rule_dependent_count` and listed in `rule_dependent`
         with the rule names in `may_be_overridden_by`. `passed`, `clearance_count`,
         `courtyard_count`, `edge_clearance_count` and `hole_to_hole_count`
@@ -1027,8 +1043,9 @@ def build(mcp: MCPServer) -> list[str]:
         geometry checker, NOT `pcb_run_drc`'s full DRC, and never a statement
         that the board passes: only `verify_board` says that) scoped to
         component-vs-component collision types (courtyard overlap, pad
-        clearance, edge clearance, hole-to-hole, silkscreen-over-pad,
-        off-board) — the direct answer to "did I just place two footprints
+        clearance, edge clearance, hole-to-hole, off-board; read and compared
+        as `pcb_check_placement` says, `not_read` and `kicad_ignores`
+        included; silk over a pad is in `silk_over_pads`) — the direct answer to "did I just place two footprints
         on top of each other," returned as data (component pair, actual
         vs. required distance) instead of requiring image inspection.
 
@@ -1058,12 +1075,25 @@ def build(mcp: MCPServer) -> list[str]:
         it to footprints), and
         whose constraint type can change that kind (pad_clearance: clearance,
         hole_clearance; courtyard_overlap: courtyard_clearance; edge_clearance:
-        edge_clearance; hole_to_hole: hole_to_hole; silkscreen_pad:
-        silk_clearance; other kinds: any type) is not counted as a collision: it is
+        edge_clearance; hole_to_hole: hole_to_hole; other kinds: any type)
+        is not counted as a collision: it is
         counted in `rule_dependent_count` and listed in `rule_dependent`
         with the rule names in `may_be_overridden_by`.
 
-        The rows of `silk_overlaps`, `silk_edge` and `copper_edge` carry `which` too.
+        The rows of `silk_overlaps`, `silk_edge`, `silk_over_pads` and
+        `copper_edge` carry `which` too.
+
+        `silk_over_pads` is a pre-check of footprint silk against the solder
+        mask openings of footprint pads (KiCad's `silk_over_copper`) at the
+        same clearance, not counted in `collision_count`. `findings` are silk
+        shapes on a pad of known outline. `possible` are pairs that are not
+        proven (status `partial`): a silk text is known only as a box larger
+        than its glyphs, so a pad the box reaches may or may not be covered.
+        Vias, drawings on mask layers and board-level silk are not measured.
+
+        Where a part (`silk_overlaps`, `silk_edge`, `silk_over_pads`,
+        `copper_edge`) is not `complete`, the answer's `status` is
+        `incomplete` and `reason` names it.
 
         `silk_overlaps` is a pre-check of silk against silk between two
         different footprints (KiCad's `silk_overlap`), read from the raw
@@ -1203,7 +1233,9 @@ def build(mcp: MCPServer) -> list[str]:
         may change is counted in `rule_dependent_count`, not in
         `collision_count`, and listed in `rule_dependent` with the rule names
         in `may_be_overridden_by`, as in `pcb_check_placement`. `is_valid`
-        still counts every collision, rule-dependent ones included. Edge
+        still counts every collision, rule-dependent ones included. What is
+        compared, `not_read`, `kicad_ignores` and `hints` (the edge connector
+        rule, which does not change `is_valid`) are as in `pcb_check_placement`. Edge
         clearance and hole-to-hole are the board's own too, and the edge rules
         are judged as in `pcb_check_placement`: where the board has no area to
         judge them against, `status` is `incomplete` with `reason` and

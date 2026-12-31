@@ -22,11 +22,13 @@ from kicad_tools.placement.conflict import Conflict, ConflictSeverity, ConflictT
 from boardproof import courtyard_area, placement_anchor, raw_geometry, silk_overlap
 from boardproof.copper_edge import _core
 from boardproof.copper_path_check import node_layer
-from boardproof.reference_text_placement import _mask_margin
+from boardproof.reference_text_placement import _field, _mask_margin, _text_box
 
 SIDES = ("front", "back")
 _COURTYARD = placement_anchor._COURTYARD
-_DEPTH = placement_anchor._OUTLINE_DEPTH_MM
+# KiCad deflates each courtyard by 0.005 mm before it collides two. One is eroded by less than the sum: parts abutting within
+# 0.005 mm (common on the demo boards, silent in KiCad) stay clean, and nothing KiCad reports (over 0.01 mm) is missed.
+_DEPTH = 0.0075
 _SAG = placement_anchor._OUTLINE_SAG_MM
 _EPS = 1e-6
 _SILK_SIDE = {"F.SilkS": ("F.Mask", "F.Cu"), "B.SilkS": ("B.Mask", "B.Cu")}
@@ -365,9 +367,25 @@ def conflicts(feet: list[Foot], rules: DesignRules, courtyard_gap: float, hole_c
     return found, unread + _copper_drawings(feet, rules.min_pad_clearance)
 
 
+def _tight(fp: Any, shape: dict) -> dict:
+    """``shape`` of a footprint text with the box of ``reference_text_placement`` (stroke-font advances) where it has one."""
+    ref = raw_geometry.reference_of(fp)
+    for node in fp.children:
+        if node.is_atom or node.name not in ("property", "fp_text") or raw_geometry.direct_uuid(node) != shape["uuid"]:
+            continue
+        x, y, angle = raw_geometry.at_of(fp, f"footprint {ref or '?'}")
+        corners, turn, half = _text_box(node, ref, _field(fp, "Value"))
+        tx, ty = raw_geometry.at_of(node, f"text of {ref or '?'}")[:2]
+        anchor = raw_geometry.place((x, y), angle, (tx, ty))
+        return {**shape, "pts": [raw_geometry.place(anchor, turn, p) for p in corners], "half": half}
+    return shape
+
+
 def silk_over_pads(root: Any, clearance_mm: float) -> dict:
-    """Footprint silk that covers a solder-mask opening of a pad, or comes closer than ``clearance_mm``; ``status`` as in
-    ``silk_overlap.find_overlaps``."""
+    """Footprint silk that covers a solder-mask opening of a pad, or comes closer than ``clearance_mm``. ``findings`` are
+    silk shapes on pads with a known outline; ``possible`` are pairs not proven, because a text is known only as a box
+    larger than its glyphs or a pad outline only as a box. ``status`` is complete, partial (``possible`` or
+    ``not_checked`` hold something) or incomplete."""
     try:
         shapes, not_checked = silk_overlap._read(root)
         setup = root.find_child("setup")
@@ -388,30 +406,37 @@ def silk_over_pads(root: Any, clearance_mm: float) -> dict:
                         if pad.stack_mode != "normal" and side == "B.SilkS":
                             entry = pad._entry("B.Cu", f"pad {pad.number or '?'}")
                         margin = _mask_margin(setup, fp, node)
-                        openings += [(side, index, ref, pad.number, piece, margin)
-                                     for piece in _pieces(raw_geometry.pad_drawing(pad, entry, ref).hold)]
+                        drawn = raw_geometry.pad_drawing(pad, entry, ref)
+                        openings += [(side, index, ref, pad.number, piece, margin, drawn.exact) for piece in _pieces(drawn.hold)]
                 except raw_geometry.RawGeometryError as exc:
                     not_checked.append({"footprint": ref, "kind": "pad", "layer": None, "reason": str(exc)})
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
-        return {"status": "incomplete", "reason": f"silk or pads could not be read: {exc}", "findings": [], "not_checked": []}
+        return {"status": "incomplete", "reason": f"silk or pads could not be read: {exc}", "findings": [], "possible": [],
+                "not_checked": []}
     findings: dict[tuple, dict] = {}
     if openings and shapes:
         tree = shapely.STRtree([shapely.box(*_bounds([o[4]])) for o in openings])
         for shape in shapes:
+            if shape["text"]:  # the box of silk_overlap covers every reading of a text, far more than its glyphs
+                shape = _tight(footprints[shape["fp_index"]], shape)
             geom = silk_overlap._silk_geometry(shape)
             reach = shape["half"] + clearance_mm + max(o[5] for o in openings)
             x0, y0, x1, y1 = geom.bounds
             for k in sorted(tree.query(shapely.box(x0 - reach, y0 - reach, x1 + reach, y1 + reach)).tolist()):
-                side, _index, ref, number, (core, radius), margin = openings[k]
+                side, _index, ref, number, (core, radius), margin, exact = openings[k]
                 if side != shape["layer"]:
                     continue
                 gap = geom.distance(core) - shape["half"] - radius - margin
                 if gap + shape["tol"] >= clearance_mm - _EPS:
                     continue
-                findings.setdefault((shape["uuid"], shape["fp_index"], k), {
+                proven = exact and not shape["text"]
+                findings.setdefault((shape["uuid"], shape["fp_index"], openings[k][1], number, proven), {
                     "footprint": shape["footprint"], "layer": side, "item": shape["uuid"], "pad_footprint": ref,
-                    "pad": number, "gap_mm": round(gap, 6), "over_approximated": shape["text"],
+                    "pad": number, "gap_mm": round(gap, 6), "over_approximated": not proven,
                     **({"which": shape["which"]} if shape["which"] else {})})
     listed = sorted(findings.values(), key=lambda f: (f["pad_footprint"], f["pad"], f["footprint"], str(f["item"])))
-    return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
-            "finding_count": len(listed), "findings": listed, "not_checked": not_checked}
+    sure = [f for f in listed if not f["over_approximated"]]
+    possible = [f for f in listed if f["over_approximated"]]
+    return {"status": "partial" if not_checked or possible else "complete", "clearance_mm": clearance_mm,
+            "finding_count": len(sure), "findings": sure, "possible_count": len(possible), "possible": possible,
+            "not_checked": not_checked}

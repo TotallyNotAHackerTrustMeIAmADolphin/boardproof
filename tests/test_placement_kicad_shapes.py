@@ -1,5 +1,5 @@
 """Issue 893: the placement checks read outlines, pads and board sides as KiCad does, and do not answer clean about
-what they cannot read. One board per fault; ``tests/test_placement_demo_oracle.py`` has KiCad's own answer."""
+what they cannot read. One board per fault; ``test_kicad_says_the_same`` holds KiCad's own answer."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import write_layer
+from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import verification
 from tests.two_sided_board import board, courtyard, fp, pth, smd
 
 TOOLS = ("pcb_check_placement", "pcb_check_collisions")
+RULES = {"courtyards_overlap": "courtyard_overlap", "pth_inside_courtyard": "courtyard_overlap",
+         "clearance": "pad_clearance", "shorting_items": "pad_clearance"}
 
 
 def _tool(name: str):
@@ -159,3 +161,26 @@ def test_a_rule_the_project_ignores_is_named(tmp_path):
     }, Path(path).with_suffix(".kicad_pro"))
     for tool in TOOLS:
         assert _tool(tool)(path)["kicad_ignores"] == ["courtyards_overlap"]
+
+
+@pytest.mark.parametrize("name", [*FOUND, *CLEAN])
+def test_kicad_says_the_same(tmp_path, name):
+    footprints = (FOUND.get(name) or (CLEAN[name],))[0]
+    path = board(tmp_path / "b.kicad_pcb", *footprints)
+    write_layer.save_project({
+        "board": {"design_settings": {"rule_severities": dict.fromkeys(RULES, "error")}},
+        "net_settings": {"meta": {"version": 4}, "classes": [{"name": "Default", "clearance": 0.2}]},
+    }, Path(path).with_suffix(".kicad_pro"))
+    kicad_cli.ensure_kicad_cli_on_path()
+    kicad = {RULES[v["type"]] for v in kicad_cli.run_drc(path)["violations"] if v["type"] in RULES}
+    # a footprint without courtyard artwork is compared as its pad box, which KiCad's courtyard rules skip
+    rows = _tool("pcb_check_placement")(path)["violations"]
+    assert {r["type"] for r in rows if "no courtyard artwork" not in r["description"]} == kicad
+
+
+def test_a_justified_text_over_a_pad_is_possible_not_proven(tmp_path):
+    text = ('(fp_text user "X" (at 0 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)) (justify left)))')
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, text), fp("B", "F", 31, 30, _pad(0, 0, 1, 1)))
+    out = _tool("pcb_check_collisions")(path)["silk_over_pads"]
+    assert out["status"] == "partial" and ("A", "B") in {(f["footprint"], f["pad_footprint"]) for f in out["possible"]}
+    assert ("A", "B") not in {(f["footprint"], f["pad_footprint"]) for f in out["findings"]}
