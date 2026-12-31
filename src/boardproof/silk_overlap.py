@@ -242,12 +242,12 @@ def _candidate_pairs(shapes: list[dict], clearance_mm: float) -> list[tuple[int,
     return sorted(pairs)
 
 
-def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
+def find_overlaps(pcb_path: str | Path, clearance_mm: float, *, root: Any = None) -> dict:
     """Every pair of silk shapes of two different footprints on one silk layer whose stroked gap is
     below ``clearance_mm`` (or that lie inside the other's filled area). ``status`` is complete,
     partial (something on silk was not measured: see ``not_checked``) or incomplete (no result)."""
     try:
-        shapes, not_checked = _read(write_layer.load(pcb_path))
+        shapes, not_checked = _read(write_layer.load(pcb_path) if root is None else root)
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"silk could not be read: {exc}", "overlaps": [], "not_checked": []}
     overlaps = []
@@ -320,14 +320,14 @@ def _silk_geometry(shape: dict) -> Any:
     return LineString(pts + pts[:1] if shape["closed"] else pts)
 
 
-def find_edge_clearance(pcb_path: str | Path, clearance_mm: float) -> dict:
+def find_edge_clearance(pcb_path: str | Path, clearance_mm: float, *, root: Any = None) -> dict:
     """Every footprint silk shape that crosses Edge.Cuts or whose stroke lies closer than ``clearance_mm``
     to it (KiCad's ``silk_edge_clearance``; issue 416), one finding per item. ``position_mm`` is the silk
     point nearest the edge, placed from the raw ``(at ...)`` tokens. ``status``: complete, partial (silk
     not measured, see ``not_checked``) or incomplete (no result: the board or an Edge.Cuts shape could not
     be read). Like ``find_overlaps``, board-level silk is listed in ``not_checked``, not measured."""
     try:
-        root = write_layer.load(pcb_path)
+        root = write_layer.load(pcb_path) if root is None else root
         shapes, not_checked = _read(root)
         outline = raw_geometry.read_board_outline(root)
         if outline.problems:

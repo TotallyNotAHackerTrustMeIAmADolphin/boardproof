@@ -7,6 +7,7 @@ Boards: the ``simple_led`` fixture plus nodes added through the write layer, far
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -559,3 +560,19 @@ def test_a_missing_or_unreadable_board_is_an_error(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(write_layer, "load", refuse)
     out = bt.report_board_tidiness(pcb)
     assert out["status"] == "error" and "not a board" in out["reason"]
+
+
+def test_the_checks_share_one_read_of_the_board_and_do_not_change_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # issue 877: the tree is handed on as an argument; a check that changed it would change the next one's answer
+    pcb = tmp_path / "board" / "simple_led.kicad_pcb"
+    shutil.copytree(Path(__file__).parent / "fixtures", pcb.parent, ignore=lambda _d, names: [n for n in names if not n.startswith("simple_led")])
+    reads = []
+    real = write_layer.load
+    monkeypatch.setattr(write_layer, "load", lambda p: reads.append(real(p)) or reads[-1])
+    checks = [c for c in bt.CHECKS if c != "free_ends"]  # free_ends is KiCad's own DRC
+    together = bt.report_board_tidiness(pcb, checks=checks, detail=True)
+    assert len(reads) == 1
+    assert reads[0].to_string() == real(pcb).to_string()
+    monkeypatch.undo()
+    for check in checks:
+        assert bt.report_board_tidiness(pcb, checks=[check], detail=True)["checks"][check] == together["checks"][check]
