@@ -211,7 +211,7 @@ def test_a_finding_names_the_namesakes(tmp_path: Path, tools: dict, name: str, l
 
 def test_pairs_of_namesakes_are_groups_of_their_own(tmp_path: Path, tools: dict) -> None:
     path = board(tmp_path / "b.kicad_pcb", _pads("R1", 130), _pads("Q1", 132), _pads("R1", 160), _pads("Q1", 162))
-    groups = [g for g in tools["pcb_check_collisions"](path)["groups"] if g["type"] == "courtyard_overlap"]
+    groups = [g for g in tools["pcb_check_collisions"](path, detail=True)["groups"] if g["type"] == "courtyard_overlap"]
     assert [(g["components"], g["count"], [(w["reference"], w["copy"]) for w in g["which"]]) for g in groups] == [
         (["Q1", "R1"], 1, [("Q1", 1), ("R1", 1)]), (["Q1", "R1"], 1, [("Q1", 2), ("R1", 2)])], groups
 
@@ -229,7 +229,7 @@ def _silk(ref: str, x: float) -> str:
 def test_silk_and_copper_findings_name_the_namesake(tmp_path: Path, tools: dict) -> None:
     path = board(tmp_path / "b.kicad_pcb", _silk("R1", 160), _silk("R1", 162), _silk("R1", placement_anchor.outline_rect(
         write_layer.load(Path(board(tmp_path / "o.kicad_pcb"))))[0].box[0]))
-    out = tools["pcb_check_collisions"](path)
+    out = tools["pcb_check_collisions"](path, detail=True)
     lines = [o for o in out["silk_overlaps"]["overlaps"] if not o["over_approximated"]]
     assert [[w["copy"] for w in o["which"]] for o in lines] == [[1, 2]], out["silk_overlaps"]
     assert {f["which"][0]["copy"] for f in out["silk_edge"]["findings"]} == {3}, out["silk_edge"]

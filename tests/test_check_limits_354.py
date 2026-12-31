@@ -4,6 +4,7 @@ board setup, never from a conditioned custom rule; findings are grouped and the 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
@@ -18,6 +19,11 @@ BIG_CONDITIONED = (
     '(rule "SELV"\n\t(condition "A.NetClass == \'Mains\'")\n\t(constraint courtyard_clearance (min 8mm)))\n'
     '(rule "Edge"\n\t(condition "A.NetClass == \'Mains\'")\n\t(constraint edge_clearance (min 5mm)))\n'
 )
+
+
+def _whole(out: dict) -> dict:
+    """The complete answer: ``out`` itself, or the file a short one names (issue 868)."""
+    return json.loads(Path(out["full_lists"]["path"]).read_text("utf-8")) if "full_lists" in out else out
 
 
 @pytest.fixture
@@ -79,13 +85,10 @@ async def test_many_findings_stay_bounded_and_detail_lists_all(mcp, kicad_demo, 
     out = await _call(mcp, tool, pcb_path=str(pcb), **big)
     total = out["collision_count" if items == "collisions" else "violation_count"]
     assert total > verification.FINDINGS_CAP
-    assert len(out[items]) == verification.FINDINGS_CAP
-    assert out["truncated"] is True
-    assert len(out["groups"]) <= verification.FINDINGS_CAP
+    assert sum(row["count"] for row in out["finding_kinds"] if row["list"] == items) == total  # issue 868
     assert sum(out["counts_by_kind"].values()) == total
-    assert list(out).index("counts_by_kind") < list(out).index("groups") < list(out).index(items)
-    assert len(json.dumps(out)) < 60_000
-    full = await _call(mcp, tool, pcb_path=str(pcb), detail=True, **big)
+    assert len(json.dumps(out)) < 10_000
+    full = _whole(await _call(mcp, tool, pcb_path=str(pcb), detail=True, **big))
     assert len(full[items]) == total and full["truncated"] is False
 
 
@@ -125,7 +128,7 @@ async def test_every_resolved_limit_reaches_the_checker(mcp, kicad_demo, monkeyp
 @pytest.mark.asyncio
 async def test_left_out_rules_are_named(mcp, kicad_demo) -> None:
     pcb = _demo_with_big_rules(kicad_demo)
-    out = await _call(mcp, "pcb_check_collisions", pcb_path=str(pcb))
+    out = _whole(await _call(mcp, "pcb_check_collisions", pcb_path=str(pcb)))
     names = {(e["source"], e["name"], e["kind"], e["value_mm"]) for e in out["not_applied"]}
     assert ("board_custom_rule", "Mains", "clearance", 3.0) in names
     assert ("board_custom_rule", "SELV", "courtyard_clearance", 8.0) in names

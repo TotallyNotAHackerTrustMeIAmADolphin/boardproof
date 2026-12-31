@@ -25,6 +25,7 @@ from shapely.geometry import Point
 from boardproof import edge_loops, raw_geometry, write_layer
 from boardproof import verify_board as gate
 
+from .compare import heavier_than_named
 from . import eurocircuits_drawings, eurocircuits_narrow as geometry
 from .eurocircuits import COPPER_OZ, DRILL, DRILL_MAX_THICKNESS_MM, EUROCIRCUITS_PROFILE, PATTERN, SLOT_MIN_WIDTH_MM
 
@@ -470,7 +471,7 @@ def _stackup(board: _Board, setup: Any, copper: str) -> float:
             value = raw_geometry.num(_words(c)[0] if _words(c) else None, "stackup thickness")
             total += value
             is_copper = _words(layer)[:1] in (["F.Cu"], ["B.Cu"]) or (kind is not None and _words(kind) == ["copper"])
-            if is_copper and value > float(copper[:-2]) / 1000 + EPS:
+            if is_copper and heavier_than_named(value, COPPER_OZ[copper]):
                 board.unread.append(f"stackup: {value:g} mm copper is thicker than the asked {copper}")
     return total
 

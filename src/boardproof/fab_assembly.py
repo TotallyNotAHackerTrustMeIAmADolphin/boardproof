@@ -222,6 +222,7 @@ def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], lis
             "exclude_from_pos_files (board)" if "exclude_from_pos_files" in attributes
             else "dnp (board)" if "dnp" in attributes
             else "dnp (schematic)" if reference in schematic_dnp
+            else "drawing only: no reference and no pad" if not reference and not _children(node, "pad")
             else ""
         )
         if reason:

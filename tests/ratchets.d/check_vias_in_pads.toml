@@ -1,5 +1,7 @@
 [read_only_tool_writes.check_vias_in_pads]
-reason = "Issue 467: copies the board and its .kicad_pro into a TemporaryDirectory (gerber_openings.read_openings) and lets kicad-cli plot the mask and paste layers there, because the plot leaves a .kicad_prl beside the board; the project folder is only read."
+reason = "Issue 467: copies the board and its .kicad_pro into a TemporaryDirectory (gerber_openings.read_openings) and lets kicad-cli plot the mask and paste layers there, because the plot leaves a .kicad_prl beside the board; the project folder is only read. Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
 reaches = [
     "gerber_openings.py | read_openings | shutil.copyfile",
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
 ]

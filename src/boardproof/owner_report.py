@@ -103,10 +103,12 @@ def side(item: str, reason: str, state: str) -> str | None:
 
 
 # The sentences of tell_the_owner that stand against no order; every other kind, and a sentence without one, stands.
-_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within"})
+_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within",
+                             "fab_web"})
 _UNKNOWN_SENTENCES = frozenset({"guarded", "not_certified_unpinned", "parity_not_compared", "lowered_unread", "width_unchecked",
                                 "loosening_unknown", "own_missing", "own_unread", "own_gaps", "fab_unchecked",
-                                "fab_unproven", "edge_unmeasured", "no_part_check"})
+                                "fab_unproven", "edge_unmeasured", "no_part_check",
+                                "fab_not_measured", "fab_unpublished"})
 
 
 def gate_standing(item: dict, verdict: Any) -> tuple[bool, list]:
@@ -383,13 +385,19 @@ def gate_entries(result: dict) -> list[str]:
     return out
 
 
-def _fab_name(manufacturer: str, assumed: bool) -> str:
-    return f"{manufacturer.upper()} (assumed, with 1 oz copper; another fab may differ)" if assumed else manufacturer.upper()
+def _fab_name(manufacturer: str, assumed: bool, copper: float | None = None) -> str:
+    weight = "" if copper is None else f", with {copper:g} oz copper"
+    return f"{manufacturer.upper()} (assumed{weight}; another fab may differ)" if assumed else manufacturer.upper()
 
 
 def _rule_name(key: str) -> str:
     """A profile rule's key as words: "annular_ring_mm" is the annular ring."""
     return key.removesuffix("_mm").replace("_", " ")
+
+
+CHECK_WORDS = {"board_size": "the board size", "npth_drill": "the holes without copper", "pth_drill_max": "the largest holes",
+                "via_hole_to_hole": "the distance between via holes", "via_types": "the via kinds",
+                "mask_dam": "the strips of solder mask between openings"}
 
 
 def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float | None, config: str | None,
@@ -413,6 +421,19 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
         elif row["verdict"] in ("board_rule_unspecified", "board_rule_ambiguous"):
             unknown.append(_rule_name(rule))
     out = []
+    for found in compared.get("measured_findings") or []:
+        what = CHECK_WORDS.get(found["check"], found["check"])
+        if found["verdict"] == "outside_fab_limits" and found["check"] == "mask_dam":
+            out.append(Said(f"Thinner than {fab} states, {what}: {found['detail']}. A fab usually leaves such a strip out, so "
+                            "solder may run between the two openings.", kind="fab_web"))
+        elif found["verdict"] == "outside_fab_limits":
+            out.append(Said(f"Beyond the limits of {fab}, {what}: {found['detail']}.", kind="fab_outside"))
+        else:
+            out.append(Said(f"Not proven to be within the limits of {fab}, {what}: {found['detail']}.", kind="fab_not_measured"))
+    unpublished = [CHECK_WORDS.get(c, c) for c, v in (compared.get("measured_limits") or {}).items() if v == "not_published_by_fab"]
+    if unpublished:
+        out.append(Said(f"Not checked, as {fab} publishes no figure in this profile: {_listed(unpublished, MAX_NAMES)}.",
+                        kind="fab_unpublished"))
     if looser:
         out.append(Said(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES)}; KiCad accepts copper that the fab cannot make or does not guarantee.",
@@ -488,6 +509,7 @@ def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *,
     try:
         root = write_layer.load(pcb) if board is None else board
         layers, copper, config = choice(root)
+        fab = _fab_name(manufacturer, assumed, copper)
     except Exception as exc:  # noqa: BLE001 - said, never silently left out
         return [Said(f"Neither the rules against the limits of {fab} nor the copper near the board edge could be "
                      f"checked ({type(exc).__name__}).", kind="fab_unchecked")]
@@ -508,7 +530,11 @@ def fab_entries(pcb: Path, manufacturer: str, choice: Callable[[Any], tuple], *,
 
 
 def own_layers(root: Any) -> tuple:
-    return len(raw_geometry.board_copper_layers(root)), 1.0, None
+    """The board's own layer count and stated copper weight, for the assumed fab."""
+    from boardproof.manufacturing_profiles.compare import copper_weight
+
+    layers = len(raw_geometry.board_copper_layers(root))
+    return layers, copper_weight(root, FAB, layers, None, None)[0], None
 
 
 def _bounded(text: str) -> str:
@@ -555,6 +581,7 @@ _ITEMS: dict[str, tuple[str, str]] = {
     "bom_fields": ("Parts list", "a wrong or missing part number means a wrong part or none is fitted"),
     "silkscreen_minimums": ("Silkscreen texts", "such a print may not be readable"),
     "decoupling_distance": ("Decoupling capacitors", "a capacitor far from its part, or not measured, may filter badly"),
+    "fab_limits": ("Manufacturer limits", "the fab may not be able to make the board as drawn"),
     "copper_to_edge": ("Copper to board edge", "copper at the edge may be exposed or damaged"),
     "revision_marking": ("Revision marking", "one revision of the board may be taken for another"),
     "order_files": ("Order files", "they are what the fab would build"),
@@ -674,8 +701,12 @@ def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str
         covered = fab and name == "copper_to_edge" and (
             (where == STANDS and any(getattr(e, "kind", None) in ("edge_on", "edge_close") for e in entries))
             or (where == SMALL and any(getattr(e, "kind", None) == "looser" and "edge clearance" in e for e in entries)))
+        # each measured limit has its own sentence with the fab's limits
+        measured = fab and name == "fab_limits" and any(
+            getattr(e, "kind", None) in {STANDS: ("fab_outside",), SMALL: ("fab_web",)}.get(where, ("fab_not_measured", "fab_unpublished"))
+            for e in entries)
         for found, did_not_run in (([r for r in reasons if r not in unrun], False), (unrun, True)):
-            if not found or (covered and not did_not_run):
+            if not found or measured or (covered and not did_not_run):
                 continue
             said = _listed_reasons(found)
             # what a finding means is said once, with what stands against the order
