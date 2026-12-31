@@ -85,3 +85,19 @@ def test_the_import_outline_box_includes_a_footprints_edge(kicad_demo):
     box, problems = si._staging_outline(read_board_view(board))
     assert problems == []
     assert box[1] == pytest.approx(66.561, abs=0.001)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_a_proposal_names_what_keeps_the_outline_box_unproven(kicad_demo, declared):
+    project = kicad_demo(PIC[0])
+    root = write_layer.load(project / PIC[1])
+    root.children.append(write_layer.parse_string('(gr_text "note" (at 1 1) (layer "Edge.Cuts"))'))
+    write_layer.save(root, project / PIC[1])
+    out = si.propose_schematic_import(project / PIC[1], output_dir=project.parent / "out",
+                                      staging_origin=(500.0, 50.0) if declared else None)
+    staging = out["staging"]
+    if declared:
+        assert "outline_unproven" not in staging
+    else:
+        assert any("gr_text" in p for p in staging["outline_unproven"])
+        assert "outline_note" in staging

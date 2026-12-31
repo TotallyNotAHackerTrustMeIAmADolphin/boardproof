@@ -526,14 +526,19 @@ def _board_refs(root: Any) -> set[str]:
 def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
     """The box of the board's outline as the shared reader reads it (``raw_geometry.outline_of``): Edge.Cuts
     shapes of the board and of its footprints."""
-    return raw_geometry.outline_of(root).bbox_mm
+    return _rounded(raw_geometry.outline_of(root).bbox_mm)
+
+
+def _rounded(box: tuple[float, float, float, float] | None) -> tuple[float, float, float, float] | None:
+    """Without the float noise of a fitted arc: KiCad's numbers end at 1 nm."""
+    return None if box is None else (round(box[0], 9), round(box[1], 9), round(box[2], 9), round(box[3], 9))
 
 
 def _staging_outline(view: Any) -> tuple[tuple[float, float, float, float] | None, list[str]]:
     """``(box, problems)``: the outline box the staging goes beside, and what keeps it from being proven."""
     extra = list(view.edge_extras)
     outline = raw_geometry.outline_of(SimpleNamespace(children=[*view.children, *extra]))
-    return outline.bbox_mm, list(outline.problems)
+    return _rounded(outline.bbox_mm), list(outline.problems)
 
 
 def _is_board_only(fp: Any) -> bool:
