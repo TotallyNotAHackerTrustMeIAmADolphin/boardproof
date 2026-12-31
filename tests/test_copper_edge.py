@@ -10,11 +10,12 @@ import json
 import math
 
 import pytest
-from kicad_tools.sexp import parse_string
+from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 from shapely import Point
+from shapely.geometry import box
 
-from boardproof import copper_edge, kicad_cli, owner_report, pre_order_check, write_layer
+from boardproof import copper_edge, gerber_openings, kicad_cli, owner_report, pre_order_check, write_layer
 from boardproof.toolsets import verification
 from tests import _copper_drawings as cd
 from tests.test_silk_overlap import _board, _uid
@@ -341,3 +342,66 @@ def test_a_dashed_line_is_not_read_as_exact():
     line = cd.drawing("line", 100, 100).replace("(type solid)", "(type dash)")
     [item], unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {line})"))
     assert unread == [] and item["exact"] is False
+
+
+# --- the measured stroke font (review of ticket 891) ------------------------------------------------
+
+_ASCII = [chr(i) for i in range(32, 127)]
+
+
+def _text_node(words, x, y, style="", justify="", at=0):
+    node = parse_string(f'(gr_text "" (at {x} {y} {at}) (layer "F.Cu") (uuid "{_uid(f"font{x}{y}")}")'
+                        f" (effects (font (size 4 4) (thickness 0.4){style}){justify}))")
+    node.children[0] = write_layer.string(words)
+    return node
+
+
+def _plots_beyond_the_reading(tmp_path, texts) -> list:
+    """The texts of which KiCad's plot reaches past the area ``read_drawings`` gives them; each stands alone in its cell."""
+    pcb = _board(tmp_path, "font", [])
+    root = write_layer.load(pcb)
+    head = [c for c in root.children if not c.is_atom and c.name in ("version", "generator", "general", "paper", "layers", "setup")]
+    places = [(60 + 90 * (i % 5), 40 + 70 * (i // 5)) for i in range(len(texts))]
+    nodes = [_text_node(words, x, y, *how) for (words, *how), (x, y) in zip(texts, places, strict=True)]
+    write_layer.save(SExp.list("kicad_pcb", *head, *nodes), pcb)
+    items, unread = copper_edge.read_drawings(write_layer.load(pcb))
+    assert unread == [] and len(items) == len(texts), unread
+    plot = gerber_openings.parse(kicad_cli.export_gerber_layers(pcb, tmp_path / "plot", ("F.Cu",), [])["F.Cu"].read_text(encoding="utf-8"))
+    out = []
+    for text, item, (x, y) in zip(texts, items, places, strict=True):
+        drawn = plot.intersection(box(x - 45, y - 35, x + 45, y + 35))
+        assert not drawn.is_empty or not text[0].strip(), text
+        if drawn.difference(item["geom"].buffer(0.005)).area > 1e-4:
+            out.append(text)
+    return out
+
+
+@pytest.mark.parametrize("style", ["", " (bold yes)", " (italic yes)", " (bold yes) (italic yes)"])
+def test_no_printable_ascii_character_is_plotted_past_its_box(tmp_path, style):
+    runs = ["".join(_ASCII[i : i + 5]) for i in range(0, len(_ASCII), 5)]
+    texts = [(c * 5, style, " (justify left)") for c in _ASCII if c not in "{}~^_ "] + [(r, style) for r in runs if "{" not in r]
+    assert _plots_beyond_the_reading(tmp_path, texts) == []
+
+
+@pytest.mark.parametrize("justify", ["", " (justify left top)", " (justify right bottom)", " (justify left mirror)"])
+def test_markup_and_several_lines_stay_inside_the_box(tmp_path, justify):
+    words = ["~{Wg|}", "^{Wg|}", "_{Wg|}", "a~{b}c^{d}_{e}", "{[(|)]}", "~^_ {x", "M|g\nM|g\nM|g", "~{|}\n_{j}"]
+    texts = [(w, "", justify) for w in words] + [("M|g\nM|g", " (line_spacing 2.5)", justify), ("Wg", "", justify, 37)]
+    assert _plots_beyond_the_reading(tmp_path, texts) == []
+
+
+@pytest.mark.parametrize("words", ["a\u2028b", "a\u2029b", "a\u0085b", "\u22d8", "\u1eae", "5µ", "${REFERENCE}", "a ${X}", "^{a^{b}}",
+                                   "~{a", "a{slash}b"])
+def test_a_text_that_is_not_proven_against_the_plot_is_unread(words):
+    node = _text_node(words, 100, 100)
+    items, unread = copper_edge.read_drawings(SExp.list("kicad_pcb", node))
+    assert items == [] and len(unread) == 1, (items, unread)
+
+
+@pytest.mark.parametrize("node", [
+    '(gr_arc (start 100 102) (mid 104 102) (end 100 102) (stroke (width 0.2) (type solid)) (layer "F.Cu"))',
+    '(gr_poly (pts (arc (start 100 102) (mid 104 102) (end 100 102))) (stroke (width 0.2) (type solid)) (fill yes) (layer "F.Cu"))',
+])
+def test_an_arc_whose_ends_meet_is_unread(node):
+    items, unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
+    assert items == [] and "ends meet" in unread[0]["reason"]

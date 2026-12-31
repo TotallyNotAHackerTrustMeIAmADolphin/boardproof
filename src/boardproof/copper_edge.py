@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 from dataclasses import astuple, replace
 from functools import reduce
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from shapely import LineString, Point, Polygon, box, make_valid
@@ -210,6 +210,12 @@ def _bezier(points: list) -> list:
             for t in (k / n for k in range(n + 1))]
 
 
+def _arc_line(start: tuple, mid: tuple, end: tuple) -> list:
+    if math.dist(start, end) < 1e-6:  # KiCad may draw a full circle; the three points do not say
+        raise ValueError("an arc whose ends meet is not measured")
+    return footprint_silk._three_point_arc(start, mid, end)
+
+
 def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
     """``(area on the page, exact)`` of a line, arc, circle, rectangle, polygon or curve."""
     def point(name: str) -> tuple[float, float]:
@@ -220,9 +226,7 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
         pts = [place(point("start")), place(point("end"))]
     elif kind == "arc":
         ends = point("start"), point("mid"), point("end")  # the old (angle) form has no mid: it raises
-        if math.dist(ends[0], ends[2]) < 1e-6:
-            raise ValueError("an arc whose ends meet is not measured")
-        pts = [place(p) for p in footprint_silk._three_point_arc(*ends)]
+        pts = [place(p) for p in _arc_line(*ends)]
     elif kind == "circle":
         c, e = point("center"), point("end")
         pts = [place(p) for p in footprint_silk._arc_points(c[0], c[1], math.dist(c, e), 0.0, 2 * math.pi)[:-1]]
@@ -246,7 +250,7 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
         else:
             pts = []
             for c in contour.items:
-                pts += [place(p) for p in (footprint_silk._three_point_arc(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c])]
+                pts += [place(p) for p in (_arc_line(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c])]
     stroke = _child(node, "stroke")
     half = max(0.0, footprint_silk._width(node)) / 2
     exact = exact and (stroke is None or _strings(stroke, "type") in ([], ["solid"], ["default"]))  # dashes are read as a whole line
@@ -262,6 +266,69 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
     return unary_union(parts), exact
 
 
+# The stroke font, measured on kicad-cli 10.0.9's plot of every printable ASCII character, plain, bold, italic and both, in
+# em of the text size (issue 891; tests/test_copper_edge.py plots them again). advance: how far the character moves on.
+_ADVANCES = {
+    0.39: '`',
+    0.48: "!',.:;Iij",
+    0.53: 'l',
+    0.58: '^ft',
+    0.62: 'r',
+    0.67: '()[\\]{}',
+    0.72: '~',
+    0.77: ' "*JT_vy',
+    0.81: 'Lksxz',
+    0.86: '?AFVYce',
+    0.91: 'Eabdghnopqu',
+    0.96: '$0123456789SXZ|',
+    1.0: '#BCDGKPR',
+    1.05: '/HNOQUw',
+    1.15: '%MW',
+    1.24: '&+-<=>',
+    1.29: '@',
+    1.34: 'm',
+}
+_ADVANCE = {c: width for width, chars in _ADVANCES.items() for c in chars}
+_OVERHANG = 0.2  # ink past the advances of a line (measured 0.124), with a margin
+_PITCH = 1.62  # from line to line at line_spacing 1 (measured 1.61)
+# how far ink reaches above or below the anchor line, markup included, whichever way the text is turned over
+_CENTRED, _JUSTIFIED = 0.93, 1.52  # measured 0.889 and 1.474
+
+
+def _check_words(words: str) -> None:
+    """Raises unless every character of ``words`` is one whose drawn size is measured."""
+    if odd := sorted({c for c in words if c != "\n" and c not in _ADVANCE}):
+        raise ValueError(f"the character U+{ord(odd[0]):04X} is not measured (printable ASCII only)")
+    if "${" in words or "@{" in words or "%R" in words or "%V" in words:
+        raise ValueError("a text variable is not expanded")
+    plain = re.sub(r"[~^_]\{[^{}~^_]*\}", "\0", words)  # one level of overbar, superscript and subscript
+    if re.search(r"[~^_]\{", plain):
+        raise ValueError("nested or unclosed text markup is not measured")
+    if re.search(r"\{[A-Za-z]+\}", plain):
+        raise ValueError("an escaped character in braces is not measured")
+
+
+def _advance(line: str, size: float) -> float:
+    return sum(_ADVANCE[c] for c in line) * size
+
+
+def _text_font(node: Any) -> tuple[float, float, float, set[str]]:
+    """``(size, stroke, line spacing, justify words)`` of a text."""
+    effects = _child(node, "effects")
+    font = _child(effects, "font") if effects is not None else None
+    if font is None or _child(font, "size") is None or _child(font, "thickness") is None or _child(font, "face") is not None:
+        raise ValueError("a text without (font (size) (thickness)) or in a TrueType face is not measured")
+    size = max(raw_geometry.num(v, "text size") for v in _child(font, "size").values[:2])
+    thick = raw_geometry.num(_child(font, "thickness").values[0], "text thickness")
+    gap = _child(font, "line_spacing") or _child(effects, "line_spacing")
+    spacing = raw_geometry.num(gap.values[0], "line_spacing") if gap is not None else 1.0
+    if not (size > 0 and spacing > 0):
+        raise ValueError("a text size or line spacing that is not positive is not measured")
+    justify = _child(effects, "justify")
+    sides = {str(v) for v in justify.values} if justify is not None else set()
+    return size, thick if thick > 0 else size / 5, spacing, sides
+
+
 def _words(node: Any) -> str:
     """The text of a text or text box as the file stores it; the old bare ``locked`` stands before it."""
     skip = 1 if node.name in ("fp_text", "property") else 0  # "reference", "value", "user" or the field's name
@@ -273,33 +340,33 @@ def _words(node: Any) -> str:
     return str(values[skip].value)
 
 
-def _text_area(node: Any, ref: str, place: Any) -> Any:
-    """A box that holds the drawn text (it over-reports, never under), or None for an empty text."""
-    words = _words(node)
-    if any(c < " " and c != "\n" for c in words):
-        raise ValueError("a tab or control character in a text is not measured")
+def _text_area(node: Any, ref: str | None, place: Any) -> Any:
+    """A box that holds the drawn text (it over-reports, never under), or None for an empty text. ``ref``: the reference of
+    the footprint it lies in, None for a board text, where KiCad draws ``${REFERENCE}`` as it stands."""
+    words = _words(node).replace("${REFERENCE}", ref) if ref else _words(node)
     if "knockout" in _strings(node, "layer")[1:]:
         raise ValueError("a knockout text is not measured")
-    if "%R" in words or "%V" in words:
-        raise ValueError("an old-form variable in a text is not measured")
+    _check_words(words)
     if not words:
         return None
-    alias = SimpleNamespace(name="fp_text", values=["user", words], find=lambda name: _child(node, name), children=node.children)
-    local, angle, half = silk_overlap._text_outline(alias, ref)
-    x, y, _ = raw_geometry.at_of(node, "text")
+    size, stroke, spacing, sides = _text_font(node)
+    lines = words.split("\n")
+    wide = max(_advance(line, size) for line in lines)
+    # left, right, top and bottom: mirroring and keep-upright may turn the text to the other side, so both sides get it all
+    half_w = (wide if sides & {"left", "right"} else wide / 2) + _OVERHANG * size + stroke / 2
+    inner = (len(lines) - 1) * _PITCH * spacing
+    half_h = (inner + _JUSTIFIED if sides & {"top", "bottom"} else inner / 2 + _CENTRED) * size + stroke / 2
+    x, y, angle = raw_geometry.at_of(node, "text")
     anchor = place((x, y))
-    return Polygon([raw_geometry.place(anchor, angle, p) for p in local]).buffer(half)
+    return Polygon([raw_geometry.place(anchor, angle, p) for p in ((-half_w, -half_h), (half_w, -half_h), (half_w, half_h), (-half_w, half_h))])
 
 
-def _box_area(node: Any, ref: str, place: Any) -> Any:
+def _box_area(node: Any, ref: str | None, place: Any) -> Any:
     """A text box and whatever its wrapped text can reach past it: KiCad draws text that does not fit the box."""
-    words = _words(node).replace("${REFERENCE}", ref)
-    if "${" in words or "@{" in words:
-        raise ValueError("a text variable is not expanded")
-    if any(c < " " and c != "\n" for c in words):
-        raise ValueError("a tab or control character in a text is not measured")
+    words = _words(node).replace("${REFERENCE}", ref) if ref else _words(node)
     if "knockout" in _strings(node, "layer")[1:]:
         raise ValueError("a knockout text is not measured")
+    _check_words(words)
     if _child(node, "start") is not None:
         (x0, y0), (x1, y1) = _pt(_child(node, "start"), "start"), _pt(_child(node, "end"), "end")
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -309,17 +376,10 @@ def _box_area(node: Any, ref: str, place: Any) -> Any:
             raise ValueError("a text box with an arc is not measured")
     corners = [place(p) for p in corners]
     area = Polygon(corners)
-    border = _child(node, "stroke")
-    half = max(0.0, footprint_silk._width(node)) / 2 if border is not None else 0.0
+    half = max(0.0, footprint_silk._width(node)) / 2 if _child(node, "stroke") is not None else 0.0
     if not words:
         return area.buffer(half) if half else None
-    effects = _child(node, "effects")
-    font = _child(effects, "font") if effects is not None else None
-    if font is None or _child(font, "size") is None or _child(font, "thickness") is None or _child(font, "face") is not None:
-        raise ValueError("a text box without (font (size) (thickness)) or in a TrueType face is not measured")
-    size = max(raw_geometry.num(v, "text size") for v in _child(font, "size").values[:2])
-    thick = raw_geometry.num(_child(font, "thickness").values[0], "text thickness")
-    spacing = raw_geometry.num(_child(font, "line_spacing").values[0], "line_spacing") if _child(font, "line_spacing") is not None else 1.0
+    size, thick, spacing, _ = _text_font(node)
     turn = _child(node, "angle")
     a = math.radians(raw_geometry.num(turn.values[0], "angle")) if turn is not None else 0.0
     spans = [[x * u + y * v for x, y in corners] for u, v in ((math.cos(a), -math.sin(a)), (math.sin(a), math.cos(a)))]
@@ -327,22 +387,18 @@ def _box_area(node: Any, ref: str, place: Any) -> Any:
     margins = [raw_geometry.num(v, "margins") for v in m.values] if (m := _child(node, "margins")) is not None else [0.0] * 4
     width -= margins[0] + margins[2]
     height -= margins[1] + margins[3]
-
-    def advance(text: str) -> float:
-        return sum(1.37 if ord(c) < 128 else 2.0 for c in text) * size  # silk_overlap's measured bound per character
-
     lines, widest = 0, 0.0
     for paragraph in words.split("\n"):
         line = ""
         lines += 1
         for word in paragraph.split(" "):
             joined = f"{line} {word}" if line else word
-            if line and advance(joined) > width:
+            if line and _advance(joined, size) > width:
                 lines, joined = lines + 1, word
             line = joined
-            widest = max(widest, advance(line))
-    tall = (1.91 + (lines - 1) * 1.7 * spacing) * size
-    over = max(0.0, widest + thick - width, tall + thick - height)
+            widest = max(widest, _advance(line, size))
+    tall = ((lines - 1) * _PITCH * spacing + 2 * _CENTRED) * size
+    over = max(0.0, widest + _OVERHANG * size + thick - width, tall + thick - height)
     return area.buffer(over + half + thick / 2, join_style="mitre") if over + half else area
 
 
@@ -372,9 +428,9 @@ def read_drawings(root: Any) -> tuple[list[dict], list[dict]]:
             if kind in _SHAPES:
                 geom, exact = _shape_area(node, kind, place)
             elif node.name in _TEXTS:
-                geom, exact = _text_area(node, ref or "", place), False
+                geom, exact = _text_area(node, ref, place), False
             elif node.name in _BOXES:
-                geom, exact = _box_area(node, ref or "", place), False
+                geom, exact = _box_area(node, ref, place), False
             else:
                 raise ValueError(f"({node.name} ...) on copper is not measured")
         except Exception as exc:  # noqa: BLE001 - what cannot be read is named, never skipped
