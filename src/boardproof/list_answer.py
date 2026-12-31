@@ -1,15 +1,18 @@
 """The standard answer of the checks with long lists (issue 868), built as ``bom_summary`` builds its own (issue 865).
 
 A result within BUDGET is returned as it is. A longer one goes to the file of ``output_detail`` (issue 792) and the answer
-is short; no text in it is cut. TOOLS says, for each tool, which lists of its result may be shortened. Every other field
-stays whole, so nothing leaves the answer without a count. Always there, whole: those fields, one row per kind of finding
-and one row per reason why something was not checked. Then, each item only whole and only while it fits: errors, warnings,
-the names behind the reasons, the other findings, the items of the plain lists and the optional sections. What does not
-fit is counted under left_out."""
+is short; no text in it is cut. TOOLS says, for each tool, which lists of its result may be shortened and which fields of
+their items may stay in the file only. It names what may be LEFT OUT: every other field of every item that holds text, at
+any depth, is given as a reason row, so a field a tool gains later is shown until someone lists it. Texts that differ only
+in numbers, references or net names share a row. Every field outside the shortened lists stays whole. Always there: those
+fields, one row per kind of finding and the reason rows, over LIMIT if need be. Then, each item only whole and only while
+it fits: errors, warnings, the names behind the reasons, the other findings, the items of the plain lists and the optional
+sections. What does not fit is counted under left_out."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,16 +24,23 @@ from boardproof.bom_summary import BUDGET, LIMIT, Filled
 _HOW = "call again with detail=true: the complete answer, when it fits one answer or there is no file"
 _SEVERITIES = ("error", "warning")  # then everything else
 _NAMES = ("reference", "name", "footprint", "item", "net")  # the field that names what a reason is about
+# the fields whose values are references and net names: in a reason text they do not make a different kind of reason
+_NAME_FIELDS = frozenset({"reference", "capacitor", "capacitors", "ic", "ics", "testpoint", "part", "footprint", "footprints", "components",
+                          "net", "nets", "supply_net", "a", "b", "unrecognised_nets"})
+_ITEM = "(item)"  # the field of a list whose items are bare texts
 SIZE_TEXT = """
         Length of the answer (whatever is said above about lists): a short result is returned as described. One over 7000
         characters is written to the file `full_lists.path` names (JSON, outside the project, the newest 20 are kept) with
-        every item of the result (of a paged list: the page asked for), and the answer is short: status, every field that is no list, `finding_kinds` (every kind of finding
-        by list, severity and kind, with its count), `not_checked_by_reason` (every reason why something was not checked,
-        with its count) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
-        warnings. `left_out` counts what is not listed, per list of the file, and the item fields that are only there. No
-        text is cut: an answer whose fixed part alone is over 8000 characters says full_lists.over_size_limit. Report what
-        is left out from the file. detail=true returns the whole result when it is at most 40,000 characters, else the
-        short answer and the file.
+        every item of the result (of a paged list: the page asked for), and the answer is short: status, every field
+        outside the long lists, `finding_kinds` (every kind of finding by list, severity and kind, with its count),
+        `not_checked_by_reason` (every kind of reason: the reason text of the items, texts that differ only in numbers,
+        references or net names in one row with one of them whole, `count` items and `different_texts`; the rest of them
+        is in the file) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
+        warnings. `left_out` counts what is not listed, per list of the file, and names in `fields_only_in_file` the item
+        fields that are only there. `of_the_file` holds what a section says about its lists as they are in the file, not
+        in this answer. No text is cut: an answer whose fixed part alone is over 8000 characters says
+        full_lists.over_size_limit. Report what is left out from the file. detail=true returns the whole result when it is
+        at most 40,000 characters, else the short answer and the file.
         """
 
 
@@ -41,14 +51,18 @@ class Findings:
     path: str
     kind: Callable[[dict], Any]
     severity: Callable[[dict], Any]
+    file_only: str = ""  # fields of an item that are identity, measurement or description: they may stay in the file only
+    why: str = ""  # the fields that are known to say why; any field not in file_only is shown, listed here or not
 
 
 @dataclass(frozen=True)
 class Missed:
-    """A list of what was not checked: a row per reason, then the names."""
+    """A list of what was not checked: a row per reason, with the names."""
 
     path: str
-    reason: str | None = None  # the reason of every item, for a list of bare names
+    file_only: str = ""
+    why: str = ""
+    reason: str | None = None  # the reason of every item, for a list that gives none
 
 
 @dataclass(frozen=True)
@@ -56,6 +70,8 @@ class Plain:
     """Any other list: counted; its items are listed while they fit, unless they only make sense with the whole list."""
 
     path: str
+    file_only: str = ""
+    why: str = ""
     listed: bool = True
 
 
@@ -63,66 +79,91 @@ class Plain:
 class Table:
     lists: tuple = ()
     optional: tuple[str, ...] = ()  # sections that are no lists, added whole while they fit
-    item_fields_left_out: dict[str, tuple[str, ...]] = field(default_factory=dict)  # per list, fields of an item
+    item_fields_left_out: dict[str, tuple[str, ...]] = field(default_factory=dict)  # per list, fields of a listed item
     view_omits: tuple[str, ...] = ()  # item fields the tool's answer without detail never held
 
 
-def _by_severity(path: str, kind: str = "type") -> Findings:
-    return Findings(path, lambda f: f.get(kind), lambda f: f.get("severity"))
+def _under(prefix: str, names: str) -> str:
+    return " ".join(f"{prefix}.{name}" for name in names.split())
 
 
-def _fixed(path: str, kind: str, severity: str) -> Findings:
-    return Findings(path, lambda f: kind, lambda f: severity)
+_WHICH = _under("which", "reference uuid")
+_PAIR = "pad_a pad_b status net ic pin pin_function capacitor_pad capacitor_side ic_side pad_boxes"
+_CAPACITOR_ROW = ("capacitor uuid ground_pad supply_pad net supply_net ic side status "
+                  + _under("nearest", _PAIR) + " " + _under("pairs", _PAIR))
+_PAIR_WHY = "reasons nearest.reasons pairs.reasons worst.reasons"
+_SKIPPED = Missed("skipped", "reference net nets pad uuid uuids ic unrecognised_nets", "reason details")
+_ERC_FINDING = "type type_str severity description sheet items suggestions sheet_status sheet_note sheet_reported sheet_candidates"
+_GROUPS = "rule key severity type types sheets note components " + _WHICH
+_PLACEMENT_FINDING = "type severity description components " + _WHICH
+_NOT_APPLIED = Missed("not_applied", "source name kind condition", "reason condition_not_read")
+_SILK_NOT_CHECKED = "footprint kind layer " + _WHICH
+_PROBED = "kind part pad net layer distance_is"
 
 
-def _by_status(path: str, key: str, severities: dict[str, str]) -> Findings:
+def _by_severity(path: str, why: str = "may_be_overridden_by") -> Findings:
+    return Findings(path, lambda f: f.get("type"), lambda f: f.get("severity"), _PLACEMENT_FINDING, why)
+
+
+def _fixed(path: str, kind: str, severity: str, file_only: str, why: str = "") -> Findings:
+    return Findings(path, lambda f: kind, lambda f: severity, file_only, why)
+
+
+def _by_status(path: str, key: str, severities: dict[str, str], file_only: str, why: str) -> Findings:
     # a status that is not in the table counts as an error: it is never pushed behind the good rows
-    return Findings(path, lambda f: f.get(key), lambda f: severities.get(f.get(key), "error"))
+    return Findings(path, lambda f: f.get(key), lambda f: severities.get(f.get(key), "error"), file_only, why)
 
 
-_PLACEMENT_RULES = ("design_rules.effective_rules",)
+_ROWS = {"ok": "info", "incomplete": "warning"}
 
 TOOLS: dict[str, Table] = {
     "sch_run_erc": Table(
         lists=(
-            Findings("violations", lambda f: f.get("type"), lambda f: "excluded" if f.get("excluded") else f.get("severity")),
-            Plain("groups", listed=False), Plain("grouping.ungrouped_indexes", listed=False),
+            Findings("violations", lambda f: f.get("type"), lambda f: "excluded" if f.get("excluded") else f.get("severity"), _ERC_FINDING),
+            Plain("groups", _GROUPS, listed=False), Plain("grouping.ungrouped_indexes", listed=False),
         ),
         item_fields_left_out={"violations": ("suggestions", "type_str", "source_position")},
     ),
     "report_critical_nets": Table(
         lists=(
-            Missed("incomplete_reasons"), Missed("unknown_nets", "not a net of the board"), Missed("unreadable"),
-            Plain("nets"), Plain("lines", listed=False),
+            Missed("incomplete_reasons", why=_ITEM), Missed("unknown_nets", _ITEM, reason="not a net of the board"),
+            Missed("unreadable", why=_ITEM),
+            Plain("nets", "net layers.layer neighbours.layer neighbours.net opposite.layer opposite.opposite_layer opposite.net"),
+            Plain("lines", _ITEM, listed=False),
         ),
         item_fields_left_out={"nets": ("neighbours", "opposite", "layers")},
     ),
     "pcb_check_collisions": Table(
         lists=(
-            _by_severity("collisions"), _fixed("copper_edge.findings", "copper_outside_edge", "error"),
-            _by_severity("rule_dependent"), _fixed("silk_edge.findings", "silk_edge", "warning"),
-            _fixed("silk_overlaps.overlaps", "silk_overlap", "warning"),
-            Missed("silk_overlaps.not_checked"), Missed("silk_edge.not_checked"), Missed("not_applied"),
-            Plain("groups", listed=False),
+            _by_severity("collisions"),
+            _fixed("copper_edge.findings", "copper_outside_edge", "error", "kind item layer footprint " + _WHICH),
+            _by_severity("rule_dependent"),
+            _fixed("silk_edge.findings", "silk_edge", "warning", "footprint layer item " + _WHICH),
+            _fixed("silk_overlaps.overlaps", "silk_overlap", "warning", "footprints layer items " + _WHICH),
+            Missed("silk_overlaps.not_checked", _SILK_NOT_CHECKED, "reason"),
+            Missed("silk_edge.not_checked", _SILK_NOT_CHECKED, "reason"),
+            _NOT_APPLIED, Plain("groups", _GROUPS, listed=False),
         ),
     ),
     "check_ground_copper_paths": Table(
         lists=(
-            _by_status("ics.items", "status", {"ok": "info", "incomplete": "warning"}),
-            _by_status("capacitors.items", "status", {"ok": "info", "incomplete": "warning"}),
-            Missed("skipped"), Plain("classification.capacitors"), Plain("classification.ics"),
+            _by_status("ics.items", "status", _ROWS, "ic uuid net ground_pads status " + _under("worst", _PAIR) + " " + _under("pairs", _PAIR),
+                       _PAIR_WHY + " pairs_scope"),
+            _by_status("capacitors.items", "status", _ROWS, _CAPACITOR_ROW, _PAIR_WHY),
+            _SKIPPED, Plain("classification.capacitors", _ITEM), Plain("classification.ics", _ITEM),
         ),
         item_fields_left_out={"ics.items": ("pairs",), "capacitors.items": ("pairs",)},
         view_omits=("pairs",),
     ),
     "check_decoupling_placement": Table(
         lists=(
-            _by_status("capacitors.items", "status", {"ok": "info", "incomplete": "warning"}),
-            Missed("skipped"),
-            Missed("classification.excluded_by_reference_rule_on_supply_nets", "excluded by the reference rule, on a supply net"),
-            Missed("classification.unclassified_shared_nets", "shared net not classified as supply"),
-            Missed("classification.unrecognised_voltage_nets", "voltage net not recognised"),
-            Plain("classification.capacitors"), Plain("classification.ics"),
+            _by_status("capacitors.items", "status", _ROWS, _CAPACITOR_ROW, _PAIR_WHY),
+            _SKIPPED,
+            Missed("classification.excluded_by_reference_rule_on_supply_nets", _ITEM,
+                   reason="excluded by the reference rule, on a supply net"),
+            Missed("classification.unclassified_shared_nets", "net capacitors ics", reason="shared net not classified as supply"),
+            Missed("classification.unrecognised_voltage_nets", _ITEM, reason="voltage net not recognised"),
+            Plain("classification.capacitors", _ITEM), Plain("classification.ics", _ITEM),
         ),
         item_fields_left_out={"capacitors.items": ("pairs",)},
     ),
@@ -131,45 +172,90 @@ TOOLS: dict[str, Table] = {
             Findings(
                 "net_pairs.items", lambda p: p.get("source"),
                 lambda p: "warning" if p.get("may_be_overridden_by") or p.get("checked") is not True else "info",
+                "a b a_class b_class source rule severity", "may_be_overridden_by",
             ),
-            Plain("rules"), Plain("classes"),
+            Plain("rules", "name condition layer severity text " + _under("constraints", "clearance hole_clearance")),
+            Plain("classes", "name nets"),
         ),
         item_fields_left_out={"classes": ("nets",)},
     ),
     "check_vias_in_pads": Table(
         lists=(
-            Findings("findings", lambda f: f.get("kind"), lambda f: "accepted" if "accepted_reason" in f else "error"),
-            Missed("unmeasured"), Plain("pads"), Plain("large_pads_without_holes.pads"),
+            Findings("findings", lambda f: f.get("kind"), lambda f: "accepted" if "accepted_reason" in f else "error",
+                     "pad side kind text line", "accepted_reason"),
+            Missed("unmeasured", "item reference", "reason"),
+            Plain("pads", "pad side footprint net " + _under("mask_state", "front back") + " "
+                  + _under("hole_list", "owner front back plugged"), "fab_limits_not_published"),
+            Plain("large_pads_without_holes.pads", _ITEM),
         ),
         item_fields_left_out={"pads": ("hole_list",)},
         view_omits=("hole_list",),
     ),
     "pcb_check_placement": Table(
-        lists=(
-            _by_severity("violations"), _by_severity("rule_dependent"), Missed("not_applied"), Plain("groups", listed=False),
-        ),
-        optional=_PLACEMENT_RULES,
+        lists=(_by_severity("violations"), _by_severity("rule_dependent"), _NOT_APPLIED, Plain("groups", _GROUPS, listed=False)),
+        optional=("design_rules.effective_rules",),
     ),
     "find_default_class_power_nets": Table(
         lists=(
-            _fixed("findings", "power-like net in the Default class", "warning"),
-            Missed("unmeasured"), Plain("driver_parts"), Plain("ignored_nets"),
+            _fixed("findings", "power-like net in the Default class", "warning",
+                   "net kind basis class assigned_undefined_classes suggested_class suggested_basis line "
+                   + _under("track_width_rules", "rule applies") + " " + _under("wider_sibling", "net class")),
+            Missed("unmeasured", why=_ITEM), Plain("driver_parts", "reference value description footprint"),
+            Plain("ignored_nets", _ITEM),
         ),
         item_fields_left_out={"findings": ("track_width_rules",)},
     ),
     "check_testpoint_distances": Table(
         lists=(
-            _by_status("rows", "result", {"clear": "info", "unknown": "warning"}),
-            _fixed("solder_notes", "solder_note", "info"), Missed("refused"), Missed("unread"),
+            _by_status("rows", "result", {"clear": "info", "unknown": "warning"},
+                       "testpoint uuid found_by pad net layers exposed_on result "
+                       + _under("nearest_pad", _PROBED) + " " + _under("under_probe_mm", _PROBED),
+                       "not_measured nearest_pad.note under_probe_mm.note"),
+            _fixed("solder_notes", "solder_note", "info", "testpoint testpoint_pad part pad net layer copper_gap_is"),
+            Missed("refused", "reference code", "reason"),
+            Missed("unread", "net layers " + _under("item", _PROBED), "reason item.note"),
         ),
     ),
     "find_cut_off_zone_areas": Table(
         lists=(
-            Findings("areas", lambda a: "with a proposed via" if a.get("proposed_via") else "without a via point", lambda a: "warning"),
-            Missed("unreadable"), Missed("unknown_nets", "not a net of the board"), Plain("net_layers"),
+            Findings("areas", lambda a: "with a proposed via" if a.get("proposed_via") else "without a via point", lambda a: "warning",
+                     "net layer " + _under("proposed_via", "layers net connects_to_layer"), "reason"),
+            Missed("unreadable", why=_ITEM), Missed("unknown_nets", _ITEM, reason="not a net of the board"),
+            Plain("net_layers", "net layer status", "reasons"),
         ),
     ),
 }
+
+
+def texts(item: Any, path: str = "") -> list[tuple[str, str]]:
+    """``(field, text)`` for every text of an item, at any depth; a field is named by its keys, lists not counted."""
+    if isinstance(item, dict):
+        return [found for k, v in item.items() for found in texts(v, f"{path}.{k}" if path else str(k))]
+    if isinstance(item, (list, tuple)):
+        return [found for v in item for found in texts(v, path)]
+    return [(path or _ITEM, item)] if isinstance(item, str) and item else []
+
+
+def _names(node: Any, under: str = "", out: set[str] | None = None) -> set[str]:
+    """The references and net names the result gives as such. A word of letters only is left out unless it is all capitals,
+    so that no ordinary word of a sentence is taken for a net."""
+    out = set() if out is None else out
+    if isinstance(node, dict):
+        for k, v in node.items():
+            _names(v, str(k), out)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            _names(v, under, out)
+    elif isinstance(node, str) and under in _NAME_FIELDS | {"unknown_nets"} and len(node) > 1:
+        if not node.isalpha() or node.isupper():
+            out.add(node)
+    return out
+
+
+def _kind_of_text(names: set[str]) -> Callable[[str], str]:
+    """The text without what does not make it another kind: references, net names and numbers."""
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?!\w)") if names else None
+    return lambda text: re.sub(r"\d+(?:\.\d+)?", "#", pattern.sub("<name>", text) if pattern else text)
 
 
 def _get(node: Any, path: str) -> Any:
@@ -200,14 +286,31 @@ def _put(node: dict, path: str, value: Any) -> Callable[[], None]:
     return lambda: node.pop(key)
 
 
-def _no_list_claims(node: Any) -> Any:
-    """Takes out what says that a list is whole: in the short answer that is not so."""
-    if isinstance(node, dict):
-        return {k: _no_list_claims(v) for k, v in node.items()
-                if not (v is False and (str(k).endswith("truncated") or k == "pairs_cut")) and k != "listed_count"}
-    if isinstance(node, list):
-        return [_no_list_claims(v) for v in node]
-    return node
+_LIST_CLAIMS = ("truncated", "listed_count", "all_listed", "returned", "next_offset", "offset", "pairs_cut")
+
+
+def _stays(key: str) -> bool:
+    """In a section with a shortened list: totals, counts, statuses and reasons."""
+    return key in ("total", "count", "status", "reason", "reasons") or key.endswith("_count")
+
+
+def _claims_moved(rest: dict, paths: list[str]) -> dict:
+    """What a section says about its shortened lists is moved under its ``of_the_file``, so that nothing there reads as a
+    claim about this answer."""
+    for parent in dict.fromkeys(path.rpartition(".")[0] for path in paths):
+        section = _get(rest, parent) if parent else rest
+        if not isinstance(section, dict):
+            continue
+        if parent:
+            moved = {k: v for k, v in section.items() if not _stays(str(k))}
+        else:
+            lists = [path for path in paths if "." not in path]
+            moved = {k: v for k, v in section.items()
+                     if k in _LIST_CLAIMS or any(k in (f"{path}_truncated", f"{path}_listed") for path in lists)}
+        if moved:
+            kept = {**{k: v for k, v in section.items() if k not in moved}, "of_the_file": moved}
+            rest = _replaced(rest, parent, kept) if parent else kept
+    return rest
 
 
 def _is_cut(node: Any) -> bool:
@@ -245,18 +348,56 @@ def _replaced(node: dict, path: str, value: Any) -> dict:
     return {**node, key: _replaced(node.get(key) or {}, rest, value) if rest else value}
 
 
-def _reason_of(spec: Missed, item: Any, nets: set[str]) -> tuple[str, str | None]:
-    if isinstance(item, str):
-        if spec.reason:
-            return spec.reason, item
-        head, found, tail = item.partition(": ")  # "<net>: <why>", the net proven to be one of the result's
-        return (tail, head) if found and head in nets else (item, None)
-    name = next((item[k] for k in _NAMES if isinstance(item.get(k), str) and item.get(k)), None) if isinstance(item, dict) else None
-    reason = item.get("reason") if isinstance(item, dict) else None
-    if isinstance(reason, str) and reason:
-        return reason, name
-    rest = {k: v for k, v in item.items() if k not in _NAMES} if isinstance(item, dict) and name else item
-    return spec.reason or json.dumps(rest, sort_keys=True, default=str), name
+def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[str]]], dict[str, list[str]]]:
+    """The rows of ``not_checked_by_reason`` with the names behind them, and per list of what was not checked the fields
+    that are only in the file."""
+    lists = {spec.path: _get(complete, spec.path) for spec in present}
+    kind_of = _kind_of_text(_names({**{p.rpartition(".")[2]: items for p, items in lists.items()}, "nets": complete.get("nets")}))
+    rows: list[tuple[dict, list[str]]] = []
+    only_in_file: dict[str, list[str]] = {}
+    for spec in present:
+        allowed = set(spec.file_only.split())
+        found: dict[tuple[str, str], dict] = {}
+        left_fields: set[str] = set()
+
+        def add(key: tuple[str, str], text: str, name: str | None, at: int, found: dict = found) -> None:
+            row = found.setdefault(key, {"text": text, "items": set(), "texts": set(), "names": {}})
+            row["items"].add(at)
+            row["texts"].add(text)
+            if name is not None:
+                row["names"][at] = name
+
+        for at, item in enumerate(lists[spec.path]):
+            name = None
+            if isinstance(spec, Missed):
+                if isinstance(item, dict):
+                    name = next((item[k] for k in _NAMES if isinstance(item.get(k), str) and item.get(k)), None)
+                elif spec.reason:
+                    name = str(item)
+                if spec.reason:
+                    add(("reason", spec.reason), spec.reason, name, at)
+            given = False
+            for where, text in texts(item):
+                if where in allowed:
+                    left_fields.add(where)
+                    continue
+                given = True
+                field_name = "reason" if where in (_ITEM, "reason") else where
+                add((field_name, kind_of(text)), text, name, at)
+            if isinstance(spec, Missed) and not given and not spec.reason:  # no item goes uncounted
+                add(("reason", json.dumps(item, sort_keys=True, default=str)), json.dumps(item, sort_keys=True, default=str), name, at)
+        for (where, _), row in found.items():
+            out: dict[str, Any] = {"list": spec.path, **({} if where == "reason" else {"field": where}), "reason": row["text"],
+                                   "count": len(row["items"])}
+            if len(row["texts"]) > 1:
+                out["different_texts"] = len(row["texts"])
+            names = list(row["names"].values())
+            if names:
+                out["references_left_out"] = len(names)
+            rows.append((out, names))
+        if isinstance(spec, Missed) and left_fields:
+            only_in_file[spec.path] = sorted(left_fields - {_ITEM})
+    return rows, {path: fields for path, fields in only_in_file.items() if fields}
 
 
 def _short(complete: dict, table: Table, full_lists: dict) -> dict:
@@ -264,21 +405,20 @@ def _short(complete: dict, table: Table, full_lists: dict) -> dict:
     rest = complete
     for path in (*(spec.path for spec in present), *table.optional):
         rest = _without(rest, path)
-    rest = _no_list_claims(rest)
-    nets = {row["net"] for row in complete.get("nets") or [] if isinstance(row, dict) and isinstance(row.get("net"), str)}
+    rest = _claims_moved(rest, [spec.path for spec in present if _get(complete, spec.path)])
 
     findings: list[tuple[dict, list, str]] = []  # row, its items, list path
-    missed: list[tuple[dict, list[str]]] = []
     plain: list[tuple[str, list]] = []
     left: dict[str, Any] = {}
-    fields_left_out: dict[str, list[str]] = {}
+    missed, only_in_file = _reason_rows(present, complete)
     for spec in present:
         items = _get(complete, spec.path)
         if not items:
             continue
         fields = table.item_fields_left_out.get(spec.path, ())
         if fields:
-            fields_left_out[spec.path] = list(fields)
+            only_in_file[spec.path] = list(fields)
+        left[spec.path] = len(items)
         if isinstance(spec, Findings):
             kinds: dict[tuple[str, str], list] = {}
             for item in items:
@@ -287,21 +427,8 @@ def _short(complete: dict, table: Table, full_lists: dict) -> dict:
                 kinds.setdefault(key, []).append(_slim(item, fields))
             for (severity, kind), of_kind in kinds.items():
                 findings.append(({"list": spec.path, "severity": severity, "kind": kind, "count": len(of_kind)}, of_kind, spec.path))
-            left[spec.path] = len(items)
-        elif isinstance(spec, Missed):
-            reasons: dict[str, list[str | None]] = {}
-            for item in items:
-                reason, name = _reason_of(spec, item, nets)
-                reasons.setdefault(reason, []).append(name)
-            for reason, names in reasons.items():
-                named = [n for n in names if n is not None]
-                row = {"list": spec.path, "reason": reason, "count": len(names)}
-                if named:
-                    row["references_left_out"] = len(named)
-                missed.append((row, named))
-        else:
+        elif isinstance(spec, Plain):
             plain.append((spec.path, [_slim(item, fields) for item in items] if spec.listed else []))
-            left[spec.path] = len(items)
 
     def rank(severity: str) -> int:
         return _SEVERITIES.index(severity) if severity in _SEVERITIES else len(_SEVERITIES)
@@ -316,8 +443,8 @@ def _short(complete: dict, table: Table, full_lists: dict) -> dict:
         out["not_checked_by_reason"] = [row for row, _ in missed]
     references = sum(len(named) for _, named in missed)
     out["left_out"] = {**left, "references": references, "how_to_get": how}
-    if fields_left_out:
-        out["left_out"]["fields_of_listed_items"] = fields_left_out
+    if only_in_file:
+        out["left_out"]["fields_only_in_file"] = only_in_file
     out["listed"] = {}
     out.update(rest)
     filled = Filled(out)

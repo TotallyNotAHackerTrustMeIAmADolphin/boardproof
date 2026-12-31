@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
-import shutil
+import re
 from pathlib import Path
 
 import pytest
@@ -12,8 +12,6 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import list_answer, output_detail
 from boardproof.toolsets import verification
-
-FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +128,7 @@ def test_a_long_result_keeps_every_kind_reason_and_count(tool: str, tmp_path: Pa
                 expected[key] = expected.get(key, 0) + 1
             assert rows == expected
         if isinstance(spec, list_answer.Missed):
-            rows_of = [r for r in short.get("not_checked_by_reason", []) if r["list"] == spec.path]
+            rows_of = [r for r in short.get("not_checked_by_reason", []) if r["list"] == spec.path and "field" not in r]
             assert sum(r["count"] for r in rows_of) == len(items), spec.path
         if not isinstance(spec, list_answer.Missed):
             listed = short.get("listed", {}).get(spec.path, [])
@@ -146,7 +144,7 @@ def test_a_long_result_keeps_every_kind_reason_and_count(tool: str, tmp_path: Pa
                 if reason:
                     assert reason in reasons
                 elif isinstance(item, str):
-                    assert item.partition(": ")[2] in reasons or item in reasons
+                    assert any(re.sub(r"\d+", "", item.partition(": ")[2]) in re.sub(r"\d+", "", r) for r in reasons), item
 
 
 def test_errors_are_listed_before_warnings_and_every_kind_gets_an_item(tmp_path: Path) -> None:
@@ -158,11 +156,48 @@ def test_errors_are_listed_before_warnings_and_every_kind_gets_an_item(tmp_path:
     assert {v["type"] for v in listed} >= {"pin_to_pin", "a", "b", "c"}
 
 
-def test_the_net_reasons_of_critical_nets_are_one_row(tmp_path: Path) -> None:
+def test_texts_that_differ_only_in_numbers_references_or_nets_are_one_row(tmp_path: Path) -> None:
     short = list_answer.answer("report_critical_nets", {"status": "incomplete", **_results()["report_critical_nets"]},
                                project=tmp_path / "p", detail=False)
-    rows = {r["reason"]: r["count"] for r in short["not_checked_by_reason"]}
-    assert rows["track on an inner layer"] == 300 and rows["a zone is unread"] == 1
+    rows = {r["reason"]: (r["count"], r.get("different_texts", 1)) for r in short["not_checked_by_reason"]}
+    assert rows["N0: track on an inner layer"] == (300, 300) and rows["a zone is unread"] == (1, 1)
+    skipped = [{"reference": f"C{i}", "net": net, "reason": f"{net} {word} supply net"}
+               for i, (net, word) in enumerate([("P3V3", "is no"), ("GND", "is no"), ("open", "is no"), ("P1V2", "may be no")] * 100)]
+    out = list_answer.answer("check_decoupling_placement", {"status": "ok", "skipped": skipped}, project=tmp_path / "p", detail=False)
+    # P3V3 and GND are net names; "open" could be a word of a sentence and stays; another word is another row
+    assert sorted((r["reason"], r["count"]) for r in out["not_checked_by_reason"]) == [
+        ("P1V2 may be no supply net", 100), ("P3V3 is no supply net", 200), ("open is no supply net", 100)]
+
+
+@pytest.mark.parametrize(("tool", "path", "row", "name"), [
+    ("find_cut_off_zone_areas", "net_layers", {"status": "incomplete", "reasons": ["raise grid_mm"]}, "reasons"),
+    ("check_decoupling_placement", "capacitors.items", {"status": "incomplete", "reasons": ["pad_outline_not_exact"]}, "reasons"),
+    ("check_ground_copper_paths", "capacitors.items", {"status": "incomplete", "nearest": {"reasons": ["copper not measured"]}}, "nearest.reasons"),
+    ("check_testpoint_distances", "rows", {"result": "unknown", "not_measured": ["no stored fill"]}, "not_measured"),
+    ("check_vias_in_pads", "pads", {"a_field_added_later": "not read"}, "a_field_added_later"),
+])
+def test_a_reason_on_a_row_behind_hundreds_of_others_is_given(tool: str, path: str, row: dict, name: str, tmp_path: Path) -> None:
+    key, _, rest = path.partition(".")
+    items = _many(400, "status", ("too_far",)) + [row]
+    for item in items[:-1]:
+        del item["text"], item["reference"]
+    short = list_answer.answer(tool, {"status": "incomplete", key: {rest: items} if rest else items}, project=tmp_path / "p", detail=False)
+    assert [(r["list"], r.get("field"), r["count"]) for r in short["not_checked_by_reason"] if r.get("field") == name] == [(path, name, 1)]
+
+
+def test_nothing_beside_a_shortened_list_reads_as_a_claim_about_the_answer(tmp_path: Path) -> None:
+    rows = [{"status": "too_far", "capacitor": f"C{i}"} for i in range(400)]
+    complete = {"status": "ok", "capacitors": {"total": 400, "returned": 400, "all_listed": True, "next_offset": None, "items": rows},
+                "skipped": [{"reference": "C1", "reason": "r", "details": ["x" * 50], "count": 2}]}
+    short = list_answer.answer("check_decoupling_placement", complete, project=tmp_path / "p", detail=False)
+    assert short["capacitors"] == {"total": 400, "of_the_file": {"returned": 400, "all_listed": True, "next_offset": None}}
+    vias = {"status": "findings", "findings_count": 400, "findings_truncated": False,
+            "findings": _many(400, "kind", ("open_hole_under_paste",))}
+    short = list_answer.answer("check_vias_in_pads", vias, project=tmp_path / "p", detail=False)
+    assert "findings_truncated" not in short and short["of_the_file"] == {"findings_truncated": False} and short["findings_count"] == 400
+    missed = {"status": "ok", "skipped": [{"reference": f"C{i}", "reason": "r", "net": "GND", "pad": "1"} for i in range(400)]}
+    left = list_answer.answer("check_decoupling_placement", missed, project=tmp_path / "p", detail=False)["left_out"]
+    assert left["skipped"] == 400 and left["fields_only_in_file"]["skipped"] == ["net", "pad", "reference"]
 
 
 def test_detail_short_results_and_a_missing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,18 +258,17 @@ def test_a_short_answer_without_the_pairs_says_the_rows_were_cut(tmp_path: Path)
     assert out["ics"]["pairs_cut"] is True and out["ics"]["items"][0]["pairs_cut"] is True and "pairs" not in out["ics"]["items"][0]
 
 
-def test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every tool is wired: with no room at all the answer is short, the file holds the result and every list of TOOLS is in it."""
-    project = tmp_path / "project"
-    project.mkdir()
-    for src in FIXTURES.glob("simple_led.*"):
-        shutil.copy(src, project / src.name)
+def test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kicad_demo) -> None:
+    """Every tool is wired: with no room at all the answer is short, the file holds the result, every list of TOOLS is in it,
+    and every field of an item that holds text is one TOOLS knows: to be left to the file, or a reason."""
+    project = kicad_demo("pic_programmer")
     mcp = MCPServer("test")
     verification.build(mcp)
     tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # noqa: SLF001
-    paths = {name: str(project / ("simple_led.kicad_sch" if name == "sch_run_erc" else "simple_led.kicad_pcb")) for name in list_answer.TOOLS}
+    paths = {name: str(project / ("pic_programmer.kicad_sch" if name == "sch_run_erc" else "pic_programmer.kicad_pcb")) for name in list_answer.TOOLS}
     for name in sorted(list_answer.TOOLS):
-        args = (paths[name], ["GND"]) if name == "report_critical_nets" else (paths[name],)
+        args = (paths[name], ["GND", "VCC"]) if name == "report_critical_nets" else (paths[name],)
         usual = tools[name](*args)
         monkeypatch.setattr(list_answer, "BUDGET", 0)
         short = tools[name](*args)
@@ -244,4 +278,8 @@ def test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status(tmp_p
         complete = json.loads(Path(short["full_lists"]["path"]).read_text("utf-8"))
         assert complete["status"] == usual["status"]
         for spec in list_answer.TOOLS[name].lists:
-            assert isinstance(list_answer._get(complete, spec.path), list), (name, spec.path)  # noqa: SLF001
+            items = list_answer._get(complete, spec.path)  # noqa: SLF001
+            assert isinstance(items, list), (name, spec.path)
+            known = set(spec.file_only.split()) | set(spec.why.split())
+            unknown = {where for item in items for where, _ in list_answer.texts(item)} - known
+            assert not unknown, (name, spec.path, unknown)
