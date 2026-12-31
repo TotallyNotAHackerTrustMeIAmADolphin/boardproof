@@ -458,7 +458,8 @@ def test_the_registered_tool_is_the_same_check_and_states_the_offline_behaviour(
     assert "check_bom_against_lcsc" in sourcing.build(mcp)
     fn = next(t.fn for t in mcp._tool_manager.list_tools() if t.name == "check_bom_against_lcsc")
     _set(tools, project, "R10", LCSC="C25804")
-    assert fn(str(project)) == bom_lcsc.check_bom(str(project))
+    # detail=True: this project's whole result is over the standard answer's size (issue 865)
+    assert fn(str(project), detail=True) == bom_lcsc.check_bom(str(project))
     doc = " ".join(fn.__doc__.split())
     for phrase in ("Offline behaviour", "no network", "include_stock=true", "stage unknown (not Extended)", "package_footprint_mismatch",
                    "unknown means no data", "a 0402 part on a 0603 footprint"):

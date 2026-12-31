@@ -1536,6 +1536,13 @@ reaches = [
     "reduced_tables.py | prepare | write_bytes",
 ]
 
+[read_only_tool_writes.check_bom_against_lcsc]
+reason = "Issue 865: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_bom_answer_size.py::test_the_tool_answers_short_and_keeps_the_file_out_of_the_project)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
 [read_only_tool_writes.sch_run_erc]
 reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder)."
 reaches = [
