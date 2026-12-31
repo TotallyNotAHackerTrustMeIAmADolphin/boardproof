@@ -204,6 +204,15 @@ def test_drawn_things_on_the_point_do_not_stop_the_merge(tools, tmp_path):
     assert version_reading.candidates(write_layer.load(_sheet(tools, tmp_path, symbols, nodes))) == []
 
 
+def test_a_rule_area_with_a_corner_on_the_point_does_not_stop_the_merge(tools, tmp_path):
+    """Third review: 10 and 11 read this alike (measured), so nothing may be said."""
+    corners = [MID, [86.36, MID[1]], [86.36, 57.15], MID]
+    area = sa._n("rule_area", sa._n("polyline", sa._n("pts", *[sa._n("xy", sa._num(x), sa._num(y)) for x, y in corners]),
+                                    sa._n("stroke", sa._n("width", sa._num(0)), sa._n("type", sa._y("dash"))),
+                                    sa._n("fill", sa._n("type", sa._y("none"))), sa._uuid()))
+    assert _found(_sheet(tools, tmp_path, *_two_pieces(area))) == []
+
+
 def test_places_that_only_together_change_a_net_are_listed_together(tools, tmp_path):
     """One pin under the rail shows by itself; the two ends of an open wire between two rails join them only together."""
     symbols = [*THREE, _r("R4", 50.8, 100.33), _r("R5", 101.6, 100.33)]

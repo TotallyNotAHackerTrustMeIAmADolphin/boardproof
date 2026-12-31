@@ -34,7 +34,7 @@ _LABELS = ("label", "global_label", "hierarchical_label")
 
 # top-level nodes of a sheet that KiCad never connects; every other node but a wire, bus, symbol or sheet (their
 # connection points are read by themselves) counts with all its points, a kind not known here included
-_DRAWING_ONLY = ("text", "text_box", "table", "image", "polyline", "rectangle", "circle", "arc", "bezier", "group",
+_DRAWING_ONLY = ("text", "text_box", "table", "image", "polyline", "rectangle", "circle", "arc", "bezier", "group", "rule_area",
                  "title_block", "lib_symbols", "sheet_instances", "symbol_instances")
 
 
