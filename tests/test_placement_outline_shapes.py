@@ -12,11 +12,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import edge_loops, kicad_cli, placement_anchor, write_layer
+from boardproof.toolsets import placement as placement_toolset
 from tests._kicad_oracle import _quiet_env, kicad_python
 from tests.test_placement_rounded_outline import (BOX, H, W, _arc, _circle_node, _golden, _line, _poly, _rect_loop,
-                                                  _replace_outline, tools)  # noqa: F401 - tools is a fixture
+                                                  _replace_outline)
 
 X0, Y0, X1, Y1 = BOX
 XM, YM = X0 + W / 2, Y0 + H / 2
@@ -35,6 +37,13 @@ area = yard.Area()
 yard.BooleanSubtract(outline)
 print(json.dumps({"ok": bool(ok), "area": area, "outside": yard.Area()}))
 """
+
+
+@pytest.fixture
+def tools() -> dict:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 def _pcbnew_outside(pcb: Path, ref: str, tmp_path: Path) -> bool:
