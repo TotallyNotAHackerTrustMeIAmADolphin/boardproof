@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -172,6 +173,19 @@ class PadGeometry:
     carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
     second_drills: tuple[tuple[str, ...], ...] = ()  # the (layers) of its (backdrill ...) and (tertiary_drill ...), as stored
     machined: bool = False  # a counterbore or countersink (``post_machined``)
+
+    # front_centre and pad_reach, kept on the pad: pads_cover asks every pad about every joint (issue 877).
+    @cached_property
+    def _centre(self) -> Point:
+        return place(self.at_mm, self.angle_deg, self.offset_mm)
+
+    @cached_property
+    def _reach(self) -> float:
+        ox, oy = self.offset_mm
+        try:
+            return max(math.hypot(x - ox, y - oy) for x0, y0, x1, y1 in layer_boxes(self) for x in (x0, x1) for y in (y0, y1))
+        except RawGeometryError:
+            return math.inf
 
     def whole(self) -> PadGeometry:
         """The same pad without its second drills, counterbore and countersink: for a reader that must not miss copper. KiCad
@@ -734,17 +748,13 @@ def pad_ring(pad: PadGeometry, owner: str = "") -> list[Point]:
 
 def front_centre(pad: PadGeometry) -> Point:
     """The page point the front copper is centred on: ``(at)`` plus the drill offset."""
-    return place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    return pad._centre
 
 
 def pad_reach(pad: PadGeometry) -> float:
     """The radius round ``front_centre`` that holds the pad's copper on every layer; ``inf`` when a layer is not
     measured, so that no distance proves a point clear of it."""
-    ox, oy = pad.offset_mm
-    try:
-        return max(math.hypot(x - ox, y - oy) for x0, y0, x1, y1 in layer_boxes(pad) for x in (x0, x1) for y in (y0, y1))
-    except RawGeometryError:
-        return math.inf
+    return pad._reach
 
 
 def pad_outline(pad: PadGeometry, copper: PadCopper) -> tuple[Point, float, float, float] | None:
@@ -1152,10 +1162,43 @@ def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
 
 _EDGE_EPS_MM = 1e-6
 
+_PAD_CELL_MM = 2.0
+_PAD_MOST_CELLS = 400  # a pad over more cells than this is asked about every point instead
 
-def pads_cover(pads: list[PadGeometry], layer: str, point: Point) -> bool | None:
-    """True when any pad covers ``point`` on ``layer``; None when none does but one is not proven; else False."""
-    seen = [pad_covers(p, layer, point) for p in pads]
+
+class PadIndex:
+    """Pads by the grid cells their reach (``pad_reach``) touches, for ``pads_cover``: it asks a point only of the pads
+    that could cover it (issue 877). Every other pad answers False by its reach alone, so no answer changes. A pad whose
+    reach is unknown (``inf``) or very large is asked about every point."""
+
+    def __init__(self, pads: list[PadGeometry]) -> None:
+        self.pads = list(pads)
+        self._always: list[PadGeometry] = []
+        self._cells: dict[tuple[int, int], list[PadGeometry]] = {}
+        for pad in self.pads:
+            (x, y), r = front_centre(pad), pad_reach(pad) + 2 * _EDGE_EPS_MM  # above pad_covers' own margin
+            if not all(map(math.isfinite, (x, y, r))) or r > _PAD_CELL_MM * _PAD_MOST_CELLS:  # no range that large
+                self._always.append(pad)
+                continue
+            columns, rows = (range(math.floor((v - r) / _PAD_CELL_MM), math.floor((v + r) / _PAD_CELL_MM) + 1) for v in (x, y))
+            if len(columns) * len(rows) > _PAD_MOST_CELLS:
+                self._always.append(pad)
+                continue
+            for cell in ((i, j) for i in columns for j in rows):
+                self._cells.setdefault(cell, []).append(pad)
+
+    def near(self, point: Point) -> list[PadGeometry]:
+        """The pads that may cover ``point``; all of them for a point that is not finite."""
+        if not all(map(math.isfinite, point)):
+            return self.pads
+        cell = (math.floor(point[0] / _PAD_CELL_MM), math.floor(point[1] / _PAD_CELL_MM))
+        return self._always + self._cells.get(cell, [])
+
+
+def pads_cover(pads: list[PadGeometry] | PadIndex, layer: str, point: Point) -> bool | None:
+    """True when any pad covers ``point`` on ``layer``; None when none does but one is not proven; else False. A caller
+    that asks about many points gives a ``PadIndex``."""
+    seen = [pad_covers(p, layer, point) for p in (pads.near(point) if isinstance(pads, PadIndex) else pads)]
     return True if True in seen else None if None in seen else False
 
 

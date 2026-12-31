@@ -86,7 +86,10 @@ def find_alignment_offsets(
     floor_mm: float = DEFAULT_FLOOR_MM,
     neighbour_max_mm: float = DEFAULT_NEIGHBOUR_MAX_MM,
     detail: bool = False,
+    *,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -97,7 +100,7 @@ def find_alignment_offsets(
     if not _valid(neighbour_max_mm, 0.0, MAX_NEIGHBOUR_MM, low_open=True):
         return _error(f"neighbour_max_mm must be a finite number above 0 and at most {MAX_NEIGHBOUR_MM}")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         table = raw_geometry.net_table(root)
         board_copper = raw_geometry.board_copper_layers(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token

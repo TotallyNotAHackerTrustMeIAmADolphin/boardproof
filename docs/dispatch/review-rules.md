@@ -26,7 +26,11 @@ file; the reviewer and the session that owns the ticket follow it. Why the rules
     - a guard or acceptance test that stays green when the key line it guards is broken, or an
       existing test weakened;
     - a breach of a CLAUDE.md hard rule or of a contract in the STANDARDS list of
-      `docs/dispatch/reviewer.md`.
+      `docs/dispatch/reviewer.md`;
+    - a tool that writes and does not read the write back (no test or central rule forces this and the
+      next two, issue 880);
+    - a tool that writes two or more files with no put-back when a later one fails;
+    - a tool that swallows a failed write, so its answer does not say it failed.
 
     A second fail-open or wrong value of the same family makes the design itself the finding (a
     denylist, a special case per input), and only refusing everything not proven closes it (build
