@@ -276,6 +276,8 @@ def of_change(src: Path, root_before: Any, root_after: Any, moved: set[str], *, 
         out = _unread(SKIPPED)
     elif root_before is None or root_after is None:
         out = _unread("the board before and after the change could not both be read")
+    elif not moved and routed_copper(root_before) == routed_copper(root_after):  # no part moved, no copper added
+        out = {"copper_check": {"status": "complete", "reasons": []}, "copper_hits": {}, "lost_connections": [], "zone_refill": []}
     else:
         out = report(src, root_before, root_after, moved, "reference")
     out["copper_summary"] = _summary(out, "reference")
