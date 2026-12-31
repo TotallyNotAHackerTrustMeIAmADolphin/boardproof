@@ -724,3 +724,22 @@ def test_a_text_that_shows_the_reference_is_sized_by_the_reference(tmp_path, too
     assert result["status"] == "error" and result["code"] == "outside_outline", result
     assert pcb.read_bytes() == before
     assert tools["place_footprints"](str(pcb), [{"reference": "G1234567", "x": 20.0, "y": 20.0}])["status"] == "ok"
+
+
+def test_a_table_on_copper_beside_a_pad_is_refused(tmp_path, tools):
+    """A table carries its layer in its cells, not on itself: what states no layer is not proven to be no copper."""
+    table = ('(table (column_count 1) (border (external yes) (header yes) (stroke (width 0.1) (type solid))) '
+             '(separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 40) (row_heights 2) '
+             '(cells (table_cell "x" (start -40 -1) (end 0 1) (margins 0.5 0.5 0.5 0.5) (span 1 1) (layer "F.Cu") '
+             '(effects (font (size 1 1) (thickness 0.15))))))')
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(
+        '(footprint "TABLE" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000007") (at 143 105) '
+        '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
+        f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (uuid "0c000000-0000-4000-8000-000000000008")) {table})'))
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 10.0, "y": 20.0}])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+    assert "table" in result["errors"][0]["reason"] and pcb.read_bytes() == before, result

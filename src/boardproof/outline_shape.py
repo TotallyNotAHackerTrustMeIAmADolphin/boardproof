@@ -75,14 +75,14 @@ def _layers(node: Any) -> list[str]:
     return [str(v) for v in one.values[:1]] if one is not None else []
 
 
-def _on_layers(node: Any, layers: tuple[str, ...] | None = None) -> list[Any]:
-    """The footprint's graphic children on ``layers``; with None those on any copper layer."""
+def _on_layers(node: Any, layers: tuple[str, ...]) -> list[Any]:
+    """The footprint's graphic children on ``layers``."""
     out = []
     for child in node.children:
         if child.is_atom:
             continue
         found = _layers(child)
-        if any(f.endswith(".Cu") if layers is None else f in layers for f in found):
+        if any(f in layers for f in found):
             out.append(child)
     return out
 
@@ -267,7 +267,9 @@ def footprint(root: Any, reference: str) -> tuple[Any, list[Any]]:
     has_pad = any(not c.is_atom and c.name == "pad" for c in node.children)
     if has_courtyard or has_pad:
         pads = _pads(root, node, at, angle, reference, unread)
-        copper = _drawn(node, at, angle, [c for c in _on_layers(node) if c.name != "pad"], True, unread)
+        # every child but the pads and what states layers without copper among them: what states none is not proven bare
+        rest = [c for c in node.children if not c.is_atom and c.name != "pad" and (_on_copper(c) or not _layers(c))]
+        copper = _drawn(node, at, angle, rest, True, unread)
         shapes = [*_courtyard(node, at, angle, unread), *pads, *copper]
     else:
         pads = []
