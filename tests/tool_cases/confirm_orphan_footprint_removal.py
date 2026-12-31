@@ -21,6 +21,8 @@ def scenario(h):
         fp = next(f for f in root.children if f.name == "footprint")
         prop = next(c for c in fp.children if c.name == "property" and str(c.values[0]) == "Reference")
         write_layer.set_string(prop, 1, "ZZ1")  # no symbol ZZ1: an orphan
+        # its path names no symbol either, as a deleted part's: one that does is a renumbered part (issue 840)
+        write_layer.set_string(next(c for c in fp.children if c.name == "path"), 0, "/00000000-0000-4000-9000-000000000001")
         write_layer.save(root, board)
         found = orphan_footprints.propose_orphan_footprint_removal(board, output_dir=tmp_path / "out")
         assert found["status"] == "proposed", found

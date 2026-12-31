@@ -77,6 +77,8 @@ def _build_board(first: Path) -> None:
         fp = next(f for f in root.children if f.name == "footprint" and si._reference_of(f) == old)
         prop = next(c for c in fp.children if c.name == "property" and str(c.values[0]) == "Reference")
         write_layer.set_string(prop, 1, new)
+        # a deleted symbol: the footprint's path names none (one that does is a renumbered part, issue 840)
+        write_layer.set_string(next(c for c in fp.children if c.name == "path"), 0, f"/00000000-0000-4000-9000-00000000000{new[-1]}")
         if new == "ZZ2":
             set_locked(fp, True)
     write_layer.save(root, pcb)

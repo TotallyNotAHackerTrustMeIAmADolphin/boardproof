@@ -646,6 +646,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "Apply a propose_orphan_footprint_removal proposal: writes a NEW board revision without the "
             "listed orphans, reloaded from disk and compared (the planned footprints are gone, every other "
             "node is unchanged); a mismatch returns ok false and writes no revision. "
+            + orphan_footprints.PROJECT_SENTENCE + " "
             "The revision_token is single use. "
             + _LAYOUT_ORDER
             + " "
