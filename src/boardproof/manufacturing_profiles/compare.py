@@ -406,9 +406,10 @@ class CopperWeight(ValueError):
 
 def _side(thick: float) -> tuple[float, str]:
     """(weight, words) of one stated thickness; a weight above the last band is infinite."""
-    for oz, low, high in _WEIGHT_BANDS_MM:
+    for index, (oz, low, high) in enumerate(_WEIGHT_BANDS_MM):
         if thick <= high:
-            return oz, f"{oz:g} oz" if thick >= low else f"{thick:g} mm, between the known weights, taken as {oz:g} oz"
+            where = "between the known weights" if index else "below the lightest known weight"
+            return oz, f"{oz:g} oz" if thick >= low else f"{thick:g} mm, {where}, taken as {oz:g} oz"
     return float("inf"), f"{thick:g} mm, more than {_WEIGHT_BANDS_MM[-1][0]:g} oz"
 
 
@@ -484,7 +485,8 @@ def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: 
         raise CopperWeight(f"the board's stackup states {said}, more than any figures of {profile.display_name} for this board")
     if said == f"{used:g} oz":
         return used, f"{used:g} oz, from the board's stackup"
-    why = f", and the {profile.display_name} profile has no figures for it" if used > heaviest else ""
+    why = (f", and the {profile.display_name} profile has no figures for it: {profile.display_name} delivers {used:g} oz in this "
+           "profile") if used > heaviest else ""
     return used, f"judged with {used:g} oz figures: the board's stackup states {said}{why}"
 
 

@@ -647,8 +647,9 @@ def build(mcp: MCPServer) -> list[str]:
         a verification tool that changes no design file. `config_id` picks the fab's rule set
         by name as in `get_manufacturer_design_rules` (required for
         eurocircuits; without it copper_weight_oz defaults to 1.0, in the
-        manufacturability part to the weight the board's stackup states, and a
-        given weight below it makes that part incomplete).
+        manufacturability part to the heaviest outer copper the board's stackup
+        states, or the next heavier weight the fab has figures for, and a given
+        weight below the stated one makes that part incomplete).
 
         Each violation carries `labels`, candidate explanations read by item
         uuid from the raw board, never from the description: `net_tie_bridge`

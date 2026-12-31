@@ -107,7 +107,8 @@ def _said(pcb: Path, manufacturer: str = "jlcpcb") -> str:
 @pytest.mark.parametrize(
     ("front", "back", "used", "named"),
     [
-        (0.018, None, 1.0, "states 0.5 oz, and the JLCPCB profile has no figures for it"),
+        (0.018, None, 1.0, "states 0.5 oz, and the JLCPCB profile has no figures for it: JLCPCB delivers 1 oz in this profile"),
+        (0.012, None, 1.0, "0.012 mm, below the lightest known weight, taken as 0.5 oz"),
         (0.035, 0.07, 2.0, "F.Cu: 1 oz; B.Cu: 2 oz"),
         (0.055, None, 2.0, "0.055 mm, between the known weights, taken as 2 oz"),
         (0.026, None, 1.0, "0.026 mm, between the known weights, taken as 1 oz"),
@@ -148,6 +149,8 @@ def test_a_weight_at_or_above_the_stated_one_is_accepted(tmp_path):
     assert _choice(pcb, config_id="2layer_2oz") == (None, None, "2layer_2oz")
     _copper(pcb, 0.018)
     assert _choice(pcb, given=1.0) == (2, 1.0, None)
+    said = poc._copper_said(lambda: write_layer.load(pcb), "jlcpcb", 2, None, "2layer_2oz")
+    assert said == "2 oz, from config_id; the board's stackup states 0.5 oz"
 
 
 def test_no_figure_of_any_profile_gets_looser_from_a_weight_to_the_next_heavier():
