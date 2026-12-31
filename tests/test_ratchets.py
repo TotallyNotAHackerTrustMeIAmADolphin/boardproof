@@ -207,6 +207,10 @@ SAVE_BYTES_CALLERS = frozenset(
         # issue 701: rename_sheet puts back the parent sheet's own bytes, read under the same path_lock, when the project file cannot be
         # written after it; verify is write_layer.same_bytes (tests/test_sheet_list.py::test_a_failed_project_file_write_restores_the_sheet)
         ("sheet_symbols.py", "_write_list"),
+        # issue 857: set_title_block, set_paper, the sheet-pin tools and add_sheet_symbols put back a sheet's own bytes, read under the
+        # same path_lock, after a failed write; verify is write_layer.same_bytes
+        # (tests/test_lost_work.py::test_a_put_back_gives_the_bytes_that_were_there)
+        ("sheet_authoring.py", "put_back"),
         # issue 557: the project's own .kicad_dru under its new name, byte for byte; verify is write_layer.same_bytes
         # (tests/test_rename_project.py::test_a_failure_at_any_step_puts_every_original_back[digests])
         ("project_rename.py", "_apply"),
