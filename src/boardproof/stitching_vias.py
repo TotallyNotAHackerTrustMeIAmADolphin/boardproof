@@ -53,11 +53,10 @@ def _shared_uuids(root: Any) -> list[str]:
 
 def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
     """For a via proposal on a board where two items share a uuid (issue 901): the confirm's own ``write`` and ``verify`` run
-    on a scratch copy that is thrown away. None when no uuid is shared or the confirm succeeds there; else the propose's
-    answer, with the confirm's own reason. Nothing is predicted. Only the confirm's own refusal is told as one; a trial that
-    ends any other way (the board open in KiCad, a check that cannot run) is one that could not be worked out."""
-    unknown = {"status": "incomplete", "revision_token": None}
-    said_unknown = "no proposal: items of the board share a uuid, and it could not be worked out on this board whether the confirm succeeds: "
+    on a scratch copy that is thrown away. None when no uuid is shared or the confirm succeeds there. Every other end is one
+    answer: it could not be worked out, with the reason the try gave. Why it did not succeed is not sorted or judged here."""
+    said = "no proposal: it could not be worked out on this board whether the confirm succeeds"
+    shared: list[str] = []
     try:
         shared = _shared_uuids(write_layer.load(src))
         if not shared:
@@ -67,17 +66,17 @@ def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
             built = checkpoint.build_revision(trial, source_pcb=src, write=write, verify=verify, success="ok",
                                               before_verified="the trial failed before it could be checked")
             checkpoint.forget_revision(trial)
+        if built["status"] == "ok":
+            return None
+        why, mismatches = built.get("reason"), built.get("mismatches")
     except Exception as exc:  # noqa: BLE001 - what cannot be worked out gives no proposal
-        return unknown | {"reason": f"{said_unknown}{exc}"}
-    if built["status"] == "ok":
-        return None
-    if built["status"] != "error" or built.get("code") == "file_open_in_kicad":
-        return unknown | {"reason": f"{said_unknown}{built.get('reason')}"}
-    said = ", ".join(shared[:10]) + (f" and {len(shared) - 10} more" if len(shared) > 10 else "")
-    return unknown | {"shared_uuids": shared, "trial_mismatches": built.get("mismatches"),
-            "reason": f"no proposal: items of the board share a uuid, and the confirm, tried on a scratch copy, did not succeed: "
-                      f"{built.get('reason')}. Shared: {said}. In KiCad give each of those items a uuid of its own (delete it and "
-                      "paste it again, or place it anew), and repair what else the reason names"}
+        why, mismatches = str(exc), None
+    names = ", ".join(shared[:10]) + (f" and {len(shared) - 10} more" if len(shared) > 10 else "")
+    return {"status": "incomplete", "revision_token": None, "shared_uuids": shared, "trial_mismatches": mismatches,
+            "reason": f"{said}: items of the board share a uuid, so the confirm was tried on a scratch copy, and the try did not "
+                      f"succeed: {why}. Shared: {names}. What to do: repair what the reason names; where it names a shared uuid "
+                      "or one of those items, give each of them a uuid of its own in KiCad (delete it and paste it again, or "
+                      "place it anew)"}
 
 
 CHECK_SENTENCE = (

@@ -97,6 +97,7 @@ def test_a_proposal_says_that_a_shared_uuid_would_refuse_its_confirm(tmp_path: P
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
     assert SHARED in found["reason"] and "uuid of its own" in found["reason"], found
     assert found["shared_uuids"] == [SHARED] and "DRC finding(s) on a uuid" in found["reason"], found
+    assert "could not be worked out" in found["reason"], found
     assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
 
 
@@ -169,7 +170,7 @@ def test_a_shared_uuid_check_that_cannot_run_gives_no_proposal(tmp_path: Path, p
     monkeypatch.setattr(kicad_cli, "run_drc", broken)
     _pcb, found = propose(tmp_path, CLOSE)
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
-    assert "no DRC today" in found["reason"], found
+    assert "could not be worked out" in found["reason"] and "no DRC today" in found["reason"], found
 
 
 def test_a_changed_file_outside_the_project_is_named(tmp_path: Path) -> None:
@@ -223,7 +224,6 @@ def test_a_board_open_in_kicad_is_not_blamed_on_the_shared_uuid(tmp_path: Path, 
     _pcb, found = propose(tmp_path, DANGLING)
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
     assert "could not be worked out" in found["reason"] and ".lck" in found["reason"], found
-    assert "uuid of its own" not in found["reason"], found
 
 
 def test_a_trial_that_cannot_be_made_gives_no_proposal_and_one_that_passes_leaves_no_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,3 +238,19 @@ def test_a_trial_that_cannot_be_made_gives_no_proposal_and_one_that_passes_leave
     _pcb, found = _stitching(tmp_path / "b", DANGLING)
     assert found["status"] == "incomplete" and found["revision_token"] is None, found
     assert "could not be worked out" in found["reason"] and "disk full" in found["reason"], found
+
+
+@pytest.mark.parametrize("propose", [_stitching, _fill_moves, _pads, _grid])
+def test_a_check_of_the_written_copy_that_cannot_run_is_not_told_as_the_confirms_verdict(tmp_path: Path, propose, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, calls = kicad_cli.run_drc, []
+
+    def second_fails(pcb, *a, **k):
+        calls.append(pcb)
+        if len(calls) == 2:
+            raise kicad_cli.KicadCliError("timed out")
+        return real(pcb, *a, **k)
+
+    monkeypatch.setattr(kicad_cli, "run_drc", second_fails)
+    _pcb, found = propose(tmp_path, DANGLING)
+    assert len(calls) == 2 and found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert "could not be worked out" in found["reason"] and "timed out" in found["reason"], found
