@@ -2987,3 +2987,82 @@ def test_the_bare_report_scan_sees_runs_and_leaves_comparisons_out():
     assert bare_report_words('assert run([cli, "pcb", "drc", p]).returncode == 0\nassert "x" in run([cli, "sch", "erc", p]).stdout') == 2
     assert bare_report_words('k("pcb", "drc", p)') == 1
     assert bare_report_words('if args[:2] == ["pcb", "drc"]:\n    run(["pcb", "upgrade"])\n    run(["sch", "export", "erc"])') == 0
+
+
+# --- top-level names that nothing uses (issue 904) ---------------------------------------
+
+_NAMED_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
+def _names_read(tree: ast.Module) -> list[tuple[str, int]]:
+    """``(name, line)`` of every use: a read name, an attribute, an imported name, a word of a string that is no docstring."""
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body and isinstance(node.body[0], ast.Expr)
+    }
+    uses: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Store):
+            uses.append((node.id, node.lineno))
+        elif isinstance(node, ast.Attribute):
+            uses.append((node.attr, node.lineno))
+        elif isinstance(node, ast.ImportFrom):
+            uses.extend((alias.name, node.lineno) for alias in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            uses.extend((word, node.lineno) for word in _NAMED_WORD.findall(node.value))
+    return uses
+
+
+def unused_top_level_names(trees: Mapping[str, ast.Module], checked: tuple[str, ...]) -> list[str]:
+    """``file:name`` of each module-level def, class or assigned name of a ``checked`` tree that no file of ``trees`` uses
+    outside its own statement. It errs to "used": any file, any spelling, a test included, and a decorated definition
+    (a registration) is not judged. So two equal names hide each other, and it does not defend against evasion."""
+    uses: defaultdict[str, set[tuple[str, int]]] = defaultdict(set)
+    for rel, tree in trees.items():
+        for name, line in _names_read(tree):
+            uses[name].add((rel, line))
+    unused = []
+    for rel, tree in trees.items():
+        if not rel.startswith(checked):
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names = [] if node.decorator_list else [node.name]
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                names = [t.id for t in targets if isinstance(t, ast.Name)]
+            else:
+                continue
+            for name in names:
+                if name.startswith(("__", "pytest_")):
+                    continue
+                if not any(f != rel or not node.lineno <= line <= node.end_lineno for f, line in uses[name]):
+                    unused.append(f"{rel}:{name}")
+    return sorted(unused)
+
+
+def test_unused_name_scan_names_only_what_nothing_uses() -> None:
+    trees = {
+        "src/a.py": ast.parse(
+            '"""dead_in_docstring"""\n'
+            "USED = 1\nDEAD = 2\ndead_in_docstring = 3\n"
+            "def recursive():\n    return recursive()\n"
+            "def by_string():\n    pass\n"
+            "@register\ndef registered():\n    pass\n"
+        ),
+        "tests/b.py": ast.parse("from a import USED\nNAMES = ['by_string']\nUNCHECKED = 1\n"),
+    }
+    assert unused_top_level_names(trees, ("src/",)) == ["src/a.py:DEAD", "src/a.py:dead_in_docstring", "src/a.py:recursive"]
+
+
+def test_no_top_level_name_that_nothing_uses() -> None:
+    root = SRC.parents[1]
+    trees = {
+        path.relative_to(root).as_posix(): ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for folder in ("src", "scripts", "evals", "tests")
+        for path in sorted((root / folder).rglob("*.py"))
+    }
+    unused = unused_top_level_names(trees, ("src/", "scripts/"))
+    assert not unused, f"Nothing uses these names; remove them: {unused}"
