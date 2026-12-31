@@ -43,7 +43,7 @@ from kicad_tools.sexp import SExp
 from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer
 from boardproof import testpoint_placement as tpp
 from boardproof.decoupling_check import classify_net
-from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fill, _via_node, _zone_fills
+from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fill, _via_node, _zone_fills, shared_uuid_trial
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -441,8 +441,11 @@ def propose_pad_stitching_vias(
     covered = [{"pad": v["for_pad"], "uuid": v["pad_uuid"]} for v in plan["vias"]] + [{"pad": r["pad"], "uuid": r["uuid"]} for r in plan["served_by_a_planned_via"]]
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
+    entry = {"out_dir": str(out_dir), "vias": plan["vias"], "covered": covered, "without_via": plan["without_via"], "limit": limit}
+    if refused := shared_uuid_trial(src, lambda tmp: _write(src, entry, tmp, fill, None), _verify):
+        return {**refused, **base}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "vias": plan["vias"], "covered": covered, "without_via": plan["without_via"], "limit": limit})
+        token = _PENDING.issue(src, entry)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),

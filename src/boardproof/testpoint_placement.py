@@ -98,8 +98,10 @@ class _TestPoint:
 class _Board:
     """The board as the search sees it; ``place`` keeps it current while test points are moved."""
 
-    def __init__(self, pcb: Path, root: Any, *, courtyards: bool = True) -> None:
-        """Without ``courtyards`` none are read: for a caller that places no footprint (``pad_stitching_vias``)."""
+    def __init__(self, pcb: Path, root: Any, *, courtyards: bool = True, need_outline: bool = True) -> None:
+        """Without ``courtyards`` none are read: for a caller that places no footprint (``pad_stitching_vias``). Without
+        ``need_outline`` an outline that is not understood refuses nothing: ``no_outline`` says why, and ``copper_blocked``
+        then judges no board edge (``via_fill_move``, which leaves the edge to its confirm's DRC)."""
         import shapely
 
         self.incomplete: list[str] = []
@@ -135,11 +137,16 @@ class _Board:
         self.courtyard_gap = self._custom("courtyard_clearance")
         self.reach = max(self.reach, self.hole_floor)
         outline = edge_loops.classify(root)
+        self.no_outline = ""
+        self.area = self.border = None
         if outline.outer is None or outline.problems:
-            raise _Incomplete("the board outline (Edge.Cuts) is not one closed outline: " + "; ".join(outline.problems))
-        self.area = shapely.Polygon(outline.outer.points, [s.points for s in outline.slots])
-        shapely.prepare(self.area)
-        self.border = shapely.boundary(self.area)
+            self.no_outline = "the board outline (Edge.Cuts) is not one closed outline: " + "; ".join(outline.problems)
+            if need_outline:
+                raise _Incomplete(self.no_outline)
+        else:
+            self.area = shapely.Polygon(outline.outer.points, [s.points for s in outline.slots])
+            shapely.prepare(self.area)
+            self.border = shapely.boundary(self.area)
         self.keepouts = self._keepouts()
         if self.incomplete:
             raise _Incomplete("; ".join(self.incomplete))
@@ -256,9 +263,10 @@ class _Board:
             geoms = _shifted(core, offsets)
             against(geoms, r, [(c, rb, need(i, False) + (arc if i.arc else 0.0)) for i in others for la, c, rb in i.shapes if la == layer])
             against(geoms, r, [(c, rb, need(i, True)) for i in others for on, c, rb in i.holes if on is None or layer in on])
-            edge = shapely.distance(geoms, self.border)
-            blocked |= ~shapely.covers(self.area, geoms) | (edge < r + self.edge - _EPS)
-            room = np.minimum(room, edge)
+            if self.area is not None:
+                edge = shapely.distance(geoms, self.border)
+                blocked |= ~shapely.covers(self.area, geoms) | (edge < r + self.edge - _EPS)
+                room = np.minimum(room, edge)
             for on, poly in self.keepouts:
                 if layer in on:
                     blocked |= shapely.distance(geoms, poly) < r + _EPS

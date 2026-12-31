@@ -22,6 +22,7 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 
 from __future__ import annotations
 
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -42,6 +43,43 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_stitched"
 _AREA_TOL_MM2 = 1e-6  # float noise of the shoelace sum only; any real shrink refuses
+
+def _shared_uuids(root: Any) -> list[str]:
+    """The uuids, as the board spells them, that two of its items share."""
+    shared = drc_compare._uuids(root)[1]  # once: it reads the whole board
+    found = {str(n.values[0]) for n in root.iter_all() if not n.is_atom and n.name in ("uuid", "tstamp") and n.values}
+    return sorted(u for u in found if drc_compare._as_one(u) in shared)
+
+
+def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
+    """For a via proposal on a board where two items share a uuid (issue 901): the confirm's own ``write`` and ``verify`` run
+    on a scratch copy that is thrown away. None when no uuid is shared or the confirm succeeds there. Every other end is one
+    answer: it could not be worked out, with the reason the try gave. Why it did not succeed is not sorted or judged here."""
+    said = "no proposal: it could not be worked out on this board whether the confirm succeeds"
+    shared: list[str] = []
+    try:
+        shared = _shared_uuids(write_layer.load(src))
+        if not shared:
+            return None
+        with tempfile.TemporaryDirectory(prefix="shared_uuid_") as tmp:
+            trial = Path(tmp) / "trial"
+            built = checkpoint.build_revision(trial, source_pcb=src, write=write, verify=verify, success="ok",
+                                              before_verified="the trial failed before it could be checked")
+            checkpoint.forget_revision(trial)
+        if built["status"] == "ok":
+            return None
+        why, mismatches = built.get("reason"), built.get("mismatches")
+    except Exception as exc:  # noqa: BLE001 - what cannot be worked out gives no proposal
+        why, mismatches = str(exc), None
+    if not shared:  # the board could not be read for it: nothing was found shared and nothing was tried
+        return {"status": "incomplete", "revision_token": None, "reason": f"{said}: {why}"}
+    names = ", ".join(shared[:10]) + (f" and {len(shared) - 10} more" if len(shared) > 10 else "")
+    return {"status": "incomplete", "revision_token": None, "shared_uuids": shared, "trial_mismatches": mismatches,
+            "reason": f"{said}: items of the board share a uuid, so the confirm was tried on a scratch copy, and the try did not "
+                      f"succeed: {why}. Shared: {names}. What to do: repair what the reason names; where it names a shared uuid "
+                      "or one of those items, give each of them a uuid of its own in KiCad (delete it and paste it again, or "
+                      "place it anew)"}
+
 
 CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and "
@@ -83,6 +121,8 @@ def propose_stitching_vias(
             "coverage": found["summary"], "not_checked": found["not_checked"]}
     if not vias:
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"no cut-off area with a via point (find status {found['status']})", **base}
+    if refused := shared_uuid_trial(src, lambda tmp: _write(src, {"vias": vias}, tmp, None, None), _verify):
+        return {**refused, **base}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias})
     except checkpoint.Refused as exc:

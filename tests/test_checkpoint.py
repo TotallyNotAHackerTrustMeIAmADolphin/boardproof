@@ -96,7 +96,8 @@ def test_a_project_file_changed_after_the_proposal_refuses_the_claim_and_spends_
     _touch_project_file(board)
     payload, refusal = pending.claim(token, board, drift_reason="the board changed: re-propose")
     assert payload is None
-    assert refusal == {"status": "error", "reason": "the board changed: re-propose"}
+    named = "golden_attiny1616_board.kicad_pro"  # issue 901: the board did not change, so the file is named
+    assert refusal == {"status": "error", "reason": f"the board changed: re-propose (changed: {named}; the board itself is unchanged)"}
     _, again = pending.claim(token, board, drift_reason="x")
     assert again["status"] == "error" and "no longer holds the proposal" in again["reason"]  # issue 723: the cause
 
