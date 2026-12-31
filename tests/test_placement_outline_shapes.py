@@ -522,13 +522,15 @@ _LOGO = ('(fp_line (start -3 0) (end 3 0) (stroke (width 0.2) (type solid)) (lay
 _WORDS = '(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))'
 
 
-@pytest.mark.parametrize("body, inside, across", [(_LOGO, (10.0, 10.0), (1.0, 10.0)), (_WORDS, (15.0, 10.0), (1.0, 10.0))],
+@pytest.mark.parametrize("body, inside, across, taken", [(_LOGO, (10.0, 10.0), (1.0, 10.0), "incomplete"),
+                                                         (_WORDS, (15.0, 10.0), (1.0, 10.0), "ok")],
                          ids=["shapes", "text only"])
-def test_a_footprint_without_courtyard_and_pads_moves_and_is_measured_by_what_it_draws(tmp_path, tools, body, inside, across):
+def test_a_footprint_without_courtyard_and_pads_moves_and_is_measured_by_what_it_draws(tmp_path, tools, body, inside, across, taken):
     pcb = _golden(tmp_path)
     spec = {"reference": "G1", "library_id": _library(tmp_path, "LOGO", body)}
     result = tools["place_footprints"](str(pcb), [{**spec, "x": inside[0], "y": inside[1]}])
-    assert result["status"] == "incomplete" and "not_checked_against_outline" not in result, result
+    # the shapes hold a copper circle, which the copper check does not measure (issue 894)
+    assert result["status"] == taken and "not_checked_against_outline" not in result, result
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": across[0], "y": across[1]}])
     assert result["status"] == "error" and result["code"] == "outside_outline", result
