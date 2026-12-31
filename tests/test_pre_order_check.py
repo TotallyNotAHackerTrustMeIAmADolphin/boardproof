@@ -1400,3 +1400,9 @@ def test_symbols_without_a_library_id_stand_against_the_order(tmp_path, stubbed,
     item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
     reason = next(r for r in item["reasons"] if "without a library id" in r)
     assert poc.owner_report.side("bom_fields", reason, item["state"]) == "stands", item
+
+
+def test_the_further_warnings_no_item_says_are_named_with_the_call_that_shows_them():
+    [entry] = [part for part in poc.NOT_CHECKED if "verify_board(detail=true)" in part]
+    for kind in ("ground paths", "cut-off zones", "Default-class power nets", "test points", "passives"):
+        assert kind in entry

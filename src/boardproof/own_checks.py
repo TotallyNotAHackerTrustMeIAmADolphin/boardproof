@@ -91,15 +91,19 @@ def _ground_paths(pcb: Path) -> tuple[list[dict], list, str | None]:
 
     r = copper_path_check.check_ground_copper_paths(pcb, detail=True)
     _refused(r)
-    rows = [(row, str(row.get("ic") or row.get("capacitor"))) for key in ("ics", "capacitors") for row in r[key]["items"]]
+    rows = [row for key in ("ics", "capacitors") for row in r[key]["items"]]
     places, unproven = [], []
-    for row, ref in rows:
+    for row in rows:
         pair = row.get("worst") or row.get("nearest") or {}
         if row["status"] in ("long_path", "no_copper_path"):
             path = "no copper path" if pair.get("path_mm") is None else f"copper path {pair['path_mm']:g} mm"
-            places.append({"where": f"{ref} ground pads {pair.get('pad_a')}-{pair.get('pad_b')} on {row['net']}: {path}, "
+            # a capacitor's row names its IC too, but its path runs from its own pad to the IC's (issue 851)
+            pads = (f"{row['capacitor']} pad {pair.get('pad_a')} to {row['ic']} pad {pair.get('pad_b')}" if "capacitor" in row
+                    else f"{row['ic']} ground pads {pair.get('pad_a')}-{pair.get('pad_b')}")
+            places.append({"where": f"{pads} on {row['net']}: {path}, "
                                     f"straight {pair.get('straight_mm')} mm"})
         elif row["status"] != "ok":
+            ref = f"{row['capacitor']} (to {row['ic']})" if "capacitor" in row else row["ic"]
             unproven.append({"where": f"{ref} on {row['net']}: {'; '.join(map(str, row.get('reasons') or []))}"})
     gap = _not_whole(r)
     if not rows:
@@ -112,7 +116,9 @@ def _cut_off(pcb: Path) -> tuple[list[dict], list, str | None]:
 
     r = zone_islands.find_cut_off_zone_areas(pcb)
     _refused(r)
-    places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2"} for a in r["areas"]]
+    # an area with a via point that only lies too close to another one has room; counted apart from those with none
+    places = [{"where": f"{a['net']} on {a['layer']} at {_xy(a['centre'])}, {a['area_mm2']:g} mm2",
+               "via_room": a["proposed_via"] is not None or a.get("reason") == zone_islands.CROWDED} for a in r["areas"]]
     if r["status"] == "nothing_checked":
         raise NothingJudged(_not_whole(r), unread=r["summary"]["coverage_gaps"] != ["nothing_checked"])
     return places, [], _not_whole(r)
@@ -317,11 +323,13 @@ def _finding_place(finding: dict) -> str:
 
 
 def _emit_found(emit: Callable[[dict], None], kind: str, tool: str, places: list, unproven: list, gap: str | None) -> None:
+    rooms = [p["via_room"] for p in places if "via_room" in p]
+    apart = {"with_via_room": sum(rooms), "without_via_room": len(rooms) - sum(rooms)} if rooms else {}
     if not unproven and not gap:
-        emit({"kind": kind, "status": "read", "count": len(places), "places": places, "tool": tool})
+        emit({"kind": kind, "status": "read", "count": len(places), **apart, "places": places, "tool": tool})
         return
     reason = _gap(gap, f"{len(unproven)} item(s) could not be judged (unproven)" if unproven else None)
-    emit({"kind": kind, "status": "partly_read", **({"count": len(places), "places": places} if places else {}),
+    emit({"kind": kind, "status": "partly_read", **({"count": len(places), **apart, "places": places} if places else {}),
           **({"unproven": unproven} if unproven else {}), "reason": str(reason)[:_REASON], "tool": tool})
 
 

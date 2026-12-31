@@ -1975,11 +1975,15 @@ def short_of(complete: dict[str, Any]) -> dict[str, Any]:
     return shape_for_display({k: v for k, v in complete.items() if k not in ("warnings_total", "warnings_cut")}, detail=False)
 
 
-def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool, project: Path) -> dict[str, Any]:
+def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool, project: Path, reserve: int = 0) -> dict[str, Any]:
     """The answer of the MCP tool ``verify_board``: ``shape_for_display`` plus ``counts`` and the keys ``beside`` the
     library result, within the size limit (``output_detail.limited``, issue 792). The library result is unchanged."""
     complete = {**shape_for_display(result, detail=True), "counts": answer_counts(result), **beside}
-    return output_detail.limited(complete, short_of(complete), detail=detail, project=project)
+    # "kinds" of boardproof_warnings: one row per kind, each keeps its line (issue 854)
+    view = short_of(complete)
+    if detail and own_warnings.KEY in view:  # over the limit, detail=true still shows places of every kind
+        view[own_warnings.KEY] = own_warnings.shorten(complete[own_warnings.KEY], lines=False)
+    return output_detail.limited(complete, view, detail=detail, project=project, reserve=reserve, rows=("kinds",))
 
 
 def verify_board(
