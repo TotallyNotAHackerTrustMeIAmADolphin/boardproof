@@ -436,6 +436,12 @@ def test_a_graphic_only_footprint_elsewhere_does_not_block_place_footprints(tmp_
 def test_a_named_footprint_that_cannot_be_measured_is_refused_with_its_own_code(tmp_path, tools):
     pcb = _rounded(tmp_path, 3.0)
     _strip_measure(pcb, "U1")
+    root = write_layer.load(pcb)  # and a drawing whose extent is not measured (issue 862: what a graphic part draws is measured)
+    node = next(n for n in root.children if not n.is_atom and n.name == "footprint"
+                and placement_anchor.raw_geometry.reference_of(n) == "U1")
+    node.append(write_layer.parse_string('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") '
+                                         '(effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))'))
+    write_layer.save(root, pcb)
     before = pcb.read_bytes()
     result = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 20.0, "y": 20.0},
                                                   {"reference": "U1", "x": 25.0, "y": 20.0}])

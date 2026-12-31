@@ -14,6 +14,7 @@ all of what it stands for, so a part is never said to be on the board when it ma
 from __future__ import annotations
 
 import math
+from dataclasses import astuple
 from typing import Any
 
 import shapely
@@ -54,9 +55,9 @@ def _curves(node: Any, layer: str) -> list[Any]:
             center, rim = item.points
             out.append(shapely.Point(center).buffer(math.dist(center, rim), quad_segs=256))
         elif item.kind == "poly":
-            out += [shapely.LineString(courtyard_area.arc_points(a.start, a.mid, a.end, _SAG))
+            out += [shapely.LineString(courtyard_area.arc_points(*astuple(a), _SAG))
                     for a in item.contour.items if isinstance(a, raw_geometry.Arc)]
-        elif item.kind == "rect" and child.find("radius") is not None:  # its straight sides are those of the two corners
+        elif item.kind == "rect" and raw_geometry.child(child, "radius") is not None:  # its straight sides are those of the two corners
             out.append(shapely.MultiPoint(item.points).envelope)
     return [shape.buffer(_BAND) if shape.geom_type != "Polygon" or len(shape.exterior.coords) > 5 else shape for shape in out]
 
@@ -86,7 +87,7 @@ def _pad(node: Any, pad: raw_geometry.PadGeometry, owner: str) -> Any:
             else:
                 core = shapely.LineString(piece.points)
             shapes.append(core.buffer(piece.radius + 2e-3, quad_segs=64) if piece.radius > 0 else core)
-    drill = node.find("drill")
+    drill = raw_geometry.child(node, "drill")
     sizes = [float(c.value) for c in drill.children if c.is_atom and c.value != "oval"][:2] if drill is not None else []
     if sizes:
         if any(c.is_atom and c.value == "oval" for c in drill.children):
@@ -104,7 +105,7 @@ def pads(part: placement_anchor.Part) -> list[Any]:
 
 
 def _visible(node: Any) -> bool:
-    for holder in (node, node.find("effects")):
+    for holder in (node, raw_geometry.child(node, "effects")):
         if holder is None:
             continue
         for child in holder.children:
@@ -122,13 +123,13 @@ def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fiel
         return None
     if "${" in value:
         raise raw_geometry.RawGeometryError(f"the text {value!r} holds a variable, so its size is not known")
-    font = node.find("effects").find("font")
-    size, thickness = font.find("size"), font.find("thickness")
+    font = raw_geometry.child(raw_geometry.child(node, "effects"), "font")
+    size, thickness = raw_geometry.child(font, "size"), raw_geometry.child(font, "thickness")
     height, width = float(size.values[0]), float(size.values[1])
     stroke = float(thickness.values[0]) if thickness is not None else height / 5
     lines = value.replace("\\n", "\n").split("\n")
     reach = max(len(line.expandtabs()) for line in lines) * width * 1.5 + len(lines) * height * 2 + stroke
-    local = node.find("at")
+    local = raw_geometry.child(node, "at")
     x, y = raw_geometry.place(at, angle, (float(local.values[0]), float(local.values[1])))
     return shapely.box(x - reach, y - reach, x + reach, y + reach)
 
@@ -152,14 +153,14 @@ def _drawing(node: Any, at: tuple[float, float], angle: float) -> Any:
             boxes.append((x0 - half, y0 - half, x1 + half, y1 + half))
         elif name == "fp_text" and _visible(child):
             texts.append((child, str(child.values[1])))
-        elif name == "property" and child.find("at") is not None and _visible(child) and len(child.values) >= 2:
+        elif name == "property" and raw_geometry.child(child, "at") is not None and _visible(child) and len(child.values) >= 2:
             texts.append((child, str(child.values[1])))
-        elif name == "zone" and child.find("keepout") is None:  # copper, stored in page coordinates
+        elif name == "zone" and raw_geometry.child(child, "keepout") is None:  # copper, stored in page coordinates
             outlines = [n for tag in ("polygon", "filled_polygon") for n in child.children if not n.is_atom and n.name == tag]
             if not outlines:
                 raise raw_geometry.RawGeometryError("it holds a zone without a polygon")
             for one in outlines:
-                points = raw_geometry.contour_extent(raw_geometry._contour(one.find("pts"), "a zone of the footprint"))
+                points = raw_geometry.contour_extent(raw_geometry._contour(raw_geometry.child(one, "pts"), "a zone of the footprint"))
                 if points is None:
                     raise raw_geometry.RawGeometryError("a collinear arc in a zone of the footprint")
                 boxes.append(shapely.MultiPoint(points).bounds)
