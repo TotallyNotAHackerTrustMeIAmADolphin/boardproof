@@ -44,7 +44,7 @@ EXEMPT = {
     "check_schematic_style": "names the further sheets as not read (sheet_style._other_roots)",
     "list_assembly_variants": "answers incomplete and names the further sheets",
     "compare_sheet_pins": "compares the sheet symbols of the one sheet it is given",
-    **dict.fromkeys(("create_sheets", "propose_move_region", "propose_label_stubs", "render_region"), _ONE_SHEET),
+    **dict.fromkeys(("create_sheets", "render_region"), _ONE_SHEET),
 }
 
 
