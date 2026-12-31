@@ -39,6 +39,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from boardproof import read_guard
+
 KEY = "read_from"
 SHA_LEN = 12
 
@@ -95,7 +97,7 @@ def short_sha256(path: str | Path) -> str | None:
         if not target.is_file():
             return None
         digest = hashlib.sha256()
-        with target.open("rb") as handle:
+        with read_guard.unrecorded(), target.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
         return digest.hexdigest()[:SHA_LEN]

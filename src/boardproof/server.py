@@ -22,6 +22,7 @@ from boardproof import (
     kicad_cli,
     outside_changes,
     read_from,
+    read_guard,
     sheet_scope,
     unexpected_errors,
     usage_log,
@@ -59,6 +60,7 @@ INSTRUCTIONS = (
 
 def build_server() -> MCPServer:
     mcp = MCPServer("boardproof", instructions=INSTRUCTIONS)
+    read_guard.install(mcp)  # first: outermost, around every tool (issue 880)
     argument_hints.install(mcp)
     unexpected_errors.install(mcp)
     read_from.install(mcp)

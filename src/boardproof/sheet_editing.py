@@ -61,6 +61,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, spec_check, whole_sheets, write_layer
+from boardproof import version_reading  # it imports this module back and reads it only in its functions
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = 1.27
@@ -1489,6 +1490,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, t
             from boardproof import sheet_rename
 
             raise SheetAuthoringError("net_rule_orphaned", sheet_rename.orphan_refusal_text(lost), **report)
+    result.update(version_reading.added_places([(path, new)]))  # issue 881, a dry run too
     if dry_run:
         return result
     if outcome.no_change:

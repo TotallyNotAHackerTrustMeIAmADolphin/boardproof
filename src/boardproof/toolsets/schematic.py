@@ -1878,6 +1878,8 @@ def _write_schematic_utf8(
         symbol_libs.check_embedded(write_layer.parse_string(content), proven)
     if "\r" in content:  # backstop: the tools refuse \r in their input before this
         raise ValueError("carriage return in the schematic text; kicad_tools would write it unescaped")
+    if notice is not None:  # issue 881, a dry run too
+        notice.update(version_reading.added_places([(path, write_layer.parse_string(content))]))
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
     tmp = (Path(scratch.name) if scratch is not None else path.parent) / f"{path.name}.{secrets.token_hex(6)}.utf8.tmp"  # per call (issue 857)
     try:

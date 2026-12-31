@@ -52,12 +52,15 @@ def _iu(x: float, y: float) -> Point:
 
 
 def _on_middle(ends: tuple[Point, Point], p: Point) -> bool:
-    """``p`` on the segment within one internal unit (``SCH_LINE::HitTest( p, -1 )``) and at neither end."""
+    """``p`` on the segment within one internal unit (``SCH_LINE::HitTest( p, -1 )``) and at neither end. A wire of no
+    length has no middle."""
     a, b = ends
     if p in ends:
         return False
     dx, dy, px, py = b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]
     length2 = dx * dx + dy * dy
+    if not length2:
+        return False
     cross = px * dy - py * dx
     return 0 <= px * dx + py * dy <= length2 and cross * cross <= length2
 
@@ -78,6 +81,35 @@ def _points_of(node: SExp) -> set[Point]:
         else:
             found |= _points_of(child)
     return found
+
+
+Wire = tuple[str, tuple[Point, Point], str]  # (layer, ends, stroke)
+
+
+class _Index:
+    """The wires and buses of one sheet, found by point: a level one under its y, an upright one under its x (each
+    also one unit beside, the reach of ``_on_middle``), the slanted ones in one list; and all under their ends."""
+
+    def __init__(self, wires: list[Wire]) -> None:
+        self.level: dict[int, list[Wire]] = {}
+        self.upright: dict[int, list[Wire]] = {}
+        self.slanted: list[Wire] = []
+        self.ending: dict[Point, list[Wire]] = {}
+        for wire in wires:
+            (ax, ay), (bx, by) = wire[1]
+            if ay == by or ax == bx:
+                table, at = (self.level, ay) if ay == by else (self.upright, ax)
+                for near in (at - 1, at, at + 1):
+                    table.setdefault(near, []).append(wire)
+            else:
+                self.slanted.append(wire)
+            for end in set(wire[1]):
+                self.ending.setdefault(end, []).append(wire)
+
+    def under(self, p: Point, layer: str) -> list[Wire]:
+        """The wires of ``layer`` that run through ``p``."""
+        near = (*self.level.get(p[1], ()), *self.upright.get(p[0], ()), *self.slanted)
+        return [w for w in near if w[0] == layer and _on_middle(w[1], p)]
 
 
 def candidates(root: SExp) -> list[Candidate]:
@@ -121,18 +153,20 @@ def candidates(root: SExp) -> list[Candidate]:
         if not node.is_atom and node.name not in ("wire", "bus", "symbol", "sheet", *_DRAWING_ONLY):
             others |= _points_of(node)
 
+    index = _Index(wires)
     found: dict[Point, str] = {}
     for points, kind in ((joining | (labels & pins), "wire_over_pin_end"), (entries, "bus_entry_on_wire")):
         for p in points:
-            if any(layer == "wire" and _on_middle(ends, p) for layer, ends, _stroke in wires):
+            if index.under(p, "wire"):
                 found.setdefault(p, kind)
     for layer, ends, _stroke in wires:
         for end in ends:
-            under = [w for w in wires if w[0] == layer and _on_middle(w[1], end)]
+            under = index.under(end, layer)
             if not under:
                 continue
-            here = [w for w in wires if w[0] == layer and end in w[1]]
-            other_layer = any(w[0] != layer and end in w[1] for w in wires)
+            ending = index.ending[end]
+            here = [w for w in ending if w[0] == layer]
+            other_layer = len(here) != len(ending)
             if (len(here) == 2 and end not in others and not other_layer and here[0][2] == here[1][2]
                     and _collinear(here[0][1], here[1][1]) and max(min(here[0][1]), min(here[1][1])) == min(max(here[0][1]), max(here[1][1]))):
                 continue
@@ -295,3 +329,37 @@ def issues(tree: Any) -> list[dict[str, Any]]:
     if singles and _accounted(new, [s[2] for s in singles]):
         return entries + [_entry([(names[f], c)], o, n) for (f, c), o, n in singles]
     return [*entries, _entry([(names[f], c) for f, c in places], old, new)]
+
+
+# ----------------------------------------------------------------------- what a drawing tool added (issue 881)
+
+ADDED_KEY = "places_without_junction"
+MAX_ADDED = 10
+# what lies there, true of every candidate of the kind; whether KiCad 10 joins it is not said (a sheet pin or a label
+# there joins, and the two may be joined elsewhere)
+_LIES = {
+    "wire_over_pin_end": "a pin or sheet pin lies on the middle of a wire",
+    "bus_entry_on_wire": "an end of a bus entry lies on the middle of a wire",
+    "wire_end_on_wire": "a wire ends on the middle of another wire",
+    "wires_along_each_other": "two wires lie along each other",
+    "bus_end_on_bus": "a bus ends on the middle of another bus",
+}
+_ADVICE = ("This call added these points, with no junction dot there. Where the items belong together, add one "
+           "(add_junctions); where not, move them apart. check_connectivity says what KiCad 11 makes of the drawing.")
+
+
+def added_places(sheets: list[tuple[Path, SExp]]) -> dict[str, Any]:
+    """The warning of a drawing tool, to merge into its answer: the candidates each sheet of ``sheets`` (its file as
+    it is, its tree as the call writes it) holds at points that were none before. Geometry only, no kicad-cli.
+    ``{}`` when the call added none; ``not_checked`` when the two cannot be compared. It never stops a write."""
+    found: list[dict[str, Any]] = []
+    try:
+        for path, after in sheets:
+            before = {c.point for c in candidates(write_layer.load(path))}
+            found += [{"sheet": str(path), "position": [c.point[0] / IU, c.point[1] / IU], "what": _LIES[c.kind]}
+                      for c in candidates(after) if c.point not in before]
+    except Exception as exc:  # noqa: BLE001 - a warning that cannot be made is said, the write goes on
+        return {ADDED_KEY: {"not_checked": f"whether this call added a point without a junction dot was not checked: {exc}"}}
+    if not found:
+        return {}
+    return {ADDED_KEY: {"severity": "warning", "count": len(found), "places": found[:MAX_ADDED], "advice": _ADVICE}}
