@@ -164,7 +164,8 @@ class _Copper:
         return out
 
     def _read(self, root: Any) -> None:
-        for node in root.children:
+        inside = [z for fp in raw_geometry._children(root, "footprint") for z in raw_geometry._children(fp, "zone")]
+        for node in [*root.children, *inside]:  # a footprint's zone is stored in page coordinates, as a board zone is
             if node.is_atom:
                 continue
             if node.name in ("segment", "arc"):

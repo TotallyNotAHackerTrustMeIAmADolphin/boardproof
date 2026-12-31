@@ -848,3 +848,12 @@ def test_a_track_without_its_ends_is_not_skipped():
     tree = write_layer.parse_string('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (segment (width 0.2) (layer "F.Cu")))')
     with pytest.raises(isolation.raw_geometry.RawGeometryError, match="start"):
         isolation._Copper(tree)
+
+
+def test_a_slot_over_the_pour_of_a_footprint_zone_lists_it(tmp_path):
+    zone = pour()
+    inside = write_layer.parse_string(cd.footprint("", 148, 100))
+    inside.append(zone)
+    out = propose(build(tmp_path, [inside]), tmp_path, slots=[SLOT])
+    assert out["status"] == "proposed", out
+    assert [z["item"] for z in out["zone_overlaps"]["items"]] == [zone.find("uuid").values[0]] and out["pour_note"]
