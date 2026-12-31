@@ -288,3 +288,10 @@ def test_every_proposal_and_its_confirm_are_one_entry():
     assert not [n for n in unpaired if set(sheet_scope.SHEET_ARGS) & set(tools[n].parameters["properties"])]
     listed = sheet_scope.GIVEN_SHEET_ONLY | sheet_scope.READ_THE_WHOLE_PROJECT | sheet_scope.NOT_ASKED
     assert not [n for n in listed if n != sheet_scope.entry(n)], "a list names one half of a pair"
+
+
+def test_the_board_title_block_is_not_asked_even_where_its_default_sheet_is_a_further_top(mcp, root):
+    board = root.parent / "top2.kicad_pcb"
+    shutil.copyfile(root.with_suffix(".kicad_pcb"), board)
+    answer = call(mcp, "propose_board_title_block", {"pcb_path": str(board), "fields": {"title": "x"}})
+    assert answer.get("code") != CODE, answer
