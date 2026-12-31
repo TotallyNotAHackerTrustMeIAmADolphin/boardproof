@@ -5,10 +5,15 @@ all of what it stands for, so a part is never said to be on the board when it ma
 
 - With a courtyard or a pad: each courtyard layer by its real outline, turned with the footprint (measured in the
   footprint's own frame and then placed, arcs and circles widened by the curve band of the board outline), every pad
-  by all the copper it may hold (``raw_geometry.pad_drawing``) and every drill. A courtyard that makes no usable
-  outline (open, crossing itself, a curve) counts as the box of the part along the page axes.
-- With neither: the box of its drawn shapes on any layer; with no shape, a generous box of its visible texts.
-- With nothing drawn at all: None. Something drawn that cannot be measured raises.
+  by all the copper it may hold (``raw_geometry.pad_drawing``) and every drill, and the copper it draws besides
+  (shapes, zones and texts on copper layers). A courtyard that makes no usable outline (open, crossing itself, a
+  curve) counts as the box of its items.
+- With neither: the box of its drawn shapes on any layer, zones and copper texts; with no shape and zone, a generous
+  box of all its visible texts.
+- With nothing drawn at all: None.
+
+It is read item by item. An item that cannot be read counts as the footprint's own position and is named by its kind,
+so that what can be read is always measured (manager on issue 862, "B").
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from typing import Any
 import shapely
 from shapely.ops import unary_union
 
-from boardproof import courtyard_area, edge_loops, placement_anchor, raw_geometry
+from boardproof import courtyard_area, edge_loops, raw_geometry
 
 _BAND = edge_loops.CURVE_BAND_MM
 _SAG = 5e-4
@@ -62,21 +67,59 @@ def _curves(node: Any, layer: str) -> list[Any]:
     return [shape.buffer(_BAND) if shape.geom_type != "Polygon" or len(shape.exterior.coords) > 5 else shape for shape in out]
 
 
-def _courtyard(part: placement_anchor.Part) -> list[Any]:
+def _on_layers(node: Any, layers: tuple[str, ...] | None = None) -> list[Any]:
+    """The footprint's graphic children on ``layers``; with None those on any copper layer."""
     out = []
-    for layer in _COURTYARDS:
-        if not placement_anchor._courtyard_points(part.node, part.at, part.angle, (layer,)):
+    for child in node.children:
+        if child.is_atom:
             continue
-        area, broken, _rings = courtyard_area.side_area(part.node, (0.0, 0.0), 0.0, layer, _SAG)
-        if area is None or broken:  # no outline to go by: the box, which holds every courtyard point
-            out.append(shapely.box(*part.box))
-            continue
-        filled = [shapely.Polygon(p.exterior) for p in getattr(area, "geoms", [area])]
-        out.append(_on_page(unary_union([*filled, *_curves(part.node, layer)]), part.at, part.angle))
+        layer = raw_geometry.child(child, "layer")
+        found = [str(v) for v in layer.values[:1]] if layer is not None else []
+        if child.name == "zone":
+            several = raw_geometry.child(child, "layers")
+            found += [str(v) for v in several.values] if several is not None else []
+        if any(f.endswith(".Cu") if layers is None else f in layers for f in found):
+            out.append(child)
     return out
 
 
-def _pad(node: Any, pad: raw_geometry.PadGeometry, owner: str) -> Any:
+def _shape_box(node: Any, child: Any, at: tuple[float, float], angle: float) -> Any:
+    """The box of one drawn shape on the page, its stroke included."""
+    item = raw_geometry._outline_item(child, "fp_", node, at, angle)
+    points = raw_geometry.extent(item)
+    if points is None:
+        raise raw_geometry.RawGeometryError(f"a collinear arc in {child.name}")
+    x0, y0, x1, y1 = shapely.MultiPoint(points).bounds
+    half = item.width_mm / 2
+    return shapely.box(x0 - half, y0 - half, x1 + half, y1 + half)
+
+
+def _courtyard(node: Any, at: tuple[float, float], angle: float, unread: list[str]) -> list[Any]:
+    out = []
+    for layer in _COURTYARDS:
+        items = [c for c in _on_layers(node, (layer,)) if (c.name or "").startswith("fp_") and c.name[3:] in raw_geometry._SHAPES]
+        if not items:
+            continue
+        try:
+            area, broken, _rings = courtyard_area.side_area(node, (0.0, 0.0), 0.0, layer, _SAG)
+            if area is not None and not broken:
+                filled = [shapely.Polygon(p.exterior) for p in getattr(area, "geoms", [area])]
+                out.append(_on_page(unary_union([*filled, *_curves(node, layer)]), at, angle))
+                continue
+        except Exception:  # noqa: BLE001 - the items are read one by one below
+            pass
+        boxes = []  # no outline to go by: the box, which holds every courtyard point that can be read
+        for child in items:
+            try:
+                boxes.append(_shape_box(node, child, at, angle).bounds)
+            except Exception:  # noqa: BLE001
+                unread.append(child.name)
+        if boxes:
+            out.append(shapely.box(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)))
+    return out
+
+
+def _copper_of(pad: raw_geometry.PadGeometry, owner: str) -> list[Any]:
     shapes = []
     for copper in pad.copper:
         for piece in raw_geometry.pad_drawing(pad, copper, owner).hold:
@@ -87,21 +130,43 @@ def _pad(node: Any, pad: raw_geometry.PadGeometry, owner: str) -> Any:
             else:
                 core = shapely.LineString(piece.points)
             shapes.append(core.buffer(piece.radius + 2e-3, quad_segs=64) if piece.radius > 0 else core)
+    return shapes
+
+
+def _drill(node: Any, at: tuple[float, float], angle: float) -> list[Any]:
+    """The hole of pad ``node`` in a footprint at ``at`` and ``angle``."""
     drill = raw_geometry.child(node, "drill")
     sizes = [float(c.value) for c in drill.children if c.is_atom and c.value != "oval"][:2] if drill is not None else []
-    if sizes:
-        if any(c.is_atom and c.value == "oval" for c in drill.children):
-            w, h = sizes[0] / 2, sizes[-1] / 2
-            shapes.append(shapely.Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, c) for c in ((-w, -h), (w, -h), (w, h), (-w, h))]))
-        else:
-            shapes.append(shapely.Point(pad.at_mm).buffer(sizes[0] / 2 + 2e-3, quad_segs=64))
-    return unary_union(shapes)
+    if not sizes:
+        return []
+    x, y, pad_angle = raw_geometry.at_of(node, "a pad")
+    centre = raw_geometry.place(at, angle, (x, y))
+    if not any(c.is_atom and c.value == "oval" for c in drill.children):
+        return [shapely.Point(centre).buffer(sizes[0] / 2 + 2e-3, quad_segs=64)]
+    w, h = sizes[0] / 2, sizes[-1] / 2
+    return [shapely.Polygon([raw_geometry.place(centre, pad_angle, c) for c in ((-w, -h), (w, -h), (w, h), (-w, h))])]
 
 
-def pads(part: placement_anchor.Part) -> list[Any]:
-    """One shape per pad of ``part``, in file order."""
-    nodes = [c for c in part.node.children if not c.is_atom and c.name == "pad"]
-    return [_pad(n, p, part.reference) for n, p in zip(nodes, part.pads, strict=True)]
+def _pads(root: Any, node: Any, at: tuple[float, float], angle: float, owner: str, unread: list[str]) -> list[Any]:
+    """One shape per pad, in file order: its copper and its drill, each read for itself. A pad of which something
+    cannot be read also counts as the footprint's position."""
+    out = []
+    for child in node.children:
+        if child.is_atom or child.name != "pad":
+            continue
+        shapes, failed = [], False
+        for read in (lambda child=child: _copper_of(raw_geometry.read_pad(child, at, angle, owner, raw_geometry.board_copper_layers(root)), owner),
+                     lambda child=child: _drill(child, at, angle)):
+            try:
+                shapes += read()
+            except Exception:  # noqa: BLE001
+                failed = True
+        if failed:
+            unread.append("pad")
+        if failed or not shapes:
+            shapes.append(shapely.Point(at))
+        out.append(unary_union(shapes))
+    return out
 
 
 def _visible(node: Any) -> bool:
@@ -141,55 +206,72 @@ def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fiel
     return shapely.box(x - reach, y - reach, x + reach, y + reach)
 
 
-def _drawing(node: Any, at: tuple[float, float], angle: float) -> Any:
-    """The box of what a footprint without courtyard and pads draws: its shapes, zones and copper texts, and every
-    visible text when it draws no shape and no zone; None when it draws nothing."""
-    boxes, texts = [], []
+def _zone_boxes(child: Any) -> list[Any]:
+    """A copper zone's polygons, which are stored in page coordinates."""
+    outlines = [n for tag in ("polygon", "filled_polygon") for n in child.children if not n.is_atom and n.name == tag]
+    if not outlines:
+        raise raw_geometry.RawGeometryError("a zone without a polygon")
+    out = []
+    for one in outlines:
+        points = raw_geometry.contour_extent(raw_geometry._contour(raw_geometry.child(one, "pts"), "a zone of the footprint"))
+        if points is None:
+            raise raw_geometry.RawGeometryError("a collinear arc in a zone of the footprint")
+        out.append(shapely.box(*shapely.MultiPoint(points).bounds))
+    return out
+
+
+def _drawn(node: Any, at: tuple[float, float], angle: float, children: list[Any], copper_only: bool, unread: list[str]) -> list[Any]:
+    """The boxes of what ``children`` draw: shapes and copper zones, copper texts, and, unless ``copper_only``, every
+    visible text when there is no shape and no zone."""
     fields = {str(c.values[0]): str(c.values[1]) for c in node.children
               if not c.is_atom and c.name == "property" and len(c.values) >= 2}
-    for child in node.children:
-        if child.is_atom:
-            continue
+    boxes, texts = [], []
+    for child in children:
         name = child.name or ""
-        if name.startswith("fp_") and name[3:] in raw_geometry._SHAPES:
-            item = raw_geometry._outline_item(child, "fp_", node, at, angle)
-            points = raw_geometry.extent(item)
-            if points is None:
-                raise raw_geometry.RawGeometryError(f"a collinear arc in {name}")
-            (x0, y0), (x1, y1) = shapely.MultiPoint(points).bounds[:2], shapely.MultiPoint(points).bounds[2:]
-            half = item.width_mm / 2
-            boxes.append((x0 - half, y0 - half, x1 + half, y1 + half))
-        elif name == "fp_text" and _visible(child):
-            texts.append((child, str(child.values[1])))
-        elif name == "property" and raw_geometry.child(child, "at") is not None and _visible(child) and len(child.values) >= 2:
-            texts.append((child, str(child.values[1])))
-        elif name == "zone" and raw_geometry.child(child, "keepout") is None:  # copper, stored in page coordinates
-            outlines = [n for tag in ("polygon", "filled_polygon") for n in child.children if not n.is_atom and n.name == tag]
-            if not outlines:
-                raise raw_geometry.RawGeometryError("it holds a zone without a polygon")
-            for one in outlines:
-                points = raw_geometry.contour_extent(raw_geometry._contour(raw_geometry.child(one, "pts"), "a zone of the footprint"))
-                if points is None:
-                    raise raw_geometry.RawGeometryError("a collinear arc in a zone of the footprint")
-                boxes.append(shapely.MultiPoint(points).bounds)
-        elif name not in _NOT_DRAWN and name != "fp_text":
-            raise raw_geometry.RawGeometryError(f"it holds a ({name} ...) that is not measured")
+        try:
+            if name.startswith("fp_") and name[3:] in raw_geometry._SHAPES:
+                boxes.append(_shape_box(node, child, at, angle))
+            elif name in ("fp_text", "property"):
+                if raw_geometry.child(child, "at") is not None and len(child.values) >= 2 and _visible(child):
+                    texts.append((child, str(child.values[1])))
+            elif name == "zone":
+                if raw_geometry.child(child, "keepout") is None:  # a rule area is no drawing
+                    boxes += _zone_boxes(child)
+            elif name not in _NOT_DRAWN:
+                unread.append(name)
+        except Exception:  # noqa: BLE001
+            unread.append(name)
     drawn = bool(boxes)
-    boxes += [b.bounds for t, value in texts if (not drawn or _on_copper(t)) and (b := _text_box(t, value, at, angle, fields)) is not None]
-    if not boxes:
-        return None
-    return shapely.box(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    for child, value in texts:
+        if not copper_only and drawn and not _on_copper(child):
+            continue
+        try:
+            box = _text_box(child, value, at, angle, fields)
+        except Exception:  # noqa: BLE001
+            unread.append(child.name)
+            continue
+        if box is not None:
+            boxes.append(box)
+    return boxes
 
 
-def footprint(root: Any, reference: str) -> tuple[Any, list[Any]]:
-    """``(shape, pad shapes)`` of the first footprint ``reference`` of the parsed board ``root`` (the one a move takes,
-    issue 568); ``(None, [])`` when it draws nothing at all. Raises for what cannot be measured."""
-    unmeasured: list[str] = []
-    for part in placement_anchor.read_parts(root, {reference}, unmeasured=unmeasured):
-        if part.copy == 1:
-            each = pads(part)
-            return unary_union([*_courtyard(part), *each]), each
+def footprint(root: Any, reference: str) -> tuple[Any, list[Any], list[str]]:
+    """``(shape, pad shapes, unread)`` of the first footprint ``reference`` of the parsed board ``root`` (the one a
+    move takes, issue 568); the shape is None when it draws nothing at all. ``unread`` are the kinds of the items that
+    could not be read, each counted as the footprint's position."""
     node = next(n for n in root.children
                 if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == reference)
     x, y, angle = raw_geometry.at_of(node, f"footprint {reference}")
-    return _drawing(node, (x, y), angle), []
+    at, unread = (x, y), []
+    has_courtyard = any((c.name or "").startswith("fp_") for c in _on_layers(node, _COURTYARDS))
+    has_pad = any(not c.is_atom and c.name == "pad" for c in node.children)
+    if has_courtyard or has_pad:
+        pads = _pads(root, node, at, angle, reference, unread)
+        copper = _drawn(node, at, angle, _on_layers(node), True, unread)
+        shapes = [*_courtyard(node, at, angle, unread), *pads, *copper]
+    else:
+        pads = []
+        shapes = _drawn(node, at, angle, [c for c in node.children if not c.is_atom], False, unread)
+    if unread:
+        shapes.append(shapely.Point(at))
+    return (unary_union(shapes) if shapes else None), pads, sorted(unread)

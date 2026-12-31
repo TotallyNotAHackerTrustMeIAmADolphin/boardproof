@@ -439,7 +439,6 @@ class Area:
     well_inside: Any  # ``outer`` shrunk by ``_REACH``
     loose: Any  # the outer loop plus its curve bands: what reaches past it is surely outside
     box: tuple[float, float, float, float]  # of the outer loop
-    plain: bool  # a rectangle or a convex outline with curves (circle, stadium), without slots
 
     def covers(self, box: Any) -> bool:
         """Whether ``box`` lies on the board: inside the outer loop and clear of every slot."""
@@ -561,10 +560,7 @@ def proven_area(root: Any) -> Area | None:
         slots = unary_union([*(h.buffer(-_EPS, join_style="mitre") for h in holes), *(band(p) for p in loops[1:])])
         board = outer.difference(unary_union(holes).buffer(-_EPS, join_style="mitre")).difference(slots) if holes else outer
         shapely.prepare([board, outer, slots, loose])
-        convex = ring.convex_hull.area - ring.area < 1e-6
-        rectangle = ring.envelope.area - ring.area < 1e-6
-        plain = not holes and convex and (rectangle or any(curved for _points, curved in loops[0]))
-        return Area(board, outer, slots, outer.buffer(-_REACH), loose, parts.outer.box, plain)
+        return Area(board, outer, slots, outer.buffer(-_REACH), loose, parts.outer.box)
     except Unproven:
         raise
     except Exception as exc:  # noqa: BLE001 - what cannot be computed is not proven

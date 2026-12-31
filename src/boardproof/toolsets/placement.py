@@ -589,21 +589,13 @@ def _still_on(area: Any, before: tuple[Any, list], after: tuple[Any, list]) -> b
     return area.reaches(after[0]) and all(area.reaches(new) or not area.reaches(old) for old, new in zip(before[1], after[1], strict=True))
 
 
-def _position(root: Any, reference: str) -> tuple[float, float, float, float]:
-    """The footprint's own (at) as a point-sized box, page frame."""
-    node = next(n for n in root.children
-                if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == reference)
-    x, y, _angle = raw_geometry.at_of(node, f"footprint {reference}")
-    return (x, y, x, y)
-
-
 def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: list[str]) -> tuple[list[dict], list[str], list[str]]:
     """``(problems, over_edge, not_checked)`` for the footprints ``touched`` (moved, flipped or added), measured on
     ``result``, the tree as it would be written, against ``area``: the shape of ``outline_shape`` must lie inside the
     outer loop and clear of every slot. One that already hangs over the outer edge in ``source`` (a connector) may
     still hang over, as long as it stays partly on the board and pushes no further pad wholly off (``_still_on``);
-    those are ``over_edge``. ``not_checked`` draw nothing at all, or cannot be measured on an outline that was never
-    checked before this measure (``area.plain`` and no rounded corner) while their position is on the board."""
+    those are ``over_edge``. ``not_checked`` names, for each part that passes, the items the edge was not checked for:
+    the ones that could not be read, or all of it when it draws nothing."""
     problems, over_edge, not_checked = [], [], []
     rect = placement_anchor.outline_rect(source)[0]
     corners = rect.cutouts if rect is not None else ()  # rounded corners and slots of a rectangle take no part at all
@@ -614,21 +606,16 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
             problems.append({"spec": spec, "reference": ref, "code": code, "reason": reason})
 
         try:
-            try:
-                after = outline_shape.footprint(result, ref)
-            except Exception:
-                if not area.plain or corners:
-                    raise
-                if area.covers_outer(_position(result, ref)):  # movable as before, and said to be unchecked
-                    not_checked.append(ref)
-                else:
-                    bad("outside_outline", f"{ref} cannot be measured, and its position is not inside the board outline")
-                continue
-            shape = after[0]
+            after = outline_shape.footprint(result, ref)
+            shape, _pads, unread = after
             if shape is None:
-                not_checked.append(ref)
+                not_checked.append({"reference": ref, "items": [], "note": "it draws nothing that could be checked"})
                 continue
+            if unread:  # named only for a part that passes: a refused call moves nothing
+                passes = {"reference": ref, "items": unread, "note": "the board edge was not checked for these items"}
             if area.covers(shape):
+                if unread:
+                    not_checked.append(passes)
                 continue
             where = f"it, within {[round(v, 6) for v in shape.bounds]} (page mm),"
             if area.meets_slot(shape):
@@ -637,10 +624,12 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
                 bad("in_cutout", f"{where} is not proven clear of a slot of the outline")
             else:
                 # added by this call: no pass
-                before = outline_shape.footprint(source, ref) if placement_anchor.reference_count(source, ref) else (None, [])
+                before = outline_shape.footprint(source, ref) if placement_anchor.reference_count(source, ref) else (None, [], [])
                 if (before[0] is not None and area.hangs_over(before[0]) and _still_on(area, before, after)
                         and not any(shape.intersects(shapely.box(*c).buffer(-1e-6)) for c in corners)):
                     over_edge.append(ref)
+                    if unread:
+                        not_checked.append(passes)
                 elif placement_anchor.inside(shape.bounds, area.box):
                     bad("in_cutout", f"{where} would reach where the outline has cut the board away (a corner or a notch)")
                 else:
@@ -650,7 +639,7 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
     return problems, over_edge, not_checked
 
 
-_EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads by their real shapes, turned with it (a courtyard outline that is open, crossing or a curve counts as the box along the page axes), inside the outer Edge.Cuts loop and clear of every slot. A footprint with neither courtyard nor pad counts as the box of the shapes and copper texts it draws; one that draws no shape and no copper zone counts a generous box of every visible text (a text in an outline font is not measured); one that draws nothing is moved unchecked and named in not_checked_against_outline, and so is one that cannot be measured while its position is inside a rectangle, circle or stadium without slots or rounded corners. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (something that cannot be measured, such as a text box or an image in a footprint without courtyard and pad, on any other outline) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, an arc of more than 2000 mm radius). An outline whose coordinates cannot be stated exactly (gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint on the board, text on Edge.Cuts) is refused with a reason and no code; a footprint the call adds with Edge.Cuts graphics is outline_unproven. A footprint that already hangs over the outer edge (a connector) may still hang over, though never into a rounded corner of a rectangle, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
+_EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads by their real shapes, turned with it (a courtyard outline that is open, crossing or a curve counts as the box along the page axes), inside the outer Edge.Cuts loop and clear of every slot. Copper a footprint draws (shapes, zones, texts) counts too. A footprint with neither courtyard nor pad counts as the box of the shapes, zones and copper texts it draws; one with no shape and no copper zone counts a generous box of every visible text; one that draws nothing is moved unchecked. An item that cannot be read (a text box, an image, a text in an outline font) counts only as the footprint's own position: the board edge is not checked for that item, and not_checked_against_outline names it by kind for a footprint that is moved. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (the footprint's own position cannot be read) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, an arc of more than 2000 mm radius). An outline whose coordinates cannot be stated exactly (gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint on the board, text on Edge.Cuts) is refused with a reason and no code; a footprint the call adds with Edge.Cuts graphics is outline_unproven. A footprint that already hangs over the outer edge (a connector) may still hang over, though never into a rounded corner of a rectangle, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
 _PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side", "value")
 _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 
@@ -841,7 +830,7 @@ def build(mcp: MCPServer) -> list[str]:
         a malformed or unsupported Edge.Cuts item); without any outline coordinates are
         page coordinates.
 
-        Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads by their real shapes, turned with it (a courtyard outline that is open, crossing or a curve counts as the box along the page axes), inside the outer Edge.Cuts loop and clear of every slot. A footprint with neither courtyard nor pad counts as the box of the shapes and copper texts it draws; one that draws no shape and no copper zone counts a generous box of every visible text (a text in an outline font is not measured); one that draws nothing is moved unchecked and named in not_checked_against_outline, and so is one that cannot be measured while its position is inside a rectangle, circle or stadium without slots or rounded corners. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (something that cannot be measured, such as a text box or an image in a footprint without courtyard and pad, on any other outline) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, an arc of more than 2000 mm radius). An outline whose coordinates cannot be stated exactly (gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint on the board, text on Edge.Cuts) is refused with a reason and no code; a footprint the call adds with Edge.Cuts graphics is outline_unproven. A footprint that already hangs over the outer edge (a connector) may still hang over, though never into a rounded corner of a rectangle, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.
+        Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads by their real shapes, turned with it (a courtyard outline that is open, crossing or a curve counts as the box along the page axes), inside the outer Edge.Cuts loop and clear of every slot. Copper a footprint draws (shapes, zones, texts) counts too. A footprint with neither courtyard nor pad counts as the box of the shapes, zones and copper texts it draws; one with no shape and no copper zone counts a generous box of every visible text; one that draws nothing is moved unchecked. An item that cannot be read (a text box, an image, a text in an outline font) counts only as the footprint's own position: the board edge is not checked for that item, and not_checked_against_outline names it by kind for a footprint that is moved. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (the footprint's own position cannot be read) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, an arc of more than 2000 mm radius). An outline whose coordinates cannot be stated exactly (gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint on the board, text on Edge.Cuts) is refused with a reason and no code; a footprint the call adds with Edge.Cuts graphics is outline_unproven. A footprint that already hangs over the outer edge (a connector) may still hang over, though never into a rounded corner of a rectangle, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.
 
         Each spec: {"reference": str, "library_id": str (needed for a NEW
         footprint), "x": float, "y": float, "rotation": float (default 0 for a new
