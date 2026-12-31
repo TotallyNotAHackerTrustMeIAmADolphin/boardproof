@@ -209,19 +209,21 @@ def _set_flags(node: Any, path: str, cut: Collection[str]) -> None:
             _set_flags(item, f"{path}[]", cut)
 
 
-def _shrink(node: Any, cap: int, rows: Collection[str] = ()) -> Any:
-    """``node`` with every list, large map and long text cut to ``cap``; a list under a key of ``rows`` keeps every item."""
+def _shrink(node: Any, cap: int, rows: Collection[str] = (), row_cap: int | None = None) -> Any:
+    """``node`` with every list, large map and long text cut to ``cap``. A list under a key of ``rows`` keeps every item, and
+    what an item holds is cut to ``row_cap`` (``cap`` when not given)."""
     if isinstance(node, str):
         keep = _TEXT if cap > 1 else _TEXT // 10
         return node[:keep]
     if isinstance(node, (list, tuple)):
-        return [_shrink(item, cap, rows) for item in node[:cap]]
+        return [_shrink(item, cap, rows, row_cap) for item in node[:cap]]
     if isinstance(node, dict):
         keys = list(node)
         if len(keys) > max(cap, _MAP_KEYS):
             keys = keys[:cap]
-        return {k: node[k] if k in NEVER_CUT else [_shrink(item, cap, rows) for item in node[k]] if k in rows
-                else _shrink(node[k], cap, rows) for k in keys}
+        inner = cap if row_cap is None else row_cap
+        return {k: node[k] if k in NEVER_CUT else [_shrink(item, inner, rows) for item in node[k]] if k in rows
+                else _shrink(node[k], cap, rows, row_cap) for k in keys}
     return node
 
 
@@ -287,7 +289,7 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
     cannot be written is said; with ``detail=True`` the complete answer is then returned uncut. The keys of ``NEVER_CUT``
     and ``keep`` are never cut: when they alone are over the limit, ``full_lists.over_size_limit`` says so. ``reserve``: the
     characters of the fields that are added to the answer after this step. ``rows``: keys of lists with one short row per
-    thing that was looked at; no row is cut, only what a row holds."""
+    thing that was looked at; no row is cut, only what a row holds, and that before another list is cut further."""
     limit = ANSWER_LIMIT - reserve
     if detail and size(complete) <= limit:
         return _ordered(complete)
@@ -318,6 +320,8 @@ def limited(complete: dict, view: dict | None = None, *, project: Path, detail: 
         if size(out) <= limit:
             return out
         out = assemble({k: v if k in protected else _shrink(v, cap, rows) for k, v in view.items()})
+        if rows and size(out) > limit:  # what the rows hold goes first: the other lists stay as long as they can
+            out = assemble({k: v if k in protected else _shrink(v, cap, rows, 0) for k, v in view.items()})
     if size(out) <= limit:
         return out
     out = assemble(_skeleton(view, protected) or {})

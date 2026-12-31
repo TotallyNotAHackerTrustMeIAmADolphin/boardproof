@@ -711,3 +711,14 @@ def test_the_size_guard_leaves_every_kind_its_line(tmp_path: Path) -> None:
     shown = out[own_warnings.KEY]["kinds"]
     assert [(r["kind"], r["count"]) for r in shown] == [(r["kind"], 40) for r in rows]
     assert f"{own_warnings.KEY}.kinds" not in out["truncated"]
+
+
+def test_the_places_of_the_warnings_go_before_a_list_of_the_verdict_gets_shorter(tmp_path: Path) -> None:
+    rows = [{"kind": f"kind_{n}", "status": "read", "count": 9, "places": [{"where": "x" * 900}] * 9, "tool": "t"} for n in range(12)]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 1500]} for n in range(200)]
+    base = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many}
+    without = verify_board.tool_answer(base, {}, detail=False, project=tmp_path)
+    out = verify_board.tool_answer(base | {own_warnings.KEY: _section(*rows)}, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
+    assert len(out["violations"]) == len(without["violations"]) > 0
+    assert [r["kind"] for r in out[own_warnings.KEY]["kinds"]] == [r["kind"] for r in rows]
