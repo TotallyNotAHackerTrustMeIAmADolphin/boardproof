@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import math
 
-from dataclasses import replace
+from dataclasses import astuple, replace
 from functools import reduce
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,10 +174,11 @@ _TEXTS = ("gr_text", "fp_text", "property")
 _BOXES = ("gr_text_box", "fp_text_box")
 _MEASURED_ELSEWHERE = frozenset(("segment", "arc", "via", "pad", "zone", "footprint"))  # tracks, vias, pads, zone fills
 _CURVE_SAG = 0.001  # mm: how far the polyline of a bezier may lie from the curve
+_child = raw_geometry.child  # a direct child only
 
 
 def _strings(node: Any, name: str) -> list[str]:
-    child = raw_geometry.child(node, name)
+    child = _child(node, name)
     return [str(v) for v in child.values] if child is not None else []
 
 
@@ -195,7 +196,7 @@ def _off_copper(node: Any) -> bool:
         raise ValueError("it names no layer")
     if not any(v.endswith(".Cu") for v in layers):
         return True
-    return node.name in ("property", "fp_text") and silk_minimums._is_hidden(node, node.find("effects"), 2)
+    return node.name in ("property", "fp_text") and silk_minimums._is_hidden(node, _child(node, "effects"), 2)
 
 
 def _bezier(points: list) -> list:
@@ -212,7 +213,7 @@ def _bezier(points: list) -> list:
 def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
     """``(area on the page, exact)`` of a line, arc, circle, rectangle, polygon or curve."""
     def point(name: str) -> tuple[float, float]:
-        return _pt(node.find(name), f"{node.name} {name}")
+        return _pt(_child(node, name), f"{node.name} {name}")
 
     closed, exact = kind in ("circle", "rect", "poly"), True
     if kind == "line":
@@ -228,7 +229,7 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
     elif kind == "rect":
         (x0, y0), (x1, y1) = point("start"), point("end")
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-        if (rounded := node.find("radius")) is not None:
+        if (rounded := _child(node, "radius")) is not None:
             r = raw_geometry.num(rounded.values[0], f"{node.name} radius")
             if not 0 <= r <= min(abs(x1 - x0), abs(y1 - y0)) / 2 + 1e-6:
                 raise ValueError("a corner radius that does not fit the rectangle is not measured")
@@ -237,7 +238,7 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
                 corners = list(core.buffer(r, quad_segs=64).exterior.coords)[:-1]
         pts = [place(p) for p in corners]
     else:
-        contour = raw_geometry._contour(node.find("pts"), node.name)
+        contour = raw_geometry._contour(_child(node, "pts"), node.name)
         if kind == "curve":
             if len(contour.items) != 4 or any(isinstance(c, raw_geometry.Arc) for c in contour.items):
                 raise ValueError("a curve needs 4 points")
@@ -245,8 +246,8 @@ def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
         else:
             pts = []
             for c in contour.items:
-                pts += [place(p) for p in (footprint_silk._three_point_arc(c.start, c.mid, c.end) if isinstance(c, raw_geometry.Arc) else [c])]
-    stroke = node.find("stroke")
+                pts += [place(p) for p in (footprint_silk._three_point_arc(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c])]
+    stroke = _child(node, "stroke")
     half = max(0.0, footprint_silk._width(node)) / 2
     exact = exact and (stroke is None or _strings(stroke, "type") in ([], ["solid"], ["default"]))  # dashes are read as a whole line
     fill = _strings(node, "fill")
@@ -283,7 +284,7 @@ def _text_area(node: Any, ref: str, place: Any) -> Any:
         raise ValueError("an old-form variable in a text is not measured")
     if not words:
         return None
-    alias = SimpleNamespace(name="fp_text", values=["user", words], find=node.find, children=node.children)
+    alias = SimpleNamespace(name="fp_text", values=["user", words], find=lambda name: _child(node, name), children=node.children)
     local, angle, half = silk_overlap._text_outline(alias, ref)
     x, y, _ = raw_geometry.at_of(node, "text")
     anchor = place((x, y))
@@ -299,30 +300,31 @@ def _box_area(node: Any, ref: str, place: Any) -> Any:
         raise ValueError("a tab or control character in a text is not measured")
     if "knockout" in _strings(node, "layer")[1:]:
         raise ValueError("a knockout text is not measured")
-    if node.find("start") is not None:
-        (x0, y0), (x1, y1) = _pt(node.find("start"), "start"), _pt(node.find("end"), "end")
+    if _child(node, "start") is not None:
+        (x0, y0), (x1, y1) = _pt(_child(node, "start"), "start"), _pt(_child(node, "end"), "end")
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
     else:
-        corners = raw_geometry._contour(node.find("pts"), node.name).items
+        corners = raw_geometry._contour(_child(node, "pts"), node.name).items
         if any(isinstance(c, raw_geometry.Arc) for c in corners):
             raise ValueError("a text box with an arc is not measured")
     corners = [place(p) for p in corners]
     area = Polygon(corners)
-    border = node.find("stroke")
+    border = _child(node, "stroke")
     half = max(0.0, footprint_silk._width(node)) / 2 if border is not None else 0.0
     if not words:
         return area.buffer(half) if half else None
-    font = node.find("font")
-    if font is None or font.find("size") is None or font.find("thickness") is None or font.find("face") is not None:
+    effects = _child(node, "effects")
+    font = _child(effects, "font") if effects is not None else None
+    if font is None or _child(font, "size") is None or _child(font, "thickness") is None or _child(font, "face") is not None:
         raise ValueError("a text box without (font (size) (thickness)) or in a TrueType face is not measured")
-    size = max(raw_geometry.num(v, "text size") for v in font.find("size").values[:2])
-    thick = raw_geometry.num(font.find("thickness").values[0], "text thickness")
-    spacing = raw_geometry.num(font.find("line_spacing").values[0], "line_spacing") if font.find("line_spacing") is not None else 1.0
-    turn = node.find("angle")
+    size = max(raw_geometry.num(v, "text size") for v in _child(font, "size").values[:2])
+    thick = raw_geometry.num(_child(font, "thickness").values[0], "text thickness")
+    spacing = raw_geometry.num(_child(font, "line_spacing").values[0], "line_spacing") if _child(font, "line_spacing") is not None else 1.0
+    turn = _child(node, "angle")
     a = math.radians(raw_geometry.num(turn.values[0], "angle")) if turn is not None else 0.0
     spans = [[x * u + y * v for x, y in corners] for u, v in ((math.cos(a), -math.sin(a)), (math.sin(a), math.cos(a)))]
     width, height = (max(s) - min(s) for s in spans)
-    margins = [raw_geometry.num(v, "margins") for v in m.values] if (m := node.find("margins")) is not None else [0.0] * 4
+    margins = [raw_geometry.num(v, "margins") for v in m.values] if (m := _child(node, "margins")) is not None else [0.0] * 4
     width -= margins[0] + margins[2]
     height -= margins[1] + margins[3]
 
