@@ -651,8 +651,8 @@ def _stage_footprints(tree: Any, mapping: dict[str, str]) -> _FootprintStage:
     return _FootprintStage([], changed, reasons)
 
 
-def _other_uses_refusal(path: Path, tree: Any, mapping: dict[str, str]) -> dict | None:
-    """Refuse where a symbol the mapping names is a part more than the tree of this call sees (issue 892): a call on a
+def _other_uses(path: Path, tree: Any, mapping: dict[str, str]) -> tuple[dict | None, dict | None]:
+    """(the keys for the answer, None) or (None, the refusal). Refuse where a symbol the mapping names is a part more than the tree of this call sees (issue 892): a call on a
     sheet that a project uses more than once reads it as its own root."""
     from boardproof import sheet_tree, sheet_uses
 
@@ -661,22 +661,29 @@ def _other_uses_refusal(path: Path, tree: Any, mapping: dict[str, str]) -> dict 
         own.setdefault(record["sheet"], {}).setdefault(record["uuid"], []).append(record["ref"])
     # a sheet that is a root itself is the caller's project; a child given alone is not
     root_sch = None if sheet_uses.was_a_child(path) else str(path)
+    unproven: list[str] = []
+    shared: list[dict] = []
     for sheet in tree.files:
         symbols = own.get(tree.rel(sheet), {})
         if not any(ref in mapping for refs in symbols.values() for ref in refs):
             continue
         uses = sheet_uses.parts_of(sheet, root_sch)
-        if uses.refuse:
-            return _incomplete(f"{uses.unproven}; nothing was written", error="sheet_uses_unproven", **tree.report())
+        if uses.unproven:
+            unproven.append(uses.unproven)
+        if uses.refuse or uses.failed:
+            return None, _incomplete(f"{uses.unproven}; nothing was written", error="sheet_uses_unproven", **tree.report())
         for uuid, refs in symbols.items():
             theirs = uses.parts.get(uuid, [])
-            if any(ref in mapping for ref in refs) and set(theirs) - set(refs):
+            if not uses.roots and len(theirs) > 1 and any(ref in mapping for ref in [*refs, *theirs]):
+                shared.append({"reference": refs[0], "uuid": uuid, "references": theirs})  # the file's own word: said, not refused
+            if uses.roots and any(ref in mapping for ref in refs) and set(theirs) - set(refs):
                 roots = ", ".join(str(r) for r in uses.roots if r.resolve() != path.resolve())
-                return _incomplete(
+                return None, _incomplete(
                     f"{', '.join(refs)} on {tree.rel(sheet)} is also {', '.join(sorted(set(theirs) - set(refs)))} in {roots}: one "
                     f"symbol holds one footprint, so call assign_footprints on {roots} and name every one of them; nothing was written",
                     error="sheet_used_elsewhere", **tree.report())
-    return None
+    said = {"parts_unproven": "; ".join(dict.fromkeys(unproven))} if unproven else {}
+    return {**said, **({"shared_symbols": shared[:20], "shared_symbols_count": len(shared)} if shared else {})}, None
 
 
 def _footprint_warnings(tree: Any, assigned: dict[str, str]) -> dict:
@@ -2503,7 +2510,7 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once each new symbol is one part per use, all with the same reference: shared_symbols names
-        them. Refused: sheet_uses_unproven (the sheet was placed below another and its uses cannot be read), a unit the library
+        them. Refused: sheet_uses_unproven (a project that uses the sheet cannot be read whole), a unit the library
         symbol lacks, and x or y beyond 3048 mm from the origin.
         """
         path = Path(sch_path)
@@ -3190,7 +3197,8 @@ def build(mcp: MCPServer) -> list[str]:
             # KiCad 6's "Sheet file" key, although kicad_tools no longer writes here (ticket 25).
             if (refused := _sheet_tree_refusal(tree, kicad_tools_writes=True) or _backup_root_refusal(tree)) is not None:
                 return refused
-            if (refused := _other_uses_refusal(path, tree, mapping)) is not None:
+            said, refused = _other_uses(path, tree, mapping)
+            if refused is not None:
                 return refused
             try:
                 stage = _stage_footprints(tree, mapping)
@@ -3286,6 +3294,7 @@ def build(mcp: MCPServer) -> list[str]:
             "backup_dir": str(backup_dir),
             **classes,
             **_footprint_warnings(tree, assigned),
+            **said,
             **tree.report(),
         }
         if missing:
@@ -3801,8 +3810,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4122,8 +4131,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4713,8 +4722,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -4777,8 +4786,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4818,8 +4827,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_orient
 
@@ -4927,8 +4936,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -5102,8 +5111,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_editing
 
@@ -5169,8 +5178,8 @@ def build(mcp: MCPServer) -> list[str]:
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
 
         On a sheet used more than once one symbol is several parts: shared_symbols names each with the references of all of them
-        (dry_run too). Refused as sheet_uses_unproven where the sheet was placed below another and its uses cannot be read
-        (give root_sch). A project outside the folders above the sheet is found only through root_sch.
+        (dry_run too). Refused as sheet_uses_unproven where a project that uses the sheet cannot be read whole (give root_sch);
+        parts_unproven says where the parts cannot be told, for example a child sheet without its project. A project outside the folders above the sheet is found only through root_sch.
         """
         from boardproof import sheet_flags
 

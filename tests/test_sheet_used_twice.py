@@ -145,21 +145,38 @@ def test_assign_footprints_on_the_root_takes_both(tools, project):
     assert sorted(result["assigned"]) == BOTH
 
 
-def test_a_child_without_its_project_is_refused(tools, project, tmp_path):
-    """The sheet alone shows that it was placed below another sheet, and nothing says which parts it is."""
+def test_a_child_alone_in_a_folder_stays_editable_and_says_what_is_not_known(tools, project, tmp_path):
+    """No project holds it: the edit goes on, and the answer says that the file holds more than one reference per symbol."""
     _root, child = project
     alone = tmp_path / "alone"
     alone.mkdir()
     lone = alone / child.name
     lone.write_bytes(child.read_bytes())
-    for call in (lambda: tools["rotate_items"](str(lone), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False),
-                 lambda: tools["assign_footprints"](str(lone), {"R201": FOOTPRINT}),
-                 lambda: tools["add_symbols"](str(lone), [{"lib_id": "Device:R", "x": 25.4, "y": 25.4, "ref": "R901"}])):
-        result = call()
-        assert result.get("ok") is not True and result.get("status") != "ok", result
-        assert "sheet_uses_unproven" in (result.get("code"), result.get("error")), result
-        assert "root" in result["reason"], result
-    assert lone.read_bytes() == child.read_bytes()
+    turned = tools["rotate_items"](str(lone), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False)
+    assigned = tools["assign_footprints"](str(lone), {"R201": FOOTPRINT})
+    for result in (turned, assigned):
+        assert result.get("status") == "ok", result
+        assert result.get("parts_unproven"), result
+        assert BOTH in _shared(result), result
+
+
+def test_a_project_that_uses_the_sheet_and_does_not_read_whole_refuses(tools, project):
+    root, child = project
+    (root.parent / "ampli_ht.kicad_sch").write_bytes(child.read_bytes())
+    broken = root.parent / "second.kicad_sch"
+    tree = write_layer.load(root)
+    for sheet in tree.find_children("sheet")[:1]:
+        for prop in sheet.find_children("property"):
+            if prop.get_string(0) == "Sheetfile":
+                write_layer.set_string(prop, 1, "not_a_sheet.kicad_sch")
+    write_layer.save(tree, broken, sub_sheets=False)
+    (root.parent / "not_a_sheet.kicad_sch").write_bytes(b"(kicad_sch")
+    broken.with_suffix(".kicad_pro").write_bytes(root.with_suffix(".kicad_pro").read_bytes())
+    before = child.read_bytes()
+    result = tools["rotate_items"](str(child), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False)
+    assert result.get("code") == "sheet_uses_unproven", result
+    assert "root_sch" in result["reason"], result
+    assert child.read_bytes() == before
 
 
 def test_a_child_without_its_project_is_edited_with_root_sch(tools, project):

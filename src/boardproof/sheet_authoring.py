@@ -319,6 +319,7 @@ def discover_projects(path: Path) -> dict[str, list]:
     contains: list = []
     excluded: list = []
     unreadable: list = []
+    unread_roots: list = []
     for folder in [here.parent, *list(here.parent.parents)[:MAX_PARENTS_SEARCHED]]:
         for project in sorted(folder.glob("*.kicad_pro")):
             root = project.with_suffix(".kicad_sch")
@@ -328,14 +329,16 @@ def discover_projects(path: Path) -> dict[str, list]:
                 tree = sheet_tree.walk(root)
             except Exception as exc:  # noqa: BLE001 - whatever the walk could not read
                 unreadable.append(f"{root}: {exc}")
+                unread_roots.append(root)
                 continue
             if tree.problems:
                 unreadable.append(f"{root}: " + "; ".join(tree.problems))
+                unread_roots.append(root)
             elif here in {f.resolve() for f in tree.files}:
                 contains.append((root, tree))
             else:
                 excluded.append(str(root))
-    found = {"contains": contains, "excluded": excluded, "unreadable": unreadable}
+    found = {"contains": contains, "excluded": excluded, "unreadable": unreadable, "unread_roots": unread_roots}
     if (seen := _SEEN_PROJECTS.get()) is not None:
         seen[here] = found
     return found
