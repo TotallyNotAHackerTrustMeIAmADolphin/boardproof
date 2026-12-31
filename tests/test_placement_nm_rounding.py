@@ -2,7 +2,8 @@
 
 kicad_tools' footprint position setter writes ``local + board_origin`` as a raw float sum, and
 the anchor writers got ``local + origin`` page targets: on ecc83 (origin 121.285, 90.17) a
-local x of 0.1 became ``121.38499999999999``. Checked on the raw (at ...) tokens (hard rule 2).
+local x of 0.1 became ``121.38499999999999`` (and 10.2 becomes ``131.48499999999999``, the x of the tests here: C1 at 0.1 hangs
+half off the board, which ``place_footprints`` refuses since issue 862). Checked on the raw (at ...) tokens (hard rule 2).
 """
 
 from __future__ import annotations
@@ -49,17 +50,17 @@ def ecc83(kicad_demo):
 
 def test_place_footprints_writes_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
-    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 0.1, "y": 16.4}])
+    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 10.2, "y": 16.4}])
     assert result["status"] == "ok", result
-    assert _moved(ecc83, before) == {"C1": "121.385 106.57 90"}
+    assert _moved(ecc83, before) == {"C1": "131.485 106.57 90"}
 
 
 def test_place_footprints_adds_at_whole_nanometres(ecc83):
     before = _raw_ats(ecc83)
     mod = ecc83.parent / "footprints.pretty" / "CP_Radial_D10.0mm_P5.00mm.kicad_mod"
-    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C99", "library_id": str(mod), "x": 0.1, "y": 16.4}])
+    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C99", "library_id": str(mod), "x": 10.2, "y": 16.4}])
     assert result["status"] in ("ok", "partial"), result
-    assert _moved(ecc83, before)["C99"].startswith("121.385 106.57")
+    assert _moved(ecc83, before)["C99"].startswith("131.485 106.57")
 
 
 def test_confirm_autoplacement_writes_whole_nanometres(ecc83):

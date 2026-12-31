@@ -71,7 +71,7 @@ async def _move_r1(client: Client, board: Path) -> dict:
         client,
         "place_footprints",
         pcb_path=str(board),
-        specs=[{"reference": "R1", "x": 31.0, "y": 22.0}],
+        specs=[{"reference": "R1", "x": 12.0, "y": 15.0}],
     )
 
 
@@ -819,10 +819,10 @@ async def test_detail_true_returns_the_long_form_unchanged(board: Path) -> None:
         graded = await _grade(client, board)
         out = await _call(
             client, "place_footprints", pcb_path=str(board), detail=True,
-            specs=[{"reference": "R1", "x": 31.0, "y": 22.0}],
+            specs=[{"reference": "R1", "x": 12.0, "y": 15.0}],
         )
         short = await _call(client, "place_footprints", pcb_path=str(board),
-                            specs=[{"reference": "R1", "x": 32.0, "y": 22.0}])
+                            specs=[{"reference": "R1", "x": 13.0, "y": 15.0}])
 
     assert out["gate"].keys() == _LONG_KEYS
     assert out["gate"]["note"] == gate_state._NOTE

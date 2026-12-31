@@ -293,8 +293,8 @@
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	16f917c0b9fed2a3	- **Measured clearance per net-class pair (issue 360, research 358; ki
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	ce0dbb58af9a6b11	- **Fab rules in the `.kicad_dru` (issue 73, `fab_rules.py`; kicad-cli
 **Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	566d0861318b110f	- **Pair clearance rules between net classes, and what KiCad does with
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	fd38803f81659d55	- **Keepout zones and slots (issue 132; measured with kicad-cli 10.0.7
-**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	25e90dc8e2995aaa	- **What Freerouting honours of the board's rules, and what the placem
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	de350bf02c414d97	- **Keepout zones and slots (issue 132; measured with kicad-cli 10.0.7
+**Upstream queue (filed 2026-10-19 by build ticket 48; drafts and repro notes in the maintainers' records)**	ad6ca7d68b824189	- **What Freerouting honours of the board's rules, and what the placem
 ### Decoupling placement check (issue 26, formerly build ticket 115)	0fcf5d0bef937e17	- **`check_decoupling_placement` (verification toolset, read-only, `sr
 ### Decoupling placement check (issue 26, formerly build ticket 115)	15b2929c673cac80	- **Connector pin labels (issue 521, `src/boardproof/connector_pin_lab
 ### Decoupling placement check (issue 26, formerly build ticket 115)	e5cecfdc9ecad985	- **`score_part_rotations` (placement toolset, read-only, issue 545; `

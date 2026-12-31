@@ -72,7 +72,7 @@ def test_write_positions_moves_others_reports_the_logo_and_refuses_to_move_it(bo
 
 
 def test_place_footprints_moves_a_measured_one(board: Path) -> None:
-    out = _tools()["place_footprints"](str(board), [{"reference": "R1", "x": 20.0, "y": 20.0}])
+    out = _tools()["place_footprints"](str(board), [{"reference": "R1", "x": 12.0, "y": 15.0}])
     assert out["status"] == "ok" or out.get("status") != "error", out
     assert placement_anchor.read_parts(write_layer.load(board), {"R1"})
 
