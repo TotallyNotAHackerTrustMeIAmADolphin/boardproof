@@ -21,6 +21,8 @@ netlist export must see every new sheet. A failed check restores the files this 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import os
 import re
@@ -29,6 +31,7 @@ import tempfile
 import unicodedata
 import uuid
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -285,6 +288,36 @@ def _require_tree(root: Path) -> sheet_tree.SheetTree:
 MAX_PARENTS_SEARCHED = 12
 
 
+_SEEN_PROJECTS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("seen_projects", default=None)
+
+
+_PARSED = "parsed"  # the one key that is not a sheet's path: resolved sheet -> parsed node, for every walk of the call
+
+
+@contextlib.contextmanager
+def remembering_projects() -> Iterator[None]:
+    """Within one call that writes at its end, ``projects_of`` answers from what ``discover_projects`` already read, and a
+    sheet read by one walk is not parsed again by the next (issue 892)."""
+    token = _SEEN_PROJECTS.set({_PARSED: {}})
+    try:
+        yield
+    finally:
+        _SEEN_PROJECTS.reset(token)
+
+
+def parsed_memo() -> dict:
+    """The parsed sheets of the call inside ``remembering_projects``, for ``sheet_tree.walk``; empty outside it."""
+    seen = _SEEN_PROJECTS.get()
+    return {} if seen is None else seen[_PARSED]
+
+
+def projects_of(path: Path) -> dict[str, list]:
+    """``discover_projects``, not asked twice within ``remembering_projects``."""
+    seen = _SEEN_PROJECTS.get()
+    found = None if seen is None else seen.get(path.resolve())
+    return found or discover_projects(path)
+
+
 def discover_projects(path: Path) -> dict[str, list]:
     """Every project around ``path``: the ``.kicad_pro`` files in its folder and in the folders above it
     (at most ``MAX_PARENTS_SEARCHED`` levels), each with the root sheet of the same name, whose sheet tree is walked.
@@ -296,23 +329,29 @@ def discover_projects(path: Path) -> dict[str, list]:
     contains: list = []
     excluded: list = []
     unreadable: list = []
+    unread_roots: list = []
     for folder in [here.parent, *list(here.parent.parents)[:MAX_PARENTS_SEARCHED]]:
         for project in sorted(folder.glob("*.kicad_pro")):
             root = project.with_suffix(".kicad_sch")
             if not root.is_file():
                 continue
             try:
-                tree = sheet_tree.walk(root)
+                tree = sheet_tree.walk(root, parsed_memo())
             except Exception as exc:  # noqa: BLE001 - whatever the walk could not read
                 unreadable.append(f"{root}: {exc}")
+                unread_roots.append(root)
                 continue
             if tree.problems:
                 unreadable.append(f"{root}: " + "; ".join(tree.problems))
+                unread_roots.append(root)
             elif here in {f.resolve() for f in tree.files}:
                 contains.append((root, tree))
             else:
                 excluded.append(str(root))
-    return {"contains": contains, "excluded": excluded, "unreadable": unreadable}
+    found = {"contains": contains, "excluded": excluded, "unreadable": unreadable, "unread_roots": unread_roots}
+    if (seen := _SEEN_PROJECTS.get()) is not None:
+        seen[here] = found
+    return found
 
 
 def find_root(path: Path, root_sch: str | None) -> Path:

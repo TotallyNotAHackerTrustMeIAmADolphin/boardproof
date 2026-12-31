@@ -60,7 +60,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, spec_check, whole_sheets, write_layer
+from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, sheet_uses, spec_check, whole_sheets, write_layer
 from boardproof import version_reading  # it imports this module back and reads it only in its functions
 from boardproof.sheet_authoring import SheetAuthoringError
 
@@ -1365,7 +1365,8 @@ def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: b
         tree_for=_tree_for) -> dict[str, Any]:
     """The shared pipeline; ``mutate(Sheet, new_root)`` changes the tree and returns an ``Outcome``."""
     try:
-        return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, tree_for)
+        with sheet_authoring.remembering_projects():
+            return _run(Path(path), root_sch, mutate, allow_connectivity_change, dry_run, tree_for)
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
     except write_layer.WriteLayerError as exc:
@@ -1384,6 +1385,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, t
     if not dry_run:
         write_layer.check_writable(path)
     tree, standalone = tree_for(path, root_sch)
+    sheet_authoring.parsed_memo().update(tree.parsed)  # what names the parts below does not parse these again
     write_layer.check_not_linked(path, tree.named(path))  # before the staged checks, which would fail on a link without naming it (issue 811)
     original = write_layer.load(path)
     new = write_layer.load(path)
@@ -1434,8 +1436,9 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, t
     except write_layer.NonFiniteNumberError as exc:  # NaN or inf; the tree is a scratch copy, nothing is written yet
         raise SheetAuthoringError("invalid_spec", f"a number in the request is not finite: {exc}; nothing was written") from exc
     _staged_check(original, new, outcome)
+    shared = {} if outcome.no_change else _shared_symbols(path, root_sch, original, new, outcome)
 
-    result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, **outcome.report}
+    result: dict[str, Any] = {"status": "ok", "ok": True, "written": False, **outcome.report, **shared}
     if standalone:
         result["standalone_sheet"] = True
     if outcome.check_nets:
@@ -1507,6 +1510,66 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool, t
     if normalised:
         result["layout_normalised"], result["normalised_lines"] = True, normalised
     return result
+
+
+def _shared_symbols(path: Path, root_sch: str | None, original: SExp, new: SExp, outcome: Outcome) -> dict[str, Any]:
+    """The keys that name every part of each symbol this call changes, adds or deletes that is more than one (issue 892);
+    refuses where the parts cannot be proven, unless the caller asked for the sheet alone (``standalone``)."""
+    before = {_uuid(n): n for n in _kids(original, "symbol")}
+    after = {_uuid(n): n for n in _kids(new, "symbol")}
+    touched = {uuid: node for uuid, node in {**before, **after}.items()
+               if uuid in outcome.changed | outcome.added | outcome.deleted or _library_name(node) in outcome.lib_changed}
+    return shared_keys(path, root_sch, touched, set(after) - set(before), alone_asked="part_checked_standalone" in outcome.report)
+
+
+def _library_name(node: SExp) -> str:
+    found = node.find_children("lib_name") or node.find_children("lib_id")
+    return (found[0].get_string(0) or "") if found else ""
+
+
+def shared_keys(path: Path, root_sch: str | None, touched: dict[str, SExp], added: set[str], *, alone_asked: bool = False,
+                uses: sheet_uses.Uses | None = None) -> dict[str, Any]:
+    """``shared_symbols`` for the symbol nodes ``touched`` (uuid -> node) of the sheet ``path``; power symbols are no parts."""
+    touched = {uuid: node for uuid, node in touched.items() if not _ref(node).startswith("#")}
+    if not touched:
+        return {}
+    uses = uses or sheet_uses.parts_of(path, root_sch)
+    if uses.refuses(set(touched) - added) and not alone_asked:
+        raise SheetAuthoringError("sheet_uses_unproven", f"{uses.refusal}; nothing was written")
+    rows = []
+    for uuid, node in touched.items():
+        proven = [_ref(node)] * uses.uses if uuid in added and uses.uses > 1 else uses.shared(uuid)
+        own = uses.own_data(uuid)
+        if proven or own:
+            refs = sorted(proven or uses.parts.get(uuid, [])) + [ref for ref in own if ref not in proven]
+            rows.append({"reference": _ref(node), "uuid": uuid, "references": refs, **({"by_the_sheets_own_data": own} if own else {})})
+    out: dict[str, Any] = {}
+    if rows:
+        out["shared_symbols"] = rows[:MAX_LISTED]
+        out["shared_symbols_count"] = len(rows)
+        out["shared_symbols_note"] = ("each symbol listed is more than one part (references lists them), and the change is a "
+                                      "change of all of them; those under by_the_sheets_own_data are not proven by a project that "
+                                      "was read (old data of a project that is gone can stand there)")
+    if len(uses.roots) > 1:  # the same references in two projects are still two parts
+        out["projects_sharing_the_sheet"] = sorted(str(root) for root in uses.roots)
+    if uses.unproven:
+        out["parts_unproven"] = uses.unproven
+    return out
+
+
+def merge_shared_keys(into: dict[str, Any], keys: dict[str, Any]) -> None:
+    """Add the ``shared_keys`` of one more sheet to ``into``."""
+    for key, value in keys.items():
+        if key == "shared_symbols":
+            into[key] = (into.get(key, []) + value)[:MAX_LISTED]
+        elif key == "shared_symbols_count":
+            into[key] = into.get(key, 0) + value
+        elif key == "projects_sharing_the_sheet":
+            into[key] = sorted({*into.get(key, []), *value})
+        elif key == "parts_unproven" and key in into:
+            into[key] = into[key] if value in into[key] else f"{into[key]}; {value}"
+        else:
+            into[key] = value
 
 
 def _judge_classes(tree: sheet_tree.SheetTree, standalone: str, changed: dict[Path, SExp], outcome: Outcome, told: Told | None,
