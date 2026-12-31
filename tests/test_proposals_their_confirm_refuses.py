@@ -254,3 +254,13 @@ def test_a_check_of_the_written_copy_that_cannot_run_is_not_told_as_the_confirms
     _pcb, found = propose(tmp_path, DANGLING)
     assert len(calls) == 2 and found["status"] == "incomplete" and found["revision_token"] is None, found
     assert "could not be worked out" in found["reason"] and "timed out" in found["reason"], found
+
+
+def test_a_board_that_cannot_be_read_for_the_trial_claims_no_shared_uuid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_a, **_k):
+        raise OSError("cannot read")
+
+    monkeypatch.setattr(write_layer, "load", broken)
+    found = sv.shared_uuid_trial(tmp_path / "b.kicad_pcb", None, None)
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    assert found["reason"] == "no proposal: it could not be worked out on this board whether the confirm succeeds: cannot read", found

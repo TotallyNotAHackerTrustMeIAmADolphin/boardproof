@@ -71,6 +71,8 @@ def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
         why, mismatches = built.get("reason"), built.get("mismatches")
     except Exception as exc:  # noqa: BLE001 - what cannot be worked out gives no proposal
         why, mismatches = str(exc), None
+    if not shared:  # the board could not be read for it: nothing was found shared and nothing was tried
+        return {"status": "incomplete", "revision_token": None, "reason": f"{said}: {why}"}
     names = ", ".join(shared[:10]) + (f" and {len(shared) - 10} more" if len(shared) > 10 else "")
     return {"status": "incomplete", "revision_token": None, "shared_uuids": shared, "trial_mismatches": mismatches,
             "reason": f"{said}: items of the board share a uuid, so the confirm was tried on a scratch copy, and the try did not "
