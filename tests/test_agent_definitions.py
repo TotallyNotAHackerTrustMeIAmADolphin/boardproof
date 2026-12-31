@@ -562,7 +562,7 @@ def test_the_landing_steps_stand_in_the_workflow_doc_only():
         "more than 30 changed lines or holds new logic, the same reviewer reviews it first",
         "`git merge --squash` of the exact reviewed head",
         "If that tree is the same as the tested head's, run nothing. Otherwise run "
-        "`python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6).",
+        "`python scripts/run_tests.py --changed` on it and lint, in the time left (`docs/TESTING.md`, \"How agents run tests\").",
         "A run that hits a time limit is no pass: split it, and never push on it.",
         "do not push, post it as a comment",
         "Push `main`, never with force.",

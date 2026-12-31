@@ -1,10 +1,8 @@
 # CLAUDE.md
 
-Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start). Project rules (here or in the file a line names) win over the playbook and the plugin's agent definitions (`docs/dispatch/dispatching.md`, "Overrides of the playbook").
+Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start). These rules and the files named here win over the playbook and the plugin's agent definitions (`docs/dispatch/dispatching.md`, "Overrides of the playbook").
 
 **Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to "Known facts and gotchas" (search `docs/known-facts/` by topic), `docs/ROADMAP.md`, and of `docs/TESTING.md` the acceptance gate section and the sections your change touches. **In a ticket session** also `docs/WORKFLOW.md`, `docs/dispatch/builder.md` and `docs/dispatch/review-rules.md`.
-
-## Project
 
 `src/boardproof/`: a Python MCP server for KiCad. The **Copilot tier** is the default; the **Autonomous tier** is earned one board class at a time by passing the acceptance gate. No rung has been passed with a plain PASS; `PASS (necked)` is weaker and always labelled (`docs/TESTING.md`, "Acceptance ladder").
 
@@ -20,24 +18,22 @@ Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start).
 - **A rule that was broken once becomes a test or a hook.**
 - **Batch tools, not one-item-per-call.** Where no tool exists, build one through the write layer, never a one-off script.
 
-## Ground rules
-
-- P1: Human-only: logins and credentials; a pull request on another project or a comment on another person's thread (filing an issue is allowed); spending (no paid GitHub). Committing, pushing your own ticket or research branch, and landing with `LAND` need no question. The Freerouting jar (GPLv3) is never committed; Licences, downloads: `THIRD_PARTY.md`; never vendor KiCad's demos.
-- P2: Hard rule 1 has one exception: a test-local `.kicad_dru` under `tmp_path`. Never edit `docs/playbook/`. Never force-push, never delete `main`, no other force operation.
+- P1: Human-only: logins and credentials; a pull request on another project or a comment on another person's thread (filing an issue is allowed); spending (no paid GitHub). Committing, pushing your own ticket or research branch, and landing with `LAND` need no question. The Freerouting jar (GPLv3) is never committed; licences, downloads: `THIRD_PARTY.md`; never vendor KiCad's demos.
+- P2: Never by hand (hard rule 1), with one exception: a test-local `.kicad_dru` under `tmp_path`. Never edit `docs/playbook/`. Never force-push, never delete `main`, no other force operation.
 - P4: n/a.
-- P9: The safety path is false claims about a board. Unknown, absent, unparsed or unreachable means incomplete, never pass. Measuring: `docs/TESTING.md`, "Measurement protocol".
-- P5: One build ticket, one cloud session, from the first edit to the landing; its only sub-agent is its independent reviewer. The manager only manages. Limits, models, briefs: `docs/dispatch/dispatching.md`.
+- P9: The safety path is false claims about a board. Unknown, absent, unparsed or unreachable means incomplete, never pass. A measurement is reported as it is, a failure too; no re-run to improve an outcome (`docs/TESTING.md`).
+- P5: One build ticket, one cloud session, from the first edit to the landing; its only sub-agent is its independent reviewer. The manager only manages. Limits, models, briefs, risk classes: `docs/dispatch/dispatching.md`.
 - P6: Before a merge run only the **targeted tests**: `python scripts/run_tests.py --changed`, `scripts/lint_gate.py`. Only exit code 0 is a pass; a red test stops the merge. Read `docs/TESTING.md`, "How agents run tests", before you run any test.
-- P7: Critical-class text (`CLAUDE.md`, `docs/CONTEXT.md`, `docs/dispatch/**`, `.claude/skills/**`, tool descriptions) needs a CLEAN adversarial review before it is merged into `main`, even from a planning ticket. Critical code: `docs/dispatch/dispatching.md`, "Risk classes".
+- P7: Critical-class text (`CLAUDE.md`, `docs/CONTEXT.md`, `docs/dispatch/**`, `.claude/skills/**`, tool descriptions) needs a CLEAN adversarial review before it is merged into `main`, even from a planning ticket.
 - P8: `docs/TESTING.md`, "What enforces each rule".
 - P10: At 90% of the 5-hour window sessions hand over and stop (`docs/WORKFLOW.md`, "Sessions"); from 90% of it or of the week on nothing new starts (`docs/dispatch/dispatching.md`). A job past about 3x its expected duration is stopped and escalated. `kicad-cli` and router jobs run under `timeout`.
-- P11: The batch gate (`scripts/batch_gate.py`) runs only at a milestone or when the manager orders it, in the background, never per ticket; its stop point is the worst case it prints at its start (`docs/TESTING.md`, "The batch gate").
+- P11: The batch gate (full suite, `scripts/batch_gate.py`) runs only at a milestone or when the manager orders it, in the background, never per ticket; its stop point is the worst case it prints at its start (`docs/TESTING.md`, "The batch gate").
 - P12: Work on `ticket-<n>` from the current `origin/main`; push often. No pull requests. `main` changes only in a landing: only the ticket session that got `LAND` from the manager squash-merges its own CLEAN ticket and pushes it (`docs/WORKFLOW.md`, "Landing").
 - P14: Session start: the ticket's newest `HANDOVER` comment and `git status`.
 - P15: Answer the owner in English in chat (owner, 2026-12-25); docs and code are English. Ask only when truly blocked (credentials, accounts, a scope or direction call), one question at a time, with a recommendation; else decide, record why in the ticket, go on.
 
 ## Agent skills
 
-- P3: Tickets are public GitHub issues (no real name or machine path), `scripts/issues.py`: `docs/WORKFLOW.md`, `docs/agents/issue-tracker.md`.
-- P13: Glossary, decisions, known facts: above; `docs/HISTORY.md`, the memory directory, `docs/agents/domain.md`.
+- P3: Planning and tickets are public GitHub issues (no real name or machine path), `scripts/issues.py`: `docs/WORKFLOW.md`, `docs/agents/issue-tracker.md`.
+- P13: Glossary, decisions, known facts: above; `docs/HISTORY.md`, memory directory, `docs/agents/domain.md`.
 - P16, P17: `docs/dispatch/dispatching.md`, "Skills".

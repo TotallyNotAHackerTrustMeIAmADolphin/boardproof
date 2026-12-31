@@ -126,7 +126,7 @@ it when the newest verdict is CLEAN and names the full sha of the branch head. O
 2. In a clean checkout of `main` equal to `origin/main`: `git merge --squash` of the exact reviewed
    head (after a conflict: of the merge commit from step 1).
 3. If that tree is the same as the tested head's, run nothing. Otherwise run
-   `python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6). A run that hits a time limit is no pass: split it, and
+   `python scripts/run_tests.py --changed` on it and lint, in the time left (`docs/TESTING.md`, "How agents run tests"). A run that hits a time limit is no pass: split it, and
    never push on it. On a failure
    outside `scripts/known-red.txt`: do not push, post it as a comment.
 4. One commit with the ticket number, the test counts and the known reds that failed. End it with the trailer lines of the session's attribution block. Push `main`, never with force. Close the
