@@ -19,7 +19,7 @@ from boardproof.toolsets import placement as placement_toolset
 from tests._fixture_copy import copy_fixture
 from tests._kicad_oracle import _quiet_env, kicad_python
 from tests.test_placement_rounded_outline import (BOX, H, W, _arc, _circle_node, _golden, _line, _poly, _rect_loop,
-                                                  _replace_outline)
+                                                  _replace_outline, _rounded)
 
 X0, Y0, X1, Y1 = BOX
 XM, YM = X0 + W / 2, Y0 + H / 2
@@ -312,3 +312,83 @@ def test_three_new_parts_go_into_free_room_on_the_pic_programmer_demo(tmp_path, 
              and any(ref in json.dumps(v["items"]) for ref in refs)]
     assert not named, named
     assert all(not _pcbnew_outside(pcb, ref, tmp_path) for ref in refs)
+
+
+# ---- review round 1 ---------------------------------------------------------------------------------------
+
+
+def _round_shapes() -> dict:
+    r = H / 2
+    stadium = [_line((X0 + r, Y0), (X1 - r, Y0)), _line((X1 - r, Y1), (X0 + r, Y1)),
+               _arc((X1 - r, Y0), (X1, YM), (X1 - r, Y1)), _arc((X0 + r, Y1), (X0, YM), (X0 + r, Y0))]
+    d = 19.0 / 2 ** 0.5
+    return {"circle, leftmost": ([_circle_node(XM, YM, 19.0)], (XM - 19.0, YM)),
+            "circle, at 45 degrees": ([_circle_node(XM, YM, 19.0)], (XM - d, YM - d)),
+            "stadium end": (stadium, (X0, YM))}
+
+
+@pytest.mark.parametrize("name", sorted(_round_shapes()))
+def test_a_part_hanging_over_a_curved_edge_may_be_written_again(tmp_path, tools, name):
+    nodes, at = _round_shapes()[name]
+    pcb = _replace_outline(_golden(tmp_path), nodes)
+    placement_anchor.write_positions(pcb, {"R1": at})
+    ox, oy = placement_anchor.raw_geometry.read_board_outline(write_layer.load(pcb)).bbox_mm[:2]  # board-local (0, 0)
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": at[0] - ox, "y": at[1] - oy}])
+    assert result["status"] == "ok" and result["over_edge"] == ["R1"], result
+
+
+def test_a_hanging_part_may_not_move_into_a_rounded_corner(tmp_path, tools):
+    """As before issue 862: what a rounded corner cuts away takes no part, hanging elsewhere or not."""
+    pcb = _rounded(tmp_path, 10.0)
+    placement_anchor.write_positions(pcb, {"R1": (X0, YM)})
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [_spec((X0 + 3.0, Y0 + 2.0))])
+    assert result["status"] == "error" and result["code"] == "in_cutout", result
+    assert pcb.read_bytes() == before
+
+
+def test_a_box_between_a_chord_and_its_arc_is_outside(tmp_path):
+    """The dip in the top side: its sampled chords lie up to 5 um on the far side of the true curve."""
+    pcb = _replace_outline(_golden(tmp_path), _arc_side())
+    area = edge_loops.proven_area(write_layer.load(pcb))
+    points = edge_loops.arc_points((XM - 3, Y0), (XM, Y0 + 2), (XM + 3, Y0))
+    k = len(points) // 2
+    (ax, ay), (bx, by) = points[k], points[k + 1]
+    mx, my = (ax + bx) / 2, (ay + by) / 2
+    radius = (3 ** 2 + 2 ** 2) / 4
+    true_y = Y0 + 2 - radius + (radius ** 2 - (mx - XM) ** 2) ** 0.5
+    assert true_y - my > 1e-3, (true_y, my)
+    top = (my + true_y) / 2  # past the chord, short of the arc
+    assert not area.covers((mx - 1e-4, top, mx + 1e-4, top + 1))
+    assert area.covers((mx - 1e-4, true_y + 0.01, mx + 1e-4, true_y + 1))
+
+
+def test_an_added_footprint_with_its_own_edge_cuts_writes_nothing(tmp_path, tools):
+    part = write_layer.parse_string(
+        '(footprint "NOTCH" (version 20241229) (generator "pcbnew") (layer "F.Cu") '
+        '(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd")) '
+        '(fp_line (start -1 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts")))')
+    library = tmp_path / "NOTCH.kicad_mod"
+    write_layer.save(part, library)
+    pcb = _golden(tmp_path)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "J9", "library_id": str(library), "x": 20.0, "y": 20.0}])
+    assert result["status"] == "error" and result["code"] == "outline_unproven", result
+    assert pcb.read_bytes() == before
+
+
+@pytest.mark.parametrize("extra", [
+    '(gr_curve (pts (xy 130 90) (xy 135 85) (xy 140 95) (xy 145 90)) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))',
+    '(gr_text "x" (at 130 90 0) (layer "Edge.Cuts") (effects (font (size 1 1) (thickness 0.15))))',
+    '(gr_poly (pts (arc (start 130 90) (mid 135 87) (end 140 90)) (xy 140 100) (xy 130 100)) (stroke (width 0.1) (type default)) '
+    '(fill no) (layer "Edge.Cuts"))'], ids=["curve", "text", "polygon with an arc"])
+def test_an_outline_without_an_exact_frame_is_refused_without_a_code_as_the_text_says(tmp_path, tools, extra):
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(extra))
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [_spec((XM, YM))])
+    assert result["status"] == "error" and "code" not in result and result["reason"], result
+    assert pcb.read_bytes() == before
+    assert "is refused with a reason and no code" in placement_toolset._EDGE_RULE
