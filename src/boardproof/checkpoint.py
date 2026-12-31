@@ -9,9 +9,12 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   project's composite hash (``gate_state``'s gate-field hashing: the board plus every schematic,
   rules, project, library and lib-table file in its directory tree) and a per-proposal id, so
   two proposals on an unchanged project never collide. Every token, this one and those of the
-  pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``. Confirm recomputes the composite hash and
-  refuses on any difference; the drift guard (build ticket 40) can check the same hash from the
-  token alone.
+  pairs with a store of their own (``register_token``), ends in ``-c<code fingerprint>``; the
+  drift guard (build ticket 40) can check the composite hash from the token alone.
+- **what is drift** (issue 895): a confirm refuses when the hash without ``.kicad_prl`` (KiCad's
+  view settings of one user, which no verdict reads) or a file of ``extra_files`` differs from the
+  proposal's. A pair whose write depends on that file (``Pending(view_file=...)``: the project
+  rename) refuses on a change of it too, and names it.
 - **hashed before read** (``reads_before_issue``, ``mark_read``, issue 772): the hash a token of
   ``Pending`` carries is the one taken when the propose function was entered, before it read
   anything, so an edit made in between is drift at the confirm. One exception: when nothing but
@@ -257,6 +260,16 @@ def _linked(path: str | Path) -> dict:
     return {"status": "error", "ok": False, "code": refused.code, "reason": str(refused)}
 
 
+# token -> the hash without the view settings, from before the propose read anything
+_DESIGN_OF: dict[str, str] = {}
+
+
+def token_design_hash(token: str) -> str | None:
+    """``_design_hash`` of the project when the proposal of ``token`` was entered, or ``None`` for a
+    token that no ``Pending`` of this process issued."""
+    return _DESIGN_OF.get(token)
+
+
 def token_project_hash(token: str) -> str | None:
     """The composite project hash a revision token carries, or ``None`` for a malformed token."""
     match = _TOKEN.fullmatch(token or "")
@@ -361,6 +374,7 @@ def reads_before_issue(propose: Callable[..., Any]) -> Callable[..., Any]:
 class _Entry:
     src: str
     project_hash: str
+    design_hash: str | None  # None proves nothing: the claim takes it for drift
     extra: dict[str, str | None]
     payload: Any
     expiry: float = field(default=0.0)
@@ -388,9 +402,12 @@ class Pending:
     """Bounded, TTL-limited proposals of one checkpointed pair.
 
     ``clock`` is read on every call, so a module can pass ``lambda: _clock()`` and tests can
-    replace the module's ``_clock``."""
+    replace the module's ``_clock``. ``view_file``: what the pair's write does with ``.kicad_prl``,
+    for a pair that depends on it; else the file is no drift."""
 
-    def __init__(self, clock: Callable[[], float], ttl: float = TTL_SECONDS, max_entries: int = MAX_ENTRIES) -> None:
+    def __init__(self, clock: Callable[[], float], ttl: float = TTL_SECONDS, max_entries: int = MAX_ENTRIES,
+                 *, view_file: str | None = None) -> None:
+        self.view_file = view_file
         self._clock = clock
         self._ttl = ttl
         self._max = max_entries
@@ -426,24 +443,32 @@ class Pending:
         if isinstance(payload, dict) and "out_dir" in payload:
             _note_named(payload["out_dir"])
         token = register_token(f"{project_hash}-{secrets.token_hex(8)}", self, self._clock, self._ttl)
-        self._entries[token] = _Entry(_norm(pcb_path), project_hash, extra, payload, self._clock() + self._ttl)
+        if design_hash is not None:
+            _DESIGN_OF[token] = design_hash
+        self._entries[token] = _Entry(_norm(pcb_path), project_hash, design_hash, extra, payload, self._clock() + self._ttl)
         return token
 
     def claim(self, token: str, pcb_path: str | Path, *, drift_reason: str) -> tuple[Any, dict | None]:
         """``(payload, None)`` when ``token`` is pending for ``pcb_path`` and nothing the proposal
         hashed has changed; otherwise ``(None, refusal)``. A token with no pending proposal is
         refused with ``no_proposal_reason``; a different path keeps the token; drift spends the token and
-        is refused with ``drift_reason``. A successful claim does not spend the token."""
+        is refused with ``drift_reason``, or with the reason that names ``.kicad_prl`` when that file
+        alone changed and the pair depends on it. A successful claim does not spend the token."""
         self._evict()
         entry = self._entries.get(token)
         if entry is None:
             return None, {"status": "error", "reason": no_proposal_reason(token, self)}
         if _norm(pcb_path) != entry.src:
             return None, {"status": "error", "reason": PATH_MISMATCH}
-        current, _ = composite_hash(pcb_path)
-        if current != entry.project_hash or any(_digest(Path(p)) != d for p, d in entry.extra.items()):
+        changed = [p for p, d in entry.extra.items() if _digest(Path(p)) != d]
+        reason, design = None, _design_hash(pcb_path)
+        if design is None or design != entry.design_hash or any(not p.lower().endswith(".kicad_prl") for p in changed):
+            reason = drift_reason
+        elif self.view_file and (changed or composite_hash(pcb_path)[0] != entry.project_hash):
+            reason = f"drift_detected: KiCad's view file (.kicad_prl) changed since the proposal, and {self.view_file}; propose again"
+        if reason:
             del self._entries[token]
-            return None, {"status": "error", "reason": drift_reason}
+            return None, {"status": "error", "reason": reason}
         return entry.payload, None
 
     def spend(self, token: str) -> None:
@@ -556,13 +581,13 @@ _DESIGN_NAMES = ("fp-lib-table", "sym-lib-table")
 
 @dataclass(frozen=True)
 class _Record:
-    """One revision ``build_revision`` moved into place: the board it was built from, the composite
-    hash of that project at that moment, the revision's files with their hashes, and the files
+    """One revision ``build_revision`` moved into place: the board it was built from, the hash of
+    that project at that moment (without ``.kicad_prl``), the revision's files with their hashes, and the files
     besides the board that differ from the copy of the source."""
 
     source: str
     board: str
-    project_hash: str
+    design_hash: str
     files: dict[str, str | None]
     also_changes: tuple[str, ...]
 
@@ -592,18 +617,18 @@ def _tree_hashes(root: Path) -> dict[str, str | None]:
     return found
 
 
-def _record_revision(out_dir: Path, source_pcb: Path, project_hash: str | None, copied: dict) -> str | None:
+def _record_revision(out_dir: Path, source_pcb: Path, design_hash: str | None, copied: dict) -> str | None:
     """Record the revision just moved into ``out_dir``. ``None``: ``apply_revision`` can take it over;
     else why not. It never raises: the revision is already in place."""
     try:
         board = Path(source_pcb).name
         files = _tree_hashes(out_dir)
-        if project_hash is None or composite_hash(source_pcb)[0] != project_hash:
+        if design_hash is None or _design_hash(source_pcb) != design_hash:
             return "the project changed while the revision was built, or could not be hashed. " + REBUILD
         if not copied or files.get(board) is None:
             return "what this revision changes could not be told. " + REBUILD
         also = tuple(sorted(n for n in copied.keys() | files.keys() if n != board and (copied.get(n) is None or copied.get(n) != files.get(n))))
-        _RECORDS[_norm(out_dir)] = _Record(_norm(source_pcb), board, project_hash, files, also)
+        _RECORDS[_norm(out_dir)] = _Record(_norm(source_pcb), board, design_hash, files, also)
     except OSError as exc:
         return f"the revision could not be recorded: {exc}. " + REBUILD
     return _also_reason(also) if also else None
@@ -624,7 +649,7 @@ def revision_problem(revision_pcb: str | Path, pcb_path: str | Path) -> str | No
         return NO_RECORD
     if record.source != _norm(pcb_path):
         return f"this revision was built from another board ({record.source}), not from pcb_path"
-    if composite_hash(pcb_path)[0] != record.project_hash:
+    if _design_hash(pcb_path) != record.design_hash:
         return (
             "the project changed since the revision was built (or cannot be hashed now): applying it could undo "
             "that change. Build the revision again from the project as it is"
@@ -743,7 +768,7 @@ def build_revision(
         return {"status": status, "reason": reason, "note": note, **extra}
 
     committed = False
-    project_hash = composite_hash(source_pcb)[0]  # before the copy: a change during the build is seen
+    design_hash = _design_hash(source_pcb)  # before the copy: a change during the build is seen
     copied: dict[str, str | None] = {}
     try:
         try:
@@ -776,7 +801,7 @@ def build_revision(
         except OSError as exc:
             return fail("incomplete", f"could not move the verified revision into place: {exc}")
         committed = True
-        why_not = _record_revision(out_dir, source_pcb, project_hash, copied)
+        why_not = _record_revision(out_dir, source_pcb, design_hash, copied)
         return {"status": success, "apply_revision": why_not or APPLY_REVISION_HINT, **fields}
     finally:
         if not committed:

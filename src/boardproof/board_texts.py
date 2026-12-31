@@ -797,7 +797,7 @@ def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_texts")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the new board revision"):
         return {"status": "error", "reason": problem}
-    seen, note = checkpoint.composite_hash(src)
+    seen, note = checkpoint._design_hash(src), checkpoint.composite_hash(src)[1]
     try:
         with tempfile.TemporaryDirectory(prefix="boardproof-board-texts-") as tmp, ThreadPoolExecutor(_WORKERS) as pool:
             before = _project_copy(src, Path(tmp) / "before", out_dir)
@@ -832,7 +832,7 @@ def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str
         token = _PENDING.issue(src, payload)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
-    if checkpoint.composite_hash(src)[0] != seen:
+    if checkpoint._design_hash(src) != seen:
         _PENDING.spend(token)
         return {"status": "incomplete", "reason": f"the project changed while the proposal was made{f' ({note})' if note else ''}: propose again"}
     asked = {op["index"] for op in ops}
