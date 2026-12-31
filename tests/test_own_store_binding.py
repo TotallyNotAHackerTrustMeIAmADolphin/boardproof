@@ -20,6 +20,8 @@ from tests import test_placement_anchor as anchor
 from tests.test_placement_anchor import _board, _propose
 from tests.test_placement_anchor_guards import _fake_optimizer
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 chips, tools = anchor.chips, anchor.tools  # fixtures
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 
