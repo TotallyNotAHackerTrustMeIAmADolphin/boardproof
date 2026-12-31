@@ -36,7 +36,7 @@ _NOT_DRAWN = {
     "embedded_files", "embedded_fonts", "generator", "generator_version", "group", "jumper_pad_groups", "layer", "locked", "model",
     "net_tie_pad_groups", "path", "placed", "point", "private_layers", "property", "sheetfile", "sheetname", "solder_mask_margin",
     "solder_paste_margin", "solder_paste_margin_ratio", "solder_paste_ratio", "stackup", "tags", "tedit", "teardrops", "thermal_bridge_angle",
-    "thermal_gap", "thermal_width", "tstamp", "units", "uuid", "version", "zone", "zone_connect",
+    "thermal_gap", "thermal_width", "tstamp", "units", "uuid", "variant", "version", "zone", "zone_connect",
 }
 
 

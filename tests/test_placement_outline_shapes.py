@@ -743,3 +743,18 @@ def test_a_table_on_copper_beside_a_pad_is_refused(tmp_path, tools):
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 10.0, "y": 20.0}])
     assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
     assert "table" in result["errors"][0]["reason"] and pcb.read_bytes() == before, result
+
+
+@pytest.mark.parametrize("pad", ['(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))', ""], ids=["with a pad", "graphic only"])
+def test_a_footprint_with_a_design_variant_moves(tmp_path, tools, pad):
+    """KiCad writes a footprint's variants as its own children; they draw nothing."""
+    pcb = _golden(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(write_layer.parse_string(
+        '(footprint "VARIED" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000009") (at 143 105) '
+        '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
+        '(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS")) '
+        f'(variant (name "A") (dnp yes)) {pad})'))
+    write_layer.save(root, pcb)
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": 20.0, "y": 20.0}])
+    assert result["status"] == "ok", result
