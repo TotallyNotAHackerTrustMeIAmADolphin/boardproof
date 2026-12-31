@@ -84,13 +84,13 @@ class _Sheet:
                 ends = se._wire_ends(node)
                 if len(ends) != 2:
                     raise NotReadable(f"a {node.name} without two points")
-                stroke = node.find_children("stroke")
+                stroke = se._kids(node, "stroke")
                 a, b = _iu(*ends[0]), _iu(*ends[1])
                 if a != b:
                     self.wires.append(_Wire((a, b), node.name, stroke[0].to_string() if stroke else ""))
             elif node.name == "bus_entry":
                 x, y, _angle = se._at(node)
-                size = node.find_children("size")[0]
+                size = se._kids(node, "size")[0]
                 self.entries += [_iu(x, y), _iu(x + size.get_float(0), y + size.get_float(1))]
         self.junctions = {_iu(*se._at(n)[:2]) for n in se._kids(root, "junction")}
         # (point, shown as, name it joins nets by or None, symbol or sheet it belongs to); no_connect pins join nothing
@@ -131,7 +131,7 @@ class _Union:
     def __init__(self) -> None:
         self.up: dict[Any, Any] = {}
 
-    def find(self, key: Any) -> Any:
+    def top(self, key: Any) -> Any:
         self.up.setdefault(key, key)
         while self.up[key] != key:
             self.up[key] = self.up[self.up[key]]
@@ -140,11 +140,12 @@ class _Union:
 
     def join(self, keys: list) -> None:
         for other in keys[1:]:
-            self.up[self.find(other)] = self.find(keys[0])
+            self.up[self.top(other)] = self.top(keys[0])
 
 
 def _joined_now(sheet: _Sheet) -> _Union:
-    """What KiCad 10 connects for certain on this sheet. A node is a point, or ("wire", index), or ("name", scope, text)."""
+    """What KiCad 10 connects for certain on this sheet. A node is a point, or ("wire", index), or ("name", scope, text).
+    A bus entry on the middle of a wire counts as joined: ``updateItemConnectivity`` gives it a connection point there."""
     nets = _Union()
     for index, w in enumerate(sheet.wires):
         nets.join([("wire", index), *w.ends])
@@ -156,7 +157,7 @@ def _joined_now(sheet: _Sheet) -> _Union:
             if _hits(*w.ends, p):
                 nets.join([("wire", index), p])
     for p, _shown, named, _owner in sheet.pins:
-        nets.find(p)
+        nets.top(p)
         if named:
             nets.join([p, ("name", *named)])
     for p, _shown, named, _kind in [*sheet.labels, *[(p, s, None, "sheet_pin") for p, s in sheet.sheet_pins]]:
@@ -164,7 +165,7 @@ def _joined_now(sheet: _Sheet) -> _Union:
         alone = not any(at == p for at, _s, _n, _o in sheet.pins)
         if len(on) >= 2 or (len(on) == 1 and alone):
             nets.join([p, *[("wire", i) for i in on]])
-        nets.find(p)
+        nets.top(p)
         if named:
             nets.join([p, ("name", *named)])
     return nets
@@ -178,33 +179,21 @@ def _overlaps(a: _Wire, b: _Wire) -> bool:
     return max(first[0], second[0]) < min(first[1], second[1])
 
 
-def _takes(what: str, layer: str, wire: _Wire) -> bool:
-    """Whether KiCad 11 joins the port to a wire or bus passing through it (``conn_islands.cpp``, ``PROPAGATES``):
-    a wire's end joins wires only, a bus's end buses only, a pin no bus."""
-    if what == "wire_end":
-        return wire.layer == layer
-    return not (what == "pin" and wire.layer == "bus")
-
-
 def _ports(sheet: _Sheet) -> dict[tuple[Point, str], str]:
-    """The points at which KiCad 11 joins every wire that runs through them, each with what sits there."""
-    ports: dict[tuple[Point, str], str] = {}
-    for p in sheet.entries:
-        ports[p, ""] = "bus_entry"
-    for p, *_ in sheet.labels:
-        ports[p, ""] = "label"
-    for p, *_ in [*sheet.pins, *sheet.sheet_pins]:
-        ports[p, ""] = "pin"
+    """The points at which KiCad 11 joins what runs through them and KiCad 10 may not: ``(point, "wire")`` for a pin
+    or sheet pin, ``(point, layer)`` for a wire's or bus's end (``PROPAGATES``: a wire's end joins wires only, a
+    bus's end buses only, a pin no bus). Labels and bus entries under a wire are joined by KiCad 10 too."""
+    ports: dict[tuple[Point, str], str] = {(p, "wire"): "wire_over_pin_end" for p, *_ in [*sheet.pins, *sheet.sheet_pins]}
     for w in sheet.wires:
         for end in w.ends:
-            if (end, "") in ports or end in sheet.junctions:
+            if (end, w.layer) in ports or end in sheet.junctions:
                 continue
             here = [o for o in sheet.wires if end in o.ends]
             if any(_overlaps(o, x) and end not in x.ends for o in here for x in sheet.wires):
                 continue  # KiCad 11 merges the two wires first, and this end is gone
             if len(here) == 2 and here[0].stroke == here[1].stroke and _collinear(here[0].ends, here[1].ends):
                 continue  # two pieces of one line: merged likewise
-            ports[end, w.layer] = "wire_end"
+            ports[end, w.layer] = "wire_end_on_wire"
     return ports
 
 
@@ -213,16 +202,14 @@ def places(root: SExp) -> list[dict[str, Any]]:
     sheet = _Sheet(root)
     now = _joined_now(sheet)
     found: list[dict[str, Any]] = []
-    for (p, layer), what in sorted(_ports(sheet).items()):
+    for (p, layer), kind in sorted(_ports(sheet).items()):
         for i, w in enumerate(sheet.wires):
-            if _takes(what, layer, w) and _hits(*w.ends, p) and now.find(p) != now.find(("wire", i)):
-                kind = {"pin": "wire_over_pin_end", "label": "wire_over_label", "bus_entry": "wire_over_bus_entry",
-                        "wire_end": "wire_end_on_wire"}[what]
+            if w.layer == layer and _hits(*w.ends, p) and now.top(p) != now.top(("wire", i)):
                 found.append({"point": p, "kind": kind, "layer": w.layer, "keys": [p, ("wire", i)]})
     for i, first in enumerate(sheet.wires):
         for j in range(i + 1, len(sheet.wires)):
             second = sheet.wires[j]
-            if _overlaps(first, second) and now.find(("wire", i)) != now.find(("wire", j)):
+            if _overlaps(first, second) and now.top(("wire", i)) != now.top(("wire", j)):
                 point = max(min(first.ends), min(second.ends))
                 found.append({"point": point, "kind": "wires_along_each_other", "layer": first.layer,
                               "keys": [("wire", i), ("wire", j)]})
@@ -233,26 +220,26 @@ def places(root: SExp) -> list[dict[str, Any]]:
         later.join(place["keys"])
     content: dict[Any, set[str]] = {}
     for p, shown, _named, _owner in sheet.pins:
-        content.setdefault(now.find(p), set()).add(shown)
+        content.setdefault(now.top(p), set()).add(shown)
     for p, shown, named, _kind in sheet.labels:
         if named:
-            content.setdefault(now.find(p), set()).add(shown)
+            content.setdefault(now.top(p), set()).add(shown)
     for p, shown in sheet.sheet_pins:
-        content.setdefault(now.find(p), set()).add(shown)
+        content.setdefault(now.top(p), set()).add(shown)
     for p in sheet.entries:
-        content.setdefault(now.find(p), set()).add("bus entry")
+        content.setdefault(now.top(p), set()).add("bus entry")
     grouped: dict[Any, set[Any]] = {}
     for group in content:
-        grouped.setdefault(later.find(group), set()).add(group)
+        grouped.setdefault(later.top(group), set()).add(group)
 
     out: list[dict[str, Any]] = []
     for place in found:
         nets: list[list[str]] = []
         if place["layer"] == "wire":
-            groups = grouped.get(later.find(place["keys"][0]), set())
+            groups = grouped.get(later.top(place["keys"][0]), set())
             if len(groups) < 2:
                 continue
-            touched = {now.find(k) for k in place["keys"]} & groups
+            touched = {now.top(k) for k in place["keys"]} & groups
             nets = sorted(sorted(content[g]) for g in (touched if len(touched) > 1 else groups))
         x, y = place["point"]
         entry = {"kind": place["kind"], "position": [x / IU, y / IU], "layer": place["layer"], "nets": nets}
@@ -267,8 +254,6 @@ UNCHECKED = "kicad_11_reading_not_checked"
 _WHAT = {
     "wire_over_pin_end": "A wire runs over a pin end without a junction",
     "wire_end_on_wire": "A wire ends on the middle of another wire without a junction",
-    "wire_over_label": "A wire runs over a label",
-    "wire_over_bus_entry": "A wire runs over a bus entry without a junction",
     "wires_along_each_other": "Two wires lie along each other",
 }
 
