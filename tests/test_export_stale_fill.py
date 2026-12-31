@@ -117,6 +117,19 @@ def test_a_moved_teardrop_outline_makes_the_fill_stale(tmp_path: Path) -> None:
     assert sum(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"]) >= 1
 
 
+def test_a_refill_that_saves_nothing_proves_no_teardrop(tmp_path: Path) -> None:
+    """Issue 909: an unsaved copy equals the stored fill, for a teardrop (no uuid) as for any zone (issue 436)."""
+    from boardproof import verify_board as gate
+
+    pcb = _teardrop_board(tmp_path)
+    report = gate.stored_fill_report(pcb)
+    summary = gate.stored_fill_comparison(pcb, report, lambda _path: None)
+    tear = [z for z in report["zones"] if z.get("teardrop")]
+    assert tear and all(z["filled_layers"] for z in tear)
+    assert {(z["comparison"], *z["differences"]) for z in tear} == {("not_compared", "the refill saved nothing (no proof it ran)")}
+    assert summary["status"] == "partly_compared", summary
+
+
 def _zone(name: str, comparison: str) -> dict:
     return {"name": name, "uuid": name, "net": "GND", "comparison": comparison, "differences": ["d"],
             "teardrop": name.startswith("$teardrop")}

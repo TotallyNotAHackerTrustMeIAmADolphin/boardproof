@@ -266,6 +266,24 @@ def test_parity_not_applicable_needs_a_reason() -> None:
     assert result["verdict"] == "INCOMPLETE"
 
 
+@pytest.mark.parametrize(("claim", "why"), [
+    ({"parity": "not_applicable"}, "parity 'not_applicable' needs a parity_reason"),
+    ({"parity": "not_applicable", "parity_reason": "  "}, "parity 'not_applicable' needs a parity_reason"),
+    ({"parity": "none", "parity_reason": "fixture"}, "parity must be one of ('required', 'not_applicable'), got 'none'"),
+], ids=["no-reason", "blank-reason", "unknown-value"])
+def test_a_parity_claim_is_the_only_reason_a_passing_board_is_refused(tmp_path, claim: dict, why: str) -> None:
+    """Issue 909: the board has no schematic and is a PASS, so no other guard can answer for the one that is named."""
+    copy_fixture(FIXTURES / "verify_pass_base", tmp_path / "board")
+    pcb = tmp_path / "board" / "verify_pass_base.kicad_pcb"
+    baseline = snapshot_rules(pcb)
+    control = verify_board(pcb, parity="not_applicable", parity_reason="fixture", baseline=baseline)
+    assert control["verdict"] == "PASS", control["incomplete_reasons"]
+
+    result = verify_board(pcb, baseline=baseline, **claim)
+
+    assert (result["verdict"], result["incomplete_reasons"]) == ("INCOMPLETE", [why])
+
+
 def test_parity_not_applicable_is_rejected_when_a_schematic_exists() -> None:
     """The golden board has a schematic, so "no schematic" is a false claim."""
     baseline = snapshot_rules(GOLDEN_PCB, drc=_FakeDrc(_report()))
