@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import fnmatch
 import re
-import subprocess
 from pathlib import Path
+
+from tests._hermetic_git import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = "src/boardproof/sourcing/data/jlcpcb_basic_index.json"
@@ -15,7 +16,7 @@ DEMO_TITLE = '(title "SERIAL PIC PROGRAMMER")'
 
 def _tracked() -> dict[str, str]:
     """Every tracked path with its git mode (160000: a submodule's link)."""
-    out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=ROOT, capture_output=True, encoding="utf-8", check=True).stdout
+    out = run_git("ls-files", "-s", "-z", cwd=ROOT, encoding="utf-8").stdout
     return {path: meta.split()[0] for meta, path in (row.split("\t", 1) for row in out.split("\0") if row)}
 
 
@@ -77,12 +78,11 @@ def test_the_statements_about_copies_hold_for_the_tracked_files() -> None:
         "The library is not copied into this repository; it is linked": library,
         "also lies beside the index": index_licence,
         "are modified copies of KiCad's demo project": demo,
-        "**Changes made by this project:**": demo,
         "**Changes in these copies**": demo,
         "Copies in this repository": demo,
         "- **Licence of the modified files:**": demo,
     }
-    speaks = re.compile(r"\bcop(y|ies|ied)\b|not in this repository|not included|no code was taken|modified files", re.I)
+    speaks = re.compile(r"\bcop(y|ies|ied)\b|not in this repository|not part of this repository|not included|no code was taken|modified files", re.I)
     found = [p for p in _paragraphs(third) if speaks.search(p)]
     unlisted = [p for p in found if not any(key in p for key in checks)]
     assert not unlisted, f"a statement about copies has no check here: {unlisted}"
