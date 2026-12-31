@@ -278,24 +278,16 @@ def build_server() -> MCPServer:
         parity took up to 834 s in one run (632, 834, 445 and 277 s) and passed three times at
         time_limit_s 2400; pass a limit above the slowest run you expect, up to 3600."""
         import anyio
-        import anyio.from_thread
 
-        from boardproof import output_detail, own_checks, own_warnings, owner_report, read_from
+        from boardproof import output_detail, own_checks, own_warnings, owner_report, progress, read_from
         from boardproof import verify_board as gate
-
-        sent = 0
-
-        def tell(message: str) -> None:
-            nonlocal sent
-            anyio.from_thread.run(ctx.report_progress, sent, None, message)
-            sent += 1
 
         def grade(further: own_checks.Run) -> tuple[dict, object, dict]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
             outside = outside_changes.project_report(pcb_path)
             by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
             result = gate.verify_board(
-                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
+                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=progress.sender(ctx),
                 time_limit_s=time_limit_s, **by_path,
             )
             result[own_warnings.KEY] = further.finish(result.get(own_warnings.KEY) or {"kinds": []})  # beside the finished verdict

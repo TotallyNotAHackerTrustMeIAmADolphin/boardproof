@@ -750,14 +750,14 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
     originals = {f: write_layer.load(f) for f in files}
     for f in files:
         sheet_editing._staged_check(originals[f], roots[f], sheet_editing.Outcome(changed=changed[id(roots[f])]))
-    pro_bytes = pro.read_bytes()
-    data = json.loads(pro_bytes.decode("utf-8"))
+    data = json.loads(pro.read_text(encoding="utf-8"))
     data.setdefault("schematic", {})["variants"] = registry
     pcb = _board_file(root_file)
     pcb_original = write_layer.load(pcb) if pcb else None
     findings: list[dict] = []
     write_layer.check_writable(*files, pro, *([pcb] if pcb else []))
     write_layer.check_not_read_only(*map(tree.named, (*files, pro)), *([pcb] if pcb else []))  # the board too: its restore could not write it
+    original_bytes, copies = write_layer.keep_copies([*files, pro, *([pcb] if pcb else [])])
     written: list[Path] = []
     try:
         for f in files:
@@ -769,29 +769,17 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
             raise SheetAuthoringError("write_not_verified", "kicad-cli's BOM per variant does not show what was written; every file was "
                                       "restored", mismatches=bad)
         if pcb:
-            written.append(pcb)  # before the write: a refused read-back restores the board too
-            findings = _write_board(pcb, spec, registry)
+            findings = _write_board(pcb, spec, registry, written)
     except BaseException as failure:
-        not_restored = []
-        for f in written:
-            try:
-                if f == pro:
-                    write_layer.save_project(json.loads(pro_bytes.decode("utf-8")), pro)
-                elif f == pcb:
-                    write_layer.save(pcb_original, pcb)
-                else:
-                    write_layer.save(originals[f], f)
-            except Exception:  # noqa: BLE001 - reported below, never swallowed
-                not_restored.append(f.name)
-        if not_restored:
-            raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored: "
-                                      f"{', '.join(not_restored)}", restore_failed=not_restored) from failure
+        if sheet_authoring.put_back(original_bytes, written, failure, copies=copies):
+            write_layer.drop_copies(copies)
         raise
+    write_layer.drop_copies(copies)
     board_written = pcb is not None and write_layer.serialise(write_layer.load(pcb), compact=True) != write_layer.serialise(pcb_original, compact=True)
     return [tree.rel(f) for f in files] + [pro.name] + ([pcb.name] if board_written else []), findings
 
 
-def _write_board(pcb: Path, spec: list[dict], registry: list[dict]) -> list[dict]:
+def _write_board(pcb: Path, spec: list[dict], registry: list[dict], written: list[Path]) -> list[dict]:
     """Write the board side and prove it with kicad-cli pcb export pos: per variant the DNP parts are left out,
     the others kept, and the default position file is unchanged. Raises write_not_verified on any mismatch."""
     board = write_layer.load(pcb)
@@ -800,6 +788,7 @@ def _write_board(pcb: Path, spec: list[dict], registry: list[dict]) -> list[dict
         default_before = _pos_text(pcb, None, Path(tmp))
         if write_layer.serialise(board, compact=True) != write_layer.serialise(write_layer.load(pcb), compact=True):
             write_layer.save(board, pcb, verify=sheet_editing._expected_verify(board))
+            written.append(pcb)  # a refused read-back restores the board too
         bad = []
         if _pos_text(pcb, None, Path(tmp)) != default_before:
             bad.append({"variant": None, "problem": "the default position file changed"})
@@ -851,7 +840,7 @@ def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict[str, A
                 + ("; kicad-cli pcb export pos --variant left out exactly the DNP footprints and the default position file is unchanged"
                    if _board_file(root_file) else "; no .kicad_pcb beside the root sheet, board not written")}
     except SheetAuthoringError as exc:
-        return {**sheet_authoring.refusal(exc), "written": False}
+        return {"written": False, **sheet_authoring.refusal(exc)}
     except write_layer.WriteLayerError as exc:
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked

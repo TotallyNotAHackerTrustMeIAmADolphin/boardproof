@@ -288,11 +288,12 @@ def test_fetched_assets_and_a_generated_footprint_are_recorded(tmp_path: Path, m
 
     from boardproof.sourcing import asset_fetch, footprint_gen
 
-    def fetch(cmd: list[str], **_: object) -> SimpleNamespace:  # easyeda2kicad writes these two itself
+    def fetch(cmd: list[str], **_: object) -> SimpleNamespace:  # easyeda2kicad writes these two itself, into a scratch folder
         base = next(a for a in cmd if a.startswith("--output=")).removeprefix("--output=")
         Path(f"{base}.pretty").mkdir(exist_ok=True)
-        for name in (f"{base}.kicad_sym", f"{base}.pretty/x.kicad_mod"):
-            shutil.copy(_saved(tmp_path), name)
+        for name, text in ((f"{base}.kicad_sym", '(kicad_symbol_lib (version 20241209) (generator "x"))'),
+                           (f"{base}.pretty/x.kicad_mod", '(footprint "x" (layer "F.Cu"))')):
+            write_layer.save(write_layer.parse_string(text), name)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(asset_fetch.importlib.util, "find_spec", lambda _: object())

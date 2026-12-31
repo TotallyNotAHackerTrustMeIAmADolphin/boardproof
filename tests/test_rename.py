@@ -391,7 +391,7 @@ def test_a_failure_on_the_second_file_restores_the_first(root, tools, monkeypatc
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False, result
     monkeypatch.undo()
-    # the restore puts the original bytes back through write_layer.save_bytes, not save (issue 183)
+    # the restore puts the original bytes back through write_layer.restore, not save (issues 183, 866)
     assert trees() == before and calls == ["demo.kicad_sch", "sub.kicad_sch"], calls  # written, failed
 
 
@@ -731,10 +731,12 @@ def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch
         raise write_layer.WriteLayerError("write_failed", "disk full")
 
     monkeypatch.setattr(write_layer, "save", flaky)
-    monkeypatch.setattr(write_layer, "save_bytes", no_restore)
+    monkeypatch.setattr(write_layer, "restore", no_restore)
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
-    assert result["ok"] is False and result["code"] == "write_not_verified" and result["restore_failed"] == ["demo.kicad_sch"], result
-    assert "NOT be restored" in result["reason"]
+    assert result["ok"] is False and result["code"] == "restore_failed" and result["restore_failed"] == ["demo.kicad_sch"], result
+    assert result["written"] is True and "NOT be put back" in result["reason"]
+    copy = Path(result["old_content"]["demo.kicad_sch"])
+    assert copy.is_file() and str(copy) in result["reason"]
 
 
 def test_a_reference_rename_restores_the_first_file_when_the_second_fails(root, tools, monkeypatch):

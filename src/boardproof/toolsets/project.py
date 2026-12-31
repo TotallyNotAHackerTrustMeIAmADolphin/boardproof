@@ -73,6 +73,11 @@ def _project_create(
     Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
     it would write; close the file in KiCad, then retry. Refuses with file_read_only, writing
     nothing, if one of the three files exists and is read-only.
+
+    With overwrite, the three files as they were are first copied into a boardproof-backups folder
+    beside them; `replaced` in the answer names them and the copies. When one of the three writes
+    fails, the files already written get their old content back (restore_failed names one that
+    could not).
     """
     from kicad_tools.core.project_file import create_minimal_project
     from kicad_tools.schema import PCB
@@ -85,44 +90,67 @@ def _project_create(
     pcb_path = dir_path / f"{name}.kicad_pcb"
     write_layer.check_writable(project_path, schematic_path, pcb_path)  # raises before the directory is made
     dir_path.mkdir(parents=True, exist_ok=True)
+    targets = (project_path, schematic_path, pcb_path)
 
-    existing = [p for p in (project_path, schematic_path, pcb_path) if p.exists()]
-    if existing and not overwrite:
-        return {
-            "status": "error",
-            "reason": (
-                f"project already exists at {directory}/{name}.* "
-                f"({', '.join(p.name for p in existing)}); pass overwrite=True to replace it"
-            ),
+    with write_layer.path_lock(targets):  # what is read below is what is written over
+        existing = [p for p in targets if p.exists()]
+        if existing and not overwrite:
+            return {
+                "status": "error",
+                "reason": (
+                    f"project already exists at {directory}/{name}.* "
+                    f"({', '.join(p.name for p in existing)}); pass overwrite=True to replace it"
+                ),
+            }
+
+        try:  # all three before the first write: a read-only one must not leave the project half replaced
+            write_layer.check_not_read_only(project_path, schematic_path, pcb_path)
+        except (write_layer.ReadOnlyFileError, write_layer.LinkedFileError) as exc:
+            return write_layer.lock_refusal_result(exc)
+
+        # build and check the schematic tree first: a refusal here must leave no file behind
+        schematic = Schematic(title=name, project_name=name)
+        root = write_layer.parse_string(schematic.to_sexp())
+        _set_root_sheet_instance_path(root)
+        # kicad_tools states 20231120 (KiCad 8); nothing it writes into a blank sheet reads otherwise in the newest version
+        write_layer.set_number(root.find_children("version")[0], 0, sheet_authoring.SCHEMATIC_VERSION)
+
+        project_data = create_minimal_project(name)
+        pcb = PCB.create(width=width_mm, height=height_mm, layers=layers, title=name)  # all three are built before the first write
+
+        written: list[Path] = []
+        copies: dict[Path, Path] = {}
+        try:
+            originals, copies = write_layer.keep_copies(targets)
+            write_layer.save_project(project_data, project_path)
+            written.append(project_path)
+            write_layer.save(root, schematic_path)
+            written.append(schematic_path)
+            write_layer.save_pcb(pcb, pcb_path)
+            written.append(pcb_path)
+        except BaseException as failure:
+            try:
+                if written:
+                    sheet_authoring.put_back(originals, written, failure, copies=copies)
+            except sheet_authoring.SheetAuthoringError as stuck:
+                return sheet_authoring.refusal(stuck)
+            if isinstance(failure, Exception):  # after an interrupt the copies stay
+                write_layer.drop_copies(copies)
+            if isinstance(failure, write_layer.WriteLayerError) and failure.code in (write_layer.CHANGED_CODE, "backup_failed"):
+                return {**write_layer.lock_refusal_result(failure), "written": False}
+            raise
+
+        result: dict[str, Any] = {
+            "status": "created",
+            "name": name,
+            "project_path": str(project_path),
+            "schematic_path": str(schematic_path),
+            "pcb_path": str(pcb_path),
+            "needs_kicad": NEEDS_KICAD,
         }
-
-    try:  # all three before the first write: a read-only one must not leave the project half replaced
-        write_layer.check_not_read_only(project_path, schematic_path, pcb_path)
-    except (write_layer.ReadOnlyFileError, write_layer.LinkedFileError) as exc:
-        return write_layer.lock_refusal_result(exc)
-
-    # build and check the schematic tree first: a refusal here must leave no file behind
-    schematic = Schematic(title=name, project_name=name)
-    root = write_layer.parse_string(schematic.to_sexp())
-    _set_root_sheet_instance_path(root)
-    # kicad_tools states 20231120 (KiCad 8); nothing it writes into a blank sheet reads otherwise in the newest version
-    write_layer.set_number(root.find_children("version")[0], 0, sheet_authoring.SCHEMATIC_VERSION)
-
-    project_data = create_minimal_project(name)
-    write_layer.save_project(project_data, project_path)
-    write_layer.save(root, schematic_path)
-
-    pcb = PCB.create(width=width_mm, height=height_mm, layers=layers, title=name)
-    write_layer.save_pcb(pcb, pcb_path)
-
-    return {
-        "status": "created",
-        "name": name,
-        "project_path": str(project_path),
-        "schematic_path": str(schematic_path),
-        "pcb_path": str(pcb_path),
-        "needs_kicad": NEEDS_KICAD,
-    }
+        if copies:
+            result["replaced"] = write_layer.replaced_note(copies)
+        return result
 
 
 MAX_SYMBOLS_NAMED = 5
@@ -256,7 +284,8 @@ def build(mcp: MCPServer) -> list[str]:
         name="project_create",
         description=(
             "Scaffold a new KiCad project: .kicad_pro, blank .kicad_sch, blank .kicad_pcb. "
-            "The schematic needs KiCad 10 (needs_kicad in the answer)."
+            "The schematic needs KiCad 10 (needs_kicad in the answer). "
+            "With overwrite, `replaced` in the answer names the files written over and the copies kept of them; the copies stay until the user deletes them."
             + " " + write_layer.LOCK_SENTENCE + " " + PROJECT_CREATE_LOCK_NOTE
         ),
         annotations={

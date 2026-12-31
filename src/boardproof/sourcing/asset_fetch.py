@@ -18,11 +18,13 @@ from __future__ import annotations
 import importlib.util
 import re
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from boardproof import outside_changes, write_layer
+from boardproof import sheet_authoring, write_layer
 
 # lcsc_id may originate from third-party sourcing-provider data -- treat it
 # as untrusted. Security fix (2026-09-02, independent review): the previous
@@ -74,7 +76,48 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     except write_layer.WriteLayerError as exc:
         return write_layer.lock_refusal_result(exc)
     output_dir.mkdir(parents=True, exist_ok=True)
-    lib_base = output_dir / lcsc_id
+    try:
+        with write_layer.path_lock([output_dir / f"{lcsc_id}.kicad_sym"]), tempfile.TemporaryDirectory(prefix="bp-fetch-") as scratch:
+            return _fetch(lcsc_id, output_dir, Path(scratch), overwrite)
+    except sheet_authoring.SheetAuthoringError as exc:  # restore_failed
+        return {**sheet_authoring.refusal(exc), "lcsc_id": lcsc_id}
+    except write_layer.WriteLayerError as exc:
+        refused = write_layer.as_lock_refusal(exc) or write_layer.lock_refusal_result(exc)
+        return {**refused, "lcsc_id": lcsc_id, "written": False}
+
+
+def _asset_files(base: Path, lcsc_id: str) -> list[Path]:
+    """The files easyeda2kicad writes for one part, relative to the folder they are in."""
+    found = [base / f"{lcsc_id}.kicad_sym"]
+    for folder in (f"{lcsc_id}.pretty", f"{lcsc_id}.3dshapes"):
+        found += sorted((base / folder).glob("*"))
+    return [p.relative_to(base) for p in found if p.is_file()]
+
+
+def _set_model_folder(footprint: Path, scratch: Path, final: Path) -> None:
+    """easyeda2kicad writes the folder it was told into the footprint's 3D model path: make it the real one."""
+    old, new = scratch.as_posix(), final.as_posix()
+    if old.encode() not in footprint.read_bytes():
+        return
+    root = write_layer.load(footprint)
+    for model in root.find_children("model"):
+        if (path := model.get_string(0) or "").startswith(old):
+            write_layer.set_string(model, 0, new + path[len(old):])
+    write_layer.save(root, footprint)
+    if old.encode() in footprint.read_bytes():
+        raise write_layer.WriteLayerError("write_not_verified", f"{footprint.name} still names the scratch folder; nothing was written")
+
+
+def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> dict:
+    """easyeda2kicad works on copies in ``scratch`` (its run takes up to a minute); what it changed there is moved into
+    ``output_dir`` only if every one of those files is still what was copied."""
+    seed: dict[Path, bytes] = {}
+    for rel in _asset_files(output_dir, lcsc_id):
+        data = seed[rel] = (output_dir / rel).read_bytes()
+        (scratch / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(output_dir / rel, scratch / rel)
+        if (scratch / rel).read_bytes() != data:
+            raise write_layer.FileChangedError(output_dir / rel)
 
     cmd = [
         sys.executable,
@@ -82,7 +125,7 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
         _MODULE,
         f"--lcsc_id={lcsc_id}",
         "--full",
-        f"--output={lib_base}",
+        f"--output={scratch / lcsc_id}",
     ]
     if overwrite:
         cmd.append("--overwrite")
@@ -90,13 +133,50 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     # A piped Python child writes the locale codec (cp1252 on a German Windows): make it write UTF-8 (issue 500).
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
-        with outside_changes.running(f"{lib_base}.kicad_sym", f"{lib_base}.pretty"):
-            proc = subprocess.run(
-                cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60
-            )
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"status": "error", "lcsc_id": lcsc_id, "reason": f"failed to run easyeda2kicad: {exc}"}
+        return {"status": "error", "lcsc_id": lcsc_id, "written": False, "reason": f"failed to run easyeda2kicad: {exc}; nothing was written"}
 
+    changed: list[Path] = []
+    for rel in _asset_files(scratch, lcsc_id):
+        made = scratch / rel
+        if rel in seed and made.read_bytes() == seed[rel]:
+            continue
+        if made.suffix in (".kicad_sym", ".kicad_mod"):
+            try:
+                write_layer.load(made)  # a file the child left half written is not moved in
+                if made.suffix == ".kicad_mod":
+                    _set_model_folder(made, scratch, output_dir)
+            except Exception as exc:  # noqa: BLE001 - reported: nothing was moved yet
+                return {"status": "error", "lcsc_id": lcsc_id, "written": False,
+                        "reason": f"{made.name} as easyeda2kicad left it could not be taken over ({exc}); nothing was written"}
+        if rel not in seed or made.read_bytes() != seed[rel]:  # again: the model path may have been all that differed
+            changed.append(rel)
+
+    targets = [output_dir / rel for rel in changed]
+    write_layer.check_writable(*targets)
+    write_layer.check_not_read_only(*targets)  # all before the first move
+    for rel in {*seed, *changed}:
+        target = output_dir / rel
+        if (target.read_bytes() if target.is_file() else None) != seed.get(rel):
+            raise write_layer.FileChangedError(target)
+
+    originals, copies = write_layer.keep_copies(targets)
+    written: list[Path] = []
+    made_now = {target: (scratch / rel).read_bytes() for rel, target in zip(changed, targets, strict=True)}
+    try:
+        for rel, target in zip(changed, targets, strict=True):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_layer.put_in_place(target, lambda temp, rel=rel: shutil.copyfile(scratch / rel, temp), expect=seed.get(rel))
+            written.append(target)
+    except BaseException as failure:
+        if sheet_authoring.put_back(originals, written, failure, copies=copies, made=made_now):
+            write_layer.drop_copies(copies)
+        if isinstance(failure, OSError) and not isinstance(failure, write_layer.WriteLayerError):
+            raise write_layer.WriteLayerError("write_failed", f"the assets could not be written ({failure}); every file is as it was") from failure
+        raise
+
+    lib_base = output_dir / lcsc_id
     symbol_path = lib_base.with_suffix(".kicad_sym")
     footprint_dir = Path(f"{lib_base}.pretty")
     model_dir = Path(f"{lib_base}.3dshapes")
@@ -108,15 +188,20 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     }
     retrieved = [k for k, v in got.items() if v]
 
+    def shown(text: str) -> str:  # the child names the scratch folder; the caller knows only its own
+        return text.strip().replace(str(scratch), str(output_dir))
+
     result: dict = {"lcsc_id": lcsc_id, **got}
     if not retrieved:
         result["status"] = "error"
-        result["reason"] = proc.stderr.strip() or proc.stdout.strip() or f"easyeda2kicad exited {proc.returncode} with no output"
+        result["reason"] = shown(proc.stderr) or shown(proc.stdout) or f"easyeda2kicad exited {proc.returncode} with no output"
     elif len(retrieved) < 3:
         result["status"] = "partial"
         result["reason"] = f"only retrieved: {retrieved}"
         if proc.stderr.strip():
-            result["reason"] += f"; stderr: {proc.stderr.strip()}"
+            result["reason"] += f"; stderr: {shown(proc.stderr)}"
     else:
         result["status"] = "ok"
+    if copies:
+        result["replaced"] = write_layer.replaced_note(copies)
     return result

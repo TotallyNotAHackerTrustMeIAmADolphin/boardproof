@@ -14,6 +14,7 @@ authors = [
 ]
 dependencies = [
     "mcp>=2.1.0",
+    "anyio>=4.11",  # anyio.from_thread.run with an event loop token (boardproof.progress)
     # Always the newest release (docs/ARCHITECTURE.md decision 1, re-decided
     # 2026-10-19), adopted together with our own write layer
     # (boardproof.write_layer, build ticket 42), because 0.22.0+'s own
