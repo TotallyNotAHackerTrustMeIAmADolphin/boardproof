@@ -114,4 +114,4 @@ def test_a_track_that_is_already_there_is_not_counted_as_added(pcb):
 
 def test_null_net_means_no_net(pcb):
     result = _add(pcb, [{**GOOD, "net": None}])
-    assert result["status"] == "complete" and result["without_net"] == 1
+    assert result["status"] == "incomplete" and result["without_net"] == 1  # its netless copper ends on VCC pads (issue 894)
