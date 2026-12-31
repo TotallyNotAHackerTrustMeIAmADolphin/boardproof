@@ -391,6 +391,14 @@ def compare_drc_results(baseline: dict, current: dict) -> dict:
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         return {"status": "error", "reason": "baseline and current must be DRC results (objects)"}
     reasons: list[str] = []
+    from boardproof import drc_summary  # imports the output rules, which this module does without
+
+    baseline, lost = drc_summary.complete_of(baseline)
+    if lost:
+        reasons.append(f"baseline: {lost}")
+    current, lost = drc_summary.complete_of(current)
+    if lost:
+        reasons.append(f"current: {lost}")
     base, cur = _entries("baseline", baseline, reasons), _entries("current", current, reasons)
 
     digests = []
