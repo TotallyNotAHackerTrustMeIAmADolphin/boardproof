@@ -24,8 +24,9 @@ def test_files_already_in_the_gerber_folder_are_neither_zipped_nor_deleted(tmp_p
     pcb = _project(tmp_path)
     folder = tmp_path / "out" / "gerbers"
     folder.mkdir(parents=True)
-    for name, text in FOREIGN.items():
-        (folder / name).write_text(text)
+    (folder / "old-board-PTH.drl").write_text(FOREIGN["old-board-PTH.drl"])
+    (folder / "old-board-In1_Cu.g2").write_text(FOREIGN["old-board-In1_Cu.g2"])
+    (folder / "notes.txt").write_text(FOREIGN["notes.txt"])
     result = mf.export_manufacturing_package(pcb, tmp_path / "out")
     assert result["status"] == "ok", result
     assert not set(FOREIGN) & set(zipfile.ZipFile(result["gerbers"]).namelist())

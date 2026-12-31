@@ -44,7 +44,6 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -287,11 +286,13 @@ def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_sold
     config = replace(preset.config if preset else GerberConfig(), subtract_soldermask=subtract_soldermask)
     # Audit 860: the exporter zips every file of the folder it writes to and then deletes them, so it gets an empty
     # folder of its own; and an earlier package must not stay beside newer files when this export fails.
-    (folder / config.zip_name).unlink(missing_ok=True)
+    package = folder / config.zip_name
+    package.unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".boardproof-gerbers-", dir=folder.parent) as scratch:
-        made = GerberExporter(pcb_path).export(config, Path(scratch))
-        return Path(shutil.move(made, folder / made.name))
+    with tempfile.TemporaryDirectory(prefix="boardproof-gerbers-") as scratch:
+        # an absolute zip_name puts the package itself in ``folder``; the loose files stay in the scratch folder
+        GerberExporter(pcb_path).export(replace(config, zip_name=str(package.resolve())), Path(scratch))
+    return package
 
 
 def _left_beside(package: Path) -> str | None:

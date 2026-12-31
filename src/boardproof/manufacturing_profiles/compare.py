@@ -406,10 +406,10 @@ def check_assumed_copper(root: Any) -> None:
     than 1 oz, or a thickness that cannot be read. A board without a stackup states nothing."""
     setup = root.find("setup")
     stack = setup.find("stackup") if setup is not None else None
-    for layer in stack.find_all("layer") if stack is not None else []:
+    for layer in (c for c in (stack.children if stack is not None else []) if not c.is_atom and c.name == "layer"):
         if not layer.values or str(layer.values[0]) not in ("F.Cu", "B.Cu"):
             continue
-        for node in layer.find_all("thickness"):
+        for node in (c for c in layer.children if not c.is_atom and c.name == "thickness"):
             try:
                 thick = float(node.values[0])
             except (IndexError, TypeError, ValueError):
