@@ -7,7 +7,7 @@
  "seed": 848,
  "kinds": {
   "ground_copper_path": {
-   "boards_judged": 12,
+   "boards_judged": 10,
    "boards_with_findings": 7,
    "findings": 11,
    "unproven": 300,
@@ -22,7 +22,7 @@
      "board": "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
      "finding": "U102 ground pads 2-47 on GNDA: copper path 9.39 mm, straight 2.477 mm",
      "act": false,
-     "why": "C109 (100 nF) to U102 analog ground: 9.4 mm, four-layer board with a ground plane"
+     "why": "C109 (100 nF) to U102 analog ground: 9.4 mm of track on a ground net that has no zone"
     },
     {
      "n": 2,
@@ -391,7 +391,7 @@
      "board": "openair-max/One-Air-Max.kicad_pcb",
      "finding": "net +5VBAT (supply), 36 track(s)",
      "act": false,
-     "why": "1.0 mm supply; the 0.25 mm piece is the regulator's sense and enable branch"
+     "why": "1.0 mm supply; a 0.25 mm neck of 1.9 mm into the backup input of a power mux (borderline), the long 0.25 mm run ends at a 200 k resistor"
     },
     {
      "n": 20,
@@ -408,7 +408,7 @@
    "findings": 24,
    "unproven": 0,
    "sampled": 20,
-   "would_act": 1,
+   "would_act": 8,
    "seconds_median": 0.5,
    "seconds_max": 75.39,
    "seconds_sum": 154.0,
@@ -417,15 +417,15 @@
      "n": 1,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP75 pad 1, 0.38 mm to D61 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 2,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP61 pad 1, 0.365 mm to D6 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 3,
@@ -445,8 +445,8 @@
      "n": 5,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP7 pad 1, 0.365 mm to D12 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 6,
@@ -459,8 +459,8 @@
      "n": 7,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP41 pad 1, 0.345 mm to D31 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 8,
@@ -474,7 +474,7 @@
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP42 pad 1, 0.365 mm to D43 pad 2",
      "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "why": "a rail of 1.8 V or less beside an LED anode: too low to harm the LED"
     },
     {
      "n": 10,
@@ -515,15 +515,15 @@
      "n": 15,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP4 pad 1, 0.365 mm to D4 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 16,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP64 pad 1, 0.365 mm to D40 pad 2",
      "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "why": "a rail of 1.8 V or less beside an LED anode: too low to harm the LED"
     },
     {
      "n": 17,
@@ -543,15 +543,15 @@
      "n": 19,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP63 pad 1, 0.395 mm to D3 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     },
     {
      "n": 20,
      "board": "jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
      "finding": "TP5 pad 1, 0.365 mm to D10 pad 2",
-     "act": false,
-     "why": "a rail beside an LED or passive pad of its own branch; a slip does no lasting harm worth a layout change"
+     "act": true,
+     "why": "a rail above 2.5 V beside an indicator LED's anode: a slip there skips the series resistor and likely burns the LED"
     }
    ]
   },

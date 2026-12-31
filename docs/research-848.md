@@ -6,7 +6,10 @@ Measured with KiCad 10.0.9. Script: `docs/research-848-measure.py`. Figures and 
 ## Recommendation
 
 Add none of the five kinds that the pre-order check does not already say, neither as something that stands against an order
-nor as a small point. On the demo boards a sampled finding was worth acting on in at most 1 case of 11 to 20 per kind.
+nor as a small point. In every kind most sampled findings are not worth acting on.
+
+Test points are the closest call: 8 of 20 sampled findings, but 7 of those risk no more than an indicator LED, and all come
+from one board. If that harm is thought worth a line, `testpoint_distance` is the one kind to add, as a small point.
 
 A separate, cheap step for the later change of `pre_order_check.py`: name these five checks in its `not_checked` list, so that an
 agent that calls only `run_pre_order_check` learns that they exist.
@@ -31,27 +34,30 @@ careful engineer would change the board for before ordering.
 
 | Kind | Judged | Boards with findings | Findings | Would act | Recommendation |
 |---|---|---|---|---|---|
-| `ground_copper_path` | 12 | 7 | 11 (300 more rows unproven) | 1 of 11 (all) | not at all |
+| `ground_copper_path` | 10 | 7 | 11 (300 more rows unproven) | 1 of 11 (all) | not at all |
 | `cut_off_zone_area` | 14 | 14 | 280 | 0 of 20 | not at all |
 | `default_class_power_net` | 17 | 15 | 282 | 0 of 20 | not at all |
-| `testpoint_distance` | 6 | 1 | 24 | 1 of 20 | not at all |
+| `testpoint_distance` | 6 | 1 | 24 | 8 of 20 | not at all |
 | `passive_distance` | 16 | 14 | 252 | 1 of 20 | not at all |
 
 Why:
 
 - **Ground path.** The one case is two power ground pins of an FPGA, and it is arguable. 4 of the 11 compare two pads of one IC,
   and in 3 of those 4 at least one pad is a logic input tied low, not a supply ground. The other 7 are capacitor paths, and
-  the warning names the wrong part for them (issue 851). Every board's answer was `partly_read`, so an item made of this check
-  would not read clean on any of them.
+  the warning names the wrong part for them (issue 851). On the two densest boards of the 18 with rows to judge (225 and 43
+  rows) every row is unproven, so nothing was judged there. Every board's answer was `partly_read`, so an item made of this
+  check would not read clean on any of them.
 - **Cut-off areas.** 227 of the 280 have no place for a stitching via. 2 of the 20 sampled are no gap at all but the clearance
-  ring of a mounting hole (issue 850).
+  ring of a mounting hole (issue 850). Only 2 of the 53 areas that have a via place are in the sample, so the sample says
+  little about those.
 - **Default class.** 7 of the 20 are not supply nets worth a width (two signals named after a voltage, an interrupt, an error
-  line, a video input, a USB shield, a ground with no track). The other 13 are wide enough for their load.
-- **Test points.** 23 of the 24 findings are far from doing harm; the one kept is a high-voltage rail 0.41 mm from a 3.3 V
-  regulator's output. All 24 are on one board; 5 other boards with test points had none.
-- **Passive distance.** The one case is a crystal load capacitor 13 mm from its crystal. The rest are bulk capacitors, series,
-  pull and address resistors, coupling capacitors, and pairs with a pin that the part does not serve. Every board's answer
-  was `partly_read`.
+  line, a video input, a USB shield, a ground with no track). The other 13 are wide enough for their load (one has a short neck, borderline).
+- **Test points.** Of the 20 sampled: one high-voltage rail 0.41 mm from a 3.3 V regulator's output, 7 rails beside an LED
+  anode that a slip would likely burn (an estimate from the part values), and 12 where a slip does no lasting harm. The other
+  4 of the 24 were not judged. All 24 are on one board; 5 other boards with test points had none.
+- **Passive distance.** The one case is a crystal load capacitor 13 mm from its crystal. The other 19 are bulk capacitors;
+  series, pull, bias, cathode and address resistors; coupling and filter capacitors; a capacitor at a connector; and pairs with
+  a pin that the part does not serve. Every board's answer was `partly_read`.
 
 ## 3. Time each kind adds
 
@@ -66,13 +72,14 @@ In the pre-order check the checks would run after each other. The two kinds alre
 | `testpoint_distance` | 0.5 | 75 | 154 |
 | `passive_distance` | 0.3 | 28 | 48 |
 
-On the largest demo (82 MB board file) the five together take 259 s. No run reached the 300 s limit.
+On the largest demo (84.8 MB board file) the five together take 259 s. No run reached the 300 s limit.
 
 ## How the sample was judged
 
 - **Sample.** Per kind, seed 848: the findings of each board shuffled, then one board after another in a shuffled order until
   20 were taken (all 11 for the ground path). One large board therefore cannot fill a sample, except for test points, where
-  only one board has findings.
+  only one board has findings. `research-848-measure.py sample` on the rows of a run gives the same sample; `vias` gives the
+  number of areas with a via place.
 - **Evidence.** For each finding the raw board: values and pin types of the pads, track widths and lengths, zones, and for the
   cut-off areas an SVG plot of the layer around the reported point.
 - **"Would act"** means a change before ordering. Ground path: a real supply or return detour of a part where it matters.
@@ -82,6 +89,8 @@ On the largest demo (82 MB board file) the five together take 259 s. No run reac
 ## Limits
 
 - One judge, no second opinion; current estimates come from the part values, not from datasheets.
+- The samples are small. 0 of 20 still allows about 15 % real cases, 1 of 20 about 25 % (95 % confidence), and the test-point
+  sample is one board. The figures carry a judgement of noise, not a rate.
 - The criteria were fixed when the judging began, not posted before the sample was drawn.
 - Demo boards are published designs, mostly finished ones. The figures show how much a kind speaks where little is wrong; they do
   not show how many real faults it would catch.
