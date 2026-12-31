@@ -564,7 +564,9 @@ def _krt_state() -> dict:
         found = krt_backend.check_availability()
         if found.get("status") == "complete":
             return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
-        return {"state": "not_usable", "reason": str(found.get("reason"))}
+        reason = str(found.get("reason"))
+        steps = [step for step in found.get("install_hints") or [] if step not in reason]
+        return {"state": "not_usable", "reason": reason + ("".join(f" To install: {step}" for step in steps))}
     except Exception as exc:  # noqa: BLE001 - a check that breaks shows nothing
         return {"state": "not_usable", "reason": f"KiCadRoutingTools could not be checked: {exc}"}
 

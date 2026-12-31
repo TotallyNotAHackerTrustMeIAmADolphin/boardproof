@@ -31,6 +31,8 @@ from tests._dsn_pins import kids, misplaced_pins, one, parse
 from tests._self_check_helpers import corrupt_writes, sexp_edit, top_nodes
 from tests._fixture_copy import copy_fixture
 
+pytestmark = pytest.mark.usefixtures("freerouting_present")
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
 RUNG1 = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"

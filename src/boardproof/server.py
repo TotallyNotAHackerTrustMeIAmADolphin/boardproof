@@ -93,7 +93,8 @@ def build_server() -> MCPServer:
 
     @mcp.tool()
     async def unload_toolset(name: str, ctx: Context) -> dict:
-        """Unload a tool group's tools to free up the session's tool-schema budget."""
+        """Unload a tool group's tools to free up the session's tool-schema budget. The tools that are
+        there from the start stay (`kept` in the answer)."""
         result = registry.unload_toolset(name)
         if result.get("status") == "unloaded":
             await ctx.notify_tools_changed()

@@ -10,11 +10,13 @@ import re
 
 import pytest
 from mcp.client.client import Client
+from mcp.server.mcpserver import MCPServer
 
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.server import build_server
 from boardproof.toolsets import routing
 from boardproof.toolsets.project import _project_create
+from boardproof.toolsets.registry import ToolsetRegistry
 
 AT_START = {"run_pre_order_check", "set_properties", "propose_route_with_retry", "confirm_route"}
 SETS = ("manufacturing", "schematic", "routing")
@@ -84,19 +86,18 @@ def test_the_instructions_name_only_tools_an_agent_has_at_the_start():
     assert "project_open" not in text and "pin_rule_baseline" not in text
 
 
-def test_a_route_proposal_says_that_a_pass_needs_a_baseline(tmp_path, monkeypatch, freerouting_present):
-    """Kills: the baseline left unsaid by the call an agent now starts with."""
-    monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *a, **k: {"exporter": "x"})
+@pytest.mark.parametrize("tool", ["propose_route_with_retry", "propose_route_with_freerouting"])
+def test_a_route_proposal_says_that_a_pass_needs_a_baseline(tmp_path, monkeypatch, freerouting_present, tool):
+    """Kills: the baseline left unsaid by either Freerouting proposal."""
+    pcb = _empty_board(tmp_path)
+    monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *a, **k: {"exporter": "x", "snapshot_pcb": pcb})
     monkeypatch.setattr(routing, "_freerouting_attempt",
                         lambda *a, **k: {"trace_specs": [], "via_specs": [], "expected_copper": None,
                                          "import": {}, "freerouting_log": {}})
-    pcb = _empty_board(tmp_path)
-
-    async def work(client):
-        await _call(client, "load_toolset", name="routing")
-        return await _call(client, "propose_route_with_freerouting", pcb_path=pcb)
-
-    answer = _session(work)
+    monkeypatch.setattr(routing, "_apply_specs", lambda *a, **k: {})
+    monkeypatch.setattr(routing, "_drc_summary",
+                        lambda *a, **k: {"violations": [], "short_count": 0, "unconnected_count": 0, "violation_count": 0})
+    answer = _routing_call(tool, pcb_path=pcb)
     assert answer["status"] == "pending_confirmation", answer
     assert "pin_rule_baseline" in answer["warning"]
 
@@ -154,6 +155,63 @@ def test_a_router_probe_that_breaks_is_not_found(monkeypatch, no_jar):
     assert state["state"] == "not_usable" and "PROBE-BROKE" in state["reason"]
 
 
+def test_load_toolset_routing_needs_kicads_python_for_freerouting(monkeypatch):
+    """Kills: the KiCad Python check left out of the report."""
+    _krt(monkeypatch, True)
+    monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a: None)
+    monkeypatch.setattr(routing, "kicad_specctra_availability", lambda: {"available": False, "reason": "NO-PCBNEW"})
+    assert routing.router_state()["freerouting"] == {"state": "not_usable", "reason": "NO-PCBNEW"}
+
+
+def test_a_missing_krt_dependency_comes_with_its_install_step(monkeypatch):
+    """Kills: the install step dropped from the report."""
+    monkeypatch.setattr(krt, "check_availability", lambda **_: {
+        "status": "incomplete", "reason": "missing numpy", "install_hints": ["pip install numpy INTO-HERE"]})
+    assert "pip install numpy INTO-HERE" in routing.router_state()["kicad_routing_tools"]["reason"]
+
+
+@pytest.mark.parametrize("tool", ["propose_route_with_retry", "propose_route_with_freerouting"])
+def test_a_call_without_kicads_python_names_the_other_router(tmp_path, monkeypatch, freerouting_present, tool):
+    """Kills: the other router left unnamed when the export finds no KiCad Python."""
+    _krt(monkeypatch, True)
+
+    def no_python(*_a, **_k):
+        raise routing.KicadPythonUnavailable("NO-PCBNEW")
+
+    monkeypatch.setattr(routing, "export_dsn_with_kicad", no_python)
+    answer = _routing_call(tool, pcb_path=_empty_board(tmp_path))
+    assert "NO-PCBNEW" in answer["reason"] and 'backend="kicad_routing_tools"' in answer["reason"]
+
+
+def test_an_explicit_java_path_is_what_the_check_before_the_export_looks_at(tmp_path, monkeypatch):
+    """Kills: a call with a working java_path refused because no other java is found."""
+    def find_java(java_path=None):
+        if java_path != "MINE":
+            raise routing.FreeroutingError("java not found")
+        return "MINE"
+
+    def reached(*_a, **_k):
+        raise routing.KicadSpecctraError("REACHED-THE-EXPORT")
+
+    monkeypatch.setattr(routing, "find_java", find_java)
+    monkeypatch.setattr(routing, "find_freerouting_jar", lambda: "jar")
+    monkeypatch.setattr(routing, "export_dsn_with_kicad", reached)
+    pcb = _empty_board(tmp_path)
+    for tool in ("propose_route_with_retry", "propose_route_with_freerouting"):
+        assert "REACHED-THE-EXPORT" in _routing_call(tool, pcb_path=pcb, java_path="MINE")["reason"]
+
+
+def test_an_unloaded_set_says_which_tools_stay_and_they_are_logged_under_it():
+    """Kills: a starter tool logged as core; an unload that does not say what is still there."""
+    registry = ToolsetRegistry(MCPServer("t"))
+    registry.register("routing", "r", routing.build)
+    registry.add_at_start({"routing": ("confirm_route",)})
+    assert registry.toolset_of("confirm_route") == "routing"
+    registry.load_toolset("routing")
+    assert registry.unload_toolset("routing")["kept"] == ["confirm_route"]
+    assert registry.toolset_of("confirm_route") == "routing"
+
+
 @pytest.mark.parametrize("usable", [True, False])
 def test_a_freerouting_call_without_the_jar_says_so_before_any_export(tmp_path, monkeypatch, no_jar, usable):
     """Kills: the export run first; the other router left unnamed when it is there, or named when it is not."""
@@ -183,6 +241,14 @@ def test_a_krt_call_without_krt_names_freerouting_only_when_it_can_run(tmp_path,
     answer = _session(work)
     assert answer["status"] == "incomplete" and "KRT-NOT-HERE" in answer["reason"]
     assert 'backend="freerouting"' not in answer["reason"] and "FREEROUTING_JAR_PATH" in answer["reason"]
+
+
+def _routing_call(tool: str, **args) -> dict:
+    async def work(client):
+        await _call(client, "load_toolset", name="routing")
+        return await _call(client, tool, **args)
+
+    return _session(work)
 
 
 def _empty_board(tmp_path) -> str:

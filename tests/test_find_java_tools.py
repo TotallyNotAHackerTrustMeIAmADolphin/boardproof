@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from mcp.server.mcpserver import MCPServer
 
 from boardproof.toolsets import routing as routing_toolset
@@ -68,6 +70,7 @@ def test_freerouting_tool_passes_java_path_and_answers_where_java_was_found(tmp_
     assert result["freerouting_log"]["java"] == {"path": str(java), "source": "java_path argument", "major_version": 25}
 
 
+@pytest.mark.usefixtures("freerouting_present")
 def test_retry_tool_passes_java_path_to_run_freerouting(tmp_path, monkeypatch):
     seen = {}
 

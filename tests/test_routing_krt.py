@@ -868,6 +868,7 @@ class TestRealKicadRoutingTools:
         result = tools["propose_route_with_retry"](str(pcb), max_attempts=1, backend="kicad_routing_tools", escalation="fab")
         assert result["status"] == "pending_confirmation", result
         assert result["clearance_policy"]["hard_floor_pinned"] is False
+        assert "pin_rule_baseline" in result["warning"]  # issue 849
         assert result["best_attempt_drc_summary"]["short_count"] == 0
         manufacturability = result["manufacturability"]
         assert manufacturability["status"] in ("complete", "partial"), manufacturability

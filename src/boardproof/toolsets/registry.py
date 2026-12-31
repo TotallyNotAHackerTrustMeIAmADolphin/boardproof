@@ -157,4 +157,4 @@ class ToolsetRegistry:
                 self._mcp.remove_tool(tool_name)
         ts.registered_tools = list(ts.at_start)
         ts.loaded = False
-        return {"status": "unloaded", "toolset": name}
+        return {"status": "unloaded", "toolset": name, **({"kept": list(ts.at_start)} if ts.at_start else {})}
