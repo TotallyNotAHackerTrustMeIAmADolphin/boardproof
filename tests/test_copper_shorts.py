@@ -338,6 +338,7 @@ def test_the_pair_rule_stands_on_its_own() -> None:
     assert diff_pair.clearance(*plain, *plain, 0.0) is None
     assert diff_pair.clearance(*plain, 0.2, 0.1, True, 0.05) == (0.05, 0.2)
     assert diff_pair.clearance(0.2, -0.1, False, *plain, 0.0) == (0.0, 0.2)
+    assert diff_pair.clearance(*plain, 0.2, -0.1, False, 0.0) == (0.0, 0.2)
 
 
 def test_the_chord_of_an_arc_does_not_hide_a_shortfall(tmp_path: Path) -> None:
