@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from boardproof import kicad_cli
 from boardproof.verify_board import snapshot_rules, verify_board
 from tests._fixture_copy import copy_fixture
 
@@ -98,3 +101,39 @@ def test_no_schematic_stays_true_for_a_folder_without_one(tmp_path: Path) -> Non
     result = _not_applicable(tmp_path / "board" / "verify_pass_base.kicad_pcb")
 
     assert not any("rejected" in r for r in result["incomplete_reasons"])
+
+
+# --- a report that lacks a list it was asked for -----------------------------
+
+
+@pytest.mark.parametrize("missing", ["violations", "unconnected_items", "schematic_parity"])
+def test_a_report_without_one_of_its_lists_gets_no_pass(tmp_path: Path, missing: str) -> None:
+    board = _golden(tmp_path)
+    baseline = snapshot_rules(board, drc=lambda *_a, **_kw: _report())
+    short = {k: v for k, v in _report().items() if k != missing}
+
+    result = verify_board(board, parity="required", baseline=baseline, drc=lambda *_a, **_kw: short)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any(missing in r for r in result["incomplete_reasons"])
+
+
+def test_a_refill_report_without_a_list_is_not_counted_and_a_stored_run_without_one_is_a_reason(
+    tmp_path: Path, kicad_demo, monkeypatch
+) -> None:
+    copy_fixture(kicad_demo("ecc83"), tmp_path / "board")
+    board = tmp_path / "board" / "ecc83-pp.kicad_pcb"  # it has a stored fill: the refill and the stored run happen
+
+    def fake_report(_sub, _path, *, extra_args=(), **_kw):
+        if "--save-board" in extra_args:
+            return {k: v for k, v in _report().items() if k != "violations"}
+        if "--refill-zones" not in extra_args and "--schematic-parity" not in extra_args:
+            return {k: v for k, v in _report().items() if k != "violations"}
+        return _report()
+
+    monkeypatch.setattr(kicad_cli, "_run_report", fake_report)
+
+    result = verify_board(board, parity="required")
+
+    assert result["runs"] == 3
+    assert any(r.startswith("stored fill:") and "violations" in r for r in result["incomplete_reasons"])

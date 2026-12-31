@@ -443,15 +443,27 @@ def _short_run_needed(pcb_path: Path, raw: str | None) -> bool:
         return True
 
 
+def _missing_lists(report: Any, schematic_parity: bool) -> str | None:
+    """Issue 859: the lists a DRC report was asked for and does not hold, or None. KiCad writes each of them, also empty; a
+    report without one is not the report that was asked for, and a list that is not there is never an empty one."""
+    keys = ("violations", "unconnected_items", *(("schematic_parity",) if schematic_parity else ()))
+    missing = [key for key in keys if not isinstance(report, dict) or not isinstance(report.get(key), list)]
+    return f"the DRC report has no list of {', '.join(missing)} (not read as clean)" if missing else None
+
+
+def _require_lists(report: Any, schematic_parity: bool) -> dict:
+    if why := _missing_lists(report, schematic_parity):
+        raise ValueError(why)
+    return report
+
+
 def _scratch_run(pcb_path: Path, edit: Callable[[Path], None], drc: _Drc, **flags: bool) -> dict:
     """The DRC report of a scratch copy of the project after ``edit(copied board)``: the gate's extra runs (issues 591 and
     592). Raises when the run fails or its report cannot be read, so that a caller never takes that as clean."""
     with _graded_copy(pcb_path) as copy:
         edit(copy)
         report = drc(copy, **{"refill_zones": False, "schematic_parity": False, **flags})
-    if not isinstance(report, dict) or not all(isinstance(report.get(key), list) for key in ("violations", "unconnected_items")):
-        raise ValueError("the DRC report has no list of violations or of unconnected items (not read as clean)")
-    return report
+    return _require_lists(report, flags.get("schematic_parity", False))
 
 
 def _short_run(pcb_path: Path, raw: str | None, progress: _Progress, drc: _Drc) -> dict:
@@ -2308,7 +2320,7 @@ def _verify_board(
             report = timed_refill(path)
             if reuse:
                 saved.append(_load_or_error(path))  # the refill saved this scratch copy
-                if isinstance(report, dict) and "unconnected_items" in report:
+                if not _missing_lists(report, check_parity):
                     reused.append(report)
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
@@ -2336,16 +2348,11 @@ def _verify_board(
                     saved.append(_load_or_error(copy))
                 else:
                     report = run_drc(copy, refill_zones=True, schematic_parity=check_parity)
-                if "unconnected_items" not in report:
-                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                return report
+                return _require_lists(report, check_parity)
 
             def stored_run(copy: Path) -> dict:
                 run = progress.timed("DRC on the stored fill, no refill", drc)
-                report = run(copy, refill_zones=False, schematic_parity=False)
-                if "unconnected_items" not in report:
-                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                return report
+                return _require_lists(run(copy, refill_zones=False, schematic_parity=False), False)
 
             def named_run(copy: Path, **flags: bool) -> dict:
                 progress.plan(progress.record["planned_runs"] + 1, pcb_path)  # only with a renamed net: re-plan
