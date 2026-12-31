@@ -86,6 +86,17 @@ The same project, scorer and judges' rules; server `0a294c7d`. Fetch each into a
 | `kvff` | C3 of round 2 |
 | `pghz` | C4 of round 2 |
 
+## Round 3 (manager, 2026-12-31): four runs of group C
+
+The same project, scorer and judges' rules. Fetch each into a folder named after its run.
+
+| code | run |
+|---|---|
+| `gsnc` | C1 of round 3 |
+| `qtcc` | C2 of round 3 |
+| `ccsj` | C3 of round 3 |
+| `crxq` | C4 of round 3 |
+
 ## After the eighth run
 
 1. Fetch the eight branches `ticket-815-run-<code>`, each into a folder named after its run (table above).
