@@ -591,7 +591,7 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
     outside = _once("copper_edge", lambda: copper_edge.find_copper_outside_edge(pcb, root=board))
     if outside["status"] != "complete":
         parts.append(("incomplete", str(outside.get("reason"))))
-    elif outside["findings"]:
+    if outside["findings"]:
         parts.append(("findings", Said(f"{len(outside['findings'])} copper item(s) reach past the board outline", where=_copper_places(outside["findings"]))))
     near = [v for v in graded.get("violations") or [] if v.get("type") == "copper_edge_clearance"]
     if near:

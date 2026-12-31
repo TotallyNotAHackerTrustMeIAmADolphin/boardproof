@@ -2,8 +2,8 @@
 
 A pre-check; KiCad's ``copper_edge_clearance`` DRC stays the verdict (it also flags copper inside
 the board that sits closer to the edge than ``min_copper_edge_clearance``; this check reports only
-copper that reaches past the outline). Measured: tracks (``segment``, ``arc``), vias, footprint pads
-and zone fills (``filled_polygon``), on every copper layer. The board area is the closed faces of
+copper that reaches past the outline). Measured: tracks (``segment``, ``arc``), vias, footprint pads,
+zone fills (``filled_polygon``) and copper drawings, texts and text boxes (``read_drawings``), on every copper layer. The board area is the closed faces of
 the Edge.Cuts lines (the outline reading of ``silk_overlap.find_edge_clearance``, issue 416); a face
 inside another is a cut-out. Pads are measured as their rotated ``(size)`` rectangle (a round or
 rounded pad is over-approximated: its corners can be reported when only they reach out); an NPTH pad
@@ -18,8 +18,10 @@ read, or an outline that encloses no area, makes the result ``incomplete``, neve
 from __future__ import annotations
 
 import json
+import math
+import re
 
-from dataclasses import replace
+from dataclasses import astuple, replace
 from functools import reduce
 from pathlib import Path
 from typing import Any
@@ -28,7 +30,7 @@ from shapely import LineString, Point, Polygon, box
 from shapely.ops import nearest_points, polygonize_full, unary_union
 from shapely.prepared import prep
 
-from boardproof import footprint_silk, placement_anchor, raw_geometry, silk_overlap, write_layer
+from boardproof import footprint_silk, placement_anchor, raw_geometry, silk_minimums, silk_overlap, write_layer
 
 _SLACK = 1e-3  # mm: edge arc chord error (0.5 um) plus float noise
 
@@ -137,20 +139,26 @@ def _copper(root: Any) -> list[dict]:
 def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
     """Every copper item (track, via, pad, zone fill) that reaches past the Edge.Cuts outline, one
     finding per item: ``kind``, ``item`` (uuid), ``layer``, ``footprint`` (pads), ``wholly_outside``,
-    ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside). ``status`` is complete or
-    incomplete (no result: the board, its outline or a copper item could not be read). ``root``: the board's raw
-    tree when the caller has read it; it is only read."""
+    ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside). A text, a text box or a drawing read as
+    more than it may be is never a finding: where only its box reaches past, it is in ``not_decided``. ``status`` is
+    complete or incomplete: the board, its outline or a copper item could not be read (no findings), or a drawing or text
+    could not be read or is not decided (``reason`` names it; the findings stand). ``root``: the board's raw tree when
+    the caller has read it; it is only read."""
     try:
         root = write_layer.load(pcb_path) if root is None else root
         area = _board_area(root)
-        items = _copper(root)
+        drawings, unread = _drawn(root)
+        items = _copper(root) + drawings
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
     grown = area.buffer(_SLACK)
-    findings = []
+    findings, undecided = [], []
     for it in items:
         out = it["geom"].difference(grown)
         if out.is_empty:
+            continue
+        if _only_a_box(it):
+            undecided.append(_not_decided(it, 0.0))
             continue
         p = out.representative_point()
         findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
@@ -158,25 +166,355 @@ def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
                          "outside_area_mm2": round(it["geom"].difference(area).area, 6),
                          "position_mm": [round(p.x, 6), round(p.y, 6)], **it.get("which", {})})
     findings.sort(key=lambda f: (f["kind"], f["footprint"] or "", f["item"]))
-    return {"status": "complete", "finding_count": len(findings), "findings": findings}
+    return _closed({"status": "complete", "finding_count": len(findings), "findings": findings}, unread, undecided)
+
+
+_SHAPES = ("line", "arc", "circle", "rect", "poly", "curve")
+_TEXTS = ("gr_text", "fp_text", "property")
+_BOXES = ("gr_text_box", "fp_text_box")
+_MEASURED_ELSEWHERE = frozenset(("segment", "arc", "via", "pad", "zone", "footprint"))  # tracks, vias, pads, zone fills
+_CURVE_SAG = 0.001  # mm: how far the polyline of a bezier may lie from the curve
+_child = raw_geometry.child  # a direct child only
+_MID_TOL = 0.005  # mm: how far an arc's mid may be from halfway (KiCad writes it there, rounded to 1 nm)
+
+
+def _strings(node: Any, name: str) -> list[str]:
+    child = _child(node, name)
+    return [str(v) for v in child.values] if child is not None else []
+
+
+def _off_copper(node: Any) -> bool:
+    """Whether ``node`` draws nothing on copper: it names no copper layer, or it is a hidden field or footprint text. A table
+    names its layer in its cells. A drawing without a layer is unknown and raises."""
+    parts, layers = [node], []
+    while parts:
+        part = parts.pop()
+        parts += [c for c in part.children if not c.is_atom] if node.name == "table" else []
+        layers += _strings(part, "layer") + _strings(part, "layers")
+    if not layers:
+        if node.name == "property":  # a text variable of the board, or a field KiCad does not draw
+            return True
+        raise ValueError("it names no layer")
+    if not any(v.endswith(".Cu") for v in layers):
+        return True
+    return node.name in ("property", "fp_text") and silk_minimums._is_hidden(node, _child(node, "effects"), 2)
+
+
+def _bezier(points: list) -> list:
+    """The polyline of a cubic bezier, within ``_CURVE_SAG`` of it (the bound of the second derivative)."""
+    p0, p1, p2, p3 = points
+    bend = 6 * max(math.hypot(a[0] - 2 * b[0] + c[0], a[1] - 2 * b[1] + c[1]) for a, b, c in ((p0, p1, p2), (p1, p2, p3)))
+    n = max(8, math.ceil(math.sqrt(bend / (8 * _CURVE_SAG))))
+    if n > 4096:
+        raise ValueError("the curve is too large to sample")
+    return [tuple((1 - t) ** 3 * p0[i] + 3 * (1 - t) ** 2 * t * p1[i] + 3 * (1 - t) * t**2 * p2[i] + t**3 * p3[i] for i in (0, 1))
+            for t in (k / n for k in range(n + 1))]
+
+
+def _arc_line(start: tuple, mid: tuple, end: tuple) -> list:
+    if math.dist(start, end) < 1e-6:  # KiCad may draw a full circle; the three points do not say
+        raise ValueError("an arc whose ends meet is not measured")
+    if abs(math.dist(start, mid) - math.dist(mid, end)) > _MID_TOL:  # seen: KiCad plots the other side of the circle
+        raise ValueError("an arc whose mid is not halfway between its ends is not measured")
+    return footprint_silk._three_point_arc(start, mid, end)
+
+
+def _shape_area(node: Any, kind: str, place: Any) -> tuple[Any, bool]:
+    """``(area on the page, exact)`` of a line, arc, circle, rectangle, polygon or curve."""
+    def point(name: str) -> tuple[float, float]:
+        return _pt(_child(node, name), f"{node.name} {name}")
+
+    closed, exact = kind in ("circle", "rect", "poly"), True
+    if kind == "line":
+        pts = [place(point("start")), place(point("end"))]
+    elif kind == "arc":
+        ends = point("start"), point("mid"), point("end")  # the old (angle) form has no mid: it raises
+        pts = [place(p) for p in _arc_line(*ends)]
+    elif kind == "circle":
+        c, e = point("center"), point("end")
+        pts = [place(p) for p in footprint_silk._arc_points(c[0], c[1], math.dist(c, e), 0.0, 2 * math.pi)[:-1]]
+    elif kind == "rect":
+        (x0, y0), (x1, y1) = point("start"), point("end")
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        if (rounded := _child(node, "radius")) is not None:
+            r = raw_geometry.num(rounded.values[0], f"{node.name} radius")
+            if not 0 <= r <= min(abs(x1 - x0), abs(y1 - y0)) / 2 + 1e-6:
+                raise ValueError("a corner radius that does not fit the rectangle is not measured")
+            core = box(min(x0, x1) + r, min(y0, y1) + r, max(x0, x1) - r, max(y0, y1) - r)
+            if r:
+                corners = list(core.buffer(r, quad_segs=64).exterior.coords)[:-1]
+        pts = [place(p) for p in corners]
+    else:
+        contour = raw_geometry._contour(_child(node, "pts"), node.name)
+        if kind == "curve":
+            if len(contour.items) != 4 or any(isinstance(c, raw_geometry.Arc) for c in contour.items):
+                raise ValueError("a curve needs 4 points")
+            pts = _bezier([place(p) for p in contour.items])
+        else:
+            pts = []
+            for c in contour.items:
+                pts += [place(p) for p in (_arc_line(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c])]
+    stroke = _child(node, "stroke")
+    half = max(0.0, footprint_silk._width(node)) / 2
+    exact = exact and (stroke is None or _strings(stroke, "type") in ([], ["solid"], ["default"]))  # dashes are read as a whole line
+    fill = _strings(node, "fill")
+    filled = closed and len(pts) > 2 and fill not in (["no"], ["none"])  # any other fill, hatched or unsaid: read as filled
+    exact = exact and (not filled or fill in (["yes"], ["solid"]))
+    if half == 0 and not filled:
+        raise ValueError("a line without a width is not measured")
+    line = LineString(pts + pts[:1] if closed else pts)
+    parts = [line.buffer(half, quad_segs=32)] if half else []
+    if filled:
+        area = Polygon(pts)
+        if not area.is_valid:  # which parts KiCad fills of a ring that crosses or touches itself is not proven
+            raise ValueError("a filled outline that crosses or touches itself is not measured")
+        parts.append(area.buffer(half, quad_segs=32))
+    return unary_union(parts), exact
+
+
+# The stroke font, measured on kicad-cli 10.0.9's plot of every printable ASCII character, plain, bold, italic and both, in
+# em of the text size (issue 891; tests/test_copper_edge.py plots them again). advance: how far the character moves on.
+_ADVANCES = {
+    0.39: '`',
+    0.48: "!',.:;Iij",
+    0.53: 'l',
+    0.58: '^ft',
+    0.62: 'r',
+    0.67: '()[\\]{}',
+    0.72: '~',
+    0.77: ' "*JT_vy',
+    0.81: 'Lksxz',
+    0.86: '?AFVYce',
+    0.91: 'Eabdghnopqu',
+    0.96: '$0123456789SXZ|',
+    1.0: '#BCDGKPR',
+    1.05: '/HNOQUw',
+    1.15: '%MW',
+    1.24: '&+-<=>',
+    1.29: '@',
+    1.34: 'm',
+}
+_ADVANCE = {c: width for width, chars in _ADVANCES.items() for c in chars}
+_OVERHANG = 0.2  # ink past the advances of a line (measured 0.124), with a margin
+_PITCH = 1.62  # from line to line at line_spacing 1 (measured 1.61)
+# how far ink reaches above or below the anchor line, markup included, whichever way the text is turned over
+_CENTRED, _JUSTIFIED = 0.93, 1.52  # measured 0.889 and 1.474
+_BOX_SPILL = 0.35  # how far a line may reach past the text box it fits (markup measured 0.3 past the anchor line)
+
+
+def _check_words(words: str) -> None:
+    """Raises unless every character of ``words`` is one whose drawn size is measured."""
+    if odd := sorted({c for c in words if c != "\n" and c not in _ADVANCE}):
+        raise ValueError(f"the character U+{ord(odd[0]):04X} is not measured (printable ASCII only)")
+    if "${" in words or "@{" in words or "%R" in words or "%V" in words:
+        raise ValueError("a text variable is not expanded")
+    plain = re.sub(r"[~^_]\{[^{}~^_]*\}", "\0", words)  # one level of overbar, superscript and subscript
+    if re.search(r"[~^_]\{", plain):
+        raise ValueError("nested or unclosed text markup is not measured")
+    if re.search(r"\{[A-Za-z]+\}", plain):
+        raise ValueError("an escaped character in braces is not measured")
+
+
+def _advance(line: str, size: float) -> float:
+    return sum(_ADVANCE[c] for c in line) * size
+
+
+def _text_font(node: Any) -> tuple[float, float, float, set[str]]:
+    """``(size, stroke, line spacing, justify words)`` of a text."""
+    effects = _child(node, "effects")
+    font = _child(effects, "font") if effects is not None else None
+    if font is None or _child(font, "size") is None or _child(font, "thickness") is None or _child(font, "face") is not None:
+        raise ValueError("a text without (font (size) (thickness)) or in a TrueType face is not measured")
+    size = max(raw_geometry.num(v, "text size") for v in _child(font, "size").values[:2])
+    thick = raw_geometry.num(_child(font, "thickness").values[0], "text thickness")
+    gap = _child(font, "line_spacing") or _child(effects, "line_spacing")
+    spacing = raw_geometry.num(gap.values[0], "line_spacing") if gap is not None else 1.0
+    if not (size > 0 and spacing > 0):
+        raise ValueError("a text size or line spacing that is not positive is not measured")
+    justify = _child(effects, "justify")
+    sides = {str(v) for v in justify.values} if justify is not None else set()
+    return size, thick if thick > 0 else size / 5, spacing, sides
+
+
+def _words(node: Any) -> str:
+    """The text of a text or text box as the file stores it; the old bare ``locked`` stands before it."""
+    skip = 1 if node.name in ("fp_text", "property") else 0  # "reference", "value", "user" or the field's name
+    values = [c for c in node.children if c.is_atom]
+    if node.name != "property" and len(values) > skip + 1 and str(values[skip].value) == "locked":
+        skip += 1
+    if len(values) <= skip:
+        raise ValueError("it has no text")
+    return str(values[skip].value)
+
+
+def _check_spacing(lines: list[str], spacing: float) -> None:
+    if len(lines) > 1 and spacing < 1:  # KiCad plots such lines taller than the spacing says
+        raise ValueError("several lines with a line_spacing below 1 are not measured")
+
+
+def _text_area(node: Any, ref: str | None, place: Any) -> Any:
+    """A box that holds the drawn text (it over-reports, never under), or None for an empty text. ``ref``: the reference of
+    the footprint it lies in, None for a board text, where KiCad draws ``${REFERENCE}`` as it stands."""
+    words = _words(node).replace("${REFERENCE}", ref) if ref else _words(node)
+    if "knockout" in _strings(node, "layer")[1:]:
+        raise ValueError("a knockout text is not measured")
+    _check_words(words)
+    if not words:
+        return None
+    size, stroke, spacing, sides = _text_font(node)
+    lines = words.split("\n")
+    _check_spacing(lines, spacing)
+    wide = max(_advance(line, size) for line in lines)
+    # left, right, top and bottom: mirroring and keep-upright may turn the text to the other side, so both sides get it all
+    half_w = (wide if sides & {"left", "right"} else wide / 2) + _OVERHANG * size + stroke / 2
+    inner = (len(lines) - 1) * _PITCH * spacing
+    half_h = (inner + _JUSTIFIED if sides & {"top", "bottom"} else inner / 2 + _CENTRED) * size + stroke / 2
+    x, y, angle = raw_geometry.at_of(node, "text")
+    anchor = place((x, y))
+    return Polygon([raw_geometry.place(anchor, angle, p) for p in ((-half_w, -half_h), (half_w, -half_h), (half_w, half_h), (-half_w, half_h))])
+
+
+def _box_area(node: Any, ref: str | None, place: Any) -> Any:
+    """A text box and whatever its lines can reach above or below it. A box whose text KiCad may wrap raises."""
+    words = _words(node).replace("${REFERENCE}", ref) if ref else _words(node)
+    if "knockout" in _strings(node, "layer")[1:]:
+        raise ValueError("a knockout text is not measured")
+    _check_words(words)
+    if node.name == "fp_text_box" and math.dist(place((1.0, 0.0)), [v + d for v, d in zip(place((0.0, 0.0)), (1.0, 0.0), strict=True)]) > 1e-9:
+        raise ValueError("a text box of a turned footprint is not measured")  # KiCad turns its text with it
+    if _child(node, "start") is not None:
+        (x0, y0), (x1, y1) = _pt(_child(node, "start"), "start"), _pt(_child(node, "end"), "end")
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    else:
+        corners = raw_geometry._contour(_child(node, "pts"), node.name).items
+        if any(isinstance(c, raw_geometry.Arc) for c in corners):
+            raise ValueError("a text box with an arc is not measured")
+    corners = [place(p) for p in corners]
+    area = Polygon(corners)
+    half = max(0.0, footprint_silk._width(node)) / 2 if _child(node, "stroke") is not None else 0.0
+    if not words:
+        return area.buffer(half) if half else None
+    size, thick, spacing, _ = _text_font(node)
+    turn = _child(node, "angle")
+    a = math.radians(raw_geometry.num(turn.values[0], "angle")) if turn is not None else 0.0
+    spans = [[x * u + y * v for x, y in corners] for u, v in ((math.cos(a), -math.sin(a)), (math.sin(a), math.cos(a)))]
+    width, height = (max(s) - min(s) for s in spans)
+    margins = [raw_geometry.num(v, "margins") for v in m.values] if (m := _child(node, "margins")) is not None else [0.0] * 4
+    width -= margins[0] + margins[2]
+    height -= margins[1] + margins[3]
+    paragraphs = words.split("\n")
+    _check_spacing(paragraphs, spacing)
+    # where KiCad wraps is not proven (spaces, markup, the stroke), so a box whose text might wrap is not read
+    if max(_advance(line, size) for line in paragraphs) + _OVERHANG * size + 2 * thick > width:
+        raise ValueError("a text box whose text may wrap is not measured")
+    tall = ((len(paragraphs) - 1) * _PITCH * spacing + 2 * _CENTRED) * size
+    over = max(_BOX_SPILL * size, tall + thick - height)  # an overbar or a descender passes the box even where the text fits
+    return area.buffer(over + half + thick / 2, join_style="mitre")
+
+
+def read_drawings(root: Any) -> tuple[list[dict], list[dict]]:
+    """``(items, unread)``: the copper drawings, texts and text boxes of the board and its footprints (issue 891), and what
+    may be copper but cannot be read. A closed world: a node is a token that is known to hold no copper, one that another
+    reader measures (tracks, vias, pads, zones), or it is read here; everything else is in ``unread``. An item has ``kind``,
+    ``item`` (uuid), ``layer``, ``footprint``, ``geom`` (its area on the page, the stored one or a larger one) and ``exact``."""
+    from boardproof.board_routing_view import _NO_COPPER  # lazy: that module draws pictures
+
+    items: list[dict] = []
+    unread: list[dict] = []
+    namesakes = placement_anchor.namesakes(root)
+    try:
+        raw_geometry.copper_stack(root)  # copper on a row that is not named as KiCad reads it would be missed
+    except Exception as exc:  # noqa: BLE001
+        unread.append({"kind": "layers", "item": "layer table", "footprint": None, "reason": str(exc)})
+
+    def read(node: Any, ref: str | None, place: Any, which: dict) -> None:
+        if node.name in _MEASURED_ELSEWHERE or node.name in _NO_COPPER:
+            return
+        kind = node.name[3:] if node.name.startswith(("gr_", "fp_")) else ""
+        uid = raw_geometry._uuid(node) or "(no uuid)"
+        try:
+            if _off_copper(node):
+                return
+            if kind in _SHAPES:
+                geom, exact = _shape_area(node, kind, place)
+            elif node.name in _TEXTS:
+                geom, exact = _text_area(node, ref, place), False
+            elif node.name in _BOXES:
+                geom, exact = _box_area(node, ref, place), False
+            else:
+                raise ValueError(f"({node.name} ...) on copper is not measured")
+        except Exception as exc:  # noqa: BLE001 - what cannot be read is named, never skipped
+            unread.append({"kind": node.name, "item": uid, "footprint": ref, "reason": str(exc)})
+            return
+        if geom is None:
+            return
+        layers = [v for v in _strings(node, "layer") + _strings(node, "layers") if v.endswith(".Cu")]
+        items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": ref, "geom": geom,
+                      "exact": exact, "node": node, "which": which})
+
+    for node in root.children:
+        if node.is_atom:
+            continue
+        if node.name != "footprint":
+            read(node, None, lambda p: p, {})
+            continue
+        ref = raw_geometry.reference_of(node)
+        which = {"which": [namesakes[id(node)]]} if id(node) in namesakes else {}
+        try:
+            x, y, angle = raw_geometry.at_of(node, f"footprint {ref or '?'}")
+        except Exception as exc:  # noqa: BLE001
+            unread.append({"kind": "footprint", "item": raw_geometry._uuid(node) or "(no uuid)", "footprint": ref, "reason": str(exc)})
+            continue
+        for child in node.children:
+            if not child.is_atom:
+                read(child, ref, lambda p, x=x, y=y, angle=angle: raw_geometry.place((x, y), angle, p), which)
+    return items, unread
+
+
+def unread_reason(unread: list[dict]) -> str:
+    """The names of what ``read_drawings`` could not read, the first of them."""
+    names = [f"{u['kind']} {u['item']}" + (f" of {u['footprint']}" if u["footprint"] else "") + f" ({u['reason']})" for u in unread[:5]]
+    more = f", and {len(unread) - 5} more" if len(unread) > 5 else ""
+    return f"{len(unread)} item(s) that may be copper cannot be read: " + "; ".join(names) + more
+
+
+def _only_a_box(item: dict) -> bool:
+    """Whether ``item`` is a drawing or text of which only something larger is known: too near the edge, it decides nothing."""
+    return "node" in item and item["kind"].startswith(("gr_", "fp_", "property")) and not item["exact"]
+
+
+def _not_decided(item: dict, distance: float) -> dict:
+    return {"kind": item["kind"], "item": item["item"], "layer": item["layer"], "footprint": item["footprint"],
+            "box_distance_mm": distance, **item.get("which", {})}
+
+
+def _closed(result: dict, unread: list[dict], undecided: list[dict]) -> dict:
+    """``result``, incomplete where something was not read or is not decided, each by name."""
+    reasons = [unread_reason(unread)] if unread else []
+    if undecided:
+        names = [f"{u['kind']} {u['item']}" + (f" of {u['footprint']}" if u["footprint"] else "")
+                 + (f" (its box is {u['box_distance_mm']:g} mm from the edge)" if u["box_distance_mm"] else " (its box reaches the edge)")
+                 for u in undecided[:5]]
+        more = f", and {len(undecided) - 5} more" if len(undecided) > 5 else ""
+        reasons.append(f"{len(undecided)} copper item(s) are not decided, only a box round each was measured: " + "; ".join(names) + more)
+        result["not_decided"] = undecided
+    if reasons:
+        result.update(status="incomplete", reason="; ".join(reasons))
+    return result
+
+
+def _drawn(root: Any) -> tuple[list[dict], list[dict]]:
+    """``read_drawings`` in the form of ``_copper``'s entries."""
+    items, unread = read_drawings(root)
+    table = raw_geometry.net_table(root)
+    for n, it in enumerate(items):
+        it.update(table=table, cores=[(it["geom"], 0.0)], physical=f"drawing {n}")
+    return items, unread
 
 
 def _unmeasured_copper(root: Any) -> list[str]:
-    """The copper drawings and texts, which this module does not measure."""
-    found = []
-    for holder in [root, *raw_geometry._children(root, "footprint")]:
-        for node in holder.children:
-            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension", "barcode", "table")):
-                continue
-            holders, layers = [node], []
-            while holders:  # a table names its layer in its cells
-                part = holders.pop()
-                holders += [c for c in part.children if not c.is_atom] if node.name == "table" else []
-                layers += [v for name in ("layer", "layers") if (c := raw_geometry.child(part, name)) is not None for v in c.values]
-            hidden = (h := raw_geometry.child(node, "hide")) is not None and h.values[:1] != ["no"]
-            if not hidden and any(str(v).endswith(".Cu") for v in layers):
-                found.append(node.name)
-    return found
+    """The kinds of what ``read_drawings`` cannot read."""
+    return [u["kind"] for u in read_drawings(root)[1]]
 
 
 def _gap(core: Any, radius: float, area: Any, outline: Any) -> tuple[float, Any]:
@@ -232,15 +570,18 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
     outline or its cut-outs, or past it: one finding per item (a pad: per copper layer too) and filled polygon with ``net`` (tracks, vias, zone fill).
     ``exact`` true: the outline of the copper is read, and ``distance_mm`` is its distance (0 when it reaches the outline).
     ``exact`` false (``_exact_pad``, a via with removed rings): only a box round it is known, so the copper MAY be that
-    close; ``at_least_mm`` is the box's distance. ``status`` incomplete: nothing could be read. ``not_measured``: copper
-    drawings and texts, which are not measured."""
+    close; ``at_least_mm`` is the box's distance. A copper text or text box is such a box, but no finding:
+    where its box is that close it is in ``not_decided`` with ``box_distance_mm``. ``status`` incomplete: nothing
+    could be read, or ``not_measured`` copper drawings and texts could not be (``reason`` names them; the findings of the
+    rest stand)."""
     try:
         root = write_layer.load(pcb_path) if root is None else root
         area = _board_area(root)
-        items = _copper(root)
+        drawings, unread = _drawn(root)
+        items = _copper(root) + drawings
         far = prep(area.buffer(-(limit_mm - _SLACK)))  # copper wholly in here is at least the limit away
         outline = area.boundary
-        findings = []
+        findings, undecided = [], []
         for n, it in enumerate(items):
             physical = it.get("physical") or (f"{it['kind']} {it['item']} {it['layer']}" if it["kind"] == "zone_fill" else f"item {n}")
             gaps = []
@@ -255,12 +596,15 @@ def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = 
             distance, p = min(gaps, key=lambda g: g[0])
             if distance >= limit_mm - _SLACK:
                 continue
+            if _only_a_box(it):
+                undecided.append(_not_decided(it, round(distance, 4)))
+                continue
             findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
                              "physical": physical, "net": raw_geometry.net_name(it["node"], it["table"]) if "node" in it else None,
                              "exact": it["exact"], ("distance_mm" if it["exact"] else "at_least_mm"): round(distance, 4),
                              "position_mm": [round(p.x, 4), round(p.y, 4)]})
         findings.sort(key=lambda f: (f.get("distance_mm", f.get("at_least_mm")), f["kind"], f["item"]))
-        unmeasured = _unmeasured_copper(root)
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
-    return {"status": "complete", "finding_count": len(findings), "findings": findings, "not_measured": len(unmeasured)}
+    return _closed({"status": "complete", "finding_count": len(findings), "findings": findings, "not_measured": len(unread)},
+                   unread, undecided)
