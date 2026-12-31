@@ -323,12 +323,20 @@ def check_not_read_only(*paths: str | Path) -> None:
     cannot write. POSIX ``os.replace`` looks only at the folder, so without this a read-only file
     is silently replaced (issues 530, 534). A path that does not exist passes. The layer's writers
     call it themselves; a tool that writes several files calls it on all of them before the first
-    write. Kept apart from ``check_writable``, which is also asked about files that are only read."""
+    write; that call also refuses a file changed since the tool read it (``check_unchanged``). Kept apart from
+    ``check_writable``, which is also asked about files that are only read."""
+    _check_replaceable(*paths)
+    check_unchanged(*paths)  # on all of them before the first write, and again right before each move
+
+
+def _check_replaceable(*paths: str | Path) -> None:
+    """The linked and read-only part of ``check_not_read_only``: what the layer's writers ask before they write their
+    temporary file. A change from outside is judged only right before the move, after the caller's ``verify``, so that
+    a tool with its own, closer answer for it gives that one."""
     check_not_linked(*paths)
     for path in paths:
         if os.path.isfile(path) and not os.access(path, os.W_OK):
             raise ReadOnlyFileError(path)
-    check_unchanged(*paths)  # on all of them before the first write, and again right before each move
 
 
 def reserve_temp(temp: str | Path, path: str | Path) -> None:
@@ -1090,7 +1098,7 @@ def save(
     file is removed and the error propagates (``WriteLayerError`` for the layer's own checks)."""
     path = Path(path)
     check_writable(path)
-    check_not_read_only(path)
+    _check_replaceable(path)
     kind = file_kind(root)
     if kind == "sch" and (pins := _sheet_pins_with_line_breaks(root)):
         raise WriteLayerError(
@@ -1221,7 +1229,7 @@ def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None]
     ``save``."""
     path = Path(path)
     check_writable(path)
-    check_not_read_only(path)
+    _check_replaceable(path)
     try:
         text = json.dumps(data, indent=2, allow_nan=False)
     except ValueError as exc:
@@ -1281,7 +1289,7 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         )
     if not callable(verify):
         raise TypeError(f"save_bytes needs a verify function (its only check), got {verify!r}")
-    check_not_read_only(path)
+    _check_replaceable(path)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
         reserve_temp(temp, path)

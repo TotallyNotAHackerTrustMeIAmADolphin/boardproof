@@ -374,3 +374,19 @@ def test_a_scratch_copy_of_the_call_is_not_judged(tmp_path):
         contextvars.Context().run(_add_text, copy, "otherone")
         write_layer.save(root, copy)
     assert "otherone" not in copy.read_text(encoding="utf-8")
+
+
+def test_a_tools_own_check_for_a_change_answers_before_the_layers(tmp_path):
+    """derive_symbols, the project rename and the sheet list say in their own words that a file changed meanwhile."""
+    sch = _project(tmp_path)
+
+    def own_check(_temp: Path) -> None:
+        raise ValueError("the tool's own answer")
+
+    with outside_changes.tool_call(lambda: []):
+        root = write_layer.load(sch)
+        contextvars.Context().run(_add_text, sch, "otherone")
+        with pytest.raises(ValueError, match="own answer"):
+            write_layer.save(root, sch, verify=own_check)
+        with pytest.raises(write_layer.FileChangedError):
+            write_layer.save(root, sch)

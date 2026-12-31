@@ -93,7 +93,9 @@ def changed(path: str | os.PathLike) -> bool:
 
 def locked(path: str | os.PathLike) -> None:
     """This call has just taken the write lock of ``path``. Another call of this server may have written it since this
-    one first looked (to learn what to lock): from here on the file is judged by what it holds now."""
+    one first looked (to learn what to lock): from here on the file is judged by what it holds now. That is safe because
+    every tool that takes a lock reads under it what it writes from (all ``path_lock`` callers checked, issue 857); a
+    new one must do the same."""
     if (record := _record.get()) is not None and record.get(key := _key(path), _OWN) != _OWN:
         record[key] = _digest(key)
 
