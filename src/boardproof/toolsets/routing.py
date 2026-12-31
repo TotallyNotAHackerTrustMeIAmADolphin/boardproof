@@ -321,6 +321,7 @@ as advisory noise, not acted on.
 
 from __future__ import annotations
 
+import copy
 import glob
 import hashlib
 import os
@@ -342,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, guided_route as _guided_route, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2800,7 +2801,7 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
-    def add_traces(pcb_path: str, specs: list[dict]) -> dict:
+    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False) -> dict:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
@@ -2828,6 +2829,11 @@ def build(mcp: MCPServer) -> list[str]:
         result is incomplete, listing net_differences (uuid, written net, KiCad's net). Nothing is
         corrected; the board file is never saved by KiCad. The check costs one kicad-cli DRC with
         zone refill per call that writes; if it fails or times out, the result is incomplete.
+
+        The new tracks are also measured against other nets' copper: copper_hits (per new track, by uuid; one record per
+        pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, copper_check and copper_summary. The result is incomplete when they name something or
+        the copper was not fully checked. At most 50 rows of copper_hits are listed; detail=true lists every one. Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper
+        graphics. check_copper=false skips this check, and the result is then incomplete: nothing was checked.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -2846,6 +2852,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         if (reason := _trace_specs_problem(specs, path, board)) is not None:
             return _invalid_traces(reason)
+        if not isinstance(check_copper, bool):
+            return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
+        unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
+        unchanged.children = list(board._sexp.children)
         added = 0
         skipped: list[int] = []
         errors: list[dict] = []
@@ -2869,6 +2879,7 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces("; ".join(f"specs[{e['index']}]: {e['error']}" for e in errors[:10]), errors=errors)
 
         report = _trace_report(board, before, specs, skipped)
+        copper: dict = {}
         if added:
             _round_new_copper_to_nm(board, before)
             try:
@@ -2877,14 +2888,21 @@ def build(mcp: MCPServer) -> list[str]:
                 if (locked := write_layer.as_lock_refusal(exc)) is not None:
                     return locked
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
+            try:
+                after = write_layer.load(path) if check_copper else None
+            except Exception:  # noqa: BLE001 - the copper report then says so
+                after = None
+            copper = decoupling_copper.of_change(path, unchanged, after, set(), check=check_copper, detail=detail)
             written = {str(u.values[0]) for c in board._sexp.children if id(c) not in before
                        and c.name == "segment" and (u := c.find("uuid")) is not None and u.values}
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 return _incomplete(check["reason"], added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **frame, look=_track_edit.LOOK_NOTE)
+                                   net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE)
 
-        return {"status": "complete", "added": added, "errors": errors, **report, **frame, **({"look": _track_edit.LOOK_NOTE} if added else {})}
+        status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
+        return {"status": status, "added": added, "errors": errors, **report, **copper, **frame,
+                **({"look": _track_edit.LOOK_NOTE} if added else {})}
 
     def propose_route_with_freerouting(pcb_path: str, max_passes: int = 10, timeout_seconds: int = 300,
                                        java_path: str | None = None) -> dict:
@@ -3451,7 +3469,11 @@ def build(mcp: MCPServer) -> list[str]:
         add_traces,
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
-            "Adding traces checks nothing: only a verify_board PASS may be reported as routed or done. "
+            "The new tracks are measured against other nets' copper: copper_hits (per new track, one record per pair of items: short, clearance_fault or not_judged), copper_counts, zone_refill, "
+            "copper_check and copper_summary; status is incomplete when they name something or the copper was not fully checked. "
+            "Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics, connectivity of the board. "
+            "check_copper=false skips this measurement (status incomplete: nothing was checked). At most 50 rows are listed; detail=true lists every one. "
+            "Only a verify_board PASS may be reported as routed or done. "
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},

@@ -9,6 +9,7 @@ import pytest
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
+from tests._project import give_project
 from boardproof import placement_anchor, write_layer
 from tests.test_courtyard_hull import _fns, c1206
 
@@ -20,6 +21,7 @@ def _board(tmp_path: Path) -> str:
         board.add_footprint_from_file(fp, ref, x, 10.0)
     path = tmp_path / "board.kicad_pcb"
     write_layer.save_pcb(board, path)
+    give_project(path)
     return str(path)
 
 
@@ -72,7 +74,7 @@ def test_an_unmeasurable_footprint_does_not_refuse_unrelated_references(tmp_path
     parts = placement_anchor.read_parts(write_layer.load(path), {"C1", "C2"})
     assert [p.reference for p in parts] == ["C1", "C2"]
     placed = _fns()["place_footprints"](path, [{"reference": "C1", "x": 10.0, "y": 10.0}])
-    assert placed["status"] == "ok" and placed["moved_count"] == 1, placed
+    assert placed["status"] == "incomplete" and placed["moved_count"] == 1, placed
     assert placed["collision_check"] == "not_measured" and "C3" in placed["collision_reason"], placed
     refused = _fns()["propose_autoplacement"](path, ["C2", "C3"])
     assert refused["status"] == "error" and refused["code"] == "unreadable_geometry" and "C3" in str(refused), refused

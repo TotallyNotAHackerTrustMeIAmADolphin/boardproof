@@ -228,7 +228,7 @@ def test_the_decoupling_tool_checks_the_board_and_the_placed_copy_on_one_tree_ea
     monkeypatch.setattr(kdp, "_grade", lambda pcb, *a: graded.append(pcb.read_text(encoding="utf-8")) or real(pcb, *a))
     seen, texts = _watch(monkeypatch), _count(monkeypatch)
     result = kdp.propose_decoupling_placement(board, capacitors=["C3"], output_dir=board.parent.parent / "out")
-    assert result["status"] == "proposed", result
+    assert result["status"] == "incomplete", result
     # Both grades are of the unchanged file, the second on a tree posed in memory (issue 726: no placed copy is written).
     # Parsed: the tree of the checks, the source and changed tree of the placer copy's write, the posed tree.
     assert graded == [text, text] and texts[text] == 1 + 2 + 1

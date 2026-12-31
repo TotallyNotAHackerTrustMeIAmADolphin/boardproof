@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from tests._project import give_project
 from boardproof import placement_anchor, write_layer
 from boardproof.sourcing.footprint_gen import generate_footprint
 from boardproof.toolsets import placement as placement_toolset
@@ -53,6 +54,7 @@ def _board(tmp_path: Path, chips: dict, parts: list[tuple]) -> Path:
         board.add_footprint_from_file(chips[size], ref, x, y, rotation=rot[0] if rot else 0.0)
     path = tmp_path / "b.kicad_pcb"
     write_layer.save_pcb(board, path)
+    give_project(path)
     return path
 
 

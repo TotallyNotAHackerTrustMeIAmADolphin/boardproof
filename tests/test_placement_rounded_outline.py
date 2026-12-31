@@ -345,7 +345,7 @@ def test_place_footprints_refuses_a_courtyard_in_a_rounded_corner(tmp_path, tool
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 1.5, "y": 1.5}])  # the very corner
     assert result["status"] == "error" and result["code"] == "in_cutout", result
     assert pcb.read_bytes() == before
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 
 def test_box_at_matches_the_raw_box_and_follows_a_rotation(tmp_path):
@@ -483,7 +483,7 @@ def test_a_circle_or_stadium_outline_still_takes_place_footprints(tmp_path, tool
     stadium = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
                _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
     pcb = _replace_outline(_golden(tmp_path), stadium)
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 
 def test_place_footprints_refuses_a_move_that_still_overlaps_a_cutout_from_an_overlapping_start(tmp_path, tools):
@@ -526,7 +526,7 @@ def test_an_arc_far_from_every_corner_takes_nothing_but_its_own_bite(tmp_path, t
     result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 1.0}])  # in the dip
     assert result["status"] == "error" and result["code"] == "in_cutout", result
     assert pcb.read_bytes() == before
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 
 @pytest.mark.parametrize("gap", [0.4, 0.6])
@@ -540,7 +540,7 @@ def test_a_small_arc_near_a_box_corner_is_measured_wherever_it_sits(tmp_path, to
     before = pcb.read_bytes()
     assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 1.5, "y": 1.5}])["status"] == "error"
     assert pcb.read_bytes() == before
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 
 def test_a_corner_split_into_two_arcs_is_cut_away_for_every_placement_tool(tmp_path, tools):
@@ -648,9 +648,9 @@ def test_an_l_shaped_or_skewed_gr_poly_is_measured(tmp_path, tools):
     assert result["status"] == "error" and result["code"] == "in_cutout", result
     assert pcb.read_bytes() == before
     rect = _replace_outline(_golden(tmp_path, "rpoly"), [_poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])])
-    assert tools["place_footprints"](str(rect), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(rect), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
     skew = _replace_outline(_golden(tmp_path, "spoly"), [_poly([(x0, y0), (x1, y0), (x1 - 5, y1), (x0, y1)])])
-    assert tools["place_footprints"](str(skew), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(skew), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
     assert tools["place_footprints"](str(skew), [{"reference": "R1", "x": 48.0, "y": 38.0}])["code"] == "in_cutout"  # past the slant
 
 
@@ -689,7 +689,7 @@ def test_a_valid_stadium_stays_accepted_with_and_without_a_slot(tmp_path, tools)
     stadium = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
                _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
     pcb = _replace_outline(_golden(tmp_path), stadium)
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
     slot = [_line((x0 + 20, y0 + 18), (x0 + 30, y0 + 18)), _line((x0 + 30, y0 + 18), (x0 + 30, y0 + 22)),
             _line((x0 + 30, y0 + 22), (x0 + 20, y0 + 22)), _line((x0 + 20, y0 + 22), (x0 + 20, y0 + 18))]
     both = _replace_outline(_golden(tmp_path, "stad-slot"), stadium + slot)
@@ -700,9 +700,9 @@ def test_a_valid_stadium_stays_accepted_with_and_without_a_slot(tmp_path, tools)
 @pytest.mark.parametrize("radius", [0.3, 3.0, 20.0])
 def test_the_accepted_classes_stay_accepted(tmp_path, tools, radius):
     pcb = _rounded(tmp_path, radius, f"r{int(radius * 10)}")
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
     plain = _golden(tmp_path, "plain")
-    assert tools["place_footprints"](str(plain), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(plain), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 
 # --------------------------------------------------------------------------- review round 3: any Edge.Cuts problem fails closed
@@ -820,6 +820,6 @@ def test_a_stadium_with_a_notch_or_a_split_side_is_measured(tmp_path, tools):
     assert result["status"] == "error" and result["code"] == "in_cutout", result
     assert pcb.read_bytes() == before
     pcb = _replace_outline(_golden(tmp_path, "stsplit"), split)
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "incomplete"
 
 

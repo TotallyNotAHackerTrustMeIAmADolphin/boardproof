@@ -105,12 +105,12 @@ def test_moves_the_named_part_and_lists_each_lost_link(tmp_path: Path) -> None:
                      fp("TP1", 130, 95, pad("1", 0, 0, "FB")), fp("TP2", 126, 100, pad("1", 0, 0, "FB")))
     before = pcb.read_bytes()
     found = propose(pcb)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found  # a connection is lost (issue 894)
     [move] = found["moves"]
     assert move["distance_before_mm"] == 30.0 and move["distance_after_mm"] < 3
     assert len(found["connections_lost"]) == 1 and "lost" in found["summary"], found["connections_lost"]
     done = pp.confirm_passive_placement(pcb, found["revision_token"])
-    assert done["status"] == "placed", done
+    assert done["status"] == "incomplete", done
     assert {"summary", "coverage_gaps", "not_measured", "not_checked", "not_moved"} <= done.keys()
     out = Path(done["output_pcb"])
     assert raw_at(out, "R1") == pytest.approx(tuple(move["to"]))
@@ -120,7 +120,7 @@ def test_moves_the_named_part_and_lists_each_lost_link(tmp_path: Path) -> None:
 def test_a_link_between_touching_pads_counts_without_any_track(tmp_path: Path) -> None:
     pcb = make_board(tmp_path, U1, R1, fp("TP1", 130, 100.4, pad("1", 0, 0, "FB")))
     found = propose(pcb)
-    assert found["status"] == "proposed", found
+    assert found["status"] == "incomplete", found
     assert [row["net"] for row in found["connections_lost"]] == ["FB"]
 
 

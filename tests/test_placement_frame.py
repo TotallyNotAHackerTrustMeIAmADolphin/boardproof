@@ -22,6 +22,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
 from boardproof.toolsets import placement as placement_toolset
+from tests._project import give_project
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -46,6 +47,7 @@ def fns() -> dict:
 def board(tmp_path: Path) -> Path:
     dest = tmp_path / "simple_led.kicad_pcb"
     shutil.copy(FIXTURE, dest)
+    give_project(dest)
     return dest
 
 
@@ -292,6 +294,7 @@ def test_a_board_outline_made_by_propose_board_outline_is_accepted(
     (tmp_path / "proj").mkdir()
     board = tmp_path / "proj" / "simple_led.kicad_pcb"
     shutil.copy(FIXTURE, board)
+    give_project(board)
 
     empty = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
     outline = {"x": 100.0, "y": 70.0, "width": 100.0, "height": 70.0, "corner_radius": 3.0}

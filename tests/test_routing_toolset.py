@@ -19,6 +19,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import routing as routing_toolset
+from tests._project import give_project
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 GOLDEN_PCB = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
@@ -87,6 +88,7 @@ def test_build_registers_expected_tools():
 def test_add_traces_batch(tmp_path):
     pcb = tmp_path / "board.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
+    give_project(pcb)
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
 

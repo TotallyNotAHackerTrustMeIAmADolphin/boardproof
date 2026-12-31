@@ -13,6 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import part_rotation_score, placement_anchor, raw_geometry, write_layer
 from boardproof.routers import kicad_placer_tools
 from boardproof.toolsets import placement, verification
+from tests._project import give_project
 from tests.test_passive_distance import fp, pad
 
 
@@ -40,6 +41,7 @@ def board(tmp_path: Path, *nodes: str) -> str:
     for text in nodes or parts():
         root.append(parse_string(text))
     write_layer.save(root, path)
+    give_project(path)
     return str(path)
 
 

@@ -22,7 +22,7 @@ from typing import Any
 import shapely
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, edge_loops, footprint_flip, kicad_cli, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, decoupling_copper, edge_loops, footprint_flip, kicad_cli, outline_shape, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 from boardproof.passive_distance import DEFAULT_MAX_DISTANCE_MM as PASSIVE_DEFAULT_MAX_DISTANCE_MM
@@ -632,6 +632,23 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
     return problems, over_edge, not_checked
 
 
+_COPPER_RULE = (
+    "What the change does to copper is in copper_hits (per part, one record per pair of items, each with finding (short, clearance_fault or not_judged), layers, distance_mm, touches (copper on copper) and touches_hole), copper_counts (each pair once), "
+    "lost_connections and zone_refill, with copper_check and copper_summary; what the board had before is not counted. "
+    "status is incomplete when any of them holds something or the copper was not fully checked (a connection through a "
+    "zone fill is not judged). Not checked: board edge clearance, keepouts, hole-to-hole, net ties, copper graphics. The "
+    "check takes seconds on a small board and can take about a minute on a very large one; check_copper=false skips it "
+    "(status incomplete).")
+
+
+def _posed_or_none(path: Path, root: Any, targets: dict[str, tuple[float, float, float]], check: bool) -> Any:
+    """The board with the proposed poses, in memory; None when it cannot be built (the copper report then says so)."""
+    try:
+        return placement_anchor.posed_tree(path, targets, root) if check else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 _EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads by their real shapes, turned with it (a courtyard outline that is open, crossing or a curve counts as the box along the page axes), inside the outer Edge.Cuts loop and clear of every slot. Copper a footprint draws (shapes, zones, texts) counts too. A footprint with neither courtyard nor pad counts as the box of the shapes, zones and copper texts it draws; one with no shape and no copper zone counts a generous box of every visible text; one that draws nothing is moved unchecked and named in not_checked_against_outline. A footprint with something that cannot be measured (a text box, an image, a text in an outline font, a pad form or courtyard item that cannot be read) is refused. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (something of it cannot be measured; the reason names it) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, an arc of more than 2000 mm radius). An outline whose coordinates cannot be stated exactly (gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint on the board, text on Edge.Cuts) is refused with a reason and no code; a footprint the call adds with Edge.Cuts graphics is outline_unproven. A footprint that already hangs over the outer edge (a connector) may still hang over, though never into a rounded corner of a rectangle, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
 _PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side", "value")
 _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
@@ -800,6 +817,37 @@ def _flip_check(board: Any, source: Any, flips: dict[str, _Flip], changed: list[
     return verify
 
 
+_TEXT_LAYERS = ("F.SilkS", "B.SilkS", "F.Fab", "B.Fab", "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User",
+                *(f"User.{n}" for n in range(1, 46)))
+
+
+def _reference_layers(root: Any) -> list[str]:
+    """The layers of this board on which a part's reference text belongs: silkscreen, fab and user drawing layers."""
+    table = root.find_child("layers")
+    names = {str(c.values[0]) for c in table.children if not c.is_atom and c.values} if table is not None else set()
+    return [name for name in _TEXT_LAYERS if name in names]
+
+
+def _reference_texts(root: Any, patterns: list[str]) -> list[tuple[str, Any]]:
+    """``(reference, text node)`` of every reference text whose footprint matches one of ``patterns``."""
+    import fnmatch
+
+    found = []
+    for child in root.children:
+        if child.is_atom or child.name != "footprint":
+            continue
+        ref = raw_geometry.reference_of(child)
+        if any(fnmatch.fnmatch(ref, p) for p in patterns):
+            found += [(ref, node) for node in child.children if reference_text_placement._is_reference(node)]
+    return found
+
+
+def _mirrored(node: Any) -> bool:
+    effects = node.find_child("effects")
+    justify = effects.find_child("justify") if effects is not None else None
+    return justify is not None and "mirror" in [str(v) for v in justify.values]
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -814,7 +862,7 @@ def _not_verified(exc: placement_anchor.NotVerified) -> dict:
 def build(mcp: MCPServer) -> list[str]:
     @_with_frame
     @_fail_closed
-    def place_footprints(pcb_path: str, specs: list[dict], detail: bool = False) -> dict:
+    def place_footprints(pcb_path: str, specs: list[dict], detail: bool = False, check_copper: bool = True) -> dict:
         """Place or move a batch of footprints on a board in one call.
         Coordinates are BOARD-LOCAL millimetres: local (0,0) is the top-left corner of the
         bounding box of the Edge.Cuts outline (arc bulges and circles included); the
@@ -839,6 +887,10 @@ def build(mcp: MCPServer) -> list[str]:
         others) refuses the whole call as flip_unsupported, naming it. A call that flips reads the board back before it replaces
         the file: position, rotation, side and net of every flipped pad, and every other item unchanged; a mismatch is
         write_not_verified and the board stays untouched. Tracks and vias do not move with the footprint.
+
+        What the call does to copper is in copper_hits (one record per pair of items: short, clearance_fault or not_judged),
+        lost_connections and zone_refill, with copper_check and copper_summary; status is then incomplete, and
+        so it is when the copper was not fully checked. check_copper=false skips the check (status incomplete).
 
         All specs are checked before the first change, and one of these refuses the whole call with
         nothing written: an unknown key, a layer or side that is neither of the two or that contradict each other, or a
@@ -865,6 +917,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
 
         _ensure_kicad_footprint_dir_set()
+        if not isinstance(check_copper, bool):
+            return {"status": "error", "code": "invalid_argument", "reason": f"check_copper must be true or false, got {check_copper!r}"}
         path = Path(pcb_path)
         if not path.exists():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
@@ -973,9 +1027,15 @@ def build(mcp: MCPServer) -> list[str]:
         full = detail or status != "ok"
         after_root = _raw_or_none(path) if placed or moved else None  # the file as written, never source
         collision = _collision_fields(source, after_root, path, {*placed, *moved}, full) if placed or moved else {}
+        copper: dict = {}
+        if placed or moved:
+            copper = decoupling_copper.of_change(path, source, after_root, {*placed, *moved}, check=check_copper, detail=detail)
+            if decoupling_copper.damaged(copper):
+                status = decoupling_copper.INCOMPLETE
         return {
             "status": status,
             **collision,
+            **copper,
             **output_detail.counted("placed", placed, full),
             **output_detail.counted("moved", moved, full),
             **(output_detail.listing("flipped", [
@@ -1001,6 +1061,11 @@ def build(mcp: MCPServer) -> list[str]:
         which moves reference-text layer assignment only. When show_hidden is
         true, also removes hide flags from those matched reference texts.
 
+        refs are references or glob patterns. A name or pattern that matches no reference text refuses the whole
+        call (unknown_reference), and so does a layer that is not a silkscreen, fab or user drawing layer of the
+        board (unfit_layer). A text whose mirroring does not fit the side of the new layer is moved, named in
+        mirroring_does_not_fit, and the status is incomplete.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
@@ -1008,13 +1073,25 @@ def build(mcp: MCPServer) -> list[str]:
 
         if not isinstance(show_hidden, bool):
             return {"status": "error", "reason": f"show_hidden must be a boolean, got {show_hidden!r}"}
+        if not isinstance(refs, list) or not all(isinstance(r, str) and r for r in refs):
+            return {"status": "error", "code": "invalid_argument", "reason": "refs must be a list of reference strings"}
         path = Path(pcb_path)
         if not path.exists():
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
         try:
             board = write_layer.load_pcb(path)
+            texts = _reference_texts(board._sexp, refs)
+            unknown = [p for p in refs if not any(fnmatch.fnmatch(ref, p) for ref, _node in texts)]
+            fitting = _reference_layers(board._sexp)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
+        if unknown:
+            return {"status": "error", "code": "unknown_reference",
+                    "reason": f"no reference text matches {unknown}: nothing was written"}
+        if layer not in fitting:
+            return {"status": "error", "code": "unfit_layer",
+                    "reason": f"{layer!r} is no layer of this board for a reference text; those are {fitting}: nothing was written"}
+        unfit = sorted({ref for ref, node in texts if layer[:2] in ("F.", "B.") and _mirrored(node) != layer.startswith("B.")})
 
         moved_count = 0
         shown_count = 0
@@ -1037,6 +1114,9 @@ def build(mcp: MCPServer) -> list[str]:
                 return locked
             return {"status": "incomplete", "reason": str(exc)}
         result = {"status": "ok", "requested": len(refs), "moved_count": moved_count, "layer": layer}
+        if unfit:
+            result |= {"status": decoupling_copper.INCOMPLETE, **output_detail.listing("mirroring_does_not_fit", unfit, True),
+                       "note": "these texts are mirrored the wrong way for the side of the new layer; KiCad's DRC warns about them"}
         if show_hidden:
             result["shown_count"] = shown_count
         return result
@@ -1219,7 +1299,8 @@ def build(mcp: MCPServer) -> list[str]:
 
     @_with_frame
     def propose_autoplacement(
-        pcb_path: str, refs: list[str] | None = None, edge_clearance_mm: float = 0.5, spacing_mm: float = 2.0
+        pcb_path: str, refs: list[str] | None = None, edge_clearance_mm: float = 0.5, spacing_mm: float = 2.0,
+        check_copper: bool = True, detail: bool = False,
     ) -> dict:
         """Propose an automated placement for a set of footprints (or all
         footprints on the board if refs is omitted). Returns a proposal +
@@ -1352,11 +1433,14 @@ def build(mcp: MCPServer) -> list[str]:
         if placement_anchor.collisions(new_boxes, parts, path):
             return {**frame, "status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
+        posed = _posed_or_none(path, root, {r: (_nm(x + origin[0]), _nm(y + origin[1]), a) for r, (x, y, a) in proposed.items()}, check_copper)
+        copper = decoupling_copper.of_change(path, root, posed, set(proposed), check=check_copper, detail=detail)
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
         return {
-            "status": "pending_confirmation",
+            "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
+            **copper,
             "revision_token": token,
             "proposed_positions": {ref: {"x": x, "y": y, "rotation": r} for ref, (x, y, r) in proposed.items()},
             "locked_skipped": locked_skipped,
@@ -1370,7 +1454,7 @@ def build(mcp: MCPServer) -> list[str]:
             **frame,
         }
 
-    def confirm_autoplacement(revision_token: str) -> dict:
+    def confirm_autoplacement(revision_token: str, check_copper: bool = True, detail: bool = False) -> dict:
         """Apply a previously proposed autoplacement by its revision_token.
         Consumes the token -- a second confirm with the same token fails.
         Takes references and works on relative offsets (no coordinates are passed in); it
@@ -1462,12 +1546,16 @@ def build(mcp: MCPServer) -> list[str]:
                 _PENDING_PLACEMENTS[revision_token] = entry  # nothing was written: the token stays valid
                 return locked
             return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **(fields or _frame_fields(path))}
-        return {"status": "confirmed", "applied": list(proposed.keys()), "not_measured": sorted(not_measured), **_frame_fields(path)}  # the file as written
+        copper = decoupling_copper.of_change(path, root, _raw_or_none(path) if check_copper else None, set(proposed),
+                                             check=check_copper, detail=detail)
+        return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
+                "applied": list(proposed.keys()), "not_measured": sorted(not_measured), **_frame_fields(path)}  # the file as written
 
     @_fail_closed
     @_with_frame
     @_error_on_failure
-    def propose_placement_optimization(pcb_path: str, seed: int = 0, timeout_seconds: int = 300, detail: bool = False) -> dict:
+    def propose_placement_optimization(pcb_path: str, seed: int = 0, timeout_seconds: int = 300, detail: bool = False,
+                                       check_copper: bool = True) -> dict:
         """Propose new poses (position and angle) for the unlocked footprints from an external placer, the
         KiCadRoutingTools place_simple script, run as a subprocess on a throw-away copy of the board under a
         timeout with the given seed (the same board and seed give the same poses). Only the poses are read
@@ -1559,14 +1647,17 @@ def build(mcp: MCPServer) -> list[str]:
         _evict_stale_pending_placements()
         token = checkpoint.register_token(uuid.uuid4().hex, "placement", time.time, _PENDING_PLACEMENT_TTL_SECONDS)
         _PENDING_PLACEMENTS[token] = (pcb_path, proposed, time.time() + _PENDING_PLACEMENT_TTL_SECONDS, state)
+        copper = decoupling_copper.of_change(path, root, _posed_or_none(path, root, {r: delta[r] for r in proposed}, check_copper),
+                                             set(proposed), check=check_copper, detail=detail)
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
         collision = placement_anchor.collision_fields(placement_anchor.collision_report(
             root, lambda blind: [turned.get(p.reference, p)
                                  for p in placement_anchor.read_parts(root, unmeasured=blind)], moved_refs, path), detail)
         return {
-            "status": "pending_confirmation",
+            "status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "pending_confirmation",
             **collision,
+            **copper,
             "revision_token": token,
             "changed": True,
             "proposed_positions": {r: {"x": x, "y": y, "rotation": a} for r, (x, y, a) in proposed.items()},
@@ -1584,7 +1675,7 @@ def build(mcp: MCPServer) -> list[str]:
         }
 
     @_fail_closed
-    def confirm_placement_optimization(revision_token: str, detail: bool = False) -> dict:
+    def confirm_placement_optimization(revision_token: str, detail: bool = False, check_copper: bool = True) -> dict:
         """Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures
         the proposal again against the board as it is now (a footprint locked since, outside the outline,
         in a slot or overlapping another courtyard refuses the call, the token stays valid; so does a board or
@@ -1665,15 +1756,19 @@ def build(mcp: MCPServer) -> list[str]:
                 _PENDING_PLACEMENTS[revision_token] = entry  # nothing was written: the token stays valid
                 return locked
             return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **fields}
+        after_root = _raw_or_none(path)  # one read of the written file for both reports
         collision = placement_anchor.collision_fields(
-            placement_anchor.collision_report(root, _raw_or_none(path), set(proposed), path), detail)
-        return {"status": "confirmed", "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
+            placement_anchor.collision_report(root, after_root, set(proposed), path), detail)
+        copper = decoupling_copper.of_change(path, root, after_root, set(proposed),
+                                             check=check_copper, detail=detail)
+        return {"status": decoupling_copper.INCOMPLETE if decoupling_copper.damaged(copper) else "confirmed", **copper,
+                "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
                 "drc_after": _drc_counts(path), "note": GATE_NOTE, **fields}
 
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
-        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves. " + _EDGE_RULE + " The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves. " + _EDGE_RULE + " The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE + " " + _COPPER_RULE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -1767,31 +1862,31 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         move_reference_designators_to_layer,
         name="move_reference_designators_to_layer",
-        description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on. With show_hidden=true, also removes hide flags from those matched reference texts (returns shown_count)." + " " + write_layer.LOCK_SENTENCE),
+        description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on. refs are references or glob patterns; a name or pattern that matches no reference text refuses the whole call (unknown_reference), and so does a layer that is not a silkscreen, fab or user drawing layer of the board (unfit_layer). A text whose mirroring does not fit the side of the new layer is moved and named in mirroring_does_not_fit, status incomplete. With show_hidden=true, also removes hide flags from those matched reference texts (returns shown_count)." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_autoplacement,
         name="propose_autoplacement",
-        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _TEST_POINT_RULE + " It is an obstacle. " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular, and the reason says whether place_footprints takes the outline; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor and its primitives) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable.",
+        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _TEST_POINT_RULE + " It is an obstacle. " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular, and the reason says whether place_footprints takes the outline; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor and its primitives) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable." + " " + _COPPER_RULE,
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         confirm_autoplacement,
         name="confirm_autoplacement",
-        description=("Apply a previously proposed autoplacement by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, rotated, outside the outline or overlapping refuses with the token kept) and writes only each footprint's (at x y), which the reloaded file must hold exactly (else the write is refused and the board file is untouched)." + " " + checkpoint.BINDING_SENTENCE + " " + _NOT_MEASURED_RULE + " " + _RELATIVE_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Apply a previously proposed autoplacement by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, rotated, outside the outline or overlapping refuses with the token kept) and writes only each footprint's (at x y), which the reloaded file must hold exactly (else the write is refused and the board file is untouched)." + " " + checkpoint.BINDING_SENTENCE + " " + _NOT_MEASURED_RULE + " " + _RELATIVE_RULE + " " + write_layer.LOCK_SENTENCE + " " + _COPPER_RULE),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_placement_optimization,
         name="propose_placement_optimization",
-        description=(_TEST_POINT_RULE + " The placer's copy holds it locked and its pads without a net, so its net does not count. Propose new poses (position and angle, board-local mm) for the unlocked footprints from an external placer, KiCadRoutingTools place_simple, run as a subprocess on a throw-away copy under a timeout with a fixed seed (the same board and seed give the same poses). Only the poses are read back from the copy's output board, which is never adopted; the board file is not changed. A locked footprint is never moved: it is left out and listed in locked_skipped. The placer's own legality claim is not trusted: a proposal whose courtyards fall outside the outline or overlap each other is refused with the problems listed (another seed may differ). Returns a proposal with a revision_token. Call confirm_placement_optimization to apply it, then run pcb_check_placement and pcb_run_drc. Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, scipy or shapely are missing. Only a verify_board PASS is a verdict on a board." + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=(_TEST_POINT_RULE + " The placer's copy holds it locked and its pads without a net, so its net does not count. Propose new poses (position and angle, board-local mm) for the unlocked footprints from an external placer, KiCadRoutingTools place_simple, run as a subprocess on a throw-away copy under a timeout with a fixed seed (the same board and seed give the same poses). Only the poses are read back from the copy's output board, which is never adopted; the board file is not changed. A locked footprint is never moved: it is left out and listed in locked_skipped. The placer's own legality claim is not trusted: a proposal whose courtyards fall outside the outline or overlap each other is refused with the problems listed (another seed may differ). Returns a proposal with a revision_token. Call confirm_placement_optimization to apply it, then run pcb_check_placement and pcb_run_drc. Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, scipy or shapely are missing. Only a verify_board PASS is a verdict on a board." + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + _COPPER_RULE),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         confirm_placement_optimization,
         name="confirm_placement_optimization",
-        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + checkpoint.BINDING_SENTENCE),
+        description=("Apply a previously proposed placement optimization by its revision_token. Consumes the token. Measures the proposal again against the board as it is now (a footprint locked since, outside the outline, in a slot or overlapping another courtyard refuses with the token kept), writes each footprint's position and angle (pad, text and property angles turn with it; the reloaded file must hold exactly that, else the write is refused and the board file is untouched), then reports kicad-cli DRC counts before and after (drc_before, drc_after) as measurements; those two runs are not the acceptance gate. Run pcb_check_placement afterwards. Only a verify_board PASS is a verdict on a board." + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true." + " " + checkpoint.BINDING_SENTENCE + " " + _COPPER_RULE),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

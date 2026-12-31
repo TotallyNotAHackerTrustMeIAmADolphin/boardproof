@@ -13,6 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import board_outline, output_detail, write_layer
 from boardproof.sourcing.footprint_gen import generate_footprint
 from boardproof.toolsets import placement as placement_toolset
+from tests._project import give_project
 
 N = 150  # footprints on the fixture
 DEFAULT_BOUND = 4000  # characters of json for a default answer on N footprints (old answers: > 20000)
@@ -39,6 +40,7 @@ def big_board(tmp_path, chip) -> str:
     (tmp_path / "proj").mkdir()
     path = tmp_path / "proj" / "big.kicad_pcb"
     write_layer.save_pcb(board, path)
+    give_project(path)
     return str(path)
 
 

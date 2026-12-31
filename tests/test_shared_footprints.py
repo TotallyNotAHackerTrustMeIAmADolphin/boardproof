@@ -218,6 +218,7 @@ def test_pairs_of_namesakes_are_groups_of_their_own(tmp_path: Path, tools: dict)
 
 def test_a_board_without_repeated_references_has_no_which(tmp_path: Path, tools: dict) -> None:
     path = board(tmp_path / "b.kicad_pcb", _pads("R1", 130), _pads("Q1", 132), _pads("", 134))
+    Path(path).with_suffix(".kicad_pro").unlink()  # its project-file notes hold the word; the test means the key
     out = tools["pcb_check_collisions"](path)
     assert out["collision_count"] and "which" not in json.dumps(out)
 

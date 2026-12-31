@@ -190,7 +190,7 @@ def test_a_part_placed_on_the_wide_back_copper_is_reported(tmp_path: Path) -> No
     """J1's copper is 1 mm wide on the front and 4 mm on the back; a part 1.8 mm away overlaps it on the back only."""
     path = _two(tmp_path, "B")
     on_copper = _move(path, "B", 31.8)
-    assert on_copper["status"] == "ok" and [c["between"] for c in on_copper["collisions"]] == [["J1", "R1"]], on_copper
+    assert on_copper["status"] == "incomplete" and [c["between"] for c in on_copper["collisions"]] == [["J1", "R1"]], on_copper
     clear = _move(path, "B", 32.8)
     assert clear["status"] == "ok" and clear["collisions"] == [], clear
 
