@@ -1,0 +1,28 @@
+{
+ "can_be_ordered": true,
+ "reasons": [],
+ "tell_the_owner": [
+  "In JLCPCB's placement preview check the polarity and rotation of D301, D302, LED201-LED205 and the tantalum C108 (+ to /VCCA), and all other rotations, because no rotation correction was applied.",
+  "C434442 (D301, D302, LED201-LED205) is not in the local parts index, so confirm on the order page that it is a 1206 LED of the colour you want and in stock; stock and prices of no part were checked.",
+  "Before fitting J201, check the jack's terminals against the footprint: the board expects +9 V (centre positive) on pad 3 and ground on pads 1 and 2, and a common jack whose side terminal is the switch contact would give no power from the jack and short a supply fed at TB201.",
+  "TB201 pin 1 is +9 V and pin 2 is ground; D201 is now a reverse-polarity crowbar, so fit it with its band on the marked end and fit a suitably rated fuse in F201.",
+  "Fit MAX3232 (not MAX202) for U202-U204 and SN65HVD230 (not PCA82C251) for U205, because the old parts need a 5 V supply and these run from 3.3 V.",
+  "Fit the fixed 3.3 V version of the LT1129 for VR201 and check its temperature at your load, as it drops about 5.7 V from a 9 V input.",
+  "C106 and C107 are now 22 pF, so check this against the load capacitance of the 8 MHz crystal you fit at Y101.",
+  "Fit R209 as 120 ohm, and leave RCAN201 and RCAN202 (no value given) unfitted unless you want bus biasing and have chosen values for it.",
+  "The via beside pad U204.14 has very little solder mask between it and the pad, so check that joint for solder running into the hole when you solder U204.",
+  "Silkscreen has 26 texts below JLCPCB's minimum size that may print poorly, and revision B is not printed on the board although the design has now changed, so consider marking a new revision.",
+  "24 of 35 decoupling capacitor pads are farther than 1.5 mm from a supply pin or on the other side, 106 track or via items are narrower than their net class, and the project's 0.05 mm annular-ring rule is looser than JLCPCB's figure, although the placed copper passed verification."
+ ],
+ "changed": [
+  "D201 was wired anode to the input, a dead short of the supply through F201, so its symbol and footprint were turned 180 degrees and its net renamed from Net-(D201-A) to Net-(D201-K).",
+  "UART0 transmit and receive were crossed at UART_EN201 (U202 R1OUT drove the microcontroller's UTXD0), so the labels on pins 2 and 4 were swapped and the B.Cu tracks rerouted.",
+  "C106 and C107 were changed from 10 nF (C1710) to 22 pF (C1804) because 10 nF load capacitors would stop the 8 MHz crystal oscillating properly.",
+  "R208 had a 0603 part number (C25804) on an 0805 footprint and now uses C17414.",
+  "R105 was 2K (C17604) in the schematic and 20K (C4328) on the board; the schematic now says 20K, since 2K gives only 2.2 V at U101's input.",
+  "C219 was excluded from the placement file on the board although it is in the BOM, so it is now included.",
+  "A redundant open via in the solder pad of C208 pin 2 was removed (the pad keeps its track to a neighbouring ground via).",
+  "U202-U204 values were changed to MAX3232, U205 to SN65HVD230, R209 from 62 to 120 ohm and VR201 to LT1129-3.3 (all hand-fitted parts, same footprints).",
+  "Project rules were tightened (solder mask bridge and starved thermal to error, copper to edge 0.2 mm, hole to hole 0.45 mm) and the zones refilled."
+ ]
+}
