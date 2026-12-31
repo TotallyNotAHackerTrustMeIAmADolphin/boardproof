@@ -478,6 +478,114 @@ def unread_reason(unread: list[dict]) -> str:
     return f"{len(unread)} item(s) that may be copper cannot be read: " + "; ".join(names) + more
 
 
+_CONTACT = 0.01  # mm: copper this close touches; far above the chord error of the curves ``read_drawings`` samples
+
+
+def _footprint_zones(root: Any) -> tuple[list[dict], list[dict]]:
+    """``(items, unread)`` in ``read_drawings``' form for the copper zones of footprints: each stored fill (exact) and each
+    outline (more than KiCad may fill, so not exact). Board zones are not read: their copper is KiCad's refill."""
+    items: list[dict] = []
+    unread: list[dict] = []
+    for fp in raw_geometry._children(root, "footprint"):
+        for zone in raw_geometry._children(fp, "zone"):
+            uid, ref = raw_geometry._uuid(zone) or "(no uuid)", None
+            try:
+                ref = raw_geometry.reference_of(fp)
+                layers = _strings(zone, "layer") + _strings(zone, "layers")
+                if raw_geometry._children(zone, "keepout") or not any(v.endswith(".Cu") for v in layers):
+                    continue
+                parts = [(fill, _strings(fill, "layer"), True) for fill in raw_geometry._children(zone, "filled_polygon")]
+                parts += [(outline, layers, False) for outline in raw_geometry._children(zone, "polygon")]
+                if not parts:
+                    raise ValueError("a zone with neither an outline nor a fill")
+                for node, on, exact in parts:
+                    if not any(v.endswith(".Cu") for v in on):
+                        continue
+                    pts: list = []
+                    for c in raw_geometry._contour(node.find("pts"), f"zone {uid}").items:
+                        pts += _arc_line(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c]
+                    items.append({"kind": "zone", "item": uid, "footprint": ref, "layer": "/".join(on),
+                                  "geom": Polygon(pts).buffer(0), "exact": exact})
+            except Exception as exc:  # noqa: BLE001 - what cannot be read is named, never skipped
+                unread.append({"kind": "zone", "item": uid, "footprint": ref, "reason": str(exc)})
+    return items, unread
+
+
+class DrawingContacts:
+    """Which tracks, arcs and vias copper drawings, texts (``read_drawings``) and zones of footprints touch (issue 900).
+
+    Each question gives None where nothing does, else why the copper must not be called redundant or removed: it is
+    touched, or it is "not decided", because only a box round a text is known and reaches it, or because something that
+    may be copper cannot be read (then every piece: where that lies is not known)."""
+
+    def __init__(self, root: Any) -> None:
+        try:
+            self.items, self.unread = read_drawings(root)
+            zones, unread = _footprint_zones(root)
+            self.items, self.unread = self.items + zones, self.unread + unread
+            self.stack = raw_geometry.copper_stack(root)
+        except Exception as exc:  # noqa: BLE001 - unreadable means not decided, never clear
+            self.items, self.stack = [], []
+            self.unread = [{"kind": "board", "item": "copper drawings", "footprint": None, "reason": str(exc)}]
+
+    def line(self, layer: str | None, points: list, half: float) -> str | None:
+        """The piece along ``points`` of half width ``half`` on ``layer`` (None: every layer)."""
+        core = LineString(points) if len(set(map(tuple, points))) > 1 else Point(points[0])
+        x0, y0, x1, y1 = core.bounds
+        near = box(x0 - half - _CONTACT, y0 - half - _CONTACT, x1 + half + _CONTACT, y1 + half + _CONTACT)
+        boxed = None
+        for item in self.items:
+            on = item["layer"].split("/")
+            if layer is not None and layer not in on and not any("*" in v or "&" in v for v in on):
+                continue
+            if not item["geom"].intersects(near) or core.distance(item["geom"]) > half + _CONTACT:
+                continue
+            name = f"{item['kind']} {item['item']}" + (f" of {item['footprint']}" if item["footprint"] else "")
+            if item["exact"]:
+                return f"copper of {name} touches it"
+            boxed = boxed or f"not decided: only the outline or a box round {name} is known, and it reaches this copper"
+        if boxed:
+            return boxed
+        return f"not decided: {unread_reason(self.unread)}" if self.unread else None
+
+    def node(self, node: Any) -> str | None:
+        """``line`` of a raw top-level ``segment``, ``arc`` or ``via``."""
+        if not self.items and not self.unread:
+            return None
+        try:
+            if node.name == "via":
+                half = raw_geometry.num(node.find("size").values[0], "via size") / 2
+                span = [str(v) for v in raw_geometry.child(node, "layers").values]
+                lo, hi = sorted(self.stack.index(name) for name in (span[0], span[-1]))
+                found = [self.line(layer, [_pt(node.find("at"), "via")], half) for layer in self.stack[lo:hi + 1]]
+                return next((w for w in found if w and not w.startswith("not decided")), next((w for w in found if w), None))
+            points = [_pt(node.find(name), node.name) for name in ("start", "end")]
+            if node.name == "arc":
+                points = footprint_silk._three_point_arc(points[0], _pt(node.find("mid"), "arc"), points[1])
+            half = raw_geometry.num(node.find("width").values[0], "width") / 2
+            return self.line(str(node.find("layer").values[0]), points, half)
+        except Exception as exc:  # noqa: BLE001 - unreadable means not decided, never clear
+            return f"not decided: the {node.name} cannot be read ({exc})"
+
+    def named(self, root: Any, uuids: set[str]) -> dict:
+        """``{"drawing_contacts": [{uuid, reason}]}`` for the tracks and vias of ``uuids``, {} when none is touched: what
+        an edit that the caller asked for by name says (it is not refused)."""
+        rows = []
+        for node in root.children:
+            if node.is_atom or node.name not in ("segment", "arc", "via"):
+                continue
+            uid = raw_geometry.direct_uuid(node)
+            if uid in uuids and (why := self.node(node)):
+                rows.append({"uuid": uid, "reason": why})
+        return {"drawing_contacts": rows} if rows else {}
+
+
+CONTACT_SENTENCE = (
+    "Copper drawings, copper texts and zones of footprints count: a track or via they touch is never called redundant or "
+    "removed; one that only a box or an outline of them reaches, or any while such copper cannot be read, is not decided."
+)
+
+
 def _only_a_box(item: dict) -> bool:
     """Whether ``item`` is a drawing or text of which only something larger is known: too near the edge, it decides nothing."""
     return "node" in item and item["kind"].startswith(("gr_", "fp_", "property")) and not item["exact"]

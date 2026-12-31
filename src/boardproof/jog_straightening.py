@@ -12,7 +12,8 @@ Left alone, one row each in ``not_straightened``: a jog with a locked track or a
 groups), in a bundle of ``report_track_bundles`` before or after the change (read again on the written copy, for the line
 laid; a foreign arc within the bundle pitch of an old track or the new line leaves that unknown, which counts as a bundle; a
 track that report cannot read stops the whole proposal), on a protected net (``_NetHold``), with
-other than exactly two track ends at a joint, with unequal widths, whose straight piece is ``blocked``, or where other
+other than exactly two track ends at a joint, with a track a copper drawing or footprint zone
+touches or may touch (``copper_edge.DrawingContacts``), with unequal widths, whose straight piece is ``blocked``, or where other
 copper of the net touches the copper that would go. That last rule is what keeps connectivity: nothing but the chain itself
 was attached there, and the chain stays joined at the new corner. A straight piece that needs a refill of another net's
 fill (``refill_nets``) is left alone. Any other ``unknown`` straight piece is tried, because
@@ -42,6 +43,7 @@ from typing import Any
 from boardproof import (
     board_rules,
     checkpoint,
+    copper_edge,
     drc_compare,
     dru,
     net_groups,
@@ -179,6 +181,7 @@ class _Planner:
         self.nodes, self.table = te._copper(root)
         self.by_uuid = {te.uuid(n): n for n in self.nodes}
         self.members = te._members(root)
+        self.contacts = copper_edge.DrawingContacts(root)
         declared = board_rules._board_net_names(src, root)  # pads and zones too: a KiCad 10 file has no net table
         unknown = sorted(set(protect) - declared)
         if unknown:  # a misspelt name must not leave a net unprotected
@@ -231,6 +234,8 @@ class _Planner:
                 raise _Left(f"track {uid} is locked")
             if uid in self.members:
                 raise _Left(f"track {uid} is a group member")
+            if why := self.contacts.node(node):
+                raise _Left(f"track {uid}: {why}")
             if (on, net, *sorted((te.xy(node, "start"), te.xy(node, "end")))) in self.bundled:
                 raise _Left(f"track {uid} is a member of a bundle (report_track_bundles)")
         if len({_width(n) for n in four}) != 1:
