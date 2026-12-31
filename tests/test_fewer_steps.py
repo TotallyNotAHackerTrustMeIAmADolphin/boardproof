@@ -207,6 +207,13 @@ def test_a_missing_krt_dependency_comes_with_its_install_step(monkeypatch):
     assert "pip install numpy INTO-HERE" in routing.router_state()["kicad_routing_tools"]["reason"]
 
 
+def test_a_krt_that_is_too_old_comes_with_the_update_step(monkeypatch):
+    """Kills: a version refusal without a way out."""
+    monkeypatch.setattr(krt, "check_availability", lambda **_: {
+        "status": "incomplete", "reason": "too old", "router_version": "0.1.0"})
+    assert krt.INSTALL_CHECKOUT_HINT in routing.router_state()["kicad_routing_tools"]["reason"]
+
+
 @pytest.mark.parametrize("tool", ["propose_route_with_retry", "propose_route_with_freerouting"])
 def test_a_call_without_kicads_python_names_the_other_router(tmp_path, monkeypatch, freerouting_present, tool):
     """Kills: the other router left unnamed when the export finds no KiCad Python."""

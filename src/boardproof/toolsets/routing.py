@@ -564,6 +564,8 @@ def _krt_state() -> dict:
         return {"state": "found", "use": 'propose_route_with_retry, backend="kicad_routing_tools"'}
     reason = str(found.get("reason"))
     steps = [step for step in found.get("install_hints") or [] if step not in reason]
+    if "router_version" in found and krt_backend.min_version_problem(found["router_version"]):  # no hint of its own
+        steps.append(krt_backend.INSTALL_CHECKOUT_HINT)
     return {"state": "not_usable", "reason": reason + ("".join(f" To install: {step}" for step in steps))}
 
 
