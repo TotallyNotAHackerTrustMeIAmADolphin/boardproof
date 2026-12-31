@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import fab_measure
 from .board_rules import BUILTIN_DEFAULTS, _dru_canonical, read_board_design_rules
 from .models import CANONICAL_FROM_FAB_FIELD
 from .models import UnsupportedConfigurationError
@@ -53,6 +54,8 @@ VERDICTS: dict[str, str] = {
         "could not be measured from its raw tokens, so whether the board is below the floor is "
         "unknown - an unverified gap, not a pass"
     ),
+    "outside_fab_limits": "measured on the board: beyond what the fab publishes (see measured_findings)",
+    "not_proven": "measured on the board: something could not be read or judged, so it is unknown - not a pass",
     "not_published_by_fab": (
         "the fab does not publish this number on the cited source page, so no floor "
         "exists to compare against"
@@ -523,10 +526,10 @@ FIELD_JUDGEMENT: dict[str, tuple[str, str]] = {
     "min_npth_drill_mm": ("not_checked", "no check measures it"),
     "min_via_hole_to_hole_mm": ("not_checked", "no check measures it"),
     "min_solder_mask_dam_mm": ("not_checked", "no check measures it"),
-    "max_board_width_mm": ("not_checked", "no check measures it"),
-    "max_board_height_mm": ("not_checked", "no check measures it"),
-    "min_board_width_mm": ("not_checked", "no check measures it"),
-    "min_board_height_mm": ("not_checked", "no check measures it"),
+    "max_board_width_mm": ("measured", "board_size"),
+    "max_board_height_mm": ("measured", "board_size"),
+    "min_board_width_mm": ("measured", "board_size"),
+    "min_board_height_mm": ("measured", "board_size"),
 }
 
 
@@ -539,6 +542,7 @@ def compare_to_profile(
     config_id: str | None = None,
     *,
     root: Any = None,
+    measure: bool = True,
 ) -> dict:
     """Check one board's effective rules against a fab's capability floor.
 
@@ -552,7 +556,8 @@ def compare_to_profile(
     ``board_rule_zero`` even when the geometry meets the floor: KiCad checks nothing.
     Exception: a 0 ``min_clearance`` with positive net class clearances is not a zero rule
     (``zero_project_rules``), because KiCad checks the net class clearance. ``root``: the raw tree of the
-    board for its placed items, when the caller has read it.
+    board for its placed items, when the caller has read it. ``measure`` False: for a caller that reads one rule row
+    only; the limits measured on the board are then not looked at and ``meets_fab_floor`` is not given.
     """
     profile = get_profile(manufacturer)
     fab_rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
@@ -616,6 +621,19 @@ def compare_to_profile(
             }
         )
 
+    measured: dict[str, tuple[str, str]] = {}
+    if measure:
+        if root is None and Path(pcb_path).is_file():
+            from boardproof import write_layer
+
+            try:
+                root = write_layer.load(Path(pcb_path))
+            except Exception:  # noqa: BLE001 - every measured row then says the board could not be read
+                root = None
+        measured = fab_measure.measure(Path(pcb_path), root, fab_rules)
+    outside = [name for name, (verdict, _) in measured.items() if verdict == fab_measure.OUTSIDE]
+    unproven = [name for name, (verdict, _) in measured.items() if verdict == fab_measure.NOT_PROVEN]
+
     below = [f for f in findings if f["verdict"] == "below_fab_floor"]
     unspecified = [f for f in findings if f["verdict"] in ("board_rule_unspecified", "board_rule_zero", "not_compared")]
     zero = [f for f in findings if f["verdict"] == "board_rule_zero"]
@@ -624,10 +642,10 @@ def compare_to_profile(
 
     # Evidence-gated: only claim "manufacturable" when every comparable rule
     # was actually comparable. Anything unknown downgrades to incomplete.
-    if below:
+    if below or outside:
         manufacturable = False
         status = "complete"
-    elif unspecified or ambiguous or placed_unreadable or board.get("status") != "complete":
+    elif unspecified or ambiguous or placed_unreadable or unproven or not measure or board.get("status") != "complete":
         manufacturable = None
         status = "partial"
     else:
@@ -664,6 +682,10 @@ def compare_to_profile(
         "floor_notes": floor_notes,
         "not_published_by_fab_count": len(unpublished),
         "findings": findings,
+        "measured_limits": {name: verdict for name, (verdict, _) in measured.items()},
+        "measured_findings": [{"check": name, "verdict": verdict, "detail": detail}
+                              for name, (verdict, detail) in measured.items() if verdict in (fab_measure.OUTSIDE, fab_measure.NOT_PROVEN)],
+        "limits_not_checked": [f"{field}: {why}" for field, (how, why) in FIELD_JUDGEMENT.items() if how == "not_checked"],
         "board_rules_status": board.get("status"),
         "board_rules_warnings": board.get("warnings", []),
     }
@@ -678,6 +700,10 @@ def compare_to_profile(
                 f"{len(unspecified)} rule(s) not declared by the board, declared as 0 (no constraint) or "
                 "without a board rule of the same meaning, so they could not be compared against the fab floor"
             )
+        if unproven:
+            reasons.append(f"not proven on the board: {', '.join(unproven)} (see measured_findings)")
+        if not measure:
+            reasons.append("the limits measured on the board were not looked at")
         if placed_unreadable:
             reasons.append("the board file exists but its placed items could not be read, so tracks and vias were not compared")
         if ambiguous:

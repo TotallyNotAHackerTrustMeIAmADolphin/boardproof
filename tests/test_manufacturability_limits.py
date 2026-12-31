@@ -6,15 +6,19 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
 from boardproof import owner_report, pre_order_check, write_layer
 from boardproof.manufacturing_profiles import eurocircuits_class
-from boardproof.manufacturing_profiles.compare import FIELD_JUDGEMENT
+from boardproof.manufacturing_profiles import fab_measure
+from boardproof.manufacturing_profiles.compare import FIELD_JUDGEMENT, compare_to_profile
+from boardproof.manufacturing_profiles.registry import get_design_rules
 from boardproof.manufacturing_profiles.models import CANONICAL_FROM_FAB_FIELD, FabDesignRules
 from boardproof.toolsets import routing, verification
 from tests.test_fab_export import _project
 from tests.test_order_audit_860 import _copper
 
+JLC = get_design_rules("jlcpcb")
 _HOW = {"board_rule", "measured", "not_checked", "not_a_limit"}
 
 
@@ -82,3 +86,63 @@ def test_eurocircuits_class_reads_a_stated_35_um_on_18_um_base_copper_as_the_che
     board = eurocircuits_class._Board()
     eurocircuits_class._stackup(board, write_layer.load(pcb).find("setup"), "18um")
     assert any("thicker" in why for why in board.unread)
+
+
+# --- board size
+
+
+def _outline(pcb: Path, width: float, height: float) -> None:
+    """Replace the outline by a rectangle of this size (through the write layer)."""
+    root = write_layer.load(pcb)
+    for node in [c for c in root.children if not c.is_atom and c.name.startswith("gr_") and c.find("layer") is not None
+                 and str(c.find("layer").values[0]) == "Edge.Cuts"]:
+        root.remove(node)
+    root.append(SExp.list("gr_rect", SExp.list("start", 100.0, 100.0), SExp.list("end", 100.0 + width, 100.0 + height),
+                          SExp.list("stroke", SExp.list("width", 0.1), SExp.list("type", "default")),
+                          SExp.list("layer", "Edge.Cuts")))
+    write_layer.save(root, pcb)
+
+
+def _measured(pcb: Path, check: str, maker: str = "jlcpcb", config: str | None = None) -> tuple[str, dict]:
+    got = compare_to_profile(pcb, maker, config_id=config)
+    return got["measured_limits"][check], got
+
+
+@pytest.mark.parametrize(("width", "height", "verdict"), [
+    (3.0, 3.0, "ok"), (2.9, 40.0, "outside_fab_limits"), (670.0, 600.0, "ok"), (600.0, 670.0, "ok"),
+    (670.1, 600.0, "outside_fab_limits"), (100.0, 601.0, "ok"), (650.0, 601.0, "outside_fab_limits"),
+])
+def test_board_size_against_the_fab(tmp_path: Path, width: float, height: float, verdict: str) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, width, height)
+    found, got = _measured(pcb, "board_size")
+    assert found == verdict, got["measured_findings"]
+    assert verdict == "ok" or got["meets_fab_floor"] is False
+
+
+def test_an_outline_that_cannot_be_read_is_not_a_pass(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)
+    for node in [c for c in root.children if not c.is_atom and c.name.startswith("gr_") and c.find("layer") is not None
+                 and str(c.find("layer").values[0]) == "Edge.Cuts"]:
+        root.remove(node)
+    write_layer.save(root, pcb)
+    found, got = _measured(pcb, "board_size")
+    assert found == "not_proven" and got["meets_fab_floor"] is not True and got["measured_findings"][0]["check"] == "board_size", got
+
+
+def test_a_board_that_is_no_file_is_not_a_pass(tmp_path: Path) -> None:
+    measured = fab_measure.measure(tmp_path / "none.kicad_pcb", None, JLC)
+    assert {v for v, _ in measured.values()} == {"not_proven"}
+
+
+def test_every_field_said_to_be_measured_has_its_check() -> None:
+    said = {detail for how, detail in FIELD_JUDGEMENT.values() if how == "measured"}
+    assert said <= set(fab_measure.CHECKS)
+
+
+def test_the_owner_section_says_a_board_beyond_the_fab_size(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 700.0, 100.0)
+    said = owner_report.pre_order_section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert any("Beyond the limits" in e and "board size" in e for e in said["entries"]), said

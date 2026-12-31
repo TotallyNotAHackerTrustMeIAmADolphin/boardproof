@@ -455,6 +455,7 @@ GERBER_FUNCTIONS = {  # the FileFunction of KiCad's Gerber job file per layer
     "B.SilkS": "Legend,Bot",
     "F.Cu": "Copper,Top",  # the job file also states the number of the layer, which is left out here
     "B.Cu": "Copper,Bot",
+    "Edge.Cuts": "Profile",
 }
 
 

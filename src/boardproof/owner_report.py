@@ -393,6 +393,11 @@ def _rule_name(key: str) -> str:
     return key.removesuffix("_mm").replace("_", " ")
 
 
+_CHECK_WORDS = {"board_size": "the board size", "npth_drill": "the holes without copper", "pth_drill_max": "the largest holes",
+                "via_hole_to_hole": "the distance between via holes", "via_types": "the via kinds",
+                "mask_dam": "the strips of solder mask between openings"}
+
+
 def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float | None, config: str | None,
                root: Any, fab: str) -> tuple[list[str], float | None]:
     """The sentences on the board's rules against the fab's limits, and the fab's copper to edge figure."""
@@ -414,6 +419,12 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
         elif row["verdict"] in ("board_rule_unspecified", "board_rule_ambiguous"):
             unknown.append(_rule_name(rule))
     out = []
+    for found in compared.get("measured_findings") or []:
+        what = _CHECK_WORDS.get(found["check"], found["check"])
+        if found["verdict"] == "outside_fab_limits":
+            out.append(Said(f"Beyond the limits of {fab}, {what}: {found['detail']}.", kind="fab_outside"))
+        else:
+            out.append(Said(f"Not proven to be within the limits of {fab}, {what}: {found['detail']}.", kind="fab_unproven"))
     if looser:
         out.append(Said(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES)}; KiCad accepts copper that the fab cannot make or does not guarantee.",

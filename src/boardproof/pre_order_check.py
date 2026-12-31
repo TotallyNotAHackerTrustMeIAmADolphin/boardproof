@@ -602,7 +602,7 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
         parts.append(("incomplete", Said("the verify_board run is missing or has incomplete_reasons: that it lists no copper_edge_clearance finding shows nothing", owner="the main board check is missing or not complete, so that it found no copper at the edge shows nothing",
                                          kind=owner_report.NOT_KNOWN if only_unpinned else None)))
     layers, copper, config = choice()
-    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board)
+    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board, measure=False)
     close: list[dict] = []
     row = next((f for f in compared.get("findings") or [] if f["rule"] == "edge_clearance_mm"), None)
     rule = {k: row[k] for k in ("verdict", "board_value_mm", "board_value_source", "fab_floor_mm", "fab_floor_source")} if row else None
