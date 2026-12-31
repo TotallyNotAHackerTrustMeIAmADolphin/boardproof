@@ -653,6 +653,18 @@ def test_a_schematic_with_another_revision_is_a_warning(tmp_path):
     assert item["state"] == "warnings" and "says 1.3" in item["reasons"][0]
 
 
+def test_the_name_of_an_existing_order_file_zip_counts_for_the_revision(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    _silk(pcb, "v1.4")
+    old = tmp_path / "old"
+    old.mkdir()
+    with zipfile.ZipFile(old / "led_v1.3.zip", "w") as archive:
+        archive.writestr("led-F_Cu.gtl", "%FSLAX46Y46*%\nM02*\n")
+    item = _run(pcb, tmp_path / "out", order_files_dir=old)["items"]["revision_marking"]
+    assert (item["state"], item["file_names_with_another_version"]) == ("warnings", {"1.3": ["led_v1.3.zip"]})
+
+
 # --------------------------------------------------------------------------- order files against existing ones
 
 GERBER = ("%TF.GenerationSoftware,KiCad,Pcbnew,{version}*%\n%TF.CreationDate,{date}*%\n%TF.ProjectId,{name},{guid},{rev}*%\n"
