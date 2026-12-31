@@ -47,7 +47,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import fab_measure
@@ -1318,6 +1318,8 @@ def run_pre_order_check(
     ``on_step`` receives each finished check, by item name, and the gate's result as ``graded``."""
     from boardproof.toolsets import manufacturing
 
+    if why := kicad_cli.unsupported_in_use():  # issue 875: said first, and nothing is run or written
+        return {"order": f"not yet: {why}", "status": "incomplete", "reason": why, "written": False}
     pcb, out = Path(pcb_path), Path(output_dir)
     root = Path(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
     problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling, order_file_names) if exported is None else (

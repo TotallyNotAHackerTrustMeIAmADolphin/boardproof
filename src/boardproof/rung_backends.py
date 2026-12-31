@@ -256,7 +256,7 @@ def tool_versions(backend_name: str, info: dict | None = None) -> dict:
     try:
         from boardproof import kicad_cli
 
-        proc = subprocess.run([str(kicad_cli.find_kicad_cli()), "version"], capture_output=True,
+        proc = subprocess.run([str(kicad_cli.locate_kicad_cli()), "version"], capture_output=True,
                               encoding="utf-8", errors="replace", timeout=30, check=False)
         versions["kicad_cli"] = proc.stdout.strip() or None
     except Exception:  # noqa: BLE001

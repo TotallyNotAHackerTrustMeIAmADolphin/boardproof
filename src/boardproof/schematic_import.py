@@ -451,10 +451,10 @@ def _installed_footprint_dirs() -> list[Path]:
     if env:
         dirs.append(Path(env))
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import stock_dir
 
-        cli = find_kicad_cli()
-        dirs.append(cli.parent.parent / "share" / "kicad" / "footprints")
+        if stock := stock_dir("footprints"):
+            dirs.append(stock)
     except Exception:  # noqa: BLE001
         pass
     return [d for d in dirs if d.is_dir()]
