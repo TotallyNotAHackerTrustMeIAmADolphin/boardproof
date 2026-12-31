@@ -44,7 +44,8 @@ def test_input_preparation_and_pour_step_confirm_on_a_v10_board(tmp_path: Path) 
     )
     assert prepared["status"] == "prepared", prepared
     board = Path(prepared["output_pcb"])
-    board.with_suffix(".kicad_sch").unlink(missing_ok=True)  # parity 'not_applicable' is refused beside a schematic
+    for sheet in board.parent.rglob("*.kicad_sch"):  # parity 'not_applicable' is refused beside any schematic of a board that came from one
+        sheet.unlink()
     baseline = gate.snapshot_rules(board)
     proposal = pour_step.propose_pour_step(board, pours={"GND": "F.Cu"}, output_dir=tmp_path / "pour")
     assert proposal["status"] == "proposed", proposal
