@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_frame, checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
+from boardproof import checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -34,9 +34,8 @@ FRAME_SENTENCE = (
     "Coordinates are the file's own page coordinates in mm, exactly as the raw (start ...), (end ...) and (at ...) "
     "tokens store them (no board origin is applied), matched after rounding to 1 nm; new coordinates are written rounded to 1 nm. add_traces and the placement tools use "
     "the board-local frame instead: convert one of their coordinates by adding the origin_mm that every result here "
-    "carries (frame: page). With no Edge.Cuts outline at all origin_mm is "
-    "[0, 0] (add_traces then uses page coordinates too); it is null when the outline does not give the origin "
-    "exactly (origin_problem says why) or the board file cannot be read."
+    "carries (frame: page). origin_mm is the origin that add_traces applies; it is null, with origin_problem, where add_traces "
+    "refuses or the board cannot be read."
 )
 
 
@@ -49,9 +48,21 @@ LOOK_NOTE = ("To look at the tracks: load_toolset diagnostics, then render_board
 
 
 def frame(pcb: Path) -> dict:
-    """``frame`` and the board-local origin add_traces applies; null, with ``origin_problem``, where it is not proven."""
-    found = board_frame.fields(raw_geometry.tree_or_none(pcb) or pcb, board_frame.PAGE)
-    return {**found, "frame": board_frame.PAGE}  # these tools' own coordinates are page ones, whatever the origin
+    """``frame`` and the origin that add_traces applies, through add_traces' own load and gate: where it refuses, or the
+    board cannot be read, ``origin_mm`` is null and ``origin_problem`` says why."""
+    from boardproof.toolsets import placement  # lazy: the toolset imports this module
+
+    try:
+        board = write_layer.load_pcb(pcb)  # board._sexp is the file's tree in page coordinates: no second parse
+        refusal = placement._frame_gate(board._sexp, board, strict=False)
+        origin = None if refusal else placement._outline_frame(board._sexp)[0]["origin_mm"]
+        problem = refusal["reason"] if refusal else None
+    except Exception as exc:  # noqa: BLE001 - unknown is null with its reason, never a guessed origin
+        origin, problem = None, f"the board cannot be read: {exc}"
+    if problem is None:
+        return {"frame": "page", "origin_mm": origin}
+    problem = problem.removesuffix("; nothing was moved").replace(": nothing was moved", "")
+    return {"frame": "page", "origin_mm": None, "origin_problem": problem}
 
 
 JOINTS_NOTE = ("Only the joints this edit leaves, not those the board had (find_track_end_misses lists all). Nothing is merged "

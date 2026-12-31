@@ -282,15 +282,35 @@ def test_every_answer_of_an_unproven_board_claims_nothing_about_the_frame(kicad_
         assert fields == {"frame": board_frame.UNKNOWN, "origin_mm": None, "origin_problem": fields["origin_problem"]}, name
 
 
-@pytest.mark.parametrize("edge", _UNEXACT_EDGES)
-def test_the_track_tools_give_no_origin_that_is_not_proven(kicad_demo, edge):
-    board = _with_item(kicad_demo(PIC[0]) / PIC[1], edge)
-    out = track_edit.frame(board)
-    assert out["frame"] == "page" and out["origin_mm"] is None and out["origin_problem"]
+TINY = ("tiny_tapeout", "tinytapeout-demo.kicad_pcb")
 
 
-def test_the_track_tools_text_gives_zero_origin_only_for_a_board_without_an_outline(kicad_demo):
-    bare = kicad_demo(ECC[0]) / ECC[1]
-    assert track_edit.frame(_without_outline(bare))["origin_mm"] == [0.0, 0.0]
-    assert "With no Edge.Cuts outline at all origin_mm is [0, 0]" in track_edit.FRAME_SENTENCE
-    assert "no readable" not in track_edit.FRAME_SENTENCE
+@pytest.mark.parametrize("which", ["nfc", "tinytapeout", "text", "curve"])
+def test_the_track_tools_give_the_origin_that_add_traces_applies(kicad_demo, which):
+    demo, name = {"nfc": NFC, "tinytapeout": TINY}.get(which, PIC)
+    board = kicad_demo(demo) / name
+    if which in ("text", "curve"):
+        _with_item(board, _UNEXACT_EDGES[1 if which == "text" else 0])
+    framed = track_edit.frame(board)
+    assert framed["frame"] == "page"
+    start, end = [150.0, 80.0], [151.0, 80.0]  # the page points asked for
+    before = board.read_bytes()
+    add = _tool(routing, "add_traces")
+    if which == "curve":
+        assert framed["origin_mm"] is None and "disagree" in framed["origin_problem"], framed
+        done = add(pcb_path=str(board), specs=[{"start": start, "end": end}])
+        assert done["status"] == "error" and board.read_bytes() == before, done
+        return
+    origin = framed["origin_mm"]
+    assert origin is not None and "origin_problem" not in framed, framed
+    local = [[round(p[i] - origin[i], 6) for i in (0, 1)] for p in (start, end)]
+    done = add(pcb_path=str(board), specs=[{"start": local[0], "end": local[1]}])
+    assert done.get("added") == 1, done
+    ends = [[[float(v) for v in raw_geometry.child(n, tag).values] for tag in ("start", "end")]
+            for n in write_layer.load(board).children if n.name == "segment"]
+    assert [start, end] in ends
+
+
+def test_the_track_tools_text_claims_no_more_than_what_add_traces_applies():
+    assert "the origin that add_traces applies" in track_edit.FRAME_SENTENCE
+    assert "no Edge.Cuts outline" not in track_edit.FRAME_SENTENCE
