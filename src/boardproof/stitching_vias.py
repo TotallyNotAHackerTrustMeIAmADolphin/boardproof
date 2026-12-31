@@ -64,12 +64,12 @@ def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
             return None
         with tempfile.TemporaryDirectory(prefix="shared_uuid_") as tmp:
             trial = Path(tmp) / "trial"
-            built = checkpoint.build_revision(trial, source_pcb=src, write=write, verify=verify, success="trial_passed",
+            built = checkpoint.build_revision(trial, source_pcb=src, write=write, verify=verify, success="ok",
                                               before_verified="the trial failed before it could be checked")
             checkpoint.forget_revision(trial)
     except Exception as exc:  # noqa: BLE001 - what cannot be worked out gives no proposal
         return unknown | {"reason": f"{said_unknown}{exc}"}
-    if built["status"] == "trial_passed":
+    if built["status"] == "ok":
         return None
     if built["status"] != "error" or built.get("code") == "file_open_in_kicad":
         return unknown | {"reason": f"{said_unknown}{built.get('reason')}"}
