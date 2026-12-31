@@ -393,6 +393,33 @@ def resolve_check_rules(
     return resolved
 
 
+# 1 oz is 0.035 mm; a stackup may state a finished (plated) 1 oz layer a little thicker. Above this it is heavier copper.
+_ONE_OZ_MAX_MM = 0.05
+
+
+class HeavierCopper(ValueError):
+    """The board states heavier copper than the 1 oz that would be assumed (audit 860)."""
+
+
+def check_assumed_copper(root: Any) -> None:
+    """For a call without a copper weight: raise when the stackup of the parsed board ``root`` states outer copper heavier
+    than 1 oz, or a thickness that cannot be read. A board without a stackup states nothing."""
+    setup = root.find("setup")
+    stack = setup.find("stackup") if setup is not None else None
+    for layer in stack.find_all("layer") if stack is not None else []:
+        if not layer.values or str(layer.values[0]) not in ("F.Cu", "B.Cu"):
+            continue
+        for node in layer.find_all("thickness"):
+            try:
+                thick = float(node.values[0])
+            except (IndexError, TypeError, ValueError):
+                thick = float("nan")
+            if not 0 <= thick <= _ONE_OZ_MAX_MM:
+                said = f"{thick:g} mm, more than 1 oz" if thick > _ONE_OZ_MAX_MM else "a thickness that cannot be read"
+                raise HeavierCopper(f"the board's stackup states {said} for the copper of {layer.values[0]}, so the 1 oz limits "
+                                    "are not assumed: give copper_weight_oz")
+
+
 def compare_to_profile(
     pcb_path: str | Path,
     manufacturer: str,

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from kicad_tools.export.gerber import GerberExporter
+from kicad_tools.sexp import SExp
+from mcp.server.mcpserver import MCPServer
 
+from boardproof import pre_order_check as poc
+from boardproof import write_layer
 from boardproof.toolsets import manufacturing as mf
+from boardproof.toolsets import verification
 from tests.test_fab_export import _project
 
 FOREIGN = {"old-board-PTH.drl": "M48\n", "old-board-In1_Cu.g2": "%FSLAX46Y46*%\n", "notes.txt": "keep me\n"}
@@ -41,3 +48,47 @@ def test_a_failed_gerber_export_leaves_no_earlier_package_behind(tmp_path, monke
     assert result["status"] == "partial" and result["gerbers"] is None
     assert not Path(first["gerbers"]).exists()
     assert list((tmp_path / "out" / "gerbers").iterdir()) == []
+
+
+def _copper(pcb: Path, outer_mm: float) -> None:
+    """A stackup that states ``outer_mm`` copper on F.Cu and B.Cu (written through kicad_tools' token API)."""
+    root = write_layer.load(pcb)
+    stack = SExp.list("stackup")
+    for name in ("F.Cu", "B.Cu"):
+        stack.append(SExp.list("layer", name, SExp.list("type", "copper"), SExp.list("thickness", outer_mm)))
+    setup = root.find("setup")
+    for old in setup.find_all("stackup"):
+        setup.remove(old)
+    setup.append(stack)
+    write_layer.save(root, pcb)
+
+
+async def _check(pcb: Path, **kwargs) -> dict:
+    mcp = MCPServer("t")
+    verification.build(mcp)
+    result = await mcp.call_tool("pcb_check_manufacturability", {"pcb_paths": [str(pcb)], "manufacturer": "jlcpcb", **kwargs})
+    [board] = json.loads(result.content[0].text)["boards"]
+    return board
+
+
+def test_heavier_copper_in_the_stackup_is_not_judged_with_one_ounce_figures(tmp_path):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.035)
+    assert poc._fab_choice(write_layer.load(pcb), None, None, None) == (2, 1.0, None)
+    _copper(pcb, 0.07)
+    root = write_layer.load(pcb)
+    with pytest.raises(ValueError, match="copper_weight_oz"):
+        poc._fab_choice(root, None, None, None)
+    assert poc._fab_choice(root, None, 2.0, None) == (2, 2.0, None)
+    assert poc._fab_choice(root, None, None, "2layer_2oz") == (None, None, "2layer_2oz")
+    item = poc._guarded(lambda: poc._silkscreen(pcb, "jlcpcb", lambda: poc._fab_choice(root, None, None, None), False))
+    assert item["state"] == "incomplete" and "copper_weight_oz" in item["reasons"][0].owner
+
+
+@pytest.mark.asyncio
+async def test_the_manufacturability_tool_asks_for_the_weight_of_heavier_copper(tmp_path):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    board = await _check(pcb)
+    assert board["status"] == "incomplete" and "copper_weight_oz" in board["reason"]
+    assert (await _check(pcb, copper_weight_oz=2.0))["fab_config_id"] == "2layer_2oz"

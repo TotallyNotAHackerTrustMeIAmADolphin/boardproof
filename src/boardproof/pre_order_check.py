@@ -49,7 +49,7 @@ from boardproof import (
     bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
-from boardproof.manufacturing_profiles.compare import compare_to_profile
+from boardproof.manufacturing_profiles.compare import HeavierCopper, check_assumed_copper, compare_to_profile
 from boardproof.manufacturing_profiles.registry import get_profile
 from boardproof import output_detail
 from boardproof.output_detail import listing
@@ -208,7 +208,8 @@ def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         return call()
     except Exception as exc:  # noqa: BLE001 - a check that raised did not run: incomplete, never clear
-        return _item("incomplete", [Said(f"the check raised {type(exc).__name__}: {exc}", owner=f"the check raised {type(exc).__name__}", kind=owner_report.RAISED)])
+        owner = str(exc) if isinstance(exc, HeavierCopper) else f"the check raised {type(exc).__name__}"
+        return _item("incomplete", [Said(f"the check raised {type(exc).__name__}: {exc}", owner=owner, kind=owner_report.RAISED)])
 
 
 # --------------------------------------------------------------------------- the existing checks
@@ -416,6 +417,8 @@ def _fab_choice(root: Any, layer_count: int | None, copper_weight_oz: float | No
         raise ValueError(f"layer_count is {layer_count}, but the board has {len(layers)} copper layers")
     if config_id is not None:
         return layer_count, copper_weight_oz, config_id
+    if copper_weight_oz is None:
+        check_assumed_copper(root)
     return len(layers), 1.0 if copper_weight_oz is None else copper_weight_oz, None
 
 

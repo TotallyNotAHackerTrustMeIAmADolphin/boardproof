@@ -63,6 +63,7 @@ from kicad_tools.placement.conflict import ConflictType
 from boardproof import board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, passive_distance, placement_edge
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
+from boardproof.manufacturing_profiles.compare import check_assumed_copper
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
 from boardproof.manufacturing_profiles import (
@@ -481,14 +482,16 @@ def _resolve_rules(
 def _manufacturability(
     pcb_path: Path,
     manufacturer: str | None,
-    layer_count: int,
-    copper_weight_oz: float,
+    layer_count: int | None,
+    copper_weight_oz: float | None,
     config_id: str | None = None,
 ) -> dict | None:
     """Fab capability-floor audit for a board, or ``None`` when not requested."""
     if not manufacturer:
         return None
     try:
+        if copper_weight_oz is None and config_id is None and Path(pcb_path).is_file():
+            check_assumed_copper(write_layer.load(Path(pcb_path)))
         return compare_to_profile(
             pcb_path, manufacturer, layer_count, copper_weight_oz, config_id=config_id
         )
@@ -679,8 +682,6 @@ def build(mcp: MCPServer) -> list[str]:
         unconnected = report.get("unconnected_items", [])
 
         board = read_board_design_rules(path)
-        if copper_weight_oz is None and config_id is None:
-            copper_weight_oz = 1.0
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz, config_id)
         from boardproof import drc_compare, drc_labels, muted_checks
 
@@ -1335,7 +1336,8 @@ def build(mcp: MCPServer) -> list[str]:
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
         is not shown to apply as written, or a value or the structure of whose
         `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
-        it is compared. With a custom rule that `pcb_get_design_rules` lists
+        it is compared; so is a board whose stackup states outer copper heavier
+        than 1 oz when no `copper_weight_oz` and no `config_id` is given. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 
@@ -1348,6 +1350,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
+        given_copper = copper_weight_oz
         if config_id is None:  # the pre-config_id defaults, echoed as before
             layer_count = 2 if layer_count is None else layer_count
             copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
@@ -1362,7 +1365,7 @@ def build(mcp: MCPServer) -> list[str]:
         if copper_weight_oz is None:
             copper_weight_oz = chosen.copper_weight_oz
         boards = [
-            _manufacturability(Path(p), manufacturer, layer_count, copper_weight_oz, config_id) or {}
+            _manufacturability(Path(p), manufacturer, layer_count, given_copper, config_id) or {}
             for p in pcb_paths
         ]
         statuses = {b.get("status") for b in boards}
