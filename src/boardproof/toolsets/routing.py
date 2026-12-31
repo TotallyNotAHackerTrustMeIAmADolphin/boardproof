@@ -2186,7 +2186,10 @@ def _absolute_footprint_positions_by_net(board: Any, root: Any) -> dict[str, lis
         else:  # the model's position is relative to the outline's origin, read here from the raw outline
             from boardproof.toolsets import placement
 
-            (x, y), (ox, oy) = fp.position, placement._outline_frame(root)[0]["origin_mm"]
+            fields, problem = placement._outline_frame(root)
+            if problem:
+                raise raw_geometry.RawGeometryError(f"a footprint without (at) and an origin that is not known exactly: {problem}")
+            (x, y), (ox, oy) = fp.position, fields["origin_mm"]
             x, y = x + ox, y + oy
         ref = getattr(fp, "reference", None) or getattr(fp, "ref", None) or "?"
         for net in nets_here:

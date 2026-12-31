@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from mcp.server.mcpserver import MCPServer
@@ -116,3 +117,62 @@ def test_the_placement_hints_give_page_positions_and_say_so(kicad_demo):
     assert out["suggestions"], out
     for row in (out["suggestions"][0]["near_footprint_on_failing_net"], out["suggestions"][0]["candidate_to_move"]):
         assert (row["x_mm"], row["y_mm"]) == pytest.approx(at[row["ref"]], abs=0.001)
+
+
+_UNEXACT_EDGES = [
+    '(gr_curve (pts (xy 80 60) (xy 0 60) (xy 0 70) (xy 80 70)) (layer "Edge.Cuts"))',
+    '(gr_text "note" (at 1 1) (layer "Edge.Cuts"))',
+]
+
+
+def _with_item(board: Path, text: str) -> Path:
+    root = write_layer.load(board)
+    root.children.append(write_layer.parse_string(text))
+    write_layer.save(root, board)
+    return board
+
+
+def _without_at(board: Path, reference: str) -> Path:
+    root = write_layer.load(board)
+    fp = next(n for n in root.children if n.name == "footprint" and raw_geometry.reference_of(n) == reference)
+    fp.children.remove(raw_geometry.child(fp, "at"))
+    write_layer.save(root, board)
+    return board
+
+
+@pytest.mark.parametrize("edge", _UNEXACT_EDGES)
+def test_an_origin_that_is_not_exact_is_null_and_says_why(kicad_demo, edge):
+    out = _state(_with_item(kicad_demo(PIC[0]) / PIC[1], edge), "footprints")
+    assert out["origin_mm"] is None
+    assert out["origin_problem"]
+    c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
+    assert (c1["x_mm"], c1["y_mm"]) == (110.49, 78.867)  # page positions do not depend on the origin
+
+
+def test_a_footprint_without_a_position_is_named_and_the_rest_is_answered(kicad_demo):
+    out = _state(_without_at(kicad_demo(PIC[0]) / PIC[1], "C1"), "footprints", "stackup")
+    assert out["status"] == "incomplete"
+    assert "C1" in out["reason"]
+    c1 = next(r for r in out["footprints"]["items"] if r["reference"] == "C1")
+    assert (c1["x_mm"], c1["y_mm"]) == (None, None)
+    assert out["stackup"]["copper_layer_count"] == 2
+
+
+def test_the_hints_refuse_a_position_counted_from_an_origin_that_is_not_exact():
+    root = write_layer.parse_string(
+        '(kicad_pcb (gr_text "n" (at 1 1) (layer "Edge.Cuts")) (footprint "X" (pad "1" smd rect (net "N"))))')
+    board = SimpleNamespace(footprints=[SimpleNamespace(uuid="", pads=[], position=(1, 2), reference="R1")])
+    with pytest.raises(raw_geometry.RawGeometryError, match="origin"):
+        routing._absolute_footprint_positions_by_net(board, root)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_an_outline_that_cannot_be_read_blocks_only_the_default_staging(kicad_demo, declared):
+    project = kicad_demo(PIC[0])
+    out = si.propose_schematic_import(_without_at(project / PIC[1], "C1"), output_dir=project.parent / "out",
+                                      staging_origin=(500.0, 50.0) if declared else None)
+    if declared:
+        assert out["status"] != "blocked", out.get("reason")
+    else:
+        assert out["status"] == "blocked"
+        assert "staging_origin" in out["reason"] and "C1" in out["reason"]

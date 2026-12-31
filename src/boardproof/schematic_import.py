@@ -525,9 +525,15 @@ def _board_refs(root: Any) -> set[str]:
 
 
 def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
-    """The box of the board's outline as the shared reader reads it (``raw_geometry.outline_of``): Edge.Cuts
+    """The box of ``_read_outline``."""
+    return _read_outline(root)[0]
+
+
+def _read_outline(root: Any) -> tuple[tuple[float, float, float, float] | None, list[str]]:
+    """``(box, problems)`` of the board's outline as the shared reader reads it (``raw_geometry.outline_of``): Edge.Cuts
     shapes of the board and of its footprints."""
-    return _rounded(raw_geometry.outline_of(root).bbox_mm)
+    outline = raw_geometry.outline_of(root)
+    return _rounded(outline.bbox_mm), list(outline.problems)
 
 
 def _rounded(box: tuple[float, float, float, float] | None) -> tuple[float, float, float, float] | None:
@@ -537,9 +543,7 @@ def _rounded(box: tuple[float, float, float, float] | None) -> tuple[float, floa
 
 def _staging_outline(view: Any) -> tuple[tuple[float, float, float, float] | None, list[str]]:
     """``(box, problems)``: the outline box the staging goes beside, and what keeps it from being proven."""
-    extra = list(view.edge_extras)
-    outline = raw_geometry.outline_of(SimpleNamespace(children=[*view.children, *extra]))
-    return _rounded(outline.bbox_mm), list(outline.problems)
+    return _read_outline(SimpleNamespace(children=[*view.children, *view.edge_extras]))
 
 
 def _is_board_only(fp: Any) -> bool:
@@ -1592,8 +1596,8 @@ def _plan_board(
                                 _board_extents(write_layer.load(pcb_path)) if extents else ())
     if staging_origin is None and outline_problems:
         staging["outline_unproven"] = outline_problems
-        staging["outline_note"] = ("the outline box the staging is placed by is not proven (outline_unproven), so a staged "
-                                   "part may lie on the board; give staging_origin to choose the place")
+        staging["outline_note"] = ("the board outline is not proven (outline_unproven), so a staged part may lie on the "
+                                   "board; give staging_origin to choose the place")
 
     # (reference, attribute flags) per footprint of the board, then per new one from its library file
     board_flags = [(_reference_of(n), _attr_flags(n)) for n in root.children if n.name == "footprint"]

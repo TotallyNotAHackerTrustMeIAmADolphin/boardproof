@@ -922,8 +922,14 @@ class FileBackend:
                     "nets": board.net_count,
                 }
             if "footprints" in sections:
-                result.update(frame="page", origin_mm=_origin_mm(board._sexp))
-                rows = _file_footprint_rows(board)
+                origin, origin_problem = _origin(board._sexp)
+                result.update(frame="page", origin_mm=origin)
+                if origin_problem:
+                    result["origin_problem"] = origin_problem
+                rows, unread = _file_footprint_rows(board)
+                if unread:
+                    result["status"] = "incomplete"
+                    result["reason"] = f"{len(unread)} footprint position(s) are not known: " + "; ".join(unread[:5])
                 rows.sort(key=lambda r: (r.get("reference") or "~", r.get("uuid") or ""))
                 result["footprints"] = paginate(rows, limit, offset)
             if "nets" in sections:
@@ -948,7 +954,8 @@ class FileBackend:
                 }
                 if unknown:
                     result["status"] = "incomplete"
-                    result["reason"] = f"the number of copper layers is not known: {unknown}"
+                    why = f"the number of copper layers is not known: {unknown}"
+                    result["reason"] = f"{result['reason']}; {why}" if "reason" in result else why
         except Exception as exc:  # noqa: BLE001 - evidence-gated return
             return {
                 "status": "partial",
@@ -1065,27 +1072,33 @@ def _xy(position: Any) -> tuple[float | None, float | None]:
     return (float(x) if x is not None else None, float(y) if y is not None else None)
 
 
-def _origin_mm(root: Any) -> list[float] | None:
-    """The page point the board-local tools count from (``origin_mm`` of their answers); None when it cannot be read."""
+def _origin(root: Any) -> tuple[list[float] | None, str | None]:
+    """``(origin_mm, problem)``: the page point the board-local tools count from, or None and why it is not known."""
     from boardproof.toolsets import placement
 
     try:
-        return placement._outline_frame(root)[0]["origin_mm"]
-    except Exception:  # noqa: BLE001 - unknown is None, never a guessed origin
-        return None
+        fields, problem = placement._outline_frame(root)
+    except Exception as exc:  # noqa: BLE001 - unknown is None, never a guessed origin
+        return None, str(exc)
+    return (None, problem) if problem else (fields["origin_mm"], None)
 
 
-def _file_footprint_rows(board: Any) -> list[dict]:
-    """One row per footprint, its position the page position of the raw ``(at)``: the model's own is relative to the
-    outline's origin."""
+def _file_footprint_rows(board: Any) -> tuple[list[dict], list[str]]:
+    """``(rows, problems)``: one row per footprint, its position the page position of the raw ``(at)`` (the model's own is
+    relative to the outline's origin); a position that cannot be read is null and named."""
     nodes = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
-    return [
-        _file_footprint_row(fp, raw_geometry.at_of(node, f"footprint {raw_geometry.reference_of(node) or '?'}")[:2])
-        for fp, node in zip(board.footprints, nodes, strict=True)
-    ]
+    rows, problems = [], []
+    for fp, node in zip(board.footprints, nodes, strict=True):
+        try:
+            at: tuple = raw_geometry.at_of(node, f"footprint {raw_geometry.reference_of(node) or '?'}")[:2]
+        except raw_geometry.RawGeometryError as exc:
+            at = (None, None)
+            problems.append(str(exc))
+        rows.append(_file_footprint_row(fp, at))
+    return rows, problems
 
 
-def _file_footprint_row(fp: Any, at: tuple[float, float]) -> dict:
+def _file_footprint_row(fp: Any, at: tuple) -> dict:
     x_mm, y_mm = at
     return {
         "reference": getattr(fp, "reference", None),

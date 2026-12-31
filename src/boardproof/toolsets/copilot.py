@@ -170,7 +170,7 @@ def _copilot_get_board_state(
     Footprint x_mm/y_mm are page coordinates (frame: "page"), as in the file, from both sources. origin_mm is the
     page point that the board-local tools (place_footprints, add_traces, pcb_validate_proposed_placements) count
     from (local = page - origin_mm); it is null
-    for a live read and when it cannot be read. A copper layer count that cannot be read from the file is null,
+    for a live read and when the outline does not give it exactly (origin_problem says why). A copper layer count that cannot be read from the file is null,
     with status "incomplete".
 
     Args:
@@ -737,7 +737,7 @@ def build(mcp: MCPServer) -> list[str]:
             _copilot_get_board_state,
             "copilot_get_board_state",
             "Read board state live from a running KiCad (copilot) or from a .kicad_pcb file (autopilot) -- same shape either way. Footprint x_mm/y_mm are page coordinates (frame: page); "
-            "board-local tools such as place_footprints count from origin_mm (null when not read).",
+            "board-local tools such as place_footprints count from origin_mm (null when not exactly known; origin_problem says why).",
             read_only,
         ),
         (
