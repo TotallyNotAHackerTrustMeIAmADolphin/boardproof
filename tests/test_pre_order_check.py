@@ -1353,10 +1353,11 @@ def test_a_barcode_or_table_on_copper_counts_as_not_measured(kind):
 
 
 @pytest.mark.parametrize(("distance", "max_error", "stands"), [
-    (0.195, None, False), (0.1949, None, True), (0.19, 0.01, False), (0.1899, 0.01, True), (0.0, 1, True),
+    (0.195, None, False), (0.1949, None, True), (0.198, 0.002, False), (0.1979, 0.002, True), (0.19, 0.01, True), (0.1949, 1, True),
+    (0.0, 0.005, True),
 ])
 def test_a_shortfall_within_kicads_error_for_curves_is_small(tmp_path, stubbed, monkeypatch, distance, max_error, stands):
-    """Issue 847, the manager's limit: 0.005 mm, or the board's max_error; the fab's figure here is 0.2 mm."""
+    """Issue 847, the manager's limit: the board's max_error, never more than 0.005 mm; the fab's figure here is 0.2 mm."""
     row = {"kind": "zone_fill", "item": "z", "layer": "F.Cu", "footprint": None, "physical": "z", "net": "GND",
            "exact": True, "distance_mm": distance, "position_mm": [1.0, 2.0]}
     monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *_a, **_k: {"status": "complete", "findings": [row], "not_measured": 0})

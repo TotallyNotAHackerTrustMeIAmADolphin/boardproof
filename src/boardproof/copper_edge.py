@@ -211,14 +211,14 @@ CURVE_ERROR_MM = 0.005  # KiCad's default error for curves (the project's ``max_
 
 
 def curve_error(pcb_path: str | Path) -> float:
-    """The error KiCad allows itself in curves of this board: the project's ``max_error`` where it is read and is a number
-    KiCad takes (up to 1 mm), else KiCad's default."""
+    """The error KiCad allows itself in curves of this board: the project's ``max_error`` where it is read, never more than
+    KiCad's default. A board can only make the limit stricter: a track or a pad has no curve to approximate."""
     try:
         data = json.loads(Path(pcb_path).with_suffix(".kicad_pro").read_text(encoding="utf-8"))
         value = data["board"]["design_settings"]["rules"]["max_error"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return CURVE_ERROR_MM
-    return float(value) if type(value) in (int, float) and 0 < value <= 1 else CURVE_ERROR_MM
+    return min(float(value), CURVE_ERROR_MM) if type(value) in (int, float) and value > 0 else CURVE_ERROR_MM
 
 
 def within_curve_error(found_mm: float, limit_mm: float, error_mm: float) -> bool:
