@@ -395,61 +395,97 @@ def resolve_check_rules(
 
 
 # The copper thickness in mm a stackup states for each weight (1 oz is 0.035 mm); a plated 1 oz layer may be stated a little thicker.
+# A thickness between two bands counts as the heavier one.
 _WEIGHT_BANDS_MM = ((0.5, 0.015, 0.022), (1.0, 0.030, 0.050), (2.0, 0.060, 0.080), (3.0, 0.095, 0.115))
+_OUTER = ("F.Cu", "B.Cu")
 
 
 class CopperWeight(ValueError):
     """Which copper weight the fab's figures are to be taken for is not proven (audit 860)."""
 
 
-def stated_copper_oz(root: Any) -> float | None:
-    """The outer copper weight the stackup of the parsed board ``root`` states, None when it states none. Raises when front
-    and back differ, or a thickness is missing on one side or is no known weight."""
+def _side(thick: float) -> tuple[float, str]:
+    """(weight, words) of one stated thickness; a weight above the last band is infinite."""
+    for oz, low, high in _WEIGHT_BANDS_MM:
+        if thick <= high:
+            return oz, f"{oz:g} oz" if thick >= low else f"{thick:g} mm, between the known weights, taken as {oz:g} oz"
+    return float("inf"), f"{thick:g} mm, more than {_WEIGHT_BANDS_MM[-1][0]:g} oz"
+
+
+def stated_copper(root: Any) -> tuple[float, str] | None:
+    """(heaviest outer copper weight, what the board states) of the stackup of the parsed board ``root``, None when it states
+    none. A side without a thickness counts as 1 oz. Raises for a thickness that cannot be read."""
     setup = root.find("setup")
     stack = setup.find("stackup") if setup is not None else None
-    stated: dict[str, float] = {}
+    sides: dict[str, tuple[float, str]] = {}
     for layer in (c for c in (stack.children if stack is not None else []) if not c.is_atom and c.name == "layer"):
-        if not layer.values or str(layer.values[0]) not in ("F.Cu", "B.Cu"):
+        name = str(layer.values[0]) if layer.values else ""
+        if name not in _OUTER:
             continue
         for node in (c for c in layer.children if not c.is_atom and c.name == "thickness"):
             try:
                 thick = float(node.values[0])
             except (IndexError, TypeError, ValueError):
                 thick = float("nan")
-            weight = next((oz for oz, low, high in _WEIGHT_BANDS_MM if low <= thick <= high), None)
-            if weight is None:
-                raise CopperWeight(f"the board's stackup states a copper thickness for {layer.values[0]} that is no known weight "
-                                   f"({thick:g} mm): correct the stackup")
-            stated[str(layer.values[0])] = weight
-    if len(set(stated.values())) > 1 or len(stated) == 1:
-        said = ", ".join(f"{name} {oz:g} oz" for name, oz in stated.items())
-        raise CopperWeight(f"the board's stackup does not state the same copper weight for front and back ({said})")
-    return next(iter(stated.values()), None)
+            if not 0 < thick < float("inf"):
+                raise CopperWeight(f"the copper thickness the board's stackup states for {name} cannot be read ({thick:g}): "
+                                   "correct the stackup")
+            sides[name] = max(sides.get(name, (0.0, "")), _side(thick))
+    if not sides:
+        return None
+    for name in _OUTER:
+        sides.setdefault(name, (1.0, "no thickness, taken as 1 oz"))
+    words = [sides[name][1] for name in _OUTER]
+    said = words[0] if words[0] == words[1] else "; ".join(f"{name}: {sides[name][1]}" for name in _OUTER)
+    return max(sides[name][0] for name in _OUTER), said
+
+
+def _has_figures(profile: Any, layer_count: int | None, weight: float) -> bool:
+    try:
+        profile.get_rules(layer_count, weight, None)
+    except UnsupportedConfigurationError:
+        return False
+    return True
 
 
 def copper_weight(root: Any, manufacturer: str, layer_count: int | None, given: float | None,
                   config_id: str | None) -> tuple[float | None, str]:
-    """``(weight, basis)``: the copper weight the fab's figures are taken for, and in words where it is from. With ``config_id``
-    the rule set names the weight, and ``given`` is returned as it is."""
-    stated = stated_copper_oz(root)
+    """``(weight, basis)``: the copper weight the fab's figures are taken for, and in words what the board states and what was
+    used. That is the heaviest stated outer copper, or the next heavier weight the fab has figures for. A ``given`` weight or a
+    ``config_id`` below the stated weight is refused. With ``config_id`` the rule set names the weight, and ``given`` is
+    returned as it is."""
+    stated = stated_copper(root)
     if config_id is not None:
         if stated is None:
             return given, "from config_id"
+        heaviest, said = stated
         named = get_profile(manufacturer).get_rules(layer_count, given, config_id).copper_weight_oz
-        if stated > max(named, 1.0):  # a rule set may name the base copper, which is plated to a stated 1 oz
-            raise CopperWeight(f"the board's stackup states {stated:g} oz copper, more than the {named:g} oz of config_id {config_id}")
-        return given, f"{named:g} oz, from config_id"
+        if heaviest > max(named, 1.0):  # a rule set may name the base copper, which is plated to a stated 1 oz
+            raise CopperWeight(f"the board's stackup states {said}, heavier than the {named:g} oz of config_id {config_id}")
+        same = said == f"{named:g} oz"
+        return given, f"{named:g} oz, from config_id" + ("" if same else f"; the board's stackup states {said}")
     if stated is None:
         if given is not None:
             return given, f"{given:g} oz, as given"
         return 1.0, "1 oz is assumed: the board states no copper weight"
-    if given is not None and abs(given - stated) > 1e-9:
-        raise CopperWeight(f"copper_weight_oz is {given:g}, but the board's stackup states {stated:g} oz copper")
-    try:
-        get_profile(manufacturer).get_rules(layer_count, stated, None)
-    except UnsupportedConfigurationError as exc:
-        raise CopperWeight(f"the board's stackup states {stated:g} oz copper, and there are no figures for it: {exc}") from exc
-    return stated, f"{stated:g} oz, from the board's stackup"
+    heaviest, said = stated
+    if given is not None:
+        if given < heaviest - 1e-9:
+            raise CopperWeight(f"copper_weight_oz is {given:g}, below what the board's stackup states ({said})")
+        same = said == f"{given:g} oz"
+        return given, f"{given:g} oz, as given" + ("" if same else f"; the board's stackup states {said}")
+    profile = get_profile(manufacturer)
+    weights = sorted({rules.copper_weight_oz for rules in profile.configs.values()})
+    usable = [w for w in weights if _has_figures(profile, layer_count, w)]
+    if not usable:
+        profile.get_rules(layer_count, 1.0, None)  # raises with its own reason: no rule set for this board at any weight
+    used = next((w for w in usable if w >= heaviest - 1e-9), None)
+    if used is None:
+        raise CopperWeight(f"the board's stackup states {said}, more than any figures of {profile.display_name} for this board")
+    if said == f"{used:g} oz":
+        return used, f"{used:g} oz, from the board's stackup"
+    why = f", and the {profile.display_name} profile has no figures for it" if used > heaviest else ""
+    return used, f"judged with {used:g} oz figures: the board's stackup states {said}{why}"
 
 
 def compare_to_profile(

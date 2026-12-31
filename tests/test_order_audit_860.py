@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -14,7 +16,8 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import export_checks
 from boardproof import pre_order_check as poc
 from boardproof import write_layer
-from boardproof.manufacturing_profiles.compare import CopperWeight, stated_copper_oz
+from boardproof.manufacturing_profiles import CANONICAL_FROM_FAB_FIELD, list_profiles
+from boardproof.manufacturing_profiles.compare import CopperWeight, stated_copper
 from boardproof.toolsets import manufacturing as mf
 from boardproof.toolsets import verification
 from tests.test_fab_export import _project
@@ -93,25 +96,79 @@ def test_the_pre_order_check_takes_the_copper_weight_the_board_states(tmp_path):
     assert poc._copper_said(lambda: root, "jlcpcb", None, None, None) == "2 oz, from the board's stackup"
 
 
+def _choice(pcb: Path, given: float | None = None, config_id: str | None = None, manufacturer: str = "jlcpcb") -> tuple:
+    return poc._fab_choice(write_layer.load(pcb), None, given, config_id, manufacturer=manufacturer)
+
+
+def _said(pcb: Path, manufacturer: str = "jlcpcb") -> str:
+    return poc._copper_said(lambda: write_layer.load(pcb), manufacturer, None, None, None)
+
+
 @pytest.mark.parametrize(
-    ("front", "back", "given", "config_id", "said"),
+    ("front", "back", "used", "named"),
     [
-        (0.07, None, 1.0, None, "copper_weight_oz is 1"),
-        (0.035, None, 2.0, None, "copper_weight_oz is 2"),
-        (0.07, None, None, "2layer_1oz", "more than the 1 oz"),
-        (0.035, 0.07, None, None, "front and back"),
-        (0.105, None, None, None, "no figures"),
-        (0.055, None, None, None, "no known weight"),
-        (-0.035, None, None, None, "no known weight"),
+        (0.018, None, 1.0, "states 0.5 oz, and the JLCPCB profile has no figures for it"),
+        (0.035, 0.07, 2.0, "F.Cu: 1 oz; B.Cu: 2 oz"),
+        (0.055, None, 2.0, "0.055 mm, between the known weights, taken as 2 oz"),
+        (0.026, None, 1.0, "0.026 mm, between the known weights, taken as 1 oz"),
     ],
 )
-def test_a_copper_weight_that_is_not_proven_is_refused_by_name(tmp_path, front, back, given, config_id, said):
+def test_the_heaviest_stated_copper_or_the_next_with_figures_is_judged_and_named(tmp_path, front, back, used, named):
     pcb = _project(tmp_path)
     _copper(pcb, front, back)
+    assert _choice(pcb) == (2, used, None)
+    said = _said(pcb)
+    assert named in said and f"{used:g} oz" in said, said
+
+
+@pytest.mark.parametrize(
+    ("front", "given", "config_id", "said"),
+    [
+        (0.07, 1.0, None, "copper_weight_oz is 1, below"),
+        (0.07, None, "2layer_1oz", "heavier than the 1 oz"),
+        (0.105, None, None, "more than any figures"),
+        (0.2, None, None, "more than any figures"),
+        (-0.035, None, None, "cannot be read"),
+        (0.0, None, None, "cannot be read"),
+    ],
+)
+def test_a_copper_weight_that_would_pass_too_much_is_refused_by_name(tmp_path, front, given, config_id, said):
+    pcb = _project(tmp_path)
+    _copper(pcb, front)
     root = write_layer.load(pcb)
     item = poc._guarded(lambda: poc._silkscreen(
         pcb, "jlcpcb", lambda: poc._fab_choice(root, None, given, config_id), False))
     assert item["state"] == "incomplete" and said in item["reasons"][0].owner, item["reasons"]
+
+
+def test_a_weight_at_or_above_the_stated_one_is_accepted(tmp_path):
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.035)
+    assert _choice(pcb, given=2.0) == (2, 2.0, None)
+    assert _choice(pcb, config_id="2layer_2oz") == (None, None, "2layer_2oz")
+    _copper(pcb, 0.018)
+    assert _choice(pcb, given=1.0) == (2, 1.0, None)
+
+
+def test_no_figure_of_any_profile_gets_looser_from_a_weight_to_the_next_heavier():
+    compared = {*CANONICAL_FROM_FAB_FIELD.values(), "min_npth_drill_mm", "min_via_hole_to_hole_mm"}
+    groups: dict[tuple, list] = {}
+    for profile in list_profiles():
+        for config_id, rules in profile.configs.items():
+            groups.setdefault((profile.id, re.sub(r"_(18um|35um|70um|[0-9.]+oz)", "", config_id)), []).append(rules)
+    pairs = 0
+    for key, rules in groups.items():
+        for light, heavy in itertools.pairwise(sorted(rules, key=lambda r: r.copper_weight_oz)):
+            pairs += 1
+            for name, value in light.values_mm.items():
+                other = heavy.values_mm[name]
+                if value is None:
+                    continue
+                if other is None:
+                    assert name not in compared, (key, name, "no figure at the heavier weight")
+                else:
+                    assert (other <= value) if name.startswith("max_") else (other >= value), (key, name, value, other)
+    assert pairs > 40
 
 
 def test_a_copper_thickness_that_cannot_be_read_is_no_weight(tmp_path):
@@ -120,8 +177,8 @@ def test_a_copper_thickness_that_cannot_be_read_is_no_weight(tmp_path):
     root = write_layer.load(pcb)
     back = root.find("setup").find("stackup").children[1]
     back.find("thickness").set_value(0, "thick")  # in memory only: KiCad does not load such a file
-    with pytest.raises(CopperWeight, match=r"B\.Cu that is no known weight"):
-        stated_copper_oz(root)
+    with pytest.raises(CopperWeight, match=r"B\.Cu cannot be read"):
+        stated_copper(root)
 
 
 @pytest.mark.asyncio
@@ -131,7 +188,7 @@ async def test_the_manufacturability_tool_takes_the_boards_copper_weight_and_lay
     board = await _check(pcb)
     assert (board["fab_config_id"], board["copper_weight_basis"]) == ("2layer_2oz", "2 oz, from the board's stackup")
     refused = await _check(pcb, copper_weight_oz=1.0)
-    assert refused["status"] == "incomplete" and "stackup states 2 oz" in refused["reason"]
+    assert refused["status"] == "incomplete" and "below what the board's stackup states (2 oz)" in refused["reason"]
 
 
 @pytest.mark.asyncio
@@ -175,18 +232,19 @@ def test_a_rule_set_that_names_base_copper_judges_a_1_oz_stackup(tmp_path):
         _copper(pcb, thick)
         assert poc._fab_choice(write_layer.load(pcb), None, None, config, manufacturer="eurocircuits") == (None, None, config)
     _copper(pcb, 0.07)
-    with pytest.raises(CopperWeight, match="2 oz copper"):
+    with pytest.raises(CopperWeight, match="states 2 oz"):
         poc._fab_choice(write_layer.load(pcb), None, None, config, manufacturer="eurocircuits")
 
 
-def test_a_thickness_on_one_side_only_is_no_weight(tmp_path):
+def test_a_side_without_a_thickness_counts_as_1_oz(tmp_path):
     pcb = _project(tmp_path)
-    _copper(pcb, 0.035)
-    root = write_layer.load(pcb)
-    back = root.find("setup").find("stackup").children[1]
-    back.remove(back.find("thickness"))
-    with pytest.raises(CopperWeight, match="front and back"):
-        stated_copper_oz(root)
+    for front, used in ((0.018, 1.0), (0.07, 2.0)):
+        _copper(pcb, front)
+        root = write_layer.load(pcb)
+        back = root.find("setup").find("stackup").children[1]
+        back.remove(back.find("thickness"))
+        oz, said = stated_copper(root)
+        assert oz == used and "B.Cu: no thickness, taken as 1 oz" in said, (oz, said)
 
 
 def test_the_pre_order_check_judges_with_the_callers_manufacturer(tmp_path, stubbed):
@@ -203,7 +261,7 @@ async def test_the_manufacturability_echo_is_what_the_board_was_judged_with(tmp_
     _copper(pcb, 0.07)
     whole = await _answer(pcb)
     assert (whole["layer_count"], whole["copper_weight_oz"]) == (2, 2.0)
-    _copper(pcb, 0.035, 0.07)
+    _copper(pcb, 0.105)
     refused = await _answer(pcb)
     assert (refused["layer_count"], refused["copper_weight_oz"]) == (None, None)
 
@@ -214,3 +272,11 @@ def test_the_export_answer_says_which_copper_weight_its_checks_took(tmp_path, mo
     monkeypatch.setattr(export_checks, "run", lambda *a, **k: export_checks.Checked())
     result = mf._export_manufacturing_package(pcb, tmp_path / "out")
     assert result["copper_weight"] == "2 oz, from the board's stackup"
+
+
+@pytest.mark.asyncio
+async def test_a_config_id_of_more_layers_than_the_board_has_is_refused(tmp_path):
+    pcb = _project(tmp_path)
+    board = await _check(pcb, config_id="4layer_1oz", layer_count=4)
+    assert board["status"] == "incomplete" and "2 copper layers" in board["reason"]
+    assert (await _check(pcb, config_id="2layer_2oz", copper_weight_oz=2.0, layer_count=2))["fab_config_id"] == "2layer_2oz"

@@ -494,12 +494,11 @@ def _manufacturability(
         if Path(pcb_path).is_file():
             root = write_layer.load(Path(pcb_path))
             layers = raw_geometry.board_copper_layers(root)
-            if config_id is None and layers:
-                if layer_count is None:  # the board's own, not an assumed 2 (audit 860)
-                    layer_count = len(layers)
-                elif layer_count > len(layers):  # more layers, looser limits (audit 860)
-                    return {"status": "incomplete", "pcb_path": str(pcb_path),
-                            "reason": f"layer_count is {layer_count}, but the board has {len(layers)} copper layers"}
+            if layers and layer_count is not None and layer_count > len(layers):  # more layers, looser limits (audit 860)
+                return {"status": "incomplete", "pcb_path": str(pcb_path),
+                        "reason": f"layer_count is {layer_count}, but the board has {len(layers)} copper layers"}
+            if layers and layer_count is None and config_id is None:  # the board's own, not an assumed 2 (audit 860)
+                layer_count = len(layers)
             copper_weight_oz, basis = copper_weight(root, manufacturer, layer_count, copper_weight_oz, config_id)
         result = compare_to_profile(
             pcb_path, manufacturer, layer_count, copper_weight_oz, config_id=config_id
@@ -649,7 +648,7 @@ def build(mcp: MCPServer) -> list[str]:
         by name as in `get_manufacturer_design_rules` (required for
         eurocircuits; without it copper_weight_oz defaults to 1.0, in the
         manufacturability part to the weight the board's stackup states, and a
-        given weight that contradicts it makes that part incomplete).
+        given weight below it makes that part incomplete).
 
         Each violation carries `labels`, candidate explanations read by item
         uuid from the raw board, never from the description: `net_tie_bridge`
@@ -817,7 +816,7 @@ def build(mcp: MCPServer) -> list[str]:
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0, in the
         manufacturability part to the board's own, where a given weight that
-        contradicts the stackup makes that part incomplete).
+        is below the stackup's makes that part incomplete).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -1352,12 +1351,13 @@ def build(mcp: MCPServer) -> list[str]:
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
         is not shown to apply as written, or a value or the structure of whose
         `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
-        it is compared. Left out, `layer_count` is the board's own, and
-        `copper_weight_oz` the weight its stackup states, else 1 oz
-        (`copper_weight_basis` says which). `incomplete`: `copper_weight_oz`
-        against another stated weight, a stated weight heavier than both the
-        `config_id`'s and 1 oz, front and back that differ, a stated weight
-        without figures, or `layer_count` above the board's. With a custom rule that `pcb_get_design_rules` lists
+        it is compared. Without a `config_id`: left out, `layer_count` is the board's own, and
+        `copper_weight_oz` the heaviest outer copper its stackup states, or the
+        next heavier weight the fab has figures for, else 1 oz
+        (`copper_weight_basis` says which). `incomplete`: a `copper_weight_oz` or
+        `config_id` below the stated weight (an 18 um `config_id` still takes
+        1 oz), a thickness that cannot be read, without a `config_id` a weight
+        above all the fab's figures, or `layer_count` above the board's. With a custom rule that `pcb_get_design_rules` lists
         with `condition_not_read`, `board_rules_status` is `partial` and
         `meets_fab_floor` never true.
 
