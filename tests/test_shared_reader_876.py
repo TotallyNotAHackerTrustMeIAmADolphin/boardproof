@@ -244,3 +244,19 @@ def test_the_answers_with_a_location_name_its_frame(kicad_demo, name, args, exac
         assert out["origin_mm"] == [pytest.approx(73.66), pytest.approx(40.64)]
     else:
         assert out["origin_mm"] is None and out["origin_problem"]
+
+
+@pytest.mark.parametrize("name", ["pcb_check_placement", "pcb_check_collisions"])
+def test_the_short_answer_of_a_long_check_keeps_the_frame_at_the_top(kicad_demo, name):
+    board = kicad_demo(PIC[0]) / PIC[1]
+    root = write_layer.load(board)
+    for node in [n for n in root.children if n.name == "footprint"]:  # everything on one spot: far more findings than fit
+        at = raw_geometry.child(node, "at")
+        write_layer.set_number(at, 0, 110.0)
+        write_layer.set_number(at, 1, 80.0)
+    write_layer.save(root, board)
+    _with_item(board, _UNEXACT_EDGES[1])
+    out = _tool(verification, name)(pcb_path=str(board))
+    assert "full_lists" in out, sorted(out)
+    assert out["frame"] and "origin_mm" in out and out["origin_problem"]
+    assert "of_the_file" not in str({k: out[k] for k in ("frame", "origin_mm", "origin_problem")})

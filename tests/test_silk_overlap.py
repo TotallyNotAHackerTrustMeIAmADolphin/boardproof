@@ -279,7 +279,9 @@ async def test_severity_unset_in_project_is_kicad_default(tmp_path):
 async def test_severity_ignore_is_returned_on_stickhub(kicad_demo):
     board = kicad_demo("stickhub") / "StickHub.kicad_pcb"
     silk = (await _collisions(board))["silk_overlaps"]
-    assert silk["kicad_severity"] == "ignore" and silk["overlap_count"] > 0
+    # a short answer (issue 868): what the section says beside its counts stands under of_the_file, in the answer itself
+    assert silk["of_the_file"]["kicad_severity"] == "ignore" and silk["overlap_count"] > 0
+    assert "KiCad's DRC does not report these" in silk["of_the_file"]["kicad_severity_note"]
     assert _kicad_pairs(board) == set()
 
 
