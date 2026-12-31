@@ -307,7 +307,7 @@ _TOP = "programs.git_argv(p, 'rev-parse', '--show-toplevel')"
         "def f(programs):\n    pass",
         "def programs():\n    pass",
         "match x:\n    case programs:\n        pass",
-        "match x:\n    case {**programs}:\n        pass",
+        "match x:\n    case {{**programs}}:\n        pass",
     )),
     _SHARED.replace("from boardproof import programs", "from boardproof import dru as programs").format(_TOP),
 ])
