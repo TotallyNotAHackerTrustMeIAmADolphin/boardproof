@@ -1789,20 +1789,20 @@ def _copper_nets(board: Any, root: Any) -> tuple[list[str], list[str]]:
     return nets(list(board.segments), "segment", same_layer), nets(list(board.vias), "via")
 
 
-def _segment_key(seg: Any, origin: tuple[float, float], net: str) -> tuple:
+def _segment_key(seg: Any, origin: tuple[float, float], net: str, digits: int) -> tuple:
     ox, oy = origin
-    a = _round_point(seg.start[0] + ox, seg.start[1] + oy)
-    b = _round_point(seg.end[0] + ox, seg.end[1] + oy)
+    a = _round_point(seg.start[0] + ox, seg.start[1] + oy, digits)
+    b = _round_point(seg.end[0] + ox, seg.end[1] + oy, digits)
     lo, hi = (a, b) if a <= b else (b, a)
     return (seg.layer, lo, hi, round(float(seg.width), 4), net)
 
 
-def _via_key(via: Any, origin: tuple[float, float], net: str) -> tuple:
+def _via_key(via: Any, origin: tuple[float, float], net: str, digits: int) -> tuple:
     ox, oy = origin
-    return (_round_point(via.position[0] + ox, via.position[1] + oy), net)
+    return (_round_point(via.position[0] + ox, via.position[1] + oy, digits), net)
 
 
-def route_delta(original_pcb: str | Path, routed_pcb: str | Path) -> dict:
+def route_delta(original_pcb: str | Path, routed_pcb: str | Path, *, digits: int = 4) -> dict:
     """Diff a KRT-routed trial copy against the original board through
     `kicad_tools` and return the added copper as board-local specs in the
     ORIGINAL board's frame -- the exact inputs `PCB.add_trace`/`add_via`
@@ -1810,7 +1810,7 @@ def route_delta(original_pcb: str | Path, routed_pcb: str | Path) -> dict:
 
     Also reports copper that vanished (`removed_*`): KRT is not asked to rip
     existing nets, so anything here would be a real finding, not an
-    expected effect.
+    expected effect. Ends that agree to ``digits`` decimals (mm) are the same place.
     """
 
     from boardproof import write_layer
@@ -1822,8 +1822,8 @@ def route_delta(original_pcb: str | Path, routed_pcb: str | Path) -> dict:
 
     orig_seg_nets, orig_via_nets = _copper_nets(original, write_layer.load(original_pcb))
     routed_seg_nets, routed_via_nets = _copper_nets(routed, write_layer.load(routed_pcb))
-    original_segments = {_segment_key(s, orig_origin, n) for s, n in zip(original.segments, orig_seg_nets, strict=True)}
-    original_vias = {_via_key(v, orig_origin, n) for v, n in zip(original.vias, orig_via_nets, strict=True)}
+    original_segments = {_segment_key(s, orig_origin, n, digits) for s, n in zip(original.segments, orig_seg_nets, strict=True)}
+    original_vias = {_via_key(v, orig_origin, n, digits) for v, n in zip(original.vias, orig_via_nets, strict=True)}
     routed_segments: set[tuple] = set()
     routed_vias: set[tuple] = set()
 
@@ -1831,7 +1831,7 @@ def route_delta(original_pcb: str | Path, routed_pcb: str | Path) -> dict:
     rx, ry = routed_origin
     trace_specs: list[dict] = []
     for seg, net in zip(routed.segments, routed_seg_nets, strict=True):
-        key = _segment_key(seg, routed_origin, net)
+        key = _segment_key(seg, routed_origin, net, digits)
         routed_segments.add(key)
         if key in original_segments:
             continue
@@ -1846,7 +1846,7 @@ def route_delta(original_pcb: str | Path, routed_pcb: str | Path) -> dict:
         )
     via_specs: list[dict] = []
     for via, net in zip(routed.vias, routed_via_nets, strict=True):
-        key = _via_key(via, routed_origin, net)
+        key = _via_key(via, routed_origin, net, digits)
         routed_vias.add(key)
         if key in original_vias:
             continue
