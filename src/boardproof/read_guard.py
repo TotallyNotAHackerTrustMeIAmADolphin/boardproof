@@ -2,7 +2,8 @@
 
 Another server process, KiCad or git may write a file while a call works on it. The write layer
 (``write_layer.check_unchanged``) therefore refuses to replace a KiCad file that this call opened for reading and
-that no longer holds the bytes of the first time, unless the call itself put the new bytes there.
+that no longer holds what it held when the call first read it, or when the call newly took its write lock (``locked``),
+unless the call itself put the new bytes there.
 
 The reads are taken from Python's ``open`` audit event and not from the readers, so that every one counts: the
 write layer's, ``kicad_tools``' own, a raw ``read_bytes``, a digest. A file the call replaces without ever having

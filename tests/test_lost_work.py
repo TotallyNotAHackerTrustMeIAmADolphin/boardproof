@@ -18,7 +18,7 @@ import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import apply_revision, checkpoint, kicad_cli, outside_changes, write_layer
+from boardproof import apply_revision, checkpoint, kicad_cli, outside_changes, sheet_authoring, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
@@ -315,7 +315,22 @@ def test_a_change_after_an_outer_lock_is_still_seen_under_a_nested_one(tmp_path)
 # --------------------------------------------------------------------------- a crash after the replace
 
 
-def test_the_new_content_is_on_disk_before_it_replaces_the_file(tmp_path, monkeypatch):
+def _through_save(sch: Path) -> None:
+    write_layer.save(write_layer.load(sch), sch)
+
+
+def _through_save_bytes(sch: Path) -> None:
+    data = sch.read_bytes()
+    write_layer.save_bytes(data, sch, verify=lambda temp: write_layer.same_bytes(temp, data))
+
+
+def _through_a_schematic_tool(sch: Path) -> None:
+    result = _tools()["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 46.99, "text": "X", "snap": False}])
+    assert result["status"] == "ok", result
+
+
+@pytest.mark.parametrize("write", [_through_save, _through_save_bytes, _through_a_schematic_tool])
+def test_the_new_content_is_on_disk_before_it_replaces_the_file(write, tmp_path, monkeypatch):
     sch = _project(tmp_path)
     done: list[tuple[str, int]] = []
     real_fsync, real_replace = os.fsync, os.replace
@@ -331,9 +346,23 @@ def test_the_new_content_is_on_disk_before_it_replaces_the_file(tmp_path, monkey
 
     monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(os, "replace", replace)
-    write_layer.save(write_layer.load(sch), sch)
-    temp = done[-1][1]
-    assert done[-1][0] == "replace" and ("fsync", temp) in done[:-1], done
+    write(sch)
+    assert done and done[-1][0] == "replace" and ("fsync", done[-1][1]) in done[:-1], done
+
+
+def test_a_put_back_does_not_say_that_another_writers_content_is_the_new_one(tmp_path):
+    sch = _project(tmp_path)
+    original = sch.read_bytes()
+    with outside_changes.tool_call(lambda: []):
+        _add_text(sch, "mineisok")
+        contextvars.Context().run(_add_text, sch, "otherone")
+        with pytest.raises(sheet_authoring.SheetAuthoringError) as refused:
+            sheet_authoring.put_back({sch: original}, [sch], OSError("disk full"))
+    reason = str(refused.value)
+    assert refused.value.code == "restore_failed" and refused.value.details["restore_failed"] == [sch.name]
+    assert f"changed by another program meanwhile and keep that change: {sch.name}" in reason, reason
+    assert "hold the new content" not in reason, reason
+    assert "otherone" in sch.read_text(encoding="utf-8")
 
 
 def test_a_scratch_copy_of_the_call_is_not_judged(tmp_path):

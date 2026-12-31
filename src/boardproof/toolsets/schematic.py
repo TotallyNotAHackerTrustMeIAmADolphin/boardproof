@@ -370,7 +370,8 @@ def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] 
 
 @contextlib.contextmanager
 def _check_repair_writes(module: Any, tree: Any):
-    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only before
+    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only, linked and
+    meanwhile changed (issue 857: kicad_tools writes them in place, past the write layer) before
     the first write (issue 534): the sheets the per-use step will renumber, and the sheets the
     library's repair is about to write, read from the file map it builds before writing. A library
     without that step has every sheet checked. Use inside ``_stock_power_rule`` (it holds the pin lock)."""
@@ -3223,7 +3224,6 @@ def build(mcp: MCPServer) -> list[str]:
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
-                write_layer.check_unchanged(*tree.files)  # kicad_tools writes them in place, past the write layer (issue 857)
                 with _check_repair_writes(fix_annotation_module, tree), \
                         contextlib.redirect_stdout(io.StringIO()), \
                         outside_changes.running(*tree.files):  # the library prints its report; stdout is the server's

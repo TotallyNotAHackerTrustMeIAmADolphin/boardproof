@@ -108,19 +108,27 @@ def refusal(exc: SheetAuthoringError) -> dict[str, Any]:
 def put_back(originals: dict[Path, bytes], written: list[Path], failure: BaseException) -> None:
     """After a failed write of several sheets: give each sheet of ``written`` its bytes of ``originals`` again (read under the
     call's path_lock before its first write). Every sheet is tried; if one cannot be put back, ``restore_failed`` names them
-    all. Else it returns, and the caller raises its own failure (issue 857)."""
-    failed: list[Path] = []
+    all, and apart those another program changed after this call wrote them: that change is kept. Else it returns, and the
+    caller raises its own failure (issue 857)."""
+    stuck: list[str] = []
+    foreign: list[str] = []
     for file in written:
         try:
             data = originals[file]  # Hard rule 1 holds: the bytes this call read from the sheet, put back unchanged.
             write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
+        except write_layer.FileChangedError:
+            foreign.append(file.name)
         except Exception:  # noqa: BLE001 - reported below, never swallowed
-            failed.append(file)
-    if failed and isinstance(failure, Exception):
-        names = [file.name for file in failed]
+            stuck.append(file.name)
+    if (stuck or foreign) and isinstance(failure, Exception):
+        parts = []
+        if stuck:
+            parts.append(f"these sheets could NOT be put back and hold the new content: {', '.join(stuck)}")
+        if foreign:
+            parts.append(f"these sheets were changed by another program meanwhile and keep that change: {', '.join(foreign)}")
         raise SheetAuthoringError(
-            "restore_failed", f"the write failed ({failure}) and these sheets could NOT be put back and hold the new content: "
-            f"{', '.join(names)}; every other written sheet is as it was", restore_failed=names, written=True) from failure
+            "restore_failed", f"the write failed ({failure}) and {'; '.join(parts)}; every other written sheet is as it was",
+            restore_failed=[*stuck, *foreign], written=True) from failure
 
 
 def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:

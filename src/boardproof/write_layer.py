@@ -46,9 +46,10 @@ What this module gives callers:
   ``WriteLayerError``; the caller's ``verify`` raises what it raises; a failed move raises
   the ``OSError`` from ``os.replace`` unchanged, after the retry for a sharing denial.
 
-Inside a writing tool call a KiCad file that the call read and that was changed since, other than by the call, is
-not replaced (``check_unchanged``, ``read_guard``; ``file_changed_meanwhile``), and every temporary file is flushed to
-the disk before the move (``to_disk``, issue 857). The moment between the check and the move stays open: only a lock
+Inside a writing tool call a KiCad file that the call read is not replaced when it was changed, other than by the call,
+since that read or since the call newly took the file's write lock (``check_unchanged``, ``read_guard``;
+``file_changed_meanwhile``). The temporary files of this layer and of the schematic tools are flushed to the disk before
+the move (``to_disk``, issue 857). The moment between the check and the move stays open: only a lock
 that KiCad and every other writer knew could close it.
 
 Every move onto a target goes through ``outside_changes.moving``, which records the hash of what was written (issue
