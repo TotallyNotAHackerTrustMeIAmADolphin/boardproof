@@ -736,7 +736,8 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_get_board_state,
             "copilot_get_board_state",
-            "Read board state live from a running KiCad (copilot) or from a .kicad_pcb file (autopilot) -- same shape either way.",
+            "Read board state live from a running KiCad (copilot) or from a .kicad_pcb file (autopilot) -- same shape either way. Footprint x_mm/y_mm are page coordinates (frame: page); "
+            "board-local tools such as place_footprints count from origin_mm (null when not read).",
             read_only,
         ),
         (
