@@ -20,7 +20,7 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
   question answered from primary sources), `decision` (something to decide and record), `task`.
 - **Flag labels**: `critical` (the change touches critical-class text or a gate: it needs an
   adversarial review before it is merged), `parked` (not scheduled; kept so the work is not lost),
-  `needs-owner` (waits for the owner).
+  `needs-owner` (waits for the owner: every open owner decision gets it).
 - **Status** is open or closed, nothing else. A ticket is closed when its Answer is posted and, for
   a build ticket, the branch is merged.
 - **Old ids.** Code comments and older docs cite tickets as "build ticket 112" or "research ticket
@@ -129,7 +129,7 @@ it when the newest verdict is CLEAN and names the full sha of the branch head. O
    `python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6). A run that hits a time limit is no pass: split it, and
    never push on it. On a failure
    outside `scripts/known-red.txt`: do not push, post it as a comment.
-4. One commit with the ticket number, the test counts and the known reds that failed. Push `main`, never with force. Close the
+4. One commit with the ticket number, the test counts and the known reds that failed. End it with the trailer lines of the session's attribution block. Push `main`, never with force. Close the
    issue with a comment: merge sha, reviewed sha, test counts and the tree each comes from. Delete the branch. No pull request.
 
 ## What does not change

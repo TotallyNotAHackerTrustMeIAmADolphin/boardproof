@@ -18,7 +18,9 @@ OLD_PLANNING_DIR = "." + "scratch"  # built, so this file names no quoted path
 # whole; rules 1 to 3 are byte identical.
 # Changed on purpose (issue 880): rule 1's sentence on how to change a file names ``write_layer.guarded`` for scripts;
 # the ban on text edits and rules 2 and 3 are byte identical.
-HARD_RULES_SHA256 = "3b50c21f394d8832487292cf31843efa1df2a33275482636d7314e444ce025f9"
+# Changed on purpose (issue 903, 6 KB): reasons shorter in rules 1 and 2 (old text: docs/HISTORY.md), rule 3 tightened in
+# wording; no requirement left out.
+HARD_RULES_SHA256 = "19cb49bf9e1d898fa7a1190faf3be89debba9d7d8eb8b8975ab61218521efc43"
 
 
 def _text(rel: str) -> str:
@@ -33,9 +35,9 @@ def test_hard_rules_are_byte_identical():
 
 def test_claude_md_fits_its_limit():
     # Issue 698 (owner, 2026-12-25): every session loads this file whole, again after each compaction. A rule that
-    # does not fit goes to the file its reader opens anyway, and one line here names that file.
+    # does not fit goes to the file its reader opens anyway, and one line here names that file. Issue 903: 6 KB.
     size = len(_text("CLAUDE.md").encode("utf-8"))
-    assert size <= 8000, f"CLAUDE.md has {size} bytes"
+    assert size <= 6000, f"CLAUDE.md has {size} bytes"
 
 
 def test_every_other_working_rule_is_still_there():
@@ -52,7 +54,23 @@ def test_every_other_working_rule_is_still_there():
         ("CLAUDE.md", "A job past about 3x its expected duration is stopped and escalated."),
         ("docs/dispatch/builder.md", "Use the `mcp-builder` skill for tool schemas."),
         ("CLAUDE.md", "Nothing is merged without CLEAN."),
-        ("CLAUDE.md", "with no limit on the number of rounds"),
+        # Issue 903: these left CLAUDE.md for the file their reader opens.
+        ("docs/dispatch/review-rules.md", "There is no limit on the number of delta reviews"),
+        ("docs/dispatch/review-rules.md", "**Each BLOCKS finding becomes a failing test before its fix;"),
+        ("docs/dispatch/review-rules.md", "fixed on the ticket's branch before the merge"),
+        ("CLAUDE.md", "(`docs/dispatch/review-rules.md`)"),
+        ("docs/TESTING.md", "Only exit code 0 is a pass"),
+        ("docs/TESTING.md", "(with the `.venv` interpreter)"),
+        ("docs/TESTING.md", "Adding one, or an entry of `scripts/known-skips.toml`, needs its own ticket and an adversarial review."),
+        ("docs/HISTORY.md", "including \"mounting holes 30-90 mm off the board\" when they were not."),
+        ("CLAUDE.md", "pad angles are stored board-absolute"),
+        ("CLAUDE.md", "Licences, downloads: `THIRD_PARTY.md`; never vendor KiCad's demos."),
+        ("THIRD_PARTY.md", "A download of the jar is the pinned release, checked against the recorded SHA-256."),
+        ("CLAUDE.md", "- P2: Hard rule 1 has one exception: a test-local `.kicad_dru` under `tmp_path`."),
+        ("docs/WORKFLOW.md", "End it with the trailer lines of the session's attribution block."),
+        ("docs/WORKFLOW.md", "every open owner decision gets it"),
+        ("docs/WORKFLOW.md", "`QUESTION` as the first word when the session is blocked"),
+        ("docs/TESTING.md", "no table of variants that take the same path"),
         ("CLAUDE.md", "Never force-push, never delete `main`, no other force operation."),
         ("CLAUDE.md", "`main` changes only in a landing: only the ticket session that got `LAND` from the manager"),
         ("CLAUDE.md", "Answer the owner in English in chat (owner, 2026-12-25)"),
@@ -63,7 +81,7 @@ def test_every_other_working_rule_is_still_there():
         ("CLAUDE.md", "Human-only: logins and credentials; a pull request on another project or a comment on another person's thread "
                       "(filing an issue is allowed); spending (no paid GitHub)."),
         ("CLAUDE.md", "Unknown, absent, unparsed or unreachable means incomplete, never pass."),
-        ("CLAUDE.md", "no re-run to improve an outcome"),
+        ("CLAUDE.md", "Measuring: `docs/TESTING.md`, \"Measurement protocol\"."),
         ("docs/TESTING.md", "never fill the slot; no re-run to improve an outcome; Freerouting is reported UNAVAILABLE rather than invented."),
         ("docs/TESTING.md", "| Agent shells: force pushes, deleting `main`, switching the pre-push guard off | `scripts/git_guardrails.py`"),
         (dispatching, "- **critical:** `verify_board.py`, `gate_state.py`, `kicad_cli.py`, `rung_runner.py`, `rung_backends.py`, "
@@ -148,3 +166,10 @@ def test_agent_rules_and_claude_md_do_not_send_readers_to_scratch():
 def test_contributing_names_the_submodule_fetch():
     text = " ".join(_text("CONTRIBUTING.md").split())
     assert "`git submodule update --init` fetches `docs/playbook`" in text
+
+
+def test_the_project_skills_are_all_named_where_the_extra_skills_are_listed():
+    # Issue 903: P16 in full named five of the six project skills.
+    p16 = next(line for line in _text("docs/dispatch/dispatching.md").splitlines() if line.startswith("- P16:"))
+    skills = sorted(path.parent.name for path in (ROOT / ".claude" / "skills").glob("*/SKILL.md"))
+    assert [name for name in skills if f"`{name}`" not in p16] == []
