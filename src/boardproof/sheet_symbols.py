@@ -613,15 +613,10 @@ def _write_list(change: sheet_list.Change, parent: Path, original: bytes | None)
         return None
     except BaseException as failure:
         try:
-            # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
             if original is not None:
-                write_layer.save_bytes(original, parent, verify=lambda temp: write_layer.same_bytes(temp, original))
-        except Exception as second:  # noqa: BLE001 - reported, never swallowed
-            if not isinstance(failure, Exception):
-                raise failure from second
-            return sheet_authoring.refusal(SheetAuthoringError(
-                "write_not_verified", f"{change.pro.name} could not be written ({failure}) and {parent.name} could NOT be restored ({second}): the sheet has the new names, the "
-                "project file the old ones", restore_failed=[parent.name], written=True))
+                sheet_authoring.put_back({parent: original}, [parent], failure)
+        except SheetAuthoringError as second:
+            return sheet_authoring.refusal(second)
         if not isinstance(failure, Exception):
             raise
         if (locked := write_layer.as_lock_refusal(failure)) is not None:
