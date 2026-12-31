@@ -182,6 +182,13 @@ def test_detail_short_results_and_a_missing_file(tmp_path: Path, monkeypatch: py
     assert list_answer.answer("find_cut_off_zone_areas", huge, project=project, detail=True)["areas"] == huge["areas"]
 
 
+def test_a_view_with_a_shortened_list_and_no_flag_is_not_given_as_whole(tmp_path: Path) -> None:
+    complete = {"status": "complete", "not_applied": [{"name": f"r{i}", "reason": "larger"} for i in range(400)]}
+    view = {"status": "complete", "not_applied": complete["not_applied"][:2]}
+    out = list_answer.answer("pcb_check_placement", complete, project=tmp_path / "p", detail=False, view=view)
+    assert "full_lists" in out and out["not_checked_by_reason"][0]["count"] == 400
+
+
 def test_a_short_answer_without_the_pairs_says_the_rows_were_cut(tmp_path: Path) -> None:
     rows = [{"status": "ok", "pairs_total": 2, "pairs_cut": False, "pairs": [{"p": "p" * 9000}] * 2}]
     complete = {"status": "ok", "ics": {"total": 1, "pairs_cut": False, "items": rows}, "capacitors": {"total": 0, "pairs_cut": False, "items": []}}

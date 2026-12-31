@@ -386,7 +386,10 @@ def answer(tool: str, complete: dict, *, project: Path, detail: bool, view: dict
             return complete
     else:
         brief = view if view is not None else _view_of(complete, table)
-        if not _is_cut(brief) and output_detail.size(brief) <= BUDGET:
+        # a list the view shortened without a flag of its own (rule_dependent, not_applied) is as cut as one with it
+        shortened = any(isinstance(there := _get(brief, spec.path), list) and len(there) != len(_get(complete, spec.path) or [])
+                        for spec in table.lists)
+        if not shortened and not _is_cut(brief) and output_detail.size(brief) <= BUDGET:
             return brief
     full_lists = {**output_detail.keep_complete(complete, project), "how_to_see": _HOW}
     if detail:
