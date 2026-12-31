@@ -780,8 +780,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
-        list at most 50 items each (`truncated` says so); `detail=true`
-        lists all. Where several footprints share a reference (or have none),
+        hold every finding of a short result (see Length of the answer). Where several footprints share a reference (or have none),
         `which` tells the ones meant apart: `copy` (number among them in file
         order), `copies`, `uuid` and `at_page_mm`; each pair of footprints is
         a group of its own. `not_applied` names the conditioned or layer custom rules
@@ -878,7 +877,7 @@ def build(mcp: MCPServer) -> list[str]:
         routed or done. For a whole hierarchical project, `check_project` (schematic toolset) runs one
         ERC on the root sheet and groups the violations per sheet.
 
-        Grouping (issue 127): `violations` stays the flat list of every finding, unchanged. `groups` adds related
+        Grouping (issue 127): `violations` is the flat list of every finding (of a long answer: in its file). `groups` adds related
         findings together, each {rule, key, count, severity, type, types, sheets, violation_indexes, note}
         with violation_indexes pointing into `violations`; `grouping` gives status, the rules,
         grouped_count, ungrouped_count and ungrouped_indexes, and grouped_count + ungrouped_count always
@@ -970,8 +969,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Output: `collision_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `collisions`
-        list at most 50 items each (`truncated` says so); `detail=true`
-        lists all. Where several footprints share a reference (or have none),
+        hold every finding of a short result (see Length of the answer). Where several footprints share a reference (or have none),
         `which` tells the ones meant apart: `copy` (number among them in file
         order), `copies`, `uuid` and `at_page_mm`; each pair of footprints is
         a group of its own. `not_applied` names the conditioned or layer custom rules
@@ -1643,7 +1641,7 @@ def build(mcp: MCPServer) -> list[str]:
         rectangle of their copper (pad_boxes: bounding), which can read a smaller gap than the copper has. Row status incomplete: an odd
         chamfer or a curve whose outline is not known would decide (pad_outline_not_exact), or the copper of a pad is not measured and no
         other pin is near enough (pad_copper_not_measured, also in skipped).
-        Size: by default capacitors lists no items, only worst: the first 50 rows, worst first (listed_count, truncated),
+        Size: by default capacitors lists no items, only worst: the rows, worst first (of a long answer: see below),
         each with nearest but no pairs list (pairs_total counts them; pairs_cut says so); summary.counts_by_status counts every row.
         detail=true lists every row as items, paged by offset and limit (refused without detail), each with every pair. Statuses, summary and counts are the
         same either way (one board gave 205,240 characters for 32 rows with every pair).
@@ -1743,7 +1741,8 @@ def build(mcp: MCPServer) -> list[str]:
         pads: one row per piece of pad copper with holes in it: holes, free_vias, under_paste, mask_state per side (open,
         partly_open, covered, not_reached), smallest pitch, hole-to-pad-edge distance, gap from a covered hole to the next
         opening, barrel_copper_mm2, hole_volume_mm3 against solder_volume_mm3 (paste opening x stencil_mm x metal_fraction,
-        an estimate; the assumptions are in the result). detail=true lists every hole and every finding.
+        an estimate; the assumptions are in the result). Every hole and every finding is in the result with detail=true, or in the
+        file of a long answer.
         findings, by kind: open_hole_under_paste; open_hole_in_solder_opening (open, beside the paste);
         open_hole_in_bare_opening (pad without paste); covered_on_far_side_only (open on the solder side, closed on the other:
         a known cause of voids); hole_volume_exceeds_solder; hole_crosses_pad_edge; hole_beside_pad_in_opening;
@@ -2044,8 +2043,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Pad shapes come from the raw tokens, mask openings and exposed copper from the plots kicad-cli makes, so margins,
         tenting, graphics and text count as KiCad plots them. Zone fill is the stored fill: refill first.
-        Size: counts come first; rows and solder_notes hold the first 50, the lists in a row the first 20 (a _truncated field
-        says when some were cut); detail=true lists every one.
+        Size: counts come first; rows and solder_notes and the lists in a row are whole, in the result or in the file of a long answer.
         Status: findings (read counts_by_kind for unknown rows as well); incomplete (no finding, but a test point is unknown or
         a name in testpoints was refused); none_found (every test point checked is clear); nothing_checked (no test
         point). Not a verdict on the board and not verify_board.
@@ -2709,8 +2707,8 @@ def build(mcp: MCPServer) -> list[str]:
         ignore_nets drops nets, driver_refs adds parts, patterns {kind: [regex]} replaces the built-in name patterns of those
         kinds (case-insensitive, searched in the last name segment).
 
-        Result: summary, counts_by_kind, findings (at most 50, every one with detail=true; findings_count and findings_truncated
-        always): net, kind, basis, tracks, track_widths_mm, default_width_mm, zones, wider_sibling {net, width_mm, class},
+        Result: summary, counts_by_kind, findings (every one, in the result or in the file of a long answer; findings_count):
+        net, kind, basis, tracks, track_widths_mm, default_width_mm, zones, wider_sibling {net, width_mm, class},
         track_width_rules of the .kicad_dru that apply or may apply, assigned_undefined_classes, suggested_class (an existing
         class, or null: define one with propose_board_rules; it is a hint, not applied) and a diffable line.
         Status: findings, none_found, incomplete (no .kicad_pro of the board's own, an unreadable project, board or rules file, a

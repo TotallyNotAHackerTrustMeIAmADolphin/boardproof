@@ -1544,8 +1544,10 @@ reaches = [
 ]
 
 [read_only_tool_writes.sch_run_erc]
-reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder)."
+reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder). Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
 reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
     "sheet_tree.py | copy_as_kicad_reads | shutil.copyfile",
@@ -1672,12 +1674,14 @@ reaches = [
 ]
 
 [read_only_tool_writes.report_clearance_coverage]
-reason = "Issue 131: the load probe (dru.load_probe) copies the project into a scratch directory, writes the board's rules text plus two probe rules there through write_layer.save_bytes and runs one kicad-cli DRC on it; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_clearance_coverage.py::test_the_report_never_writes)."
+reason = "Issue 131: the load probe (dru.load_probe) copies the project into a scratch directory, writes the board's rules text plus two probe rules there through write_layer.save_bytes and runs one kicad-cli DRC on it; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_clearance_coverage.py::test_the_report_never_writes). Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
 reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "write_layer.py | _commit | os.replace",
-    "write_layer.py | save_bytes | open",
     "write_layer.py | reserve_temp | os.open",
+    "write_layer.py | save_bytes | open",
 ]
 
 [read_only_tool_writes.propose_dangling_copper_removal]
@@ -4396,3 +4400,52 @@ function = "_with_crlf"
 kind = "rewrite_bytes"
 code = """faults.rewrite_bytes(sheet, lambda data: data.replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n'))"""
 note = "Issue 857: a sheet with CRLF line ends, as KiCad writes it on Windows; only a byte-exact put-back leaves it unchanged on Linux."
+
+[read_only_tool_writes.pcb_check_placement]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.pcb_check_collisions]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.check_decoupling_placement]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.check_ground_copper_paths]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.find_cut_off_zone_areas]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.report_critical_nets]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
+
+[read_only_tool_writes.find_default_class_power_nets]
+reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
