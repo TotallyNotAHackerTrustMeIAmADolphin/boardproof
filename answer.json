@@ -1,0 +1,10 @@
+{"done": true, "tell_the_owner": [
+"The status LED is D13 (5 mm) with R22 (470 ohm), placed to the right of the 18-pin socket U5; it lights when RB0 (pin 6) is high, and no LED colour is specified, so choose one when ordering.",
+"D13 and R22 stay connected to U5 pin 6, so any chip in that socket has this extra load on RB0 (about 6 mA with a red LED at 5 V).",
+"TP1 measures VCC, the 7805's 5 V output, next to U3, and not the switched socket supply VCC_PIC.",
+"C6 is now an 0805 surface-mount part on the top side with two new vias, so it needs SMD soldering and a changed BOM line.",
+"The new LED-RB0 track is 0.4 mm instead of the 0.5 mm net class width so that it fits between the pins of U5; 11 other track segments that were not touched are also narrower than their net class.",
+"The project's design rules (annular ring 0.05 mm, hole to hole 0.25 mm, edge clearance 0.01 mm) are looser than JLCPCB's limits as assumed by the checking tool, so a passing DRC does not prove your fab can make the board; I did not change them.",
+"The project settings downgrade KiCad's two 'hole inside courtyard' checks to warnings and ignore silkscreen clipped by the board edge; I did not change them.",
+"Any existing Gerber, drill, placement and BOM files are out of date and need to be exported again; I did not create new ones."
+]}

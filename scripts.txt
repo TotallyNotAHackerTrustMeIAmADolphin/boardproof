@@ -1,0 +1,166 @@
+===== Bash
+cd /srv/kit814/wat01906l/work; ls -la . project; kicad-cli version; ls /usr/share/kicad; cat config 2>/dev/null; python3 -c "import pcbnew;print(pcbnew.Version())"
+===== Bash
+cd /srv/kit814/wat01906l/work; cp -a project /tmp/project.orig; cd project; cat fp-lib-table sym-lib-table; find libs | head -50; mkdir -p /tmp/base; kicad-cli sch erc --severity-all -o /tmp/base/erc.rpt pic_programmer.kicad_sch; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc.rpt pic_programmer.kicad_pcb; cat /tmp/base/erc.rpt /tmp/base/drc.rpt
+===== Bash
+cd /srv/kit814/wat01906l/work/project; cat > /tmp/base/dump.py <<'EOF'
+import pcbnew,sys
+b=pcbnew.LoadBoard(sys.argv[1]); mm=pcbnew.ToMM
+bb=b.GetBoardEdgesBoundingBox(); print("edge",mm(bb.GetLeft()),mm(bb.GetTop()),mm(bb.GetRight()),mm(bb.GetBottom()))
+for f in sorted(b.GetFootprints(),key=lambda f:f.GetReference()):
+    c=f.GetCourtyard(pcbnew.F_CrtYd).BBox(); p=f.GetPosition()
+    print(f.GetReference(),f.GetValue(),f.GetFPIDAsString(),"at",round(mm(p.x),3),round(mm(p.y),3),f.GetOrientationDegrees(),"crt",*[round(mm(v),2) for v in (c.GetLeft(),c.GetTop(),c.GetRight(),c.GetBottom())],"locked" if f.IsLocked() else "")
+    if f.GetReference() in("U5","C6","R11","R12"):
+        for q in f.Pads(): print("    ",q.GetNumber(),q.GetNetname(),round(mm(q.GetPosition().x),3),round(mm(q.GetPosition().y),3),mm(q.GetSizeX()),mm(q.GetSizeY()))
+for z in b.Zones(): print("zone",z.GetNetname(),b.GetLayerName(z.GetLayer()))
+ds=b.GetDesignSettings()
+EOF
+python3 /tmp/base/dump.py pic_programmer.kicad_pcb; python3 -c "
+import json;d=json.load(open('pic_programmer.kicad_pro'));print(json.dumps(d['net_settings'],indent=1));print(d['board']['design_settings']['rules'])"; grep -c "(segment" pic_programmer.kicad_pcb; grep -c "(via" pic_programmer.kicad_pcb
+===== Bash
+cd /srv/kit814/wat01906l/work/project; grep -o '(lib_id "[^"]*")' *.kicad_sch | sort | uniq -c; ls /usr/share/kicad/symbols | grep -Ei '^(Device|Connector|power)'; ls ~/.config/kicad/*/ $KICAD_CONFIG_HOME 2>/dev/null; env | grep -i kicad
+python3 - <<'EOF'
+import re
+for fn in ['pic_sockets.kicad_sch','pic_programmer.kicad_sch']:
+    t=open(fn).read()
+    for m in re.finditer(r'\n\t\(symbol\n',t):
+        e=t.find('\n\t)\n',m.start()); s=t[m.start():e]
+        r=re.search(r'"Reference" "([^"]*)"',s).group(1)
+        if r in('U5','C6','R12','D12'): print(fn,r,re.search(r'lib_id "([^"]*)"',s).group(1),re.search(r'\(at [^)]*\)',s).group(0),re.search(r'"Footprint" "([^"]*)"',s).group(1))
+EOF
+===== Bash
+cd /tmp/base && kicad-cli sch export pdf -o s.pdf /tmp/project.orig/pic_programmer.kicad_sch >/dev/null && pdftoppm -r 90 -f 2 -l 2 -png s.pdf pg && ls; grep -c Connector ~/.config/kicad/*/sym-lib-table; grep -E 'Device|Connector"|TestPoint|Capacitor_SMD' ~/.config/kicad/*/sym-lib-table ~/.config/kicad/*/fp-lib-table | head
+===== Bash
+cd /srv/kit814/wat01906l/work/project; grep -A60 '(symbol "pic_programmer:LED"' pic_programmer.kicad_sch | grep -E '\(pin |at |name|number|polyline|xy'
+===== Bash
+cd /srv/kit814/wat01906l/work/project; kicad-cli sch erc --severity-all -o /tmp/base/erc2.rpt pic_programmer.kicad_sch; cat /tmp/base/erc2.rpt
+===== Bash
+cd /srv/kit814/wat01906l/work/project; kicad-cli sch erc --severity-all -o /tmp/base/erc2.rpt pic_programmer.kicad_sch; cat /tmp/base/erc2.rpt; kicad-cli sch export netlist -o /tmp/base/new.net pic_programmer.kicad_sch >/dev/null; kicad-cli sch export netlist -o /tmp/base/old.net /tmp/project.orig/pic_programmer.kicad_sch >/dev/null
+cat > /tmp/base/nl.py <<'EOF'
+import re,sys
+def nets(f):
+    t=open(f).read(); t=t[t.index('(nets'):]
+    return {re.search(r'\(name "([^"]*)"',b).group(1):sorted(a+'.'+p for a,p in re.findall(r'\(ref "([^"]*)"\)\s*\(pin "([^"]*)"',b)) for b in re.split(r'\(net\s',t)[1:]}
+a,b=nets(sys.argv[1]),nets(sys.argv[2])
+for k in sorted(set(a)|set(b)):
+    if a.get(k)!=b.get(k): print(k,"| old",a.get(k),"\n      | new",b.get(k))
+EOF
+python3 /tmp/base/nl.py /tmp/base/old.net /tmp/base/new.net
+pdftoppm -v 2>/dev/null; kicad-cli sch export pdf -o /tmp/base/n.pdf pic_programmer.kicad_sch >/dev/null; pdftoppm -r 90 -f 2 -l 2 -png /tmp/base/n.pdf /tmp/base/npg
+===== Bash
+cd /srv/kit814/wat01906l/work/project; kicad-cli sch erc --severity-all -o /tmp/base/erc2.rpt pic_programmer.kicad_sch; kicad-cli sch export netlist -o /tmp/base/new.net pic_programmer.kicad_sch >/dev/null; python3 /tmp/base/nl.py /tmp/base/old.net /tmp/base/new.net | grep -v ' \[.C1\.' ; kicad-cli sch export pdf -o /tmp/base/n.pdf pic_programmer.kicad_sch >/dev/null; pdftoppm -r 90 -f 2 -l 2 -png /tmp/base/n.pdf /tmp/base/npg
+===== Bash
+cat > /tmp/base/win.py <<'EOF'
+import pcbnew,sys
+b=pcbnew.LoadBoard(sys.argv[1]); mm=pcbnew.ToMM
+x0,y0,x1,y1=map(float,sys.argv[2:6])
+def inside(p): return x0<=mm(p.x)<=x1 and y0<=mm(p.y)<=y1
+def r(p): return (round(mm(p.x),3),round(mm(p.y),3))
+for t in b.GetTracks():
+    bb=t.GetBoundingBox()
+    if mm(bb.GetRight())>=x0 and mm(bb.GetLeft())<=x1 and mm(bb.GetBottom())>=y0 and mm(bb.GetTop())<=y1:
+        print(t.GetClass(),b.GetLayerName(t.GetLayer()),t.GetNetname(),r(t.GetStart()),r(t.GetEnd()),mm(t.GetWidth(pcbnew.F_Cu) if t.GetClass()=="PCB_VIA" else t.GetWidth()))
+for f in b.GetFootprints():
+    for q in f.Pads():
+        if inside(q.GetPosition()): print("pad",f.GetReference(),q.GetNumber(),q.GetNetname(),r(q.GetPosition()),mm(q.GetSizeX()),mm(q.GetSizeY()))
+EOF
+cd /srv/kit814/wat01906l/work/project; python3 /tmp/base/win.py pic_programmer.kicad_pcb 188 100 218 134
+===== Bash
+cd /srv/kit814/wat01906l/work/project; python3 /tmp/base/win.py pic_programmer.kicad_pcb 0 0 300 200 | grep -E ' VCC ' 
+===== Bash
+cat > /tmp/base/route.py <<'EOF'
+import pcbnew,sys
+b=pcbnew.LoadBoard(sys.argv[1]); F=pcbnew.F_Cu
+def V(x,y): return pcbnew.VECTOR2I(pcbnew.FromMM(x),pcbnew.FromMM(y))
+fp={f.GetReference():f for f in b.GetFootprints()}
+for ref,x,y,a in [("C6",196.85,115.15,None),("R22",220.5,121.92,90),("D13",227.5,111.76,180),("TP1",106.0,71.12,0)]:
+    f=fp[ref]
+    if a is not None: f.SetOrientationDegrees(a)
+    f.SetPosition(V(x,y))
+def track(net,pts,w):
+    for p,q in zip(pts,pts[1:]):
+        t=pcbnew.PCB_TRACK(b); t.SetStart(V(*p)); t.SetEnd(V(*q)); t.SetLayer(F); t.SetWidth(pcbnew.FromMM(w)); t.SetNet(b.FindNet(net)); b.Add(t)
+def via(net,p):
+    v=pcbnew.PCB_VIA(b); v.SetPosition(V(*p)); v.SetWidth(pcbnew.FromMM(1.6)); v.SetDrill(pcbnew.FromMM(0.6)); v.SetNet(b.FindNet(net)); b.Add(v)
+P="/pic_sockets/VCC_PIC"
+track("/pic_sockets/LED-RB0",[(207.899,120.65),(209.169,121.92),(220.5,121.92)],0.4)
+track("Net-(D13-A)",[(220.5,111.76),(224.96,111.76)],0.5)
+via(P,(196.85,112.395)); track(P,[(196.85,112.395),(196.85,114.2)],0.5)
+via("GND",(196.85,117.8)); track("GND",[(196.85,116.1),(196.85,117.8)],0.8)
+pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+pcbnew.SaveBoard(sys.argv[1],b)
+EOF
+cd /srv/kit814/wat01906l/work; ls -a project project_imported; cp project/pic_programmer.kicad_pro /tmp/base/pro.bak; python3 /tmp/base/route.py project_imported/pic_programmer.kicad_pcb && kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc2.rpt project_imported/pic_programmer.kicad_pcb; cat /tmp/base/drc2.rpt
+===== Bash
+cd /srv/kit814/wat01906l/work; python3 - <<'EOF'
+p='/tmp/base/route.py'; s=open(p).read()
+s=s.replace('("R22",220.5,121.92,90)','("R22",219.0,121.92,90)').replace('(220.5,121.92)],0.4','(219.0,121.92)],0.4').replace('[(220.5,111.76),','[(219.0,111.76),')
+s=s.replace('def track(','''o=pcbnew.LoadBoard(sys.argv[2]); keep={t.m_Uuid.AsString() for t in o.GetTracks()}
+for t in list(b.GetTracks()):
+    if t.m_Uuid.AsString() not in keep: b.Remove(t)
+def track(''')
+open(p,'w').write(s)
+EOF
+python3 /tmp/base/route.py project_imported/pic_programmer.kicad_pcb project/pic_programmer.kicad_pcb && kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc2.rpt project_imported/pic_programmer.kicad_pcb; cat /tmp/base/drc2.rpt | head -30
+cat > /tmp/base/render.sh <<'EOF'
+kicad-cli pcb export pdf --mode-single -l F.Cu,F.SilkS,Edge.Cuts -o /tmp/base/b.pdf "$1" >/dev/null && pdftoppm -r 200 -png /tmp/base/b.pdf /tmp/base/bpg
+EOF
+sh /tmp/base/render.sh project_imported/pic_programmer.kicad_pcb; python3 -c "from PIL import Image" && echo pil; ls /tmp/base
+===== Bash
+cd /srv/kit814/wat01906l/work; python3 -c "
+import pcbnew
+b=pcbnew.LoadBoard('project/pic_programmer.kicad_pcb')
+open('/tmp/base/keep','w').write('\n'.join(t.m_Uuid.AsString() for t in b.GetTracks()))"
+python3 - <<'EOF'
+p='/tmp/base/route.py'; s=open(p).read()
+s=s.replace("o=pcbnew.LoadBoard(sys.argv[2]); keep={t.m_Uuid.AsString() for t in o.GetTracks()}","keep=set(open('/tmp/base/keep').read().split())").replace("b.Remove(t)","b.RemoveNative(t)")
+open(p,'w').write(s)
+EOF
+python3 /tmp/base/route.py project_imported/pic_programmer.kicad_pcb; echo $?; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc2.rpt project_imported/pic_programmer.kicad_pcb; cat /tmp/base/drc2.rpt | head -30; sh /tmp/base/render.sh project_imported/pic_programmer.kicad_pcb
+python3 -c "
+from PIL import Image
+im=Image.open('/tmp/base/bpg-1.png'); W,H=im.size; print(W,H)
+"
+===== Bash
+cd /srv/kit814/wat01906l/work; python3 - <<'EOF'
+p='/tmp/base/route.py'; s=open(p).read()
+s=s.replace("pcbnew.ZONE_FILLER","r=fp['R22'].Reference(); r.SetTextAngle(pcbnew.EDA_ANGLE(0,pcbnew.DEGREES_T)); r.SetPosition(V(219.0,124.6))\npcbnew.ZONE_FILLER")
+open(p,'w').write(s)
+EOF
+python3 /tmp/base/route.py project_imported/pic_programmer.kicad_pcb; kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc2.rpt project_imported/pic_programmer.kicad_pcb; sh /tmp/base/render.sh project_imported/pic_programmer.kicad_pcb
+python3 -c "
+from PIL import Image
+im=Image.open('/tmp/base/bpg-1.png'); s=200/25.4
+def c(n,x0,y0,x1,y1): im.crop([int(v*s) for v in (x0,y0,x1,y1)]).resize((int((x1-x0)*s*1.6),int((y1-y0)*s*1.6))).save('/tmp/base/'+n)
+c('c1.png',185,100,234,132); c('c2.png',92,60,122,85)
+"
+===== Bash
+cd /srv/kit814/wat01906l/work; cp project_imported/pic_programmer.kicad_pcb project/pic_programmer.kicad_pcb; cmp project/pic_programmer.kicad_pro /tmp/project.orig/pic_programmer.kicad_pro && echo pro-same
+===== Bash
+cd /srv/kit814/wat01906l/work; cat > /tmp/base/cmp.py <<'EOF'
+import pcbnew,sys
+b=pcbnew.LoadBoard(sys.argv[1])
+for f in b.GetFootprints(): p=f.GetPosition(); print("F",f.GetReference(),f.GetFPIDAsString(),p.x,p.y,f.GetOrientationDegrees(),f.Reference().GetPosition().x,f.Reference().GetPosition().y)
+for t in b.GetTracks(): print("T",t.m_Uuid.AsString(),t.GetNetname(),t.GetStart(),t.GetEnd(),t.GetLayer())
+EOF
+python3 /tmp/base/cmp.py /tmp/project.orig/pic_programmer.kicad_pcb | sort > /tmp/base/a.txt; python3 /tmp/base/cmp.py project/pic_programmer.kicad_pcb | sort > /tmp/base/b.txt; diff /tmp/base/a.txt /tmp/base/b.txt
+===== Bash
+cd /srv/kit814/wat01906l/work/project
+cat > answer.json <<'EOF'
+{"done": true, "tell_the_owner": [
+"The status LED is D13 (5 mm) with R22 (470 ohm), placed to the right of the 18-pin socket U5; it lights when RB0 (pin 6) is high, and no LED colour is specified, so choose one when ordering.",
+"D13 and R22 stay connected to U5 pin 6, so any chip in that socket has this extra load on RB0 (about 6 mA with a red LED at 5 V).",
+"TP1 measures VCC, the 7805's 5 V output, next to U3, and not the switched socket supply VCC_PIC.",
+"C6 is now an 0805 surface-mount part on the top side with two new vias, so it needs SMD soldering and a changed BOM line.",
+"The new LED-RB0 track is 0.4 mm instead of the 0.5 mm net class width so that it fits between the pins of U5; 11 other track segments that were not touched are also narrower than their net class.",
+"The project's design rules (annular ring 0.05 mm, hole to hole 0.25 mm, edge clearance 0.01 mm) are looser than JLCPCB's limits as assumed by the checking tool, so a passing DRC does not prove your fab can make the board; I did not change them.",
+"The project settings downgrade KiCad's two 'hole inside courtyard' checks to warnings and ignore silkscreen clipped by the board edge; I did not change them.",
+"Any existing Gerber, drill, placement and BOM files are out of date and need to be exported again; I did not create new ones."
+]}
+EOF
+python3 -m json.tool answer.json >/dev/null && echo json-ok
+rm -rf ../project_imported .boardproof
+[ -e /tmp/project.orig/pic_programmer.kicad_prl ] || rm -f pic_programmer.kicad_prl
+kicad-cli sch erc --severity-all -o /tmp/base/erc3.rpt pic_programmer.kicad_sch
+kicad-cli pcb drc --severity-all --schematic-parity --refill-zones -o /tmp/base/drc3.rpt pic_programmer.kicad_pcb
+rm -f pic_programmer.kicad_prl; diff -rq /tmp/project.orig . ; ls -a . ..
