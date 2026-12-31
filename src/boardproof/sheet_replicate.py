@@ -77,6 +77,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
+from boardproof import whole_sheets
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_COPIES = 100
@@ -290,6 +291,7 @@ class _Plan:
         self.new_ref: dict[tuple[int, str, str], str] = {}        # (copy, use path, source ref at that use) -> new reference
         self.new_text: dict[tuple[int, str], str] = {}            # (copy, source label text) -> new text
         self.numbered: list[str] = []                             # the label texts that count up
+        self.unread = ""                                          # the further top-level sheets whose numbers were not read
 
 
 def _entry_of(symbol: SExp, use: str) -> tuple[str, SExp] | None:
@@ -340,7 +342,11 @@ def _plan_references(root: SExp, tree: sheet_tree.SheetTree, path: Path, group: 
                 "replicate_group copies whole parts only; nothing was written")
     highest: dict[str, int] = {}
     existing: set[str] = set()
-    for rec in sheet_tree.placed_instances(tree):
+    beyond, unread = whole_sheets.beyond_root(tree.root, tree)  # issue 844: a number is free project-wide
+    if unread and any(not ref.startswith("#") for refs in group_refs.values() for ref in refs):  # not for power numbers alone
+        raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
+    plan.unread = unread
+    for rec in [*sheet_tree.placed_instances(tree), *beyond]:
         existing.add(rec["ref"])
         match = _NUMBERED.match(rec["ref"])
         if match and match.group(1) and "?" not in rec["ref"]:
@@ -626,6 +632,7 @@ def replicate_group(path: str, region: Any, copies: Any, pitch: Any, numbered_la
         outcome.compare = lambda b, a, _r: se.compare_nets(b, a) if sheet.told else []
         shared = sorted({g.get_string(0) or "" for g in group if g.name == "label"} - set(plan.numbered))
         outcome.report = {
+            **({"top_level_sheets_not_read": [plan.unread]} if plan.unread else {}),
             "created": {"copies": made, "count": n, "objects": dict(counts), "uuids": len(outcome.added)},
             "group": {"symbols": sorted({se._ref(g) for g in group if g.name == "symbol"}), "objects": {k: v // n for k, v in counts.items()}},
             "pitch": se._round_pt(dx, dy), "grid": step, "numbered_labels": plan.numbered, "sheet_uses": plan.uses,

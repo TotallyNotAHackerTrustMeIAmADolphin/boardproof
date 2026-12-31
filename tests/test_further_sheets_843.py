@@ -161,9 +161,9 @@ def test_a_root_listed_twice_is_no_whole_project_for_kicad_cli(root):
 def test_floating_connections_name_no_part_of_a_sheet_kicad_does_not_load(mcp, root):
     """A list that does not name the root: KiCad reads the root alone."""
     top = root.parent / "top2.kicad_sch"
+    _list(root, "top2.kicad_sch")  # first: a sheet the list still names beside the root is not written alone (issue 844)
     assert call(mcp, "set_symbol_flags", {"sch_path": str(top), "standalone": True, "allow_connectivity_change": True,
                                           "items": [{"reference": "R900", "on_board": False}]})["ok"]
-    _list(root, "top2.kicad_sch")
     answer = call(mcp, "find_floating_connections", {"sch_path": str(root)})
     assert "R900" not in json.dumps(answer.get("parts_not_in_netlist", [])), answer
     assert answer["status"] == "incomplete" and "top2.kicad_sch" in json.dumps(answer["incomplete"]), answer

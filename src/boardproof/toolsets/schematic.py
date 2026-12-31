@@ -1154,6 +1154,12 @@ def _highest_power_numbers(path: Path) -> dict[str, int]:
         raise _ReferenceScanUnreadable(f"the sheet tree of {path.name} does not read whole: {'; '.join(own_unreadable)}")
     else:
         files = [path]
+    if chosen := (parents or own):  # issue 844: the numbers of the further top-level sheets are taken too
+        from boardproof import whole_sheets
+
+        # one that is not read stops nothing: a power or flag number is in no parts list and on no board, and the answer
+        # names the sheets that were not read (issues 831, 832)
+        files = list(whole_sheets.read_project(chosen[0][1]).tree.files)
     highest = {"#PWR": 0, "#FLG": 0}
     for file in files:
         try:
@@ -1550,10 +1556,32 @@ def _duplicate_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
             clash.append(f"{key[0]} unit {key[1]}")
         held.add(key)
     if not clash:
-        return None
+        return _further_reference_refusal(path, specs)
     return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
         "duplicate_reference", f"{', '.join(clash)} already on the sheet or earlier in this call: a second symbol with the same reference and unit would be a "
         "duplicate reference; use another reference, or the next unit of the part; nothing was written"))
+
+
+def _further_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
+    """Refuse a spec whose annotated reference a further top-level sheet of the sheet's project holds (issue 844)."""
+    from boardproof import sheet_authoring, sheet_tree, whole_sheets
+
+    try:
+        root = sheet_authoring._find_root(path, None)  # noqa: SLF001
+        beyond, unread = whole_sheets.beyond_root(root)
+        # a sheet the root does not reach is no part of it yet: add_sheet_symbols asks when it is attached
+        if not (beyond or unread) or path.resolve() not in {f.resolve() for f in sheet_tree.walk(root).files}:
+            return None
+    except Exception:  # noqa: BLE001 - no project is found for the sheet, so there are no further sheets to ask
+        return None
+    if unread and any(not s["ref"].startswith("#") and not s["ref"].endswith("?") for s in specs):  # a part with its own reference
+        return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+            "sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written"))
+    held = {r["ref"] for r in beyond}
+    if not (clash := sorted({s["ref"] for s in specs if not s["ref"].endswith("?") and s["ref"] in held})):
+        return None
+    return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+        "duplicate_reference", f"{', '.join(clash)} already held below a further top-level sheet of the project; use another reference; nothing was written"))
 
 
 def _duplicate_references(path: Path, among: set[str]) -> list[str]:
@@ -4830,7 +4858,8 @@ def build(mcp: MCPServer) -> list[str]:
         file, a project more than 12 levels up, a sheet no sheet symbol uses yet) the call is refused with
         root_not_found and writes nothing; a root_sch whose tree does not reach the sheet is refused
         with parent_not_in_tree. With root_sch, a sheet of a further top-level sheet the project file names is reached too;
-        a further sheet that cannot be read then refuses the call (sheet_tree_incomplete). standalone true (not with root_sch) is the explicit way out: the sheet
+        a further sheet that cannot be read then refuses the call (sheet_tree_incomplete). A part of a sheet that a further
+        top-level sheet uses too has more than one reference: its entry names them all under references. standalone true (not with root_sch) is the explicit way out: the sheet
         is then edited without looking for units on other sheets, and the result says so (part_checked_standalone
         true and a note); it changes nothing when one project holds the sheet. What it costs: KiCad may keep
         reading the copy of the other unit, so the netlist may not follow the edit, and the call is then refused
