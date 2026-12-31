@@ -132,7 +132,6 @@ REQUIRED_PACKAGES: tuple[tuple[str, str], ...] = (
     ("shapely", "shapely"),
     ("Pillow", "PIL"),
 )
-INSTALL_DEPS_HINT = "pip install numpy scipy shapely Pillow  (into the interpreter named by KICAD_ROUTING_TOOLS_PYTHON)"
 INSTALL_BINARY_HINT = (
     "cd <KiCadRoutingTools checkout> && python build_router.py  "
     "(downloads the prebuilt grid_router binary for this platform/Python; no Rust toolchain needed)"
@@ -192,15 +191,6 @@ _NARROWED_KIND_TO_CANONICAL: dict[str, str] = {
     "via_diameter": "via_diameter_mm",
     "via_drill": "via_drill_mm",
     "annular": "via_annular_ring_mm",
-}
-_OVERRIDE_KEY_TO_CANONICAL: dict[str, str] = {
-    "clearance": "clearance_mm",
-    "track_width": "track_width_mm",
-    "via_diameter": "via_diameter_mm",
-    "via_drill": "via_drill_mm",
-    "hole_to_hole": "hole_to_hole_mm",
-    "annular": "via_annular_ring_mm",
-    "board_edge": "edge_clearance_mm",
 }
 
 

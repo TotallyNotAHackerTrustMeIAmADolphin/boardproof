@@ -36,7 +36,6 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = ROOT / "scripts" / "ruff-baseline.json"
 PYPROJECT = ROOT / "pyproject.toml"
 
 Key = tuple[str, str]

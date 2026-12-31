@@ -50,7 +50,6 @@ _LOWER_LOOSENS = frozenset({
 })
 # min_groove_width changes the measured creepage and its direction is not measured (read from KiCad 10.0.7
 # source only): any change is unproven.
-_DIRECTION_UNKNOWN = frozenset({"min_groove_width"})
 _NOT_CLEARANCE = frozenset({
     "allow_blind_buried_vias", "allow_microvias", "max_error", "min_connection", "min_microvia_diameter",
     "min_microvia_drill", "min_resolved_spokes", "min_text_height", "min_text_thickness",
@@ -125,7 +124,7 @@ def _constraints(before: dict, after: dict) -> list[dict]:
             continue
         if key in _LOWER_LOOSENS:
             out += _numeric("board_minimum", "board", key, old, new)
-        else:  # unknown keys and _DIRECTION_UNKNOWN
+        else:  # unknown keys and min_groove_width
             out.append(_entry("board_minimum", "board", key, old, new, False))
     return out
 

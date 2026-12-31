@@ -131,7 +131,6 @@ COMMIT_MSG = Path("scripts/git-hooks/commit-msg")  # the identity guard (publish
 # enforces the timeout on the wall clock. Update the basis from the slowest logged run when the
 # suite grows; the timeout follows at about 3x (fork P10).
 SUITE_MEASURED_S = 2545
-SUITE_MEASURED_WHEN = "374c526 on 2026-10-21, several gates in parallel, only other gates known to be running"
 # The default location of the router checkout (issue 64) and the command that restores it.
 KRT_DEFAULT_DIR = Path(".tools") / "KiCadRoutingTools"
 KRT_SETUP_HINT = "restore it with: python scripts/setup_krt.py (clones the pinned checkout into .tools/KiCadRoutingTools and verifies the router binary)"

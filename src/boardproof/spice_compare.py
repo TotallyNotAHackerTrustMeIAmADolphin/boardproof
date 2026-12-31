@@ -36,7 +36,6 @@ _NODE_COUNT = {
 # Elements whose SPICE pin order is the schematic's pin order 1, 2 for the standard passive symbols.
 _POSITIONAL_DEFAULT = {"R", "C", "L"}
 _GROUND = "0"
-_NOT_READ_NOTE = {"Q": "a fourth (substrate) node is not read"}
 
 NOT_COMPARED = (
     "device models and .model/.subckt definitions (only the connections of the instances are compared)",

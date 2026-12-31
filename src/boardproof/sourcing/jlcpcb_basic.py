@@ -101,7 +101,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -118,12 +118,6 @@ TIER_EXTENDED = "extended"
 #: exempt unconditionally; Preferred is exempt "for Economic PCB assembly"
 #: per JLCPCB's FAQ -- see `setup_fee_exempt_economic` vs `jlcpcb_basic`.
 NO_SETUP_FEE_TIERS = frozenset({TIER_BASIC, TIER_PREFERRED})
-
-#: Preference order for cost-based tie-breaking. Lower is better. An unknown
-#: tier sorts *between* the fee-exempt tiers and confirmed Extended: we have
-#: no evidence it is cheap, but also no evidence it is not, so it must never
-#: rank above a part we have positively confirmed is fee-exempt.
-_TIER_RANK = {TIER_BASIC: 0, TIER_PREFERRED: 1, None: 2, TIER_EXTENDED: 3}
 
 _CLASS_PROPERTY_TO_TIER = {
     "basic component": TIER_BASIC,
@@ -480,16 +474,6 @@ def annotate_part_results(
             "their tier is left null (unknown), not False."
         )
     return annotated, report
-
-
-def tier_rank(tier: str | None) -> int:
-    """Cost-preference rank for a tier. Lower is better; unknown sorts between
-    the fee-exempt tiers and confirmed Extended.
-
-    This is a **tiebreaker only** -- see `toolsets.sourcing.is_match_ambiguous`
-    for where it is (and is not) allowed to influence a selection.
-    """
-    return _TIER_RANK.get(tier, _TIER_RANK[None])
 
 
 # --- local library assets --------------------------------------------------
@@ -1032,7 +1016,3 @@ def refresh_index(library_root: str | Path | None = None, *, commit: str | None 
     if built.get("status") != "ok":
         return built
     return write_index(built)
-
-
-def iter_tiers() -> Iterable[str]:
-    return (TIER_BASIC, TIER_PREFERRED, TIER_EXTENDED)

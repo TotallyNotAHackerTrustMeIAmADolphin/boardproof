@@ -99,7 +99,6 @@ _POSITION_TOLERANCE_MM = 0.05
 # connected is never accepted: with a pad already found isolated the result is a rejection,
 # otherwise it is incomplete.
 MAX_CONNECTIVITY_RUNS = 40
-_ANCHOR_VIA = "(size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\")"
 
 _PENDING: dict[str, dict[str, Any]] = {}
 _PENDING_TTL_SECONDS = 60 * 60
@@ -907,11 +906,6 @@ def _fill_findings(
 
 
 # --- connectivity: decided by kicad-cli on the refilled board ------------------------
-
-
-def _net_spec(name: str, table: dict[int, str]) -> str:
-    reverse = {v: k for k, v in table.items()}
-    return f"(net {reverse[name]})" if name in reverse else f'(net "{name}")'
 
 
 def _pad_net_spec(name: str, table: dict[int, str]) -> str:

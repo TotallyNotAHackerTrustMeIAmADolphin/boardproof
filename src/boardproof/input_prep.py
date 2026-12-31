@@ -55,11 +55,6 @@ for _name in ("_directory_size", "_MAX_COPY_BYTES"):  # private gate helpers reu
         )
 
 
-def silk_layer_for(copper_layer: str) -> str | None:
-    """The silkscreen layer a copper-layer text moves to, or None when it is not handled."""
-    return _SILK_FOR.get(copper_layer)
-
-
 def _is_copper(layer: str) -> bool:
     return layer.endswith(".Cu")
 
@@ -146,11 +141,6 @@ def _parse(pcb_path: str | Path) -> Any:
 def copper_texts(pcb_path: str | Path) -> list[dict]:
     """Every board-level ``gr_text`` on F.Cu / B.Cu that would be moved, from the raw S-expression."""
     return _scan(_parse(pcb_path))[0]
-
-
-def unhandled_copper_items(pcb_path: str | Path) -> list[dict]:
-    """Copper-layer text items this module will not move (inner layers, text boxes)."""
-    return _scan(_parse(pcb_path))[1]
 
 
 def check_router_text_moves(pcb_path: str | Path) -> dict:

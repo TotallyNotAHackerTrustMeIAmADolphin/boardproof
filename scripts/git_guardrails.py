@@ -152,7 +152,6 @@ _START_PROCESS_PARAMS = (
     "nonewwindow", "passthru", "redirectstandarderror", "redirectstandardinput",
     "redirectstandardoutput", "verb", "windowstyle", "wait", "usenewenvironment", "environment",
 )
-_REMOVERS = {"rm", "del", "erase", "remove-item", "ri", "rmdir", "unlink", "mv", "move", "move-item"}
 _ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=.*", re.S)
 _SIMPLE_REF = re.compile(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*(?::[A-Za-z_]\w*)?)")
 _ZERO_OID = re.compile(r"0{40}(?:0{24})?")
