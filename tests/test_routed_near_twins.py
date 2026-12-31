@@ -12,7 +12,7 @@ import pytest
 
 from boardproof import write_layer
 from boardproof.toolsets import routing
-from tests._self_check_helpers import corrupt_writes, sexp_edit, top_nodes
+from tests._self_check_helpers import corrupt_writes, sexp_edit
 
 BOARD = "ecc83-pp.kicad_pcb"
 

@@ -98,7 +98,7 @@ def _zones(*zones: str) -> object:
 
 
 def _tear(width: float, *, uid: str = "", kind: str = "padvia") -> str:
-    return (f'(zone (net "GND") (layer "F.Cu")' + (f' (uuid "{uid}")' if uid else "") + f" (attr (teardrop (type {kind})))"
+    return ('(zone (net "GND") (layer "F.Cu")' + (f' (uuid "{uid}")' if uid else "") + f" (attr (teardrop (type {kind})))"
             f" (polygon (pts (xy 0 0) (xy {width} 0) (xy {width} 1)))"
             f' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy {width} 0) (xy {width} 1) (xy 0 1))))')
 

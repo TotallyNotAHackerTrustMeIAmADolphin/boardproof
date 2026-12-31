@@ -21,7 +21,7 @@ def test_import_ses_with_an_unreadable_net_is_a_specctra_error(monkeypatch, tmp_
     shutil.copy(KICAD10, snap)
     monkeypatch.setattr(routing, "run_kicad_specctra", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(routing, "_board_digest", lambda _p: "x")
-    monkeypatch.setattr(routing.krt_backend, "route_delta", lambda *_a: {"trace_specs": [], "via_specs": []})
+    monkeypatch.setattr(routing.krt_backend, "route_delta", lambda *_a, **_k: {"trace_specs": [], "via_specs": []})
 
     def boom(*_a):
         raise raw_geometry.RawGeometryError("net node of an unknown form")

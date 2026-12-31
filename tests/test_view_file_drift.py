@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 import boardproof
-from boardproof import apply_revision, checkpoint, kicad_cli, library_removal, pad_stitching_vias, track_merge
+from boardproof import apply_revision, checkpoint, kicad_cli, library_removal, pad_stitching_vias, track_merge, write_layer
 from tests import test_library_removal, test_pad_stitching_vias, test_rename_project
+from tests._kicad_faults import drift
 
 _template = test_rename_project._template
 root = test_rename_project.root
@@ -21,7 +22,10 @@ canned = test_rename_project.canned
 
 def _change_view(pcb: Path) -> None:
     view = pcb.with_suffix(".kicad_prl")
-    view.write_bytes(view.read_bytes() + b"\n" if view.exists() else b"{}\n")
+    if view.exists():
+        drift(view)
+    else:
+        write_layer.save_project({}, view)
 
 
 def test_a_check_between_propose_and_confirm_does_not_end_the_proposal(kicad_demo, tmp_path: Path) -> None:
@@ -74,7 +78,7 @@ def test_a_view_file_that_appears_is_named_by_the_rename_too(root, tools, canned
 
 def test_the_rename_still_gives_its_own_reason_for_a_real_change(root, tools, canned) -> None:
     proposal = test_rename_project._propose(tools, root)
-    root.with_suffix(".kicad_dru").write_bytes(b"(version 1)\n")
+    drift(root.with_suffix(".kicad_dru"))
     _change_view(root)
     done = tools["confirm_rename_project"](str(root.parent), proposal["revision_token"])
     assert not done["ok"] and "a file of the project changed" in done["reason"] and ".kicad_prl" not in done["reason"], done
@@ -93,7 +97,7 @@ def test_a_view_file_that_appears_does_not_end_a_library_removal(tmp_path: Path)
 def test_a_view_file_that_starts_to_name_an_entry_still_ends_a_library_removal(tmp_path: Path) -> None:
     pcb = test_library_removal.project(tmp_path)
     found = test_library_removal.propose(pcb, tmp_path)
-    pcb.with_suffix(".kicad_prl").write_text('{"last": "project_parts:OLD"}\n', encoding="ascii")
+    write_layer.save_project({"last": "project_parts:OLD"}, pcb.with_suffix(".kicad_prl"))
     done = library_removal.confirm_library_removal(pcb, found["revision_token"])
     assert done["status"] == "error", done
     assert not (tmp_path / "out").exists()
@@ -123,5 +127,5 @@ def test_a_real_change_is_drift_whatever_the_view_file_does(tmp_path: Path, name
         checkpoint.mark_read(pcb)
         token = pending.issue(pcb, {})
     _change_view(pcb)
-    changed.write_bytes(changed.read_bytes() + b"\n")
+    drift(changed)
     assert pending.claim(token, pcb, drift_reason="drift") == (None, {"status": "error", "reason": "drift"})
