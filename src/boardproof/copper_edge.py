@@ -17,6 +17,8 @@ read, or an outline that encloses no area, makes the result ``incomplete``, neve
 
 from __future__ import annotations
 
+import json
+
 from dataclasses import replace
 from functools import reduce
 from pathlib import Path
@@ -164,9 +166,13 @@ def _unmeasured_copper(root: Any) -> list[str]:
     found = []
     for holder in [root, *raw_geometry._children(root, "footprint")]:
         for node in holder.children:
-            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension")):
+            if node.is_atom or not (node.name.startswith(("gr_", "fp_")) or node.name in ("property", "dimension", "barcode", "table")):
                 continue
-            layers = [v for name in ("layer", "layers") if (c := raw_geometry.child(node, name)) is not None for v in c.values]
+            holders, layers = [node], []
+            while holders:  # a table names its layer in its cells
+                part = holders.pop()
+                holders += [c for c in part.children if not c.is_atom] if node.name == "table" else []
+                layers += [v for name in ("layer", "layers") if (c := raw_geometry.child(part, name)) is not None for v in c.values]
             hidden = (h := raw_geometry.child(node, "hide")) is not None and h.values[:1] != ["no"]
             if not hidden and any(str(v).endswith(".Cu") for v in layers):
                 found.append(node.name)
@@ -199,6 +205,26 @@ def split_items(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     sure = one_per_item([r for r in rows if r["exact"]])
     named = {r["physical"] for r in sure}
     return sure, one_per_item([r for r in rows if r["physical"] not in named])
+
+
+CURVE_ERROR_MM = 0.005  # KiCad's default error for curves (the project's ``max_error``)
+
+
+def curve_error(pcb_path: str | Path) -> float:
+    """The error KiCad allows itself in curves of this board: the project's ``max_error`` where it is read, never more than
+    KiCad's default. A board can only make the limit stricter: a track or a pad has no curve to approximate."""
+    try:
+        data = json.loads(Path(pcb_path).with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        value = data["board"]["design_settings"]["rules"]["max_error"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return CURVE_ERROR_MM
+    return min(float(value), CURVE_ERROR_MM) if type(value) in (int, float) and value > 0 else CURVE_ERROR_MM
+
+
+def within_curve_error(found_mm: float, limit_mm: float, error_mm: float) -> bool:
+    """Whether ``found_mm`` falls short of ``limit_mm`` by no more than ``error_mm`` (issue 847). Copper on or past the
+    outline, at 0, never does."""
+    return found_mm > 0 and round(limit_mm - found_mm, 6) <= error_mm
 
 
 def find_copper_near_edge(pcb_path: str | Path, limit_mm: float, *, root: Any = None) -> dict:

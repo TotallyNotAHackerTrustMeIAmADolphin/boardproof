@@ -22,12 +22,13 @@ from tests.test_silk_overlap import _board, _uid
 
 
 def _text(section: dict) -> str:
-    assert section["count"] == len(section["entries"]) and section["note"] == owner_report.NOTE
-    return "\n".join(section["entries"])
+    assert section["count"] == len(owner_report.every_entry(section))
+    assert section["note"] in (owner_report.NOTE, owner_report.PRE_ORDER_NOTE)
+    return "\n".join(owner_report.every_entry(section))
 
 
 def _one(section: dict, *words: str) -> str:
-    found = [e for e in section["entries"] if all(w in e for w in words)]
+    found = [e for e in owner_report.every_entry(section) if all(w in e for w in words)]
     assert len(found) == 1, f"{words}: {_text(section)}"
     return found[0]
 
@@ -202,11 +203,17 @@ def test_the_pre_order_check_says_the_list_once_and_adds_what_it_alone_checks(tm
     said = result["tell_the_owner"]
     _one(said, "switched off in the project settings", "clearance")
     _one(said, "narrower than their net class")
-    _one(said, "Parts list", "part number means")
+    _one(said, "Parts list", "neither an LCSC number")
     _one(said, "Order files compared with the board could not be completed")
     _one(said, "Decoupling capacitors", "no IC on the board")
     assert "did not run the schematic check" not in _text(said)
     assert json.dumps(result).count('"tell_the_owner"') == 1
+    # issue 847: the three lists, and what only stands against an order in the first
+    stands, small, unknown = ("\n".join(said[key]) for key in ("entries", "small_or_to_judge", "not_known"))
+    assert "switched off in the project settings" in small and "narrower than their net class" in small
+    assert "copper check clearance is set to ignore" in stands and "neither an LCSC number" in stands
+    assert "no IC on the board" in unknown and "the design rules were not recorded" in unknown
+    assert "Order files compared with the board could not be completed" in unknown
 
 
 def test_a_board_without_findings_has_no_finding_sentence_and_still_says_what_did_not_run(tmp_path: Path) -> None:

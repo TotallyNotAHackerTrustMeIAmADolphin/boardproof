@@ -2406,7 +2406,8 @@ def _verify_board(
         incomplete_reasons.append(owner_report.Said(
             "rules not pinned: a PASS cannot be certified against unpinned rules; "
             "call pin_rule_baseline before the work and pass its result as baseline "
-            "(or its baseline_path)", owner="the design rules were not recorded before the work, so no PASS can be given"))
+            "(or its baseline_path)", owner="the design rules were not recorded before the work, so no PASS can be given",
+            kind=owner_report.UNPINNED))
     else:
         try:
             # A baseline without one of the PROJECT_SECTIONS is older than that key: _rules_text judges it.

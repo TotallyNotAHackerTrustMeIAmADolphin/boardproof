@@ -7,6 +7,8 @@ together replace a check, at the function the tool calls.
 
 from __future__ import annotations
 
+import ast
+
 import hashlib
 import json
 import shutil
@@ -995,33 +997,62 @@ def _it(state: str, *reasons: str) -> dict:
 _GIVEN = poc.Said("no folder", kind="not_given")
 _NOTHING = "nothing found against it (no yes: see not_checked)"
 _SEE = "(no yes: see not_checked)"
+_UNPINNED = poc.Said("rules not pinned", kind="unpinned")
+_HEADER = poc.Said("verify_board verdict INCOMPLETE", kind="header")
+_NOPASS = "no verify_board PASS (INCOMPLETE)"
 
 
-@pytest.mark.parametrize(("verdict", "items", "said"), [
-    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING),
-    ("INCOMPLETE", {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (INCOMPLETE)"),
-    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none)"),
-    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: open: board_gate"),
-    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: open: a, b, c"),
-    ("PASS", {"a": _it("incomplete")}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", poc.Said("x", kind="judge"), "it also raised")}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", _GIVEN, "it also raised")}, "not yet: open: a"),
-    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: open: a"),
-    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", "z")}, f"no blocker found; judge the warnings of: w; not looked at: a {_SEE}"),
-    ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), "other")},
-     f"nothing found against ordering the bare board; for assembly, change needed: bom_fields {_SEE}"),
-    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change"))}, "not yet: change needed: order_files"),
-    ("FAIL", {"copper_to_edge": _it("findings", poc.Said("looser", kind="looser_edge"))},
-     "not yet: no verify_board PASS (FAIL); open: copper_to_edge (the project allows copper closer to the edge than the fab)"),
+@pytest.mark.parametrize(("verdict", "items", "said", "less", "unknown"), [
+    ("PASS", {"a": _it("no_findings"), "b": _it("not_applicable", "x")}, _NOTHING, 0, 0),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, "the copper was not read")},
+     f"not yet: {_NOPASS}: the copper was not read", 0, 0),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED)},
+     f"no blocker found in what was checked; {_NOPASS}, so the board is not routed or done; not known: 1 (not_known) {_SEE}", 0, 1),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER, _UNPINNED, "stored fill not compared")},
+     f"not yet: {_NOPASS}: stored fill not compared; not known: 1 (not_known)", 0, 1),
+    ("INCOMPLETE", {"board_gate": _it("incomplete", _HEADER)}, f"not yet: {_NOPASS}", 0, 0),
+    (None, {"board_gate": _it("incomplete", "x")}, "not yet: no verify_board PASS (none): x", 0, 0),
+    ("PASS", {"board_gate": _it("incomplete", "x")}, "not yet: Main board check: x", 0, 0),
+    ("PASS", {"a": _it("findings", "x"), "b": _it("incomplete", "y"), "c": _it("new_word", "z")}, "not yet: a: x | b: y | c: z", 0, 0),
+    ("PASS", {"a": _it("incomplete")}, "not yet: a: it gave no reason", 0, 0),
+    ("PASS", {"a": _it("findings")}, "not yet: a: it gave no reason", 0, 0),
+    ("PASS", {"silkscreen_minimums": _it("findings", "2 small texts")},
+     f"no blocker found; small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 0),
+    ("PASS", {"silkscreen_minimums": _it("incomplete", "not read"), "decoupling_distance": _it("incomplete", "raised")},
+     f"no blocker found in what was checked; not known: 2 (not_known) {_SEE}", 0, 2),
+    ("PASS", {"a": _it("incomplete", _GIVEN), "w": _it("warnings", poc.Said("z", kind="minor"))},
+     f"no blocker found in what was checked; not known: 1 (not_known); small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 1),
+    ("PASS", {"a": _it("findings", _GIVEN)}, "not yet: a: no folder", 0, 0),
+    ("PASS", {"bom_fields": _it("warnings", poc.Said("no number", kind="assembly"), poc.Said("other", kind="minor"))},
+     f"nothing found against ordering the bare board; for assembly, change needed: Parts list: no number; small or to judge: 1 (small_or_to_judge) {_SEE}", 1, 0),
+    ("PASS", {"order_files": _it("warnings", poc.Said("unmatched", kind="change", where="X9"))}, "not yet: Order files: unmatched (X9)", 0, 0),
 ])
-def test_the_word_on_the_order(verdict, items, said):
-    assert poc._order(items, verdict) == said
+def test_the_word_on_the_order(verdict, items, said, less, unknown):
+    line, small, not_known = poc._order(items, verdict)
+    assert (line, len(small), len(not_known)) == (said, less, unknown)
+
+
+def test_a_reason_keeps_the_side_of_the_state_it_was_made_with():
+    item = poc._judged([("findings", "a short"), ("warnings", poc.Said("an odd name", kind="minor")), ("incomplete", "one not read")])
+    line, small, not_known = poc._order({"schematic_check": item}, "PASS")
+    assert line.startswith("not yet: Schematic check (ERC and connections): a short; one not read; small") and not not_known
+    assert small == ["Schematic check (ERC and connections): an odd name"]
+
+
+def test_every_standing_point_is_named_and_the_line_stays_short():
+    item = poc._judged([("findings", f"point {n} " + "x" * 600) for n in range(9)])
+    line = poc._order({"a": item}, "PASS")[0]
+    assert "and 4 more reason(s) of this item" in line and len(line) < 1800
 
 
 def test_the_answer_says_the_order_first_and_has_no_note(tmp_path, stubbed):
     result = _run(_project(tmp_path), tmp_path / "order")
     assert next(iter(result)) == "order" and "note" not in result
-    assert result["order"].startswith("not yet: ") and "bom_fields" in result["order"]
+    # nothing here stands against an order: the stubbed board has only warnings and points that are not known
+    assert result["order"].startswith("no blocker found in what was checked; "), result["order"]
+    assert list(result)[1:3] == ["small_or_to_judge", "not_known"]
+    assert any(p.startswith("Parts list: ") for p in result["small_or_to_judge"]), result
+    assert any(p.startswith("Decoupling capacitors: ") for p in result["not_known"]), result
     refused = _run(tmp_path / "none.kicad_pcb", tmp_path / "o2")
     assert (refused["status"], refused["order"]) == ("refused", "not yet: the check did not run")
 
@@ -1032,11 +1063,13 @@ def test_the_reasons_the_tool_knows_reach_the_order(tmp_path, stubbed, monkeypat
                         lambda *a, **k: {**good(*a, **k), "parts_without_part_number": ["R1"], "lcsc_overrides_unmatched": ["X9"]})
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.01))
-    order = _run(pcb, tmp_path / "order")["order"]
-    assert "change needed: order_files" in order and "for assembly, change needed: bom_fields" in order, order
-    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in order, order
-    not_looked = order.split("not looked at: ")[1]
-    assert not_looked == "order_files_match", order  # the root sheet states a revision, the board none
+    result = _run(pcb, tmp_path / "order")
+    order = result["order"]
+    assert "Order files: " in order and "X9" in order and "for assembly, change needed: Parts list: " in order, order
+    # the loose edge rule is small where all copper was measured; the root sheet states a revision, the board none
+    assert any("the board's copper to edge rule is 0.01 mm" in p for p in result["small_or_to_judge"]), result
+    assert "copper to edge rule" not in order, order
+    assert any(p.startswith("Order files compared with the board: ") for p in result["not_known"]), result
 
 
 @pytest.mark.parametrize("view_file", ["created", "changed"])
@@ -1060,6 +1093,21 @@ def test_a_local_view_file_kicad_writes_during_the_run_is_no_change_of_the_proje
     state = gate_state.GateState()
     recorded = first[gate_state.GRADED_KEY]
     assert recorded["project_sha"] == state.begin_grading(pcb).project_sha  # the gate field after it is not stale
+
+
+def test_a_change_during_the_run_stands_for_the_cosmetic_items_too(tmp_path, monkeypatch, stubbed):
+    pcb = _project(tmp_path)
+
+    def edits(*_a, **_k):
+        _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_clearance=0.01))
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", edits)
+    result = _run(pcb, tmp_path / "order")
+    for name in ("silkscreen_minimums", "decoupling_distance", "revision_marking"):
+        item = result["items"][name]
+        why = next(r for r in item["reasons"] if "changed during the run" in r)
+        assert poc.owner_report.side(name, why, item["state"]) == "stands", name
 
 
 def test_a_view_file_that_goes_away_during_the_run_is_a_change(tmp_path, monkeypatch, stubbed):
@@ -1091,7 +1139,8 @@ def test_decoupling_that_judged_nothing_stays_open(tmp_path, monkeypatch, unclas
                                  "unrecognised_voltage_nets": [], "capacitors": []}}
     monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
     item = poc._decoupling(tmp_path / "b.kicad_pcb", power_nets, None)
-    assert poc._order({"d": item}, "PASS") == "not yet: open: d"
+    line, _, not_known = poc._order({"decoupling_distance": item}, "PASS")
+    assert line.startswith("no blocker found in what was checked") and not_known, item
 
 
 def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
@@ -1099,6 +1148,25 @@ def test_the_tools_own_answer_says_the_order_first(tmp_path, stubbed):
     result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
     for detail in (False, True):
         assert next(iter(poc.tool_answer(result, detail=detail, project=pcb.parent))) == "order"
+
+
+def test_the_standard_answer_says_each_point_once_and_detail_says_it_at_the_item_too(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    result = poc.run_pre_order_check(pcb, tmp_path / "order", parity="required", detail=True, also_short=True)
+    short, full = (poc.tool_answer(result, detail=d, project=pcb.parent) for d in (False, True))
+    assert "reasons" not in short["items"]["bom_fields"] and full["items"]["bom_fields"]["reasons"]
+    assert any(p.startswith("Parts list: ") for p in short["small_or_to_judge"])
+    listed = short["order"] + json.dumps([short["small_or_to_judge"], short["not_known"]])
+    for name, item in full["items"].items():
+        for reason in item["reasons"]:
+            where = poc.owner_report.side(name, reason, item["state"])
+            assert where is None or str(reason) not in json.dumps(short["items"]) and (
+                str(reason) in listed or poc._point(reason) in listed), (name, reason)
+
+
+def test_a_reason_the_line_had_to_cut_stays_at_its_item(tmp_path):
+    long = poc._judged([("findings", "x" * 400)])
+    assert poc._listed_once({"a": long})["a"]["reasons"] == long["reasons"]
 
 
 @pytest.mark.parametrize("which", [".kicad_pro", ".kicad_dru"])
@@ -1119,27 +1187,34 @@ def test_a_rules_file_edited_during_the_run_is_a_change(tmp_path, monkeypatch, s
 def test_an_unused_given_position_is_a_change_needed(tmp_path, stubbed, monkeypatch):
     good = mf.export_manufacturing_package
     monkeypatch.setattr(mf, "export_manufacturing_package", lambda *a, **k: {**good(*a, **k), "position": {"unused_keys": ["X9"]}})
-    assert "change needed: order_files" in _run(_project(tmp_path), tmp_path / "order")["order"]
+    assert "Order files: given positions without a part: X9" in _run(_project(tmp_path), tmp_path / "order")["order"]
 
 
-def test_an_edge_rule_of_zero_says_that_the_project_allows_it(tmp_path, stubbed):
+@pytest.mark.parametrize("not_measured", [0, 3])
+def test_an_edge_rule_of_zero_is_small_only_when_all_copper_was_measured(tmp_path, stubbed, monkeypatch, not_measured):
+    real = poc.copper_edge.find_copper_near_edge
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *a, **k: {**real(*a, **k), "not_measured": not_measured})
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.0))
-    assert "copper_to_edge (the project allows copper closer to the edge than the fab)" in _run(pcb, tmp_path / "order")["order"]
+    result = _run(pcb, tmp_path / "order")
+    assert ("Copper to board edge" in result["order"]) == bool(not_measured), result["order"]
+    assert any("Copper to board edge" in p for p in result["small_or_to_judge"]) != bool(not_measured), result
 
 
-@pytest.mark.parametrize(("board_rev", "sheet_rev", "said"), [
-    ("", "", "no blocker found; not looked at: r (no yes: see not_checked)"),
-    ("", "1.4", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
-    ("1.5", "1.4", "not yet: open: r"),
-    ("1.4", "", "no blocker found; judge the warnings of: r (no yes: see not_checked)"),
+@pytest.mark.parametrize(("board_rev", "sheet_rev", "stands", "less", "unknown"), [
+    ("", "", False, 0, 1),
+    ("", "1.4", False, 0, 1),
+    ("1.5", "1.4", True, 0, 0),
+    ("1.4", "", False, 1, 0),
 ])
-def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, said):
+def test_only_a_different_revision_stands_against_the_order(tmp_path, stubbed, board_rev, sheet_rev, stands, less, unknown):
     pcb = _project(tmp_path)
     _title(pcb, board_rev)
     _title(pcb.with_suffix(".kicad_sch"), sheet_rev)
     item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
-    assert poc._order({"r": item}, "PASS") == said, item
+    line, small, not_known = poc._order({"revision_marking": item}, "PASS")
+    assert line.startswith("not yet: Revision marking: ") == stands, item
+    assert (len(small) >= less, len(not_known)) == (True, unknown), (small, not_known, item)
 
 
 @pytest.mark.parametrize(("skipped", "unrecognised", "state"), [([], [], "warnings"), (["C1"], [], "incomplete"), ([], ["VX"], "incomplete")])
@@ -1152,7 +1227,8 @@ def test_a_declaration_over_unclassed_nets_is_a_warning_that_names_them(tmp_path
     assert item["state"] == state, item
     if state == "warnings":
         assert "/RAIL_A" in item["reasons"][0] and "a declaration and not a measurement" in item["reasons"][0]
-        assert poc._order({"d": item}, "PASS") == "no blocker found; judge the warnings of: d (no yes: see not_checked)"
+        line, _, not_known = poc._order({"decoupling_distance": item}, "PASS")
+        assert "/RAIL_A" in not_known[0] and line.startswith("no blocker found in what was checked; not known: 1")
 
 
 @pytest.mark.parametrize(("declared", "gaps", "state"), [
@@ -1187,3 +1263,140 @@ def test_a_long_list_of_unjudged_pads_is_cut_with_its_count(tmp_path, monkeypatc
     monkeypatch.setattr(pad_vias, "check_vias_in_pads", lambda *_a, **_k: {"status": "incomplete", "summary": summary, "findings": []})
     reason = poc._vias_in_pads(tmp_path / "b.kicad_pcb", "jlcpcb", lambda: (2, 1.0, None), False, None, "looked")["reasons"][0]
     assert reason.endswith("J19.1 and 30 more"), reason
+
+
+# --------------------------------------------------------------------------- issue 847: what a review found
+
+
+def test_every_warning_site_states_its_side():
+    """An unmarked warning stands, a net for a site added later; today no site is unmarked."""
+    tree = ast.parse(Path(poc.__file__).read_text(encoding="utf-8"))
+    sites = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Tuple) and len(node.elts) == 2 and getattr(node.elts[0], "value", None) == "warnings":
+            sites.append(node.elts[1])
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_item" and getattr(node.args[0], "value", None) == "warnings":
+            sites += node.args[1].elts
+    assert len(sites) > 25
+    for site in sites:
+        kinds = [k.value for k in getattr(site, "keywords", []) if k.arg == "kind"]
+        assert kinds and not any(isinstance(n, ast.Constant) and n.value is None for n in ast.walk(kinds[0])), site.lineno
+
+
+@pytest.mark.parametrize(("item", "reason", "where"), [
+    ("bom_fields", poc.Said("unmarked", level="warnings"), "stands"),
+    ("revision_marking", poc.Said("raised", level="incomplete", kind="raised"), "stands"),
+    ("decoupling_distance", poc.Said("raised", level="incomplete", kind="raised"), "unknown"),
+])
+def test_the_side_of_what_is_unmarked_or_raised(item, reason, where):
+    assert poc.owner_report.side(item, reason, "incomplete") == where
+
+
+@pytest.mark.parametrize(("verdict", "gate_item", "stands"), [
+    ("PASS", poc._item("no_findings", []), False),
+    ("PASS", poc._item("incomplete", [poc.Said("did not compare")]), True),
+    ("FAIL", poc._item("findings", [poc.Said("the main board check failed: 1 violation(s)")]), True),
+    ("INCOMPLETE", poc._item("incomplete", [_HEADER, _UNPINNED]), False),
+    ("INCOMPLETE", poc._item("incomplete", [_HEADER, "a run failed"]), True),
+])
+def test_the_owner_has_a_standing_sentence_of_the_main_check_exactly_when_the_line_has_a_point(tmp_path, verdict, gate_item, stands):
+    silk = {"type": "silk_over_copper", "items": []}
+    graded = {"verdict": verdict, "runs": 1, "violations": [silk] if verdict == "FAIL" else [], "lowered_checks": [],
+              "parity": {"status": "required"}, "under_width": {"status": "checked", "items": []},
+              "rule_loosening": {"status": "loosened", "summary": {"loosened": 1}}}
+    entries = poc.owner_report._pre_order_entries(graded, {"board_gate": gate_item}, tmp_path / "no.kicad_pcb", "jlcpcb", None, None, False)
+    standing = [e for e in entries if poc.owner_report.sentence_side(e.kind) == "stands"]
+    assert bool(standing) == stands == poc._order({"board_gate": gate_item}, verdict)[0].startswith("not yet"), standing
+
+
+@pytest.mark.parametrize("name", [n for n in poc.ITEMS if n != "board_gate"])
+def test_every_item_with_a_standing_point_has_a_standing_sentence(name):
+    for item in (poc._item("findings", ["a"]), poc._item("incomplete", ["b"]), poc._item("findings", [])):
+        stands = poc._order({name: item}, "PASS")[0].startswith("not yet")
+        said = poc.owner_report._item_sentences(name, item, True, [])
+        assert any(poc.owner_report.sentence_side(e.kind) == "stands" for e in said) == stands, (item, said)
+
+
+def test_a_sentence_said_elsewhere_never_hides_what_was_not_measured():
+    item = poc._judged([("findings", "copper closer"), ("incomplete", "pads may be closer")])
+    edge = poc.Said("copper", kind="edge_close")
+    said = poc.owner_report._item_sentences("copper_to_edge", item, True, [edge])
+    assert [e.kind for e in said] == ["item:copper_to_edge:unrun:stands"] and "pads may be closer" in said[0]
+    loose = poc._item("findings", [poc.Said("edge rule 0.1 mm", kind="minor")])
+    assert poc.owner_report._item_sentences("copper_to_edge", loose, True, [poc.Said("1 rule: hole size", kind="looser")])
+
+
+@pytest.mark.parametrize(("causes", "known"), [([_UNPINNED], False), ([_UNPINNED, "a run failed"], True)])
+def test_a_missing_gate_run_is_not_known_only_when_nothing_but_the_rules_is_unrecorded(tmp_path, stubbed, causes, known):
+    pcb = _project(tmp_path)
+    graded = {"verdict": "INCOMPLETE", "incomplete_reasons": causes}
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), graded, False)
+    reason = next(r for r in item["reasons"] if "copper_edge_clearance" in r)
+    assert poc.owner_report.side("copper_to_edge", reason, item["state"]) == ("stands" if known else "unknown")
+
+
+def test_drawings_not_measured_are_said_beside_a_loose_edge_rule(tmp_path, stubbed, monkeypatch):
+    real = poc.copper_edge.find_copper_near_edge
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *a, **k: {**real(*a, **k), "not_measured": 3})
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.0))
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    assert any("were not measured" in r for r in item["reasons"]), item
+
+
+@pytest.mark.parametrize("kind", ["barcode", "table"])
+def test_a_barcode_or_table_on_copper_counts_as_not_measured(kind):
+    layer = '(layer "F.Cu")'
+    node = f"(barcode {layer})" if kind == "barcode" else f"(table (cells (table_cell {layer})))"
+    tree = write_layer.parse_string(f"(kicad_pcb {node})")
+    assert poc.copper_edge._unmeasured_copper(tree) == [kind]
+
+
+@pytest.mark.parametrize(("distance", "max_error", "stands"), [
+    (0.195, None, False), (0.1949, None, True), (0.198, 0.002, False), (0.1979, 0.002, True), (0.19, 0.01, True), (0.1949, 1, True),
+    (0.0, 0.005, True),
+])
+def test_a_shortfall_within_kicads_error_for_curves_is_small(tmp_path, stubbed, monkeypatch, distance, max_error, stands):
+    """Issue 847, the manager's limit: the board's max_error, never more than 0.005 mm; the fab's figure here is 0.2 mm."""
+    row = {"kind": "zone_fill", "item": "z", "layer": "F.Cu", "footprint": None, "physical": "z", "net": "GND",
+           "exact": True, "distance_mm": distance, "position_mm": [1.0, 2.0]}
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *_a, **_k: {"status": "complete", "findings": [row], "not_measured": 0})
+    pcb = _project(tmp_path)
+    if max_error is not None:
+        _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(max_error=max_error))
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    reason = next(r for r in item["reasons"] if "lie closer" in r)
+    assert poc.owner_report.side("copper_to_edge", reason, item["state"]) == ("stands" if stands else "small"), reason
+    assert f"{distance} mm" in reason
+    said = poc.owner_report._edge(pcb, 0.2, None, "the fab", None)
+    assert [poc.owner_report.sentence_side(e.kind) for e in said] == ["stands" if stands else "small"], said
+
+
+@pytest.mark.parametrize(("value", "stands"), [(0.195, False), (0.1949, True)])
+def test_an_edge_rule_within_kicads_error_of_the_fabs_figure_is_small(tmp_path, stubbed, monkeypatch, value, stands):
+    monkeypatch.setattr(poc.copper_edge, "find_copper_near_edge", lambda *_a, **_k: {"status": "complete", "findings": [], "not_measured": 2})
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=value))
+    item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
+    assert poc._order({"copper_to_edge": item}, "PASS")[0].startswith("not yet") == stands, item["reasons"]
+    assert any(f"{value} mm" in r for r in item["reasons"]), item["reasons"]
+
+
+def test_a_fail_of_cosmetic_errors_only_is_a_standing_sentence_of_the_owner(tmp_path):
+    graded = {"verdict": "FAIL", "runs": 1, "violations": [{"type": "silk_over_copper", "items": []}], "lowered_checks": [],
+              "parity": {"status": "required"}, "under_width": {"status": "checked", "items": []},
+              "rule_loosening": {"status": "none_found"}}
+    gate_item = poc._item("findings", [poc.Said("verify_board verdict FAIL: 1 violation(s)", owner="the main board check failed: 1 violation(s)")])
+    entries = poc.owner_report._pre_order_entries(graded, {"board_gate": gate_item}, tmp_path / "no.kicad_pcb", "jlcpcb", None, None, False)
+    standing = [str(e) for e in entries if poc.owner_report.sentence_side(e.kind) == "stands"]
+    assert standing == ["The main board check failed: 1 violation(s)."], entries
+
+
+def test_symbols_without_a_library_id_stand_against_the_order(tmp_path, stubbed, monkeypatch):
+    pcb = _project(tmp_path)
+    root = pcb.with_suffix(".kicad_sch")
+    real = poc.bom_lcsc.check_bom
+    monkeypatch.setattr(poc.bom_lcsc, "check_bom", lambda *a, **k: {**real(*a, **k), "skipped_counts": {"no_lib_id": 2}})
+    item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
+    reason = next(r for r in item["reasons"] if "without a library id" in r)
+    assert poc.owner_report.side("bom_fields", reason, item["state"]) == "stands", item
