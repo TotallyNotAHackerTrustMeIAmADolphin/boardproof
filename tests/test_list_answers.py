@@ -194,6 +194,26 @@ def test_left_out_names_numbers_too_and_an_item_uuid_is_no_other_kind_of_reason(
     assert [(r["count"], r["different_texts"]) for r in out["not_checked_by_reason"]] == [(300, 300)]
 
 
+def test_a_sentence_is_a_reason_whatever_the_table_says(tmp_path: Path) -> None:
+    violations = [{"type": "t", "severity": "error", "description": "Pin not connected"} for _ in range(300)]
+    violations.append({"type": "t", "severity": "warning", "description": "d", "sheet_status": "unresolved",
+                       "sheet_note": "the finding names no item uuid, so the sheet cannot be checked", "sheet": "/a sheet/"})
+    out = list_answer.answer("sch_run_erc", {"status": "complete", "violations": violations}, project=tmp_path / "p", detail=False)
+    assert {(r["field"], r["count"]) for r in out["not_checked_by_reason"]} == {("sheet_note", 1), ("sheet", 1)}
+
+
+def test_the_fields_that_may_hold_a_sentence_and_stay_in_the_file_are_pinned() -> None:
+    """A new entry needs a review: it is a way for a reason to leave the answer."""
+    assert set(list_answer.DESCRIBES) == {
+        *(("sch_run_erc", "violations", f) for f in ("description", "items", "suggestions")), ("sch_run_erc", "groups", "note"),
+        *((t, p, "description") for t, p in (("pcb_check_collisions", "collisions"), ("pcb_check_collisions", "rule_dependent"),
+                                             ("pcb_check_placement", "violations"), ("pcb_check_placement", "rule_dependent"))),
+        ("check_vias_in_pads", "findings", "text"), ("check_vias_in_pads", "findings", "line"),
+        *(("find_default_class_power_nets", "findings", f) for f in ("basis", "suggested_basis", "line")),
+        ("find_default_class_power_nets", "driver_parts", "basis"), ("report_critical_nets", "lines", "(item)"),
+    }
+
+
 def test_nothing_beside_a_shortened_list_reads_as_a_claim_about_the_answer(tmp_path: Path) -> None:
     rows = [{"status": "too_far", "capacitor": f"C{i}"} for i in range(400)]
     complete = {"status": "ok", "capacitors": {"total": 400, "returned": 400, "all_listed": True, "next_offset": None, "items": rows},

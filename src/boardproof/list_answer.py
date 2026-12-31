@@ -35,8 +35,9 @@ SIZE_TEXT = """
         every item of the result (of a paged list: the page asked for), and the answer is short: status, every field
         outside the long lists, `finding_kinds` (every kind of finding by list, severity and kind, with its count),
         `not_checked_by_reason` (every kind of reason: the reason text of the items, texts that differ only in numbers,
-        references or net names in one row with one of them whole, `count` items and `different_texts`; the rest of them
-        is in the file) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
+        item uuids, references or net names in one row with one of them whole, `count` items and `different_texts`; the
+        rest of them is in the file. Any value with a space in it that does not describe the finding itself is given there,
+        a sheet note or a name with a space too) and, while they fit, whole items under `listed` (by the list's place in the file), errors before
         warnings. `left_out` counts what is not listed, per list of the file, and names in `fields_only_in_file` the item
         fields that are only there. `of_the_file` holds what a section says about its lists as they are in the file, not
         in this answer. No text is cut: an answer whose fixed part alone is over 8000 characters says
@@ -201,7 +202,7 @@ TOOLS: dict[str, Table] = {
             _fixed("findings", "power-like net in the Default class", "warning",
                    "net kind basis class assigned_undefined_classes suggested_class suggested_basis line "
                    + _under("track_width_rules", "rule applies") + " " + _under("wider_sibling", "net class")),
-            Missed("unmeasured", why=_ITEM), Plain("driver_parts", "reference value description footprint"),
+            Missed("unmeasured", why=_ITEM), Plain("driver_parts", "ref basis"),
             Plain("ignored_nets", _ITEM),
         ),
         item_fields_left_out={"findings": ("track_width_rules",)},
@@ -225,6 +226,31 @@ TOOLS: dict[str, Table] = {
             Plain("net_layers", "net layer status", "reasons"),
         ),
     ),
+}
+
+_ERC_REPORT = "kicad-cli sch erc, read by kicad_tools.erc.report.parse_json_report"
+_CONFLICT = "toolsets/verification._run_checks (kicad_tools DRCViolation.from_conflict, placement_edge.conflicts)"
+_VIA_FINDING = "pad_vias.check_vias_in_pads, its add()"
+_DEFAULT_ROW = "default_class_nets.find_default_class_power_nets, the findings rows"
+# A file_only entry is enough for a code, a name or a number: a value with whitespace is a sentence and is shown as a reason,
+# whatever the table says. Excepted are these fields, which describe the finding itself, each with the code that fills it
+# (issue 868; tests/test_list_answers.py pins the list).
+DESCRIBES: dict[tuple[str, str, str], str] = {
+    ("sch_run_erc", "violations", "description"): _ERC_REPORT,
+    ("sch_run_erc", "violations", "items"): _ERC_REPORT,
+    ("sch_run_erc", "violations", "suggestions"): "kicad_tools.erc, the suggestions of a parsed violation",
+    ("sch_run_erc", "groups", "note"): "erc_groups._group",
+    ("pcb_check_collisions", "collisions", "description"): _CONFLICT,
+    ("pcb_check_collisions", "rule_dependent", "description"): _CONFLICT,
+    ("pcb_check_placement", "violations", "description"): _CONFLICT,
+    ("pcb_check_placement", "rule_dependent", "description"): _CONFLICT,
+    ("check_vias_in_pads", "findings", "text"): _VIA_FINDING,
+    ("check_vias_in_pads", "findings", "line"): _VIA_FINDING,
+    ("find_default_class_power_nets", "findings", "basis"): _DEFAULT_ROW,
+    ("find_default_class_power_nets", "findings", "suggested_basis"): _DEFAULT_ROW,
+    ("find_default_class_power_nets", "findings", "line"): _DEFAULT_ROW,
+    ("find_default_class_power_nets", "driver_parts", "basis"): "default_class_nets, driver_parts",
+    ("report_critical_nets", "lines", _ITEM): "critical_nets.report_critical_nets, one line per row of the report",
 }
 
 
@@ -362,7 +388,7 @@ def _fields(item: Any, path: str = "") -> set[str]:
     return set() if item is None or item == "" or not path else {path}
 
 
-def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[str]]], dict[str, list[str]]]:
+def _reason_rows(tool: str, present: list, complete: dict) -> tuple[list[tuple[dict, list[str]]], dict[str, list[str]]]:
     """The rows of ``not_checked_by_reason`` with the names behind them, and per list of what was not checked the fields
     that are only in the file."""
     lists = {spec.path: _get(complete, spec.path) for spec in present}
@@ -371,6 +397,10 @@ def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[s
     only_in_file: dict[str, list[str]] = {}
     for spec in present:
         allowed = set(spec.file_only.split())
+        describing = {where for t, path, where in DESCRIBES if (t, path) == (tool, spec.path)}
+
+        def left(where: str, text: str, describing: set = describing, allowed: set = allowed) -> bool:
+            return where in describing or (where in allowed and not any(c.isspace() for c in text))
         found: dict[tuple[str, str], dict] = {}
         left_fields: set[str] = set()
 
@@ -391,9 +421,9 @@ def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[s
                 if spec.reason:
                     add(("reason", spec.reason), spec.reason, name, at)
             given = False
-            left_fields |= _fields(item) - {where for where, _ in texts(item) if where not in allowed}
+            left_fields |= _fields(item) - {where for where, text in texts(item) if not left(where, text)}
             for where, text in texts(item):
-                if where in allowed:
+                if left(where, text):
                     continue
                 given = True
                 field_name = "reason" if where in (_ITEM, "reason") else where
@@ -414,7 +444,8 @@ def _reason_rows(present: list, complete: dict) -> tuple[list[tuple[dict, list[s
     return rows, {path: fields for path, fields in only_in_file.items() if fields}
 
 
-def _short(complete: dict, table: Table, full_lists: dict) -> dict:
+def _short(tool: str, complete: dict, full_lists: dict) -> dict:
+    table = TOOLS[tool]
     present = [spec for spec in table.lists if isinstance(_get(complete, spec.path), list)]
     rest = complete
     for path in (*(spec.path for spec in present), *table.optional):
@@ -424,7 +455,7 @@ def _short(complete: dict, table: Table, full_lists: dict) -> dict:
     findings: list[tuple[dict, list, str]] = []  # row, its items, list path
     plain: list[tuple[str, list]] = []
     left: dict[str, Any] = {}
-    missed, only_in_file = _reason_rows(present, complete)
+    missed, only_in_file = _reason_rows(tool, present, complete)
     for spec in present:
         items = _get(complete, spec.path)
         if not items:
@@ -537,4 +568,4 @@ def answer(tool: str, complete: dict, *, project: Path, detail: bool, view: dict
         if "path" not in full_lists:
             return {**complete, "full_lists": {**full_lists, "note": "nothing is cut here"}}
         full_lists["why"] = f"detail=true is over {output_detail.ANSWER_LIMIT} characters, so this is the short answer"
-    return _short(complete, table, full_lists)
+    return _short(tool, complete, full_lists)
