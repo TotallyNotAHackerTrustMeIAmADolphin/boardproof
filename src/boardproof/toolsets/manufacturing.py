@@ -598,7 +598,7 @@ _NO_LIST = "The list of what you have to be told is missing: ask your assistant 
 
 
 def _pre_order_tool(mcp: MCPServer) -> None:
-    from boardproof import pre_order_check
+    from boardproof import pre_order_check, progress
 
     def run_pre_order_check(
         pcb_path: str,
@@ -624,15 +624,6 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         detail: bool = False,
         ctx: Context | None = None,
     ) -> dict:
-        import anyio.from_thread
-
-        sent = 0
-
-        def tell(message: str) -> None:
-            nonlocal sent
-            anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
-            sent += 1
-
         board_sha = _board_sha(pcb_path)  # before any check reads the board
         told: list[list] = []
         token = owner_report.FULL_SINK.set(told)
@@ -643,7 +634,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
                 schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
                 rotation_corrections=rotation_corrections, position_offsets=position_offsets, subtract_soldermask=subtract_soldermask,
                 order_file_names=order_file_names, power_nets=power_nets, not_applicable=not_applicable,
-                not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=tell if ctx is not None else None, also_short=True,
+                not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=True, progress=progress.sender(ctx), also_short=True,
             )  # every item and the default items, from one run of the checks: answer below picks
         finally:
             owner_report.FULL_SINK.reset(token)

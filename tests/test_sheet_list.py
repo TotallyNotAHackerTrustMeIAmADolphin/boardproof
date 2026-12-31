@@ -163,9 +163,10 @@ def test_a_sheet_that_cannot_be_restored_is_said(root, monkeypatch):
     def refuse(*_a, **_k):
         raise OSError("no")
     monkeypatch.setattr(sheet_list, "save_names", refuse)
-    monkeypatch.setattr(write_layer, "save_bytes", refuse)
+    monkeypatch.setattr(write_layer, "restore", refuse)
     out = _rename(root)
-    assert out["ok"] is False and out["written"] is True and out["restore_failed"] == [root.name], out
+    assert out["ok"] is False and out["code"] == "restore_failed", out
+    assert out["written"] is True and out["restore_failed"] == [root.name], out
 
 
 @pytest.mark.parametrize("hold", ["lock", "mode"])

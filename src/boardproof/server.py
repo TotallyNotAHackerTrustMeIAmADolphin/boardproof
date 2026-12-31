@@ -142,7 +142,9 @@ def build_server() -> MCPServer:
 
         parity: "required" (a missing or unannotated schematic, or one with stale instance
         paths, is INCOMPLETE) or "not_applicable" (give parity_reason, e.g. an imported board
-        with no schematic). With "required", a part missing, extra or doubled on the board and a wrong
+        with no schematic). "not_applicable" is rejected (INCOMPLETE) with a .kicad_sch of the board's name, and with
+        any .kicad_sch in its folder when footprints of the board carry a sheet path or file. Accepted for such a board, parity.not_compared
+        says how many footprints carry one and that the board was not compared with that schematic. With "required", a part missing, extra or doubled on the board and a wrong
         connection make the verdict FAIL and are in violations, although KiCad calls them warnings; one of these
         checks set to ignore is INCOMPLETE. parity.renamed_nets: nets with another name than in the schematic but
         the same pads; they stay warnings, but INCOMPLETE if a net class or rule can tell the two names apart, or if one
@@ -257,6 +259,9 @@ def build_server() -> MCPServer:
         verdict is then never PASS. A board is never PASS (incomplete reason
         project_file_missing) unless a .kicad_pro of its own name beside it is readable and states
         the clearance of its Default net class: KiCad may have graded it against its defaults.
+        Never PASS either when a file of the project (the board, a sheet, the project, rules, library files or library
+        tables) is written while the gate runs, also with the same content: save, leave the project alone and run it again.
+        .kicad_prl, backup folders and lock files are not looked at.
         Duration: up to five full kicad-cli runs, one more with custom rules or a clearance near zero and one more with a renamed
         net (the first of these two, without refill, took 3 to 4 s of 15 to 33 s in all on two boards of up to 5.8 MB; plus
         short netlist and schematic-upgrade calls
@@ -273,24 +278,16 @@ def build_server() -> MCPServer:
         parity took up to 834 s in one run (632, 834, 445 and 277 s) and passed three times at
         time_limit_s 2400; pass a limit above the slowest run you expect, up to 3600."""
         import anyio
-        import anyio.from_thread
 
-        from boardproof import output_detail, own_checks, own_warnings, owner_report, read_from
+        from boardproof import output_detail, own_checks, own_warnings, owner_report, progress, read_from
         from boardproof import verify_board as gate
-
-        sent = 0
-
-        def tell(message: str) -> None:
-            nonlocal sent
-            anyio.from_thread.run(ctx.report_progress, sent, None, message)
-            sent += 1
 
         def grade(further: own_checks.Run) -> tuple[dict, object, dict]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
             outside = outside_changes.project_report(pcb_path)
             by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
             result = gate.verify_board(
-                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
+                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=progress.sender(ctx),
                 time_limit_s=time_limit_s, **by_path,
             )
             result[own_warnings.KEY] = further.finish(result.get(own_warnings.KEY) or {"kinds": []})  # beside the finished verdict

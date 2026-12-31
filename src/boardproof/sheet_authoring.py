@@ -105,30 +105,43 @@ def refusal(exc: SheetAuthoringError) -> dict[str, Any]:
     return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
 
 
-def put_back(originals: dict[Path, bytes], written: list[Path], failure: BaseException) -> None:
-    """After a failed write of several sheets: give each sheet of ``written`` its bytes of ``originals`` again (read under the
-    call's path_lock before its first write). Every sheet is tried; if one cannot be put back, ``restore_failed`` names them
-    all, and apart those another program changed after this call wrote them: that change is kept. Else it returns, and the
-    caller raises its own failure (issue 857)."""
-    stuck: list[str] = []
-    foreign: list[str] = []
+def put_back(originals: dict[Path, bytes | None], written: list[Path], failure: BaseException, *,
+             copies: dict[Path, Path] | None = None, name: Any = None, made: dict[Path, bytes] | None = None) -> bool:
+    """After a failed write of several files: give each file of ``written`` what the call found there (``originals``, read
+    under its path_lock before its first write; None: the call made the file, which is removed). Every file is tried; if one
+    cannot be put back, ``restore_failed`` names them all, apart those another program changed after this call wrote them
+    (that change is kept), and where ``copies`` (``write_layer.keep_copies``) hold what was there. Else it returns, and the
+    caller raises its own failure (issues 857, 866). It returns True when the copies are no longer needed: all are back and
+    ``failure`` is no interrupt (an interrupt can follow a move that ``written`` does not name yet).
+    ``made`` holds what the call put into files that ``read_guard`` does not judge (a 3D model): one that holds something
+    else now was changed by another writer."""
+    name = name or (lambda file: file.name)
+    stuck: list[Path] = []
+    foreign: list[Path] = []
     for file in written:
         try:
-            data = originals[file]  # Hard rule 1 holds: the bytes this call read from the sheet, put back unchanged.
-            write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
+            if made and file in made and file.exists() and file.read_bytes() != made[file]:
+                raise write_layer.FileChangedError(file)
+            write_layer.restore(originals[file], file)
         except write_layer.FileChangedError:
-            foreign.append(file.name)
+            foreign.append(file)
         except Exception:  # noqa: BLE001 - reported below, never swallowed
-            stuck.append(file.name)
+            stuck.append(file)
     if (stuck or foreign) and isinstance(failure, Exception):
         parts = []
         if stuck:
-            parts.append(f"these sheets could NOT be put back and hold the new content: {', '.join(stuck)}")
+            parts.append(f"these files could NOT be put back and hold the new content: {', '.join(map(name, stuck))}")
         if foreign:
-            parts.append(f"these sheets were changed by another program meanwhile and keep that change: {', '.join(foreign)}")
+            parts.append(f"these files were changed by another program meanwhile and keep that change: {', '.join(map(name, foreign))}")
+        details: dict[str, Any] = {"restore_failed": [name(f) for f in (*stuck, *foreign)], "written": True}
+        kept = {name(f): str(copies[f]) for f in (*stuck, *foreign) if copies and f in copies}
+        if kept:
+            details["old_content"] = kept
+            parts.append("what was there before is in " + ", ".join(kept.values()))
         raise SheetAuthoringError(
-            "restore_failed", f"the write failed ({failure}) and {'; '.join(parts)}; every other written sheet is as it was",
-            restore_failed=[*stuck, *foreign], written=True) from failure
+            "restore_failed", f"the write failed ({failure}) and {'; '.join(parts)}; every other written file is as it was",
+            **details) from failure
+    return not (stuck or foreign) and isinstance(failure, Exception)
 
 
 def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:

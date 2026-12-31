@@ -9,7 +9,7 @@ Checkpoint pattern (``checkpoint.Pending``): the proposal writes nothing and ret
 the root sheet and every sheet file's hash; confirm refuses on drift, then stages every changed sheet in memory, checks
 each staged tree (``sheet_editing._staged_check``, and the old name is left nowhere: ``write_not_verified``), and saves each
 with ``write_layer.save`` and a reload compare, restoring the files already written, byte for byte, when a later one fails
-(the pattern of ``sheet_rename``).
+(``sheet_authoring.put_back``).
 """
 
 from __future__ import annotations
@@ -171,7 +171,6 @@ def _class_changes(tree: Any, changed: dict[Path, Any]) -> dict[str, Any]:
 def _write(tree: Any, plan: list[dict], old: str, new: str) -> tuple[list[str], dict[str, Any]]:
     """Stage every sheet, self-check the staged trees, then save each with a reload compare; a failure restores the files already written, byte for byte."""
     files = [Path(item["path"]) for item in plan]
-    original_bytes = {f: f.read_bytes() for f in files}  # under the caller's path_lock, for a byte-exact restore
     originals = {f: write_layer.load(f) for f in files}
     news = {f: write_layer.load(f) for f in files}
     for f in files:
@@ -185,24 +184,17 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> tuple[list[str], 
     classes = _class_changes(tree, {f.resolve(): news[f] for f in files})
     write_layer.check_writable(*files)
     write_layer.check_not_read_only(*map(tree.named, files))  # all sheets before the first write
+    original_bytes, copies = write_layer.keep_copies(files)
     written: list[Path] = []
     try:
         for f in files:
             write_layer.save(news[f], f, verify=sheet_editing._expected_verify(news[f]))
             written.append(f)
     except BaseException as failure:
-        not_restored = []
-        for f in written:
-            try:
-                # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
-                data = original_bytes[f]
-                write_layer.save_bytes(data, f, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
-            except Exception:  # noqa: BLE001 - reported below, never swallowed
-                not_restored.append(tree.rel(f))
-        if not_restored:
-            raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored and now "
-                                      f"hold the new name: {', '.join(not_restored)}", restore_failed=not_restored) from failure
+        if sheet_authoring.put_back(original_bytes, written, failure, copies=copies, name=tree.rel):
+            write_layer.drop_copies(copies)
         raise
+    write_layer.drop_copies(copies)
     return [tree.rel(f) for f in files], classes
 
 
@@ -220,7 +212,7 @@ def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any
         _PENDING.spend(revision_token)
         return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan), **classes}
     except SheetAuthoringError as exc:
-        return {**sheet_authoring.refusal(exc), "written": False}
+        return {"written": False, **sheet_authoring.refusal(exc)}
     except kicad_cli.KicadCliError as exc:  # the netlist export for the net classes
         return {**sheet_authoring.kicad_cli_refusal(exc, sch_path), "written": False}
     except write_layer.WriteLayerError as exc:
