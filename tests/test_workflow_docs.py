@@ -20,7 +20,7 @@ OLD_PLANNING_DIR = "." + "scratch"  # built, so this file names no quoted path
 # the ban on text edits and rules 2 and 3 are byte identical.
 # Changed on purpose (issue 903, 6 KB): reasons shorter in rules 1 and 2 (old text: docs/HISTORY.md), rule 3 tightened in
 # wording; no requirement left out.
-HARD_RULES_SHA256 = "19cb49bf9e1d898fa7a1190faf3be89debba9d7d8eb8b8975ab61218521efc43"
+HARD_RULES_SHA256 = "3feddba8df7d26380d4799b5162a41b05cb8b210e2b827dbb7ea5e82065a3678"
 
 
 def _text(rel: str) -> str:
@@ -64,6 +64,7 @@ def test_every_other_working_rule_is_still_there():
         ("docs/TESTING.md", "Adding one, or an entry of `scripts/known-skips.toml`, needs its own ticket and an adversarial review."),
         ("docs/HISTORY.md", "including \"mounting holes 30-90 mm off the board\" when they were not."),
         ("CLAUDE.md", "pad angles are stored board-absolute"),
+        ("docs/TESTING.md", "allowed skips are only those of `scripts/known-skips.toml`."),
         ("CLAUDE.md", "Licences, downloads: `THIRD_PARTY.md`; never vendor KiCad's demos."),
         ("THIRD_PARTY.md", "A download of the jar is the pinned release, checked against the recorded SHA-256."),
         ("CLAUDE.md", "- P2: Hard rule 1 has one exception: a test-local `.kicad_dru` under `tmp_path`."),

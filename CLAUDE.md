@@ -6,13 +6,13 @@ Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start).
 
 ## Project
 
-A Python MCP server (`src/boardproof/`) for KiCad PCB work. The **Copilot tier** is the default; the **Autonomous tier** is earned one board class at a time by passing the acceptance gate. No rung has been passed with a plain PASS; `PASS (necked)` is weaker and always labelled (`docs/TESTING.md`, "Acceptance ladder").
+`src/boardproof/`: a Python MCP server for KiCad. The **Copilot tier** is the default; the **Autonomous tier** is earned one board class at a time by passing the acceptance gate. No rung has been passed with a plain PASS; `PASS (necked)` is weaker and always labelled (`docs/TESTING.md`, "Acceptance ladder").
 
 ## Hard rules (no exceptions)
 
 1. **Never hand-edit KiCad files.** `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`, `.kicad_pro` and `.kicad_dru` are never patched with Read/Write/Edit/sed, not even for a "small fix" (pad angles are stored board-absolute). Make every mutation through this project's MCP tools, or, where none exists, through the write layer (scripts: inside `write_layer.guarded`) on `kicad_tools`' low-level S-expression API. Never mutate through the high-level models' setters or `save`. Do not write raw text.
 2. **Never trust `kicad_tools` position or geometry convenience properties without cross-checking.** `Pad.position`, `Footprint.position` and `Zone.polygon` have been wrong by the board/page origin, and `pad.size = (...)` is silently not saved. Before you state, act on or report a position or geometry fact, read the raw `(at ...)`, `(size ...)` or `(polygon ...)` S-expression, or cross-check against it. Never base a mutation on a convenience property alone.
-3. **Never call a board routed or done without a `verify_board` PASS.** The PASS must come from the acceptance gate (docs/TESTING.md): one machine-checked verdict, zero unconnected items on every net, zero error-level DRC, all zones filled and verified, all figures from `kicad-cli` output. Samples, category counts, "0 shorts", a router's own score and `kicad_tools` properties are never evidence of done. `FAIL` and `INCOMPLETE` never count. Without a PASS, make no routed or done claim at all; instead report the complete per-net unconnected list and violation list from `verify_board` (or from `kicad-cli pcb drc` when the gate cannot run).
+3. **Never call a board routed or done without a `verify_board` PASS.** The PASS must come from the acceptance gate (docs/TESTING.md): one machine-checked verdict, zero unconnected items on every net, zero error-level DRC, all zones filled and verified, all figures from `kicad-cli` output. Samples, category counts, "0 shorts", a router's own score and `kicad_tools` properties are never evidence of done. `FAIL` and `INCOMPLETE` never count. Without a PASS, make no routed or done claim at all; report the complete per-net unconnected list and the complete violation list from `verify_board` (or from `kicad-cli pcb drc` when the gate cannot run).
 
 ## Working convention
 
@@ -34,7 +34,7 @@ A Python MCP server (`src/boardproof/`) for KiCad PCB work. The **Copilot tier**
 - P11: The batch gate (`scripts/batch_gate.py`) runs only at a milestone or when the manager orders it, in the background, never per ticket; its stop point is the worst case it prints at its start (`docs/TESTING.md`, "The batch gate").
 - P12: Work on `ticket-<n>` from the current `origin/main`; push often. No pull requests. `main` changes only in a landing: only the ticket session that got `LAND` from the manager squash-merges its own CLEAN ticket and pushes it (`docs/WORKFLOW.md`, "Landing").
 - P14: Session start: the ticket's newest `HANDOVER` comment and `git status`.
-- P15: Answer the owner in English in chat (owner, 2026-12-25); docs and code are English. Ask only when truly blocked (credentials, accounts, a scope or direction call), one question with a recommendation; else decide, record why in the ticket and go on.
+- P15: Answer the owner in English in chat (owner, 2026-12-25); docs and code are English. Ask only when truly blocked (credentials, accounts, a scope or direction call), one question at a time, with a recommendation; else decide, record why in the ticket, go on.
 
 ## Agent skills
 

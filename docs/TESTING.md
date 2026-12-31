@@ -259,7 +259,7 @@ The section above says when and how agents run them. They use pytest-xdist (a `d
   PYTHONPATH=<worktree>/src <python> -c "import boardproof; print(boardproof.__file__)"
   KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 PYTHONPATH=<worktree>/src <python> -m pytest -m "not network"
   ```
-- **Known reds** are only the entries of `scripts/known-red.txt`, matched by test id. Adding one, or an entry of `scripts/known-skips.toml`, needs its own ticket and an adversarial review. Any other failure blocks the merge or commit.
+- **Known reds** are only the entries of `scripts/known-red.txt`, matched by test id; allowed skips are only those of `scripts/known-skips.toml`. Adding one, or an entry of `scripts/known-skips.toml`, needs its own ticket and an adversarial review. Any other failure or skip blocks the merge or commit.
 
 ### The suite shared between containers
 
