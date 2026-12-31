@@ -66,7 +66,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
-from boardproof.sheet_authoring import SheetAuthoringError
+from boardproof.sheet_authoring import SheetAuthoringError, put_back
 
 GRID = sheet_authoring.GRID
 SIDES = sheet_authoring.SIDES
@@ -895,6 +895,7 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
             "Check the list, then repeat with allow_connectivity_change true if it is meant.", connectivity=connectivity, **{key: plan.report})
     if dry_run:
         return result
+    original_bytes = {file: file.read_bytes() for file in (*plan.children, parent_key)}
     written: list[Path] = []
     try:
         for file, child in plan.children.items():
@@ -902,15 +903,12 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
                 write_layer.save(child, file, verify=se._expected_verify(child))
                 written.append(file)
         write_layer.save(plan.parent, parent_key, verify=se._expected_verify(plan.parent))
-    except BaseException:
-        for file in written:  # the parent did not change, so no child may keep a change nothing answers to
-            try:
-                write_layer.save(originals[file], file)
-            except Exception:  # noqa: BLE001 - the original failure is the one to report
-                pass
+        written.append(parent_key)
+        if write_layer.serialise(write_layer.load(parent_key), compact=True) != write_layer.serialise(plan.parent, compact=True):
+            raise SheetAuthoringError("write_not_verified", f"{parent.name} does not read back as the edited tree; the sheets written are being put back")
+    except BaseException as failure:
+        put_back(original_bytes, written, failure)  # no sheet may keep a change nothing answers to
         raise
-    if write_layer.serialise(write_layer.load(parent_key), compact=True) != write_layer.serialise(plan.parent, compact=True):
-        raise SheetAuthoringError("write_not_verified", f"{parent.name} does not read back as the edited tree")
     result["written"] = True
     return result
 

@@ -46,6 +46,12 @@ What this module gives callers:
   ``WriteLayerError``; the caller's ``verify`` raises what it raises; a failed move raises
   the ``OSError`` from ``os.replace`` unchanged, after the retry for a sharing denial.
 
+Inside a writing tool call a KiCad file that the call read is not replaced when it was changed, other than by the call,
+since that read or since the call newly took the file's write lock (``check_unchanged``, ``read_guard``;
+``file_changed_meanwhile``). The temporary files of this layer and of the schematic tools are flushed to the disk before
+the move (``to_disk``, issue 857). The moment between the check and the move stays open: only a lock
+that KiCad and every other writer knew could close it.
+
 Every move onto a target goes through ``outside_changes.moving``, which records the hash of what was written (issue
 702). It never raises and never decides anything here.
 
@@ -82,7 +88,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import kicad_lock, outside_changes
+from boardproof import kicad_lock, outside_changes, read_guard
 
 # Root tag -> the kicad-cli subcommand that loads that file type.
 FILE_KINDS = {
@@ -197,6 +203,33 @@ class LinkedFileError(WriteLayerError):
         self.cause = cause  # for an answer of a call that wrote elsewhere (``sheet_authoring.why_of``, issue 834)
 
 
+CHANGED_CODE = "file_changed_meanwhile"
+
+
+class FileChangedError(WriteLayerError):
+    """The target no longer holds what this tool call read of it (issue 857): it was not written, and
+    what the other writer put there is kept."""
+
+    def __init__(self, path: str | Path) -> None:
+        hint = "Call the tool again: it then reads the file as it is now."
+        super().__init__(
+            CHANGED_CODE,
+            f"{Path(path).name} was changed by another program or session while this call was working on it, so it was "
+            f"not written and that change is kept. {hint}",
+            file=str(path),
+            hint=hint,
+        )
+
+
+def check_unchanged(*paths: str | Path) -> None:
+    """Raise ``FileChangedError`` for the first of ``paths`` that the running tool call read and that was changed
+    since, other than by this call (``read_guard``). It is asked right before each move onto a target; what is left is
+    the moment between the check and the move, which only a lock that KiCad and every other writer knew could close."""
+    for path in paths:
+        if read_guard.changed(path):
+            raise FileChangedError(path)
+
+
 class UnsupportedFileVersionError(WriteLayerError):
     """A ``.kicad_pcb`` or ``.kicad_sch`` whose ``(version N)`` is newer than
     ``NEWEST_MEASURED_VERSION``, or has none. ``details`` carries ``file``, ``kind``,
@@ -290,7 +323,16 @@ def check_not_read_only(*paths: str | Path) -> None:
     cannot write. POSIX ``os.replace`` looks only at the folder, so without this a read-only file
     is silently replaced (issues 530, 534). A path that does not exist passes. The layer's writers
     call it themselves; a tool that writes several files calls it on all of them before the first
-    write. Kept apart from ``check_writable``, which is also asked about files that are only read."""
+    write; that call also refuses a file changed since the tool read it (``check_unchanged``). Kept apart from
+    ``check_writable``, which is also asked about files that are only read."""
+    _check_replaceable(*paths)
+    check_unchanged(*paths)  # on all of them before the first write, and again right before each move
+
+
+def _check_replaceable(*paths: str | Path) -> None:
+    """The linked and read-only part of ``check_not_read_only``: what the layer's writers ask before they write their
+    temporary file. A change from outside is judged only right before the move, after the caller's ``verify``, so that
+    a tool with its own, closer answer for it gives that one."""
     check_not_linked(*paths)
     for path in paths:
         if os.path.isfile(path) and not os.access(path, os.W_OK):
@@ -309,7 +351,7 @@ def reserve_temp(temp: str | Path, path: str | Path) -> None:
 
 
 def _ready_to_replace(temp: str | Path, path: str | Path) -> None:
-    """Right before the move: refuse a read-only ``path`` and give ``temp`` its mode, which the
+    """Right before the move: refuse a read-only or meanwhile changed ``path`` and give ``temp`` its mode, which the
     replace would otherwise reset to the umask default."""
     check_not_read_only(path)
     if os.path.exists(path):
@@ -330,11 +372,11 @@ def check_project_writable(pcb: str | Path) -> None:
 
 def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
     """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad``, the
-    ``file_read_only`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
+    ``file_read_only``, the ``file_changed_meanwhile`` or a linked-file refusal, else ``None`` (``file_busy`` has its own result).
     A tool that wraps a write in ``except Exception`` calls this first, so every tool answers a lock
     with the same fields (``status``, ``ok``, ``code``, ``reason``, ``file``, ``lock_file``,
     ``locks``, ``hint``) instead of the text inside ``reason``."""
-    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE):
+    if isinstance(exc, LinkedFileError) or isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE, CHANGED_CODE):
         return lock_refusal_result(exc)
     if isinstance(exc, WriteLayerError) and exc.code == "file_busy":
         return busy_refusal_result(exc)
@@ -392,6 +434,7 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
         for key in sorted(originals):
             with _PATH_LOCKS_GUARD:
                 lock = _PATH_LOCKS.setdefault(key, threading.RLock())
+            held = getattr(lock, "_is_owned", lambda: False)()  # an outer lock of this call: what was read under it still counts
             if not lock.acquire(timeout=LOCK_TIMEOUT_S):
                 name = Path(originals[key]).name
                 raise WriteLayerError(
@@ -402,6 +445,8 @@ def path_lock(paths: Iterable[str | Path]) -> Iterator[None]:
                     never_started=True,
                 )
             stack.callback(lock.release)
+            if not held:
+                read_guard.locked(originals[key])
         yield
 
 
@@ -1018,6 +1063,13 @@ def _check_sub_sheets(sheet_file: Path, project_dir: Path, scratch: Path, seen: 
 _KICAD_NEWLINE = os.linesep
 
 
+def to_disk(fh: Any) -> None:
+    """Flush the open temporary file ``fh`` to the disk before it replaces anything: after a crash or a power cut there is
+    then the old file or the whole new one, on every file system (issue 857; about 2 ms for 6 MB)."""
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
 def _write_temp(text: str, path: Path) -> Path:
     """Write ``text`` to a new temporary sibling of ``path`` as UTF-8, with the line ending
     KiCad writes on this platform (``_KICAD_NEWLINE``). The file is no more open than ``path``
@@ -1027,6 +1079,7 @@ def _write_temp(text: str, path: Path) -> Path:
         reserve_temp(temp, path)
         with open(temp, "w", encoding="utf-8", newline=_KICAD_NEWLINE) as fh:
             fh.write(text)
+            to_disk(fh)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -1045,7 +1098,7 @@ def save(
     file is removed and the error propagates (``WriteLayerError`` for the layer's own checks)."""
     path = Path(path)
     check_writable(path)
-    check_not_read_only(path)
+    _check_replaceable(path)
     kind = file_kind(root)
     if kind == "sch" and (pins := _sheet_pins_with_line_breaks(root)):
         raise WriteLayerError(
@@ -1176,7 +1229,7 @@ def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None]
     ``save``."""
     path = Path(path)
     check_writable(path)
-    check_not_read_only(path)
+    _check_replaceable(path)
     try:
         text = json.dumps(data, indent=2, allow_nan=False)
     except ValueError as exc:
@@ -1236,12 +1289,13 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         )
     if not callable(verify):
         raise TypeError(f"save_bytes needs a verify function (its only check), got {verify!r}")
-    check_not_read_only(path)
+    _check_replaceable(path)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
         reserve_temp(temp, path)
         with open(temp, "wb") as fh:
             fh.write(data)
+            to_disk(fh)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
