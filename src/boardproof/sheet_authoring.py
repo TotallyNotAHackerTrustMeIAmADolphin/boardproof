@@ -999,7 +999,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
     if unread:
         raise SheetAuthoringError("sheet_tree_incomplete", f"{unread}; which references the project holds is not known; nothing was written")
     brought = {prop.get_string(1) for child in child_roots.values() for symbol in _children_named(child, "symbol")
-               for prop in symbol.find_all("property") if prop.get_string(0) == "Reference"}
+               for prop in _children_named(symbol, "property") if prop.get_string(0) == "Reference"}
     if clash := sorted(ref for ref in brought & {r["ref"] for r in beyond} if ref and not ref.endswith("?")):
         raise SheetAuthoringError(
             "reference_exists", f"the child sheet holds {', '.join(clash[:10])}, which a further top-level sheet of the project holds "

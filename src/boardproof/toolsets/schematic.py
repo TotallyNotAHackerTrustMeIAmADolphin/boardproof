@@ -1565,11 +1565,14 @@ def _duplicate_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
 
 def _further_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
     """Refuse a spec whose annotated reference a further top-level sheet of the sheet's project holds (issue 844)."""
-    from boardproof import sheet_authoring, whole_sheets
+    from boardproof import sheet_authoring, sheet_tree, whole_sheets
 
     try:
         root = sheet_authoring._find_root(path, None)  # noqa: SLF001
         beyond, unread = whole_sheets.beyond_root(root)
+        # a sheet the root does not reach is no part of it yet: add_sheet_symbols asks when it is attached
+        if not (beyond or unread) or path.resolve() not in {f.resolve() for f in sheet_tree.walk(root).files}:
+            return None
     except Exception:  # noqa: BLE001 - no project is found for the sheet, so there are no further sheets to ask
         return None
     if unread:

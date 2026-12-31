@@ -74,6 +74,11 @@ def plain(root) -> Path:
     return root
 
 
+def _broken(project: Path) -> None:
+    """A project file whose list of top-level sheets does not read: its entries name no file."""
+    write_layer.save_project({"schematic": {"top_level_sheets": [{}, {}]}}, project)
+
+
 def _files(root: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in root.parent.iterdir() if p.suffix in (".kicad_sch", ".kicad_pro", ".kicad_pcb")}
 
@@ -158,11 +163,11 @@ def test_a_new_power_symbol_is_numbered_past_the_further_sheets(mcp, plain):
 
 def test_a_file_that_cannot_be_read_further_up_is_named_and_does_not_refuse(mcp, tmp_path):
     sheet = Path(project_toolset._project_create(str(tmp_path / "up" / "proj"), "solo")["schematic_path"])
-    (tmp_path / "up" / "old.kicad_pro").write_text("not json", encoding="utf-8")
+    _broken(tmp_path / "up" / "old.kicad_pro")
     answer = call(mcp, "set_paper", {"sch_path": str(sheet), "items": [{"size": "A3"}]})
     assert answer["ok"] and "old.kicad_pro" in answer[sheet_scope.NOTES_KEY][0], answer
     # beside the sheet it is the sheet's own folder: not known
-    (sheet.parent / "old.kicad_pro").write_text("not json", encoding="utf-8")
+    _broken(sheet.parent / "old.kicad_pro")
     before = sheet.read_bytes()
     answer = call(mcp, "set_paper", {"sch_path": str(sheet), "items": [{"size": "A2"}]})
     assert answer["code"] == CODE and "old.kicad_pro" in answer["reason"] and sheet.read_bytes() == before, answer
