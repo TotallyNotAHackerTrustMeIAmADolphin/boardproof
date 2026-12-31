@@ -1063,7 +1063,7 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
         )
 
     try:
-        delta = krt_backend.route_delta(base, routed)
+        delta = krt_backend.route_delta(base, routed, digits=6)  # 1 nm: close to copper already there is still new
         raw = raw_copper_delta(write_layer.load(base), write_layer.load(routed))
     except raw_geometry.RawGeometryError as exc:
         raise KicadSpecctraError(f"a net of the board or of the routed copy is unreadable: {exc}") from exc
@@ -1738,24 +1738,26 @@ def _round_new_copper_to_nm(board: Any, before: set[int]) -> None:
                     write_layer.set_number(child, i, round(float(str(atom.value)), 6))
 
 
-def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict]) -> dict:
+def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict], *, keep_every: bool = False) -> dict:
     """The one apply path both backends and confirm_route share. Via specs
     carry `size_mm`/`drill_mm`/`layers` from the routed copy (`route_delta`, for KRT and,
     since build ticket 46, for Freerouting), so the via the router sized is what lands; a
-    spec without them falls back to kicad_tools' 0.6/0.3 mm defaults. kicad_tools skips an
-    exact duplicate of copper already on the board; returns how many specs it skipped and
-    the via specs it wrote, in order."""
+    spec without them falls back to kicad_tools' 0.6/0.3 mm defaults. kicad_tools skips a
+    spec that agrees to 1 um with copper already on the board or written before it, unless
+    ``keep_every`` (a routed copy's items are all written, issue 895); returns how many specs
+    it skipped and the via specs it wrote, in order."""
     skipped = {"segments": 0, "vias": 0}
     written_vias: list[dict] = []
     before = {id(c) for c in board._sexp.children}
     for spec in trace_specs:
         added = board.add_trace(
-            tuple(spec["start"]), tuple(spec["end"]), width=spec["width_mm"], layer=spec["layer"], net=spec["net"]
+            tuple(spec["start"]), tuple(spec["end"]), width=spec["width_mm"], layer=spec["layer"], net=spec["net"],
+            dedupe=not keep_every,
         )
         if not added:
             skipped["segments"] += 1
     for spec in via_specs:
-        kwargs: dict[str, Any] = {"net": spec["net"]}
+        kwargs: dict[str, Any] = {"net": spec["net"], "dedupe": not keep_every}
         if spec.get("size_mm") is not None:
             kwargs["size"] = spec["size_mm"]
         if spec.get("drill_mm") is not None:
@@ -1797,11 +1799,11 @@ def _apply_specs(
     * the write landed: the reload is the saved tree, and is the source plus exactly the
       nodes added (``_self_check.reload_differences``);
     * the intended change: one ``(segment ...)`` per trace spec and one ``(via ...)`` per via
-      spec (less exact duplicates kicad_tools skipped, reported), each via with the size and
-      drill its spec names;
+      spec (without ``expected_copper``: less the duplicates to 1 um that kicad_tools skipped,
+      reported), each via with the size and drill its spec names;
     * with ``expected_copper`` (the routed copy's new copper from its raw S-expressions,
-      ``import_ses_with_kicad``): the board's new copper is exactly that set, token for
-      token (that nothing was removed is the first check's).
+      ``import_ses_with_kicad``): the board's new copper is exactly that, item by item at
+      1 nm, two alike counted twice (that nothing was removed is the first check's).
 
     On a mismatch the board is untouched and ``WriteLayerError(WRITE_NOT_VERIFIED, ...)``
     names the differences. Returns the bounded check and the skipped duplicates."""
@@ -1812,7 +1814,7 @@ def _apply_specs(
     source = write_layer.load(board_path)
     board = write_layer.load_pcb(board_path)
     before = {id(c) for c in board._sexp.children}
-    applied = _apply_specs_to_board(board, trace_specs, via_specs)
+    applied = _apply_specs_to_board(board, trace_specs, via_specs, keep_every=expected_copper is not None)
     written = [c for c in board._sexp.children if id(c) not in before]
     skipped = applied["duplicates_skipped"]
     check: dict = {"duplicates_skipped": skipped}
@@ -1841,17 +1843,18 @@ def _apply_specs(
             # Copper removed from the board needs no check here: reload_differences above
             # already reports every source node missing from the reload.
             try:
-                have = set(raw_copper_delta(source, reloaded)["added"])
+                have = raw_copper_delta(source, reloaded)["added"]
             except raw_geometry.RawGeometryError as exc:  # unreadable net: the write is not verified
                 raise write_layer.WriteLayerError(
                     WRITE_NOT_VERIFIED, f"a net of the written board is unreadable: {exc}", file=str(board_path),
                 ) from exc
-            want = {tuple(tuple(v) if isinstance(v, list) else v for v in key) for key in expected_copper}
+            want = Counter(tuple(tuple(v) if isinstance(v, list) else v for v in key) for key in expected_copper)
             if have != want:
+                missing, extra = want - have, have - want
                 problems.append(
-                    f"the board's new copper is not the routed copy's: {len(want - have)} routed items "
-                    f"missing (e.g. {list(want - have)[:2]}), {len(have - want)} not routed "
-                    f"(e.g. {list(have - want)[:2]})"
+                    f"the board's new copper is not the routed copy's: {sum(missing.values())} routed items "
+                    f"missing (e.g. {list(missing)[:2]}), {sum(extra.values())} not routed "
+                    f"(e.g. {list(extra)[:2]})"
                 )
         check.update(_self_check.bounded(differences))
         if problems:

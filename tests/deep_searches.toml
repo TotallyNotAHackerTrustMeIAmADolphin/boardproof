@@ -375,7 +375,6 @@
 
 ["stitching_vias.py"]
 "_verify" = { uuid = 2 }
-"_zone_fills" = { uuid = 1 }
 
 ["symbol_libs.py"]
 "_rows" = { name = 1 }
