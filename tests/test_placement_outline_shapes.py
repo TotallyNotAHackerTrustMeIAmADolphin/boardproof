@@ -13,9 +13,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import shapely
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import edge_loops, kicad_cli, placement_anchor, write_layer
+from boardproof import edge_loops, kicad_cli, outline_shape, placement_anchor, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests._fixture_copy import copy_fixture
 from tests._kicad_oracle import _quiet_env, kicad_python
@@ -563,4 +564,92 @@ def test_a_drawing_that_cannot_be_measured_is_still_refused(tmp_path, tools):
     box = ('(fp_text_box "x" (start -1 -1) (end 1 1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))) '
            '(border yes) (stroke (width 0.1) (type solid)))')
     result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "BOXED", box), "x": 10.0, "y": 10.0}])
+    assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result
+
+
+# ---- review of the shape measurement ---------------------------------------------------------------------
+
+
+def test_a_part_flush_against_the_edge_from_outside_is_not_hanging(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    bx0, _by0, bx1, _by1 = _offsets(pcb)
+    placement_anchor.write_positions(pcb, {"R1": (X0 - bx1, YM)})  # parked: its right side is the edge
+    before = pcb.read_bytes()
+    for at in ((X1 - bx0, YM), (X0 - bx1, YM + 5)):
+        result = tools["place_footprints"](str(pcb), [_spec(at)])
+        assert result["status"] == "error" and result["code"] == "outside_outline", result
+        assert pcb.read_bytes() == before
+
+
+def test_a_hanging_graphic_footprint_may_not_move_flush_outside(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    spec = {"reference": "G1", "library_id": _library(tmp_path, "LOGO", _LOGO), "x": 10.0, "y": 20.0}
+    assert tools["place_footprints"](str(pcb), [spec])["status"] == "ok"
+    root = write_layer.load(pcb)  # across the left edge
+    node = next(c for c in root.children if not c.is_atom and c.name == "footprint" and placement_anchor.raw_geometry.reference_of(c) == "G1")
+    write_layer.set_number(node.find("at"), 0, X0)
+    write_layer.set_number(node.find("at"), 1, YM)
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "x": -3.1, "y": 20.0}])  # 3 mm line, 0.1 mm half width
+    assert result["status"] == "error", result
+    assert pcb.read_bytes() == before
+
+
+def _refused_at(tmp_path, tools, body: str, x: float, ok_x: float = 20.0) -> None:
+    """A part of ``body`` is taken in free room and refused at board-local ``x``."""
+    pcb = _golden(tmp_path)
+    spec = {"reference": "G1", "library_id": _library(tmp_path, "PART", body), "y": 20.0}
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{**spec, "x": x}])
+    assert result["status"] == "error" and result["code"] == "outside_outline", result
+    assert pcb.read_bytes() == before
+    result = tools["place_footprints"](str(pcb), [{**spec, "x": ok_x}])
+    assert result["status"] == "ok", result
+
+
+def test_copper_text_counts_beside_a_drawn_shape(tmp_path, tools):
+    body = ('(fp_rect (start -2 -1) (end 2 1) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS")) '
+            '(fp_text user "A" (at 10 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))))')
+    _refused_at(tmp_path, tools, body, W - 3.0)
+
+
+def test_a_drill_wider_than_its_copper_counts(tmp_path, tools):
+    body = '(pad "1" thru_hole circle (at 0 0) (size 0.5 0.5) (drill 4) (layers "*.Cu" "*.Mask"))'
+    _refused_at(tmp_path, tools, body, 1.0)
+
+
+def test_the_copper_of_every_padstack_layer_counts(tmp_path, tools):
+    body = ('(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (padstack (mode front_inner_back) '
+            '(layer "Inner" (shape circle) (size 1 1)) (layer "B.Cu" (shape rect) (size 8 8))))')
+    _refused_at(tmp_path, tools, body, 2.0)
+
+
+def test_an_open_courtyard_counts_as_its_box(tmp_path, tools):
+    body = ('(fp_line (start -1 -1) (end 6 -1) (stroke (width 0.05) (type solid)) (layer "F.CrtYd")) '
+            '(fp_line (start 6 -1) (end 6 1) (stroke (width 0.05) (type solid)) (layer "F.CrtYd")) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))')
+    _refused_at(tmp_path, tools, body, W - 3.0)
+
+
+@pytest.mark.parametrize("body", [
+    '(fp_circle (center 0 0) (end 7 0) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))',
+    '(fp_arc (start -7 0) (mid 0 -7) (end 7 0) (stroke (width 0.05) (type solid)) (layer "F.CrtYd")) '
+    '(fp_line (start 7 0) (end -7 0) (stroke (width 0.05) (type solid)) (layer "F.CrtYd"))'], ids=["circle", "arc"])
+def test_a_round_courtyard_holds_every_point_of_its_true_curve(tmp_path, body):
+    root = write_layer.load(_golden(tmp_path))
+    root.append(write_layer.parse_string(
+        '(footprint "ROUND" (layer "F.Cu") (uuid "0c000000-0000-4000-8000-000000000004") (at 140 100) '
+        '(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1) (thickness 0.15)))) '
+        f'{body})'))
+    shape, _pads = outline_shape.footprint(root, "G1")
+    angles = [math.pi + math.pi * k / 4999 for k in range(5000)]  # the upper half, on the page
+    assert all(shape.covers(shapely.Point(140 + 7 * math.cos(a), 100 + 7 * math.sin(a))) for a in angles[1:-1])
+
+
+@pytest.mark.parametrize("font", ['(font (face "Arial") (size 1 1))'])
+def test_a_text_whose_width_is_not_known_is_refused(tmp_path, tools, font):
+    body = f'(fp_text user "HELLO" (at 0 0) (layer "F.SilkS") (effects {font}))'
+    pcb = _golden(tmp_path)
+    result = tools["place_footprints"](str(pcb), [{"reference": "G1", "library_id": _library(tmp_path, "T", body), "x": 20.0, "y": 20.0}])
     assert result["status"] == "error" and result["code"] == "footprint_unmeasurable", result

@@ -421,6 +421,7 @@ def classify(root: Any) -> Outline:
 CURVE_BAND_MM = SAMPLING_TOL_MM + 0.001  # taken off both sides of every sampled curve: its chords lie that close to it
 _MAX_ARC_RADIUS_MM = 2000.0  # above it ``_MAX_STEPS`` chords no longer keep a full circle within ``SAMPLING_TOL_MM``
 _EPS = 1e-6  # mm: a box flush with a straight edge is inside
+_REACH = 1e-3  # mm: only what reaches this far inside the outline is on the board at all; touching it is not
 
 
 class Unproven(Exception):
@@ -435,6 +436,7 @@ class Area:
     board: Any  # the outer loop minus the slots and the curve bands
     outer: Any  # the outer loop minus its curve bands, slots not taken out
     slots: Any  # the slots with their curve bands
+    well_inside: Any  # ``outer`` shrunk by ``_REACH``
     loose: Any  # the outer loop plus its curve bands: what reaches past it is surely outside
     box: tuple[float, float, float, float]  # of the outer loop
 
@@ -448,10 +450,14 @@ class Area:
     def meets_slot(self, box: Any) -> bool:
         return not self.slots.is_empty and self.slots.intersects(_shape(box))
 
+    def reaches(self, box: Any) -> bool:
+        """Whether ``box`` is on the board at all: the one test for it. A shape flush against the edge from outside
+        shares a sliver with the outline from the rounding slack alone, so only what gets ``_REACH`` inside counts."""
+        return self.well_inside.intersection(_shape(box)).area > 0
+
     def hangs_over(self, box: Any) -> bool:
         """``box`` is partly on the board and surely partly outside the outer loop (a connector at the edge)."""
-        shape = _shape(box)
-        return not self.loose.covers(shape) and self.outer.intersection(shape).area > 0
+        return not self.loose.covers(_shape(box)) and self.reaches(box)
 
 
 def _shape(box: Any) -> Any:
@@ -554,7 +560,7 @@ def proven_area(root: Any) -> Area | None:
         slots = unary_union([*(h.buffer(-_EPS, join_style="mitre") for h in holes), *(band(p) for p in loops[1:])])
         board = outer.difference(unary_union(holes).buffer(-_EPS, join_style="mitre")).difference(slots) if holes else outer
         shapely.prepare([board, outer, slots, loose])
-        return Area(board, outer, slots, loose, parts.outer.box)
+        return Area(board, outer, slots, outer.buffer(-_REACH), loose, parts.outer.box)
     except Unproven:
         raise
     except Exception as exc:  # noqa: BLE001 - what cannot be computed is not proven

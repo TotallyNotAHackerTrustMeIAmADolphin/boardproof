@@ -114,16 +114,23 @@ def _visible(node: Any) -> bool:
     return True
 
 
+def _on_copper(node: Any) -> bool:
+    layer = raw_geometry.child(node, "layer")
+    return layer is not None and bool(layer.values) and str(layer.values[0]).endswith(".Cu")
+
+
 def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fields: dict[str, str]) -> Any:
     """A box round a text that holds it at any justification and angle: a character counts as one and a half its width."""
-    for name, field in (("REFERENCE", fields.get("Reference")), ("VALUE", fields.get("Value"))):
+    for name, legacy, field in (("REFERENCE", "%R", fields.get("Reference")), ("VALUE", "%V", fields.get("Value"))):
         if field is not None:
-            value = value.replace("${" + name + "}", field)
+            value = value.replace("${" + name + "}", field).replace(legacy, field)
     if not value:
         return None
     if "${" in value:
         raise raw_geometry.RawGeometryError(f"the text {value!r} holds a variable, so its size is not known")
     font = raw_geometry.child(raw_geometry.child(node, "effects"), "font")
+    if raw_geometry.child(font, "face") is not None:
+        raise raw_geometry.RawGeometryError(f"the text {value!r} is drawn in an outline font, whose width is not known")
     size, thickness = raw_geometry.child(font, "size"), raw_geometry.child(font, "thickness")
     height, width = float(size.values[0]), float(size.values[1])
     stroke = float(thickness.values[0]) if thickness is not None else height / 5
@@ -135,7 +142,8 @@ def _text_box(node: Any, value: str, at: tuple[float, float], angle: float, fiel
 
 
 def _drawing(node: Any, at: tuple[float, float], angle: float) -> Any:
-    """The box of what a footprint without courtyard and pads draws; None when it draws nothing."""
+    """The box of what a footprint without courtyard and pads draws: its shapes, zones and copper texts, and with
+    none of those its other visible texts; None when it draws nothing."""
     boxes, texts = [], []
     fields = {str(c.values[0]): str(c.values[1]) for c in node.children
               if not c.is_atom and c.name == "property" and len(c.values) >= 2}
@@ -166,8 +174,8 @@ def _drawing(node: Any, at: tuple[float, float], angle: float) -> Any:
                 boxes.append(shapely.MultiPoint(points).bounds)
         elif name not in _NOT_DRAWN and name != "fp_text":
             raise raw_geometry.RawGeometryError(f"it holds a ({name} ...) that is not measured")
-    if not boxes:
-        boxes = [b.bounds for t, value in texts if (b := _text_box(t, value, at, angle, fields)) is not None]
+    drawn = bool(boxes)
+    boxes += [b.bounds for t, value in texts if (not drawn or _on_copper(t)) and (b := _text_box(t, value, at, angle, fields)) is not None]
     if not boxes:
         return None
     return shapely.box(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
