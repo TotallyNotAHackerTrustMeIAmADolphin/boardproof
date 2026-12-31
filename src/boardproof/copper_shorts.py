@@ -5,29 +5,34 @@ from a ``kicad_tools`` convenience property; coordinates are the stored page fra
 each routing or editing step, before the full DRC; it is not a DRC and not a ``verify_board`` verdict.
 
 * ``short``: copper of two nets touches or overlaps (gap 0) on a shared copper layer.
-* ``clearance``: the copper gap is above 0 and below the pair's clearance (the larger of the board minimum and the two
-  net classes' clearances, read as ``find_track_jogs`` reads them).
+* ``clearance``: the copper gap is above 0 and below the pair's clearance as KiCad applies it (``_limits_reader``), by
+  more than the 0.0005 mm KiCad's DRC allows.
+* ``clearance_within_curve_error``: the same, short by no more than KiCad's error for curves (``copper_edge``).
 
 P9: an unreadable item, a pad whose outline is not proven within the search margin, a clearance that is not resolved for
-a pair within the margin, or a named net not on the board makes the result ``incomplete``; findings found anyway stay
+a pair within the margin, a pair of items between two possible clearances (``not_decided``), or a named net not on the board makes the result ``incomplete``; findings found anyway stay
 listed. The ``unconnected_estimate`` uses the same data and is not gate evidence (zones are not read).
 """
 
 from __future__ import annotations
 
+import functools
 import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import board_rules, output_detail, raw_geometry, rule_files, write_layer
 from boardproof.edge_loops import point_segment_distance, shape_distance
 from boardproof.track_jogs import _box, _clearance_reader, _error, _fmt, _Grid, _pad_distance, _pt
 
 SEARCH_MARGIN_MM = 1.0  # copper farther apart than this is not measured
 ARC_SAGITTA_MM = 1e-4  # an arc is measured as chords; the chord error is at most this
 TOUCH_MM = 1e-6  # KiCad stores whole nanometres
+# KiCad's DRC reports a gap only when it falls short by more than this (measured with kicad-cli 10.0.9)
+KICAD_ALLOWED_MM = 0.0005
 
 NOT_CHECKED = [
+    f"A gap short of the clearance by {KICAD_ALLOWED_MM} mm or less is not listed: KiCad's DRC allows that much.",
     "Zones and zone fills are not read: neither their shorts nor the connections they make.",
     "Pad to pad and anything involving graphic copper, text or footprint graphics are not checked.",
     f"Copper farther apart than the larger of {SEARCH_MARGIN_MM} mm and the largest net-class clearance is not measured.",
@@ -38,6 +43,47 @@ NOT_CHECKED = [
     "countersink takes the ring; unused-layer removal on vias is not read.",
     "Not a DRC and not a verify_board verdict; only a verify_board PASS certifies a board.",
 ]
+
+
+def _coupled(a: str, b: str) -> bool:
+    """Whether KiCad takes the two nets for one differential pair (measured, as ``DRC_ENGINE::MatchDpSuffix``): read from
+    the end over digits and underscores, the first other character is + or -, P or N, and ``b`` is ``a`` with the other one."""
+    i = len(a.rstrip("0123456789_")) - 1
+    other = {"+": "-", "-": "+", "P": "N", "N": "P"}.get(a[i]) if i >= 0 else None
+    return other is not None and b == a[:i] + other + a[i + 1:]
+
+
+def _limits_reader(pcb: Path, root: Any) -> Any:
+    """``limits(net_a, net_b) -> (low, high, why)``: the clearance KiCad applies lies in ``low``..``high``, the two equal
+    where it is decided; ``(None, None, why)`` where it is not resolved at all. Measured with kicad-cli 10.0.9: a custom
+    rule comes first (not evaluated here: not resolved); else, for the two nets of a differential pair, the pair gap of a
+    net's class where it is below that class's own clearance, in place of both clearances; else the larger class
+    clearance; never below the board minimum. Two such pair gaps that differ, a negative one or a tuning profile are not
+    decided."""
+    if any(not c.is_atom and c.name == "net_class" for c in root.children):
+        said = "the board file carries its own net class, which KiCad applies in place of the project's"
+        return lambda _a, _b: (None, None, said)
+    required = _clearance_reader(pcb)
+    data, _why = rule_files.load_clearances(pcb.with_suffix(".kicad_pro"))
+
+    @functools.cache
+    def limits(a: str, b: str) -> tuple[float | None, float | None, str | None]:
+        need, why = required(a, b)
+        if need is None or data is None or not _coupled(a, b):
+            return need, need, why
+        floor = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
+        gaps: list[float] = []
+        for net in (a, b):
+            names = [*board_rules._netclass_chain(data, net), "Default"]
+            gap = board_rules._net_value(data, net, "diff_pair_gap")[0]
+            if any((board_rules._class_by_name(data, n) or {}).get("tuning_profile") for n in names) or (gap is not None and gap < 0):
+                return floor, need, None
+            own = board_rules._net_value(data, net, "clearance")[0]
+            if gap is not None and own is not None and gap < own:
+                gaps.append(max(gap, floor))
+        return (min(gaps), max(gaps), None) if gaps else (need, need, None)
+
+    return limits
 
 
 def _arc_points(s: tuple, m: tuple, e: tuple) -> list[tuple[float, float]]:
@@ -114,7 +160,10 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     order = [name for name, _user in board_copper]
-    required = _clearance_reader(src)
+    limits = _limits_reader(src, root)
+    from boardproof import copper_edge  # lazy: it imports checkpoint, which imports verify_board
+
+    curve = copper_edge.curve_error(src)
 
     # movers: tracks, arcs and vias as (kind, net, layers, centreline points, half width, description)
     movers: list[tuple[str, str, frozenset, list, float, dict]] = []
@@ -172,13 +221,14 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
     # KiCad 10 writes no net table: a net that has only pads is named on its pads alone
     declared = (set(table.values()) | {m[1] for m in movers} | {p[0] for p in pads}) - {""}
     unknown = sorted(set(nets or []) - declared)
-    # required(a, b) is the larger of the two nets' own values, so the largest over single nets bounds every pair
-    own = {n: required(n, n) for n in declared}
-    margin = max([SEARCH_MARGIN_MM] + [need for need, _why in own.values() if need is not None])
-    no_rule: set[str] = {why or "clearance not resolved" for need, why in own.values() if need is None}
+    # a pair's clearance is at most the larger of the two nets' own values, so the largest over single nets bounds it
+    own = {n: limits(n, n) for n in declared}
+    margin = max([SEARCH_MARGIN_MM] + [high for _low, high, _why in own.values() if high is not None])
+    no_rule: set[str] = {why or "clearance not resolved" for _low, high, why in own.values() if high is None}
     # an unresolved clearance may exceed any search margin: the result is incomplete whatever the distance
     findings: list[dict] = []
     unproven: list[str] = []
+    undecided: list[dict] = []
     parent = list(range(len(movers) + len(pads)))  # union-find for the unconnected estimate, pads after movers
 
     def root_of(x: int) -> int:
@@ -221,25 +271,35 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                 continue
             if nets is not None and net not in nets and onet not in nets:
                 continue
-            need, why = required(net, onet)
+            low, high, why = limits(net, onet)
+            # the chords of an arc may lie farther from the other copper than the arc itself does
+            least = gap - ARC_SAGITTA_MM * sum(d["kind"] == "arc" for d in (desc, odesc))
+            doubt = False
             if gap <= TOUCH_MM:
                 found = "short"
             elif tag == "p" and label in local:
                 continue  # its local clearance overrides the net class (incomplete_reasons names it)
-            elif need is None:
+            elif low is None:
                 no_rule.add(why or "clearance not resolved")
                 continue
-            elif gap < need - 1e-9:
-                found = "clearance"
+            elif round(low - least, 6) > KICAD_ALLOWED_MM:
+                # judged against the larger possible clearance: a small shortfall of the lower one may be a large one
+                found = "clearance_within_curve_error" if copper_edge.within_curve_error(least, high, curve) else "clearance"
+            elif round(high - least, 6) > KICAD_ALLOWED_MM:
+                found, doubt = "not_decided", True
             else:
                 continue
             gap = max(gap, 0.0)
-            item = {"kind": found, "layer": layer, "gap_mm": round(gap, 6), "required_mm": need, "a": desc, "b": odesc}
+            item = {"kind": found, "layer": layer, "gap_mm": round(gap, 6), "a": desc, "b": odesc}
+            item.update({"between_mm": [low, high]} if doubt else {"required_mm": low})
             where = _fmt(tuple(desc.get("start") or desc["at"]))
             item["line"] = (f"{found}\t{layer}\t{net or '(no net)'} {desc['kind']} {where}\t{onet or '(no net)'} "
                             f"{odesc.get('ref') or odesc['kind']}\tgap {gap:.4f} mm")
-            findings.append(item)
+            if found == "clearance_within_curve_error":
+                item["line"] += f"\tbelow {low:g} mm by no more than KiCad's error for curves ({curve:g} mm)"
+            (undecided if doubt else findings).append(item)
     findings.sort(key=lambda f: f["line"])
+    undecided.sort(key=lambda f: f["line"])
 
     reasons: list[str] = []
     if unreadable:
@@ -251,6 +311,9 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
     if local:
         reasons.append(f"a local clearance on a pad or its footprint is not read (only shorts are certain there): "
                        f"{sorted(local)}")
+    if undecided:
+        reasons.append(f"{len(undecided)} pair(s) of items lie between two clearances KiCad may apply to a differential pair "
+                       "(different pair gaps, or a tuning profile; see not_decided)")
     if unknown:
         reasons.append(f"net(s) not on the board: {unknown}")
     checked = [m for m in movers if nets is None or m[1] in nets]
@@ -277,6 +340,8 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
     result = {
         "status": status,
         **output_detail.capped("findings", findings, detail, "kind"),
+        "not_decided_count": len(undecided),
+        "not_decided": undecided,
         "unreadable": unreadable,
         "unproven": sorted(set(unproven)),
         "incomplete_reasons": reasons,
@@ -292,7 +357,8 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                      "are not read, so nets with a zone are left out, and so are nets with a pad or via that does "
                      "not say which layers it still joins (counterbored, countersunk, or a second drill to a layer the board lacks). A ring that a backdrill takes joins nothing. Only verify_board counts unconnected items."),
         },
-        "parameters": {"search_margin_mm": margin, "arc_sagitta_mm": ARC_SAGITTA_MM},
+        "parameters": {"search_margin_mm": margin, "arc_sagitta_mm": ARC_SAGITTA_MM,
+                       "kicad_allowed_mm": KICAD_ALLOWED_MM, "curve_error_mm": curve},
         "not_checked": NOT_CHECKED,
         "note": ("Read-only; coordinates are the stored page frame in mm. This is not a DRC and not a verify_board "
                  "verdict: only a verify_board PASS certifies a board."),

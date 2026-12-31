@@ -2572,12 +2572,18 @@ def build(mcp: MCPServer) -> list[str]:
         return mirror_pairs.report_mirror_pairs(pcb_path, axis, at_mm, parts, max_offset_mm, detail)
 
     def find_copper_shorts(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:
-        """Read-only fast short check in seconds, for use after each routing or editing step before the full DRC: every track, arc or via that touches, or comes closer than the pair's clearance to, a pad, track or via of another net. Zones are excluded.
+        """Read-only fast short check in seconds, for use after each routing or editing step before the full DRC: every track, arc or via that touches, or comes closer than the clearance KiCad applies to, a pad, track or via of another net. Zones are excluded.
 
         From the raw (segment), (arc), (via) and pad tokens, page frame mm. kind short: the copper of two nets touches
-        (gap_mm 0); kind clearance: the gap is above 0 and below required_mm (the larger of the board minimum and the
-        two net classes' clearances; a pad under a local (clearance) on itself or its footprint gets no clearance finding,
-        only shorts, and makes the result incomplete). Each finding: a and b (kind, net, uuid, raw-token position; a pad's ref), layer,
+        (gap_mm 0); kind clearance: the gap is above 0 and short of required_mm by more than the 0.0005 mm KiCad's DRC
+        allows; kind clearance_within_curve_error: the same, short by no more than KiCad's error for curves (0.005 mm, or
+        the project's smaller max_error). required_mm: for the two nets of a differential pair (names ending +/- or P/N)
+        the pair gap of a net class where it is below that class's clearance, else the larger of the two class
+        clearances; never below the board minimum. Where two pair gaps differ or a class has a tuning profile, items
+        between the possible values are listed in not_decided (between_mm), and the result is incomplete. A custom
+        clearance rule, or a net class stored in the board file, is not evaluated: only shorts are listed, incomplete. A
+        pad under a local (clearance) on itself or its footprint gets no clearance finding, only shorts, and makes the
+        result incomplete. Each finding: a and b (kind, net, uuid, raw-token position; a pad's ref), layer,
         gap_mm, required_mm. nets omitted: every net; named: findings where either side is on a named net.
         Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (smallest gap), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding has line: one sorted tab-separated text line so two stages diff.
         unconnected_estimate: pads of a net joined by touching tracks, arcs and vias, per net; zones are not read and

@@ -7,12 +7,14 @@ at (149.5, 85.5), D1.1 GND at (154.73, 87.5), D1.2 LED_ANODE at (157.27, 87.5). 
 
 from __future__ import annotations
 
+import json
+import shutil
 import time
 from pathlib import Path
 
 import pytest
 
-from boardproof import copper_shorts
+from boardproof import copper_shorts, kicad_cli
 from tests.test_track_jogs import arc, board, seg, via
 
 RUNG1 = Path(__file__).resolve().parent / "fixtures" / "uw" / "r1krt" / "out" / "rung1_usbc_attiny1616.kicad_pcb"  # routed
@@ -193,3 +195,130 @@ def test_a_via_padstack_with_per_layer_sizes_is_unreadable(tmp_path: Path) -> No
          '(layer "Inner" (size 1.2)) (layer "B.Cu" (size 2))) (net 3) (uuid "00000000-0000-4000-8000-444444444444"))')
     report = find(board(tmp_path, v))
     assert report["status"] == "incomplete" and "padstack" in report["unreadable"][0], report
+
+
+# --- the clearance KiCad applies (issue 890) ---------------------------------------------------
+# Figures measured with kicad-cli 10.0.9 on such boards: the pair gap replaces both class clearances where it is below that
+# class's own, the board minimum stays, and a gap is reported from more than 0.0005 mm short.
+
+
+def _named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, str], gap: float, classes: dict | None = None,
+           patterns: dict | None = None, min_clearance: float | None = None) -> dict:
+    """Two parallel F.Cu tracks of nets ``names``, ``gap`` mm apart edge to edge, on a project with ``classes``."""
+    monkeypatch.setattr(copper_shorts.raw_geometry, "net_table", lambda _root: {1: names[0], 2: "LED_ANODE", 3: names[1]})
+    pcb = board(tmp_path, seg(160, 80, 170, 80), seg(160, round(80.25 + gap, 6), 170, round(80.25 + gap, 6), net=3))
+    _project(pcb, classes, patterns, min_clearance)
+    return find(pcb)
+
+
+def _project(pcb: Path, classes: dict | None = None, patterns: dict | None = None, min_clearance: float | None = None) -> None:
+    pro = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text())
+    listed = data["net_settings"]["classes"]
+    default = listed[0]
+    default.update(clearance=0.2, diff_pair_gap=0.1)
+    for name, values in (classes or {}).items():
+        entry = next((c for c in listed if c["name"] == name), None)
+        if entry is None:
+            entry = dict(default, name=name, priority=len(listed) - 1)
+            listed.append(entry)
+        entry.update(values)
+    data["net_settings"]["netclass_patterns"] = [{"netclass": c, "pattern": p} for p, c in (patterns or {}).items()]
+    if min_clearance is not None:
+        data["board"]["design_settings"]["rules"]["min_clearance"] = min_clearance
+    pro.write_text(json.dumps(data))
+
+
+def _kinds(report: dict) -> list[tuple[str, float]]:
+    return [(f["kind"], f["required_mm"]) for f in report["findings"]]
+
+
+@pytest.mark.parametrize("names", [("A_P", "A_N"), ("usb_d+", "usb_d-"), ("A_P1", "A_N1"), ("D+_1_", "D-_1_"), ("DP", "DN")])
+def test_the_two_nets_of_a_pair_are_held_apart_by_the_pair_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               names: tuple[str, str]) -> None:
+    assert _named(tmp_path / "at", monkeypatch, names, 0.1)["status"] == "none_found"
+    assert _named(tmp_path / "above", monkeypatch, names, 0.15)["status"] == "none_found"
+    assert _kinds(_named(tmp_path / "below", monkeypatch, names, 0.08)) == [("clearance", 0.1)]
+
+
+@pytest.mark.parametrize("names", [("A_P", "B_N"), ("a_p", "a_n"), ("A_P1", "A_N2"), ("A_Pn", "A_Nn"), ("X-P", "X+P"),
+                                   ("A_P", "A_-"), ("A_P", "C"), ("/s/A_P", "/t/A_N")])
+def test_nets_kicad_does_not_pair_keep_the_class_clearance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           names: tuple[str, str]) -> None:
+    assert _kinds(_named(tmp_path, monkeypatch, names, 0.15)) == [("clearance", 0.2)]
+
+
+def test_a_pair_gap_at_or_above_the_clearance_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report = _named(tmp_path, monkeypatch, ("A_P", "A_N"), 0.15, classes={"Default": {"diff_pair_gap": 0.25}})
+    assert _kinds(report) == [("clearance", 0.2)]
+
+
+def test_the_pair_gap_of_one_net_replaces_the_larger_clearance_of_the_other(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    classes = {"X": {}, "Y": {"clearance": 0.4, "diff_pair_gap": 0.5}}
+    for folder, names in (("a", ("A_P", "A_N")), ("b", ("A_N", "A_P"))):
+        report = _named(tmp_path / folder, monkeypatch, names, 0.15, classes=classes, patterns={"A_P": "X", "A_N": "Y"})
+        assert report["status"] == "none_found", report
+
+
+def test_two_different_pair_gaps_leave_the_band_between_them_not_decided(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    classes, patterns = {"X": {}, "Y": {"diff_pair_gap": 0.15}}, {"A_P": "X", "A_N": "Y"}
+    between = _named(tmp_path / "between", monkeypatch, ("A_P", "A_N"), 0.12, classes=classes, patterns=patterns)
+    assert between["status"] == "incomplete" and between["findings"] == [], between
+    [pair] = between["not_decided"]
+    assert pair["between_mm"] == [0.1, 0.15] and {pair["a"]["net"], pair["b"]["net"]} == {"A_P", "A_N"}
+    assert any("not_decided" in r for r in between["incomplete_reasons"])
+    assert _kinds(_named(tmp_path / "low", monkeypatch, ("A_P", "A_N"), 0.08, classes=classes, patterns=patterns)) == [("clearance", 0.1)]
+    high = _named(tmp_path / "high", monkeypatch, ("A_P", "A_N"), 0.17, classes=classes, patterns=patterns)
+    assert high["status"] == "none_found" and high["not_decided"] == [], high
+
+
+def test_a_tuning_profile_leaves_a_pair_below_the_class_clearance_not_decided(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    classes = {"Default": {"tuning_profile": "usb"}}
+    assert _named(tmp_path / "pair", monkeypatch, ("A_P", "A_N"), 0.15, classes=classes)["status"] == "incomplete"
+    assert _kinds(_named(tmp_path / "other", monkeypatch, ("A_P", "C"), 0.15, classes=classes)) == [("clearance", 0.2)]
+
+
+def test_the_board_minimum_stays_above_the_pair_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _kinds(_named(tmp_path / "below", monkeypatch, ("A_P", "A_N"), 0.12, min_clearance=0.15)) == [("clearance", 0.15)]
+    assert _named(tmp_path / "above", monkeypatch, ("A_P", "A_N"), 0.16, min_clearance=0.15)["status"] == "none_found"
+
+
+@pytest.mark.parametrize(("gap", "kinds"), [
+    (0.201, []), (0.2, []), (0.1996, []), (0.1995, []),  # KiCad's DRC allows 0.0005 mm
+    (0.1994, [("clearance_within_curve_error", 0.2)]), (0.195, [("clearance_within_curve_error", 0.2)]),
+    (0.1949, [("clearance", 0.2)]), (0.19, [("clearance", 0.2)])])
+def test_the_limit_with_kicads_allowance_and_error_for_curves(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: float, kinds: list) -> None:
+    report = _named(tmp_path, monkeypatch, ("X", "Y"), gap)
+    assert _kinds(report) == kinds, report
+    for f in report["findings"]:
+        assert ("by no more than KiCad's error for curves (0.005 mm)" in f["line"]) == (f["kind"] != "clearance"), f
+
+
+def test_a_board_that_carries_its_own_net_class_is_not_decided(tmp_path: Path) -> None:
+    pcb = board(tmp_path, '(net_class "Default" "" (clearance 0.5) (trace_width 0.25))',
+                seg(160, 80, 170, 80), seg(160, 80.55, 170, 80.55, net=3))
+    report = find(pcb)
+    assert report["status"] == "incomplete", report
+    assert any("net class" in r for r in report["incomplete_reasons"]), report
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
+def test_kicad_reports_the_same_pairs_at_the_same_gaps(tmp_path: Path) -> None:
+    """One board, two classes: each couple of tracks is 3 mm from the next, on nets named inline."""
+    cases = [("A_P", "A_N", 0.15), ("B_P", "B_N", 0.08), ("C_P", "C_Q", 0.15), ("D_P", "E_N", 0.15), ("F+", "F-", 0.0994),
+             ("G+", "G-", 0.0996), ("H", "I", 0.1994), ("J", "K", 0.1996), ("W_P", "W_N", 0.12)]
+    nodes = []
+    for row, (a, b, gap) in enumerate(cases):
+        for name, y in ((a, 40 + 3 * row), (b, round(40.25 + 3 * row + gap, 6))):
+            nodes.append(seg(160, y, 170, y, net=0).replace("(net 0)", f'(net "{name}")'))
+    pcb = board(tmp_path, *nodes)
+    _project(pcb, classes={"Wide": {"diff_pair_gap": 0.15}}, patterns={"W_P": "Wide"})
+    kicad = {frozenset(item["uuid"] for item in v["items"]) for v in kicad_cli.run_drc(pcb)["violations"] if v["type"] == "clearance"}
+    report = find(pcb, detail=True)
+    ours, open_ = ({frozenset((f["a"]["uuid"], f["b"]["uuid"])) for f in report[key]} for key in ("findings", "not_decided"))
+    # two different pair gaps (W): KiCad applies one of them, the tool does not say which
+    [wide] = open_
+    assert wide in kicad and ours == kicad - open_ and len(ours) == 5, (ours, open_, kicad)
