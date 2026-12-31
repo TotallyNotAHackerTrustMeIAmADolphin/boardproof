@@ -178,10 +178,39 @@ def pth_drill_max(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return (NOT_PROVEN, _named(unsure)) if unsure else (OK, "")
 
 
+def via_hole_to_hole(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
+    """Edge to edge between the holes of two vias, whatever their nets. Pad holes are the board's own rule's."""
+    limit = rules.min_via_hole_to_hole_mm
+    if limit is None:
+        return UNPUBLISHED, ""
+    holes = []
+    for via in _vias(root):
+        at = via.find("at")
+        try:
+            x, y = float(at.values[0]), float(at.values[1])
+        except (AttributeError, IndexError, TypeError, ValueError):
+            raise _Unread("a via has no readable (at ...)") from None
+        holes.append((x, y, _drill(via, "a via")[1]))
+    holes.sort()
+    widest = max((d for _, _, d in holes), default=0.0)
+    close = []
+    for i, (x, y, d) in enumerate(holes):
+        for u, v, e in holes[i + 1:]:
+            if u - x > limit + widest:
+                break
+            apart = ((u - x) ** 2 + (v - y) ** 2) ** 0.5
+            if apart < _EPS and abs(d - e) < _EPS:
+                continue  # one hole, drilled once
+            if apart - (d + e) / 2 < limit - _EPS:
+                close.append(f"at ({x:g}, {y:g}) and ({u:g}, {v:g}): {apart - (d + e) / 2:.3f} mm")
+    return (OUTSIDE, f"{len(close)} pair(s) of via holes closer than {limit:g} mm: {_named(close)}") if close else (OK, "")
+
+
 CHECKS = {
     "board_size": board_size,
     "npth_drill": npth_drill,
     "pth_drill_max": pth_drill_max,
+    "via_hole_to_hole": via_hole_to_hole,
 }
 
 

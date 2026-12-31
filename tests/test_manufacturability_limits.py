@@ -176,3 +176,20 @@ def test_the_largest_plated_drill(tmp_path: Path, drill: tuple, verdict: str) ->
     _footprint(pcb, "thru_hole", *drill)
     found, got = _measured(pcb, "pth_drill_max")
     assert found == verdict, got["measured_findings"]
+
+
+def _via(pcb: Path, x: float, *words: str, drill: float = 0.3, layers: tuple = ("F.Cu", "B.Cu")) -> None:
+    root = write_layer.load(pcb)
+    root.append(SExp.list("via", *words, SExp.list("at", x, 120.0), SExp.list("size", drill + 0.3), SExp.list("drill", drill),
+                          SExp.list("layers", *layers), SExp.list("net", "GND")))
+    write_layer.save(root, pcb)
+
+
+# JLCPCB: 0.2 mm edge to edge; holes of 0.3 mm
+@pytest.mark.parametrize(("second", "verdict"), [(0.5, "ok"), (0.49, "outside_fab_limits"), (0.0, "ok")])
+def test_via_holes_apart(tmp_path: Path, second: float, verdict: str) -> None:
+    pcb = _project(tmp_path)
+    _via(pcb, 150.0)
+    _via(pcb, 150.0 + second)
+    found, got = _measured(pcb, "via_hole_to_hole")
+    assert found == verdict, got["measured_findings"]
