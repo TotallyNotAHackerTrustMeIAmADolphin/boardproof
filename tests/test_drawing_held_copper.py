@@ -9,15 +9,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import parse_string as t_parse
+from kicad_tools.sexp import parse_string, parse_string as t_parse
 
 from boardproof import board_tidiness, bundle_pitch, copper_edge, dangling_copper, jog_straightening as js, redundant_copper
-from boardproof import track_edit as te, track_end_snaps as ts, via_reduction as vr, write_layer
+from boardproof import schematic_import as si, track_edit as te, track_end_snaps as ts, track_merge, via_reduction as vr, write_layer
 from tests import _copper_drawings as cd
 from tests.test_jog_straightening import chain
 from tests.test_orphan_footprints import _cli
 from tests.test_track_end_snaps import board
-from tests.test_track_jogs import seg
+from tests.test_track_jogs import arc, seg, via
 
 needs_cli = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
 
@@ -152,3 +152,62 @@ def test_a_contact_is_read_by_layer_distance_and_footprint_zone_outline(tmp_path
     assert "not decided" in contacts.line("F.Cu", [(140, 80), (145, 80)], 0.125)  # only the outline is known
     assert contacts.line("F.Cu", [(140, 80), (144.8, 80)], 0.125) is None
     assert contacts.line("B.Cu", [(140, 80), (145, 80)], 0.125) is None
+
+
+def outline_zone(pts: str) -> str:
+    zone = (f'(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{cd.uid("fz")}") (hatch edge 0.5) (connect_pads (clearance 0.5))'
+            f' (min_thickness 0.25) (fill yes) (polygon (pts {pts})))')
+    return cd.footprint(zone, 146, 80, ref="Z1")
+
+
+@pytest.mark.parametrize("pts", [
+    "(xy 144.2 79) (xy 147.8 81) (xy 147.8 79) (xy 144.2 81)",  # crosses itself: buffer(0) kept one lobe
+    "(xy 144 80) (xy 146 80) (xy 148 80)",  # no area: buffer(0) gave nothing
+])
+def test_a_footprint_zone_without_a_proven_area_is_not_decided(tmp_path: Path, pts: str) -> None:
+    contacts = copper_edge.DrawingContacts(write_layer.load(board(tmp_path, outline_zone(pts))))
+    why = contacts.line("F.Cu", [(140, 80), (145, 80)], 0.125)
+    assert why and why.startswith("not decided") and cd.uid("fz") in why
+
+
+def test_vias_and_arcs_are_asked_too(tmp_path: Path) -> None:
+    root = write_layer.load(board(tmp_path, via(145, 80), arc((143, 80), (144, 79.5), (145, 80)), via(155, 95),
+                                  line((145, 80), (145, 78))))
+    contacts = copper_edge.DrawingContacts(root)
+    [touched, apart] = [n for n in root.children if not n.is_atom and n.name == "via"]
+    [bend] = [n for n in root.children if not n.is_atom and n.name == "arc"]
+    assert cd.uid("L") in contacts.node(touched) and cd.uid("L") in contacts.node(bend)
+    assert contacts.node(apart) is None
+
+
+def test_what_cannot_be_read_at_all_is_never_clear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = write_layer.load(board(tmp_path, STUB, line((150, 90), (152, 90))))
+    [track] = [n for n in root.children if not n.is_atom and n.name == "segment"]
+    broken = parse_string('(segment (start 140 80) (end 145 80) (layer "F.Cu") (uuid "x"))')  # no width
+    assert copper_edge.DrawingContacts(root).node(broken).startswith("not decided")
+
+    def fail(_root: object) -> None:
+        raise ValueError("boom")
+
+    monkeypatch.setattr(copper_edge, "read_drawings", fail)
+    why = copper_edge.DrawingContacts(root).node(track)
+    assert why.startswith("not decided") and "boom" in why
+
+
+def test_conflicting_copper_a_drawing_touches_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = board(tmp_path, STUB, line((143, 80), (143, 82)))
+    monkeypatch.setattr(si, "_swapped_copy", lambda root, swaps: root)
+    monkeypatch.setattr(si, "_touches", lambda node, pad, layers: node.name == "segment")
+    [row] = si._conflicting_copper(pcb, [{"reference": "R1"}])
+    assert cd.uid("L") in row["drawing_contact"], row
+
+
+@needs_cli
+def test_track_cleanup_keeps_the_copper_shape_under_a_drawing(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 150, 80), text(145, 80))
+    proposal = track_merge.propose_track_cleanup(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    done = track_merge.confirm_track_cleanup(pcb, proposal["revision_token"])
+    assert done["status"] == "cleaned", done
+    [kept] = [n for n in write_layer.load(Path(done["output_pcb"])).children if not n.is_atom and n.name == "segment"]
+    assert (te.xy(kept, "start"), te.xy(kept, "end")) == ((140.0, 80.0), (150.0, 80.0))  # the two pieces, no more and no less

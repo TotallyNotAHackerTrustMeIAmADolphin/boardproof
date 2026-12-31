@@ -496,16 +496,21 @@ def _footprint_zones(root: Any) -> tuple[list[dict], list[dict]]:
                     continue
                 parts = [(fill, _strings(fill, "layer"), True) for fill in raw_geometry._children(zone, "filled_polygon")]
                 parts += [(outline, layers, False) for outline in raw_geometry._children(zone, "polygon")]
-                if not parts:
-                    raise ValueError("a zone with neither an outline nor a fill")
+                if not any(v.endswith(".Cu") for _node, on, _exact in parts for v in on):
+                    raise ValueError("a copper zone with neither an outline nor a copper fill")
                 for node, on, exact in parts:
                     if not any(v.endswith(".Cu") for v in on):
                         continue
                     pts: list = []
                     for c in raw_geometry._contour(node.find("pts"), f"zone {uid}").items:
                         pts += _arc_line(*astuple(c)) if isinstance(c, raw_geometry.Arc) else [c]
+                    # only a ring that bounds one area says what is filled; of any other (crossing, pinched, flat) the
+                    # hull of its points holds whatever KiCad fills
+                    area = Polygon(pts)
+                    proven = area.is_valid and area.area > 0
                     items.append({"kind": "zone", "item": uid, "footprint": ref, "layer": "/".join(on),
-                                  "geom": Polygon(pts).buffer(0), "exact": exact})
+                                  "geom": area if proven else LineString(pts).convex_hull,
+                                  "exact": exact and proven})
             except Exception as exc:  # noqa: BLE001 - what cannot be read is named, never skipped
                 unread.append({"kind": "zone", "item": uid, "footprint": ref, "reason": str(exc)})
     return items, unread
