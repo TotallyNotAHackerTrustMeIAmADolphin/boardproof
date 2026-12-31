@@ -23,6 +23,7 @@ assign_footprints      refused, names the root                     refuses half 
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -151,7 +152,7 @@ def test_a_child_alone_in_a_folder_stays_editable_and_says_what_is_not_known(too
     alone = tmp_path / "alone"
     alone.mkdir()
     lone = alone / child.name
-    lone.write_bytes(child.read_bytes())
+    shutil.copyfile(child, lone)
     turned = tools["rotate_items"](str(lone), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False)
     assigned = tools["assign_footprints"](str(lone), {"R201": FOOTPRINT})
     for result in (turned, assigned):
@@ -162,7 +163,6 @@ def test_a_child_alone_in_a_folder_stays_editable_and_says_what_is_not_known(too
 
 def test_a_project_that_uses_the_sheet_and_does_not_read_whole_refuses(tools, project):
     root, child = project
-    (root.parent / "ampli_ht.kicad_sch").write_bytes(child.read_bytes())
     broken = root.parent / "second.kicad_sch"
     tree = write_layer.load(root)
     for sheet in tree.find_children("sheet")[:1]:
@@ -170,8 +170,8 @@ def test_a_project_that_uses_the_sheet_and_does_not_read_whole_refuses(tools, pr
             if prop.get_string(0) == "Sheetfile":
                 write_layer.set_string(prop, 1, "not_a_sheet.kicad_sch")
     write_layer.save(tree, broken, sub_sheets=False)
-    (root.parent / "not_a_sheet.kicad_sch").write_bytes(b"(kicad_sch")
-    broken.with_suffix(".kicad_pro").write_bytes(root.with_suffix(".kicad_pro").read_bytes())
+    (root.parent / "not_a_sheet.kicad_sch").mkdir()  # a sheet file that cannot be read
+    shutil.copyfile(root.with_suffix(".kicad_pro"), broken.with_suffix(".kicad_pro"))
     before = child.read_bytes()
     result = tools["rotate_items"](str(child), [{"references": ["R201"], "by": 180}], allow_connectivity_change=True, move_wires=False)
     assert result.get("code") == "sheet_uses_unproven", result
