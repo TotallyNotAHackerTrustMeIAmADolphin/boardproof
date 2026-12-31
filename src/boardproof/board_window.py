@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry as rg, spec_check, track_edit, write_layer
+from boardproof import dru, output_detail, raw_geometry as rg, spec_check, track_edit, write_layer
 from boardproof.edge_loops import point_segment_distance
 
 Point = tuple[float, float]
@@ -153,13 +153,22 @@ _WINDOW_SHAPE = {"layers": spec_check.may(spec_check.texts),
                  **{k: spec_check.need(spec_check.number) for k in ("x_min", "y_min", "x_max", "y_max")}}
 
 
+_DISPLAY_NAMES = {f"{side}.{shown}": f"{side}.{filed}" for side in "FB" for shown, filed in
+                  (("Silkscreen", "SilkS"), ("Adhesive", "Adhes"), ("Courtyard", "CrtYd"))}
+_DISPLAY_NAMES |= {f"User.{shown}": f"{filed}.User" for shown, filed in
+                   (("Drawings", "Dwgs"), ("Comments", "Cmts"), ("Eco1", "Eco1"), ("Eco2", "Eco2"))}
+
+
 def _meanings(root: Any, name: str) -> set[str]:
     """The layers ``name`` could mean: the row of the board's layer table it names or is the own name of, and the
-    copper layer KiCad calls so, on the board or not. More than one is never guessed."""
+    layer KiCad calls so (file or display name, a wildcard, any ``.Cu``), on the board or not. More than one is
+    never guessed."""
     table = rg.child(root, "layers")
     found = {str(row.values[0]) for row in table.children if not row.is_atom and row.values
              and name in (str(row.values[0]), str(row.values[2]) if len(row.values) > 2 else None)}
-    return found | {name} if name in ("F.Cu", "B.Cu", "*.Cu", "F&B.Cu", "*In.Cu") or rg._is_inner(name) else found
+    if name in dru._LAYERS or name.endswith(".Cu") or name.startswith("*."):
+        found.add(_DISPLAY_NAMES.get(name, name))
+    return found
 
 
 def _layers(index: int, root: Any, given: list[str], copper: list[str]) -> list[str]:

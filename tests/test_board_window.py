@@ -284,3 +284,25 @@ def test_names_that_clash_do_not_stop_the_other_layer_or_a_window_without_layers
 def test_only_a_missing_key_means_all_layers(stickhub: Path, window: dict) -> None:
     out = _ask(stickhub, **window)
     assert out["status"] == "error" and "windows" not in out, out
+
+
+@pytest.mark.parametrize("name", ["F.Mask", "Edge.Cuts", "F.Silkscreen", "Dwgs.User", "In40.Cu", "Inner1.Cu", "*.Mask"])
+def test_an_own_name_that_kicad_uses_for_a_layer_without_a_row_is_refused(edited, name: str) -> None:
+    def edit(root):
+        _named({"F.Cu": name})(root)
+        table = raw_geometry.child(root, "layers")
+        table.children[:] = [r for r in table.children if r.is_atom or str(r.values[0]).endswith(".Cu")]
+
+    out = query_board_window(str(edited(edit)), [{**_C36, "layers": [name]}])
+    assert out["status"] == "error" and "not guessed" in out["reason"], out
+
+
+@pytest.mark.parametrize("name", ["F.SilkS", "silk top"])
+def test_a_layer_that_is_not_copper_is_refused(edited, name: str) -> None:
+    out = _ask(edited(_named({"F.SilkS": "silk top"})), layers=[name])
+    assert out["status"] == "error" and "windows" not in out and "unknown" in out["reason"], out
+
+
+def test_the_names_that_work_leave_out_a_name_that_clashes(edited) -> None:
+    out = _ask(edited(_named({"F.Cu": "B.Cu"})), layers=["nope"])
+    assert out["reason"].endswith("names that work: ['F.Cu']"), out

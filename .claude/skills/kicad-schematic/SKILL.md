@@ -33,7 +33,7 @@ description: Use when building, wiring, or editing a KiCad schematic -- e.g. "dr
 
 3. **Be deliberate about `snap`, this one fails silently.** Grid snapping in the underlying library can move a wire end or power flag off an off-grid pin with no error, so the connection never exists. `add_wires` and `add_labels` land a point within 0.01 mm of a pin, label, junction, sheet pin or wire end exactly on it and round every other point to 1.27 mm (`"snap": false` moves nothing). Better, do not type pin coordinates: wire by pin with `connect_pins` (item 13).
 
-4. **Render it and actually look at it** (`render_schematic_diagnostic`, `diagnostics` toolset). ERC never complains about diagonal or overlapping wires. Look at one before declaring a schematic done. A render is `authoritative: false`: not a correctness check, as ERC is not a readability check. One area: `render_region`. What you changed: `diff_schematic`, not your own script.
+4. **Render it and actually look at it** (`render_schematic_diagnostic`, `diagnostics` toolset). ERC never complains about diagonal or overlapping wires. Look at one before declaring a schematic done. A render is `authoritative: false`: not a correctness check, as ERC is not a readability check. One area: `render_region`. What you changed in symbols and nets: `diff_schematic`, not your own script.
 
 5. **Run the readability checker; it is a module, not an MCP tool:** `python -m boardproof.schematic_readability <root.kicad_sch | directory>` (under a plugin install: the `uvx` form in `checking.md`). It is not ERC.
 

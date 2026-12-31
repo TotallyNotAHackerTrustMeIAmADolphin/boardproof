@@ -335,7 +335,10 @@ def test_loading_a_toolset_for_a_change_says_once_how_to_look():
     for key in ("placement", "routing"):
         assert "render_board_region" in look[key] and "compare_board_revisions" in look[key]
     every = look["['schematic', 'placement', 'routing']"]
-    assert "diff_schematic" in every and "compare_board_revisions" in every and len(every) <= 250
+    for text in (look["placement"], look["routing"], every):
+        assert "not footprint moves" in text  # compare_board_revisions has no row for them
+    assert "symbols and nets" in look["schematic"] and "symbols and nets" in every
+    assert "diff_schematic" in every and "compare_board_revisions" in every and len(every) <= 280
     assert not any("look" in one for one in out["['schematic', 'placement', 'routing']"]["toolsets"])
     for text in filter(None, look.values()):
         for toolset, names in (("diagnostics", r"render_\w+"), ("schematic", "diff_schematic"), ("verification", r"compare_\w+")):

@@ -3969,8 +3969,8 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         query_board_window,
         description=(
-            "Read-only window query; writes nothing. Each window {layers, x_min, y_min, x_max, y_max} (layers: KiCad or "
-            "board layer names; left out: all copper) lists its nets with item counts and every top-level track segment (both ends), arc "
+            "Read-only window query; writes nothing. Each window {layers, x_min, y_min, x_max, y_max} (layers: copper, by KiCad "
+            "or board name; left out: all) lists its nets with item counts and every top-level track segment (both ends), arc "
             "(start, mid, end), via (at, size) and footprint pad (reference, number, board position, angle) on those "
             "layers, read from the raw tokens. " + _board_window.INSIDE_SENTENCE + " Per window, counts_by_kind and "
             "items_count come first; items is cut to the first 50 unless detail=true (items_truncated says so). Zones "
