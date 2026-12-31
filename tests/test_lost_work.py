@@ -737,6 +737,13 @@ def test_a_put_back_keeps_a_model_another_writer_changed_after_the_move(tmp_path
     assert target.read_bytes() == b"theirs"
 
 
+@pytest.mark.parametrize("original", [b"old", None])
+def test_a_put_back_of_a_model_that_is_gone_is_no_failure(original, tmp_path):
+    target = tmp_path / "model.wrl"  # another program removed it after the move
+    assert sheet_authoring.put_back({target: original}, [target], OSError("disk full"), made={target: b"mine"}) is True
+    assert _files(tmp_path) == ({} if original is None else {"model.wrl": original})
+
+
 def _interrupt_after_the_move(monkeypatch, moved: Path) -> None:
     real = os.replace
 

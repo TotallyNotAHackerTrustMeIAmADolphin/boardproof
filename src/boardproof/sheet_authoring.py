@@ -120,7 +120,7 @@ def put_back(originals: dict[Path, bytes | None], written: list[Path], failure: 
     foreign: list[Path] = []
     for file in written:
         try:
-            if made and file in made and file.read_bytes() != made[file]:
+            if made and file in made and file.exists() and file.read_bytes() != made[file]:
                 raise write_layer.FileChangedError(file)
             write_layer.restore(originals[file], file)
         except write_layer.FileChangedError:
