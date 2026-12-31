@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+import anyio
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import (
@@ -75,14 +76,14 @@ def build_server() -> MCPServer:
     async def load_toolset(name: str | list[str], ctx: Context) -> dict:
         """Load a tool group's tools into this session, e.g. 'sourcing', 'schematic', 'placement', 'verification';
         a list of names loads several in one call (the answer then holds one entry per name in `toolsets`)."""
-        if isinstance(name, str):
-            result = registry.load_toolset(name)
-            loaded = result.get("status") == "loaded"
-        else:
-            if not name:
-                return {"error": "no toolset named: give a name or a list of names"}
-            result = {"toolsets": [registry.load_toolset(one) for one in dict.fromkeys(name)]}
-            loaded = any(one.get("status") == "loaded" for one in result["toolsets"])
+        names = [name] if isinstance(name, str) else list(dict.fromkeys(name))
+        if not names:
+            return {"error": "no toolset named: give a name or a list of names"}
+        answers = [registry.load_toolset(one) for one in names]
+        loaded = any(one.get("status") == "loaded" for one in answers)
+        for one, answer in zip(names, answers, strict=True):
+            answer.update(await anyio.to_thread.run_sync(registry.further, one))
+        result = answers[0] if isinstance(name, str) else {"toolsets": answers}
         if loaded:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must

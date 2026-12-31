@@ -171,3 +171,10 @@ def _empty_board(tmp_path) -> str:
     answer = _project_create(str(tmp_path), "b", width_mm=30, height_mm=20)
     assert answer["status"] == "created", answer
     return str(tmp_path / "b.kicad_pcb")
+
+
+def test_a_routing_set_named_at_the_start_probes_no_router(monkeypatch):
+    """Kills: the router checks run while the server starts (their answer would be thrown away)."""
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "routing")
+    monkeypatch.setattr(routing, "router_state", lambda: pytest.fail("probed at the start"))
+    build_server()

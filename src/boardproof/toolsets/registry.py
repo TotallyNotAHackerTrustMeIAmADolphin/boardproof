@@ -127,10 +127,8 @@ class ToolsetRegistry:
         ts = self._toolsets.get(name)
         if ts is None:
             return {"error": f"unknown toolset '{name}'", "available": sorted(self._toolsets)}
-        further = ts.status
         if ts.loaded:
-            return {"status": "already_loaded", "toolset": name, "tools": ts.registered_tools,
-                    **(further() if further else {})}
+            return {"status": "already_loaded", "toolset": name, "tools": ts.registered_tools}
         if ts.at_start:
             calls = self._calls(ts)
             for tool_name, call in calls:
@@ -140,8 +138,13 @@ class ToolsetRegistry:
         else:
             ts.registered_tools = ts.build(self._mcp)
         ts.loaded = True
-        return {"status": "loaded", "toolset": name, "tools": ts.registered_tools,
-                **(further() if further else {})}
+        return {"status": "loaded", "toolset": name, "tools": ts.registered_tools}
+
+    def further(self, name: str) -> dict:
+        """Further keys of the answer of ``load_toolset`` for this set. It may run subprocesses: not
+        part of ``load_toolset`` itself, which the server's start calls too."""
+        ts = self._toolsets.get(name)
+        return ts.status() if ts is not None and ts.status is not None else {}
 
     def unload_toolset(self, name: str) -> dict:
         ts = self._toolsets.get(name)
