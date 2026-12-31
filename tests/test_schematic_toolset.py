@@ -552,8 +552,8 @@ class _Writes:
 
 
 def _spy_on_opens_for_writing(monkeypatch, folder: Path, *, keep=None, seen: list[Path] | None = None) -> list:
-    """Record every file under ``folder`` that Python opens for writing, however it is written: ``open`` and ``io.open``
-    (which ``Path.write_text`` and ``write_bytes`` use). Returns ``[(path, encoding)]``, filled as it happens;
+    """Record every file under ``folder`` opened for writing through ``open`` or ``io.open``, not ``os.open``: ``io.open`` is
+    what ``Path.write_text`` and ``write_bytes`` use. Returns ``[(path, encoding)]``, filled as it happens;
     ``seen`` gets the paths too. With ``keep`` only ``keep(text)`` of each write reaches the file."""
     opened: list[tuple[Path, str | None]] = []
     real = io.open
