@@ -56,6 +56,7 @@ class Distances:
     rule_clearance: bool = False  # an unconditioned clearance rule: it replaces the pair gap
     pending: tuple = ()
     local: bool = True  # apply the (clearance) a pad or footprint states of its own
+    classes: bool = True  # hold pads to their net classes; ``data`` still says which class a net is in, for the rules
 
 
 # (core geometry, radius): the copper is every point within the radius of the core
@@ -291,7 +292,18 @@ def _rule_text(rule: Pending) -> str:
 
 
 def _may_rule(rule: Pending, a: dru.NetCtx, b: dru.NetCtx) -> bool:
-    return bool(rule.layer) or not dru.cannot_match(rule.condition, a, b)
+    # a net of unknown classes proves nothing about a condition; a rule without one (a layer rule too) may always match
+    return not (a.classes and b.classes) or not dru.cannot_match(rule.condition, a, b)
+
+
+def _reach(feet: list[Foot], distances: Distances) -> float:
+    """The largest distance anything here may ask of two footprints: the board-wide ones, every local clearance, every
+    class clearance and pair gap of the project (used or not) and every rule that is not applied."""
+    classes = ((distances.data or {}).get("net_settings") or {}).get("classes") or []
+    return max([distances.clearance, distances.hole_clearance]
+               + [pad.local_clearance for foot in feet for pad in foot.pads]
+               + [float(v) for c in classes for k, v in c.items() if k in ("clearance", "diff_pair_gap") and isinstance(v, (int, float))]
+               + [r.min_mm for r in distances.pending if r.min_mm is not None])
 
 
 def _unresolved(feet: list[Foot], distances: Distances) -> tuple[dict[str, tuple], list[str]]:
@@ -299,7 +311,7 @@ def _unresolved(feet: list[Foot], distances: Distances) -> tuple[dict[str, tuple
     resolved are named."""
     sides: dict[str, tuple] = {}
     unread: list[str] = []
-    if distances.data is None:
+    if distances.data is None or not distances.classes:
         return sides, unread
     for net in sorted({pad.net for foot in feet for pad in foot.pads}):
         try:
@@ -319,10 +331,11 @@ def _need(a: _Pad, b: _Pad, sides: dict, distances: Distances) -> tuple[float, f
     equal where it is decided. Net classes and, inside a differential pair, the class's pair gap (``diff_pair``)."""
     local = max(a.local_clearance, b.local_clearance) if distances.local else 0.0
     low = high = max(distances.clearance, local)
-    if distances.data is not None:
+    # an unconditioned clearance rule replaces the classes and the pair gap
+    if distances.data is not None and distances.classes and not distances.rule_clearance:
         own = [sides[pad.net] for pad in (a, b) if pad.net in sides]
-        low = high = max([low, local, *(s[0] for s in own)])
-        if len(own) == 2 and not distances.rule_clearance and diff_pair.coupled(a.net, b.net):
+        low = high = max([low, *(s[0] for s in own)])
+        if len(own) == 2 and diff_pair.coupled(a.net, b.net):
             floor = board_rules._constraint_before(distances.data, "min_clearance")[0] or 0.0
             if (paired := diff_pair.clearance(*own[0], *own[1], floor)) is not None:
                 low, high = (max(v, local) for v in paired)
@@ -343,9 +356,7 @@ def _pads(feet: list[Foot], distances: Distances) -> tuple[list[Conflict], list[
         pieces = [p for layer in pad.hold.values() for p in layer] + ([pad.hole] if pad.hole else [])
         if pieces:
             shapes.append((k, shapely.box(*_bounds(pieces))))
-    reach = max([distances.clearance, distances.hole_clearance] + [pad.local_clearance for _, pad in every]
-                + [s[0] for s in sides.values()] + [r.min_mm for r in pending])
-    for x, y in _near([box for _, box in shapes], reach):
+    for x, y in _near([box for _, box in shapes], _reach(feet, distances)):
         (i, a), (j, b) = every[shapes[x][0]], every[shapes[y][0]]
         if i == j or a.unread or b.unread:
             continue
@@ -494,10 +505,8 @@ def conflicts(feet: list[Foot], rules: DesignRules, distances: Distances) -> tup
     holes, more = _hole_to_hole(feet, rules.min_hole_to_hole, distances.pending)
     found = [*yards, *_holes_in_courtyards(feet), *pads, *holes]
     unread += more + _courtyard_rules(feet, yards, distances.pending)
-    reach = max([distances.clearance, distances.hole_clearance] + [r.min_mm for r in distances.pending if r.min_mm is not None]
-                + [pad.local_clearance for foot in feet for pad in foot.pads])
     unread += [f"the custom rule {r.name!r} ({r.kind}): its distance is not read" for r in distances.pending if r.min_mm is None]
-    return found, unread + _copper_drawings(feet, reach)
+    return found, unread + _copper_drawings(feet, _reach(feet, distances))
 
 
 def _tight(fp: Any, shape: dict) -> dict:

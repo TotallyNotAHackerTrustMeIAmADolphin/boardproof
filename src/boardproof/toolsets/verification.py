@@ -589,13 +589,14 @@ def _distances(pcb_path: Path, board: dict, applied_clearance: float | None, use
             pending.append(placement_conflicts.Pending(rule.name, kind, constraint.min_mm, rule.condition, rule.layer))
     note = None
     if applied_clearance is not None:
-        data, note = None, ("clearance_mm is the value for the whole board: no net class, local clearance or custom clearance "
-                            "rule of the board is used")
+        note = ("clearance_mm is the pad clearance for the whole board: no net class, local clearance or custom copper clearance "
+                "rule of the board is used (hole, courtyard, edge and hole-to-hole values of the board still apply)")
         pending = [r for r in pending if r.kind not in placement_conflicts._COPPER_KINDS]
     hole = 0.25 if hole is None else float(hole)
     return placement_conflicts.Distances(
         0.0, max([hole, *applied.get("hole_clearance", [])]), max([0.0, *applied.get("courtyard_clearance", [])]),
-        data, "clearance" in applied, tuple(pending), applied_clearance is None), note
+        data, "clearance" in applied and applied_clearance is None, tuple(pending), applied_clearance is None,
+        applied_clearance is None), note
 
 
 def _manufacturability(
@@ -890,9 +891,10 @@ def build(mcp: MCPServer) -> list[str]:
         Distances between two footprints: two pads keep the larger of the
         board-wide clearance, their nets' class clearances and their local
         clearance; the two nets of a differential pair keep the class's pair gap
-        where KiCad takes it. Every drilled hole keeps the hole clearance
-        (`min_hole_clearance`, unconditioned `hole_clearance` rules, 0.25 mm
-        where unset) from copper of another net. An explicit `clearance_mm`, or
+        where KiCad takes it; an unconditioned `clearance` rule replaces the
+        classes and pair gaps. Every drilled hole keeps the hole clearance
+        (`min_hole_clearance` and unconditioned `hole_clearance` rules, 0.25 mm
+        where unset or with `use_board_rules=False`) from copper of another net. An explicit `clearance_mm`, or
         `use_board_rules=False`, leaves classes and local clearances out, and
         `board_clearances_not_used` says so. A custom distance rule with a
         condition or layer (or of a type not applied here, such as

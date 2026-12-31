@@ -6,9 +6,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from kicad_tools.placement import DesignRules
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, placement_conflicts, write_layer
 from boardproof.toolsets import verification
 from tests.two_sided_board import board, courtyard, fp, npth, pth, smd
 
@@ -310,3 +311,77 @@ def test_an_explicit_clearance_is_the_whole_boards_value(tmp_path):
     write_layer.save_project(PLANTED["B5 a wider net class"][2], Path(path).with_suffix(".kicad_pro"))
     out = _tool("pcb_check_placement")(path, clearance_mm=0.2)
     assert out["passed"] is True and "clearance_mm" in out["board_clearances_not_used"], out
+
+
+# review 2
+def test_a_drawing_within_a_net_class_distance_of_a_pad_is_named(tmp_path):
+    out, kicad = _planted(tmp_path, (fp("A", "F", 30, 30, _SINGLE), fp("B", "F", 34, 31, _pad(0, 0, 1, 1, "HV"))), None, _classes(1.0))
+    assert kicad == {"clearance"} and out["status"] == "incomplete" and "fp_line" in out["reason"], out
+
+
+def test_classes_that_are_not_used_do_not_prove_that_a_rule_cannot_match(tmp_path):
+    rules = "(rule h (condition \"A.NetClass == 'HV'\") (constraint hole_clearance (min 1.0mm)))"
+    _planted(tmp_path, _pair_of(npth(0, 0), _pad(0, 0, 1, 1, "HV"), 31.5), rules, _classes(0.2))
+    out = _tool("pcb_check_placement")(str(tmp_path / "b.kicad_pcb"), clearance_mm=0.2)
+    assert out["passed"] is not True and "'h'" in out["reason"], out
+
+
+def test_an_unconditioned_clearance_rule_replaces_the_net_classes(tmp_path):
+    out, kicad = _planted(tmp_path, _pair_of(_pad(0, 0, 1, 1, "HV"), _pad(0, 0, 1, 1, "LV"), 31.5),
+                          "(rule r (constraint clearance (min 0.1mm)))", _classes(1.0))
+    assert kicad == set() and out["passed"] is True, out
+
+
+def _net_pair(x: float, a: str = "X", b: str = "Y") -> tuple[str, str]:
+    return _pair_of(_pad(0, 0, 1, 1, a), _pad(0, 0, 1, 1, b), x)
+
+
+_HOLES = (fp("A", "F", 30, 30, npth(0, 0)), fp("B", "F", 32, 30, npth(0, 0)))
+_YARDS = (fp("A", "F", 30, 30, courtyard("F", (-1, -1, 1, 1))), fp("B", "F", 32.5, 30, courtyard("F", (-1, -1, 1, 1))))
+# name: (footprints, rules, words of the reason)
+GAPS = {
+    "a conditioned courtyard rule": (_YARDS, "(rule y (condition \"A.Reference == 'A'\") (constraint courtyard_clearance (min 1mm)))", "'y'"),
+    "a conditioned hole to hole rule": (_HOLES, "(rule d (condition \"A.Type == 'Pad'\") (constraint hole_to_hole (min 2mm)))", "'d'"),
+    "a layer rule": (_net_pair(31.5), "(rule l (layer outer) (constraint clearance (min 1mm)))", "'l'"),
+    "a physical rule on one net": (_net_pair(31.5, "N", "N"), "(rule p (constraint physical_clearance (min 1mm)))", "'p'"),
+}
+
+
+@pytest.mark.parametrize("name", GAPS)
+def test_a_rule_that_is_not_applied_is_a_gap(tmp_path, name):
+    footprints, rules, words = GAPS[name]
+    path = board(tmp_path / "b.kicad_pcb", *footprints)
+    _project(path, rules)
+    out = _tool("pcb_check_placement")(path)
+    assert out["status"] == "incomplete" and words in out["reason"], out
+
+
+def test_a_conditioned_edge_rule_is_a_gap(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 2, 100, courtyard("F", (-1, -1, 1, 1))))
+    _project(path, "(rule e (condition \"A.Reference == 'A'\") (constraint edge_clearance (min 3mm)))")
+    out = _tool("pcb_check_placement")(path)
+    assert out["status"] == "incomplete" and "'e'" in out["reason"], out
+
+
+def test_a_rule_distance_that_is_not_read_is_named(tmp_path):
+    rule = placement_conflicts.Pending("u", "clearance", None)
+    distances = placement_conflicts.Distances(0.2, 0.25, pending=(rule,))
+    assert any("'u'" in line for line in placement_conflicts.conflicts([], DesignRules(), distances)[1])
+
+
+def test_a_net_class_in_the_board_file_is_named(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", *_net_pair(33))
+    _project(path)
+    root = write_layer.load(Path(path))
+    root.children.append(write_layer.parse_string('(net_class "Default" "" (clearance 2) (add_net "X"))'))
+    write_layer.save(root, Path(path))
+    out = _tool("pcb_check_placement")(path)
+    assert out["status"] == "incomplete" and "net class" in out["reason"], out
+
+
+def test_a_silk_clearance_rule_is_a_gap_of_the_silk_part(tmp_path):
+    silk = '(fp_line (start -1 0) (end 1 0) (stroke (width 0.12) (type solid)) (layer "F.SilkS"))'
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, silk), fp("B", "F", 32, 30, _pad(0, 0, 1, 1)))
+    _project(path, "(rule s (constraint silk_clearance (min 1mm)))")
+    out = _tool("pcb_check_collisions")(path)["silk_over_pads"]
+    assert out["status"] == "partial" and "'s'" in str(out["not_checked"]), out
