@@ -154,11 +154,13 @@ def export_manufacturing_package(
     if kicad_cli_reason:
         errors.append(Said(f"kicad-cli resolution: {kicad_cli_reason}", owner="KiCad's command line program was not found"))
 
-    bom = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename, lcsc_overrides or {})
+    # kicad_tools has no table format under Eurocircuits' name: its plain columns are written, and the answer says so
+    columns = "generic" if pkg.fab_family == "eurocircuits" else pkg.fab_family
+    bom = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename, lcsc_overrides or {}, columns)
     if bom.error:
         errors.append(bom.error)
     cpl = _cpl_from_board(pcb_path, output_dir / config.pnp_filename.format(manufacturer=pkg.fab_family),
-                          pkg.fab_family, bom, rotation_corrections, position_offsets)
+                          columns, bom, rotation_corrections, position_offsets)
     errors += cpl.errors
     formulas = fab_assembly.formula_values([
         (i.reference, name, getattr(i, name))
@@ -181,7 +183,12 @@ def export_manufacturing_package(
     if formulas:
         response["spreadsheet_formula_values"] = formulas
         response["spreadsheet_formula_note"] = fab_assembly.FORMULA_NOTE
-    if warnings := [*_export_warnings(response), *filter(None, [gerbers and _left_beside(gerbers)])]:
+    said = [gerbers and _left_beside(gerbers), _earlier_tables(output_dir, (bom.path, cpl.path))]
+    if columns != pkg.fab_family:
+        said.append(Said(f"the parts list and placement file are in plain columns, as this tool has no {pkg.fab_family} "
+                         "format: check the column assignment in the fab's uploader",
+                         owner="the parts list and placement file are in plain columns: check the columns when you upload them"))
+    if warnings := [*_export_warnings(response), *filter(None, said)]:
         response["warnings"] = warnings
     if errors:
         response["errors"] = errors
@@ -299,6 +306,17 @@ def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_sold
     return package
 
 
+def _earlier_tables(folder: Path, written: tuple) -> str | None:
+    """The sentence on parts lists and placement files in ``folder`` that this export did not write, else None."""
+    mine = {p.name for p in written if p}
+    others = sorted(p.name for p in folder.iterdir()
+                    if p.is_file() and p.name.startswith(("bom_", "cpl_")) and p.suffix == ".csv" and p.name not in mine)
+    if not others:
+        return None
+    return Said(f"{', '.join(others)} in the output folder are from an earlier export, not from this one: do not upload them",
+                owner="the output folder also holds parts lists or placement files of an earlier export: do not upload those")
+
+
 def _left_beside(package: Path) -> str | None:
     """The sentence on what lies in the folder of the Gerber package and is not in it, else None."""
     others = sorted(p.name for p in package.parent.iterdir() if p.name != package.name)
@@ -370,7 +388,8 @@ class _Bom:
 
 
 def _bom_from_root(
-    root: Path, pcb_path: Path, output_dir: Path, fab_family: str, filename: str, overrides: dict[str, str]
+    root: Path, pcb_path: Path, output_dir: Path, fab_family: str, filename: str, overrides: dict[str, str],
+    columns: str | None = None,
 ) -> _Bom:
     """The BOM of kicad-cli's netlist of the root
     sheet, one entry per placed instance, after the sheet tree walked from the root reached
@@ -450,7 +469,7 @@ def _bom_from_root(
                      for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
     groups = fab_assembly.part_groups(listed)
     try:
-        text, added = fab_assembly.bom_csv(groups, fab_family)
+        text, added = fab_assembly.bom_csv(groups, columns or fab_family)
     except Exception as exc:  # noqa: BLE001 -- e.g. a fab without a BOM format
         return refused(Said(f"BOM not produced: {exc}", owner=f"BOM not produced ({type(exc).__name__})"))
     path.write_text(text, encoding="utf-8", newline="\n")
