@@ -2851,7 +2851,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(reason)
         if not isinstance(check_copper, bool):
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
-        unchanged = copy.deepcopy(board._sexp) if check_copper else None  # the board before the new tracks
+        unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
+        unchanged.children = list(board._sexp.children)
         added = 0
         skipped: list[int] = []
         errors: list[dict] = []
