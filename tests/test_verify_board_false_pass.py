@@ -64,9 +64,6 @@ def test_kicads_own_habits_while_a_board_is_graded_cost_no_pass(tmp_path: Path) 
 
     def habits() -> None:
         shutil.copyfile(project, board.with_suffix(".kicad_prl"))
-        shutil.copyfile(sheet, board.parent / f"_autosave-{sheet.name}")
-        (board.parent / ".history").mkdir(exist_ok=True)
-        shutil.copyfile(sheet, board.parent / ".history" / sheet.name)
         shutil.copyfile(project, board.with_name("another_board.kicad_pro"))
         (board.parent / f"~{board.name}.lck").write_text("{}")
         (board.parent / "x-backups").mkdir(exist_ok=True)
@@ -229,6 +226,8 @@ def _linked_board(tmp_path: Path, keep: str, sheet_at: str = "a.kicad_sch") -> P
             for node in footprint.find_children(token):
                 if token != keep:
                     footprint.remove(node)
+        if keep == "empty-sheetfile":
+            footprint.add(SExp.list("sheetfile", ""))
         if keep == "property":
             footprint.add(SExp.list("property", "Sheetfile", "a.kicad_sch"))
         if keep == "module":
@@ -238,14 +237,14 @@ def _linked_board(tmp_path: Path, keep: str, sheet_at: str = "a.kicad_sch") -> P
     return board
 
 
-@pytest.mark.parametrize("keep", ["path", "sheetfile", "property", "module"])
+@pytest.mark.parametrize("keep", ["path", "sheetfile", "empty-sheetfile", "property", "module"])
 def test_each_form_of_a_sheet_link_refuses_no_schematic(tmp_path: Path, keep: str) -> None:
     assert "came from a schematic" in (gate._from_schematic(_linked_board(tmp_path, keep)) or "")
 
 
 @pytest.mark.parametrize("sheet_at, refused", [
     ("sub/a.kicad_sch", True), ("A.KICAD_SCH", True), ("x-backups/a.kicad_sch", False),
-    (".history/a.kicad_sch", False), ("_autosave-a.kicad_sch", False),
+    (".history/a.kicad_sch", True), ("_autosave-a.kicad_sch", True),
 ])
 def test_which_schematics_of_the_folder_count(tmp_path: Path, sheet_at: str, refused: bool) -> None:
     assert (gate._from_schematic(_linked_board(tmp_path, "path", sheet_at)) is not None) == refused
@@ -278,3 +277,30 @@ def _golden_without_sheets(tmp_path: Path) -> Path:
     for sheet in board.parent.rglob("*.kicad_sch"):
         sheet.unlink()
     return board
+
+
+def test_a_board_named_like_an_autosave_is_watched_like_any_other(tmp_path: Path) -> None:
+    board = _golden(tmp_path)
+    for sheet in board.parent.rglob("*.kicad_sch"):
+        sheet.unlink()
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        board.with_suffix(suffix).rename(board.with_name("_autosave-b" + suffix))
+    board = board.with_name("_autosave-b.kicad_pcb")
+    baseline = snapshot_rules(board, drc=lambda *_a, **_kw: _report())
+
+    def drc(_copy, **_kw):
+        os.utime(board.with_suffix(".kicad_pro"), ns=(1, 1))
+        return _report()
+
+    result = verify_board(board, parity="not_applicable", parity_reason="recovered", baseline=baseline, drc=drc)
+
+    assert result["verdict"] == "INCOMPLETE"
+
+
+def test_a_folder_that_cannot_be_listed_is_not_called_an_unreadable_board(tmp_path: Path, monkeypatch) -> None:
+    board = _linked_board(tmp_path, "path")
+    monkeypatch.setattr(gate_state, "_MAX_FILES", 0)
+
+    why = gate._from_schematic(board) or ""
+
+    assert "folder holds a schematic" in why and "board could not be read" not in why

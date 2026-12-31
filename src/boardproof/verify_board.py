@@ -897,8 +897,11 @@ def _from_schematic(pcb_path: Path) -> str | None:
         return None
     try:
         sheets = sorted(name for name, path, _ in _judged_files(folder) if path.suffix.lower() == ".kicad_sch")
-        if not sheets:
-            return None
+    except (OSError, ValueError) as exc:
+        return f"it could not be told whether the board's folder holds a schematic ({type(exc).__name__}: {exc})"
+    if not sheets:
+        return None
+    try:
         linked, _ = _sheet_links(pcb_path)
     except Exception as exc:  # noqa: BLE001 - fail closed
         return f"the board could not be read to tell whether it came from a schematic ({type(exc).__name__}: {exc})"
@@ -2059,9 +2062,9 @@ def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool,
 
 def _judged_files(folder: Path) -> list[tuple[str, Path, Any]]:
     """``(relative name, path, stat)`` of the files of a board's folder that a verdict can depend on (``gate_state._scan``:
-    sheets, project, rules, libraries, library tables). Left out: what KiCad writes by habit and the gate does not judge
-    (``.kicad_prl``, ``_autosave-`` files, the ``.history`` folder and, by the scan itself, backup folders and lock
-    files). Raises ``ValueError`` when the files cannot be told."""
+    sheets, project, rules, libraries, library tables). Left out: ``.kicad_prl`` (KiCad's view settings, which the gate
+    never reads) and, by the scan itself, backup folders and lock files. No file is left out for its name otherwise: a
+    board or sheet may bear any. Raises ``ValueError`` when the files cannot be told."""
     from boardproof import gate_state  # it imports this module
 
     scan = gate_state._scan(folder)  # noqa: SLF001 - the one walk that mirrors _copy_project
@@ -2070,8 +2073,7 @@ def _judged_files(folder: Path) -> list[tuple[str, Path, Any]]:
                  f"all in the folder {folder} and below; move the board with its project into a folder of its own"
                  ) if scan.error.startswith(gate_state._TOO_LARGE) else ""  # noqa: SLF001
         raise ValueError(scan.error + limit)
-    return [(name, path, info) for name, path, info in scan.inputs if not (
-        path.name.lower().endswith(".kicad_prl") or path.name.startswith("_autosave-") or ".history" in name.split("/")[:-1])]
+    return [(name, path, info) for name, path, info in scan.inputs if not path.name.lower().endswith(".kicad_prl")]
 
 
 def _input_state(pcb_path: Path) -> dict[str, tuple[str | None, int]]:

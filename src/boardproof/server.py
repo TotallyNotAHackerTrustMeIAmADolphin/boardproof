@@ -260,7 +260,7 @@ def build_server() -> MCPServer:
         the clearance of its Default net class: KiCad may have graded it against its defaults.
         Never PASS either when a file of the project (the board, a sheet, the project, rules, library files or library
         tables) is written while the gate runs, also with the same content: save, leave the project alone and run it again.
-        .kicad_prl, _autosave- files, backup folders and lock files are not looked at.
+        .kicad_prl, backup folders and lock files are not looked at.
         Duration: up to five full kicad-cli runs, one more with custom rules or a clearance near zero and one more with a renamed
         net (the first of these two, without refill, took 3 to 4 s of 15 to 33 s in all on two boards of up to 5.8 MB; plus
         short netlist and schematic-upgrade calls
