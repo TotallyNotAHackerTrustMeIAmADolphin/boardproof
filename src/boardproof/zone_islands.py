@@ -175,7 +175,7 @@ class _Scene:
                     own = _local_clearance(pnode, node)
                 except raw_geometry.RawGeometryError as exc:
                     own, where = None, f"{fp.reference or 'a footprint'} pad {pad.number or '?'}"
-                    self.unclear.append((net, f"the clearance of {where} could not be read: {exc}"))
+                    self.unclear.append((net, f"{where}: {exc}"))
                 before = len(self.items)
                 if pad.kind == "np_thru_hole":  # a hole: the fill keeps its clearance from it like from copper
                     self.items += [(name, "\0hole", ("poly", cp.ellipse(pad.at_mm, pad.size_mm, pad.angle_deg))) for name in board]
@@ -405,7 +405,9 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
         except raw_geometry.RawGeometryError as exc:
             reasons.append(str(exc))
     # how far the fill keeps off such a pad is not known, so no gap of this net is known to be one
-    reasons += [why for other, why in scene.unclear if other != net]
+    if unclear := [why for other, why in scene.unclear if other != net]:  # one reason, however many pads
+        more = f"; {len(unclear) - 5} more" if len(unclear) > 5 else ""
+        reasons.append(f"the clearance of {len(unclear)} pad(s) of other nets could not be read: {'; '.join(unclear[:5])}{more}")
     frame = _grid([(n, g) for n, g, _c in ok_zones], grid)
     layers_of = sorted({lay for _n, g, _c in ok_zones for lay in raw_geometry.zone_copper_layers(g.layers, board)}, key=board.index)
     if reasons or frame is None:

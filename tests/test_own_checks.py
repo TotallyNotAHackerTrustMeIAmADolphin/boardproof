@@ -722,3 +722,24 @@ def test_the_places_of_the_warnings_go_before_a_list_of_the_verdict_gets_shorter
     assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
     assert len(out["violations"]) == len(without["violations"]) > 0
     assert [r["kind"] for r in out[own_warnings.KEY]["kinds"]] == [r["kind"] for r in rows]
+
+
+def test_detail_over_the_limit_still_shows_places_of_the_one_line_kinds(tmp_path: Path) -> None:
+    rows = [{"kind": k, "status": "read", "count": 30, "places": [{"where": "x" * 60}] * 30, "tool": "t"} for k in _ONE_LINE]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 200]} for n in range(400)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=True, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT and "why" in out["full_lists"]
+    assert all(r["places"] for r in out[own_warnings.KEY]["kinds"]), out[own_warnings.KEY]
+
+
+def test_via_in_pad_and_decoupling_keep_their_places_when_the_others_give_theirs_up(tmp_path: Path) -> None:
+    kept = ("via_in_pad", "decoupling_distance")
+    rows = [{"kind": k, "status": "read", "count": 9, "places": [{"where": "x" * 300}] * 9, "tool": "t"}
+            for k in [*kept, *(f"kind_{n}" for n in range(11))]]
+    many = [{"net": f"N{n}", "items": ["pad " + "y" * 650]} for n in range(200)]
+    result = {"verdict": "FAIL", "warnings": [], "runs": 1, "violations": many, own_warnings.KEY: _section(*rows)}
+    out = verify_board.tool_answer(result, {}, detail=False, project=tmp_path)
+    assert output_detail.size(out) <= output_detail.ANSWER_LIMIT
+    places = {r["kind"]: len(r["places"]) for r in out[own_warnings.KEY]["kinds"]}
+    assert all(places[k] for k in kept) and not places["kind_0"], places

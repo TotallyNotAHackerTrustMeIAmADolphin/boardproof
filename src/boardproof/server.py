@@ -210,7 +210,7 @@ def build_server() -> MCPServer:
         not_read (with reason): a missing count never means none.
         More kinds, made by this tool's call only, each with the number and the tool that shows the places:
         via_in_pad and decoupling_distance with the first places, and ground_copper_path, cut_off_zone_area (with_via_room and
-        without_via_room: whether a stitching via fits), default_class_power_net, testpoint_distance and passive_distance as one
+        without_via_room: whether there is a point where a via keeps clearance and reaches the net's copper on another layer), default_class_power_net, testpoint_distance and passive_distance as one
         line each without places (most are no fault; detail=true lists them; unproven_count: items that could not be judged)
         (all at their tools' defaults), the five checks KiCad has at ignore by default
         (track_not_centered_on_via, missing_courtyard, footprint_type_mismatch, footprint_filters_mismatch,

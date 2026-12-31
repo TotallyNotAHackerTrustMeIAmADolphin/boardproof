@@ -317,3 +317,22 @@ def test_a_clearance_token_that_says_nothing_sure_is_refused(token: str) -> None
     node = parse_string(f'(footprint "t:F" (pad "1" smd rect {token}))')
     with pytest.raises(raw_geometry.RawGeometryError):
         zone_islands._local_clearance(node.find("pad"), node)
+
+
+def test_no_via_is_proposed_inside_the_clearance_of_a_pad_on_another_layer(tmp_path: Path) -> None:
+    """The pad is on F.Cu and the area on B.Cu, so only the via search can keep the pad's clearance."""
+    track = ('(segment (start 144 86) (end 154 86) (width 1.2) (layer "F.Cu") (net 3) '
+             '(uuid "00000000-0000-4000-8000-00000000a010"))')
+    part = ('(footprint "t:P" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000f002") (at 149 87.4) '
+            '(pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "VCC") (clearance 2.5) '
+            '(uuid "00000000-0000-4000-8000-00000000a002")))')
+    [area] = find(island_board(tmp_path, front=False, extra=(track, part)))["areas"]
+    via = area["proposed_via"]
+    assert via is None or math.dist((via["x"], via["y"]), (149, 87.4)) - 0.5 >= 2.5 + via["size"] / 2, via
+
+
+def test_many_unreadable_clearances_are_one_reason_with_their_number(tmp_path: Path) -> None:
+    holes = tuple(_hole(pad="-1", at=(140 + n, 93)).replace("f001", f"f{n:03d}").replace("a001", f"b{n:03d}") for n in range(8))
+    [row, _other] = find(island_board(tmp_path, ring=None, extra=holes))["net_layers"]
+    [reason] = row["reasons"]
+    assert "8 pad(s)" in reason and "3 more" in reason, reason

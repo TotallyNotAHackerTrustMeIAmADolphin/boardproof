@@ -90,13 +90,14 @@ def read(pcb_path: str | Path) -> dict[str, Any]:
     return {"status": status, **({"count": count} if count or status == "read" else {}), "kinds": rows, "note": NOTE}
 
 
-def shorten(section: dict) -> dict:
+def shorten(section: dict, *, lines: bool = True) -> dict:
     """The section of the short answer: no places for the kinds of ``ONE_LINE``, the first places of every other kind with the
-    number left out. Status, count and reason stay as they are."""
+    number left out. Status, count and reason stay as they are. ``lines=False``: for detail=true over the size limit, where
+    the kinds of ``ONE_LINE`` show their first places as the others do."""
     kinds = []
     for row in section["kinds"]:
         row = dict(row)
-        if row["kind"] in ONE_LINE:
+        if lines and row["kind"] in ONE_LINE:
             row.pop("places", None)
             if unproven := row.pop("unproven", None):
                 row["unproven_count"] = len(unproven)
