@@ -1868,7 +1868,8 @@ def _plan_board(
                 "symbol_fields": symbol_fields,
                 "sheet_links": sheet_links,
                 "fab_text": fab_text,
-                "library_tables": resolver.entries(),
+                "project_libs": [e for e in resolver.entries() if e[0] == "project"],
+                "global_libs": [e for e in resolver.entries() if e[0] == "global"],
             },
             sort_keys=True,
         ).encode()
