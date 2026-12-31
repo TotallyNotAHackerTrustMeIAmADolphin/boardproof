@@ -52,17 +52,23 @@ def test_a_board_edited_while_it_is_graded_gets_no_pass(tmp_path: Path) -> None:
     result = _grade(board, during=remove_a_track)
 
     assert result["verdict"] == "INCOMPLETE"
-    assert any("written while" in r and board.name in r for r in result["incomplete_reasons"])
+    assert any("changed while" in r and board.name in r for r in result["incomplete_reasons"])
 
 
-def test_a_file_written_and_restored_while_graded_gets_no_pass(tmp_path: Path) -> None:
+def test_kicads_own_habits_while_a_board_is_graded_cost_no_pass(tmp_path: Path) -> None:
     board = _golden(tmp_path)
     project = board.with_suffix(".kicad_pro")
+    sheet = next(board.parent.glob("*.kicad_sch"))
 
-    result = _grade(board, during=lambda: os.utime(project, ns=(1, 1)))  # written again with the same bytes
+    def habits() -> None:
+        os.utime(project, ns=(1, 1))  # written again with the same content
+        shutil.copyfile(project, board.with_suffix(".kicad_prl"))
+        shutil.copyfile(sheet, board.parent / f"_autosave-{sheet.name}")
+        (board.parent / f"~{board.name}.lck").write_text("{}")
+        (board.parent / "x-backups").mkdir(exist_ok=True)
+        shutil.copyfile(sheet, board.parent / "x-backups" / sheet.name)
 
-    assert result["verdict"] == "INCOMPLETE"
-    assert any(project.name in r for r in result["incomplete_reasons"])
+    assert _grade(board, during=habits)["verdict"] == "PASS"
 
 
 def test_a_sheet_added_while_graded_gets_no_pass(tmp_path: Path) -> None:
@@ -111,7 +117,8 @@ def test_no_schematic_stays_true_for_a_folder_without_one(tmp_path: Path) -> Non
 
     result = _not_applicable(tmp_path / "board" / "verify_pass_base.kicad_pcb")
 
-    assert not any("rejected" in r for r in result["incomplete_reasons"])
+    # sheet names of an old project leave this way open: only the stored fill, never compared with a stand-in DRC, is left
+    assert all(r.startswith("stored fill:") for r in result["incomplete_reasons"]), result["incomplete_reasons"]
 
 
 # --- a report that lacks a list it was asked for -----------------------------
