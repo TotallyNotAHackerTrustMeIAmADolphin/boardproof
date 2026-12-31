@@ -223,7 +223,7 @@ def _strings(node, path=()):
 @pytest.mark.parametrize("folder", ["absolute", "relative/folder"])
 @pytest.mark.asyncio
 async def test_only_full_lists_speaks_of_the_file_and_safety_sentences_are_never_cut(server, monkeypatch, folder) -> None:
-    from boardproof import muted_checks
+    from boardproof import drc_compare, muted_checks
 
     if folder != "absolute":
         monkeypatch.setenv(output_detail.ENV_VAR, folder)
@@ -232,7 +232,8 @@ async def test_only_full_lists_speaks_of_the_file_and_safety_sentences_are_never
         "lowered_checks": long, "off_by_default": [], "shorts_not_ruled_out": long, "incomplete_reasons": long})
     monkeypatch.setattr(verification, "read_board_design_rules", lambda *_a: {
         "status": "incomplete", "reason": "the rules file is not read " * 20, "project_file": "p" * 200,
-        "custom_rules_file": None, "warnings": long})
+        "custom_rules_file": "c" * 200, "warnings": long})
+    monkeypatch.setattr(drc_compare, "rules_digest", lambda *_a: "d" * 200)
     monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: _report())
     out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
 
@@ -244,4 +245,21 @@ async def test_only_full_lists_speaks_of_the_file_and_safety_sentences_are_never
     assert out["incomplete_reasons"][-1].startswith("and ") and out["incomplete_reasons"][-1].endswith(" more")
     assert out["not_the_gate"].endswith("only its PASS certifies the board.")
     assert out["design_rules_not_known"].endswith("so a rule may be missing from this run")
-    assert out["design_rules"]["project_file"] == "p" * 200
+    rules = out["design_rules"]
+    assert (rules["project_file"], rules["custom_rules_file"], rules["rules_digest"]) == ("p" * 200, "c" * 200, "d" * 200)
+
+
+@pytest.mark.parametrize("folder", ["absolute", "relative/folder"])
+@pytest.mark.parametrize("form", ["findings", "lists"])
+@pytest.mark.asyncio
+async def test_no_text_of_an_ordinary_short_answer_speaks_of_the_file(server, monkeypatch, folder, form) -> None:
+    if folder != "absolute":
+        monkeypatch.setenv(output_detail.ENV_VAR, folder)
+    report = _report()
+    if form == "lists":
+        report["violations"], report["unconnected_items"] = report["violations"][:1], []
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: report)
+    out = await _call(server, "pcb_run_drc", pcb_path=str(FIXTURE), manufacturer="jlcpcb")
+
+    assert ("serious_findings" in out) is (form == "findings") and "findings_hold" in out["manufacturability"]
+    assert [p for p, text in _strings(out) if p[0] != "full_lists" and ("full_lists" in text or "answer-" in text)] == []
