@@ -341,3 +341,14 @@ def test_failed_order_files_are_to_be_fixed_and_a_problem_is_dropped_only_when_i
     assert not order_report._said_already("1 part(s) are Names at x: R1", told, folders)
     assert order_report._said_already("3 part(s) are in the BOM: U10", told, folders)
     assert not order_report._said_already(f"Names at {tmp_path}: R1", told, folders)
+
+
+@pytest.mark.parametrize("kind", ["minor:loosened", "minor:parity", "stands:own:via_in_pad"])
+def test_a_sentence_moved_to_another_group_keeps_its_headline(kind):
+    assert order_report._headed(kind)[1] == order_report._headed(kind.split(":", 1)[1])[1] != order_report._UNKNOWN_HEAD
+
+
+def test_a_revision_check_that_was_not_reached_stands(tmp_path):
+    said = export_checks._partial({"graded": {}}, {"pcb_path": str(_project(tmp_path)), "manufacturer": "jlcpcb"},
+                                  "the limit was reached")
+    assert any("Revision marking" in e for e in said.entries), said

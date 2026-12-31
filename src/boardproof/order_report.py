@@ -95,7 +95,8 @@ _UNKNOWN_HEAD = "Further finding"
 
 def _headed(kind: str | None) -> tuple[str, str]:
     """(group, headline) of a sentence; one of an unknown kind, or without one, stands against the order."""
-    text, group = str(kind), _GROUPS[owner_report.sentence_side(kind)]
+    group = _GROUPS[owner_report.sentence_side(kind)]
+    text = str(kind).removeprefix("minor:").removeprefix("stands:")  # moved to another group: the headline stays
     if text.startswith("item:"):
         _, name, how, *_ = [*text.split(":"), "", ""]
         heads = _ITEM_HEADLINES.get(name)

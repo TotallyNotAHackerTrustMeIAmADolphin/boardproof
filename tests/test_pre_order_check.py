@@ -1379,3 +1379,23 @@ def test_an_edge_rule_within_kicads_error_of_the_fabs_figure_is_small(tmp_path, 
     item = poc._copper_to_edge(pcb, "jlcpcb", lambda: (2, 1.0, None), {"verdict": "PASS"}, False)
     assert poc._order({"copper_to_edge": item}, "PASS")[0].startswith("not yet") == stands, item["reasons"]
     assert any(f"{value} mm" in r for r in item["reasons"]), item["reasons"]
+
+
+def test_a_fail_of_cosmetic_errors_only_is_a_standing_sentence_of_the_owner(tmp_path):
+    graded = {"verdict": "FAIL", "runs": 1, "violations": [{"type": "silk_over_copper", "items": []}], "lowered_checks": [],
+              "parity": {"status": "required"}, "under_width": {"status": "checked", "items": []},
+              "rule_loosening": {"status": "none_found"}}
+    gate_item = poc._item("findings", [poc.Said("verify_board verdict FAIL: 1 violation(s)", owner="the main board check failed: 1 violation(s)")])
+    entries = poc.owner_report._pre_order_entries(graded, {"board_gate": gate_item}, tmp_path / "no.kicad_pcb", "jlcpcb", None, None, False)
+    standing = [str(e) for e in entries if poc.owner_report.sentence_side(e.kind) == "stands"]
+    assert standing == ["The main board check failed: 1 violation(s)."], entries
+
+
+def test_symbols_without_a_library_id_stand_against_the_order(tmp_path, stubbed, monkeypatch):
+    pcb = _project(tmp_path)
+    root = pcb.with_suffix(".kicad_sch")
+    real = poc.bom_lcsc.check_bom
+    monkeypatch.setattr(poc.bom_lcsc, "check_bom", lambda *a, **k: {**real(*a, **k), "skipped_counts": {"no_lib_id": 2}})
+    item = poc._bom_fields(pcb, root, {"bom": "x.csv", "parts_without_part_number": []}, False)
+    reason = next(r for r in item["reasons"] if "without a library id" in r)
+    assert poc.owner_report.side("bom_fields", reason, item["state"]) == "stands", item

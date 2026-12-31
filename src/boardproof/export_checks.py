@@ -92,7 +92,8 @@ def _partial(parts: dict[str, Any], request: dict[str, Any], stopped: str) -> Ch
     parts = owner_report.unpack(parts)
     graded = parts.get("graded") or {}
     finished = [n for n in poc.ITEMS if n in parts]
-    missing = {"state": "incomplete", "reasons": [f"not run: {stopped}"]}
+    # a check that was not reached counts as one that raised
+    missing = {"state": "incomplete", "reasons": [owner_report.Said(f"not run: {stopped}", kind=owner_report.RAISED)]}
     items = {n: parts.get(n, missing) for n in poc.ITEMS}
     told: list[list] = []
     token = owner_report.FULL_SINK.set(told)
