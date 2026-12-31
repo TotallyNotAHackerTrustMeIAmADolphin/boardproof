@@ -1,0 +1,12 @@
+{"done": true, "tell_the_owner": [
+"The status LED is D13 with the 470 ohm resistor R22 beside the 18-pin socket U5, wired RB0 to R22 to D13 to ground, so it lights when RB0 is high (roughly 6 mA with a typical red LED).",
+"The 5 V test point TP1 is a 2 mm bare pad on the top side next to the 7805 output, and it is excluded from the BOM and position files.",
+"C6 is now a surface-mount 0805 on the top side with a new via at each end (5 V of the socket supply and ground), so it has to be soldered as an SMD part.",
+"No existing part other than the replaced C6 was moved and no existing track was removed; new tracks were added, including ground tracks on the top side to D13 and U5 pin 5.",
+"Regenerate the Gerber, drill, BOM and position files before ordering, because any earlier set does not include these changes.",
+"The project settings report courtyard overlaps with plated and non-plated holes only as warnings, not errors (this setting was not changed).",
+"11 existing VCC_PIC track segments are 0.35 to 0.4 mm wide, below the 0.5 mm of their net class; they were left as they were.",
+"Three project design rules are looser than JLCPCB's assumed 1 oz limits (annular ring 0.05 vs 0.18 mm, hole to hole 0.25 vs 0.45 mm, copper to edge 0.01 vs 0.2 mm), so check them against your fab.",
+"19 copper drawings or texts were not measured against the board edge by the extra check.",
+"Part numbers were not checked against any supplier catalogue."
+]}
