@@ -419,6 +419,35 @@ def test_an_outline_that_cannot_be_read_is_incomplete(tmp_path, monkeypatch):
     assert item["state"] == "incomplete" and item["reasons"] == ["open outline"]
 
 
+def test_a_copper_measurement_that_is_not_complete_leaves_the_edge_item_incomplete(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.3))
+    assert _edge(pcb)["state"] == "no_findings"
+    real = copper_edge.find_copper_near_edge
+    monkeypatch.setattr(copper_edge, "find_copper_near_edge",
+                        lambda *a, **k: {**real(*a, **k), "status": "incomplete", "reason": "one item was not read"})
+    item = _edge(pcb)
+    assert (item["state"], item["reasons"]) == ("incomplete", ["one item was not read"])
+
+
+def test_a_silkscreen_check_that_is_not_complete_leaves_the_item_incomplete(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    assert poc._silkscreen(pcb, "jlcpcb", _choice(), False)["state"] == "no_findings"
+    real = silk_minimums.below_minimums
+    monkeypatch.setattr(silk_minimums, "below_minimums",
+                        lambda *a, **k: {**real(*a, **k), "status": "incomplete", "reason": "the texts were not all read"})
+    item = poc._silkscreen(pcb, "jlcpcb", _choice(), False)
+    assert (item["state"], item["reasons"]) == ("incomplete", ["the texts were not all read"])
+
+
+def test_a_lowered_erc_check_that_reports_no_error_is_said(tmp_path):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d.setdefault("erc", {}).setdefault("rule_severities", {}).update(lib_symbol_issues="ignore"))
+    item = poc._schematic_check(pcb.with_suffix(".kicad_sch"), None, False)
+    assert item["state"] == "warnings"
+    assert "ERC check(s) below KiCad's default: lib_symbol_issues" in item["reasons"], item["reasons"]
+
+
 def test_the_bom_item_names_every_gap(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     line = {"reference": "R1", "lcsc": "C1", "placed_footprint": "x", "findings": [], "name_check": {"status": "ok"}}

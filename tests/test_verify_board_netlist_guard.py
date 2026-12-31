@@ -135,6 +135,23 @@ def _hierarchical_pass_board(tmp_path: Path, between: str | None = None) -> Path
     return project / "verify_pass_base.kicad_pcb"
 
 
+def test_a_guard_that_raises_what_it_does_not_expect_is_incomplete(tmp_path: Path, monkeypatch) -> None:
+    """Issue 909: the gate's own last handler, behind the guard's. The healthy board is a PASS."""
+    pcb = _hierarchical_pass_board(tmp_path)
+    baseline = snapshot_rules(pcb)
+    healthy = verify_board(pcb, parity="required", baseline=baseline)
+    assert healthy["verdict"] == "PASS", (healthy["violations"], healthy["incomplete_reasons"])
+
+    def broken(*_args, **_kwargs):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(_gate, "_netlist_count_problems", broken)
+    result = verify_board(pcb, parity="required", baseline=baseline)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert "netlist count guard could not run (KeyError: 'boom')" in result["incomplete_reasons"], result["incomplete_reasons"]
+
+
 def test_a_dropped_sub_sheet_no_longer_passes_the_real_gate(tmp_path: Path) -> None:
     """Reproduction (ticket 50 step 1), with real DRC, real parity and a pinned baseline. The
     healthy board is a PASS; with its sub-sheet dropped, kicad-cli's netlist is empty and parity
