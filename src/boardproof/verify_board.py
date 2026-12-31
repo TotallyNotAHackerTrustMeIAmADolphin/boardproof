@@ -463,7 +463,7 @@ def _scratch_run(pcb_path: Path, edit: Callable[[Path], None], drc: _Drc, **flag
     with _graded_copy(pcb_path) as copy:
         edit(copy)
         report = drc(copy, **{"refill_zones": False, "schematic_parity": False, **flags})
-    return _require_lists(report, flags.get("schematic_parity", False))
+    return _require_lists(report, False)  # its callers ask for no parity
 
 
 def _short_run(pcb_path: Path, raw: str | None, progress: _Progress, drc: _Drc) -> dict:
@@ -861,12 +861,12 @@ def _from_schematic(pcb_path: Path) -> str | None:
     it under another name (a copy of the board saved as a new revision). Read from the raw tokens; a board that cannot
     be read is a reason. A board that is not there is left to the runs' own reasons."""
     folder = pcb_path.parent
-    sheets = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.kicad_sch") if not (
-        p.name.startswith("_autosave-")
-        or any(part in _SKIP_DIRS or part.endswith("-backups") for part in p.relative_to(folder).parts[:-1])))
-    if not sheets or not pcb_path.is_file():
+    if not pcb_path.is_file():
         return None
     try:
+        sheets = sorted(name for name, path, _ in _judged_files(folder) if path.suffix.lower() == ".kicad_sch")
+        if not sheets:
+            return None
         root = write_layer.load(pcb_path)
         linked = [f for f in root.children if f.name in ("footprint", "module")
                   and (raw_geometry.child(f, "path") is not None or raw_geometry.child(f, "sheetfile") is not None
@@ -877,8 +877,8 @@ def _from_schematic(pcb_path: Path) -> str | None:
         return None
     listed = ", ".join(sheets[:3]) + (f" and {len(sheets) - 3} more" if len(sheets) > 3 else "")
     return (f"{len(linked)} footprint(s) of the board came from a schematic and its folder holds {listed}: give the "
-            "schematic of this board the board's own name and grade with parity 'required', or move the board to a folder "
-            "without a schematic")
+            "schematic of this board, if it has one, the board's own name and grade with parity 'required', or else move "
+            "the board, with its .kicad_pro and .kicad_dru, into a folder without a schematic")
 
 
 def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool, list[str]]:
@@ -2029,20 +2029,30 @@ def tool_answer(result: dict[str, Any], beside: dict[str, Any], *, detail: bool,
 # --- the files stay as they are while they are graded ---------------------------
 
 
-def _input_state(pcb_path: Path) -> dict[str, str | None]:
-    """``{file: sha256}`` of the board and of every file of its folder that the verdict depends on (``gate_state._scan``:
+def _judged_files(folder: Path) -> list[tuple[str, Path, Any]]:
+    """``(relative name, path, stat)`` of the files of a board's folder that a verdict can depend on (``gate_state._scan``:
     sheets, project, rules, libraries, library tables). Left out: what KiCad writes by habit and the gate does not judge
-    (``.kicad_prl``, ``_autosave-`` files, and, by the scan itself, backup folders and lock files). Raises ``OSError`` or
-    ``ValueError`` when the files cannot be told."""
+    (``.kicad_prl``, ``_autosave-`` files, the ``.history`` folder and, by the scan itself, backup folders and lock
+    files). Raises ``ValueError`` when the files cannot be told."""
     from boardproof import gate_state  # it imports this module
 
-    scan = gate_state._scan(pcb_path.parent)  # noqa: SLF001 - the one walk that mirrors _copy_project
+    scan = gate_state._scan(folder)  # noqa: SLF001 - the one walk that mirrors _copy_project
     if scan.error:
         raise ValueError(scan.error)
-    files = [(pcb_path.name, pcb_path),
-             *((name, path) for name, path, _ in scan.inputs
-               if not (path.name.lower().endswith(".kicad_prl") or path.name.startswith("_autosave-")))]
-    return {name: gate_state._hash_file(path) for name, path in files}  # noqa: SLF001
+    return [(name, path, info) for name, path, info in scan.inputs if not (
+        path.name.lower().endswith(".kicad_prl") or path.name.startswith("_autosave-") or ".history" in name.split("/")[:-1])]
+
+
+def _input_state(pcb_path: Path) -> dict[str, tuple[str | None, int]]:
+    """``{file: (sha256, mtime_ns)}`` of the board and its ``_judged_files``, without the project and rules files of
+    another board in the board's folder, which KiCad does not read for this one. Raises ``OSError`` or ``ValueError``
+    when the files cannot be told."""
+    from boardproof import gate_state  # it imports this module
+
+    files = [(pcb_path.name, pcb_path, pcb_path.stat()),
+             *((name, path, info) for name, path, info in _judged_files(pcb_path.parent)
+               if "/" in name or path.suffix.lower() not in (".kicad_pro", ".kicad_dru") or path.stem == pcb_path.stem)]
+    return {name: (gate_state._hash_file(path), info.st_mtime_ns) for name, path, info in files}  # noqa: SLF001
 
 
 def _state_or_why(pcb_path: Path) -> tuple[dict, str | None]:
@@ -2054,20 +2064,21 @@ def _state_or_why(pcb_path: Path) -> tuple[dict, str | None]:
 
 def _written_while_graded(pcb_path: Path, before: tuple[dict, str | None]) -> str | None:
     """Issue 859: why the verdict may not be about the files as they are now, or None. The runs, the rules and the
-    comparisons read the files at different moments, so a file whose content is another at the end leaves no verdict
-    that holds. Content only: a change that is undone before the end is not seen. A board that was never there is left
-    to the runs' own reasons."""
+    comparisons read the files at different moments, so a file written meanwhile, also with the same content (a change
+    and its undo), leaves no verdict that holds. A board that was never there is left to the runs' own reasons."""
     if not pcb_path.is_file() and pcb_path.name not in before[0]:
         return None
     after = _state_or_why(pcb_path)
     if why := before[1] or after[1]:
         return f"it could not be shown that the project's files stayed as they were while they were graded ({why})"
-    names = sorted(name for name in before[0].keys() | after[0].keys()
-                   if before[0].get(name) != after[0].get(name) or before[0][name] is None)
+    unread = sorted(name for state in (before[0], after[0]) for name, (sha, _) in state.items() if sha is None)
+    if unread:
+        return f"file(s) of the project could not be read ({', '.join(dict.fromkeys(unread))}), so they are not shown unchanged"
+    names = sorted(name for name in before[0].keys() | after[0].keys() if before[0].get(name) != after[0].get(name))
     if not names:
         return None
     listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
-    return (f"file(s) of the project changed while the board was graded ({listed}), so the verdict may not be about "
+    return (f"file(s) of the project were written while the board was graded ({listed}), so the verdict may not be about "
             "the files as they are now: save, leave the project alone and run verify_board again")
 
 
@@ -2108,7 +2119,7 @@ def verify_board(
     and minimum ``kicad_cli._TIMEOUT_SECONDS``, maximum ``kicad_cli.MAX_TIMEOUT_SECONDS``; a value
     outside is clamped with a note. ``progress["time_limit_s"]`` echoes the limit used. A run that
     hits it is INCOMPLETE as before: the limit never changes what the verdict checks.
-    A file of the project that changed during the call (``_written_while_graded``) is an incomplete reason.
+    A file of the project written during the call (``_written_while_graded``) is an incomplete reason.
     """
     # Read beside the kicad-cli runs and attached after the verdict is decided: never an input of it (issue 780).
     with ThreadPoolExecutor(max_workers=1) as side:

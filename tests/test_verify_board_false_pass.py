@@ -7,8 +7,10 @@ import shutil
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, write_layer
+from boardproof import gate_state, kicad_cli, write_layer
+from boardproof import verify_board as gate
 from boardproof.verify_board import snapshot_rules, verify_board
 from tests._fixture_copy import copy_fixture
 
@@ -52,7 +54,7 @@ def test_a_board_edited_while_it_is_graded_gets_no_pass(tmp_path: Path) -> None:
     result = _grade(board, during=remove_a_track)
 
     assert result["verdict"] == "INCOMPLETE"
-    assert any("changed while" in r and board.name in r for r in result["incomplete_reasons"])
+    assert any("written while" in r and board.name in r for r in result["incomplete_reasons"])
 
 
 def test_kicads_own_habits_while_a_board_is_graded_cost_no_pass(tmp_path: Path) -> None:
@@ -61,14 +63,26 @@ def test_kicads_own_habits_while_a_board_is_graded_cost_no_pass(tmp_path: Path) 
     sheet = next(board.parent.glob("*.kicad_sch"))
 
     def habits() -> None:
-        os.utime(project, ns=(1, 1))  # written again with the same content
         shutil.copyfile(project, board.with_suffix(".kicad_prl"))
         shutil.copyfile(sheet, board.parent / f"_autosave-{sheet.name}")
+        (board.parent / ".history").mkdir(exist_ok=True)
+        shutil.copyfile(sheet, board.parent / ".history" / sheet.name)
+        shutil.copyfile(project, board.with_name("another_board.kicad_pro"))
         (board.parent / f"~{board.name}.lck").write_text("{}")
         (board.parent / "x-backups").mkdir(exist_ok=True)
         shutil.copyfile(sheet, board.parent / "x-backups" / sheet.name)
 
     assert _grade(board, during=habits)["verdict"] == "PASS"
+
+
+def test_a_file_written_and_restored_while_graded_gets_no_pass(tmp_path: Path) -> None:
+    board = _golden(tmp_path)
+    project = board.with_suffix(".kicad_pro")
+
+    result = _grade(board, during=lambda: os.utime(project, ns=(1, 1)))  # written again with the same content
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any(project.name in r for r in result["incomplete_reasons"])
 
 
 def test_a_sheet_added_while_graded_gets_no_pass(tmp_path: Path) -> None:
@@ -150,8 +164,99 @@ def test_a_refill_report_without_a_list_is_not_counted_and_a_stored_run_without_
         return _report()
 
     monkeypatch.setattr(kicad_cli, "_run_report", fake_report)
+    fresh: list[int] = []
+    real_drc = kicad_cli.run_drc
+
+    def counted(*args, **kwargs):
+        if kwargs.get("refill_zones"):
+            fresh.append(1)
+        return real_drc(*args, **kwargs)
+
+    monkeypatch.setattr(kicad_cli, "run_drc", counted)
 
     result = verify_board(board, parity="required")
 
-    assert result["runs"] == 3
+    assert len(fresh) == 3  # the refill's report is not one of the three runs
     assert any(r.startswith("stored fill:") and "violations" in r for r in result["incomplete_reasons"])
+
+
+def test_the_way_out_named_for_a_board_without_its_schematic_works_as_written(tmp_path: Path) -> None:
+    copy_fixture(GOLDEN.parent / "multi_sheet_unit", tmp_path / "boards")  # boards with their schematics, in one folder
+    board = tmp_path / "boards" / "extra.kicad_pcb"  # a further board that has no schematic of its own
+    for suffix in (".kicad_pcb", ".kicad_pro"):
+        shutil.copyfile(tmp_path / "boards" / f"verify_pass_base{suffix}", board.with_suffix(suffix))
+    refused = _not_applicable(board)["incomplete_reasons"]
+    assert any("move the board, with its .kicad_pro and .kicad_dru, into a folder" in r for r in refused), refused
+
+    (tmp_path / "alone").mkdir()
+    for file in board.parent.glob("extra.kicad_*"):
+        file.rename(tmp_path / "alone" / file.name)
+    reasons = _not_applicable(tmp_path / "alone" / "extra.kicad_pcb")["incomplete_reasons"]
+
+    assert all(r.startswith("stored fill:") for r in reasons), reasons  # a stand-in DRC compares no fill
+
+
+# --- what the guards of the two checks refuse ---------------------------------
+
+
+@pytest.mark.parametrize("function, failing", [("_scan", "files could not be told"), ("_hash_file", "could not be read")])
+def test_files_that_cannot_be_told_or_read_get_no_pass(tmp_path: Path, monkeypatch, function: str, failing: str) -> None:
+    board = _golden(tmp_path)
+    if function == "_scan":
+        monkeypatch.setattr(gate_state, "_MAX_FILES", 0)
+        failing = "could not be shown"
+    else:
+        monkeypatch.setattr(gate_state, "_hash_file", lambda _path: None)
+
+    result = _grade(board)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any(failing in r for r in result["incomplete_reasons"]), result["incomplete_reasons"]
+
+
+def _linked_board(tmp_path: Path, keep: str, sheet_at: str = "a.kicad_sch") -> Path:
+    """A folder of one board whose footprints keep only the sheet link ``keep``, with one schematic at ``sheet_at``."""
+    copy_fixture(GOLDEN.parent / "multi_sheet_unit", tmp_path / "board")
+    board = tmp_path / "board" / "verify_pass_base.kicad_pcb"
+    target = board.parent / sheet_at
+    target.parent.mkdir(exist_ok=True)
+    for other in board.parent.rglob("*.kicad_sch"):
+        other.unlink()
+    shutil.copyfile(board.with_suffix(".kicad_pro"), target)  # any file of that name counts as a schematic
+    root = write_layer.load(board)
+    for footprint in root.find_children("footprint"):
+        for token in ("path", "sheetfile", "sheetname"):
+            for node in footprint.find_children(token):
+                if token != keep:
+                    footprint.remove(node)
+        if keep == "property":
+            footprint.add(SExp.list("property", "Sheetfile", "a.kicad_sch"))
+        if keep == "module":
+            footprint.name = "module"
+            footprint.add(SExp.list("path", "/1"))
+    write_layer.save(root, board)
+    return board
+
+
+@pytest.mark.parametrize("keep", ["path", "sheetfile", "property", "module"])
+def test_each_form_of_a_sheet_link_refuses_no_schematic(tmp_path: Path, keep: str) -> None:
+    assert "came from a schematic" in (gate._from_schematic(_linked_board(tmp_path, keep)) or "")
+
+
+@pytest.mark.parametrize("sheet_at, refused", [
+    ("sub/a.kicad_sch", True), ("A.KICAD_SCH", True), ("x-backups/a.kicad_sch", False),
+    (".history/a.kicad_sch", False), ("_autosave-a.kicad_sch", False),
+])
+def test_which_schematics_of_the_folder_count(tmp_path: Path, sheet_at: str, refused: bool) -> None:
+    assert (gate._from_schematic(_linked_board(tmp_path, "path", sheet_at)) is not None) == refused
+
+
+def test_a_board_that_cannot_be_read_refuses_no_schematic(tmp_path: Path, monkeypatch) -> None:
+    board = _linked_board(tmp_path, "path")
+
+    def broken(_path):
+        raise ValueError("cut")
+
+    monkeypatch.setattr(write_layer, "load", broken)
+
+    assert "could not be read" in (gate._from_schematic(board) or "")
