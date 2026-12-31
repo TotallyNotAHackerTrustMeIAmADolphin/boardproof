@@ -293,7 +293,16 @@ APPROVED_LOOSENED = {
 
 
 def _loosened_key(item: dict) -> tuple:
+    # a pair of nets that only follows a lowered value is that loosening; any other pair stays its own item
+    item = item.get("follows_from") or item
     return (item.get("where"), item.get("key"), item.get("before"), item.get("after"))
+
+
+def _flag_is_approved(probe: dict) -> bool:
+    """Whether a refused proposal holds only owner-approved loosenings, so that allow_loosen may be passed."""
+    loosened = {_loosened_key(i) for i in probe.get("loosened", [])}
+    return (probe.get("status") == "refused" and bool(loosened) and loosened <= APPROVED_LOOSENED
+            and not probe.get("incoherent") and not probe.get("not_worked_out"))
 
 
 async def _call(client, tool: str, **kw) -> dict:
@@ -417,11 +426,12 @@ async def flow() -> dict:
             extra_items = sorted(map(str, loosened - APPROVED_LOOSENED))
             approval = {"approved_by": "owner, 2026-10-11, in session", "approved_list": sorted(map(str, APPROVED_LOOSENED)),
                         "loosened_seen": sorted(map(str, loosened)), "outside_approval": extra_items,
+                        "not_worked_out": probe.get("not_worked_out"),
                         "incoherent": probe.get("incoherent"), "incoherent_existing": probe.get("incoherent_existing")}
             if probe.get("status") == "proposed" and probe.get("revision_token"):
                 flag = False  # nothing loosens: no flag needed
                 p = probe
-            elif probe.get("status") == "refused" and loosened and not extra_items and not probe.get("incoherent"):
+            elif _flag_is_approved(probe):
                 flag = True
                 p = await _call(c, "propose_board_rules", pcb_path=str(board), output_dir=str(RUN / "04_rules"),
                                 allow_loosen=True, **RULES)

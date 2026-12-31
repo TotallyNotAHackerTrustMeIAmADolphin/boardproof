@@ -4562,3 +4562,10 @@ count = 1
 use = "fault"
 note = "Bytes under tmp_path that are no readable KiCad file, which the version check must let pass (ticket 875)."
 
+
+[[test_kicad_fault_call]]
+file = "test_pair_clearance.py"
+function = "test_a_net_class_in_the_board_file_leaves_every_change_open"
+kind = "write_unchecked"
+code = '''write_unchecked(root, pcb)'''
+note = "Issue 896: an old board's (net_class) node in a KiCad 10 format board, which kicad-cli pcb upgrade crashes on; the tool only reads the node."

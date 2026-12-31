@@ -277,9 +277,10 @@ def test_loosening_is_refused_without_the_flag_and_listed(tmp_path: Path) -> Non
     proposal = board_rules.propose_board_rules(board, min_clearance=0.15, output_dir=tmp_path / "rev")
     assert proposal["status"] == "refused"
     assert proposal["revision_token"] is None
-    assert proposal["loosened"] == [
-        {"where": "constraints", "key": "min_clearance", "before": 0.3, "after": 0.15, "before_source": "file"}
-    ]
+    constraint, pairs = proposal["loosened"]
+    assert constraint == {"where": "constraints", "key": "min_clearance", "before": 0.3, "after": 0.15, "before_source": "file"}
+    # the nets follow: their class (0.2) holds them apart where the minimum held 0.3 (issue 896)
+    assert (pairs["kind"], pairs["before"], pairs["after"]) == ("net_pair", 0.3, 0.2)
     assert not (tmp_path / "rev").exists()
 
 
@@ -287,9 +288,7 @@ def test_loosening_with_the_flag_is_applied_and_reported(tmp_path: Path) -> None
     board = _build(tmp_path / "proj", constraints={"min_clearance": 0.3})
     result = _apply(board, tmp_path, min_clearance=0.15, allow_loosen=True)
     assert result["status"] == "applied"
-    assert result["loosened"] == [
-        {"where": "constraints", "key": "min_clearance", "before": 0.3, "after": 0.15, "before_source": "file"}
-    ]
+    assert [e.get("kind", e["key"]) for e in result["loosened"]] == ["min_clearance", "net_pair"]
     assert _read_pro(Path(result["output_pcb"]))["board"]["design_settings"]["rules"]["min_clearance"] == 0.15
 
 
