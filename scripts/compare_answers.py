@@ -2,11 +2,13 @@
 
     python scripts/compare_answers.py OLD NEW WORK [--boards a,b] [--answers x,y] [--without-largest N] [--jobs N] [--timeout S]
 
-OLD and NEW are checkout directories, WORK a new scratch directory outside them. The old side runs twice: only what
-both old runs give alike counts, the rest is named as unstable. The demos are only read; every run works on a fresh
-copy. A board or answer that the old side does not finish is "not compared", never "same".
+OLD and NEW are checkouts (their ``src`` committed), WORK a new scratch directory outside them. The old side runs
+twice. "same" is said only for three byte-identical texts; a random revision token is masked first. Every run records
+the ``boardproof`` it imported and that checkout's commit, and counts only when they are those of its side. The demos
+are only read; every run works on a fresh copy.
 
-Exit code: 0 everything compared and the same; 1 a difference, or the new side failed; 2 something was not compared.
+Exit code: 0 every board and answer compared and the same; 1 the new side failed, or differs where both old runs agree;
+2 anything else: refused, a run that did not finish or ran other code, or old runs that differ (the places are named).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from pathlib import Path
 # Answers of the tools that read through redundant_copper, pads_cover or track_bundles, and of pcb_check_collisions.
 # A ticket about other tools adds its answers here.
 ANSWERS = ("redundant", "jogs", "widths", "bundles", "bundles_wide", "tidy", "overview", "cleanup_plan", "pads", "collisions",
-           "cleanup", "jogfix", "pitch")
+           "cleanup", "jogfix", "pitch", "schematic_import")
 
 
 def _without_largest(board: Path, count: int) -> list[str] | None:
@@ -38,7 +40,10 @@ def _without_largest(board: Path, count: int) -> list[str] | None:
     root = write_layer.load(board)
     table = raw_geometry.net_table(root)
     tracks = Counter(raw_geometry.net_name(n, table) for n in root.children if not n.is_atom and n.name == "segment")
-    return sorted(net for net, _n in tracks.most_common()[count:] if net)
+    nets = sorted(net for net, _n in tracks.most_common()[count:] if net)
+    if not nets:
+        raise SystemExit(f"no net is left without the {count} largest: nothing would be asked")
+    return nets
 
 
 def _pads(board: Path) -> dict:
@@ -124,6 +129,10 @@ def _answer(name: str, board: Path, out_dir: Path, without_largest: int) -> obje
         verification.build(mcp)
         result = asyncio.run(mcp.call_tool("pcb_check_collisions", {"pcb_path": str(board), "detail": True}))
         return json.loads(result.content[0].text)
+    if name == "schematic_import":
+        from boardproof import schematic_import
+
+        return schematic_import.propose_schematic_import(board, output_dir=out_dir, detail=True)
     if name == "cleanup":
         from boardproof import track_merge
 
@@ -136,13 +145,38 @@ def _answer(name: str, board: Path, out_dir: Path, without_largest: int) -> obje
         from boardproof import bundle_pitch, track_bundles
 
         found = [b for b in track_bundles.report_track_bundles(board)["bundles"] if b["uneven_pitch"]][:3]
+        if not found:
+            raise SystemExit("no uneven bundle: propose_bundle_pitch was not asked")
         return [bundle_pitch.propose_bundle_pitch(board, [{"layer": b["layer"], "nets": b["nets"], "pitch_mm": b["pitch_max_mm"],
                                                            "member": [b["members"][0]["from"], b["members"][0]["to"]]}], out_dir)
                 for b in found]
     raise SystemExit(f"unknown answer {name}")
 
 
+def _git(checkout: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f"{checkout} is no git checkout that can be read: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def _identity(checkout: Path) -> dict:
+    """The code of a checkout: its ``boardproof`` and commit. Refused unless the commit says what ``src`` holds."""
+    package = checkout / "src" / "boardproof" / "__init__.py"
+    if not package.is_file():
+        raise SystemExit(f"{checkout} holds no src/boardproof")
+    if Path(_git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
+        raise SystemExit(f"{checkout} is not the top of its git checkout")
+    if _git(checkout, "status", "--porcelain", "--untracked-files=all", "--", "src"):
+        raise SystemExit(f"{checkout} has uncommitted changes under src: its commit would not name the code")
+    return {"boardproof": str(package), "commit": _git(checkout, "rev-parse", "HEAD")}
+
+
 def _worker(name: str, board: str, out: str, out_dir: str, without_largest: str) -> None:
+    import boardproof
+
+    ran = _identity(Path(boardproof.__file__).resolve().parents[2])
+    Path(out).with_suffix(".ran").write_text(json.dumps(ran), encoding="utf-8")
     value = _answer(name, Path(board), Path(out_dir), int(without_largest))
     text = json.dumps(value, indent=1, default=repr)
     Path(out).write_text(re.sub(r'("revision_token": ")[^"]+"', r'\1TOKEN"', text), encoding="utf-8")  # a token is random
@@ -156,7 +190,7 @@ def _demo_boards() -> dict[str, Path]:
     return {p.stem.replace(" ", "_"): p for p in sorted(Path(demos).rglob("*.kicad_pcb"), key=lambda p: p.stat().st_size)}
 
 
-def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argparse.Namespace) -> None:
+def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argparse.Namespace, code: dict) -> None:
     board, name = job
     out = args.work / label / f"{board}__{name}.json"
     place = args.work / "run" / f"{board}__{name}"  # the same path on every side: answers name their files
@@ -171,6 +205,10 @@ def _run(side: Path, label: str, job: tuple[str, str], boards: dict, args: argpa
         problem = "" if done.returncode == 0 else f"exit code {done.returncode}: {done.stderr[-600:]}"
     except subprocess.TimeoutExpired:
         problem = f"not finished in {args.timeout:g} s"
+    record = out.with_suffix(".ran")
+    ran = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+    if not problem and ran != code:
+        problem = f"ran other code than its side's: {ran}"
     if problem:
         out.unlink(missing_ok=True)
         out.with_suffix(".failed").write_text(problem, encoding="utf-8")
@@ -219,12 +257,18 @@ def main(argv: list[str]) -> int:
     if unknown := sorted(set(chosen) - set(boards)) + sorted(set(answers) - {*ANSWERS, "tool_list"}):
         parser.error(f"unknown: {', '.join(unknown)}")
     jobs = [(b, a) for b in chosen for a in answers if a != "tool_list"] + ([("", "tool_list")] if "tool_list" in answers else [])
+    if not boards or not jobs:
+        parser.error("no demo board or nothing to compare")
+    codes = {"old": _identity(args.old), "new": _identity(args.new)}
+    for side, code in codes.items():
+        print(f"{side}: {code['boardproof']} at {code['commit']}")
     if args.work.exists() and any(args.work.iterdir()):
         parser.error("WORK must be new or empty: an answer of an earlier run must not be compared")
     for label, side in (("old1", args.old), ("old2", args.old), ("new", args.new)):
         (args.work / label).mkdir(parents=True)
         with ThreadPoolExecutor(args.jobs) as pool:
-            list(pool.map(lambda job, side=side, label=label: _run(side, label, job, boards, args), jobs))
+            code = codes[label.rstrip("12")]
+            list(pool.map(lambda job, side=side, label=label, code=code: _run(side, label, job, boards, args, code), jobs))
 
     worst, count = 0, Counter()
     for board, name in jobs:
@@ -242,12 +286,13 @@ def main(argv: list[str]) -> int:
             if differ or texts["old1"] == texts["old2"]:
                 verdict, code = f"DIFFERENT at {differ[:5] or 'the text only'}", 1
             else:
-                verdict, code = f"same where both old runs agree; unstable there: {unstable[:5]} ({len(unstable)} places)", 0
+                verdict, code = f"UNSTABLE: the old runs differ at {unstable[:5]} ({len(unstable)} places)", 2
         count[verdict.split(":")[0].split(" at ")[0].split(";")[0]] += 1
         if verdict != "same":
             print(f"{what}\t{verdict}")
         worst = 1 if 1 in (worst, code) else max(worst, code)
-    print(f"{len(jobs)} answers: {dict(count)}")
+    part = f" (redundant and jogs without the {args.without_largest} largest nets)" if args.without_largest else ""
+    print(f"{len(jobs)} answers{part}: {dict(count)}")
     return worst
 
 

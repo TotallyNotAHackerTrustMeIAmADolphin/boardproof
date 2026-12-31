@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 _SPEC = importlib.util.spec_from_file_location("compare_answers", Path(__file__).parents[1] / "scripts" / "compare_answers.py")
 compare = importlib.util.module_from_spec(_SPEC)
@@ -18,15 +21,49 @@ def test_only_what_both_old_runs_give_alike_counts() -> None:
     assert compare.differences(old, {**old, "time": 4}, {"status": "findings", "rows": [1, 2]})[0] == ["$ (keys)"]
 
 
-def test_an_answer_the_old_side_did_not_give_is_not_the_same(tmp_path: Path, monkeypatch, capsys) -> None:
-    given = {"a": {"old1": "1", "old2": "1", "new": "1"}, "b": {"new": "1"}, "c": {"old1": "1", "old2": "1", "new": "2"}}
+def test_same_is_said_only_for_three_identical_texts(tmp_path: Path, monkeypatch, capsys) -> None:
+    given = {"a": ("1", "1", "1"), "b": (None, None, "1"), "c": ("1", "1", "2"), "d": ('{"a": 1}', '{"b": 1}', '{"zz": 9}')}
 
-    def run(_side, label, job, _boards, args) -> None:
-        if label in given[job[0]]:
-            (args.work / label / f"{job[0]}__{job[1]}.json").write_text(json.dumps(given[job[0]][label]), encoding="utf-8")
+    def run(_side, label, job, _boards, args, _code) -> None:
+        text = given[job[0]][("old1", "old2", "new").index(label)]
+        if text is not None:
+            (args.work / label / f"{job[0]}__{job[1]}.json").write_text(text, encoding="utf-8")
 
     monkeypatch.setattr(compare, "_run", run)
+    monkeypatch.setattr(compare, "_identity", lambda _side: {"boardproof": "p", "commit": "c"})
     monkeypatch.setattr(compare, "_demo_boards", lambda: dict.fromkeys(given))
-    for boards, code in (("a", 0), ("a,b", 2), ("a,b,c", 1)):
+    for boards, code in (("a", 0), ("a,b", 2), ("a,d", 2), ("a,b,c,d", 1)):
         assert compare.main([".", ".", str(tmp_path / boards), "--boards", boards, "--answers", "pads"]) == code
-    assert "NOT COMPARED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "NOT COMPARED" in out and "UNSTABLE" in out
+    monkeypatch.setattr(compare, "_demo_boards", dict)
+    with pytest.raises(SystemExit):
+        compare.main([".", ".", str(tmp_path / "none"), "--answers", "pads"])
+
+
+def test_a_side_whose_code_is_not_named_is_refused(tmp_path: Path, monkeypatch) -> None:
+    side = tmp_path.resolve() / "side"
+    (side / "src" / "boardproof").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="holds no src"):
+        compare._identity(tmp_path / "nowhere")
+    package = side / "src" / "boardproof" / "__init__.py"
+    package.write_text("", encoding="utf-8")
+    compare._git(side, "init", "-q")
+    with pytest.raises(SystemExit, match="uncommitted"):
+        compare._identity(side)
+    compare._git(side, "add", "src")
+    compare._git(side, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t")
+    code = compare._identity(side)
+    assert code["boardproof"] == str(package) and len(code["commit"]) == 40
+
+    # a worker that imported other code than its side's does not count
+    def other(command, **_kw):
+        out = Path(command[command.index("--worker") + 3])
+        out.write_text("1", encoding="utf-8")
+        out.with_suffix(".ran").write_text(json.dumps({**code, "commit": "0" * 40}), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(compare.subprocess, "run", other)
+    (tmp_path / "work" / "new").mkdir(parents=True)
+    compare._run(side, "new", ("", "tool_list"), {}, SimpleNamespace(work=tmp_path / "work", without_largest=0, timeout=9), code)
+    assert not (tmp_path / "work" / "new" / "__tool_list.json").exists()

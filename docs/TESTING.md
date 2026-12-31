@@ -178,7 +178,7 @@ python -m pytest -m network                                                     
 
 ### Old and new answers on the demo boards
 
-For a change that must not alter an answer (a faster loop, a shared read), `python scripts/compare_answers.py OLD NEW WORK` runs the same tools from two checkouts (for example a `git worktree` of `origin/main` and your own) on copies of the demo boards and compares the answers byte for byte, the tool list (names, texts, schemas) included. The old side runs twice, and only what both runs give alike counts; the unstable places are named. A board the old side does not finish is "not compared" (exit 2), never "same": compare a part of it (`--without-largest N` for `redundant` and `jogs`) or the function underneath. A ticket about other tools adds its answers to `ANSWERS` in the script.
+For a change that must not alter an answer (a faster loop, a shared read), `python scripts/compare_answers.py OLD NEW WORK` runs the same tools from two checkouts (for example a `git worktree` of `origin/main` and your own) on copies of the demo boards and compares the answers byte for byte, the tool list (names, texts, schemas) included. The old side runs twice. Exit 0 needs three byte-identical texts for every board and answer; a pair whose old runs differ is UNSTABLE (the places are named) and, like a run that did not finish, gives exit 2, never "same". Both checkouts must have their `src` committed, and each run records the `boardproof` and commit it used. For a board that does not finish, compare a part (`--without-largest N` for `redundant` and `jogs`) or the function underneath. A ticket about other tools adds its answers to `ANSWERS` in the script.
 
 ### How agents run tests
 
