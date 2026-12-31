@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from tests.test_config_id_threading import _routing_tools
 from tests.test_fab_export import _project
 from tests.test_manufacturability_floor import _all_above_floor
 from tests.test_order_audit_860 import _copper
+from tests.test_pre_order_check import _set_project
 
 JLC = get_design_rules("jlcpcb")
 _HOW = {"board_rule", "measured", "not_checked", "not_a_limit"}
@@ -364,3 +366,43 @@ def test_an_unpublished_limit_is_not_known_in_the_pre_order_answer_and_said_once
     assert any("publishes no figure" in entry for entry in not_known), not_known
     assert owner_report._item_sentences("fab_limits", item, True, owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers)) == []
     assert owner_report._item_sentences("fab_limits", item, True, [])
+
+
+# --- review round 3
+
+
+def test_the_fab_rule_answers_say_which_copper_weight_they_took(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    for answer in (fab_rules.propose_fab_rules(pcb, "jlcpcb"), fab_rules.check_fab_rules(pcb, "jlcpcb")):
+        assert "2 oz" in answer.get("copper_weight_basis", ""), answer
+
+
+@pytest.mark.parametrize("changed", ["project", "board", "name", "during"])
+def test_a_plot_is_not_reused_for_other_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str) -> None:
+    pcb = _project(tmp_path)
+    calls = []
+
+    def plot(path: Path, layers: tuple, centres: list) -> dict:
+        calls.append(path)
+        if changed == "during" and len(calls) == 1:
+            _outline(pcb, 51.0, 33.0)  # written while it is plotted
+        return dict.fromkeys(layers)
+
+    monkeypatch.setattr(gerber_openings, "read_openings", plot)
+    monkeypatch.setattr(fab_measure, "_PLOTS", {})
+    fab_measure._plots(pcb)
+    if changed == "during":
+        assert not fab_measure._PLOTS
+        return
+    if changed == "project":
+        _set_project(pcb, lambda d: d.setdefault("text_variables", {}).update(W="1"))
+    elif changed == "board":
+        _outline(pcb, 52.0, 34.0)
+    elif changed == "name":
+        other = pcb.with_name("other.kicad_pcb")
+        shutil.copy(pcb, other)
+        shutil.copy(pcb.with_suffix(".kicad_pro"), other.with_suffix(".kicad_pro"))
+        pcb = other
+    fab_measure._plots(pcb)
+    assert len(calls) == 2

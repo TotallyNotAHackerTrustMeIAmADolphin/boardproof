@@ -235,7 +235,8 @@ def propose_fab_rules(
     plan = _plan(src, manufacturer, layer_count, copper_weight_oz, config_id)
     if "status" in plan:
         return plan
-    common = {k: plan[k] for k in ("manufacturer", "config_id", "rules_file", "rules_file_exists", "rules", "not_written")}
+    common = {k: plan[k] for k in ("manufacturer", "config_id", "copper_weight_basis", "rules_file", "rules_file_exists", "rules",
+                                  "not_written") if k in plan}
     if plan["after"] == (plan["before"] if plan["before"] is not None else "(version 1)\n"):
         return {"status": "nothing_to_do", **common, "revision_token": None}
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(src, "_fab_rules")
@@ -394,15 +395,16 @@ def check_fab_rules(
     """Compare a board's ``.kicad_dru`` with the manufacturer profile; read-only."""
     src = Path(pcb_path)
     try:
-        weight, _ = _weight(src, manufacturer, layer_count, copper_weight_oz, config_id)
+        weight, basis = _weight(src, manufacturer, layer_count, copper_weight_oz, config_id)
         profile, rules = _profile_rules(manufacturer, layer_count, weight, config_id)
     except Exception as exc:  # noqa: BLE001 - whatever stops the reading, nothing is compared
         return {"status": "error", "reason": str(exc)}
     targets, unverified = fab_targets(profile, rules)
+    said = {"copper_weight_basis": basis} if basis else {}
     _pro, dru_path = find_rule_files(src)
     if dru_path is None:
         return {"status": "incomplete", "reason": f"no rules file {src.with_suffix(dru.DRU_SUFFIX).name} beside the board",
-                "not_checked": unverified}
+                "not_checked": unverified, **said}
     text = dru_path.read_bytes().decode("utf-8")
     file_rules, _version, problems = dru.parse(text)
     try:
@@ -426,6 +428,7 @@ def check_fab_rules(
         "matches_profile": ok,
         "manufacturer": profile.display_name,
         "config_id": rules.config_id,
+        **said,
         "rules_file": str(dru_path),
         "rules": findings,
         "below_fab_floor": below,

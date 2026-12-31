@@ -34,21 +34,29 @@ def _named(found: list[str]) -> str:
 _PLOTS: dict[str, tuple[dict, list]] = {}  # by the content of the board and its project: the answers ask several times
 
 
+def _content(pcb: Path) -> str:
+    """What a plot depends on: the board's name (a text can show it) and the bytes of the board and its project."""
+    digest = hashlib.sha256(pcb.name.encode("utf-8", "surrogateescape"))
+    for file in (pcb, pcb.with_suffix(".kicad_pro")):
+        digest.update(b"\0" + (file.read_bytes() if file.is_file() else b"-"))
+    return digest.hexdigest()
+
+
 def _plots(pcb: Path) -> tuple[dict, list[tuple[float, float]]]:
     """(mask openings by layer, outline centre points) from one ``kicad-cli`` plot of both mask layers and Edge.Cuts."""
     from boardproof import gerber_openings
 
-    digest = hashlib.sha256()
-    for file in (pcb, pcb.with_suffix(".kicad_pro")):
-        digest.update(file.read_bytes() if file.is_file() else b"-")
-    key = digest.hexdigest()
-    if key not in _PLOTS:
-        centres: list[tuple[float, float]] = []
-        plots = gerber_openings.read_openings(pcb, ("F.Mask", "B.Mask", "Edge.Cuts"), centres=centres)
-        while len(_PLOTS) > 1:
-            del _PLOTS[next(iter(_PLOTS))]
-        _PLOTS[key] = ({layer: plots[layer] for layer in ("F.Mask", "B.Mask")}, centres)
-    return _PLOTS[key]
+    key = _content(pcb)
+    if found := _PLOTS.get(key):
+        return found
+    centres: list[tuple[float, float]] = []
+    plots = gerber_openings.read_openings(pcb, ("F.Mask", "B.Mask", "Edge.Cuts"), centres=centres)
+    found = ({layer: plots[layer] for layer in ("F.Mask", "B.Mask")}, centres)
+    if _content(pcb) == key:  # a board written while it was plotted is not kept
+        for old in list(_PLOTS)[:-1]:
+            _PLOTS.pop(old, None)
+        _PLOTS[key] = found
+    return found
 
 
 def _plot_centres(pcb: Path) -> list[tuple[float, float]]:
