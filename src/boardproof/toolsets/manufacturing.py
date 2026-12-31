@@ -711,7 +711,9 @@ _FAB_LIMITS = (
     "A custom rule REPLACES the board setup minimum (and for clearance every net class clearance) for the items "
     "it matches, so a fab value below what the board's .kicad_pro already demands is left out (not_written, "
     "reason board_stricter), never written as a loosening. A profile value the fab does not publish, or one "
-    "marked DERIVED, NOT STATED or ASSUMED, is left out too (reason unverified). No creepage rule is written."
+    "marked DERIVED, NOT STATED or ASSUMED, is left out too (reason unverified). No creepage rule is written. "
+    "The rule set is for the heaviest outer copper the board's stackup states (copper_weight_basis), as in "
+    "pcb_check_manufacturability; a lighter copper_weight_oz is refused."
 )
 
 

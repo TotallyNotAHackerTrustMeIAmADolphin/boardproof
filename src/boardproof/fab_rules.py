@@ -33,6 +33,7 @@ from typing import Any
 from boardproof import checkpoint, drc_compare, dru, kicad_cli, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import BoardRulesError, find_rule_files, get_profile, read_project_rules
+from boardproof.manufacturing_profiles.compare import copper_weight
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 
 FAB_BEGIN = "# >>> boardproof fab rules (managed by propose_fab_rules and confirm_fab_rules; change them there) >>>"
@@ -63,6 +64,14 @@ def _profile_rules(manufacturer: str, layer_count: int | None, copper_weight_oz:
     """``(profile, rules)`` or raises ``LookupError`` with a usable message."""
     profile = get_profile(manufacturer)
     return profile, profile.get_rules(layer_count, copper_weight_oz, config_id)
+
+
+def _weight(pcb: Path, manufacturer: str, layer_count: int | None, copper_weight_oz: float | None, config_id: str | None):
+    """``(weight, basis)`` as the manufacturability check reads it: the board's stated copper weight, and never a lighter one
+    than that (issue 864)."""
+    if not pcb.is_file():
+        return copper_weight_oz, None
+    return copper_weight(write_layer.load(pcb), manufacturer, layer_count, copper_weight_oz, config_id)
 
 
 def fab_targets(profile: Any, rules: Any) -> tuple[list[dict], list[dict]]:
@@ -179,8 +188,9 @@ def _header(profile: Any, rules: Any) -> str:
 
 def _plan(pcb: Path, manufacturer: str, layer_count: Any, copper_weight_oz: Any, config_id: Any) -> dict:
     try:
-        profile, rules = _profile_rules(manufacturer, layer_count, copper_weight_oz, config_id)
-    except (UnknownManufacturerError, UnsupportedConfigurationError, LookupError) as exc:
+        weight, basis = _weight(pcb, manufacturer, layer_count, copper_weight_oz, config_id)
+        profile, rules = _profile_rules(manufacturer, layer_count, weight, config_id)
+    except Exception as exc:  # noqa: BLE001 - whatever stops the reading, no rule is proposed
         return {"status": "error", "reason": str(exc)}
     targets, unverified = fab_targets(profile, rules)
     try:
@@ -196,6 +206,7 @@ def _plan(pcb: Path, manufacturer: str, layer_count: Any, copper_weight_oz: Any,
     return {
         "manufacturer": profile.display_name,
         "config_id": rules.config_id,
+        **({"copper_weight_basis": basis} if basis else {}),
         "rules_file": str(pcb.with_suffix(dru.DRU_SUFFIX)),
         "rules_file_exists": before is not None,
         "rules": written,
@@ -384,8 +395,9 @@ def check_fab_rules(
     """Compare a board's ``.kicad_dru`` with the manufacturer profile; read-only."""
     src = Path(pcb_path)
     try:
-        profile, rules = _profile_rules(manufacturer, layer_count, copper_weight_oz, config_id)
-    except (UnknownManufacturerError, UnsupportedConfigurationError, LookupError) as exc:
+        weight, _ = _weight(src, manufacturer, layer_count, copper_weight_oz, config_id)
+        profile, rules = _profile_rules(manufacturer, layer_count, weight, config_id)
+    except Exception as exc:  # noqa: BLE001 - whatever stops the reading, nothing is compared
         return {"status": "error", "reason": str(exc)}
     targets, unverified = fab_targets(profile, rules)
     _pro, dru_path = find_rule_files(src)

@@ -7,6 +7,7 @@ from KiCad's own plot of Edge.Cuts, and the two readings must agree.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +31,29 @@ def _named(found: list[str]) -> str:
 # --------------------------------------------------------------------------- board size
 
 
-def _plot_centres(pcb: Path) -> list[tuple[float, float]]:
-    """Every point of the outline as KiCad plots it, without the pen width."""
+_PLOTS: dict[str, tuple[dict, list]] = {}  # by the content of the board and its project: the answers ask several times
+
+
+def _plots(pcb: Path) -> tuple[dict, list[tuple[float, float]]]:
+    """(mask openings by layer, outline centre points) from one ``kicad-cli`` plot of both mask layers and Edge.Cuts."""
     from boardproof import gerber_openings
 
-    centres: list[tuple[float, float]] = []
-    gerber_openings.read_openings(pcb, ("Edge.Cuts",), centres=centres)
-    return centres
+    digest = hashlib.sha256()
+    for file in (pcb, pcb.with_suffix(".kicad_pro")):
+        digest.update(file.read_bytes() if file.is_file() else b"-")
+    key = digest.hexdigest()
+    if key not in _PLOTS:
+        centres: list[tuple[float, float]] = []
+        plots = gerber_openings.read_openings(pcb, ("F.Mask", "B.Mask", "Edge.Cuts"), centres=centres)
+        while len(_PLOTS) > 1:
+            del _PLOTS[next(iter(_PLOTS))]
+        _PLOTS[key] = ({layer: plots[layer] for layer in ("F.Mask", "B.Mask")}, centres)
+    return _PLOTS[key]
+
+
+def _plot_centres(pcb: Path) -> list[tuple[float, float]]:
+    """Every point of the outline as KiCad plots it, without the pen width."""
+    return _plots(pcb)[1]
 
 
 def board_size(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
@@ -223,7 +240,7 @@ def via_types(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     if not found:
         return OK, ""
     counts = ", ".join(f"{n} {kind}" for kind, n in sorted(found.items()))
-    return NOT_PROVEN, f"vias that do not go through the whole board ({counts}): the profile records no process for them"
+    return NOT_PROVEN, f"vias that do not go through the whole board ({counts}): the profile records no process for them, so ask the manufacturer for it before you order"
 
 
 def mask_dam(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
@@ -233,12 +250,10 @@ def mask_dam(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     limit = rules.min_solder_mask_dam_mm
     if limit is None:
         return UNPUBLISHED, ""
-    from boardproof import gerber_openings
-
     from . import eurocircuits_narrow as geometry
 
     found = []
-    for layer, openings in gerber_openings.read_openings(pcb, ("F.Mask", "B.Mask")).items():
+    for layer, openings in _plots(pcb)[0].items():
         found += [f"{layer} at ({x:.3f}, {y:.3f}): {gap:.3f} mm"
                   for gap, (x, y) in geometry.part_gaps(openings, limit - geometry.TOL_MM) if gap > geometry.TOL_MM]
     return (OUTSIDE, f"{len(found)} strip(s) of solder mask under {limit:g} mm: {_named(found)}") if found else (OK, "")

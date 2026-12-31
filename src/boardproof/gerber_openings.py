@@ -259,7 +259,7 @@ def read_openings(pcb_path: str | Path, layers: tuple[str, ...] = LAYERS, centre
         out = {}
         for layer in layers:
             try:
-                out[layer] = parse(files[layer].read_text(encoding="utf-8"), centres=centres)
+                out[layer] = parse(files[layer].read_text(encoding="utf-8"), centres=centres if layer == "Edge.Cuts" else None)
             except (GerberError, UnicodeDecodeError) as exc:
                 raise GerberError(f"the {layer} plot: {exc}") from exc
         return out

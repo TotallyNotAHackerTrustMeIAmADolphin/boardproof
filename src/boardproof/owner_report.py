@@ -103,10 +103,12 @@ def side(item: str, reason: str, state: str) -> str | None:
 
 
 # The sentences of tell_the_owner that stand against no order; every other kind, and a sentence without one, stands.
-_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within"})
+_SMALL_SENTENCES = frozenset({"net_names", "warnings", "switched_off", "turned_down", "rules_lower", "narrow", "looser", "edge_within",
+                             "fab_web"})
 _UNKNOWN_SENTENCES = frozenset({"guarded", "not_certified_unpinned", "parity_not_compared", "lowered_unread", "width_unchecked",
                                 "loosening_unknown", "own_missing", "own_unread", "own_gaps", "fab_unchecked",
-                                "fab_unproven", "edge_unmeasured", "no_part_check"})
+                                "fab_unproven", "edge_unmeasured", "no_part_check",
+                                "fab_not_measured", "fab_unpublished"})
 
 
 def gate_standing(item: dict, verdict: Any) -> tuple[bool, list]:
@@ -421,14 +423,17 @@ def _fab_rules(pcb: Path, manufacturer: str, layers: int | None, copper: float |
     out = []
     for found in compared.get("measured_findings") or []:
         what = CHECK_WORDS.get(found["check"], found["check"])
-        if found["verdict"] == "outside_fab_limits":
+        if found["verdict"] == "outside_fab_limits" and found["check"] == "mask_dam":
+            out.append(Said(f"Thinner than {fab} states, {what}: {found['detail']}. A fab usually leaves such a strip out, so "
+                            "solder may run between the two openings.", kind="fab_web"))
+        elif found["verdict"] == "outside_fab_limits":
             out.append(Said(f"Beyond the limits of {fab}, {what}: {found['detail']}.", kind="fab_outside"))
         else:
-            out.append(Said(f"Not proven to be within the limits of {fab}, {what}: {found['detail']}.", kind="fab_unproven"))
+            out.append(Said(f"Not proven to be within the limits of {fab}, {what}: {found['detail']}.", kind="fab_not_measured"))
     unpublished = [CHECK_WORDS.get(c, c) for c, v in (compared.get("measured_limits") or {}).items() if v == "not_published_by_fab"]
     if unpublished:
         out.append(Said(f"Not checked, as {fab} publishes no figure in this profile: {_listed(unpublished, MAX_NAMES)}.",
-                        kind="fab_unchecked"))
+                        kind="fab_unpublished"))
     if looser:
         out.append(Said(f"{len(looser)} design rule(s) of the project are looser than the limits of {fab}: "
                         f"{_listed(looser, MAX_NAMES)}; KiCad accepts copper that the fab cannot make or does not guarantee.",
@@ -698,7 +703,8 @@ def _item_sentences(name: str, item: dict, fab: bool, entries: list) -> list[str
             or (where == SMALL and any(getattr(e, "kind", None) == "looser" and "edge clearance" in e for e in entries)))
         # each measured limit has its own sentence with the fab's limits
         measured = fab and name == "fab_limits" and any(
-            getattr(e, "kind", None) == ("fab_outside" if where == STANDS else "fab_unproven") for e in entries)
+            getattr(e, "kind", None) in {STANDS: ("fab_outside",), SMALL: ("fab_web",)}.get(where, ("fab_not_measured", "fab_unpublished"))
+            for e in entries)
         for found, did_not_run in (([r for r in reasons if r not in unrun], False), (unrun, True)):
             if not found or measured or (covered and not did_not_run):
                 continue

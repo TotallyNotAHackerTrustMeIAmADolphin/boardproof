@@ -6,6 +6,7 @@ It calls the existing checks and has no second version of any of them:
 * ``schematic_check``: ``check_project`` (connectivity and KiCad's ERC of the whole sheet tree; issue 782).
 * ``vias_in_pads``: ``pad_vias.check_vias_in_pads`` with the manufacturer profile.
 * ``bom_fields``: ``bom_lcsc.check_bom`` plus the export's list of parts without any part number.
+* ``fab_limits``: ``manufacturing_profiles.fab_measure`` (board size, drills, via holes, mask bridge, via kinds).
 * ``silkscreen_minimums``: ``silk_minimums.below_minimums`` with the manufacturer profile's figures.
 * ``decoupling_distance``: ``decoupling_check.check_decoupling_placement``.
 * ``copper_to_edge``: ``copper_edge.find_copper_outside_edge``, the ``copper_edge_clearance`` findings of the
@@ -653,15 +654,20 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
 
 def _fab_limits(pcb: Path, manufacturer: str, choice: Callable[[], tuple], board: Any = None) -> dict[str, Any]:
     """The fab's limits that no board rule stands for, measured on the board (issue 864). A limit the fab does not publish
-    is no point here: the owner's list names it."""
+    is named as not known. A thin mask strip is a small point: a fab leaves it out and makes the board."""
     layers, copper, config = choice()
     rules = get_profile(manufacturer).get_rules(layers, copper, config)
     measured = fab_measure.measure(pcb, write_layer.load(pcb) if board is None else board, rules)
     parts: list[tuple[str, str]] = []
     for check, (verdict, detail) in measured.items():
         words = owner_report.CHECK_WORDS.get(check, check)
-        if verdict == fab_measure.OUTSIDE:
+        if verdict == fab_measure.OUTSIDE and check == "mask_dam":  # a fab leaves such a strip out; it does not refuse the board
+            parts.append(("warnings", Said(f"{words}: {detail}", kind=owner_report.MINOR)))
+        elif verdict == fab_measure.OUTSIDE:
             parts.append(("findings", Said(f"{words}: {detail}")))
+        elif verdict == fab_measure.UNPUBLISHED:
+            parts.append(("warnings", Said(f"{words}: not checked, as the fab publishes no figure in this profile",
+                                           kind=owner_report.NOT_KNOWN)))
         elif verdict == fab_measure.NOT_PROVEN:
             parts.append(("incomplete", Said(f"{words}: {detail}", kind=owner_report.NOT_KNOWN)))
     return _judged(parts, measured_limits={check: verdict for check, (verdict, _) in measured.items()})

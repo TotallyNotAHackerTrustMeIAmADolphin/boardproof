@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp
 
-from boardproof import owner_report, pre_order_check, write_layer
+from boardproof import fab_rules, gerber_openings, owner_report, pre_order_check, write_layer
 from boardproof.manufacturing_profiles import eurocircuits_class
 from boardproof.manufacturing_profiles import fab_measure
 from boardproof.manufacturing_profiles.compare import FIELD_JUDGEMENT, compare_to_profile
@@ -300,3 +300,67 @@ def test_the_router_refuses_before_routing_for_copper_no_figure_covers(tmp_path:
     got = _routing_tools()["propose_route_with_retry"](str(pcb), backend="kicad_routing_tools", escalation="fab",
                                                        manufacturer="jlcpcb")
     assert "nothing routed" in str(got.get("reason")), got
+
+
+# --- the manager's four points
+
+
+def test_a_thin_strip_of_mask_is_a_small_point_and_never_not_yet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _project(tmp_path)
+    measured = {"mask_dam": ("outside_fab_limits", "1 strip(s): F.Mask at (1.000, 2.000): 0.050 mm")}
+    monkeypatch.setattr(fab_measure, "measure", lambda *_a: measured)
+    item = pre_order_check._fab_limits(pcb, "jlcpcb", lambda: (2, 1.0, None), None)
+    order, less, _ = pre_order_check._order({"fab_limits": item}, "PASS")
+    assert not order.startswith("not yet") and any("(1.000, 2.000)" in entry for entry in less), (order, less)
+    said = owner_report.pre_order_section(owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert any("(1.000, 2.000)" in e for e in said["small_or_to_judge"]) and not any("(1.000, 2.000)" in e for e in said["entries"])
+    again = owner_report._item_sentences("fab_limits", item, True, owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers))
+    assert again == [], again
+
+
+def test_a_blind_via_sends_the_owner_to_the_manufacturer(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _via(pcb, 150.0, "blind")
+    assert "ask the manufacturer" in fab_measure.measure(pcb, write_layer.load(pcb), JLC)["via_types"][1]
+
+
+def test_the_proposed_fab_rules_take_the_stated_copper_weight(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    assert fab_rules.propose_fab_rules(pcb, "jlcpcb")["config_id"] == "2layer_2oz"
+    assert fab_rules.check_fab_rules(pcb, "jlcpcb", copper_weight_oz=1.0)["status"] == "error"
+    refused = fab_rules.propose_fab_rules(pcb, "jlcpcb", copper_weight_oz=1.0)
+    assert refused["status"] == "error" and "below" in refused["reason"], refused
+
+
+def test_one_plot_serves_every_measured_check_of_a_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _project(tmp_path)
+    _outline(pcb, 41.0, 31.0)
+    calls, real = [], gerber_openings.read_openings
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gerber_openings, "read_openings", counted)
+    for _ in range(2):
+        assert _measured(pcb, "board_size")[0] == "ok"
+    assert calls == [("F.Mask", "B.Mask", "Edge.Cuts")]
+
+
+def test_a_pad_of_a_type_that_is_not_read_is_not_passed_over(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)  # not saved: KiCad loads no such pad, so only the reader is asked
+    root.append(SExp.list("footprint", "test:x", SExp.list("pad", "1", "new_kind_of_hole", "circle", SExp.list("drill", 0.2))))
+    measured = fab_measure.measure(pcb, root, JLC)
+    assert (measured["npth_drill"][0], measured["pth_drill_max"][0]) == ("not_proven", "not_proven")
+
+
+def test_an_unpublished_limit_is_not_known_in_the_pre_order_answer_and_said_once(tmp_path: Path) -> None:
+    pcb = _project(tmp_path)
+    _copper(pcb, 0.07)
+    item = pre_order_check._fab_limits(pcb, "jlcpcb", lambda: (2, 2.0, None), None)
+    _, _, not_known = pre_order_check._order({"fab_limits": item}, "PASS")
+    assert any("publishes no figure" in entry for entry in not_known), not_known
+    assert owner_report._item_sentences("fab_limits", item, True, owner_report.fab_entries(pcb, "jlcpcb", owner_report.own_layers)) == []
+    assert owner_report._item_sentences("fab_limits", item, True, [])
