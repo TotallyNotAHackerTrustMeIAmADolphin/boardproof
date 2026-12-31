@@ -7,6 +7,8 @@ Fixture: the ``simple_led`` board (nets VCC 1, LED_ANODE 2, GND 3; copper F.Cu a
 from __future__ import annotations
 
 import json
+import math
+import random
 import shutil
 from pathlib import Path
 
@@ -286,3 +288,35 @@ def test_the_pitch_of_tracks_that_are_not_quite_parallel_is_measured_at_the_midp
     """The second track rises by 0.1 mm over 10 mm (0.57 degrees): 0.5 mm apart at its start, 0.55 at its midpoint, 0.6 at its end."""
     [b] = rep(board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.5, 150, 80.6, net=2)))["bundles"]
     assert b["pitch_median_mm"] == b["pitch_min_mm"] == b["pitch_max_mm"] == 0.55
+
+
+def test_a_long_slanted_track_whose_midpoint_is_on_the_line_is_still_a_neighbour(tmp_path: Path) -> None:
+    # issue 877: the distance is the OTHER track's midpoint from this line. Here the long track runs past the short
+    # diagonal one about 17 mm to the side, outside a plain box grown by outlier_max_mm, while its midpoint lies on the line.
+    short = seg(100, 100, 102, 102, net=1)
+    long = seg(111.93, 89.29, 228.07, 252.11, net=2)  # 54.5 degrees, 200 mm, starting after the short one
+    pcb = board(tmp_path, short, long)
+    assert track_bundles.centre_distance((100, 100), (102, 102), (111.93, 89.29), (228.07, 252.11),
+                                         math.sin(math.radians(10))) < 1.0
+    assert rep(pcb, parallel_tol_deg=10.0)["status"] == "findings"
+
+
+def test_the_candidate_pairs_hold_every_neighbour_pair_in_order() -> None:
+    # issue 877: against all pairs, on directions and lengths that differ widely
+    rnd = random.Random(877)
+    sin_tol = math.sin(math.radians(10))
+    segs = []
+    for _ in range(300):
+        x, y = rnd.uniform(0, 60), rnd.uniform(0, 60)
+        length = rnd.choice((0.2, 2.0, 20.0, 150.0))
+        turn = math.radians(rnd.choice((0, 45, 90, 135)) + rnd.uniform(-9, 9))
+        a, b = sorted(((x, y), (x + length * math.cos(turn), y + length * math.sin(turn))))
+        segs.append({"a": a, "b": b, "len": math.dist(a, b)})
+
+    def near(i: int, j: int) -> bool:
+        d = track_bundles.centre_distance(segs[i]["a"], segs[i]["b"], segs[j]["a"], segs[j]["b"], sin_tol)
+        return d is not None and d <= 3.0
+
+    every = [(i, j) for i in range(len(segs)) for j in range(i + 1, len(segs)) if near(i, j)]
+    found = [(i, j) for i, later in track_bundles._candidates(segs, sin_tol, 3.0) for j in later if near(i, j)]
+    assert len(every) > 100 and found == every

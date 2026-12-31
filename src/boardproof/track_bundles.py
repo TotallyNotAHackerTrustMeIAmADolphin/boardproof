@@ -41,6 +41,7 @@ MAX_PITCH_SPREAD_TOL_MM = 5.0
 MAX_DISTANCE_MM = 20.0
 MAX_PARALLEL_TOL_DEG = 10.0
 ZERO_LENGTH_MM = 1e-3
+_BOX_SLACK_MM = 1e-3  # above any rounding of the neighbour test
 
 NOT_CHECKED = [
     "Arcs are not analysed (summary.arcs_not_checked); a result with an arc and no bundle is incomplete.",
@@ -78,6 +79,21 @@ def centre_distance(a: tuple, b: tuple, c: tuple, d: tuple, sin_tol: float) -> f
     length = math.dist(a, b)
     u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
     return abs(_offset(((c[0] + d[0]) / 2, (c[1] + d[1]) / 2), a, u))
+
+
+def _candidates(segs: list[dict], sin_tol: float, max_mm: float) -> Any:
+    """For each segment, in order, the later ones (ascending) that ``centre_distance`` can put within ``max_mm`` of it;
+    a superset (issue 877). The distance is that of the other segment's midpoint, so a point of it beside this one may
+    lie farther out, by half the other's length times the sine of the angle: each box grows by that and ``max_mm``."""
+    from shapely import STRtree, box
+
+    def bounds(s: dict, grow: float) -> Any:
+        (ax, ay), (bx, by) = s["a"], s["b"]
+        return box(min(ax, bx) - grow, min(ay, by) - grow, max(ax, bx) + grow, max(ay, by) + grow)
+
+    tree = STRtree([bounds(s, max_mm + s["len"] * sin_tol / 2 + _BOX_SLACK_MM) for s in segs])
+    for i, s in enumerate(segs):
+        yield i, sorted(j for j in tree.query(bounds(s, 0.0)).tolist() if j > i)
 
 
 def _root(parent: list[int], i: int) -> int:
@@ -178,10 +194,11 @@ def report_track_bundles(
     checked = sum(len(v) for v in by_layer.values())
     for layer, segs in sorted(by_layer.items()):
         segs.sort(key=lambda s: (s["a"], s["b"], s["net"]))  # file order never changes an index-dependent choice
-        # parallel pairs (any nets) with their centre distance; shortcut: all pairs per layer, a sweep by angle if boards get slow
+        # parallel pairs (any nets) with their centre distance
         near: dict[int, list[tuple[int, float]]] = {i: [] for i in range(len(segs))}
-        for i, s in enumerate(segs):
-            for j in range(i + 1, len(segs)):
+        for i, later in _candidates(segs, sin_tol, outlier_max_mm):
+            s = segs[i]
+            for j in later:
                 t = segs[j]
                 if s["net"] == t["net"]:
                     continue

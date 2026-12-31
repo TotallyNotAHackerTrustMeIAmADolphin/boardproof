@@ -126,7 +126,7 @@ def find_track_jogs(
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     copper = {name for name, _user in board_copper}
-    pads = [p for fp in footprints for p in fp.pads]
+    pads = raw_geometry.PadIndex([p for fp in footprints for p in fp.pads])
     unproven: set = set()  # (layer, joint key) where a pad of a shape not proven may cover the joint
 
     unreadable: list[str] = []

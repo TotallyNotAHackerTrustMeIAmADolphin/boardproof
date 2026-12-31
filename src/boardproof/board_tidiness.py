@@ -620,14 +620,14 @@ def report_board_tidiness(
 
     known_rows: dict = {}  # shared by part_rows and part_pairs
     run: dict[str, Callable[[], dict]] = {
-        "bundle_spacing": lambda: track_bundles.report_track_bundles(src),
-        "stubs": lambda: redundant_copper.find_redundant_copper(src, detail=True),
+        "bundle_spacing": lambda: track_bundles.report_track_bundles(src, board_root=root),
+        "stubs": lambda: redundant_copper.find_redundant_copper(src, detail=True, board_root=root),
         "free_ends": lambda: free_ends(src, root),
-        "jogs": lambda: track_jogs.find_track_jogs(src, detail=True),
+        "jogs": lambda: track_jogs.find_track_jogs(src, detail=True, board_root=root),
         "mini_diagonals": lambda: mini_diagonals(root, mini_diagonal_max_mm),
-        "detours": lambda: track_detours.find_track_detours(src, detail=True),
-        "width_changes": lambda: track_width_changes.find_track_width_changes(src, detail=True),
-        "via_lines": lambda: alignment_offsets.find_alignment_offsets(src, detail=True),
+        "detours": lambda: track_detours.find_track_detours(src, detail=True, board_root=root),
+        "width_changes": lambda: track_width_changes.find_track_width_changes(src, detail=True, board_root=root),
+        "via_lines": lambda: alignment_offsets.find_alignment_offsets(src, detail=True, board_root=root),
         "part_rows": lambda: part_rows(root, row_line_tol_mm, row_gap_max_mm, row_pitch_tol_mm, grid_mm, known_rows),
         "part_pairs": lambda: part_pairs(root, pair_tol_mm, pair_group_max, pair_patterns, row_line_tol_mm, row_gap_max_mm, grid_mm, known_rows),
     }

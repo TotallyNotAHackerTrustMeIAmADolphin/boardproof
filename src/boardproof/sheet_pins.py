@@ -65,7 +65,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, spec_check, write_layer, version_reading
 from boardproof.sheet_authoring import SheetAuthoringError, put_back
 
 GRID = sheet_authoring.GRID
@@ -893,6 +893,8 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
             "connectivity_changed",
             f"the change would alter connectivity ({len(changes)} change(s), first: {changes[0]}); nothing was written. "
             "Check the list, then repeat with allow_connectivity_change true if it is meant.", connectivity=connectivity, **{key: plan.report})
+    # issue 881, a dry run too
+    result.update(version_reading.added_places([(parent_key, plan.parent), *plan.children.items()]))
     if dry_run:
         return result
     original_bytes = {file: file.read_bytes() for file in (*plan.children, parent_key)}
