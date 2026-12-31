@@ -5737,7 +5737,7 @@ def build(mcp: MCPServer) -> list[str]:
         sheet pin, or a no-connect marker on a power symbol of the net. A power symbol or PWR_FLAG alone, touching or
         wired, proves nothing. A hidden pin of another type and a pin with an alternate function selected are no proof,
         so the hidden pin is listed although ERC may accept it.
-        A pin with a no-connect marker on it (or an electrical type no_connect) is not a finding and is listed
+        A pin with a no-connect marker on it, or open with one at a wire end or corner its wires lead to (or an electrical type no_connect) is not a finding and is listed
         apart in no_connect_pins (via says which; attached: true says the marked pin also reaches another pin,
         label or sheet pin). A do-not-place symbol (dnp) whose library symbol is embedded is read like any other and its entries say
         dnp: true, because ERC flags its open pins. A symbol whose library symbol is not embedded in its sheet file cannot

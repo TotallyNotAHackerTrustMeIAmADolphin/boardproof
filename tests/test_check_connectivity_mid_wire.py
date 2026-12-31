@@ -73,6 +73,7 @@ def test_a_label_on_a_crossing_joins_both_wires():
 
 @pytest.mark.parametrize("extra", [
     pytest.param((_label(20, 11),), id="label-beside-the-wire"),
+    pytest.param((_label(20, 10.0005),), id="label-half-a-micrometre-off"),  # KiCad's hit test is one internal unit
     pytest.param((_label(20, 10), "(no_connect (at 20 10))"), id="no-connect-on-the-label"),
     pytest.param((_label(20, 10), _part("U2", 20, 10)), id="pin-on-the-label"),
     pytest.param(('(netclass_flag "" (at 20 10 90))',), id="directive-label"),
@@ -81,6 +82,16 @@ def test_a_label_on_a_crossing_joins_both_wires():
 ])
 def test_what_does_not_join_on_the_middle_of_a_wire(extra):
     assert "U1" in _open(_sheet(*_STUB, *extra))
+
+
+@pytest.mark.parametrize("items", [
+    pytest.param(("(no_connect (at 30 10))",), id="wire-end"),
+    pytest.param((_wire(30, 10, 30, 20), "(no_connect (at 30 10))"), id="corner"),
+    pytest.param((_wire(30, 10, 30, 20), "(no_connect (at 30 20))"), id="round-a-corner"),
+])
+def test_a_no_connect_marker_at_a_wire_end_marks_the_pin(items):
+    found, marked = connectivity_check.unconnected_pins(_sheet(*_STUB, *items), "", [])
+    assert found == [] and [(m["via"], m["attached"]) for m in marked] == [("no_connect_marker", False)]
 
 
 def test_a_directive_label_ends_a_wire_end():
@@ -118,10 +129,10 @@ def test_kicad_agrees(tmp_path: Path):
     schematic_toolset.build(mcp)
     tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
     sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
-    ys = [25.4 + 12.7 * i for i in range(7)]
+    ys = [25.4 + 12.7 * i for i in range(8)]
     specs = [{"lib_id": "Device:R", "x": 50.8, "y": y, "ref": f"R{i}", "rotation": 90} for i, y in enumerate(ys)]
     assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
-    pins = [tools["get_symbol_pins"](str(sch), [f"R{i}"])["symbols"][0]["pins"] for i in range(7)]
+    pins = [tools["get_symbol_pins"](str(sch), [f"R{i}"])["symbols"][0]["pins"] for i in range(8)]
     right = [max(p["x"] for p in two) for two in pins]
     wires = [{"p1": [right[i], y], "p2": [76.2, y], "route": "direct", "snap": False} for i, y in enumerate(ys)]
     assert tools["add_wires"](str(sch), wires)["status"] == "ok"
@@ -136,6 +147,7 @@ def test_kicad_agrees(tmp_path: Path):
         f"(bus_entry (at {end} {ys[4]}) (size 2.54 2.54))",
         f'(netclass_flag "" (length 2.54) (shape round) (at {end} {ys[5]} 90) (effects (font (size 1.27 1.27))))',
         f'(netclass_flag "" (length 2.54) (shape round) (at {mid} {ys[6]} 90) (effects (font (size 1.27 1.27))))',
+        f"(no_connect (at {end} {ys[7]}))",
     ]
     for item in items:
         node = parse_string(item)
@@ -155,6 +167,7 @@ def test_kicad_agrees(tmp_path: Path):
             flagged |= {pin_ids[i["uuid"]] for i in violation["items"]}
         elif violation["type"] == "unconnected_wire_endpoint":
             erc_wires += [wire_ids[i["uuid"]] for i in violation["items"] if i["uuid"] in wire_ids]
-    assert {("R2", "2"), ("R6", "2")} <= flagged and ("R0", "2") not in flagged  # the sheet says what it should
+    assert {("R2", "2"), ("R6", "2")} <= flagged, flagged
+    assert not {("R0", "2"), ("R7", "2")} & flagged  # the sheet says what it should
     assert {(p["reference"], p["pin_number"]) for p in connectivity_check.unconnected_pins(saved, "", [])[0]} == flagged
     assert sorted(round(i.position[1], 2) for i in connectivity_check.refine_issues(saved, [], "")) == sorted(round(y, 2) for y in erc_wires)

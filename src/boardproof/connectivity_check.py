@@ -20,6 +20,7 @@ And it listed what KiCad joins off the wire ends (issue 889, measured with kicad
 
 * a label of any kind or a sheet pin on the middle of a wire (or on a crossing) joins that wire, unless a pin or a
   no-connect marker lies on the same point;
+* a no-connect marker at a wire end or corner that an open pin leads to marks that pin;
 * a wire end on a bus entry whose other end lies on a bus, or under a directive label, is not dangling;
 * the same hidden power pin on another unit of a part is a member of its net.
 
@@ -35,6 +36,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import sheet_editing as se
+from boardproof import version_reading  # it imports this module back and reads it only in its functions
 
 FLOATING_NOTE = (
     "no symbol pin, sheet pin, label, junction, no-connect marker, second wire end or bus entry to a bus lies "
@@ -89,6 +91,13 @@ def _unit(symbol: SExp) -> int:
     return (found[0].get_int(0) if found else 1) or 1
 
 
+def _lies_on(a: tuple[float, float], b: tuple[float, float], p: tuple[float, float]) -> bool:
+    """``p`` is an end of the wire or bus ``a``-``b``, or on its middle as KiCad hits it (to one internal unit;
+    ``se.TOL`` there would take a point beside the line for joined)."""
+    return se._same(p, a) or se._same(p, b) or version_reading._on_middle(
+        (version_reading._iu(*a), version_reading._iu(*b)), version_reading._iu(*p))
+
+
 def _entry_ends(root: SExp) -> list[tuple[float, float]]:
     """The ends of the bus entries whose other end lies on a bus: the wire end there is not dangling."""
     buses = [ends for ends in (se._wire_ends(n) for n in se._kids(root, "bus")) if len(ends) >= 2]
@@ -97,7 +106,7 @@ def _entry_ends(root: SExp) -> list[tuple[float, float]]:
         x, y, _angle = se._at(entry)
         size = se._kids(entry, "size")[0]
         ends = (x, y), (x + size.get_float(0), y + size.get_float(1))
-        found += [end for end, other in (ends, ends[::-1]) if any(se._segment_contains(a[0], a[-1], other) for a in buses)]
+        found += [end for end, other in (ends, ends[::-1]) if any(_lies_on(a[0], a[-1], other) for a in buses)]
     return found
 
 
@@ -165,13 +174,29 @@ class Points:
             todo += self._onward(p)
         return False
 
+    def marker_at_a_wire_end(self, point: tuple[float, float]) -> bool:
+        """True when a no-connect marker lies on a wire end or corner that the wires from ``point`` lead to. KiCad's
+        ERC then accepts the open pin, also with a further dangling branch; a marker on the middle of a wire does not
+        count (measured with kicad-cli 10.0.9, issue 889)."""
+        seen, todo = set(), [point]
+        while todo:
+            p = todo.pop()
+            key = (round(p[0], 4), round(p[1], 4))
+            if key in seen:
+                continue
+            seen.add(key)
+            if _any(p, self.no_connects) and _any(p, self.wire_ends):
+                return True
+            todo += self._onward(p)
+        return False
+
     def _onward(self, p: tuple[float, float]) -> list[tuple[float, float]]:
         """The points that the wires at ``p`` lead to."""
         found: list[tuple[float, float]] = []
         tie = _any(p, self.ties)
         for a, b in self.wires:
-            if se._same(p, a) or se._same(p, b) or (tie and se._segment_contains(a, b, p)):
-                found += [a, b] + [t for t in self.ties if se._segment_contains(a, b, t)]
+            if se._same(p, a) or se._same(p, b) or (tie and _lies_on(a, b, p)):
+                found += [a, b] + [t for t in self.ties if _lies_on(a, b, t)]
         return found
 
     def stacked(self, reference: str, number: str, other_ref: str, other_number: str,
@@ -250,7 +275,8 @@ def unconnected_pins(root: SExp, sheet_name: str, fallback: list[Any]) -> tuple[
     it or is reached from it over wires (``Points.pin_joined``; a dangling stub joins nothing). An invisible ``power_in`` pin
     counts only when its net is proven (``Points.hidden_proven``, issue 118; kicad-cli's ERC counts the members of the sheet
     only, even though the netlist joins the sheets). A pin is
-    left out of the findings (and listed apart, with ``via``) when a no-connect marker lies on it, or its
+    left out of the findings (and listed apart, with ``via``) when a no-connect marker lies on it or at a wire end
+    it leads to and nowhere else (``marker_at_a_wire_end``), or its
     electrical type is ``no_connect`` and nothing is attached (KiCad's ERC accepts both); a marked pin
     that also reaches another pin, a label or a sheet pin (``pin_joined``) says ``attached`` true. A symbol whose library symbol is not
     embedded in the sheet cannot be read here, so the ``kicad_tools`` records for it (``fallback``) stand;
@@ -280,6 +306,8 @@ def unconnected_pins(root: SExp, sheet_name: str, fallback: list[Any]) -> tuple[
                 marked.append({**record, "via": "no_connect_marker", "attached": points.pin_joined(point, reference, pin["number"])})
             elif (points.hidden_proven if _hidden_power_in(pin) else points.pin_joined)(point, reference, pin["number"]):
                 continue
+            elif not _hidden_power_in(pin) and points.marker_at_a_wire_end(point):
+                marked.append({**record, "via": "no_connect_marker", "attached": False})
             elif pin["type"] == "no_connect":
                 marked.append({**record, "via": "pin_type_no_connect"})
             else:
