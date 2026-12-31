@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, raw_geometry, spec_check, track_merge, write_layer
+from boardproof import checkpoint, copper_edge, drc_compare, raw_geometry, spec_check, track_merge, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -45,6 +45,10 @@ REFILL_NOTE = ("The zone fill stored in the new revision is the one from before 
 
 LOOK_NOTE = ("To look at the tracks: load_toolset diagnostics, then render_board_routing draws them without the pours (whole board, regions or tiles). "
              "A picture is no check.")
+
+
+CONTACTS_CLAUSE = ("drawing_contacts names each changed track that a copper drawing, text or zone of a footprint touches or may touch: "
+                   "the edit is not refused for it, so look at what the drawing joins. ")
 
 
 def frame(pcb: Path) -> dict:
@@ -97,6 +101,11 @@ def joints_left(src: Path, plan: dict, tree: Any = None) -> dict:
 
 class _Refused(Exception):
     pass
+
+
+def drawing_contacts(root: Any, plan: dict) -> dict:
+    """``drawing_contacts`` of an edit (issue 900): the copper it removes or moves that a drawing touches or may touch."""
+    return copper_edge.DrawingContacts(root).named(root, {*plan["remove"], *(u for u, _t, _v in plan["moves"])})
 
 
 def _r(value: Any) -> float:
@@ -340,6 +349,7 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     except RawGeometryError as exc:
         return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
     shown = {k: v for k, v in plan.items() if k in ("removed", "moved", "left_dangling")}
+    shown |= drawing_contacts(root, plan)
     if not plan["remove"] and not plan["moves"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "every end is already at its target", **shown}
     joints = joints_left(src, plan)

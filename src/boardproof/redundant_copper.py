@@ -3,7 +3,9 @@
 Read-only. Every figure comes from the raw ``(segment)``, ``(arc)``, ``(via)`` and pad tokens (``raw_geometry`` for pads
 and nets), never from a ``kicad_tools`` convenience property. Coordinates are the stored page frame in mm.
 
-Per net and copper layer five kinds are listed, each a candidate to look at, not a proven removal:
+Per net and copper layer five kinds are listed, each a candidate to look at, not a proven removal. A candidate that a copper
+drawing, text or zone of a footprint touches, or may touch, is in ``drawing_held`` with the reason instead (``copper_edge.DrawingContacts``,
+issue 900); one not decided makes the coverage incomplete.
 
 - ``dead_end_in_pad``: a segment with a free end (no other track end of the net there, no via disc of the net holding
   it, not on another track's interior) off the pad centre, both ends inside the same pad of its own net
@@ -38,7 +40,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import copper_edge, output_detail, raw_geometry, write_layer
 from boardproof.track_jogs import _error, _fmt, _key, _pt, _valid_number
 from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
 
@@ -174,6 +176,8 @@ def find_redundant_copper(
     from shapely import STRtree
     from shapely.ops import unary_union
 
+    contacts = copper_edge.DrawingContacts(root)
+    held: list[dict] = []  # would be a finding, but a drawing touches it, or that is not decided
     gaps: list[str] = []
     findings: list[dict] = []
     checked = 0
@@ -189,10 +193,17 @@ def find_redundant_copper(
         net_found: list[dict] = []
 
         def add(kind: str, layer: str, a: tuple, b: tuple, detail: str, extra: dict, net: str = net,
-                out: list = net_found) -> None:
+                out: list = net_found, items: list = items, pieces: tuple = ()) -> None:
             line = f"{net}\t{layer}\t{kind}\t{_fmt(a)} -> {_fmt(b)}\t{detail}"
-            out.append({"kind": kind, "net": net, "layer": layer, "start": [round(a[0], 4), round(a[1], 4)],
-                        "end": [round(b[0], 4), round(b[1], 4)], **extra, "line": line})
+            row = {"kind": kind, "net": net, "layer": layer, "start": [round(a[0], 4), round(a[1], 4)],
+                   "end": [round(b[0], 4), round(b[1], 4)], **extra, "line": line}
+            # every piece the finding is about, and every piece that lies where it does
+            about = [it for it in items if it[0] == layer and {it[1], it[2]} in ({a, b}, *pieces)]
+            why = [w for it in about if (w := contacts.line(layer, [it[1], it[2]], it[3] / 2))]
+            if why:
+                held.append(row | {"reason": min(why, key=lambda w: w.startswith("not decided"))})
+            else:
+                out.append(row)
 
         def joined(i: int, q: tuple, items: list = items) -> bool:
             layer = items[i][0]
@@ -277,7 +288,7 @@ def find_redundant_copper(
                         add("parallel_overlap", layer, a, b,
                             f"with {_fmt(c)} -> {_fmt(d)}\toverlap {hit[0]:.4f} mm\tspacing {hit[1]:.4f} mm",
                             {"other": [[round(c[0], 4), round(c[1], 4)], [round(d[0], 4), round(d[1], 4)]],
-                             "overlap_mm": round(hit[0], 4), "spacing_mm": round(hit[1], 4)})
+                             "overlap_mm": round(hit[0], 4), "spacing_mm": round(hit[1], 4)}, pieces=({c, d},))
         if gap:
             gaps.append(gap)
         findings += net_found
@@ -289,6 +300,9 @@ def find_redundant_copper(
     if unknown:
         reasons.append(f"net(s) not on the board: {unknown}")
     reasons += [f"net not fully checked: {g}" for g in gaps]
+    held.sort(key=lambda f: f["line"])
+    if undecided := [f for f in held if f["reason"].startswith("not decided")]:
+        reasons.append(f"{len(undecided)} candidate(s) are not decided (see drawing_held): {undecided[0]['reason']}")
     if findings:
         status = "findings"
     elif reasons:
@@ -300,6 +314,7 @@ def find_redundant_copper(
         "status": status,
         **output_detail.capped("findings", findings, detail, "kind"),
         "unreadable": unreadable,
+        **({"drawing_held": held} if held else {}),
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
         "parameters": {"max_exposed_mm2": max_exposed_mm2, "min_overlap_mm": min_overlap_mm,
