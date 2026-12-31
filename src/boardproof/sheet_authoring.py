@@ -1058,4 +1058,4 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
     return {"status": "ok", "ok": True, "inserted": report, "count": len(plans), **classes,
             **({"needs_kicad": f"KiCad 7: a sheet symbol states its page in (instances ..), known from file version {SHEET_INSTANCES_SINCE} on, "
                 f"so KiCad 6 no longer opens {parent.name} (file version {version})"} if version < SHEET_INSTANCES_SINCE else {}),
-            "verified": {"sheet_tree_whole": whole, **proof}, **after.report()}
+            "verified": {"sheet_tree_whole": whole, **proof}, **({"top_level_sheets_not_read": [unread]} if unread else {}), **after.report()}

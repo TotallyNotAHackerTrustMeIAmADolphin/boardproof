@@ -329,7 +329,27 @@ def test_a_further_sheet_that_is_not_read_does_not_stop_a_copy_of_power_symbols_
     child = plain.parent / "extra.kicad_sch"
     _ok(call(mcp, "create_sheets", {"root_sch": str(plain), "specs": [{"file": child.name}]}))
     _stale_list(plain)
-    _ok(call(mcp, "replicate_group", {"sch_path": str(plain), "region": {"x1": 147.0, "y1": 45.0, "x2": 158.0, "y2": 60.0},
-                                      "copies": 1, "pitch": {"dx": 12.7, "dy": 0}}))
-    _ok(call(mcp, "add_sheet_symbols", {"parent_sch": str(plain), "specs": [
-        {"file": child.name, "x": 152.4, "y": 101.6, "name": "b", "pins": [{"name": "Q", "direction": "passive"}]}]}))
+    copied = call(mcp, "replicate_group", {"sch_path": str(plain), "region": {"x1": 147.0, "y1": 45.0, "x2": 158.0, "y2": 60.0},
+                                           "copies": 1, "pitch": {"dx": 12.7, "dy": 0}})
+    assert copied["ok"] and "top2.kicad_sch" in copied["top_level_sheets_not_read"][0], copied
+    answer = call(mcp, "add_sheet_symbols", {"parent_sch": str(plain), "specs": [
+        {"file": child.name, "x": 152.4, "y": 101.6, "name": "b", "pins": [{"name": "Q", "direction": "passive"}]}]})
+    assert answer["ok"] and "top2.kicad_sch" in answer["top_level_sheets_not_read"][0], answer
+
+
+@pytest.mark.parametrize("tool", ["add_symbols", "replicate_group", "add_sheet_symbols"])
+def test_a_further_sheet_that_is_not_read_stops_a_part_with_a_reference_of_its_own(mcp, plain, tool):
+    child = plain.parent / "extra.kicad_sch"
+    if tool == "add_sheet_symbols":
+        _ok(call(mcp, "create_sheets", {"root_sch": str(plain), "specs": [{"file": child.name}]}))
+        _ok(call(mcp, "add_symbols", {"sch_path": str(child), "specs": [{**R, "ref": "R5"}]}))
+    _stale_list(plain)
+    args = {"add_symbols": {"sch_path": str(plain), "specs": [{**R, "x": 127.0, "ref": "R7"}]},
+            "replicate_group": {"sch_path": str(plain), "region": {"x1": 45.0, "y1": 40.0, "x2": 56.0, "y2": 62.0},
+                                "copies": 1, "pitch": {"dx": 25.4, "dy": 0}},
+            "add_sheet_symbols": {"parent_sch": str(plain), "specs": [
+                {"file": child.name, "x": 152.4, "y": 101.6, "name": "b", "pins": [{"name": "Q", "direction": "passive"}]}]}}[tool]
+    before = _files(plain)
+    answer = call(mcp, tool, args)
+    assert answer.get("code") == "sheet_tree_incomplete" and "top2.kicad_sch" in answer["reason"], answer
+    assert _files(plain) == before
