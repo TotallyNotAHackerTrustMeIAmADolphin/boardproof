@@ -342,6 +342,7 @@ def test_tools_without_root_sch_refuse_and_do_not_ask_for_it(tools, project, too
     expected = "unproven_instance_data" if tool == "add_symbols" else "sheet_uses_unproven"
     assert expected in (result.get("code"), result.get("error")), result
     assert "give root_sch" not in result["reason"] and "second.kicad_sch" in result["reason"], result
+    assert tool == "add_symbols" or "repair" in result["reason"], result
     assert child.read_bytes() == before
 
 
