@@ -7,13 +7,16 @@ appended through the write layer.
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
+from shapely import Point
 
 from boardproof import copper_edge, kicad_cli, write_layer
 from boardproof.toolsets import verification
+from tests import _copper_drawings as cd
 from tests.test_silk_overlap import _board, _uid
 
 
@@ -207,3 +210,93 @@ def test_npth_no_larger_than_its_drill_is_not_copper(tmp_path):
 def test_npth_ring_larger_than_its_drill_is_found(tmp_path):
     result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npthring", [_npth("H2", 3, 2)]))
     assert result["status"] == "complete" and {f["item"] for f in result["findings"]} == {_uid("H2/pad")}
+
+
+# --- issue 891: copper drawings and copper text ----------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["board", "footprint"])
+@pytest.mark.parametrize("kind", cd.KINDS)
+def test_a_drawing_or_text_across_the_outline_is_found_and_kicad_agrees(tmp_path, kind, where):
+    item = cd.drawing(kind, 161, 85) if where == "board" else cd.footprint(cd.drawing(kind, 0, 0, "fp"), 161, 85)
+    pcb = _with(tmp_path, "draw", [INSIDE, item])
+    wanted = cd.uid(("gr" if where == "board" else "fp") + kind)
+    result = copper_edge.find_copper_outside_edge(pcb)
+    assert result["status"] == "complete", result
+    assert [f["item"] for f in result["findings"]] == [wanted]
+    assert wanted in _kicad_items(pcb)
+    near = copper_edge.find_copper_near_edge(pcb, 0.5)
+    assert near["status"] == "complete" and near["not_measured"] == 0
+    assert wanted in [f["item"] for f in near["findings"]]
+
+
+def test_a_drawing_inside_the_board_is_no_finding(tmp_path):
+    items = [cd.drawing(k, 148, 85) for k in cd.KINDS]
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "inside", items))
+    assert result["status"] == "complete" and result["findings"] == []
+
+
+def test_drawings_off_copper_and_hidden_texts_are_not_copper(tmp_path):
+    hidden = f'(property "Value" "X" (at 0 0 0) (layer "F.Cu") (hide yes) (uuid "{cd.uid("hid")}") {cd.FONT})'
+    items = [cd.drawing("line", 161, 85, layer="F.SilkS"), cd.footprint(hidden, 161, 85)]
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "silk", items))
+    assert result["status"] == "complete" and result["findings"] == []
+
+
+def test_the_arc_of_a_polygon_outline_is_measured(tmp_path):
+    poly = ('(gr_poly (pts (xy 159 84) (arc (start 160.5 84) (mid 161.5 85) (end 160.5 86)) (xy 159 86))'
+            f' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{cd.uid("bulge")}"))')
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "bulge", [poly]))
+    assert [f["item"] for f in result["findings"]] == [cd.uid("bulge")]
+
+
+def test_a_text_of_a_turned_footprint_is_placed_by_the_footprint(tmp_path):
+    text = f'(fp_text user "LIVE" (at 3 0 90) (layer "F.Cu") (uuid "{cd.uid("turned")}") {cd.FONT})'
+    pcb = _with(tmp_path, "turned", [cd.footprint(text, 161, 89, 90)])  # the anchor lands at (161, 86)
+    assert [f["item"] for f in copper_edge.find_copper_outside_edge(pcb)["findings"]] == [cd.uid("turned")]
+    assert cd.uid("turned") in _kicad_items(pcb)
+
+
+def test_text_that_overflows_its_text_box_is_measured(tmp_path):
+    box = (f'(gr_text_box "WWWWWWWWWW" (start 158 84) (end 160 86) (margins 0.1 0.1 0.1 0.1) (layer "F.Cu")'
+           f' (uuid "{cd.uid("overflow")}") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border no))')
+    pcb = _with(tmp_path, "overflow", [box])
+    assert cd.uid("overflow") in _kicad_items(pcb)
+    assert [f["item"] for f in copper_edge.find_copper_outside_edge(pcb)["findings"]] == [cd.uid("overflow")]
+
+
+UNREAD = {
+    "variable": f'(gr_text "${{REV}}" (at 148 85 0) (layer "F.Cu") (uuid "{cd.uid("u")}") {cd.FONT})',
+    "knockout": f'(gr_text "A" (at 148 85 0) (layer "F.Cu" knockout) (uuid "{cd.uid("u")}") {cd.FONT})',
+    "tab": f'(gr_text "A\tB" (at 148 85 0) (layer "F.Cu") (uuid "{cd.uid("u")}") {cd.FONT})',
+    "no font": f'(gr_text "A" (at 148 85 0) (layer "F.Cu") (uuid "{cd.uid("u")}"))',
+    "dimension": f'(dimension (type aligned) (layer "F.Cu") (uuid "{cd.uid("u")}"))',
+    "no layer": f'(gr_line (start 148 85) (end 149 85) (stroke (width 0.2) (type solid)) (uuid "{cd.uid("u")}"))',
+    "no width": f'(gr_line (start 148 85) (end 149 85) (layer "F.Cu") (uuid "{cd.uid("u")}"))',
+}
+
+
+@pytest.mark.parametrize("case", UNREAD)
+def test_what_cannot_be_read_makes_both_answers_incomplete_by_name(tmp_path, case):
+    pcb = _with(tmp_path, "unread", [UNREAD[case], cd.drawing("line", 161, 90)])
+    for result in (copper_edge.find_copper_outside_edge(pcb), copper_edge.find_copper_near_edge(pcb, 0.5)):
+        assert result["status"] == "incomplete", result
+        assert cd.uid("u") in result["reason"], result["reason"]
+        assert cd.uid("grline") in [f["item"] for f in result["findings"]]  # what was read is still said
+
+
+@pytest.mark.parametrize("token", ["barcode", "gr_ellipse", "image", "target", "something_new"])
+def test_a_token_on_copper_that_this_check_does_not_know_is_unread(token):
+    node = f'({token} (at 148 85) (layer "F.Cu") (uuid "{cd.uid("u")}"))'
+    items, unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
+    assert items == [] and [u["item"] for u in unread] == [cd.uid("u")], (items, unread)
+
+
+@pytest.mark.parametrize("fill", ["no", "yes"])
+def test_a_rounded_rectangle_is_read_with_its_round_corners(fill):
+    node = (f'(gr_rect (start 100 100) (end 130 110) (radius 3) (stroke (width 1) (type solid)) (fill {fill})'
+            f' (layer "F.Cu") (uuid "{cd.uid("round")}"))')
+    [item], unread = copper_edge.read_drawings(write_layer.parse_string(f"(kicad_pcb {node})"))
+    d = 3 - 3 * math.cos(math.pi / 4)  # the middle of the corner arc, off both sharp sides by 0.9 mm
+    assert unread == [] and item["geom"].covers(Point(100 + d, 100 + d))
+    assert item["geom"].covers(Point(100, 105))  # a straight side
