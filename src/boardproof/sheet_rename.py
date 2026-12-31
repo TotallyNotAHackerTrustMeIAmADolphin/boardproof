@@ -82,9 +82,7 @@ class Session:
     originals: dict[Path, SExp]
     news: dict[Path, SExp]
     changed: dict[Path, set[str]] = field(default_factory=dict)   # file -> uuids of nodes changed in place
-    original_bytes: dict[Path, bytes] = field(default_factory=dict)  # each sheet as read, for a byte-exact restore
     pro_path: Path | None = None
-    pro_original_bytes: bytes | None = None
     pro_original_data: dict[str, Any] | None = None
     pro_new_data: dict[str, Any] | None = None
     pro_changed: bool = False
@@ -121,12 +119,11 @@ def _specs(value: Any, what: str) -> list[tuple[str, str]]:
 
 def _session(tree: sheet_tree.SheetTree) -> Session:
     files = [f.resolve() for f in tree.files]
-    original_bytes = {f: f.read_bytes() for f in files}
     originals = {f: write_layer.load(f) for f in files}
     for f, node in originals.items():
         if node.name != "kicad_sch":
             raise SheetAuthoringError("invalid_spec", f"{f.name} is not a schematic sheet")
-    return Session(tree, originals, {f: write_layer.load(f) for f in files}, original_bytes=original_bytes)
+    return Session(tree, originals, {f: write_layer.load(f) for f in files})
 
 
 def _name_paths(session: Session) -> dict[str, str]:
@@ -750,7 +747,6 @@ def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> lis
     pro = session.tree.root.resolve().with_suffix(".kicad_pro")
     if not pro.is_file():
         return []
-    orig_bytes = pro.read_bytes()
     try:
         orig_data = board_rules._read_project(pro)
     except (OSError, ValueError) as exc:
@@ -832,7 +828,6 @@ def _plan_project_rule_updates(session: Session, mapping: dict[str, str]) -> lis
 
     if changed:
         session.pro_path = pro
-        session.pro_original_bytes = orig_bytes
         session.pro_original_data = orig_data
         session.pro_new_data = new_data
         session.pro_changed = True
@@ -1044,11 +1039,12 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             if not write_targets:
                 result["note"] = "nothing to change; nothing was written"
             return result
-        written: list[tuple[Path, bytes]] = []
+        originals, copies = write_layer.keep_copies(write_targets)
+        written: list[Path] = []
         try:
             for file in changed_files:
                 write_layer.save(session.news[file], file, verify=se._expected_verify(session.news[file]))
-                written.append((file, session.original_bytes[file]))
+                written.append(file)
             if pro_changed:
                 pro_path = session.pro_path
                 orig_pro = session.pro_original_data
@@ -1064,7 +1060,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
                         raise SheetAuthoringError("write_not_verified", f"{pro_path.name} failed self-check: " + "; ".join(_first(pro_problems)) + "; nothing was written")
 
                 write_layer.save_project(new_pro, pro_path, verify=_check_pro)
-                written.append((pro_path, session.pro_original_bytes))
+                written.append(pro_path)
             for file in changed_files:
                 if write_layer.serialise(write_layer.load(file), compact=True) != write_layer.serialise(session.news[file], compact=True):
                     raise SheetAuthoringError("write_not_verified", f"check reload_equals_serialised: {file.name} does not read back as the edited tree; the files written so far are being restored")
@@ -1077,30 +1073,11 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
                 if pro_problems:
                     raise SheetAuthoringError("write_not_verified", f"{session.pro_path.name} does not read back as the edited rules; the files written so far are being restored")
         except BaseException as failure:
-            not_restored: list[str] = []
-            for file, data in written:
-                try:
-                    if pro_changed and file == session.pro_path:
-                        orig_pro = session.pro_original_data
-
-                        def _check_restored_pro(temp: Path, orig: dict[str, Any] = orig_pro, name: str = file.name) -> None:
-                            restored = json.loads(temp.read_text(encoding="utf-8"))
-                            if restored != orig:
-                                raise SheetAuthoringError("write_not_verified", f"{name} did not restore to its original JSON")
-
-                        write_layer.save_project(orig_pro, file, verify=_check_restored_pro)
-                    else:
-                        # Hard rule 1 holds: these are the bytes this call read under its path_lock, put back unchanged.
-                        write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
-                except Exception:  # noqa: BLE001 - reported below, never swallowed
-                    not_restored.append(tree.rel(file))
-            if not_restored:
-                raise SheetAuthoringError(
-                    "write_not_verified",
-                    f"the write failed ({failure}) and these files could NOT be restored and now hold the new names: {', '.join(not_restored)}; "
-                    "the other written files were restored (sheets byte for byte, the project file to its values)",
-                    restore_failed=not_restored) from failure
+            # targets were resolved paths or session.pro_path: the same objects as the keys of ``originals``
+            if sheet_authoring.put_back(originals, written, failure, copies=copies, name=tree.rel):
+                write_layer.drop_copies(copies)
             raise
+        write_layer.drop_copies(copies)
         result["written"] = True
         return result
 

@@ -487,7 +487,7 @@ OUTSIDE_WRITERS = {
     ("toolsets/schematic.py", "build.fix_annotation"): "check_writable",
     ("sourcing/footprint_gen.py", "generate_footprint"): "check_writable",
     ("toolsets/project.py", "_project_create"): "check_writable",
-    ("sourcing/asset_fetch.py", "fetch_part_assets"): "check_writable",
+    ("sourcing/asset_fetch.py", "_fetch"): "check_writable",
     ("checkpoint.py", "build_revision"): "check_project_writable",
     ("pour_step.py", "_carry_over"): "check_project_writable",
     ("pour_step.py", "confirm_pour_step"): "check_project_writable",
@@ -596,9 +596,9 @@ def test_every_listed_outside_writer_calls_its_check():
 RECORDED_BY = {
     ("toolsets/schematic.py", "_write_schematic_utf8"): "replace_file",
     ("toolsets/schematic.py", "build.fix_annotation"): "running",
-    ("sourcing/footprint_gen.py", "generate_footprint"): "running",
+    ("sourcing/footprint_gen.py", "generate_footprint"): "put_in_place",
     ("toolsets/project.py", "_project_create"): "save_pcb",
-    ("sourcing/asset_fetch.py", "fetch_part_assets"): "running",
+    ("sourcing/asset_fetch.py", "_fetch"): "put_in_place",
     ("checkpoint.py", "build_revision"): "commit_directory",
     ("pour_step.py", "_carry_over"): "commit_directory",
 }

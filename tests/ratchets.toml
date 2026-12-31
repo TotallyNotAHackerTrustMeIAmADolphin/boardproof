@@ -702,8 +702,8 @@ note = "Issue 704: Pillow image save of a current density picture into a BytesIO
 file = "sourcing/footprint_gen.py"
 function = "generate_footprint"
 kind = "save"
-code = '''footprint.save(output_path)'''
-note = "Footprint.save of a generated .kicad_mod (generator output; decision 1 keeps generators)."
+code = '''footprint.save(temp)'''
+note = "Footprint.save of a generated .kicad_mod (generator output; decision 1 keeps generators) into the temporary sibling that write_layer.put_in_place moves onto the target (issue 866)."
 
 [[high_level_save]]
 file = "_png_worker.py"
@@ -4400,6 +4400,58 @@ function = "_with_crlf"
 kind = "rewrite_bytes"
 code = """faults.rewrite_bytes(sheet, lambda data: data.replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n'))"""
 note = "Issue 857: a sheet with CRLF line ends, as KiCad writes it on Windows; only a byte-exact put-back leaves it unchanged on Linux."
+
+[[raw_write]]
+file = "write_layer.py"
+function = "keep_copies"
+kind = "open"
+code = '''open(copy, 'wb')'''
+kicad_file = true
+note = "Issue 866: the copy of a file a call is about to write over, the bytes the layer just read from it, in a new folder of boardproof-backups beside it; read back and compared (same_bytes); never the file itself (tests/test_lost_work.py::test_project_create_says_what_it_wrote_over_and_keeps_it)."
+
+[[raw_write]]
+file = "write_layer.py"
+function = "put_in_place"
+kind = "open"
+code = '''open(temp, 'ab')'''
+kicad_file = true
+note = "Issue 866: flushes to disk the temporary sibling that a generator or a child process filled; nothing is appended."
+
+[[raw_write]]
+file = "write_layer.py"
+function = "restore"
+kind = "open"
+code = '''open(temp, 'wb')'''
+kicad_file = true
+note = "Issue 866: puts back the bytes the same call read, through a temporary sibling compared with them before the move; only sheet_authoring.put_back calls it (tests/test_lost_work.py::test_only_the_shared_put_back_restores)."
+
+[[commit]]
+file = "sourcing/asset_fetch.py"
+function = "_fetch"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(output_dir / rel, scratch / rel)'''
+note = "Issue 866: seeds the call's own TemporaryDirectory with the part's existing assets; the child works on these copies."
+
+[[commit]]
+file = "sourcing/asset_fetch.py"
+function = "_fetch"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(scratch / rel, temp)'''
+note = "Issue 866: the file the child made into the temporary sibling that write_layer.put_in_place moves onto the target, only if that still holds what was read (tests/test_lost_work.py::test_fetch_does_not_write_over_a_library_saved_while_it_ran)."
+
+[[test_kicad_fault_call]]
+file = "test_lost_work.py"
+function = "_old_project"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(file, lambda data: data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))'''
+note = "Issue 866: the old project with KiCad's Windows line ends, so that a put-back through save would show."
+
+[[test_kicad_fault_call]]
+file = "test_lost_work.py"
+function = "_touch.write"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(path, lambda data: data + b'\n')'''
+note = "Issue 866: another writer's change to a file during a call."
 
 [read_only_tool_writes.pcb_check_placement]
 reason = "Issue 868: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project (tests/test_list_answers.py::test_each_tool_writes_its_long_answer_to_the_file_with_the_same_status)."
