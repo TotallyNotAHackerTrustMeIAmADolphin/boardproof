@@ -93,6 +93,7 @@ def _asked_tools(mcp) -> dict:
     tools = {t.name: mcp._tool_manager.get_tool(t.name) for t in mcp._tool_manager.list_tools()}  # noqa: SLF001
     return {name: tool for name, tool in tools.items()
             if set(sheet_scope.SHEET_ARGS) & set(tool.parameters["properties"])
+            and sheet_scope.entry(name) not in sheet_scope.NOT_ASKED
             and (name.startswith("propose_") or not (tool.annotations and tool.annotations.read_only_hint))}
 
 
@@ -101,10 +102,11 @@ def test_every_writer_refuses_a_further_top_level_sheet_and_writes_nothing(root,
 
     full, _tools = _load_full_server()
     asked = _asked_tools(full)
-    assert set(asked) >= sheet_scope.GIVEN_SHEET_ONLY | sheet_scope.READ_THE_WHOLE_PROJECT - {"propose_orphan_footprint_removal"}, "a listed name is gone"
+    listed = sheet_scope.GIVEN_SHEET_ONLY | sheet_scope.READ_THE_WHOLE_PROJECT
+    assert {sheet_scope.entry(n) for n in asked} >= listed, "a listed entry is gone"
     before, top = _files(root), str(root.parent / "top2.kicad_sch")
     for name, tool in asked.items():
-        if name in sheet_scope.READ_THE_WHOLE_PROJECT:
+        if sheet_scope.entry(name) in sheet_scope.READ_THE_WHOLE_PROJECT:
             continue
         for arg in sorted(set(sheet_scope.SHEET_ARGS) & set(tool.parameters["properties"])):
             board = {"pcb_path": str(root.with_suffix(".kicad_pcb"))} if "pcb_path" in tool.parameters["properties"] else {}
@@ -271,3 +273,13 @@ def test_a_further_tree_that_is_not_read_whole_leaves_it_unknown(root):
     shutil.copyfile(root.with_suffix(".kicad_pro"), root.parent / "child.kicad_sch")  # no schematic
     found = whole_sheets.further_holders(root.parent / "kept.kicad_sch")
     assert found.unknown and "top2.kicad_sch" in found.unknown[0][1], found
+
+
+def test_every_proposal_and_its_confirm_are_one_entry():
+    from tests.test_read_from import _load_full_server
+
+    names = {t.name for t in _load_full_server()[0]._tool_manager.list_tools()}  # noqa: SLF001
+    pairs = [(n, "confirm_" + n.removeprefix("propose_")) for n in names if n.startswith("propose_")]
+    assert len(pairs) > 20 and all(confirm in names and sheet_scope.entry(propose) == sheet_scope.entry(confirm) for propose, confirm in pairs)
+    listed = sheet_scope.GIVEN_SHEET_ONLY | sheet_scope.READ_THE_WHOLE_PROJECT | sheet_scope.NOT_ASKED
+    assert not [n for n in listed if n != sheet_scope.entry(n)], "a list names one half of a pair"

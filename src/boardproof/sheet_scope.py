@@ -21,22 +21,28 @@ NOTES_KEY = "project_files_not_read"
 # a tool with one of these can write sheets; ``schematic_path`` names what a board tool reads, and it writes no sheet
 WRITTEN_SHEET_ARGS = ("sch_path", "parent_sch", "root_sch")
 SHEET_ARGS = (*WRITTEN_SHEET_ARGS, "schematic_path")
-# These write no sheet but the one they are given (the shared pipeline of sheet_editing), or propose such a write. Every
-# other tool that can write sheets is asked about every sheet of the given sheet's project tree: a sheet shared with a
-# further top-level sheet could be written through the root.
+# The lists below hold one entry per operation: ``propose_x`` and ``confirm_x`` are the entry ``x``, so a proposal and its
+# confirm cannot be classed differently.
+# These write no sheet but the one they are given (the shared pipeline of sheet_editing). Every other tool that can write
+# sheets is asked about every sheet of the given sheet's project tree: a sheet shared with a further top-level sheet could
+# be written through the root.
 GIVEN_SHEET_ONLY = frozenset({
     "add_symbols", "add_wires", "add_junctions", "add_labels", "add_no_connects", "add_text", "connect_pins",
     "delete_symbols", "delete_wires", "delete_labels", "delete_junctions", "delete_no_connects", "delete_text",
     "move_symbols", "move_labels", "move_nets_to_pins", "move_sheet_symbols", "move_text", "mirror_items", "rotate_items",
     "set_property_positions", "set_text", "set_symbol_flags", "replace_symbols", "refresh_lib_symbols", "replicate_group",
-    "propose_move_region", "confirm_move_region", "propose_label_stubs", "confirm_label_stubs",
+    "move_region", "label_stubs",
 })
 # These read the whole project, the further top-level sheets too (issues 837, 840, 843), and write or refuse by what it
 # holds. They are let through for a sheet of the very project they read.
-READ_THE_WHOLE_PROJECT = frozenset({
-    "set_properties", "propose_rename_property", "confirm_rename_property", "propose_assembly_variants",
-    "confirm_assembly_variants", "propose_orphan_footprint_removal",
-})
+READ_THE_WHOLE_PROJECT = frozenset({"set_properties", "rename_property", "assembly_variants", "orphan_footprint_removal"})
+# Writes only the board, and reads a sheet for its title fields alone: not asked.
+NOT_ASKED = frozenset({"board_title_block"})
+
+
+def entry(name: str) -> str:
+    """The entry of the lists for tool ``name``."""
+    return name.removeprefix("propose_").removeprefix("confirm_")
 
 
 def install(mcp: Any) -> None:
@@ -55,7 +61,7 @@ def install(mcp: Any) -> None:
 def _asks(name: str, annotations: Any, signature: inspect.Signature) -> bool:
     read_only = (annotations.get("readOnlyHint") if isinstance(annotations, dict)
                  else getattr(annotations, "read_only_hint", None) or getattr(annotations, "readOnlyHint", None))
-    return (not read_only or name.startswith("propose_")) and any(a in signature.parameters for a in SHEET_ARGS)
+    return entry(name) not in NOT_ASKED and (not read_only or name.startswith("propose_")) and any(a in signature.parameters for a in SHEET_ARGS)
 
 
 def _guarded(name: str, fn):
@@ -90,7 +96,7 @@ def _project_root(name: str, arguments: dict) -> Path | None:
     from boardproof import sheet_authoring
 
     pcb = arguments.get("pcb_path")
-    if name == "propose_orphan_footprint_removal":
+    if entry(name) == "orphan_footprint_removal":
         return Path(pcb).with_suffix(".kicad_sch") if isinstance(pcb, str) else None
     try:
         sheet, root = Path(arguments["sch_path"]), arguments.get("root_sch")
@@ -126,7 +132,7 @@ def check(name: str, arguments: dict, takes_schematic_path: bool = False,
     memo: dict[Path, Any] = {}
     notes: dict[str, None] = {}
     given = _given(arguments, takes_schematic_path)
-    own_root = _project_root(name, arguments) if name in READ_THE_WHOLE_PROJECT else None
+    own_root = _project_root(name, arguments) if entry(name) in READ_THE_WHOLE_PROJECT else None
     own = own_root.with_suffix(".kicad_pro").resolve() if own_root is not None else None
 
     def refused(sheet: Path) -> dict | None:
@@ -152,7 +158,7 @@ def check(name: str, arguments: dict, takes_schematic_path: bool = False,
     for sheet in given:
         if refusal := refused(sheet):
             return refusal, list(notes)
-    if writes_sheets and name not in GIVEN_SHEET_ONLY and name not in READ_THE_WHOLE_PROJECT:
+    if writes_sheets and entry(name) not in GIVEN_SHEET_ONLY | READ_THE_WHOLE_PROJECT:
         for sheet in given:
             for other in _project_sheets(sheet, arguments.get("root_sch")):
                 if refusal := refused(other):
