@@ -575,3 +575,4 @@ def test_a_file_kicad_drops_whole_holds_nothing_before_or_after(tmp_path: Path) 
     assert {_measured(pcb)[p] for p in PAIRS if VCC in p} == {0.6}
     result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
     assert _named(_pair_entries(result)) == {(n, VCC) for n in NETS[:-1]} and result["not_worked_out"] == []
+    assert any("KiCad drops the whole rules file" in w and "without a unit" in w for w in result["warnings"]), result["warnings"]
