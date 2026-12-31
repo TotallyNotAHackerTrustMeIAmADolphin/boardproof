@@ -22,7 +22,7 @@ Dispatch freely under 90% of the 5-hour window and of the week; from 90% of eith
 
 ## Skills (P16, P17)
 
-- P16: mattpocock-skills at the installed version. Extra skills: `kicad-verification`, `kicad-pcb`, `kicad-schematic`, `kicad-sourcing`, `kicad-manufacture` (project skills over the MCP toolsets) and `mcp-builder` for tool schemas.
+- P16: mattpocock-skills at the installed version. Extra skills: `kicad-verification`, `kicad-pcb`, `kicad-schematic`, `kicad-sourcing`, `kicad-manufacture`, `kicad-route-finishing` (project skills over the MCP toolsets) and `mcp-builder` for tool schemas.
 - P17 (a human-only skill needed while the owner is away): by hand from the templates, flagged as hand-written, never blocking.
 
 ## Without the plugins
