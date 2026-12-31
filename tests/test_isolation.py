@@ -677,7 +677,7 @@ def test_the_skill_and_the_tool_descriptions_say_what_the_pair_does_not_check():
 
     from boardproof.server import build_server
 
-    skill = " ".join((Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8").split())
+    skill = " ".join((Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "placement.md").read_text(encoding="utf-8").split())
     for phrase in (
         "kicad-cli DRC does not see a track, via, pad or part that lies wholly inside a slot",
         "there is no override",

@@ -206,7 +206,7 @@ def test_a_shared_reference_is_refused_where_one_footprint_must_be_meant(tmp_pat
 
 
 def test_the_skill_names_exactly_the_tools_that_refuse():
-    text = (Path(__file__).parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8")
+    text = (Path(__file__).parents[1] / ".claude/skills/kicad-pcb/placement.md").read_text(encoding="utf-8")
     sentence = text.split("moves the first copy; ")[1].split(" refuse a shared reference")[0]
     assert set(sentence.split("`")[1::2]) == set(REFUSING)
 

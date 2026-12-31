@@ -399,7 +399,7 @@ def test_the_docstrings_state_the_same():
 
 
 def test_the_kicad_pcb_skill_states_the_rounded_corners_and_the_slot_refusal():
-    skill = (Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "placement.md").read_text(encoding="utf-8")
     assert "its corners may be rounded by quarter arcs; rounded corners and slots are obstacles" in skill
     assert "`place_footprints` refuses a move of an existing footprint into one for the whole call" in skill
 
@@ -578,7 +578,7 @@ def test_a_corner_split_into_two_arcs_is_refused_by_every_placement_tool(tmp_pat
 
 
 def test_the_new_codes_are_named_in_the_description_and_the_skill():
-    skill = (Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "placement.md").read_text(encoding="utf-8")
     text = _descriptions()["place_footprints"]
     mcp = MCPServer("test")
     placement_toolset.build(mcp)

@@ -171,7 +171,7 @@ def test_relative_tools_do_not_tell_the_caller_to_pass_coordinates(fns: dict, na
 
 
 def test_the_skill_states_the_rule() -> None:
-    text = _flat((REPO / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8"))
+    text = _flat((REPO / ".claude" / "skills" / "kicad-pcb" / "placement.md").read_text(encoding="utf-8"))
     assert RULE_TEXT in text
 
 

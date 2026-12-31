@@ -251,7 +251,7 @@ def test_the_mcp_routing_tools_do_not_contain_the_clearing_code():
 
 
 def test_the_skill_states_that_the_mcp_tools_never_clear_the_flag():
-    skill = (ROOT / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (ROOT / ".claude" / "skills" / "kicad-pcb" / "routing.md").read_text(encoding="utf-8")
     assert "nothing ever clears that flag" in skill
     assert "acknowledge_router_flags=True" in skill
 

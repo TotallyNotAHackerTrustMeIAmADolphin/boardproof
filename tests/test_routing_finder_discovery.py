@@ -3,7 +3,7 @@
 Ensures that:
 - Every routing inspection finder (in ``verification``, plus ``report_zone_corners``
   in ``routing`` and ``check_changed_copper`` in ``verification``) is named in
-  both ``.claude/skills/kicad-route-finishing/SKILL.md`` and ``docs/wiki/routing.md``.
+  both ``.claude/skills/kicad-route-finishing/tools.md`` and ``docs/wiki/routing.md``.
 - Every tool name cited in the ``Inspecting a routing (in order)`` section of
   ``docs/wiki/routing.md`` and item 3b of ``.claude/skills/kicad-pcb/SKILL.md``
   exists as a registered MCP tool.
@@ -21,7 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof.toolsets import diagnostics, placement, routing, verification
 
 ROOT = Path(__file__).parent.parent
-ROUTE_FINISHING_SKILL = ROOT / ".claude" / "skills" / "kicad-route-finishing" / "SKILL.md"
+ROUTE_FINISHING_SKILL = ROOT / ".claude" / "skills" / "kicad-route-finishing" / "tools.md"
 PCB_SKILL = ROOT / ".claude" / "skills" / "kicad-pcb" / "SKILL.md"
 ROUTING_WIKI = ROOT / "docs" / "wiki" / "routing.md"
 
