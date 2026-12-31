@@ -1528,8 +1528,10 @@ reaches = []
 # kicad_file raw write may be reached except one that carries read_only_reach.
 
 [read_only_tool_writes.pcb_run_drc]
-reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder)."
+reason = "Issue 651: kicad-cli's DRC or ERC gets a copy of the user's KiCad configuration folder with reduced library tables, made under the system temp directory for the run and deleted after it; the design's and the user's own files are never written (tests/test_reduced_tables.py::test_the_findings_are_those_of_the_users_tables_and_the_users_folder_is_only_read compares the bytes of the configuration folder). Issue 852: a long answer writes the complete one (JSON) to the server's data directory, answers/, never into the project."
 reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "reduced_tables.py | _copy_settings | shutil.copytree",
     "reduced_tables.py | prepare | write_bytes",
 ]
@@ -1913,6 +1915,14 @@ kind = "write_bytes"
 count = 1
 use = "stub"
 note = "A one-line (version 1) rules file appears next to the board: the pin must see a new file, its content is irrelevant."
+
+[[test_kicad_write]]
+file = "test_drc_summary_issue_852.py"
+function = "test_compare_reads_the_file_of_a_short_answer_and_refuses_a_changed_or_missing_one"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 852: changes the server's answer file (JSON under tmp_path, not a KiCad file) so compare_drc_results must see that it changed."
 
 [[test_kicad_write]]
 file = "test_drc_compare.py"
