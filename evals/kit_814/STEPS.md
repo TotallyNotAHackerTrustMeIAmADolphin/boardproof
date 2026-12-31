@@ -127,7 +127,8 @@ the environment handed to the agent are those of the eight counted runs (kit `6e
 4. Every file of the skill folders is compared with the server commit; a difference refuses the run.
 5. Recorded more: per call the size of question and answer (characters; images apart) and the answer's own
    `status` word; in `meta.json` the versions, the packages, and the size and hash of the full log. The full log
-   stays in the run's container (`/tmp/kit814/<G><n>/transcript.jsonl`).
+   stays in the run's container (`/tmp/kit814/<G><n>/transcript.jsonl`). A `ToolSearch` answer is a list of
+   references, so its size reads 0 and the size of the schemas it loads is not in the log.
 6. `round2.py` applies the bar; `count.py` and `claims.py` are not used.
 
 **One run:** as under "One run" above, with group `B`, `source_revision` `ticket-814-round2`, the names of
