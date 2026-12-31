@@ -576,6 +576,16 @@ def test_fetch_names_the_real_3d_folder_and_keeps_what_it_wrote_over(tmp_path, m
         Path(rel).name: data for rel, data in before.items()}
 
 
+def test_a_fetch_of_the_same_assets_writes_nothing_over(tmp_path, monkeypatch):
+    folder = tmp_path / "assets"
+    _easyeda_writes(monkeypatch)
+    assert _fetch(folder)["status"] == "ok"
+    before = _files(folder)
+    result = _fetch(folder)
+    assert result["status"] == "ok" and "replaced" not in result, result
+    assert _files(folder) == before
+
+
 def test_fetch_does_not_write_over_a_library_saved_while_it_ran(tmp_path, monkeypatch):
     folder, before = _old_assets(tmp_path)
     _easyeda_writes(monkeypatch, meanwhile=lambda: _touch(folder / "C1.kicad_sym"))

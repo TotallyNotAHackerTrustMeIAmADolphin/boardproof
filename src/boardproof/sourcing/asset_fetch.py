@@ -146,11 +146,12 @@ def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> di
             try:
                 write_layer.load(made)  # a file the child left half written is not moved in
                 if made.suffix == ".kicad_mod":
-                    _set_model_folder(made, scratch, output_dir.resolve())
+                    _set_model_folder(made, scratch, output_dir)
             except Exception as exc:  # noqa: BLE001 - reported: nothing was moved yet
                 return {"status": "error", "lcsc_id": lcsc_id, "written": False,
                         "reason": f"easyeda2kicad left {made.name} in a form that cannot be taken over ({exc}); nothing was written"}
-        changed.append(rel)
+        if rel not in seed or made.read_bytes() != seed[rel]:  # again: the model path may have been all that differed
+            changed.append(rel)
 
     targets = [output_dir / rel for rel in changed]
     write_layer.check_writable(*targets)
