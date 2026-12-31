@@ -983,10 +983,14 @@ def posed_tree(path: Path, targets: dict[str, tuple[float, float, float]]) -> An
     """The tree of ``path`` with each footprint of ``targets`` at its pose, in memory only, to measure a proposal.
     Nothing is written; ``write_poses`` writes and proves a pose."""
     root = write_layer.load(path)
-    for part in read_parts(root, unmeasured=[]):
-        if part.reference in targets:
-            _set_pose(part, targets[part.reference])
+    pose_in_memory(root, targets)
     return root
+
+
+def pose_in_memory(root: Any, targets: dict[str, tuple[float, float, float]]) -> None:
+    """Put each footprint of ``targets`` at its pose in the loaded tree ``root``, to measure it; nothing is written."""
+    for part in read_parts(root, set(targets), unmeasured=[]):
+        _set_pose(part, targets[part.reference])
 
 
 def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> dict:

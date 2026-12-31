@@ -1284,9 +1284,9 @@ def build(mcp: MCPServer) -> list[str]:
                                   "placement is for: nothing was checked", "which": sorted(shared, key=lambda w: (w["reference"], w["copy"]))}
             _name_namesakes(board)
             origin = _origin(board, board._sexp)
-            posed = placement_anchor.posed_tree(path, {  # this tree is only checked
-                ref: (x + origin[0], y + origin[1], rotation) for ref, (x, y, rotation) in placements.items()})
-            conflicts, hints, doubt, unread = _conflicts(board, posed, resolved)
+            targets = {ref: (x + origin[0], y + origin[1], rotation) for ref, (x, y, rotation) in placements.items()}
+            placement_anchor.pose_in_memory(board._sexp, targets)  # this copy of the board is only checked
+            conflicts, hints, doubt, unread = _conflicts(board, board._sexp, resolved)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"placement validation could not complete: {exc}")
         found = {"is_valid": not conflicts, "total_placements": len(placements),
