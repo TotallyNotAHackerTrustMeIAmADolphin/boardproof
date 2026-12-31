@@ -33,6 +33,7 @@ attempt leaves nothing behind and the token stays usable.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import functools
 import hashlib
@@ -144,7 +145,7 @@ def _board_net_names(pcb_path: Path, root: Any = None) -> set[str]:
     older) plus every ``(net ...)`` of a pad, track, via or zone (KiCad 10 writes only those). Read by the
     shared reader of issue 224; a net form it does not know raises ``RawGeometryError``. ``root``: the board's raw tree
     when the caller has read it."""
-    root = write_layer.load(pcb_path) if root is None else root
+    root = (_READ.get() or write_layer.load(pcb_path)) if root is None else root
     table = raw_geometry.net_table(root)
     names = {n for n in table.values() if n}
 
@@ -160,6 +161,19 @@ def _board_net_names(pcb_path: Path, root: Any = None) -> set[str]:
 
     walk(root)
     return names
+
+
+_READ: contextvars.ContextVar[Any] = contextvars.ContextVar("board_read_for_the_net_names", default=None)
+
+
+def _names_and_tree(pcb_path: Path) -> tuple[set[str], Any]:
+    """The board's net names and its raw tree, from one parse."""
+    root = write_layer.load(pcb_path)
+    held = _READ.set(root)
+    try:
+        return _board_net_names(pcb_path), root
+    finally:
+        _READ.reset(held)
 
 
 # Net-class resolution, measured against KiCad 10.0's own ``NET_SETTINGS.GetEffectiveNetClass``
@@ -735,8 +749,23 @@ def _local_clearances(root: Any) -> int:
     return count
 
 
+def _follows_from(pair: dict, value_changes: list[dict]) -> dict | None:
+    """The lowering of one class clearance or of the board minimum that a smaller pair follows from, or None. Named only
+    when nothing else takes part: the pair's classes are the same, a class value or the minimum holds it before and
+    after (no rule, no pair gap), and it does not end below the value of that lowering."""
+    sources = (str(pair.get("before_source")), str(pair.get("after_source")))
+    if pair.get("classes_changed") or not all(s == "board minimum" or s.startswith("net class ") for s in sources):
+        return None
+    where = "constraints" if sources[0] == "board minimum" else f"netclass:{sources[0][len('net class '):]}"
+    key = "min_clearance" if where == "constraints" else "clearance"
+    for change in value_changes:
+        if (change.get("where"), change.get("key"), change.get("before")) == (where, key, pair["before"]) and pair["after"] >= change["after"]:
+            return {k: change[k] for k in ("where", "key", "before", "after")}
+    return None
+
+
 def _net_pair_report(
-    src: Path, data: dict, new: dict, wanted: dict, classes: list[dict], set_pairs: dict, rules_text: str | None, nets: set[str], root: Any
+    src: Path, data: dict, new: dict, wanted: dict, classes: list[dict], set_pairs: dict, rules_text: str | None, nets: set[str], root: Any, value_changes: list[dict]
 ) -> dict:
     """``{"loosened", "not_worked_out", "below_requested", "warnings"}``: every pair of nets that KiCad holds apart by
     less than before (proven), may hold apart by less, or holds apart by less than asked, whatever rule or class is the
@@ -749,13 +778,22 @@ def _net_pair_report(
     before, after = _sides(data, nets), _sides(new, nets)
     minimums = (_board_minimum(data, {}), _board_minimum(new, wanted))
     demands = _demands(new, wanted, classes, set_pairs)
-    scenarios = [(old_rules, new_rules)]
     warnings: list[str] = []
     hidden = None
-    if problems := list(dict.fromkeys([*old_problems, *new_problems])):
-        # KiCad drops a whole file for one defect, without a word: the pairs are judged without the rules too
+    problems = list(dict.fromkeys([*old_problems, *new_problems]))
+    obscured = any(isinstance(p, dru.Obscured) for p in problems)
+    # a plain defect drops the whole file (dru.parse, measured): none of its rules holds, the managed ones included
+    dropped = [not obscured and any(not isinstance(p, dru.Unread) for p in found) for found in (old_problems, new_problems)]
+    scenarios = [([] if dropped[0] else old_rules, [] if dropped[1] else new_rules)]
+    if any(dropped):
+        warnings.append(
+            "KiCad drops the whole rules file for a defect in it, the managed pair rules included: the pairs of nets "
+            f"are judged without it: {'; '.join(problems[:5])}"
+        )
+    elif problems:
+        # what is not read may make KiCad drop the file without a word: the pairs are judged without the rules too
         scenarios.append(([], []))
-        if any(isinstance(p, dru.Obscured) for p in problems):
+        if obscured:
             hidden = "KiCad may see other rules than the ones read here: " + "; ".join(
                 p for p in problems if isinstance(p, dru.Obscured))
         warnings.append(
@@ -767,6 +805,9 @@ def _net_pair_report(
         warnings.append(f"{hidden}: what changes for a pair of nets cannot be worked out")
     smaller, unknown, short = pair_clearance.compare(before, after, scenarios, *minimums, demands, hidden)
     loosened = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in smaller]
+    for entry in loosened:
+        if cause := _follows_from(entry, value_changes):
+            entry["follows_from"] = cause
     unsure = [{"kind": "net_pair", "where": f"net_pair:{e['a_class']} / {e['b_class']}", "key": "clearance", **e} for e in unknown]
     below = [{"where": f"net_pair:{e['a_class']} / {e['b_class']}", **e} for e in short]
     if unsure:
@@ -1479,8 +1520,7 @@ def propose_board_rules(
     if data is None:
         return {"status": "incomplete", "reason": f"{why}: nothing was proposed. Correct it in KiCad's board setup, then retry"}
     try:
-        root = write_layer.load(src)
-        known = _board_net_names(src, root)
+        known, root = _names_and_tree(src)
         dru_name, dru_rules = _custom_rules(src)
     except Exception as exc:  # noqa: BLE001
         return {"status": "error", "reason": f"could not read the board or its project: {exc}"}
@@ -1526,7 +1566,7 @@ def propose_board_rules(
         return {"status": "error", **{k: v for k, v in pair_plan.items() if k != "error"}, "reason": pair_plan["error"]}
     changes += pair_plan["changes"]
     loosened += pair_plan["loosened"]
-    pairs_report = _net_pair_report(src, data, new, wanted, classes, pair_set, pair_plan["text"], known, root)
+    pairs_report = _net_pair_report(src, data, new, wanted, classes, pair_set, pair_plan["text"], known, root, loosened)
     loosened += pairs_report["loosened"]
     probe_report = None if probe_mm is None else _probe_report(src, pair_plan, probe_mm)
     old_incoherent, old_moot = _coherence(data)
@@ -1783,8 +1823,7 @@ def confirm_board_rules(
     # Recomputed from the source so the report never trusts the proposal's own numbers.
     data = _read_project(project)
     new = _apply_request(data, entry["wanted"], entry["classes"])
-    root = write_layer.load(src)
-    nets = _board_net_names(src, root)
+    nets, root = _names_and_tree(src)
     changes, loosened = _plan(data, new, entry["wanted"], entry["classes"], nets)
     rules_text = None
     if pairs is not None:
@@ -1792,7 +1831,7 @@ def confirm_board_rules(
         changes += recomputed.get("changes", [])
         loosened += recomputed.get("loosened", [])
         rules_text = recomputed.get("text")
-    pairs_report = _net_pair_report(src, data, new, entry["wanted"], entry["classes"], pair_set, rules_text, nets, root)
+    pairs_report = _net_pair_report(src, data, new, entry["wanted"], entry["classes"], pair_set, rules_text, nets, root, loosened)
     loosened += pairs_report["loosened"]
     dru_name, dru_rules = _custom_rules(src)
     raw = project.read_bytes()

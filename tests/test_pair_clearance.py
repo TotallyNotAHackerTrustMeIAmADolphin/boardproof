@@ -7,6 +7,7 @@ everything else: KiCad's violation for them states the clearance it applies to t
 from __future__ import annotations
 
 import copy
+import importlib.util
 import itertools
 import random
 import re
@@ -531,3 +532,102 @@ def test_a_pair_whose_gap_is_not_decided_is_never_called_smaller(tmp_path: Path,
     pair = ("/D_P", "/D_N")
     assert pair not in _named(_pair_entries(result), _DIFF_NETS)
     assert pair in _named(result["not_worked_out"], _DIFF_NETS)
+
+
+# --- what a smaller pair follows from (the rung-1 driver approves loosenings one by one) -------
+
+
+def _driver():
+    spec = importlib.util.spec_from_file_location("rung1_driver", Path(__file__).parents[1] / "evals/rung1/build_rung1_layout.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    return driver
+
+
+def _driver_keys(entries: list[dict]) -> set[tuple]:
+    driver = _driver()
+    return {driver._loosened_key(e) for e in entries}
+
+
+_LOWERED = {"where": "netclass:Default", "key": "clearance", "before": 0.2, "after": 0.127}
+_FOLLOWER = {"kind": "net_pair", "before": 0.2, "after": 0.127, "before_source": "net class Default",
+             "after_source": "net class Default"}
+
+
+@pytest.mark.parametrize("change, follows", [
+    ({}, True),
+    ({"after": 0.15}, True),  # another class holds it, above the lowered value
+    ({"classes_changed": True}, False),
+    ({"after_source": "rule 'x'"}, False),
+    ({"after_source": "differential pair gap"}, False),
+    ({"before_source": "rule 'x'"}, False),
+    ({"after": 0.1}, False),  # ends below the value that was lowered
+    ({"before": 0.3}, False),
+])
+def test_only_a_pair_that_follows_the_lowering_names_it(change: dict, follows: bool) -> None:
+    assert board_rules._follows_from({**_FOLLOWER, **change}, [_LOWERED]) == (_LOWERED if follows else None)
+
+
+def test_the_driver_passes_the_flag_for_approved_loosenings_only() -> None:
+    probe = {"status": "refused", "loosened": [_LOWERED, {**_FOLLOWER, "follows_from": _LOWERED}]}
+    flag = _driver()._flag_is_approved
+    assert flag(probe)
+    assert not flag({**probe, "not_worked_out": [{"kind": "net_pair"}]})
+    assert not flag({**probe, "loosened": [*probe["loosened"], {**_FOLLOWER, "where": "net_pair:x", "key": "clearance"}]})
+    assert not flag({**probe, "incoherent": [{}]})
+
+
+@pytest.mark.parametrize("request_, rule", [
+    ([{"name": "Default", "clearance": 0.127}, {"name": "Low", "priority": 0, "nets": [VCC]}], None),  # moved too
+    ([{"name": "Default", "clearance": 0.127}], _rule("own", 0.1, "A.Type == 'Track'")),
+])
+def test_a_lowered_value_does_not_cover_what_else_makes_a_pair_smaller(tmp_path: Path, request_: list, rule: str | None) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 1), "Low": (0.1, 2)}, [("HV", VCC)])
+    if rule:
+        _rules_file(pcb, rule)
+    result = _refused(pcb, tmp_path, netclasses=request_)
+    assert not _driver()._flag_is_approved({**result, "loosened": [_LOWERED, *_pair_entries(result)]}), result["loosened"]
+
+
+def test_a_defect_beside_a_part_kicad_may_read_differently_proves_nothing(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    _rules_file(pcb, _rule("a", 0.1, "A.NetName == 'VCC'").rstrip("\n") + " # trailing\n",
+                '(rule "broken" (constraint clearance (min 0.5)))\n')
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.8}])
+    assert _pair_entries(result) == [] and _unsure(result) >= {(n, VCC) for n in NETS[:-1]}
+
+
+def test_a_pair_that_follows_a_lowered_value_is_that_loosening_and_no_other(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    _rules_file(pcb, _rule("own", 0.5, "A.NetName == 'GND' && B.NetName == 'Net-(D1-K)'"))
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "Default", "clearance": 0.127}])
+    lowered = ("netclass:Default", "clearance", 0.2, 0.127)
+    assert _pair_entries(result) and _driver_keys(result["loosened"]) == {lowered}
+
+
+@pytest.mark.parametrize("request_", [
+    {"netclasses": [{"name": "Low", "nets": [VCC]}]},  # the net changes its class
+    {"pair_clearances": [{"a": "HV", "b": "Default", "clearance": 0.15}]},  # a rule takes over
+])
+def test_a_pair_that_gets_smaller_for_another_reason_is_not_covered_by_it(tmp_path: Path, request_: dict) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0), "Low": (0.15, 1)}, [("HV", VCC)])
+    if "netclasses" in request_:
+        request_ = {"netclasses": [{"name": "Low", "priority": 0, "nets": [VCC]}]}
+        _project(pcb, {"HV": (0.6, 1), "Low": (0.15, 0)}, [("HV", VCC)])
+    result = _refused(pcb, tmp_path, **request_)
+    assert _pair_entries(result) and not any("follows_from" in e for e in _pair_entries(result))
+    assert {k[0].split(":")[0] for k in _driver_keys(_pair_entries(result))} == {"net_pair"}
+
+
+def test_a_file_kicad_drops_whole_holds_nothing_before_or_after(tmp_path: Path) -> None:
+    pcb = _plant(tmp_path / "p")
+    _project(pcb, {"HV": (0.6, 0)}, [("HV", VCC)])
+    _rules_file(pcb, _rule("masks", 0.1, "A.NetName == 'VCC'"), '(rule "broken" (constraint clearance (min 0.5)))\n')
+    assert {_measured(pcb)[p] for p in PAIRS if VCC in p} == {0.6}
+    result = _refused(pcb, tmp_path, netclasses=[{"name": "HV", "clearance": 0.3}])
+    assert _named(_pair_entries(result)) == {(n, VCC) for n in NETS[:-1]} and result["not_worked_out"] == []
+    assert any("KiCad drops the whole rules file" in w and "without a unit" in w for w in result["warnings"]), result["warnings"]

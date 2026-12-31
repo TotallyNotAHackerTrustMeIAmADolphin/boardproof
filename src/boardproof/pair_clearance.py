@@ -383,6 +383,8 @@ def compare(
 
     def judge(x: str, y: str, names: dict) -> None:
         changed = (before[x].classes, before[y].classes) != (after[x].classes, after[y].classes)
+        if changed:
+            names = {**names, "classes_changed": True}
         states = [
             (state(old, before[x], before[y], before_min, "before" if changed else ""),
              state(new, after[x], after[y], after_min, "after" if changed else ""))
