@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -172,6 +173,19 @@ class PadGeometry:
     carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
     second_drills: tuple[tuple[str, ...], ...] = ()  # the (layers) of its (backdrill ...) and (tertiary_drill ...), as stored
     machined: bool = False  # a counterbore or countersink (``post_machined``)
+
+    # front_centre and pad_reach, kept on the pad: pads_cover asks every pad about every joint (issue 877).
+    @cached_property
+    def _centre(self) -> Point:
+        return place(self.at_mm, self.angle_deg, self.offset_mm)
+
+    @cached_property
+    def _reach(self) -> float:
+        ox, oy = self.offset_mm
+        try:
+            return max(math.hypot(x - ox, y - oy) for x0, y0, x1, y1 in layer_boxes(self) for x in (x0, x1) for y in (y0, y1))
+        except RawGeometryError:
+            return math.inf
 
     def whole(self) -> PadGeometry:
         """The same pad without its second drills, counterbore and countersink: for a reader that must not miss copper. KiCad
@@ -734,17 +748,13 @@ def pad_ring(pad: PadGeometry, owner: str = "") -> list[Point]:
 
 def front_centre(pad: PadGeometry) -> Point:
     """The page point the front copper is centred on: ``(at)`` plus the drill offset."""
-    return place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    return pad._centre
 
 
 def pad_reach(pad: PadGeometry) -> float:
     """The radius round ``front_centre`` that holds the pad's copper on every layer; ``inf`` when a layer is not
     measured, so that no distance proves a point clear of it."""
-    ox, oy = pad.offset_mm
-    try:
-        return max(math.hypot(x - ox, y - oy) for x0, y0, x1, y1 in layer_boxes(pad) for x in (x0, x1) for y in (y0, y1))
-    except RawGeometryError:
-        return math.inf
+    return pad._reach
 
 
 def pad_outline(pad: PadGeometry, copper: PadCopper) -> tuple[Point, float, float, float] | None:

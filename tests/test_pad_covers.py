@@ -133,3 +133,22 @@ def test_an_npth_pad_with_an_annular_ring_has_copper() -> None:
     # KiCad PAD::IsOnCopperLayer: an NPTH circle larger than its drill keeps an annular ring (issue 423).
     p = pad('(pad "1" np_thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu"))')
     assert raw_geometry.pad_covers(p, "F.Cu", (100.1, 50.1)) is True
+
+
+def test_reach_is_worked_out_once_per_pad_and_an_unknown_one_stays_not_proven(monkeypatch: pytest.MonkeyPatch) -> None:
+    # issue 877: pads_cover asks every pad about every joint
+    calls = []
+    real = raw_geometry.layer_boxes
+    monkeypatch.setattr(raw_geometry, "layer_boxes", lambda p, *a: calls.append(p) or real(p, *a))
+    p, odd = smd("rect"), smd("rect")
+    for _ in range(3):
+        assert raw_geometry.pads_cover([p], "F.Cu", (100.0, 50.0)) is True
+    assert len(calls) == 1
+
+    def unmeasured(*_a):
+        raise raw_geometry.RawGeometryError("not measured")
+
+    monkeypatch.setattr(raw_geometry, "layer_boxes", unmeasured)
+    monkeypatch.setattr(raw_geometry, "pad_outline", lambda *a: None)
+    for _ in range(2):  # no distance proves a point clear of it
+        assert raw_geometry.pads_cover([p, odd], "F.Cu", (900.0, 900.0)) is None
