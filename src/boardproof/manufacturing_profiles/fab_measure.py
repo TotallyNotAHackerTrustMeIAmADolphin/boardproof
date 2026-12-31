@@ -11,7 +11,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry
+from boardproof import kicad_cli, raw_geometry
 
 OK, OUTSIDE, NOT_PROVEN, UNPUBLISHED = "ok", "outside_fab_limits", "not_proven", "not_published_by_fab"
 _EPS = 1e-6
@@ -290,6 +290,8 @@ def measure(pcb: Path, root: Any, rules: Any) -> dict[str, tuple[str, str]]:
             continue
         try:
             out[name] = check(Path(pcb), root, rules)
+        except kicad_cli.UnsupportedKicadError as exc:  # issue 875: the one sentence, as every tool says it
+            out[name] = (NOT_PROVEN, str(exc))
         except Exception as exc:  # noqa: BLE001 - whatever stops the reading, the limit is not proven
             out[name] = (NOT_PROVEN, f"{exc}" if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}")
     return out

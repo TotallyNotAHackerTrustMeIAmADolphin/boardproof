@@ -41,7 +41,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, input_prep, muted_checks, output_detail, raw_geometry, _self_check, spec_check, write_layer
+from boardproof import checkpoint, input_prep, kicad_cli, muted_checks, output_detail, raw_geometry, _self_check, spec_check, write_layer
 from boardproof import verify_board as gate
 
 for _name in ("_top_level", "_parse"):
@@ -116,9 +116,10 @@ def _footprint_dirs() -> list[Path]:
         if _ENV_DIR.match(name) and os.environ[name]:
             dirs.append(Path(os.environ[name]))
     try:
-        from boardproof.kicad_cli import find_kicad_cli
+        from boardproof.kicad_cli import stock_dir
 
-        dirs.append(find_kicad_cli().parent.parent / "share" / "kicad" / "footprints")
+        if stock := stock_dir("footprints"):
+            dirs.append(stock)
     except Exception:  # noqa: BLE001
         pass
     return dirs
@@ -774,7 +775,8 @@ def _plan(
             fp_name = str(spec.get("footprint") or "MountingHole:MountingHole_3.2mm_M3")
             mod = _footprint_file(fp_name, pcb_path.parent)
             if mod is None:
-                why = f"hole {ref}: footprint {fp_name} not found in the KiCad footprint libraries"
+                left = kicad_cli.stock_left_out()
+                why = f"hole {ref}: footprint {fp_name} not found in the KiCad footprint libraries" + (f"; {left}" if left else "")
         seen.add(ref)
         if why is None:
             radius = float(spec["keepout_radius_mm"])

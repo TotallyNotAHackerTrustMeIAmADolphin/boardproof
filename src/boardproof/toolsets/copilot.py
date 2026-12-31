@@ -167,6 +167,12 @@ def _copilot_get_board_state(
     a file read. This tool has no mode branch of its own -- see
     :mod:`boardproof.ipc.adapter`.
 
+    Each footprint row has at_page_mm, [x, y] as in the file, and at_local_mm, the [x, y] that place_footprints
+    takes as x, y (add_traces and pcb_validate_proposed_placements use the same frame): at_page_mm minus origin_mm.
+    at_local_mm and origin_mm are null for a live read and where the outline does not give the origin exactly;
+    origin_problem says why. copilot_propose_moves takes page coordinates. A copper layer count that cannot be read
+    from the file is null, with status "incomplete".
+
     Args:
         mode: "copilot" (live only, fails closed), "autopilot" (file only),
             or "auto" (prefer live, fall back to the file for reads and say
@@ -393,17 +399,18 @@ def _copilot_propose_moves(
     changes = []
     for move in normalized:
         now = current[move["reference"]]
+        now_x, now_y = now.get("at_page_mm") or (None, None)  # a move's x_mm/y_mm are page coordinates
         changes.append(
             {
                 "reference": move["reference"],
                 "from": {
-                    "x_mm": now.get("x_mm"),
-                    "y_mm": now.get("y_mm"),
+                    "x_mm": now_x,
+                    "y_mm": now_y,
                     "rotation_degrees": now.get("rotation_degrees"),
                 },
                 "to": {
-                    "x_mm": move["x_mm"] if move["x_mm"] is not None else now.get("x_mm"),
-                    "y_mm": move["y_mm"] if move["y_mm"] is not None else now.get("y_mm"),
+                    "x_mm": move["x_mm"] if move["x_mm"] is not None else now_x,
+                    "y_mm": move["y_mm"] if move["y_mm"] is not None else now_y,
                     "rotation_degrees": (
                         move["rotation_degrees"]
                         if move["rotation_degrees"] is not None
@@ -510,7 +517,7 @@ def _copilot_apply_proposal(
     if now_state.get("status") != "ok":
         return _truncate(choice.annotate(now_state))
     current = {
-        row["reference"]: (row.get("x_mm"), row.get("y_mm"), row.get("rotation_degrees"))
+        row["reference"]: (*(row.get("at_page_mm") or (None, None)), row.get("rotation_degrees"))
         for row in now_state["footprints"]["items"]
         if row.get("reference")
     }
@@ -730,7 +737,8 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_get_board_state,
             "copilot_get_board_state",
-            "Read board state live from a running KiCad (copilot) or from a .kicad_pcb file (autopilot) -- same shape either way.",
+            "Read board state live from a running KiCad (copilot) or from a .kicad_pcb file (autopilot) -- same shape either way. Footprint rows carry at_page_mm and at_local_mm (what place_footprints "
+            "takes as x, y; null when the origin is not exactly known, origin_problem says why).",
             read_only,
         ),
         (
@@ -754,7 +762,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_propose_moves,
             "copilot_propose_moves",
-            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); an unknown key is refused by name. A reference that several live footprints carry is refused (ambiguous_reference, which lists them).",
+            "Plan footprint moves against the live board and return a revision token -- changes nothing until confirmed. Each move: {reference, x_mm, y_mm, rotation_degrees}, what is left out stays (x_mm and y_mm only together); they are page coordinates, the at_page_mm of a state row, never its at_local_mm; an unknown key is refused by name. A reference that several live footprints carry is refused (ambiguous_reference, which lists them).",
             read_only,
         ),
         (

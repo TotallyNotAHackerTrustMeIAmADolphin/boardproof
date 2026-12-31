@@ -238,7 +238,7 @@ def _stem(name: str) -> str:
 
 def _external(nicks: dict[str, library_names.Nicknames], known: set[str]) -> tuple[list[Path], list[dict]]:
     """The files of the libraries that the project's tables point to outside its folder. KiCad's installed ones are left out."""
-    stock = (kicad_cli.find_kicad_cli().absolute().parent.parent / "share" / "kicad").resolve()
+    stock = (kicad_cli.locate_kicad_cli().absolute().parent.parent / "share" / "kicad").resolve()
     out: list[Path] = []
     unread: list[dict] = []
     for kind, one in nicks.items():

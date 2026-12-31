@@ -101,7 +101,7 @@ def test_find_kicad_cli_respects_env_override(monkeypatch, tmp_path) -> None:
     fake_cli = tmp_path / "kicad-cli.exe"
     fake_cli.write_text("not a real binary")
     monkeypatch.setenv("KICAD_CLI_PATH", str(fake_cli))
-    assert kicad_cli.find_kicad_cli() == fake_cli
+    assert kicad_cli.locate_kicad_cli() == fake_cli
 
 
 def test_find_kicad_cli_env_override_missing_file_raises(monkeypatch, tmp_path) -> None:
@@ -127,7 +127,7 @@ def test_find_kicad_cli_prefers_kicad_10_over_kicad_9(monkeypatch, tmp_path) -> 
         {"win32": [str(tmp_path / "KiCad" / "*" / "bin" / "kicad-cli.exe")]},
     )
     monkeypatch.setattr(kicad_cli.sys, "platform", "win32")
-    resolved = kicad_cli.find_kicad_cli()
+    resolved = kicad_cli.locate_kicad_cli()
     assert "10.0" in str(resolved), f"expected the 10.0 install, got {resolved}"
 
 

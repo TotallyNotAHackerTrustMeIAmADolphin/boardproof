@@ -1593,7 +1593,11 @@ def read_board_outline(board: Any) -> BoardOutline:
     item on Edge.Cuts this reader cannot measure (text, a legacy arc without a mid point, a
     collinear arc) is named in ``problems``, and then the box is not KiCad's. A ``dimension``
     on Edge.Cuts is skipped without a problem: KiCad leaves it out of the outline too."""
-    root = _root(board)
+    return outline_of(_root(board))
+
+
+def outline_of(root: Any) -> BoardOutline:
+    """``read_board_outline`` of anything with the board's ``children``, such as a ``board_view.BoardView``."""
     items: list[OutlineItem] = []
     problems: list[str] = []
 

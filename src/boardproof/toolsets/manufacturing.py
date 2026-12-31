@@ -95,6 +95,8 @@ def export_manufacturing_package(
     output_dir = Path(output_dir)
     if not pcb_path.exists():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+    if why := kicad_cli.unsupported_in_use():  # issue 875: not the advice the fill check would give below
+        return {"status": "incomplete", "reason": why}
     problem = (fab_assembly.table_problem(rotation_corrections) or fab_assembly.offset_problem(position_offsets)
                or _override_problem(lcsc_overrides))
     if problem:

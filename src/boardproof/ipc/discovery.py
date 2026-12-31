@@ -298,7 +298,7 @@ def find_kicad_binary(name: str = "kicad") -> Path | None:
     from boardproof import kicad_cli
 
     try:
-        cli_path = kicad_cli.find_kicad_cli()
+        cli_path = kicad_cli.locate_kicad_cli()
     except Exception:  # noqa: BLE001 - discovery helper, never raises upward
         return None
     exe = f"{name}.exe" if sys.platform == "win32" else name

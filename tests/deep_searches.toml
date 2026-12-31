@@ -224,7 +224,6 @@
 "_frame.strip" = { at = 1 }
 "_local_points" = { end = 3, mid = 1, start = 2 }
 "_set_at" = { at = 1 }
-"cutout_boxes" = { layer = 2 }
 "read_parts" = { layer = 1 }
 
 ["pour_step.py"]
@@ -311,7 +310,6 @@
 "_item_shape.nums" = { computed = 1 }
 "_item_text" = { uuid = 1 }
 "_new_property" = { at = 1, layer = 1 }
-"_outline_bbox" = { computed = 1, end = 1, layer = 1 }
 "_pad_labels" = { uuid = 1 }
 "_read_lib_table" = { name = 1 }
 "_rename_copper" = { net = 1, net_name = 1 }
