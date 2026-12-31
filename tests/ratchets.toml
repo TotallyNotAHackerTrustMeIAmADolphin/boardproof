@@ -4512,7 +4512,7 @@ note = "Bytes under tmp_path that no KiCad wrote (a board that only has to exist
 
 [[test_kicad_write]]
 file = "test_kicad11.py"
-function = "test_a_version_that_cannot_be_read_is_not_written"
+function = "test_a_newer_version_that_is_not_the_first_thing_read_is_still_refused"
 kind = "write_bytes"
 count = 1
 use = "fault"
@@ -4557,3 +4557,12 @@ kind = "write_bytes"
 count = 1
 use = "fault"
 note = "Bytes under tmp_path in KiCad 11's version, with blank bytes in front, which replace_file must refuse (ticket 875)."
+
+[[test_kicad_write]]
+file = "test_kicad11.py"
+function = "test_a_file_that_proves_nothing_is_left_to_the_other_checks"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Bytes under tmp_path that are no readable KiCad file, which the version check must let pass (ticket 875)."
+

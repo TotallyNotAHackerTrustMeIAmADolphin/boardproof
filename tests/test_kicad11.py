@@ -5,6 +5,7 @@ KiCad 11 is played by ``tests/_kicad11.py``: it answers ``version`` with 11 and 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -186,15 +187,36 @@ def test_no_route_of_the_write_layer_writes_a_newer_file(tmp_path, ending, root,
 
 
 @pytest.mark.parametrize("data", [
-    b'(kicad_symbol_lib (version 20251024) (version 20261130))\n', b'(kicad_symbol_lib (version "x"))\n', b"not a file of KiCad",
-])
-def test_a_version_that_cannot_be_read_is_not_written(tmp_path, data):
+    b'(kicad_symbol_lib (version 20251024) (version 20261130))\n', b'\xef\xbb\xbf(kicad_symbol_lib (version 20261130))\n',
+], ids=["a second token", "byte order mark"])
+def test_a_newer_version_that_is_not_the_first_thing_read_is_still_refused(tmp_path, data):
     path = tmp_path / "f.kicad_sym"
     _refused(path, lambda: write_layer.put_in_place(path, lambda temp: temp.write_bytes(data), expect=None))
 
 
+@pytest.mark.parametrize("data", [
+    b'(kicad_symbol_lib (version "x"))\n', b"not a file of KiCad", b"(kicad_symbol_lib (version 20251024)",
+], ids=["no number", "no tree", "cut off"])
+def test_a_file_that_proves_nothing_is_left_to_the_other_checks(tmp_path, data):
+    path = tmp_path / "f.kicad_sym"
+    write_layer.put_in_place(path, lambda temp: temp.write_bytes(data), expect=None)
+    assert path.read_bytes() == data
+
+
 @pytest.mark.parametrize("project", [
-    {"meta": {"version": 4}}, {"board": {"design_settings": {"meta": {"version": 4}}}}, {"meta": {"version": "3"}},
+    {"meta": {"version": 3}, "board": None}, {"meta": {"version": 3}, "board": {"design_settings": []}},
+    {"meta": [], "board": {"design_settings": {"meta": "x"}}}, {"meta": {"version": "4"}}, [],
+])
+def test_a_project_with_an_odd_section_can_still_be_written(tmp_path, project):
+    """KiCad 10 opens a project with an odd section; a tool that could write there before the check still can."""
+    path = tmp_path / "p.kicad_pro"
+    write_layer.save_project(project, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == project
+
+
+@pytest.mark.parametrize("project", [
+    {"meta": {"version": 4}}, {"board": {"design_settings": {"meta": {"version": 4}}}}, {"meta": {"version": 4.0}},
+    {"meta": {"version": 4}, "board": None},
 ])
 def test_no_newer_project_file_is_written(tmp_path, project):
     path = tmp_path / "p.kicad_pro"
