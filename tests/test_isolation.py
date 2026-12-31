@@ -857,3 +857,8 @@ def test_a_slot_over_the_pour_of_a_footprint_zone_lists_it(tmp_path):
     out = propose(build(tmp_path, [inside]), tmp_path, slots=[SLOT])
     assert out["status"] == "proposed", out
     assert [z["item"] for z in out["zone_overlaps"]["items"]] == [zone.find("uuid").values[0]] and out["pour_note"]
+
+
+def test_a_zone_without_a_copper_layer_is_no_pour(tmp_path):
+    out = propose(build(tmp_path, [pour("F.SilkS")]), tmp_path, slots=[SLOT])
+    assert out["status"] == "proposed" and out["zone_overlaps"]["items"] == [] and "pour_note" not in out, out

@@ -447,7 +447,7 @@ def _pour_overlaps(label: str, ring: list[tuple[float, float]], copper: _Copper,
     return [
         {"for": label, "kind": "pour", "item": z["uuid"], "name": z["name"], "net": z["net"], "layers": sorted(z["layers"])}
         for z in copper.pours
-        if (layers is None or z["layers"] & layers) and edge_loops.ring_distance(ring, z["ring"]) == 0.0
+        if (z["layers"] if layers is None else z["layers"] & layers) and edge_loops.ring_distance(ring, z["ring"]) == 0.0  # no copper, no pour
     ]
 
 
