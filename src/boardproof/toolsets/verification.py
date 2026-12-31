@@ -60,7 +60,7 @@ from kicad_tools.placement import DesignRules, DRCViolation, PlacementCollision
 from kicad_tools.placement.conflict import ConflictType
 
 from boardproof import board_rules, dru, rule_files, write_layer
-from boardproof import drc_summary, passive_distance, placement_edge, progress
+from boardproof import drc_summary, list_answer, passive_distance, placement_edge, progress
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -853,7 +853,7 @@ def build(mcp: MCPServer) -> list[str]:
             out["manufacturability"] = manufacturability
         return _edge_verdict(doubt, out)
 
-    def sch_run_erc(sch_path: str) -> dict:
+    def sch_run_erc(sch_path: str, detail: bool = False) -> dict:
         """Run KiCad's electrical rule check (`kicad-cli sch erc`, all severities) on a
         schematic once and return every violation it reports as structured data.
 
@@ -891,6 +891,12 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
+        Size: a result of up to 7000 characters is returned whole. A longer one is written to the file `full_lists.path`
+        names (JSON, outside the project, the newest 20 are kept) and the answer is short: status, the counts and every
+        field that is no list, `finding_kinds` (every kind by severity and type with its count) and, while they fit, whole
+        items under `listed`, errors before warnings, without their suggestions. `left_out` counts what is not listed, per
+        list of the file. No text is cut. detail=true returns the whole result when it is at most 40,000 characters.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
@@ -918,7 +924,7 @@ def build(mcp: MCPServer) -> list[str]:
         out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
-        return out
+        return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(
         pcb_path: str,
