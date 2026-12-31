@@ -1,6 +1,6 @@
 """CLI for one honest rung measurement.
 
-    python -m boardproof.autonomy_run --rung 2 --backend krt --board <path/to/board.kicad_pcb> \\
+    python -P -m boardproof.autonomy_run --rung 2 --backend krt --board <path/to/board.kicad_pcb> \\
         --parity required --runs-root runs
 
 Protocol: pivot-ladder ticket 6; constants and
@@ -392,7 +392,7 @@ def _summary(outcome: dict, rung: Any, backend_name: str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m boardproof.autonomy_run", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog="python -P -m boardproof.autonomy_run", description=__doc__.split("\n\n")[0])
     parser.add_argument("--rung", required=True, help="rung label, e.g. 1 or 2")
     parser.add_argument("--backend", required=True, choices=["krt", "freerouting"])
     parser.add_argument("--board", required=True, type=Path)

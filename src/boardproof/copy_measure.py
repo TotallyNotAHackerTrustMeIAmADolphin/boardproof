@@ -24,6 +24,19 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(os.path.join(root, ""))
 
 
+def without_outside_folders(source: str | os.PathLike[str], ignore: Ignore) -> Ignore:
+    """``ignore``, also leaving out every folder link that leads out of ``source``, so that nothing behind it is read.
+    For a copy whose tool says by name that it does not look into linked folders; a copy of anything else refuses."""
+    root = os.path.realpath(os.fspath(Path(source)))
+
+    def leave(directory: str, names: list[str]) -> list[str]:
+        skipped = set(ignore(directory, names))
+        paths = {name: os.path.join(directory, name) for name in names}
+        return sorted(skipped | {n for n, p in paths.items() if os.path.isdir(p) and not _within(os.path.realpath(p), root)})
+
+    return leave
+
+
 def measure(source: str | os.PathLike[str], ignore: Ignore | None = None, max_bytes: int | None = None, *, confined: bool = True,
             purpose: str = "") -> int:
     """The bytes ``copytree(source, ..., ignore=ignore)`` reads. Raises ``CopyRefused``, naming the entries, for a special

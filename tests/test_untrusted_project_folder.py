@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import checkpoint, dru_diff, schematic_diff, verify_board
+from boardproof import checkpoint, copy_measure, dru_diff, programs, project_rename, schematic_diff, verify_board
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.sourcing import asset_fetch
 from tests._hermetic_git import run_git
@@ -88,9 +88,10 @@ def test_project_start_script_passes_safe_path():
 
 
 def test_a_program_name_is_not_looked_up_in_the_start_folder(tmp_path, monkeypatch):
-    from boardproof import programs
-
-    assert "NoDefaultCurrentDirectoryInExePath" in os.environ  # Windows CreateProcess: no current folder
+    env = {k: v for k, v in os.environ.items() if k != "NoDefaultCurrentDirectoryInExePath"}  # a shell may set it
+    child = subprocess.run([sys.executable, "-P", "-c", "import os, boardproof; print('NoDefaultCurrentDirectoryInExePath' in os.environ)"],
+                           env=env, capture_output=True, text=True, timeout=60, check=True)
+    assert child.stdout.strip() == "True"  # Windows CreateProcess: no current folder
     name = "bp906prog.exe" if sys.platform == "win32" else "bp906prog"
     (tmp_path / name).write_text("#!/bin/sh\n", encoding="utf-8")
     (tmp_path / name).chmod(0o755)
@@ -129,14 +130,22 @@ def _repo_that_names_a_command(tmp_path: Path, kind: str) -> tuple[Path, Path]:
         "uploadpack": {"remote.origin.url": (tmp_path / "none").as_uri(), "remote.origin.uploadpack": command},
         "ssh": {"remote.origin.url": "ssh://host.invalid/x", "core.sshCommand": command},
         "helper": {"remote.origin.url": "x", "remote.origin.vcs": "zz", "alias.remote-zz": f"!{command}"},
+        "helper named none": {"remote.origin.url": "x", "remote.origin.vcs": "none", "alias.remote-none": f"!{command}"},
+        "helper without a name": {"remote.origin.url": "x", "remote.origin.vcs": ""},
     }[kind]
     for key, value in settings.items():
         run_git("config", key, value, cwd=repo)
+    if kind == "helper without a name":  # ``git config`` refuses the key, the file takes it
+        with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write(f'[alias]\n\tremote- = "!{command}"\n')
     return repo, marker
 
 
+_KINDS = ["uploadpack", "ssh", "helper", "helper named none", "helper without a name"]
+
+
 @posix
-@pytest.mark.parametrize("kind", ["uploadpack", "ssh", "helper"])
+@pytest.mark.parametrize("kind", _KINDS)
 def test_compare_custom_rules_runs_no_command_of_the_repository(tmp_path, kind):
     repo, marker = _repo_that_names_a_command(tmp_path, kind)
     out = dru_diff.compare_custom_rules(str(repo / "b.kicad_dru"), git_revision="HEAD")
@@ -145,12 +154,31 @@ def test_compare_custom_rules_runs_no_command_of_the_repository(tmp_path, kind):
 
 
 @posix
-@pytest.mark.parametrize("kind", ["uploadpack", "ssh", "helper"])
+@pytest.mark.parametrize("kind", _KINDS)
 def test_diff_schematic_reading_runs_no_command_of_the_repository(tmp_path, kind):
     repo, marker = _repo_that_names_a_command(tmp_path, kind)
     with pytest.raises(schematic_diff._GitError):
         schematic_diff.materialise(repo, "HEAD", tmp_path / "out")
     assert not marker.exists()
+
+
+@posix
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_transport_list_alone_stops_an_older_git(tmp_path, monkeypatch, kind):
+    real = programs.git_env
+    monkeypatch.setattr(programs, "git_env", lambda: {k: v for k, v in real().items() if k != "GIT_NO_LAZY_FETCH"})
+    repo, marker = _repo_that_names_a_command(tmp_path, kind)
+    dru_diff.compare_custom_rules(str(repo / "b.kicad_dru"), git_revision="HEAD")
+    with pytest.raises(schematic_diff._GitError):
+        schematic_diff.materialise(repo, "HEAD", tmp_path / "out")
+    assert not marker.exists()
+
+
+def test_the_git_call_carries_every_switch(monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "elsewhere")
+    env = programs.git_env()
+    assert env["GIT_NO_LAZY_FETCH"] == "1" and env["GIT_ALLOW_PROTOCOL"] == "/" and "GIT_DIR" not in env
+    assert {"core.fsmonitor=false", f"core.hooksPath={os.devnull}", "--no-pager"} <= set(programs.git_argv(".", "show"))
 
 
 # --- a copy of the project reads what the project holds, and no more ------------------------
@@ -245,6 +273,34 @@ def test_verify_board_does_not_pass_a_project_with_a_link_out(tmp_path):
     assert any("bad" in reason for reason in result["incomplete_reasons"]), result["incomplete_reasons"]
 
 
+@posix
+def test_links_that_multiply_each_other_end_at_the_entry_limit(tmp_path, monkeypatch):
+    folder = _project(tmp_path)
+    monkeypatch.setattr(copy_measure, "_MAX_ENTRIES", 0)
+    with pytest.raises(ValueError, match="more than 0 files and folders"):
+        verify_board._directory_size(folder)
+
+
+@posix
+def test_rename_refuses_before_it_hashes_a_folder_it_may_not_copy(tmp_path, monkeypatch):
+    folder = _project(tmp_path)
+    (folder / "b.kicad_pro").symlink_to(_outside_dir(tmp_path) / "big.bin")
+    monkeypatch.setattr(checkpoint, "mark_tree", lambda *a: pytest.fail("nothing is hashed"))
+    result = project_rename.propose_rename_project(str(folder), "other")
+    assert result["code"] == "copy_failed" and "b.kicad_pro" in result["reason"], result
+
+
+@posix
+def test_a_copy_may_leave_outside_folders_out_but_never_an_outside_file(tmp_path):
+    folder = _project(tmp_path)
+    (folder / "linked").symlink_to(_outside_dir(tmp_path), target_is_directory=True)
+    checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy", leave_outside_folders=True)
+    assert not (tmp_path / "copy" / "linked").exists()
+    (folder / "bad").symlink_to(tmp_path / "out" / "big.bin")
+    with pytest.raises(ValueError, match=r"\bbad\b"):
+        checkpoint.copy_project(folder / "b.kicad_pcb", tmp_path / "copy2", leave_outside_folders=True)
+
+
 # --- no new place brings the pattern back ---------------------------------------------------
 
 _OWN_CHECKOUT = "a development script: it runs on this repository's own checkout"
@@ -266,35 +322,58 @@ _EXEMPT = {
 }
 
 
+_WATCHED = {"shutil.which": "which", "os.getcwd": "cwd", "pathlib.Path.cwd": "cwd", "os.system": "shell", "os.popen": "shell"}
+_PYTHON = ("python", "python3", "python.exe", "py")
+
+
 def _found(tree: ast.Module) -> set[str]:
-    """Which of the guarded patterns a module holds."""
+    """Which of the guarded patterns a module holds. It reads the ways ordinary code spells them: imports under another
+    name, argument lists, joined lists. It does not defend against code written to get past it: a name or an argument
+    built from strings, ``getattr``, ``exec``, or a command handed over in a variable."""
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            names |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names}
+
+    def resolved(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return names.get(node.id, node.id)
+        return f"{resolved(node.value)}.{node.attr}" if isinstance(node, ast.Attribute) else ""
+
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
             words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
             if words[0] == "git":
                 found.add("git")
-            elif words[0] is None and "-m" in words and "-P" not in words:
-                found.add("python")
-            elif words[0] is None and "-c" in words and "-P" not in words:
-                found.add("-c")
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            call = f"{node.value.id}.{node.attr}"
-            if call in ("Path.cwd", "os.getcwd"):
-                found.add("cwd")
-            elif call == "shutil.which":
-                found.add("which")
-    for node in ast.walk(tree):
+            elif words[0] in (None, "-m", "-c", *_PYTHON) and "-P" not in words:
+                found |= {"python"} if "-m" in words else {"-c"} if "-c" in words else set()
+        elif isinstance(node, (ast.Name, ast.Attribute)) and resolved(node) in _WATCHED:
+            found.add(_WATCHED[resolved(node)])
+        elif isinstance(node, ast.keyword) and node.arg == "shell" and not (isinstance(node.value, ast.Constant) and not node.value.value):
+            found.add("shell")
+
+    def copies(node: ast.AST, where: str, measured: bool) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            calls = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
-                     for n in ast.walk(node) if isinstance(n, ast.Call)}
-            if "copytree" in calls and not calls & {"_directory_size", "measure"}:
-                found.add(f"copytree in {node.name}")
+            where = node.name
+            measured = any(isinstance(n, ast.Call) and resolved(n.func).split(".")[-2:] in
+                           (["copy_measure", "measure"], ["verify_board", "_directory_size"], ["_directory_size"])
+                           for n in ast.walk(node))
+        if isinstance(node, ast.Call) and resolved(node.func) == "shutil.copytree" and not measured:
+            found.add(f"copytree in {where}")
+        for child in ast.iter_child_nodes(node):
+            copies(child, where, measured)
+
+    copies(tree, "the module", False)
     return found
 
 
 _EXEMPT |= {
     ("src/boardproof/rung_runner.py", "copytree in rerun_attempt"): "copies the run's own frozen copy, measured when it was made",
+    ("scripts/refresh_jlcpcb_index.py", "-c"): "git's -c settings, not an interpreter's",
+    ("src/boardproof/rung_runner.py", "-c"): "git's -c settings, not an interpreter's",
     ("scripts/batch_gate.py", "-c"): _OWN_CHECKOUT,
     ("scripts/run_tests.py", "-c"): _OWN_CHECKOUT,
     ("scripts/setup_krt.py", "git"): "clones the pinned router into this repository's .tools",
@@ -322,8 +401,20 @@ def test_no_new_place_trusts_the_start_folder_or_the_project():
     assert not _EXEMPT.keys() - used, "entries nothing needs any more: " + str(_EXEMPT.keys() - used)
 
 
-def test_the_guard_sees_the_patterns():
-    code = ('import os, shutil, subprocess, sys\nfrom pathlib import Path\n'
-            'a = [sys.executable, "-m", "x"]\nb = ["git", "show"]\nc = [python, "-c", code]\nPath.cwd()\n'
-            'shutil.which("x")\ndef f():\n    shutil.copytree(a, b)\n')
-    assert _found(ast.parse(code)) == {"python", "git", "-c", "cwd", "which", "copytree in f"}
+@pytest.mark.parametrize(("code", "what"), [
+    ('import sys\na = [sys.executable, "-m", "x"]', "python"),
+    ('a = ["python", "-m", "x"]', "python"),
+    ('import sys\na = [sys.executable] + ["-m", "x"]', "python"),
+    ('a = [python, "-c", code]', "-c"),
+    ('b = ["git", "show"]', "git"),
+    ('from pathlib import Path\nPath.cwd()', "cwd"),
+    ('from os import getcwd\ngetcwd()', "cwd"),
+    ('import shutil\nshutil.which("x")', "which"),
+    ('from shutil import which as w\nw("x")', "which"),
+    ('import subprocess\nsubprocess.run("git show", shell=True)', "shell"),
+    ('import os\nos.system("x")', "shell"),
+    ('import shutil\nshutil.copytree(a, b)', "copytree in the module"),
+    ('from shutil import copytree\ndef f():\n    sheet.measure()\n    copytree(a, b)', "copytree in f"),
+])
+def test_the_guard_sees_the_patterns(code, what):
+    assert _found(ast.parse(code)) == {what}

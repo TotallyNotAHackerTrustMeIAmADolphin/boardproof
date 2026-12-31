@@ -25,8 +25,10 @@ def which(name: str) -> str | None:
     if found is None or os.path.isabs(found):
         return found
     suffixes = [""]
-    if sys.platform == "win32":
-        suffixes += [s for s in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if s]
+    if sys.platform == "win32":  # as Windows runs it: a name without an extension of PATHEXT is no program
+        suffixes = [s for s in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if s]
+        if os.path.splitext(name)[1].upper() in (s.upper() for s in suffixes):
+            suffixes = [""]
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         if not os.path.isabs(folder):
             continue
@@ -39,10 +41,12 @@ def which(name: str) -> str | None:
 
 def git_env() -> dict[str, str]:
     """The caller's environment for a git that only reads a repository nobody vouches for: no variable that redirects it,
-    no lazy fetch of a missing object and no transport at all (a partial clone's config can name the command that either
-    one runs; each of the two switches stops it, and both are set because older git lacks the first)."""
+    no lazy fetch of a missing object and no transport at all (a partial clone's config can name the command that a fetch
+    runs). ``GIT_ALLOW_PROTOCOL`` lists the transports git may use and is set because older git lacks the first switch.
+    ``/`` is its only entry: an empty value allows a remote helper with an empty name, and a word such as ``none`` allows
+    a helper of that name, which the repository's config can define as an alias."""
     env = {k: v for k, v in os.environ.items() if k not in _REDIRECTING and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="0")
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="/", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="0")
     return env
 
 
