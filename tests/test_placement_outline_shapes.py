@@ -204,6 +204,18 @@ def test_a_connector_that_hangs_over_may_move_along_the_edge_but_not_off_the_boa
     assert pcb.read_bytes() == before
 
 
+@pytest.mark.parametrize("name", ["touching from outside", "one pad wholly off"])
+def test_a_hanging_part_may_not_push_a_pad_that_was_on_the_board_off_it(tmp_path, tools, name):
+    pcb = _golden(tmp_path)
+    bx0, _by0, bx1, _by1 = _offsets(pcb)
+    placement_anchor.write_positions(pcb, {"R1": (X0, Y0 + 10)})
+    before = pcb.read_bytes()
+    x = X0 - bx1 if name == "touching from outside" else X0 - bx1 + 0.1
+    result = tools["place_footprints"](str(pcb), [_spec((x, Y0 + 20))])
+    assert result["status"] == "error" and result["code"] == "outside_outline", result
+    assert pcb.read_bytes() == before
+
+
 def test_a_part_parked_off_the_board_gets_no_pass(tmp_path, tools):
     pcb = _golden(tmp_path)
     placement_anchor.write_positions(pcb, {"R1": (X0 - 30, Y0 + 10)})

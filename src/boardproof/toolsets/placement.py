@@ -591,11 +591,25 @@ def _not_a_rectangle(root: Any, problem: str) -> str:
     return f"{problem}. {way}"
 
 
+def _on_board(area: Any, part: placement_anchor.Part) -> list[bool]:
+    """For the box of ``part`` and then each of its pads: whether it shares area with the outer loop."""
+    boxes = [part.box] + [placement_anchor._box(placement_anchor._pad_points((pad,), None, part.reference)) for pad in part.pads]
+    return [area.outer.intersection(shapely.box(*box)).area > 0 for box in boxes]
+
+
+def _still_on(area: Any, before: placement_anchor.Part, after: placement_anchor.Part) -> bool:
+    """Whether a part that hangs over the edge is still on the board: its box shares area with the outer loop,
+    and so does every pad that did before the move (a castellated or edge-mounted pad does; a pad pushed wholly
+    off does not)."""
+    now = _on_board(area, after)
+    return now[0] and all(new or not old for old, new in zip(_on_board(area, before), now, strict=True))
+
+
 def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: list[str]) -> tuple[list[dict], list[str]]:
     """``(problems, over_edge)`` for the footprints ``touched`` (moved, flipped or added), measured on
     ``result``, the tree as it would be written, against ``area``: the box of courtyard and pads must lie
     inside the outer loop and clear of every slot. One that already crosses a straight edge in ``source``
-    (a connector) may still hang over, as long as it stays partly on the board; those are ``over_edge``."""
+    (a connector) may still hang over, as long as it stays partly on the board and pushes no further pad wholly off (``_still_on``); those are ``over_edge``."""
     problems, over_edge = [], []
     for ref in touched:
         spec = next(s for s in specs if s.get("reference") == ref)
@@ -614,10 +628,10 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
                 bad("in_cutout", f"{where} are not proven clear of a slot of the outline")
             else:
                 try:
-                    hung = area.hangs_over(_first_part(source, ref).box)
+                    before = _first_part(source, ref)
                 except placement_anchor.RawGeometryError:  # added by this call, or not measurable before: no pass
-                    hung = False
-                if hung and area.outer.intersects(shapely.box(*box)):
+                    before = None
+                if before is not None and area.hangs_over(before.box) and _still_on(area, before, _first_part(result, ref)):
                     over_edge.append(ref)
                 elif placement_anchor.inside(box, area.box):
                     bad("in_cutout", f"{where} would reach where the outline has cut the board away (a corner or a notch)")
@@ -628,7 +642,7 @@ def _off_board(area: Any, source: Any, result: Any, specs: list[dict], touched: 
     return problems, over_edge
 
 
-_EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, partly on the board and clear of slots; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
+_EDGE_RULE = ("Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.")
 _PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side", "value")
 _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 
@@ -819,7 +833,7 @@ def build(mcp: MCPServer) -> list[str]:
         a malformed or unsupported Edge.Cuts item); without any outline coordinates are
         page coordinates.
 
-        Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, partly on the board and clear of slots; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.
+        Every footprint the call moves, flips or adds must lie on the board, else the whole call is refused and nothing is written: its courtyard and pads, as one box along the page axes (so a turned or round courtyard counts larger than it is), inside the outer Edge.Cuts loop and clear of every slot. Any outline of gr_line, gr_arc, gr_rect, gr_circle and gr_poly that is proven closed and simple works (notches, slanted sides, arcs, slots); within 0.006 mm of a curve counts as outside. Refusals: outside_outline (past the outline's bounding box), in_cutout (a slot, or a corner or notch the outline cuts away), footprint_unmeasurable (no courtyard and no pad) and outline_unproven (an open chain, a second outer loop, loops or a loop that cross or touch, gr_curve, an arc inside a gr_poly, Edge.Cuts graphics in a footprint, an item the tool cannot read). A footprint that a straight outer edge already runs through (a connector) may still hang over, clear of slots and with the part still partly on the board and no further pad wholly off it; over_edge names it. A board without any Edge.Cuts is not checked, and the answer says so in edge_check.
 
         Each spec: {"reference": str, "library_id": str (needed for a NEW
         footprint), "x": float, "y": float, "rotation": float (default 0 for a new
