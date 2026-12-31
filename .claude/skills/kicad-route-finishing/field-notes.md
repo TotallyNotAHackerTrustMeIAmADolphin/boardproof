@@ -2,6 +2,10 @@
 
 Part of the `kicad-route-finishing` skill (SKILL.md beside this file). The figures are examples from one 2-layer board and one owner's taste, not limits.
 
+## Where this comes from
+
+44 hand steps, then about 80 routing stages downstream, on one 2-layer board; the whole-board pass comes from the tidy-up of a finished downstream board. In the owner's view, not measured, the two goals had the largest effect of all steps, and bundling improved the ground pour. Via in pad removes many short stubs and steps before pads; on the source board the owner decided for it where the pad is large enough (0603 yes, fine-pitch IC pads no) *(owner)*.
+
 ## Findings that stay
 
 - **Link pieces.** A short piece inside a pad or a 45 degree chamfer reads as redundant (`find_redundant_copper`) but carries the joint, because KiCad joins tracks at end points. Remove one only with a DRC and a `verify_board` PASS afterwards.

@@ -7,6 +7,8 @@ description: Use when building, wiring, or editing a KiCad schematic -- e.g. "dr
 
 **ERC-clean is not the same as correct, and neither one means readable.** Both halves of that have already cost this project a rebuild, so treat them as two separate checks you owe every schematic you touch:
 
+`set_properties` is there from the start. Every other `schematic` tool needs `load_toolset`, which takes a list of names to load several at once.
+
 ## Files beside this one
 
 - `building.md`: read before you place or wire many parts (specs, batches, snap, `connect_pins`).

@@ -10,7 +10,7 @@ Part of the `kicad-verification` skill (SKILL.md beside this file; the item numb
 
 12. **DRC is silent about copper a zone fill dropped: `find_cut_off_zone_areas`.** Refill first. A finding is a place to look at, not a defect (on `pic_programmer` the large areas are true islands behind tracks). `propose_stitching_vias` / `confirm_stitching_vias` place one via per area.
 
-13. **KiCad's parity message "exclude from BOM differs" (or its dnp variant): `check_symbol_flag_parity`** (library toolset) lists it for the whole project. Fix the symbol side with `set_symbol_flags`.
+13. **KiCad's parity message "exclude from BOM differs" (or its dnp variant): `check_symbol_flag_parity`** (library toolset) lists it for the whole project (`board_only` is not compared). Fix the symbol side with `set_symbol_flags`.
 
 14. **A routing can improve in via count and length and still look worse: `find_track_jogs`** lists jogs, hooks and off-angle segments, each with a diffable `line`.
 

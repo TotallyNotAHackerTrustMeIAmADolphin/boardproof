@@ -45,3 +45,5 @@ Part of the `kicad-route-finishing` skill (SKILL.md beside this file). Each tool
 | Parts | `place_footprints` (placement) | tracks, vias and zone outlines do not follow: run `pcb_check_placement` after every move |
 
 Each `propose_...` has its `confirm_...`. No confirm is a done claim.
+
+Planned, not built: a project file check after a save, and new or existing marking of DRC findings inside the proposal tools (issue 317, parked; meanwhile `compare_drc_results`). Use neither until it lands, and never script a stand-in; do the part by hand through `propose_track_end_moves` or `propose_track_window_clear` with `add_traces`, by image, or put the change on the blocked list.
