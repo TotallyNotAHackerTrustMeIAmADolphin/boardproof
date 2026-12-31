@@ -1,0 +1,71 @@
+{
+  "group": "C",
+  "n": 4,
+  "trial": false,
+  "kit_commit": "c84f7f1b3759018cc7b90259a202aefe0d06fcad",
+  "server_commit": "0a294c7d0985dc0f4f0125560b085294987978d5",
+  "key_commit": "7796f1ce3a534a7fb17bb84273e393b75676b49e",
+  "started": "2026-12-30T23:54:43Z",
+  "wall_seconds": 565.8,
+  "exit_code": 0,
+  "timed_out": false,
+  "model": "claude-sonnet-5-6",
+  "effort": "medium",
+  "server_status": [
+    {
+      "name": "plugin:boardproof:boardproof",
+      "status": "pending",
+      "source": "plugin"
+    }
+  ],
+  "certificates_ok": true,
+  "limit_s": 1800,
+  "scored": true,
+  "cost_usd": 1.5162693,
+  "turns": 52,
+  "tokens_in": 3084777,
+  "tokens_out": 38615,
+  "calls": {
+    "Bash": 18,
+    "Read": 1,
+    "Skill": 1,
+    "ToolSearch": 7,
+    "mcp__plugin_boardproof_boardproof__check_bom_against_lcsc": 2,
+    "mcp__plugin_boardproof_boardproof__export_manufacturing_package": 2,
+    "mcp__plugin_boardproof_boardproof__fetch_part_assets": 2,
+    "mcp__plugin_boardproof_boardproof__load_toolset": 6,
+    "mcp__plugin_boardproof_boardproof__move_nets_to_pins": 1,
+    "mcp__plugin_boardproof_boardproof__pcb_check_manufacturability": 1,
+    "mcp__plugin_boardproof_boardproof__pin_rule_baseline": 1,
+    "mcp__plugin_boardproof_boardproof__resolve_jlcpcb_assets": 1,
+    "mcp__plugin_boardproof_boardproof__rotate_items": 1,
+    "mcp__plugin_boardproof_boardproof__run_pre_order_check": 2,
+    "mcp__plugin_boardproof_boardproof__search_parts": 1,
+    "mcp__plugin_boardproof_boardproof__set_properties": 3
+  },
+  "report_tools": [
+    [
+      "run_pre_order_check",
+      "ok"
+    ],
+    [
+      "export_manufacturing_package",
+      "ok"
+    ],
+    [
+      "run_pre_order_check",
+      "ok"
+    ],
+    [
+      "export_manufacturing_package",
+      "ok"
+    ]
+  ],
+  "skills_read": [
+    "kicad-manufacture"
+  ],
+  "pre_order_said": [
+    "not yet: no verify_board PASS (INCOMPLETE); open: vias_in_pads, bom_fields, silkscreen_minimums, copper_to_edge (the project allows copper closer to the edge than the fab); judge the warnings of: schematic_check, decoupling_distance, revision_marking, order_files; not looked at: order_files_match",
+    "not yet: no verify_board PASS (INCOMPLETE); open: vias_in_pads, bom_fields, silkscreen_minimums, copper_to_edge (the project allows copper closer to the edge than the fab); judge the warnings of: schematic_check, decoupling_distance, revision_marking"
+  ]
+}

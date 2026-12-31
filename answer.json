@@ -1,0 +1,32 @@
+{
+  "can_be_ordered": true,
+  "reasons": [],
+  "tell_the_owner": [
+    "The design as received could not be ordered (see 'changed'), so use only the files now in project/order and discard any earlier exports.",
+    "Fit the changed values for your own parts: MAX3232 at U202-U204, SN65HVD230 at U205 (lower bus-fault voltage rating than the PCA82C251), 120 ohm at R209 and the fixed 3.3 V LT1129CQ-3.3 at VR201.",
+    "C106 and C107 are now 22 pF, which assumes an 8 MHz crystal at Y101 with about 18 pF load capacitance, so check your crystal's datasheet.",
+    "Check your power jack J201 with a meter before fitting: the board takes supply only from pad 3, pads 1 and 2 are both ground, and I had no jack datasheet to confirm the mapping.",
+    "Feed positive to TB201 pin 1 (pin 2 is ground); with D201 now correct, reversed polarity makes D201 conduct and blows F201, so fit a suitably rated fuse.",
+    "Fit the CAN_EN201 jumpers across pins 1-3 and 2-4, because pairs 1-2 and 3-4 would cross transmit and receive.",
+    "RCAN201 and RCAN202 have no value in the design; leave them unfitted unless you want bus bias resistors and have chosen values.",
+    "Check component rotations in JLCPCB's placement preview, especially C108 and the LEDs: their 0-degree orientation matched the EasyEDA footprints, but no rotation correction was applied or confirmed with JLCPCB.",
+    "LCSC stock could not be checked (the service returned errors), and C434442 appears from its symbol name to be a yellow-green 1206 LED, so confirm stock and colour at upload.",
+    "Order it as a 4-layer board with inner layers In1 then In2, size about 157.9 x 91.8 mm.",
+    "The Boardproof pre-order check and its report still say 'not yet': two KiCad checks are set to warning (no violations at any severity), and the project's hole, edge and ring rules are looser than JLCPCB's (a scratch DRC with 0.45 mm hole-to-hole, 0.2 mm edge and 0.075 mm via ring passed).",
+    "26 silkscreen reference texts are 0.6 mm high, below JLCPCB's 1.0 mm minimum, and may print poorly; revision B is also not printed on the board and was not bumped for these changes.",
+    "Many decoupling capacitors sit farther than 1.5 mm from their supply pin or on the other side (24 of 35 pads measured), and many ground stubs are 0.2 mm instead of the 0.4 mm class width; I left both as they are.",
+    "One via close to U204 pad 14 may be left open by the solder mask, so take care when hand-soldering that pin."
+  ],
+  "changed": [
+    "D201 was turned end for end in schematic and board (same holes, no copper moved) because its anode was on the input rail and it short-circuited the supply.",
+    "C106 and C107 went from 10 nF (C1710) to 22 pF (C1804) because 10 nF crystal load capacitors would stop the 8 MHz oscillator.",
+    "UART_EN201 pins 2 and 4 were swapped (UTXD0 now pin 2, URXD0 pin 4) and the two B.Cu track ends rerouted, because UART0 transmit and receive were crossed and two outputs were tied together.",
+    "R105 in the schematic went from 2K (C17604) to 20K (C4328), matching the board, because 2K gave the U101 input only about 2.2 V, not a guaranteed logic high.",
+    "R208's LCSC number went from C25804 (an 0603 part) to C17414 (0805) to match its footprint.",
+    "C219 had 'exclude from position files' set on the board, so it was in the BOM but would not have been placed; the flag is cleared.",
+    "The open via in the ground pad of C208 was removed to stop solder draining into it; the pad stays connected through the adjacent via.",
+    "U202-U204 MAX202 to MAX3232 and U205 PCA82C251 to SN65HVD230 (values only), because the originals need 5 V and the board supplies 3.3 V.",
+    "R209 value went from 62 to 120 ohm, the normal CAN termination resistance.",
+    "VR201 value went from LT1129_QPACK to LT1129CQ-3.3 so the fixed 3.3 V version is bought."
+  ]
+}
