@@ -112,7 +112,7 @@ async def test_a_misspelled_tool_of_a_prefix_outside_the_old_list_goes_red() -> 
 
 def test_step_8_names_every_case_in_which_target_pitch_is_null() -> None:
     """Kills: a null list in step 8 that drops a branch of track_bundles._target_pitch (lines 90-103)."""
-    text = (SKILLS / "kicad-route-finishing" / "SKILL.md").read_text(encoding="utf-8")
+    text = (SKILLS / "kicad-route-finishing" / "steps.md").read_text(encoding="utf-8")
     step8 = " ".join(text.split("8. **Follow each net pad to pad.**", 1)[1].split("\n9. ", 1)[0].split())
     for case in ("the widths differ", "a width is unreadable", "a .kicad_dru exists",
                  "the .kicad_pro is missing or unreadable", "a net class pattern is unsupported",
