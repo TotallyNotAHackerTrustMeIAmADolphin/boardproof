@@ -150,6 +150,7 @@ def test_a_long_result_keeps_every_kind_reason_and_count(tool: str, tmp_path: Pa
 
 def test_errors_are_listed_before_warnings_and_every_kind_gets_an_item(tmp_path: Path) -> None:
     complete = {"status": "complete", **_results()["sch_run_erc"]}
+    complete["violations"] = complete["violations"][98:]  # two errors, so that warnings have room too
     listed = list_answer.answer("sch_run_erc", complete, project=tmp_path / "p", detail=False)["listed"]["violations"]
     severities = [v["severity"] for v in listed]
     assert severities[0] == "error" and severities == sorted(severities, key=("error", "warning", "excluded").index)
