@@ -35,7 +35,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, label_stubs, output_detail, outside_changes, pin_wiring, power_values, spec_check, symbol_libs, write_layer
+from boardproof import connectivity_check, label_stubs, output_detail, outside_changes, pin_wiring, power_values, spec_check, symbol_libs, version_reading, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
 from boardproof import kicad_cli
 
@@ -2245,6 +2245,8 @@ def _connectivity_of(sch_path: str) -> dict:
         unconnected, no_connect_pins, issues, missing_from_netlist = _refine_connectivity(
             tree, path, unconnected, issues, missing_from_netlist, own
         )
+        # issue 879: the places KiCad 11 reads as another circuit than KiCad 10
+        issues = [*issues, *version_reading.issues(tree)]
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
         return _incomplete(f"connectivity check could not complete: {exc}")
     return {
@@ -5620,8 +5622,8 @@ def build(mcp: MCPServer) -> list[str]:
         A text over a power symbol (a label on the power symbol's own pin excepted) is a text_symbol finding with the
         power symbol as second item.
         wire_through_pin: a wire whose middle (not an end) runs over a pin with no junction on that point.
-        KiCad joins a pin only to a wire end or a junction, so that pin joins nothing although it looks
-        wired; split the wire at the pin or add a junction.
+        KiCad 10 joins a pin only to a wire end or a junction, so that pin joins nothing although it looks
+        wired (KiCad 11 joins it unless the pin type is no_connect; check_connectivity names such places); split the wire at the pin or add a junction.
         outside_page: a symbol, sheet symbol, label, free text or visible property text whose box reaches
         beyond the drawing frame of its sheet's page, which overlaps nothing and so is found by no other
         kind (a long note run off the sheet). The page is the raw (paper ...) token of that sheet
@@ -5726,7 +5728,7 @@ def build(mcp: MCPServer) -> list[str]:
         gives one. kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Reads every sheet's raw nodes. unconnected_pins lists pins that reach no other pin, label or sheet pin, either
-        on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin, or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
+        on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin (in KiCad 10), or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
         An invisible power_in pin of an ordinary symbol (KiCad joins it to the net of its pin name without a wire)
         is not listed only when its net on the same sheet, followed over wires and names, holds proof: a visible part pin
         not of type no_connect, another such hidden pin, a label (or a plain or global label with a name of the net), a
@@ -5740,7 +5742,14 @@ def build(mcp: MCPServer) -> list[str]:
         be read raw: its pins are the kicad_tools records, without the readings above, and those records leave out
         do-not-place symbols, so their open pins are not listed although ERC flags them. connection_issues has possible_floating_wire for a wire end
         that touches no pin, sheet pin, label, junction, no-connect marker or second wire end; its description
-        says whether the end lies on the middle of another wire (a junction is missing there). Power symbols
+        says whether the end lies on the middle of another wire (a junction is missing there).
+        connection_issues also has read_differently_by_kicad_11 (severity warning): KiCad 11 (measured with 11.0.0-rc1; the
+        final release may differ) joins what lies on the middle of a wire (a pin, a wire end, a bus entry, a label on a pin), KiCad
+        10 only at ends and junctions, so the same drawing can be another circuit there. Where the sheets have such a point,
+        kicad-cli 10 reads a scratch copy with a junction dot at each and an entry is given only when the netlist changes:
+        nets (kicad_10 and kicad_11: net names with their pins), sheet, position, places and what to do. More than one
+        place gets a run each up to 8 places, above that they are listed together. It changes no status.
+        kicad_11_reading_not_checked says what could not be read or compared (kicad-cli 10 is needed). Power symbols
         (library symbol flagged power, whatever the library's name) are never in missing_from_netlist.
         Every entry's sheet is "" for the root sheet and the path of its sheet file relative to the root's folder, with
         forward slashes ("a/power.kicad_sch"), so two sheet files with one base name in different folders stay apart. A
