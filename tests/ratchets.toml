@@ -162,6 +162,14 @@ kicad_file = false
 note = "Issue 635: writes each routing view PNG, drawn in memory with Pillow, into the caller's output directory; not a KiCad file."
 
 [[raw_write]]
+file = "board_routing_view.py"
+function = "planned_picture"
+kind = "write_bytes"
+code = '''target.write_bytes(data)'''
+kicad_file = false
+note = "Issue 925: writes the PNG of an add_traces dry run, drawn in memory with Pillow, into the caller's output directory or the temporary folder; not a KiCad file."
+
+[[raw_write]]
 file = "_resistance_worker.py"
 function = "main"
 kind = "open"
