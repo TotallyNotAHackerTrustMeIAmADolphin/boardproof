@@ -54,9 +54,10 @@ def _copper(root: Any) -> tuple[dict[tuple[str, str], list[tuple[str, str]]], di
 
 def changes(before: Any, after: Any, *, kinds: tuple[str, ...] | None = None, gone_is_change: bool = True) -> list[dict]:
     """``[{uuid, kind, old_net, new_net}]`` for the copper of ``before`` (of ``kinds``, or all) whose net ``after`` does not
-    keep. ``new_net`` None: the item is not in ``after``, which ``gone_is_change=False`` leaves to the caller. Items only
-    ``after`` has are the writer's own and are its to check. Items that share a uuid and differ in net are compared with
-    their places: a difference there is a change."""
+    keep. ``new_net`` None: ``after`` has one item fewer under this uuid and none with another net, which
+    ``gone_is_change=False`` leaves to the caller. Items only ``after`` has are the writer's own and are its to check.
+    Items that share a uuid and differ in net are told apart by their places; where those changed too, raises
+    :class:`NotCompared`."""
     (old, spelled), new = _copper(before), _copper(after)[0]
     found = []
     for key, items in sorted(old.items()):
@@ -64,17 +65,16 @@ def changes(before: Any, after: Any, *, kinds: tuple[str, ...] | None = None, go
         if kinds is not None and kind not in kinds:
             continue
         now = new.get(key, [])
-        mixed = len({net for net, _where in items}) > 1
-        lost = Counter(items) - Counter(now) if mixed else Counter(net for net, _w in items) - Counter(net for net, _w in now)
-        if not lost:
+        mixed = len({net for net, _where in items}) > 1  # then only its place says which item is which
+        was, is_ = (Counter(e if mixed else (e[0], "") for e in side) for side in (items, now))
+        lost, came = was - is_, is_ - was
+        if not lost or (not came and not gone_is_change):
             continue
-        came = Counter(net for net, _w in now) - Counter(net for net, _w in items)
-        for entry, count in sorted(lost.items()):
-            net = entry[0] if mixed else entry
-            other = sorted(came) or sorted({n for n, _w in now} - {net})
-            if not now and not gone_is_change:
-                continue
-            found += [{"uuid": uuid, "kind": kind, "old_net": net, "new_net": other[0] if other else None}] * count
+        if mixed and {w for _n, w in came} - {w for _n, w in lost}:
+            raise NotCompared(f"items share the uuid {uuid} and differ in net, and their places changed")
+        for (net, where), count in sorted(lost.items()):
+            there = sorted(n for n, w in came if w == where) or sorted(n for n, _w in came)
+            found += [{"uuid": uuid, "kind": kind, "old_net": net, "new_net": there[0] if there else None}] * count
     return found
 
 

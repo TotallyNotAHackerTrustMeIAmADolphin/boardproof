@@ -94,10 +94,10 @@ def _renet(path: Path) -> None:
     write_layer.save(root, path)
 
 
-@pytest.mark.parametrize("step", ["write", "verify"])
-def test_any_save_by_kicad_inside_a_revision_is_compared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+@pytest.mark.parametrize("step, save", [("write", kicad_cli.upgrade_board), ("verify", kicad_cli.upgrade_board), ("write", kicad_cli.resave)])
+def test_any_save_by_kicad_inside_a_revision_is_compared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, save) -> None:
     monkeypatch.setattr(kicad_cli, "_run", lambda args, timeout=None: (_renet(Path(args[-1])), type("P", (), {"returncode": 0}))[1])
-    result = _build(tmp_path, **{step: kicad_cli.upgrade_board})
+    result = _build(tmp_path, **{step: save})
     assert result["code"] == "net_changed_by_save" and not (tmp_path / "out").exists(), result
 
 
@@ -109,6 +109,41 @@ def test_a_comparison_that_cannot_run_refuses(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(kept_nets, "between", lambda a, b: (_ for _ in ()).throw(kept_nets.NotCompared("no")))
     result = _build(tmp_path, write=lambda p: kicad_cli._saving(p))
     assert (result["status"], result["code"]) == ("incomplete", "nets_not_compared") and not (tmp_path / "out").exists(), result
+
+
+def test_a_source_that_changes_while_the_revision_is_built_refuses(tmp_path: Path) -> None:
+    source = tmp_path / "board" / "simple_led.kicad_pcb"
+
+    def write(path: Path) -> None:
+        kicad_cli._saving(path)
+        _renet(source)
+
+    result = _build(tmp_path, write=write)
+    assert result["code"] == "nets_not_compared" and "source board changed" in result["reason"], result
+
+
+@pytest.mark.parametrize("gone_is_change, found", [(False, []), (True, [("A", None)])])
+def test_a_removed_twin_of_a_shared_uuid_is_gone_and_not_a_changed_net(gone_is_change: bool, found: list) -> None:
+    changed = kept_nets.changes(_tree(_seg("d", "A"), _seg("d", "A")), _tree(_seg("d", "A")), gone_is_change=gone_is_change)
+    assert [(c["old_net"], c["new_net"]) for c in changed] == found
+
+
+def test_shared_uuid_items_of_two_nets_that_moved_are_not_compared() -> None:
+    with pytest.raises(kept_nets.NotCompared):
+        kept_nets.changes(_tree(_seg("d", "A"), _seg("d", "B", 5)), _tree(_seg("d", "A", 9), _seg("d", "B", 5)))
+
+
+def test_what_is_said_where_no_pad_is_named() -> None:
+    zone = ('(zone (net "B") (layer "F.Cu") (uuid "z") (filled_polygon (layer "F.Cu") '
+            '(pts (xy -1 -1) (xy 3 -1) (xy 3 1) (xy -1 1))))')
+    board_ = parse_string(f'(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) {_seg("a", "B")} {zone})')
+    found = [{"uuid": "a", "kind": "segment", "old_net": "A", "new_net": "B"},
+             {"uuid": "g", "kind": "gr_line", "old_net": "", "new_net": "B"}]
+    kept_nets.add_pads(board_, found)
+    assert [c["pad_note"] for c in found] == ["no pad: it lies in the stored fill of net 'B'",
+                                              "not determined: the outline of a copper graphic is not read"]
+    assert "segment a: A -> B (no pad: it lies" in kept_nets.said(found)
+    assert "copper graphic gr_line g: no net -> B" in kept_nets.said(found)
 
 
 # --- the list of places that let KiCad save a board -------------------------------------------------
@@ -154,22 +189,33 @@ SAVES = {
 }
 
 
-def _sites() -> set[tuple[str, str]]:
-    """``(file, outermost function)`` of every mention of a function that saves a board, its own definition left out."""
-    root = Path(kept_nets.__file__).parent
+def _mentions(tree: ast.Module) -> set[tuple[str, str]]:
+    """``(saver, outermost function)`` of every use of a saver in ``tree``, an import under another name included."""
     found = set()
-    for path in root.rglob("*.py"):
-        for top in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(top, (ast.Module, ast.ClassDef)):
-                for node in top.body:
-                    if isinstance(node, ast.ClassDef):
-                        continue
-                    name = getattr(node, "name", "<module>")
-                    for inner in ast.walk(node):
-                        used = inner.attr if isinstance(inner, ast.Attribute) else inner.id if isinstance(inner, ast.Name) else None
-                        if used in _SAVERS and used != name:
-                            found.add((path.relative_to(root).as_posix(), name))
+    for top in ast.walk(tree):
+        if isinstance(top, (ast.Module, ast.ClassDef)):
+            for node in top.body:
+                if isinstance(node, ast.ClassDef):
+                    continue
+                name = getattr(node, "name", "<module>")
+                for inner in ast.walk(node):
+                    used = (inner.attr if isinstance(inner, ast.Attribute) else inner.id if isinstance(inner, ast.Name)
+                            else inner.name if isinstance(inner, ast.alias) and inner.asname else None)
+                    if used in _SAVERS and used != name:
+                        found.add((used, name))
     return found
+
+
+def _sites() -> set[tuple[str, str]]:
+    """``(file, outermost function)`` of every use of a function that saves a board, its own definition left out."""
+    root = Path(kept_nets.__file__).parent
+    return {(path.relative_to(root).as_posix(), name) for path in root.rglob("*.py")
+            for _saver, name in _mentions(ast.parse(path.read_text(encoding="utf-8")))}
+
+
+def test_a_saver_imported_under_another_name_is_seen() -> None:
+    source = "from boardproof.kicad_cli import resave as _r\ndef f(p):\n    from x import SaveBoard as s\n    s(p)"
+    assert _mentions(ast.parse(source)) == {("resave", "<module>"), ("SaveBoard", "f")}
 
 
 def test_every_place_that_lets_kicad_save_a_board_is_listed() -> None:
