@@ -22,7 +22,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from boardproof import copper_path_check as cp
 from boardproof import edge_loops
@@ -36,6 +36,8 @@ DEFAULT_MIN_AREA_MM2 = 1.0
 DEFAULT_MARGIN_MM = 0.25
 DEFAULT_VIA_SIZE_MM = 0.6  # the size and drill of pour_step's anchor via
 DEFAULT_VIA_DRILL_MM = 0.3
+VIA_SIZE_RANGE_MM = (0.1, 10.0)
+VIA_DRILL_RANGE_MM = (0.05, 10.0)
 MAX_CELLS = 4_000_000  # grid cells of one layer over the selected zones' bounding box
 DEFAULT_ZONE_CLEARANCE_MM = 0.5  # a zone without (connect_pads (clearance ..)): the net class value is not read here
 
@@ -311,14 +313,18 @@ def find_cut_off_zone_areas(
     margin_mm: float = DEFAULT_MARGIN_MM,
     via_size_mm: float = DEFAULT_VIA_SIZE_MM,
     via_drill_mm: float = DEFAULT_VIA_DRILL_MM,
+    size_of: Callable[[str], tuple[float, float] | str] | None = None,
 ) -> dict:
-    """Read-only: the cut-off areas of the zones of ``nets`` (None: every zone net), each with a proposed stitching via."""
+    """Read-only: the cut-off areas of the zones of ``nets`` (None: every zone net), each with a proposed stitching via.
+
+    ``size_of`` gives the via of a net instead of ``via_size_mm`` and ``via_drill_mm``: ``(size, drill)``, or why no via of any
+    size may be placed, which is then the reason of every area of that net."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
     for name, value, low, high in (("min_area_mm2", min_area_mm2, 0.01, 1e6), ("grid_mm", grid_mm, MIN_GRID_MM, MAX_GRID_MM),
-                                   ("margin_mm", margin_mm, 0.0, 5.0), ("via_size_mm", via_size_mm, 0.1, 10.0),
-                                   ("via_drill_mm", via_drill_mm, 0.05, 10.0)):
+                                   ("margin_mm", margin_mm, 0.0, 5.0), ("via_size_mm", via_size_mm, *VIA_SIZE_RANGE_MM),
+                                   ("via_drill_mm", via_drill_mm, *VIA_DRILL_RANGE_MM)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
             return _error(f"{name} must be a finite number in [{low}, {high}]")
     if via_drill_mm >= via_size_mm:
@@ -346,14 +352,24 @@ def find_cut_off_zone_areas(
     unknown = [n for n in wanted if n not in zone_nets]
     rows: list[dict] = []
     regions: list[dict] = []
+    sizes: dict[str, tuple[float, float] | str] = {}
     for net in [n for n in wanted if n in zone_nets]:
-        net_rows, net_regions = _scan_net(scene, net, grid_mm, margin_mm, min_area_mm2, via_size_mm)
+        sizes[net] = size_of(net) if size_of else (via_size_mm, via_drill_mm)
+        scan_size = via_size_mm if isinstance(sizes[net], str) else sizes[net][0]
+        net_rows, net_regions = _scan_net(scene, net, grid_mm, margin_mm, min_area_mm2, scan_size)
         rows += net_rows
         regions += net_regions
     regions.sort(key=lambda r: -r["area_mm2"])  # largest first; the sort is stable, so equal areas keep file order
     for r in regions:
-        r["proposed_via"] = _via(r, via_size_mm, via_drill_mm, board)
-    _drop_crowded(regions, via_size_mm, margin_mm)
+        size = sizes[r["net"]]
+        if isinstance(size, str):
+            r.pop("_via")
+            r["proposed_via"], r["reason"] = None, size
+            continue
+        r["proposed_via"] = _via(r, *size, board)
+        if size_of and not r["proposed_via"]:
+            r["reason"] = f"{r['reason']} (via {size[0]}/{size[1]} mm)"
+    _drop_crowded(regions, margin_mm)
     gaps: list[str] = []
     if scene.reasons:
         gaps.append("unreadable_items")
@@ -514,12 +530,12 @@ def _via(region: dict, size: float, drill: float, board: list[str]) -> dict | No
             "net": region["net"], "connects_to_layer": best["to_layer"]}
 
 
-def _drop_crowded(regions: list[dict], size: float, margin: float) -> None:
+def _drop_crowded(regions: list[dict], margin: float) -> None:
     """Two proposed vias closer than their diameters plus the margin: the later one is dropped with its reason."""
     kept: list[dict] = []
     for r in regions:
         v = r["proposed_via"]
-        if v and any(math.hypot(v["x"] - k["x"], v["y"] - k["y"]) < size + margin for k in kept):
+        if v and any(math.hypot(v["x"] - k["x"], v["y"] - k["y"]) < max(v["size"], k["size"]) + margin for k in kept):
             r["proposed_via"], r["reason"] = None, CROWDED
         elif v:
             kept.append(v)

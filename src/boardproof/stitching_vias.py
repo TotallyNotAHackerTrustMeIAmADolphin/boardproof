@@ -1,7 +1,8 @@
 """Place the stitching vias that ``find_cut_off_zone_areas`` proposes, then refill (propose/confirm; GitHub issue 296).
 
 Part 2 of issue 294. Propose runs ``zone_islands.find_cut_off_zone_areas`` and lists every area with a proposed via
-(one call covers the board; ``nets`` filters); it writes nothing. Confirm copies the project into a new revision and:
+(one call covers the board; ``nets`` filters); it writes nothing. The via of a net keeps the board's minimums and custom
+rules (``_size_of``, ``SIZE_SENTENCE``; issue 911). Confirm copies the project into a new revision and:
 
 1. refills the unchanged copy with kicad-cli (the baseline) and records, from the refilled file and a kicad-cli DRC
    run, the fill area of every zone per layer, the error-level DRC findings and the unconnected items per net;
@@ -22,6 +23,7 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 
 from __future__ import annotations
 
+import math
 import tempfile
 import time
 import uuid
@@ -31,7 +33,7 @@ from typing import Any, NamedTuple
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, verify_board, write_layer, zone_islands
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, verify_board, write_layer, zone_islands
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.net_groups import pairs_per_net
@@ -81,6 +83,14 @@ def shared_uuid_trial(src: Path, write: Any, verify: Any) -> dict | None:
                       "place it anew)"}
 
 
+SIZE_SENTENCE = (
+    "The via of a net is 0.6 mm with a 0.3 mm drill, or, where the board's minimum via diameter, hole size or annular width or a "
+    "custom rule of its .kicad_dru asks otherwise, a size that keeps them all (a rule whose condition is not read is "
+    "kept both ways). Where they leave no size, the net's areas have no via and the reason names the limits (status incomplete "
+    "when that leaves nothing to propose); custom rules that are not read make it incomplete too."
+)
+
+
 CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and "
     "refuses (ok false, nothing written) unless: every new via reads back exactly as planned from "
@@ -88,6 +98,77 @@ CHECK_SENTENCE = (
     "error-level DRC finding (matched by type, description, item descriptions and item positions); and no unconnected "
     "item opened (" + net_groups.OPENED_CLAUSE + "). The joined copper is compared, not KiCad's ratsnest lines: their ends vary between runs."
 )
+
+
+_VIA_LIMITS = (("via_diameter", "min_via_diameter"), ("hole_size", "min_through_hole_diameter"), ("annular_width", "min_via_annular_width"))
+_LEAST_RING_MM = 0.001  # a via needs copper round its hole also where every minimum allows none
+_DIGITS = 6  # KiCad stores whole nanometres
+
+
+def _limit_of(kind: str, key: str, data: dict, rules: list[tuple[Any, bool | None]]) -> tuple[tuple[float, str], tuple[float, str]]:
+    """``((least, who asks), (most, who asks))`` of one size of a via: the board's minimum, then the custom rules in file order.
+    A rule replaces only the side it states (measured on kicad-cli 10.0.9, issue 911). Where ``holds`` is None the rule's
+    condition is not read, so the value has to keep the limits both with it and without it."""
+    cases = {((board_rules._constraint_before(data, key)[0] or 0.0, f"the board's {key}"), (math.inf, ""))}
+    for rule, holds in rules:
+        for c in rule.constraints:
+            if c.kind != kind or holds is False:
+                continue
+            who = f"custom rule {rule.name!r} ({kind})"
+            changed = {(low if c.min_mm is None else (c.min_mm, who), high if c.max_mm is None else (c.max_mm, who)) for low, high in cases}
+            cases = changed if holds else cases | changed
+    return max(low for low, _high in cases), min(high for _low, high in cases)
+
+
+def _fitting_size(limits: dict[str, tuple[tuple[float, str], tuple[float, str]]]) -> tuple[float, float] | str:
+    """``(diameter, drill)`` within every limit, the usual 0.6/0.3 mm where that is, or which limits leave none."""
+    (d_lo, d_lo_by), (d_hi, d_hi_by) = limits["via_diameter"]
+    (h_lo, h_lo_by), (h_hi, h_hi_by) = limits["hole_size"]
+    (r_lo, r_lo_by), (r_hi, r_hi_by) = limits["annular_width"]
+    r_lo = max(r_lo, _LEAST_RING_MM)
+
+    def clash(what: str, low: float, low_by: str, high: float, high_by: str) -> str | None:
+        if low <= high + 1e-9:
+            return None
+        return f"no via size is left: {low_by} asks for a {what} of at least {round(low, _DIGITS)} mm, {high_by} for at most {round(high, _DIGITS)} mm"
+
+    size_bounds = zone_islands.VIA_SIZE_RANGE_MM, zone_islands.VIA_DRILL_RANGE_MM
+    (size_min, size_max), (drill_min, drill_max) = size_bounds
+    h_lo, h_lo_by = max((h_lo, h_lo_by), (drill_min, "this tool's smallest drill"))
+    h_hi, h_hi_by = min((h_hi, h_hi_by), (drill_max, "this tool's largest drill"))
+    d_lo, d_lo_by = max((d_lo, d_lo_by), (size_min, "this tool's smallest via"))
+    d_hi, d_hi_by = min((d_hi, d_hi_by), (size_max, "this tool's largest via"))
+    ring_most = f"{d_lo_by} with {r_hi_by}"  # a large via and a narrow ring ask for a large drill
+    ring_least = f"{d_hi_by} with {r_lo_by}"  # and a small via with a wide ring for a small one
+    if why := (clash("via diameter", d_lo, d_lo_by, d_hi, d_hi_by) or clash("via hole", h_lo, h_lo_by, h_hi, h_hi_by)
+               or clash("annular width", r_lo, r_lo_by, r_hi, r_hi_by) or clash("via hole", d_lo - 2 * r_hi, ring_most, h_hi, h_hi_by)
+               or clash("via hole", h_lo, h_lo_by, d_hi - 2 * r_lo, ring_least)):
+        return why
+    drill = min(max(zone_islands.DEFAULT_VIA_DRILL_MM, h_lo, d_lo - 2 * r_hi), h_hi, d_hi - 2 * r_lo)
+    ring = min(max(r_lo, board_rules.KICAD_RULE_DEFAULTS["min_via_annular_width"]), r_hi)
+    size = min(max(zone_islands.DEFAULT_VIA_SIZE_MM, d_lo, drill + 2 * ring), d_hi, drill + 2 * r_hi)
+    return round(size, _DIGITS), round(drill, _DIGITS)
+
+
+def _size_of(src: Path) -> Any:
+    """``net -> (diameter, drill)`` of a through via that keeps the board's minimums and custom rules, or why there is none.
+    Raises where the project or the custom rules are not read."""
+    from boardproof import via_grid  # here: via_grid imports this module
+
+    unread: list[str] = []
+    board = changed_copper.PairClearances(src, unread)
+    if unread:
+        raise checkpoint.Failed("incomplete", "; ".join(unread))
+    rules = [r for r in board.rules if r.severity not in ("ignore", "warning")]  # an exclusion is an error for kicad-cli
+
+    def size_of(net: str) -> tuple[float, float] | str:
+        ctx = board.ctx(net)[0]
+        if ctx is None:
+            return "; ".join(unread)
+        held = [(r, via_grid._holds(r, ctx)) for r in rules]
+        return _fitting_size({kind: _limit_of(kind, key, board.data, held) for kind, key in _VIA_LIMITS})
+
+    return size_of
 
 
 def _vias(report: dict) -> list[dict]:
@@ -113,13 +194,27 @@ def propose_stitching_vias(
     problem = checkpoint.output_dir_problem(src, out_dir, what="the stitching")
     if problem:
         return {"status": "error", "reason": problem}
-    found = zone_islands.find_cut_off_zone_areas(src, nets, min_area_mm2)
+    try:
+        size_of = _size_of(src)
+    except Exception as exc:  # noqa: BLE001 - what the board asks of a via is not known
+        return {"status": "incomplete", "revision_token": None, "reason": f"the size a via needs on this board is not known: {exc}"}
+    no_size: list[str] = []
+
+    def noted(net: str) -> tuple[float, float] | str:
+        size = size_of(net)
+        if isinstance(size, str):
+            no_size.append(size)
+        return size
+
+    found = zone_islands.find_cut_off_zone_areas(src, nets, min_area_mm2, size_of=noted)
     if found["status"] == "error":
         return found
     vias = _vias(found)
     base = {"vias": vias, "areas_without_via": [r for r in found["areas"] if not r["proposed_via"]],
             "coverage": found["summary"], "not_checked": found["not_checked"]}
     if not vias:
+        if why := [r["reason"] for r in base["areas_without_via"] if r["reason"] in no_size]:
+            return {"status": "incomplete", "revision_token": None, "reason": "; ".join(dict.fromkeys(why)), **base}
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"no cut-off area with a via point (find status {found['status']})", **base}
     if refused := shared_uuid_trial(src, lambda tmp: _write(src, {"vias": vias}, tmp, None, None), _verify):
         return {**refused, **base}
