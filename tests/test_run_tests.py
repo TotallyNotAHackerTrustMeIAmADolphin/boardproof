@@ -605,6 +605,12 @@ def test_every_quick_guard_check_exists():
     assert not gone
 
 
+def test_the_checks_of_run_46_are_quick_guard_checks():
+    """Issue 936: a ticket sees an unlisted saving place or a read-only tool without its row before it lands."""
+    assert {"tests/test_kept_nets.py::test_every_place_that_lets_kicad_save_a_board_is_listed",
+            "tests/test_read_only_answers.py"} <= set(run_tests.GUARDS)
+
+
 def test_fallback_keeps_node_id_guard_entries(tmp_path, monkeypatch):
     """Issue 631 review B1: FALLBACK must keep ::func entries in GUARDS instead of dropping them via files & new.names."""
     apply_hermetic_env(monkeypatch, identity=True)

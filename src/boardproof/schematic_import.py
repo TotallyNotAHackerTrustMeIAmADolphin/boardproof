@@ -2542,7 +2542,7 @@ def propose_schematic_import(
         sheets = whole_sheets.read_project(walk_sheet_tree(sch)).tree
         for sheet in sheets.files:  # issue 928: recorded before the plan reads it
             checkpoint.mark_file(sheet)
-        # the plan reads this walk's parse: each sheet is parsed once per call
+        # the plan's sheet memo starts with this walk's parse
         plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter, parsed=sheets.parsed, **swap)
     except _Blocked as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
