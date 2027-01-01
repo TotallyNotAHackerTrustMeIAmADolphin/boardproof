@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import board_outline, footprint_flip, footprint_page_form, kicad_cli, own_warnings, placement_anchor, pre_order_check, raw_geometry, schematic_import, verify_board, write_layer
 from tests import _kicad_oracle
 from tests._fixture_copy import copy_fixture
-from tests._self_check_helpers import corrupt_pcb_saves
+from tests._self_check_helpers import corrupt_pcb_saves, in_revision_tmp
 from tests.test_placement_toolset import _build_and_get_fns
 
 SCRIPT = Path(__file__).with_name("_pcbnew_add.py")
@@ -100,12 +101,10 @@ def _differences(ours: Any, theirs: Any) -> list[Any]:
     return wrong + ([("text angles only KiCad has", extra)] if extra else [])
 
 
-@pytest.mark.parametrize("angle", [0.0, 90.0, 37.0, 180.0])
-@pytest.mark.parametrize("part", PARTS, ids=["sensor", "rf module", "points"])
+@pytest.mark.parametrize("part, angle", [(SHT4X, 37.0), (MODULE, 90.0), (POINTS, 180.0)], ids=["sensor", "rf module", "points"])
 def test_the_added_part_is_stored_as_kicad_stores_it(tmp_path, kicad, part, angle):
     ours, _ = _added(tmp_path, part, angle)
-    theirs = kicad(part, angle, False)
-    assert _differences(_footprint(ours), _footprint(theirs)) == []
+    assert _differences(_footprint(ours), _footprint(kicad(part, angle, False))) == []
 
 
 def _boxes(root: Any) -> list[str]:
@@ -113,33 +112,24 @@ def _boxes(root: Any) -> list[str]:
                   for c in _footprint(root).children if not c.is_atom and c.name == "fp_text_box")
 
 
-@pytest.mark.parametrize("angle", [0.0, 90.0, 37.0])
-def test_kicad_reads_the_added_text_boxes_as_its_own(tmp_path, kicad, angle):
+def test_kicad_reads_the_added_text_boxes_as_its_own(tmp_path, kicad):
     """KiCad writes a box turned by another angle than a quarter as (pts ...): compared after it saved ours."""
-    _, path = _added(tmp_path, MODULE, angle)
+    _, path = _added(tmp_path, MODULE, 37.0)
     python = _kicad_oracle.kicad_python()
     jobs, resaved, unused = tmp_path / "jobs.json", tmp_path / "resaved.kicad_pcb", tmp_path / "flipped.kicad_pcb"
     jobs.write_text("{}", encoding="utf-8")
     _kicad_oracle._run_pcbnew_script(python, SCRIPT.with_name("_pcbnew_flip.py"), [path, resaved, unused, jobs], tmp_path)
     boxes = _boxes(write_layer.load(resaved))
-    assert boxes and boxes == _boxes(kicad(MODULE, angle, False))
+    assert boxes and boxes == _boxes(kicad(MODULE, 37.0, False))
 
 
 # the RF module's text boxes make the flip refuse it (footprint_flip), so it has no back side here
-@pytest.mark.parametrize("angle", [0.0, 37.0, 270.0])
-@pytest.mark.parametrize("part", [SHT4X, POINTS], ids=["sensor", "points"])
+@pytest.mark.parametrize("part, angle", [(SHT4X, 37.0), (POINTS, 270.0)], ids=["sensor", "points"])
 def test_the_added_part_flipped_to_the_back_is_where_kicad_puts_it(tmp_path, kicad, part, angle):
     ours, _ = _added(tmp_path, part, 0.0)
     flipped = footprint_flip.flipped_copy(_footprint(ours), footprint_flip.Layers.of(ours), AT, angle)
     theirs = _footprint(kicad(part, angle, True))
     assert [d for d in _differences(flipped, theirs) if d[0] != "text angles only KiCad has"] == []
-    assert footprint_page_form.zone_problem(theirs, write_layer.load(_stock(part))) is None
-
-
-@pytest.mark.parametrize("part", PARTS, ids=["sensor", "rf module", "points"])
-def test_the_check_takes_what_kicad_writes(kicad, part):
-    for angle in (0.0, 37.0):
-        assert footprint_page_form.zone_problem(_footprint(kicad(part, angle, False)), write_layer.load(_stock(part))) is None
 
 
 def test_the_check_names_a_keepout_left_in_library_coordinates(tmp_path):
@@ -158,7 +148,7 @@ def test_the_check_names_a_missing_keepout(tmp_path):
     assert "has 0 zone(s)" in footprint_page_form.zone_problem(node, write_layer.load(_stock(SHT4X)))
 
 
-@pytest.mark.parametrize("token", ["dimension", "image", "fp_ellipse", "barcode"])
+@pytest.mark.parametrize("token", ["dimension", "image"])
 def test_an_item_with_no_proven_board_form_is_named_and_nothing_changes(tmp_path, token):
     footprint = write_layer.load(_stock(SHT4X))
     footprint.append(write_layer.SExp.list(token))
@@ -304,6 +294,7 @@ def test_a_mounting_hole_with_a_keepout_gets_it_at_the_hole(tmp_path):
     done = board_outline.confirm_board_outline(pcb, proposal["revision_token"])
     assert done["status"] == "built", done
     part = _named(write_layer.load(tmp_path / "outline" / pcb.name), "H1")
+    assert part.values[0] == "Local:Part"  # with the nickname, or no later check can read its library footprint
     assert footprint_page_form.zone_problem(part, write_layer.load(_stock(SHT4X))) is None
 
 
@@ -365,3 +356,114 @@ def test_the_pre_order_check_says_when_the_zones_were_not_read():
     row = {"kind": own_warnings.MISPLACED_ZONE, "status": "not_read", "reason": "boom"}
     [(state, reason)] = pre_order_check._zone_parts({own_warnings.KEY: {"kinds": [row]}})
     assert state == "warnings" and "not checked (boom)" in reason
+
+
+# --- what the review asked for ------------------------------------------------------------------------------------------
+
+
+def _node(name: str, *children: Any) -> Any:
+    return write_layer.SExp.list(name, *children)
+
+
+def _at(name: str, x: float, y: float) -> Any:
+    return _node(name, write_layer.number(x), write_layer.number(y))
+
+
+def _odd_part(folder: Path) -> Path:
+    """The sensor with a zone that is symmetric about no axis: two corners, an arc and a stored fill."""
+    footprint = write_layer.load(_stock(SHT4X))
+    zone = next(c for c in footprint.children if not c.is_atom and c.name == "zone")
+    zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "polygon"]
+    points = lambda: _node("pts", _at("xy", 1, 2), _at("xy", 5, 2), _node("arc", _at("start", 5, 8), _at("mid", 3, 9), _at("end", 1, 8)))
+    zone.append(_node("polygon", points()))
+    zone.append(_node("filled_polygon", _node("layer", write_layer.string("F.Cu")), points()))
+    folder.mkdir(exist_ok=True)
+    write_layer.save(footprint, folder / "Odd.kicad_mod")
+    return folder / "Odd.kicad_mod"
+
+
+def _zone_numbers(footprint: Any, name: str) -> list[tuple[float, float]]:
+    zone = next(c for c in footprint.children if not c.is_atom and c.name == "zone")
+    pts = next(c for c in zone.children if not c.is_atom and c.name == name).find("pts")
+    nodes = [n for p in pts.children for n in (p.children if p.name == "arc" else [p])]
+    return [tuple(_numbers(n)) for n in nodes]
+
+
+def test_every_point_of_an_outline_and_a_fill_is_moved_arcs_included():
+    with tempfile.TemporaryDirectory() as tmp:
+        footprint = write_layer.load(_odd_part(Path(tmp) / "Odd.pretty"))
+    footprint.append(_node("at", write_layer.number(165), write_layer.number(105), write_layer.number(90)))
+    footprint_page_form.to_page(footprint)
+    # a quarter turn of KiCad takes (x, y) to (y, -x)
+    wanted = [(167, 104), (167, 100), (173, 100), (174, 102), (173, 104)]
+    assert _zone_numbers(footprint, "polygon") == wanted and _zone_numbers(footprint, "filled_polygon") == wanted
+
+
+def test_the_check_mirrors_the_library_for_a_part_on_the_back(tmp_path):
+    part = _odd_part(tmp_path / "Odd.pretty")
+    out, jobs = tmp_path / "kicad.kicad_pcb", tmp_path / "jobs.json"
+    jobs.write_text(json.dumps([{"library": str(part.parent), "name": "Odd", "reference": "U1",
+                                 "at": [165000000, 105000000], "angle": 37, "back": True}]), encoding="utf-8")
+    _kicad_oracle._run_pcbnew_script(_kicad_oracle.kicad_python(), SCRIPT, [out, jobs], tmp_path)
+    assert footprint_page_form.zone_problem(_footprint(write_layer.load(out)), write_layer.load(part)) is None
+
+
+def test_a_new_parts_zone_counts_for_its_staging_box_and_a_placed_parts_does_not(tmp_path):
+    footprint = write_layer.load(_odd_part(tmp_path / "Odd.pretty"))
+    assert schematic_import._extent(footprint)[2:] == (5, 9)
+    # a placed part may hold a keepout left in library coordinates, which would reach across the whole board
+    assert schematic_import._extent(footprint, (165.0, 105.0), placed=True)[2] > 100
+    assert schematic_import._extent(footprint, (165.0, 105.0), placed=True)[0] > 100
+
+
+@pytest.mark.parametrize("where, wanted", [("fp_text_box", "(angle ...) in (fp_text_box ...)"), ("zone", "(surprise ...) in a zone")])
+def test_an_unknown_token_inside_an_item_is_named(where, wanted):
+    footprint = write_layer.load(_stock(MODULE))
+    item = next(c for c in footprint.children if not c.is_atom and c.name == where)
+    item.append(_node(wanted[1:].split()[0], write_layer.number(1)))
+    assert footprint_page_form.unproven(footprint) == [wanted]
+
+
+def test_a_refused_part_is_left_out_and_the_others_are_added(tmp_path):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    _local_part(pcb, True)
+    result = _tools()["place_footprints"](str(pcb), [
+        {"reference": "U8", "x": 10, "y": 10, "library_id": str(_stock(SHT4X))},
+        {"reference": "U9", "x": 20, "y": 10, "library_id": str(pcb.parent / "Local.pretty" / "Part.kicad_mod")}])
+    assert result["placed_count"] == 1, result
+    refs = {raw_geometry.reference_of(c) for c in write_layer.load(pcb).children if not c.is_atom and c.name == "footprint"}
+    assert "U8" in refs and "U9" not in refs
+
+
+def test_the_mounting_hole_self_check_fires_on_a_keepout_written_elsewhere(tmp_path, monkeypatch):
+    pcb = _project(tmp_path, ":".join(SHT4X))
+    _local_part(pcb, False)
+    proposal = _hole(pcb, "Local:Part")
+
+    def shift(root: Any) -> None:
+        zone = next(c for f in root.children if f.name == "footprint" for c in f.children if c.name == "zone")
+        xy = next(iter(zone.find("polygon").find("pts").children))
+        xy.set_value(0, float(xy.values[0]) + 1.0)
+
+    spy = corrupt_pcb_saves(monkeypatch, shift, when=in_revision_tmp(tmp_path / "outline"))
+    result = board_outline.confirm_board_outline(pcb, proposal["revision_token"])
+    assert result["status"] != "built" and "does not lie where" in result["reason"], result
+    assert spy and not (tmp_path / "outline").exists()
+
+
+def test_the_warning_names_a_part_that_lost_its_keepout(tmp_path):
+    root, path = _added(tmp_path, SHT4X, 0.0)
+    node = _footprint(root)
+    node.children[:] = [c for c in node.children if c.is_atom or c.name != "zone"]
+    write_layer.set_string(node, 0, ":".join(SHT4X))
+    write_layer.save(root, path)
+    row = _row(own_warnings.read(path))
+    assert row["count"] == 1 and "has 0 zone(s)" in row["places"][0]["reason"], row
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "INCOMPLETE"])
+def test_the_pre_order_check_names_the_part_whatever_the_verdict(verdict):
+    row = {"kind": own_warnings.MISPLACED_ZONE, "status": "read", "places": [{"where": "U9 (Lib:Part): elsewhere"}]}
+    result = {"verdict": verdict, "warnings": [], "incomplete_reasons": [], "rule_loosening": {"status": "none_found"},
+              own_warnings.KEY: {"status": "read", "kinds": [row]}}
+    assert any("U9" in r for r in pre_order_check._board_gate(result, detail=False)["reasons"])

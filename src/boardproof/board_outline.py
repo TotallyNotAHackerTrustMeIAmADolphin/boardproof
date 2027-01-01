@@ -1000,6 +1000,8 @@ def _write(src: Path, tmp: Path, plan: dict) -> dict:
         at.set_value(0, hole["at"][0])
         at.set_value(1, hole["at"][1])
         footprint_page_form.to_page(footprints[-1])  # zones and points to page coordinates (issue 939)
+        if ":" in hole["footprint"] and not hole["footprint"].endswith(".kicad_mod"):
+            footprints[-1].set_value(0, hole["footprint"])  # Nickname:Name, so that its library footprint can be found again
         hole_footprints.append(footprints[-1])
 
     for node in [c for c in root.children if c.name in _EDGE_KINDS and _layer(c) == _EDGE_LAYER]:

@@ -1,5 +1,5 @@
 """Run by KiCad's bundled Python, never by the test interpreter: put library footprints on a new board as KiCad itself
-does, the oracle of ``tests/test_added_footprint.py`` (GitHub issue 939).
+does, the oracle of ``tests/test_footprint_page_form.py`` (GitHub issue 939).
 
 Usage: ``python3 -I _pcbnew_add.py <out.kicad_pcb> <jobs.json>``. ``jobs.json`` is a list of
 ``{"library": "<.pretty folder>", "name": str, "reference": str, "at": [x_nm, y_nm], "angle": degrees, "back": bool}``.

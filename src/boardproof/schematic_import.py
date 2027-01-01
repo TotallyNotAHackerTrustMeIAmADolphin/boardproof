@@ -652,9 +652,10 @@ def _extent(fp: Any, at: tuple[float, float] = (0.0, 0.0), angle: float = 0.0, *
         boxes = []  # the courtyard is what KiCad checks for overlap; the confirm's DRC judges the pads
     for x0, y0, x1, y1 in boxes:
         points += [raw_geometry.place(at, angle, p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-    if points:  # a keepout of the part reaches as far as its outline does (issue 939); a placed one is on the page already
-        outlines = footprint_page_form.zone_points(fp)
-        points += outlines if placed else [raw_geometry.place(at, angle, p) for p in outlines]
+    # A new part's keepout reaches as far as its outline does (issue 939). Not that of a placed one: one that an earlier
+    # import left in library coordinates would stretch the part's box across the board.
+    if points and not placed:
+        points += [raw_geometry.place(at, angle, p) for p in footprint_page_form.zone_points(fp)]
     if not points:
         return None
     xs, ys = [p[0] for p in points], [p[1] for p in points]
