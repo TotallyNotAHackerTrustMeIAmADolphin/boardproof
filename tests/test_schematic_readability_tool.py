@@ -180,3 +180,12 @@ def test_two_wired_pins_of_one_part_are_no_connection_between_parts() -> None:
     own = _pairs(5, wired=5)
     own.owners = [owner // 2 for owner in own.owners]
     assert sr._label_wiring(own)[1]["connected_pins"] == 0
+
+
+def test_the_answer_claims_only_what_it_compared() -> None:
+    out = sr.check_schematic_readability(str(RUNG1))
+    assert set(out["compared"]) == {*sr.RULES, *sr.WARNING_RULES} - {"symbol_overlap", "text_overlap"} | {
+        "symbol_symbol", "text_text", "text_symbol", "text_wire", "label_over_own_symbol", "text_over_pin_text",
+        "text_over_own_graphics"}
+    assert out["compared"]["symbol_symbol"] == sheet_overlaps.COMPARED["symbol_symbol"]
+    assert out["not_checked"].startswith("Only what compared says was checked")

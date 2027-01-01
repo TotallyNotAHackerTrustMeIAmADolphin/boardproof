@@ -6142,9 +6142,10 @@ def build(mcp: MCPServer) -> list[str]:
         connected pins are joined by a label and no wire, many to a near pin: draw the wires).
 
         status incomplete and passed false when something should have been judged and could not (not_measured: a missing or
-        unreadable sheet, a text variable, a text box, table or image, an unknown item). not_checked and not_compared name
-        what no rule looks at: a passed answer is not a good drawing, so also open a render (render_region). Says nothing about ERC, the netlist
-        or a board (only verify_board gives a verdict on a board). Writes nothing.
+        unreadable sheet, a text variable, a text box, table or image, an unknown item). compared says what each rule looked
+        at; anything else was not checked (for example a power symbol drawn across a part), so a passed answer is not a good
+        drawing: also open a render (render_region). Says nothing about ERC, the netlist or a board (only verify_board gives a
+        verdict on a board). Writes nothing.
         Refusals: file_not_found, root_not_found, parent_not_in_tree, sheet_tree_incomplete.
         """
         from boardproof import schematic_readability

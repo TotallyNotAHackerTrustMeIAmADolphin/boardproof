@@ -76,12 +76,25 @@ LABEL_NEAR_MM = 50.8
 LABEL_MIN_PINS = 10
 LABEL_SHARE = 0.8
 LABEL_NEAR_SHARE = 0.4
-NOT_CHECKED = (
-    "a wire across a part or through a pin, and how pins are wired: find_overlaps lists them",
-    "what no rule compares: graphic lines and shapes, buses, no-connect markers, texts inside a library symbol, sheet pin names (not_compared counts what a sheet holds)",
-    "whether a block follows its data sheet, signal flow, supply on top and ground at the bottom: look at a render",
-    "text boxes are estimates: a near miss is not reported",
-)
+# the claim of an answer is positive (issue 923): what each rule compared, and nothing else was checked
+NOT_CHECKED = ("Only what compared says was checked; anything else was not. A part there is a symbol that is not a power symbol, or "
+               "a sheet symbol; a field is a visible property. Text boxes are estimates. A passed answer is not a good drawing: look at a render.")
+_OWN_COMPARED = {
+    "wire_not_orthogonal": "each wire: horizontal or vertical",
+    "wire_off_grid": "each wire end against the 1.27 mm grid",
+    "net_unlabelled_between_blocks": "a long wired net between two or more parts: it has a label or a power symbol",
+    "value_not_visible": "the Value of each part is shown",
+    "model_name_not_visible": "a simulation model name of a part is shown",
+    "label_only_wiring": "the pins of two parts on one sheet: joined by a wire or only by a label",
+}
+
+
+def _compared() -> dict[str, str]:
+    from boardproof import sheet_overlaps
+
+    return {**{kind: sheet_overlaps.COMPARED[kind] for kind in _KINDS_OF}, **_OWN_COMPARED}
+
+
 # drawn items with a text or a picture that no rule compares: a sheet that holds one is not measured whole
 _NOT_COMPARED_NODES = ("image", "text_box", "table", "rule_area", "netclass_flag", "directive_label")
 
@@ -1028,7 +1041,7 @@ def check_schematic_readability(sch_path: str, root_sch: str | None = None, deta
         "not_measured": gaps, **listed,
         **({"detail_note": f"findings is cut to the first {output_detail.FINDINGS_LIMIT}; pass detail=true for every one."}
            if listed["findings_truncated"] else {}),
-        "not_checked": list(NOT_CHECKED),
+        "compared": _compared(), "not_checked": NOT_CHECKED,
         "not_compared": [{"sheet": s.sheet, "item": k, "count": n} for s in report.sheets for k, n in sorted(s.not_compared.items())],
     }
 
@@ -1062,7 +1075,7 @@ def readability_note(sch_path: str | Path) -> dict[str, Any]:
 
 
 _NOTE = ("A warning on readability, not an electrical result: the drawing is not done until check_schematic_readability "
-         "(schematic toolset) has no findings.")
+         "(schematic toolset) has no findings. no_findings covers only what that tool lists under compared.")
 
 
 def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
