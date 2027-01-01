@@ -393,6 +393,7 @@ def test_a_masked_track_holds_its_pad_and_the_rest_is_imported(rev: Path, tmp_pa
     nets = _nets(tmp_path, rev)
     assert nets[("R1", "2")] == {"GND"} and nets[("R2", "2")] == {"/OTHER"}
     (held,) = result["pads_held"]
+    assert "a track with a solder mask opening, has no tool here: delete it in KiCad" in held["why"]  # window clear cannot take it
     assert ("aaaaaaaa-0928-4000-8000-000000000012", ["F.Cu", "F.Mask"], True) in [
         (i["uuid"], i["layers"], i["touches"]) for i in held["items"]]
 

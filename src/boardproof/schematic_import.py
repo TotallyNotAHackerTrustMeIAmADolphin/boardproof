@@ -215,7 +215,7 @@ SPLIT_SENTENCE = (
     "Only such a pad keeps its old net where a track, arc or via on another net than its new one touches it or is not proven "
     "clear of it, where its geometry is not read, or where something besides pads, tracks, vias and zones names the old net: "
     "pads_held lists it with why and the items; delete them (propose_track_window_clear, propose_via_edits, "
-    "confirm_track_edit) and propose again. Refused for a net with copper: a split in which no pad stays, a merge, a swap. "
+    "confirm_track_edit; an arc or a track with a solder mask opening in KiCad) and propose again. Refused for a net with copper: a split in which no pad stays, a merge, a swap. "
     "The import keeps the stored zone fill: where a pad changes its net and no copper moves with it, zones_to_refill lists "
     "every copper zone (propose_zone_refill, confirm_zone_refill). The confirm reads the schematic the proposal named and "
     "refuses a changed or missing one; replace_footprints needs the board's own."
@@ -1533,7 +1533,7 @@ def _lost_in_swap(ref: str, fp: Any, lib: Any) -> list[dict]:
 # Issue 928: the tools that remove copper, named by the refusals.
 _DELETE_COPPER = (
     "delete tracks with propose_track_window_clear and vias with propose_via_edits (action remove), each applied with "
-    "confirm_track_edit (routing toolset); an arc has no tool here: delete it in KiCad"
+    "confirm_track_edit (routing toolset); an arc, and a track with a solder mask opening, has no tool here: delete it in KiCad"
 )
 _DELETE_ZONE = "a zone has no delete tool here: delete it or change its net in KiCad"
 
