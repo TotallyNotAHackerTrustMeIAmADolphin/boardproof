@@ -43,7 +43,7 @@ _SUPPLIES = frozenset(("VCC", "VDD", "VBUS", "VBAT", "VIN"))  # a supply without
 _BIDIRECTIONAL = ({"A1", "A2"}, {"K1", "K2"})
 _TEXTS = {"K": ("cathode", True), "A": ("cathode", False), "+": ("plus", True), "-": ("plus", False)}  # what, and whether its side has it
 _DIODE_LIBRARY = re.compile(r"(^|[:_])(diode|led|d)([_-]|$)", re.IGNORECASE)
-_DIODE_REFERENCE = re.compile(r"^(D|CR|LED|LD)\d")
+_DIODE_REFERENCE = re.compile(r"^(D|CR|VD|ZD|LED|LD)\d")
 _CAPACITOR_LIBRARY = re.compile(r"(^|[:_])(cp|c_pol|c_tantal|elko)[_-]|tantal|c_elec", re.IGNORECASE)
 _LED = re.compile(r"(^|[:_ -])led|^ld\d", re.IGNORECASE)
 _VOLTS = re.compile(r"^([+-])?(\d+)(?:\.(\d+))?V(\d*)", re.IGNORECASE)
@@ -248,8 +248,7 @@ def _read_part(footprint: Any, table: dict[int, str], reference: str) -> tuple[_
     names = [name for _, name, _ in pads.values()]
     by_kind = _is_diode(reference, lib_id) or bool(_CAPACITOR_LIBRARY.search(lib_id))
     if len(pads) != 2:
-        spelled = {name.strip().lower() for name in names} & {"cathode", "anode"}
-        return None, (f"it has {len(pads)} pads, and only a part with two is judged" if by_kind or spelled else None)
+        return None, (f"it has {len(pads)} pads, and only a part with two is judged" if by_kind or any(_poles(names, False)) else None)
     if set(names) in _BIDIRECTIONAL:
         return None, None
     numbers = tuple(sorted(pads))

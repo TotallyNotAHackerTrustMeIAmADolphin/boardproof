@@ -64,7 +64,7 @@ def test_a_capacitor_with_its_plus_pad_on_the_lower_net_is_said(tmp_path: Path) 
     assert report["polarised"] == 5
 
 
-@pytest.mark.parametrize("other", ["VDDNEG", "VCC_NEG", "VCCN", "SIG_A", "VCC_3V3"])
+@pytest.mark.parametrize("other", ["VDDNEG", "VCC_NEG", "VCCN", "SIG_A", "VCC_3V3", "5V_NEG", "12VAC"])
 def test_a_name_that_does_not_give_the_order_gives_no_circuit_line(tmp_path: Path, other: str) -> None:
     report = check(tmp_path, part("C1", "GND", other, drawn=PLUS_AT_1, **CAP), part("C2", other, "GND", drawn=PLUS_AT_1, y=110, **CAP))
     assert not said(report, "circuit")
@@ -132,7 +132,8 @@ def test_a_mark_that_was_not_compared_is_not_passed(tmp_path: Path, node: str) -
 
 
 @pytest.mark.parametrize(("reference", "names"), [
-    ("CR1", ("Cathode", "Anode")), ("CR1", ("k", "a")), ("CR1", ("C", "A")), ("X1", ("CATHODE", "anode")),
+    ("CR1", ("Cathode", "Anode")), ("CR1", ("k", "a")), ("CR1", ("C", "A")), ("X1", ("CATHODE", "anode")), ("ZD1", ("C", "A")),
+    ("VD1", ("C", "A")),
 ])
 def test_pin_names_that_read_as_a_pole_make_the_part_counted(tmp_path: Path, reference: str, names: tuple[str, str]) -> None:
     report = check(tmp_path, part(reference, "GND", "+5V", names, BAR_AT_1, lib="Lib:SMA"))
@@ -160,7 +161,8 @@ def test_each_way_of_recognising_a_part_counts_it(tmp_path: Path, node: str) -> 
     assert check(tmp_path, node)["polarised"] == 1
 
 
-@pytest.mark.parametrize(("lib", "names"), [("Lib:SMA", ("Cathode", "Anode")), ("Lib:CP_Test", ("", ""))])
+@pytest.mark.parametrize(("lib", "names"), [("Lib:SMA", ("Cathode", "Anode")), ("Lib:CP_Test", ("", "")), ("Lib:SOT", ("K", "A")),
+                                           ("Lib:SOT", ("+", "-"))])
 def test_a_part_with_three_pads_is_counted_and_not_passed(tmp_path: Path, lib: str, names: tuple[str, str]) -> None:
     report = check(tmp_path, part("X1", "SIG", "GND", names, lib=lib, extra_pads=passive.pad("3", 2, 2, "GND")))
     assert report["polarised"] == 1 and "3 pads" in report["not_judged"][0]["why"]
@@ -181,6 +183,18 @@ def test_the_not_judged_parts_are_one_sentence_with_counts_and_five_names(tmp_pa
     parts = polarity_check.item(write_layer.load(passive.board(tmp_path, *nodes)))["parts"]
     assert len(parts) == 1
     assert "7 of 7" in parts[0][1] and "cathode: 7" in parts[0][1] and "D5" in parts[0][1] and "D6" not in parts[0][1]
+
+
+def test_two_footprints_of_one_reference_are_counted_apart(tmp_path: Path) -> None:
+    nodes = [part("D?", "SIG", "GND", drawn=BAR_AT_1, y=100 + 10 * i) for i in (0, 1)]
+    assert "2 of 2" in item_of(tmp_path, *nodes)[1]
+
+
+def test_a_check_that_raised_stands_against_no_order() -> None:
+    raised = owner_report.Said("the check raised", level="incomplete", kind=owner_report.RAISED)
+    assert owner_report.side("polarity", raised, "incomplete") == owner_report.UNKNOWN_SIDE
+    unmarked = owner_report.Said("not read", level="incomplete")
+    assert owner_report.side("polarity", unmarked, "incomplete") == owner_report.UNKNOWN_SIDE
 
 
 def test_a_back_side_footprint_is_read_on_its_own_layers(tmp_path: Path) -> None:
