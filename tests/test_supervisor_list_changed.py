@@ -1,8 +1,8 @@
 """Issue 944: after `load_toolset` or `unload_toolset` answers, the client has been told to list the tools again,
 on both protocol eras and whenever the source changed, on real server processes.
 
-A cloud client gave up on the modern protocol because the supervisor held its `server/discover` while it started a new
-worker, went on with the legacy `initialize` handshake, and was then never told of a loaded toolset.
+Reproduced with Claude Code: it gave up on the modern protocol because the supervisor held its `server/discover` while
+it started a new worker, went on with the legacy `initialize` handshake, and was then never told of a loaded toolset.
 """
 
 import pytest
@@ -46,11 +46,13 @@ def open_client(connect, src, modern, change_in_handshake, **variables):
     else:
         opening = client.start("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                               "clientInfo": {"name": "t", "version": "0"}})
+        client.answer_line(opening)  # the server has read its source by now
         if change_in_handshake:
             edit(src, OLD_TEXT, NEW_TEXT)
-        client.answer_line(opening)
         client.send("notifications/initialized")
     client.request("tools/list")
+    if change_in_handshake:
+        assert CHANGED in client.methods()  # a new worker was put in place while the client connected
     client.other.clear()
     return client
 
