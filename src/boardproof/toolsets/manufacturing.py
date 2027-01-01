@@ -44,6 +44,8 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
+import json
+
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -52,7 +54,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, write_layer
+from boardproof import bom_lcsc, export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.owner_report import Said
 
@@ -78,7 +80,9 @@ def export_manufacturing_package(
     320); checks nothing else: only verify_board gives a verdict.
 
     A part whose order-number or maker-number fields hold different values gets no
-    BOM: order_field_disagreements names reference, fields, values and the call.
+    BOM: order_field_disagreements names reference, fields and values, go_on the
+    calls. Differing maker numbers beside one C<digits> order number are only
+    maker_number_warnings, for manufacturer jlcpcb.
     `lcsc_overrides` maps reference designator -> LCSC part number (from this
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
@@ -282,7 +286,10 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
         listed = ", ".join(n or "(none)" for n in names)
         return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
 
-    return [said(names, what, owner) for names, what, owner in (
+    makers = [f"{r['reference']} (" + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) + ")"
+              for r in response.get("maker_number_warnings", [])]
+    return [*([said(makers, "part(s) carry different manufacturer part numbers; the BOM goes by the LCSC number",
+                    "part(s) carry different manufacturer part numbers, ordered by their LCSC number")] if makers else []), *[said(names, what, owner) for names, what, owner in (
         *(((response.get(key) or {}).get("unused_keys"),
            f"{table} key(s) fit no part and changed nothing (a key is an LCSC number, MPN or footprint-name pattern, not a reference)",
            f"given {what} fit no part and changed nothing") for key, table, what in (
@@ -293,7 +300,7 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
          "part(s) are in the placement file but not in the BOM"),
         (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file",
          "part(s) are in the BOM but not in the placement file"),
-    ) if names]
+    ) if names]]
 
 
 def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_soldermask: bool) -> Path:
@@ -481,11 +488,14 @@ def _bom_from_root(
             item.in_bom = False
             nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
-    if disagreeing := _disagreeing(tree, comps, {i.reference for i in listed if i.in_bom}, overrides):
-        said = field_check.order_notice(disagreeing)
-        return _Bom(tree_report=report, report=said, items=items, nothing=nothing, error=Said(
-            f"BOM not produced: {said['order_field_warning']}. Settle each with set_properties (order_field_disagreements names the call)",
-            owner="no parts list: fields of one part name different order numbers"))
+    by_lcsc = fab_family == "jlcpcb"  # only JLCPCB's assembler is known to order by the LCSC number
+    stop, maker_only = _disagreeing(tree, comps, [i for i in listed if i.in_bom], overrides, by_lcsc)
+    if stop:
+        go_on = _go_on(stop, by_lcsc)
+        said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in stop)
+        return _Bom(tree_report=report, report={"order_field_disagreements": stop, "go_on": go_on}, items=items, nothing=nothing, error=Said(
+            f"BOM not produced: fields of one part name different parts: {said}. To go on: {go_on}",
+            owner="no parts list: fields of one part name different parts"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
                      for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
@@ -497,6 +507,7 @@ def _bom_from_root(
     path.write_text(text, encoding="utf-8", newline="\n")
 
     summary: dict[str, Any] = {
+        **({"maker_number_warnings": maker_only} if maker_only else {}),
         "lcsc_part_numbers_filled": sum(1 for i in listed if overrides.get(i.reference)),
         "parts_without_part_number": sorted(i.reference for i in listed if not (i.lcsc or i.mpn)),
         "parts_without_lcsc": sorted(i.reference for i in listed if i.mpn and not i.lcsc),
@@ -519,18 +530,50 @@ def _bom_from_root(
     return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
 
 
-def _disagreeing(tree: Any, comps: list[dict], references: set[str], overrides: dict[str, str]) -> dict[str, list[dict[str, str]]]:
-    """Issue 930: the parts for the BOM whose order-number or maker-number fields disagree, as reference -> the fields of the
-    netlist and of every unit on the sheets (the netlist holds one unit's). An override settles the order number of its part."""
-    parts: dict[str, list[dict[str, str]]] = {c["ref"]: [c["fields"]] for c in comps if c["ref"] in references}
+def _disagreeing(tree: Any, comps: list[dict], listed: list[Any], overrides: dict[str, str],
+                 by_lcsc: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Issue 930: ``(stop, warn)``, the disagreements of the BOM's parts (``listed``), over the fields of the netlist and of
+    every unit on the sheets (the netlist holds one unit's). ``warn``: maker numbers that differ where the assembler orders
+    by the order number (``by_lcsc``) and the part has a C<digits> one. An override settles the order number of its part."""
+    parts: dict[str, list[dict[str, str]]] = {i.reference: [] for i in listed}
+    for comp in comps:
+        if comp["ref"] in parts:
+            parts[comp["ref"]].append(comp["fields"])
     for _rel, rows in field_check._walk(tree):
         for symbol in rows:
             for reference in set(symbol.refs) & set(parts):
                 parts[reference].append(field_check._props(symbol.node))
+    # The netlist holds the text KiCad reads for a variable; a sheet holds the variable. Where the sheets have one text
+    # with a variable under a field name, the netlist's value stands for it; two such texts stay and are refused.
+    read = {c["ref"]: {k.casefold(): v for k, v in c["fields"].items()} for c in comps if c["ref"] in parts}
+    for reference, units in parts.items():
+        texts: dict[str, set[str]] = {}
+        for props in units[1:]:
+            for name, value in props.items():
+                if "${" in value:
+                    texts.setdefault(name.casefold(), set()).add(value)
+        parts[reference] = units[:1] + [
+            {k: read[reference][k.casefold()] if len(texts.get(k.casefold(), ())) == 1 and "${" in v and k.casefold() in read[reference]
+             else v for k, v in props.items()} for props in units[1:]]
+    order_names = {n.casefold() for n in field_check.ORDER_GROUPS[0][1]}
     for reference in set(overrides) & set(parts):
-        parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in {n.casefold() for n in field_check.ORDER_GROUPS[0][1]}}
-                            for props in parts[reference]]
-    return {ref: units for ref, units in parts.items() if field_check.disagreements(units)}
+        parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in order_names} for props in parts[reference]]
+    numbered = {i.reference for i in listed if bom_lcsc.LCSC_RE.match(i.lcsc)}
+    found = field_check.disagreement_rows(parts)
+    ordered = {r["reference"] for r in found if r["group"] == field_check.ORDER_NUMBER}
+    warn = [r for r in found if r["group"] == field_check.MAKER_NUMBER and by_lcsc and r["reference"] in numbered - ordered]
+    return [r for r in found if r not in warn], warn
+
+
+def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:
+    """The calls that end a refused BOM, with the references filled in."""
+    items = [{**field_check.selector(r["reference"]), "set": dict.fromkeys(r["fields"], f"<the right {r['group']}>")} for r in stop]
+    call = f"set_properties(items={json.dumps(items)}) on the sheet that holds each part, then export again"
+    # an override gives the part its order number, so it ends every row here only where the assembler orders by it
+    if by_lcsc:
+        overrides = dict.fromkeys((r["reference"] for r in stop), "<the right LCSC number>")
+        call += f"; or export again with lcsc_overrides={json.dumps(overrides)}"
+    return call
 
 
 def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:

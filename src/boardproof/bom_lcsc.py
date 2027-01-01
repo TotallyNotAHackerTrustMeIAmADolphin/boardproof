@@ -739,7 +739,8 @@ def check_bom(
             out["lcsc_fields"] = fields_read if state == "ok" else None
             out["unread_lcsc_values"] = [] if state == "ok" else list(dict.fromkeys(
                 v for p in unit_props for v in _ignored_lcsc_values(p) if v.partition("=")[2] != field_check.PLACEHOLDER))
-            findings += [{"severity": "error", "code": "mpn_conflict", "message":
+            # beside one C<digits> order number the part is ordered by that, and two spellings of a maker number are common
+            findings += [{"severity": "warning" if state == "ok" else "error", "code": "mpn_conflict", "message":
                           f"the manufacturer part number fields name different parts: {[f'{n}={v}' for n, v in row['fields'].items()]}"}
                          for row in field_check.disagreements(unit_props) if row["group"] == field_check.MAKER_NUMBER]
             if state == "conflict":

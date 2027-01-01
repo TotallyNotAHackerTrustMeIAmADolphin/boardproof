@@ -551,7 +551,7 @@ def build(mcp: MCPServer) -> list[str]:
         LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #, LCSC_PN, JLC, JLCPCB or Supplier Part, names in
         any case; lcsc_fields names the fields it came from; different values in these fields (case and spaces aside; empty
         and ~ do not count; a Supplier Part of another form does not, unless Supplier is LCSC) are an ERROR line, code
-        lcsc_conflict, with no number used; different manufacturer part number fields are an ERROR, code mpn_conflict), stage (Basic,
+        lcsc_conflict, with no number used; different manufacturer part number fields are code mpn_conflict, a warning beside a used number, else an ERROR), stage (Basic,
         Preferred Extended, Extended or unknown), stock, footprint_fit and findings, each with a severity.
         A package that disagrees with the placed footprint (a 0402 part on a 0603 footprint) is an ERROR
         line, code package_footprint_mismatch; a multi-unit part whose units carry different LCSC or

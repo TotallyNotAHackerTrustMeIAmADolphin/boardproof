@@ -216,13 +216,23 @@ def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
                     continue
                 seen.setdefault(name, {})[value] = None
         if len({compare_value(v) for values in seen.values() for v in values}) > 1:
-            found.append({"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}})
+            row = {"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}}
+            if any("${" in v for values in seen.values() for v in values):
+                row.update(variable_not_resolved=True, note="a value holds a text variable that was not resolved here, so "
+                                                            "whether these name one part is not known")
+            found.append(row)
     return found
 
 
 def disagreement_rows(parts: dict[str, list[dict[str, str]]]) -> list[dict[str, Any]]:
     """One row per reference and group that disagrees. ``parts``: reference -> the properties of each of its units."""
     return [{"reference": ref, **row} for ref in sorted(parts) for row in disagreements(parts[ref])]
+
+
+def selector(reference: str) -> dict[str, str]:
+    """The set_properties selector of a part as ``parts_by_reference`` names it: an unannotated one by its uuid."""
+    name, _, uuid = reference.partition(" (")
+    return {"uuid": uuid.rstrip(")")} if name.endswith("?") and uuid else {"reference": reference}
 
 
 def _settle(row: dict[str, Any], written: dict[str, str]) -> str:
@@ -235,7 +245,7 @@ def _settle(row: dict[str, Any], written: dict[str, str]) -> str:
     else:
         change = dict.fromkeys(fields, f"<the right {row['group']}>")
         why = "with the number of the part you mean in every field (or remove the stale field with remove)"
-    items = json.dumps([{"reference": row["reference"], "set": change}])
+    items = json.dumps([{**selector(row["reference"]), "set": change}])
     return f"set_properties(items={items}) on the sheet that holds {row['reference']}, {why}"
 
 
@@ -248,12 +258,13 @@ def order_notice(parts: dict[str, list[dict[str, str]]], written: dict[str, dict
         row["settle"] = _settle(row, (written or {}).get(row["reference"], {}))
     said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
     more = f"; and {len(rows) - 10} more" if len(rows) > 10 else ""
-    return {"order_field_warning": f"fields of one part name different parts, so no order file can be written until they agree: {said}{more}",
+    return {"order_field_warning": f"fields of one part name different parts: {said}{more}",
             "order_field_disagreements": rows}
 
 
 def _orders(names: Any) -> bool:
-    known = {n.casefold() for _, group in ORDER_GROUPS for n in group}
+    # Supplier = LCSC turns a Supplier Part into an order number
+    known = {n.casefold() for _, group in ORDER_GROUPS for n in group} | {"supplier"}
     return any(str(n).casefold() in known for n in names)
 
 
@@ -321,8 +332,8 @@ def order_counts(result: dict[str, Any], sch_path: str, root_sch: str | None = N
     out: dict[str, Any] = {"parts_with_disagreeing_order_numbers": len({r["reference"] for r in found}) if found or not unread else None}
     if found:
         out["order_field_disagreements"] = found
-        if "no_findings" in result:
-            out["no_findings"] = False
+    if "no_findings" in result and (found or unread):
+        out["no_findings"] = False
     if unread:
         out["order_field_check_incomplete"] = f"not every order-number field was compared: {unread}"
     return {**result, **out}
@@ -365,6 +376,8 @@ def variant_notice(result: dict[str, Any], variants: list[dict], scan: dict[str,
 def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, Any]]:
     """One finding per known alias group in which some part uses a name other than the group's first or holds two values.
     The parts whose values differ are listed first, and the groups that have such parts (issue 930)."""
+    # unannotated symbols are no units of one part: each stands alone, under its own "R?"
+    used = [(f"{ref} #{i}" if ref.endswith("?") else ref, props) for i, (ref, props) in enumerate(used)]
     parts: dict[str, list[dict[str, str]]] = {}
     for ref, props in used:
         parts.setdefault(ref, []).append(props)
@@ -378,14 +391,15 @@ def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, An
                 if name.casefold() in folded:
                     held.setdefault(folded.get(name.casefold()) if name in group else name, set()).add(ref)
         kind = ORDER_NUMBER if group is LCSC_ALIASES else MAKER_NUMBER if group is MPN_ALIASES else None
-        differ = [{"reference": r["reference"], "fields": r["fields"]} for r in rows if r["group"] == kind]
+        differ = [{"reference": r["reference"].partition(" #")[0], "fields": r["fields"]} for r in rows if r["group"] == kind]
         if not differ:  # as before issue 930: the group's own spellings only
             held = {name: refs for name, refs in held.items() if name in group}
             if all(name == group[0] for name in held):
                 continue
-        bad = {r["reference"] for r in differ}
+        bad = {r["reference"] for r in rows if r["group"] == kind}
         order = [n.casefold() for n in group]
-        names = {name: sorted(held[name], key=lambda r: (r not in bad, r)) for name in sorted(held, key=lambda n: order.index(n.casefold()))}
+        names = {name: list(dict.fromkeys(r.partition(" #")[0] for r in sorted(held[name], key=lambda r: (r not in bad, r))))
+                 for name in sorted(held, key=lambda n: order.index(n.casefold()))}
         agree = {} if kind is None else {"values_agree": not differ, "disagreeing": differ}
         found.append({**agree, "group": list(group), "names": names,
                       "fix": {"tool": "set_properties" if differ else "propose_rename_property", "new_name": group[0],

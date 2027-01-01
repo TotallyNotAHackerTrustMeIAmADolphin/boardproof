@@ -71,12 +71,79 @@ def test_the_export_writes_no_bom_for_a_part_with_two_numbers(tmp_path, tools) -
     result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
     assert result["bom"] is None and result["status"] == "partial", result
     (row,) = result["order_field_disagreements"]
-    assert row["reference"] == "R1" and row["fields"] == {"JLC": "C25905", "JLCPCB Part": "C11702"} and "set_properties" in row["settle"]
+    assert row["reference"] == "R1" and row["fields"] == {"JLC": "C25905", "JLCPCB Part": "C11702"}
+    assert 'lcsc_overrides={"R1"' in result["go_on"] and '"reference": "R1"' in result["go_on"]
     assert not list((tmp_path / "out").glob("bom*"))
     # the caller's own number settles the order number of that part
     result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out", lcsc_overrides={"R1": "C11702"})
     with open(result["bom"], newline="", encoding="utf-8") as fh:
         assert [r["LCSC Part #"] for r in csv.DictReader(fh) if "R1" in r["Designator"].split(",")] == ["C11702"]
+
+
+def test_two_maker_numbers_warn_beside_an_order_number_and_stop_without_one(tmp_path, tools) -> None:
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    pcb = sch.with_suffix(".kicad_pcb")
+    tools["set_properties"](str(sch), [{"reference": "R1", "set": {"MPN": "AAA-1", "Mfr. Part #": "AAA-1,215", "LCSC": "C25905"}}])
+    result = manufacturing.export_manufacturing_package(pcb, tmp_path / "out")
+    assert result["bom"] and result["status"] == "ok", result
+    assert [r["reference"] for r in result["maker_number_warnings"]] == ["R1"]
+    assert any("AAA-1,215" in w for w in result["warnings"])
+    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
+    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_conflict"] == ["warning"]
+    # another fab: nothing proves the assembler orders by that number
+    assert manufacturing.export_manufacturing_package(pcb, tmp_path / "other", manufacturer="pcbway")["bom"] is None
+    assert tools["set_properties"](str(sch), [{"reference": "R1", "remove": ["LCSC"]}])["ok"] is True
+    result = manufacturing.export_manufacturing_package(pcb, tmp_path / "out")
+    assert result["bom"] is None and "lcsc_overrides" in result["go_on"], result
+
+
+def test_a_text_variable_is_compared_by_what_kicad_reads(tmp_path, tools) -> None:
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    root = write_layer.load(sch)  # set_properties refuses a variable: its netlist read-back differs from the text
+    part = next(s for s in root.find_children("symbol")
+                if any(p.get_string(0) == "Reference" and p.get_string(1) == "R1" for p in s.find_children("property")))
+    part.append(write_layer.SExp.list("property", write_layer.string("MPN"), write_layer.string("${VALUE}")))
+    write_layer.save(root, sch)
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
+    assert result["bom"] and "order_field_disagreements" not in result, result
+    # where nothing resolves the variable the refusal says so
+    (row,) = field_check.disagreements([{"MPN": "${VALUE}", "PN": "1k"}])
+    assert row["variable_not_resolved"] is True
+
+
+def test_a_second_number_on_another_unit_stops_the_bom(tmp_path, tools) -> None:
+    made = project_toolset._project_create(str(tmp_path / "p"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Amplifier_Operational:LM358", "x": x, "y": 50.8, "ref": "U1", "unit": unit,
+         "properties": {"LCSC": "C1", "MPN": "AAA"}} for unit, x in ((1, 50.8), (2, 101.6))])["status"] == "ok"
+    root = write_layer.load(sch)
+    second = [s for s in root.find_children("symbol") if s.find_children("lib_id")][1]
+    for name, value in (("LCSC Part", "C2"), ("PN", "BBB")):
+        second.append(write_layer.SExp.list("property", write_layer.string(name), write_layer.string(value)))
+    write_layer.save(root, sch)
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
+    assert result.get("bom") is None, result
+    assert {r["group"] for r in result["order_field_disagreements"]} == {field_check.ORDER_NUMBER, field_check.MAKER_NUMBER}
+    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "U1")
+    assert line["severity"] == "error" and line["lcsc_status"] != "ok"
+
+
+def test_two_unannotated_parts_are_not_one_part_that_disagrees(tmp_path, tools) -> None:
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "properties": {"LCSC": n}}
+                                           for n, x in (("C1", 50.8), ("C2", 101.6))])["status"] == "ok"
+    assert tools["get_properties"](str(sch))["alias_variants"] == []
+
+
+def test_naming_the_supplier_says_it_and_a_count_of_null_is_no_clean_project(project, tools) -> None:
+    _set(tools, project, "R20", {"LCSC": "C1", "Supplier Part": "X-9"})
+    done = _set(tools, project, "R20", {"Supplier": "LCSC"})
+    assert next(iter(done)) == "order_field_warning", done
+    unread = field_check.order_counts({"no_findings": True}, str(project.parent / "no_such.kicad_sch"))
+    assert unread["parts_with_disagreeing_order_numbers"] is None and unread["no_findings"] is False
 
 
 def test_the_bom_check_picks_no_number_and_names_a_maker_number_conflict(project, tools) -> None:

@@ -404,6 +404,11 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
         parts.append(("warnings", Said(f"{result['warning_count']} warning(s), for example an empty LCSC field", kind=owner_report.MINOR)))
     if result["skipped_counts"].get("no_lib_id"):
         parts.append(("warnings", Said(f"{result['skipped_counts']['no_lib_id']} symbol(s) without a library id were not checked", kind=owner_report.OPEN)))
+    makers = [f"{ln['reference']}: {f['message']}" for ln in result["lines"] for f in ln["findings"]
+              if f["code"] == "mpn_conflict" and f["severity"] == "warning"]
+    if makers:
+        parts.append(("warnings", Said("; ".join(makers), owner=f"{len(makers)} part(s) carry different manufacturer part numbers",
+                                       kind=owner_report.MINOR)))
     unknown = result["fit_summary"]["unknown"]
     if unknown:
         parts.append(("warnings", Said(f"package against footprint is unknown for {unknown} line(s): no data, not a match", kind=owner_report.NOT_KNOWN)))
