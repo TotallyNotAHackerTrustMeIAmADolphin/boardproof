@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from boardproof import kicad_cli, route_selection, write_layer
+from boardproof import board_rules, kicad_cli, route_selection, write_layer
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing
 from tests.test_drc_net_differences_927 import _board, _pad_on_via
@@ -160,3 +160,24 @@ def test_freerouting_copper_on_a_left_out_net_is_not_applied(tmp_path: Path, mon
     assert result["status"] == "pending_confirmation", result
     assert applied == {"traces": [ACROSS[0]], "expected": keys[1:]}
     assert result["trace_count"] == 1 and result["net_selection"]["left_out_by_skip_nets"] == ["GND"]
+
+
+# --- point 4: a wider net class, finished copper on the board, the real router (covered by issue 916) ----
+
+@pytest.mark.needs_krt
+def test_the_router_keeps_a_wide_class_beside_finished_copper(tmp_path: Path) -> None:
+    pcb = _zone_board(tmp_path)
+    routing._apply_specs(pcb, [GND, {**ACROSS[0], "width_mm": 1.0}], [])
+    project = pcb.with_suffix(".kicad_pro")
+    data = board_rules._read_project(project)
+    data["board"]["design_settings"]["rules"].pop("min_track_width", None)  # the case of issue 916
+    default = data["net_settings"]["classes"][0]
+    data["net_settings"]["classes"] += [{**default, "name": n, "track_width": w, "priority": 0}
+                                        for n, w in (("Power", 1.0), ("Wider", 2.0))]
+    data["net_settings"]["netclass_patterns"] = [{"netclass": "Power", "pattern": "LED_ANODE"},
+                                                 {"netclass": "Wider", "pattern": "NO_SUCH_NET"}]
+    board_rules._write_project(project, data)
+    result = _propose(pcb)
+    widths = {(s["net"], s["width_mm"]) for s in routing._PENDING_ROUTES[result["revision_token"]][0]["trace_specs"]}
+    assert {w for n, w in widths if n == "LED_ANODE"} == {1.0}, result
+    assert result["narrower_than_required"] == [] and result["router_flags"] == [], result
