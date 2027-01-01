@@ -11,7 +11,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from PIL import Image
 
-from boardproof import board_routing_view, drc_limits, kicad_cli, track_edit, write_layer
+from boardproof import board_routing_view, drc_limits, kicad_cli, net_propagation, pin_tracks, track_edit, write_layer
 from boardproof.toolsets import diagnostics, routing
 from tests import test_courtyard_pad_forms as forms
 
@@ -341,3 +341,28 @@ def test_locked_says_when_a_part_of_a_spec_was_on_the_board_already(tools, pcb, 
     assert tools["add_traces"](str(pcb), [{"from": [19.0, 12.5], "to": [19.0, 13.3], "net": "N1", "width_mm": 0.127}])["added"] == 1
     result = tools["add_traces"](str(pcb), FAN[:1], locked=True, dry_run=dry_run, output_dir=str(tmp_path))
     assert result["status"] == "incomplete" and "not locked" in result["reason"], result
+
+
+def test_a_track_end_takes_the_net_asked_for_and_reads_a_track_with_a_mask_opening(tools, tmp_path):
+    masked = _run((15, 14.3), (19.5, 14.3))
+    masked[4] = ["layers", "'F.Cu", "'F.Mask"]
+    pcb = _build(tmp_path / "b.kicad_pcb", _run((15, 14), (19.5, 14), net="N2"), masked)  # N2 lies nearer to "near"
+    result = tools["add_traces"](str(pcb), [{"from": {"net": "N1", "near": [19, 14]}, "to": "U4.1"}], dry_run=True, output_dir=str(tmp_path))
+    assert result["would_add"] == 1 and result["pin_tracks"][0]["points"][0] == [19.0, 14.3], result
+
+
+@pytest.mark.parametrize("broken, words", [(4, "names no one copper layer"), (1, "no readable (start x y)")])
+def test_a_track_that_cannot_be_read_is_not_passed_over(pcb, broken, words):
+    bad = _run((15, 14), (19.5, 14))
+    del bad[broken]  # its (layer ...) or its (start ...)
+    root = forms._node(["kicad_pcb", ["layers", ["0", "'F.Cu", "signal"], ["2", "'B.Cu", "signal"]], bad, _run((15, 14.2), (19.5, 14.2))])
+    with pytest.raises(pin_tracks._Refused) as refused:
+        pin_tracks._Board(pcb, root, ORIGIN).on_track("N1", "F.Cu", (19, 14))
+    assert words in str(refused.value)
+
+
+def test_a_failed_net_check_still_says_what_was_not_locked(tools, pcb, monkeypatch):
+    assert tools["add_traces"](str(pcb), [{"from": [19.0, 12.5], "to": [19.0, 13.3], "net": "N1", "width_mm": 0.127}])["added"] == 1
+    monkeypatch.setattr(net_propagation, "check_written", lambda *args: {"ok": False, "reason": "net check said no", "net_differences": []})
+    reason = tools["add_traces"](str(pcb), FAN[:1], locked=True)["reason"]
+    assert "net check said no" in reason and "not locked" in reason

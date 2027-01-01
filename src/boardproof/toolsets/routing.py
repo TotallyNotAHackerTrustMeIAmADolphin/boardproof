@@ -1842,7 +1842,7 @@ _PIN_TRACKS_RULE = (
     "none, two places equally near or an arc there refuse; via (optional) lists waypoints, each a point "
     "or a step from the point before ({dx: 1.2}), no copper via is placed. Each leg bends once at 45 degrees, the straight "
     "part first, except a leg into a named pad that does not start at one, which takes the diagonal first; bend (straight_first, diagonal_first, direct) sets all legs. "
-    "For these specs net is the pads' net, width_mm is the net class width and layer is F.Cu where both pads are on "
+    "For these specs net is the net of the pads and track ends, width_mm is the net class width and layer is F.Cu where both pads are on "
     "it, else the one layer they share; pin_tracks names what was taken. Pads of different nets, a pad name that is not "
     "one pad and anything else not proven refuse the whole call. duplicates_partly_skipped names such a spec of which "
     "only some segments were new. A segment spec takes width_mm 0.25, layer F.Cu and no "
@@ -3047,7 +3047,7 @@ def build(mcp: MCPServer) -> list[str]:
         part comes first, except on a leg into a named pad that does not start at one, where the diagonal
         comes first; bend
         ("straight_first", "diagonal_first" or "direct", any angle) sets all legs. The track starts and
-        ends at the pad's (at) point. net is the pads' net (a net given must be that one), width_mm the
+        ends at the pad's (at) point. net is the net of the pads and track ends (a net given must be that one), width_mm the
         track width of the net's class, layer "F.Cu" where both pads are on it, else the one layer they
         share; pin_tracks names what was taken and the points written. Refused: a pad name that names no
         pad or several, pads of different nets or on no net, a pad without proven copper at its point on
@@ -3202,7 +3202,8 @@ def build(mcp: MCPServer) -> list[str]:
                        and c.name == "segment" and (u := c.find("uuid")) is not None and u.values}
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
-                return _incomplete(check["reason"], added=added, errors=errors,
+                reason = "; ".join(filter(None, (check["reason"], _unlocked(locked, skipped, report).get("reason"))))
+                return _incomplete(reason, added=added, errors=errors,
                                    net_differences=check["net_differences"], **report, **copper, **frame, look=_track_edit.LOOK_NOTE,
                                    picture_call=_picture_call(pcb_path, new, output_dir))
 

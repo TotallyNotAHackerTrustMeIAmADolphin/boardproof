@@ -109,10 +109,11 @@ class _Board:
         for node in (c for c in self.root.children if not c.is_atom and c.name in ("segment", "arc")):
             if raw_geometry.net_name(node, self.table) != net:
                 continue
-            on = raw_geometry.child(node, "layer")
-            if on is None or not on.values:
-                raise _Refused(f"a track of {what} names no layer that is read: give a point")
-            if str(on.values[0]) != layer:
+            named = [str(v) for tag in ("layer", "layers") if (child := raw_geometry.child(node, tag)) is not None for v in child.values]
+            on = [name for name in named if name in self.layers]  # (layers "F.Cu" "F.Mask"): with a solder mask opening
+            if len(on) != 1:
+                raise _Refused(f"a track of net {net!r} names no one copper layer of the board ({named}): give a point")
+            if on[0] != layer:
                 continue
             ends = []
             for key in ("start", "end") if node.name == "segment" else ("start", "mid", "end"):
