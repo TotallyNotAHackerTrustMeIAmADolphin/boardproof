@@ -13,7 +13,7 @@ from kicad_tools.sexp import parse_string
 from mcp.client import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import placement_view, ratsnest, write_layer
+from boardproof import decoupling_check, passive_distance, placement_view, ratsnest, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import placement
 
@@ -78,6 +78,7 @@ def test_picture_numbers_marks_and_ground(board: Path, tmp_path: Path) -> None:
     assert result["ground_left_out"] == ["GND"]
     assert result["numbers"]["nets"] == 3
     assert {row["capacitor"] for row in result["attention"]["far_capacitors"]} == {"C1"}
+    assert [row["pad"] for row in result["attention"]["supply_pads_without_near_capacitor"]] == ["U1.8"]
     assert "C1" in {row["passive"] for row in result["attention"]["far_passives"]}
     assert result["authoritative"] is False and result["origin_mm"] == [128.5, 90.0]
     with_ground = _render(board, tmp_path / "out", include_ground=True)
@@ -259,14 +260,82 @@ def test_what_either_check_did_not_judge_is_said(tmp_path: Path) -> None:
     assert "did not judge everything" in result["summary"] and "check_passive_distance" in result["summary"]
 
 
-def test_the_distance_is_a_red_line_between_the_two_pads(board: Path, tmp_path: Path) -> None:
-    result = _render(board, tmp_path / "out")
+def _ends(board: Path, result: dict) -> dict[tuple[str, str], tuple[float, float]]:
     scene = placement_view.read_scene(write_layer.load(board), tuple(result["origin_mm"]))
-    ends = {(scene.parts[p.part].reference, p.number): p.at for p in scene.pads}
+    return {(scene.parts[p.part].reference, p.number): p.at for p in scene.pads}
+
+
+def _is_red(image: dict, a: tuple[float, float], b: tuple[float, float], t: float) -> bool:
+    red, green, blue = _pixel(image, (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return red > 180 and green < 90 and blue < 90
+
+
+def test_the_far_supply_pad_is_ringed_and_no_red_line_leaves_the_capacitor(board: Path, tmp_path: Path) -> None:
+    result = _render(board, tmp_path / "out")
+    image, ends = result["images"][0], _ends(board, result)
     a, b = ends["C1", "1"], ends["U1", "8"]
-    for t in (0.2, 0.8):
-        red, green, blue = _pixel(result["images"][0], (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
-        assert red > 180 and green < 90 and blue < 90
+    assert not any(_is_red(image, a, b, t) for t in (0.2, 0.4, 0.6, 0.8))
+    red, green, blue = _pixel(image, (b[0] - 7.5 / image["px_per_mm"], b[1]))  # on the ring round the pad
+    assert red > 180 and green < 90 and blue < 90
+
+
+def test_a_far_resistor_keeps_its_red_line(tmp_path: Path) -> None:
+    board = _board(tmp_path / "r.kicad_pcb", {**PARTS, "R1": (2.0, 27.0)}, NETS)
+    result = _render(board, tmp_path / "out")
+    ends = _ends(board, result)
+    assert [row["shown_as"] for row in result["attention"]["far_passives"] if row["passive"] == "R1"] == ["red line"]
+    assert _is_red(result["images"][0], ends["R1", "2"] if ("R1", "2") in ends else ends["R1", "1"], ends["U1", "5"], 0.2) or _is_red(
+        result["images"][0], ends["R1", "1"], ends["U1", "5"], 0.2)
+
+
+def _flagged(attention: dict) -> list[tuple[str, str]]:
+    return sorted([("c", r["capacitor"]) for r in attention["far_capacitors"]] + [("p", r["passive"]) for r in attention["far_passives"]]
+                  + [("c" if "capacitor" in r else "p", r.get("capacitor") or r.get("passive")) for r in attention["no_line"] if "pad" not in r])
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"sides": ["back"]}, {"regions": [[0, 0, 5, 5]]}, {"tile_mm": 20}])
+@pytest.mark.parametrize("parts", [PARTS, {**PARTS, "R1": (2.0, 27.0), "C2": (3.0, 3.0)}])
+def test_every_flagged_row_is_drawn_or_listed_with_a_reason(tmp_path: Path, parts, kwargs) -> None:
+    nets = {**NETS, "+3V3": ["U1.8", "C1.1", *(["C2.1"] if "C2" in parts else [])]}
+    board = _board(tmp_path / "e.kicad_pcb", parts, nets)
+    rows = decoupling_check.check_decoupling_placement(board, detail=True)["capacitors"]["items"]
+    passives = passive_distance.check_passive_distance(board, detail=True)["passives"]
+    wanted = sorted([("c", r["capacitor"]) for r in rows if r["status"] != "ok"] + [("p", r["reference"]) for r in passives if r["over_threshold"]])
+    attention = _render(board, tmp_path / "out", detail=True, **kwargs)["attention"]
+    assert _flagged(attention) == wanted and wanted
+    assert all(r["reason"] for r in attention["no_line"])
+    if kwargs == {"sides": ["back"]}:
+        assert not attention["far_capacitors"] and not attention["supply_pads_without_near_capacitor"]
+
+
+def test_a_pad_with_a_near_capacitor_gets_nothing_and_one_not_measured_is_not_ringed(tmp_path: Path, monkeypatch) -> None:
+    board = _board(tmp_path / "n.kicad_pcb", {**PARTS, "C1": (15.5, 13.0)}, {**NETS, "+3V3": ["U1.1", "C1.1"], "GND": ["C1.2", "U1.4"]})
+    attention = _render(board, tmp_path / "out")["attention"]
+    assert attention["supply_pads_without_near_capacitor"] == [] and attention["no_line"] == []
+    real = placement_view.decoupling_check.check_decoupling_placement
+
+    def skipped(*args, every, **kwargs):
+        report = real(*args, every=every, **kwargs)
+        every["capacitors"]["items"][0]["pairs"][0]["gap_mm"] = 9.0
+        every["skipped"] = [{"reference": "C7", "reason": "pad_copper_not_measured", "net": "+3V3"}]
+        return report
+
+    monkeypatch.setattr(placement_view.decoupling_check, "check_decoupling_placement", skipped)
+    attention = _render(board, tmp_path / "out")["attention"]
+    assert attention["supply_pads_without_near_capacitor"] == [] and "did not measure" in attention["no_line"][0]["reason"]
+
+
+def test_a_supply_pad_with_no_capacitor_on_its_net_is_named(tmp_path: Path) -> None:
+    board = _board(tmp_path / "s.kicad_pcb", PARTS, {**NETS, "+5V": ["U1.7"]})
+    assert _render(board, tmp_path / "out")["not_judged"]["supply_pads_without_a_capacitor_to_measure"] == ["U1.7"]
+
+
+def test_the_legend_says_what_a_capacitor_line_is(board: Path, tmp_path: Path, monkeypatch) -> None:
+    written: list[str] = []
+    real = placement_view.ImageDraw.ImageDraw.text
+    monkeypatch.setattr(placement_view.ImageDraw.ImageDraw, "text", lambda self, at, text, *a, **k: (written.append(text), real(self, at, text, *a, **k))[1])
+    _render(board, tmp_path)
+    assert any("nearest pad, not necessarily the one it is meant for" in text for text in written)
 
 
 def test_a_moved_part_has_its_box_in_both_pictures(board: Path, tmp_path: Path) -> None:
@@ -317,30 +386,10 @@ def test_two_boards_of_one_name_get_two_picture_folders(tmp_path: Path) -> None:
     assert len(folders) == 2
 
 
-def _row(capacitor: str, *pairs: tuple[str, float], status: str = "too_far") -> dict:
-    listed = [{"ic": "U1", "pin": pin, "gap_mm": gap, "same_side": True} for pin, gap in pairs]
-    return {"capacitor": capacitor, "net": "+3V3", "status": status, "pairs": listed, "nearest": min(listed, key=lambda p: p["gap_mm"])}
-
-
-def _paired(rows: list[dict], values: dict[str, str]) -> dict[str, str | None]:
-    return {row["capacitor"]: pair and pair["pin"] for row, pair in placement_view._pairing(rows, values, 1.5)}
-
-
-def test_capacitors_and_pins_are_paired_with_the_smallest_sum_and_bulk_ones_give_way() -> None:
-    # both are nearest to pin 1: the sum is smallest with C2 at pin 2
-    rows = [_row("C1", ("1", 1.0), ("2", 9.0)), _row("C2", ("1", 2.0), ("2", 5.0))]
-    assert _paired(rows, {"C1": "100n", "C2": "100n"}) == {"C1": "1", "C2": "2"}
-    # the bulk one is nearest to pin 1, which the small one serves: it takes pin 2, and no line when that is served too
-    rows = [_row("C1", ("1", 1.0), ("2", 9.0)), _row("C9", ("1", 0.5), ("2", 8.0))]
-    assert _paired(rows, {"C1": "100n", "C9": "10u"}) == {"C1": "1", "C9": "2"}
-    rows = [_row("C1", ("1", 1.0)), _row("C9", ("1", 4.0))]
-    assert _paired(rows, {"C1": "100n", "C9": "10uF/16V"}) == {"C1": "1", "C9": None}
-    assert _paired(rows, {"C1": "100n", "C9": "100n"}) == {"C1": "1", "C9": "1"}
-
-
-def test_the_answer_starts_with_what_is_missing_and_the_paired_line_is_listed(tmp_path: Path) -> None:
-    parts = {**PARTS, "C2": (34.0, 5.0)}
-    nets = {**NETS, "+3V3": ["U1.8", "U1.7", "C1.1", "C2.1"], "GND": [*NETS["GND"], "C2.2"]}
-    result = _render(_board(tmp_path / "p.kicad_pcb", parts, nets), tmp_path / "out")
+def test_the_summary_says_when_pictures_lack_something_and_when_boards_do_not_compare(board: Path, tmp_path: Path, monkeypatch) -> None:
+    result = _render(board, tmp_path / "out")
     assert next(iter(result)) == "summary" and result["summary"].startswith("The pictures are good to use.")
-    assert sorted(row["pin"] for row in result["attention"]["far_capacitors"]) == ["U1.7", "U1.8"]
+    other = _board(tmp_path / "c.kicad_pcb", PARTS, {**NETS, "A": ["R1.1", "U1.7"], "FOO": ["C1.1", "U1.2"]})
+    assert "do not connect the same pads" in _render(board, tmp_path / "out", compare_to=str(other))["summary"]
+    monkeypatch.setattr(placement_view, "_picture", lambda *a, **k: (_ for _ in ()).throw(MemoryError("boom")))
+    assert _render(board, tmp_path / "out")["summary"].startswith("The pictures lack 1 picture(s)")

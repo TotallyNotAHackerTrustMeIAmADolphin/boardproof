@@ -2,8 +2,9 @@
 
 Drawn with Pillow from the raw tokens of the file (hard rule 2), one picture per board side: outline and cut-outs, keepouts,
 courtyards, pads, pin 1, references, and the connections of each net as straight lines (``ratsnest``). Tracks, vias and pours
-are not drawn. Marked in red: what ``check_decoupling_placement`` and ``check_passive_distance`` report far from its pin (their
-figures, no second measure) and the courtyard overlaps of ``placement_anchor.collisions``, the measure of ``place_footprints``.
+are not drawn. Marked in red: the supply pads of chips with no capacitor near enough (the gaps of
+``check_decoupling_placement``, seen from the pin), the other passives ``check_passive_distance`` reports far from their pin (no
+second measure) and the courtyard overlaps of ``placement_anchor.collisions``, the measure of ``place_footprints``.
 
 Positions are board-local, as ``place_footprints`` takes them. Nothing is left out silently: what cannot be read or judged is
 listed and makes the answer ``incomplete``.
@@ -22,7 +23,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from boardproof import board_frame, board_routing_view as view, courtyard_area, decoupling_check, fab_assembly, output_detail
+from boardproof import board_frame, board_routing_view as view, courtyard_area, decoupling_check, output_detail
 from boardproof import passive_distance, placement_anchor, ratsnest, write_layer
 from boardproof import raw_geometry as rg
 from boardproof.board_region import _refuse, read_regions
@@ -50,9 +51,8 @@ _SIGNALS = ((0, 90, 220), (0, 140, 60), (0, 140, 150), (110, 60, 200), (140, 90,
 _LEFT, _TOP, _STRIP_PX, _MIN_WIDTH = 46, 20, 80, 640  # the margins of the grid figures and the strip
 _GRID_STEPS = (0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500)
 _MOVE_MM = 1e-3
-_BULK_UF = 1.0  # from this value on a capacitor gives its pin up to a smaller one
-_NO_PAIR = 1e9
-_OTHER_SIDE = 1e4  # a pin on the other side is paired only where none on its own side is left
+_CAPACITOR_LINE = (60, 60, 60)
+_LEGEND_CAPACITORS = "capacitor lines (thin, dark): nearest pad, not necessarily the one it is meant for. purple: keepout; green: moved"
 
 
 @dataclass
@@ -266,76 +266,91 @@ def _connections(scene: _Scene, nets: list[str] | None, parts: list[str] | None,
 
 @dataclass
 class _Marks:
-    capacitors: list[dict] = field(default_factory=list)
+    """Every flagged thing is an entry of ``pads``, ``capacitors`` or ``passives``, which the pictures draw from, or of
+    ``no_line`` with its reason. ``_pads``: a ring at these pads; ``_ends``: a red line; ``_thin``: the capacitor line of this pad."""
+
+    pads: list[dict] = field(default_factory=list)  # supply pads with no capacitor near enough
+    capacitors: list[dict] = field(default_factory=list)  # the decoupling check's flagged rows
     passives: list[dict] = field(default_factory=list)
+    no_line: list[dict] = field(default_factory=list)
     overlaps: list[dict] = field(default_factory=list)
     gaps: dict[str, list[str]] = field(default_factory=dict)  # check -> why it did not judge everything
-    bulk: list[dict] = field(default_factory=list)  # flagged by the check, no line: a smaller capacitor serves its pins
-    decoupled: set[str] = field(default_factory=set)  # the capacitors the decoupling check has rows for
 
 
-def _assign(rows: list[dict], pins: list[tuple[str, str]]) -> dict[int, dict]:
-    """row index -> the pair of the check it gets, one pin each, with the smallest sum of the gaps."""
-    from scipy.optimize import linear_sum_assignment
+def _pads_of(scene: _Scene, reference: str, number: str, net: str) -> list[int]:
+    return [i for i, p in enumerate(scene.pads) if p.number == number and p.net == net and scene.parts[p.part].reference == reference]
 
-    if not rows or not pins:
-        return {}
-    best: list[dict[tuple[str, str], tuple[float, dict]]] = []
-    for row in rows:
-        found: dict[tuple[str, str], tuple[float, dict]] = {}
+
+def _capacitor_lines(scene: _Scene, power_nets: set[str]) -> dict[int, int]:
+    """Capacitor pad -> the nearest pad of its net on another footprint. Ground has none."""
+    lines = {}
+    for net, pads in _nets(scene).items():
+        if decoupling_check.classify_net(net, power_nets, True)[0] == "ground":
+            continue
+        for i, at in pads:
+            part = scene.pads[i].part
+            others = [(math.dist(at, there), j) for j, there in pads if scene.pads[j].part != part]
+            if others and decoupling_check._CAP_REF.match(scene.parts[part].reference):
+                lines[i] = min(others)[1]
+    return lines
+
+
+def _supply_pads(scene: _Scene, every: dict, marks: _Marks) -> None:
+    """The decoupling check's gaps seen from the supply pad: its nearest capacitor, and a mark where that one is too far."""
+    bound = every["threshold_mm"]
+    pins: dict[tuple[str, str, str], list[tuple[str, dict]]] = {}
+    for row in every["capacitors"]["items"]:
         for pair in row["pairs"]:
-            cost = pair["gap_mm"] + (0 if pair["same_side"] else _OTHER_SIDE)
-            key = (pair["ic"], pair["pin"])
-            if key not in found or cost < found[key][0]:
-                found[key] = (cost, pair)
-        best.append(found)
-    costs = [[found[pin][0] if pin in found else _NO_PAIR for pin in pins] for found in best]
-    return {i: best[i][pins[j]][1] for i, j in zip(*linear_sum_assignment(costs), strict=True) if pins[j] in best[i]}
-
-
-def _pairing(rows: list[dict], values: dict[str, str], bound: float) -> list[tuple[dict, dict | None]]:
-    """``(row, pair)`` for every row of the decoupling check: which supply pin its red line would go to, None for no line.
-
-    The board does not say which capacitor is meant for which pin. Per supply net the smaller capacitors get one pin each, the
-    sum of the gaps smallest; capacitors from 1 uF then get the pins that none of them serves within the bound. A capacitor
-    left over keeps the check's own nearest pin, but a bulk one whose pins are all served gets no line."""
-    out: list[tuple[dict, dict | None]] = []
-    for net in sorted({row["net"] for row in rows}):
-        of_net = [row for row in rows if row["net"] == net]
-        out += [(row, row["nearest"]) for row in of_net if row["status"] == "incomplete"]
-        judged = [row for row in of_net if row["status"] != "incomplete"]
-        pins = sorted({(pair["ic"], pair["pin"]) for row in judged for pair in row["pairs"]})
-        large = [row for row in judged if (decoupling_check.microfarads(values.get(row["capacitor"], "")) or 0) >= _BULK_UF]
-        small = [row for row in judged if row not in large]
-        first = _assign(small, pins)
-        served = {(p["ic"], p["pin"]) for p in first.values() if p["same_side"] and p["gap_mm"] <= bound}
-        second = _assign(large, [pin for pin in pins if pin not in served])
-        out += [(row, first.get(i, row["nearest"])) for i, row in enumerate(small)]
-        for i, row in enumerate(large):
-            covered = all((p["ic"], p["pin"]) in served for p in row["pairs"])
-            out.append((row, second.get(i, None if covered else row["nearest"])))
-    return out
+            pins.setdefault((pair["ic"], pair["pin"], row["net"]), []).append((row["capacitor"], pair))
+    unmeasured: set[str] | None = set()  # nets with a capacitor the check did not measure; None: any net may have one
+    if not every["capacitors"]["all_listed"]:
+        unmeasured = None
+    for skip in every["skipped"]:
+        if unmeasured is None or skip["reason"] in (decoupling_check.BULK, "both_pads_on_one_net", "no_supply_pin_on_net"):
+            continue
+        nets = [skip["net"]] if "net" in skip else skip.get("nets")
+        unmeasured = None if nets is None else unmeasured | set(nets)
+    for (ic, number, net), found in sorted(pins.items()):
+        same = [f for f in found if f[1]["same_side"]]
+        capacitor, pair = min(same or found, key=lambda f: (f[1]["gap_mm"], f[0]))
+        entry = {"pad": f"{ic}.{number}", "net": net, "nearest_capacitor": capacitor, "gap_mm": pair["gap_mm"], "same_side": bool(same)}
+        near = bool(same) and pair["gap_mm"] <= bound
+        if near and not pair.get("outline_not_exact"):
+            continue
+        if near:
+            marks.no_line.append({**entry, "reason": "the pad outlines are not exact: whether the capacitor is near enough is not known"})
+        elif unmeasured is None or net in unmeasured:
+            marks.no_line.append({**entry, "reason": "a capacitor the check did not measure may be the near one"})
+        elif not (pads := _pads_of(scene, ic, number, net)):
+            marks.no_line.append({**entry, "reason": "the pad was not found in the picture's reading"})
+        else:
+            label = f"{ic}.{number}: {capacitor} {'' if same else 'other side, '}{pair['gap_mm']:.1f} mm"
+            marks.pads.append({**entry, "_pads": pads, "_label": label})
+    # a supply pad the check has no capacitor for: named, not marked
+    power = {row["net"] for row in every["classification"]["power_nets"]}
+    chips = set(every["classification"]["ics"])
+    bare = sorted({f"{scene.parts[p.part].reference}.{p.number}" for p in scene.pads
+                   if p.net in power and scene.parts[p.part].reference in chips and (scene.parts[p.part].reference, p.number, p.net) not in pins})
+    if bare:
+        marks.gaps["supply_pads_without_a_capacitor_to_measure"] = bare
 
 
 def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -> _Marks:
     marks = _Marks()
-
-    def line(row: dict, a: tuple[str, str], b: tuple[str, str], net: str, label: str, into: list[dict]) -> None:
-        # the nearest copy of each pad, should a number repeat in its footprint
-        ends = [[i for i, p in enumerate(scene.pads) if p.number == number and p.net == net and scene.parts[p.part].reference == ref]
-                for ref, number in (a, b)]
-        if not ends[0] or not ends[1]:
-            marks.gaps.setdefault("not_marked", []).append(f"{a[0]} to {b[0]}.{b[1]}: a pad was not found in the picture's reading")
-            into.append(row)
-            return
-        i, j = min(((i, j) for i in ends[0] for j in ends[1]), key=lambda ij: math.dist(scene.pads[ij[0]].at, scene.pads[ij[1]].at))
-        into.append({**row, "_ends": (i, j), "_label": label})
 
     def run(check: Any, **kwargs: Any) -> dict:
         try:
             return check(path, power_nets=power_nets, board_root=root, **kwargs)
         except Exception as exc:  # noqa: BLE001 - said in not_judged, never counted as nothing far
             return {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
+
+    def capacitor_line(entry: dict, ref: str, number: str, net: str) -> None:
+        pads = _pads_of(scene, ref, number, net)
+        if pads:
+            into = marks.capacitors if "capacitor" in entry else marks.passives
+            into.append({**entry, "shown_as": "capacitor line", "_thin": pads})
+        else:
+            marks.no_line.append({**entry, "reason": "the pad was not found in the picture's reading"})
 
     every: dict = {}
     report = run(decoupling_check.check_decoupling_placement, every=every)
@@ -345,31 +360,12 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
         gaps = [*every["summary"]["coverage_gaps"], *([] if every["capacitors"]["all_listed"] else ["not_all_rows_listed"])]
         if gaps:
             marks.gaps["check_decoupling_placement"] = gaps
-        rows = every["capacitors"]["items"]
-        marks.decoupled = {row["capacitor"] for row in rows}
-        values = {rg.reference_of(n): fab_assembly.value_of(n) for n in root.children if not n.is_atom and n.name == "footprint"}
-        bound = every["threshold_mm"]
-        try:
-            paired = _pairing(rows, values, bound)
-        except Exception as exc:  # noqa: BLE001 - without the pairing the check's own nearest pins are drawn, and it is said
-            marks.gaps["pairing"] = [f"not paired, the lines go to the nearest pins: {type(exc).__name__}: {exc}"]
-            paired = [(row, row["nearest"]) for row in rows]
-        for row, pair in paired:
-            near = row["nearest"]
-            if pair is None:
-                if row["status"] != "ok":
-                    marks.bulk.append({"capacitor": row["capacitor"], "pin": f"{near['ic']}.{near['pin']}", "gap_mm": near["gap_mm"]})
-                continue
-            incomplete = row["status"] == "incomplete"
-            if not incomplete and pair["same_side"] and pair["gap_mm"] <= bound:
-                continue
-            word = "?, gap" if incomplete else "gap" if pair["same_side"] else "other side, gap"
-            pin = f"{pair['ic']}.{pair['pin']}"
-            entry = {"capacitor": row["capacitor"], "pin": pin, "gap_mm": pair["gap_mm"], "status": row["status"]}
-            if pin != f"{near['ic']}.{near['pin']}":
-                entry["nearest_by_check"] = {"pin": f"{near['ic']}.{near['pin']}", "gap_mm": near["gap_mm"]}
-            line(entry, (row["capacitor"], row["supply_pad"]), (pair["ic"], pair["pin"]), row["net"],
-                 f"{row['capacitor']} to {pin}: {word} {pair['gap_mm']:.1f} mm", marks.capacitors)
+        for row in every["capacitors"]["items"]:
+            if row["status"] != "ok":
+                near = row["nearest"]
+                capacitor_line({"capacitor": row["capacitor"], "pin": f"{near['ic']}.{near['pin']}", "gap_mm": near["gap_mm"],
+                                "status": row["status"]}, row["capacitor"], row["supply_pad"], row["net"])
+        _supply_pads(scene, every, marks)
     report = run(passive_distance.check_passive_distance, detail=True)
     if report.get("status") == "error":
         marks.gaps["check_passive_distance"] = [f"not run: {report.get('reason')}"]
@@ -379,10 +375,18 @@ def _marks(path: Path, root: Any, scene: _Scene, power_nets: list[str] | None) -
         for row in report["passives"]:
             if not row["over_threshold"]:
                 continue
+            entry = {"passive": row["reference"], "pin": row["pin"], "distance_mm": row["distance_mm"]}
+            if decoupling_check._CAP_REF.match(row["reference"]):  # no red line from a capacitor: which pin it is for is not known
+                capacitor_line(entry, row["reference"], row["pad"], row["net"])
+                continue
             ref, _, number = row["pin"].rpartition(".")
-            line({"passive": row["reference"], "pin": row["pin"], "distance_mm": row["distance_mm"]},
-                 (row["reference"], row["pad"]), (ref, "" if number == "(unnumbered)" else number), row["net"],
-                 f"{row['reference']} to {row['pin']}: {row['distance_mm']:.1f} mm", marks.passives)
+            ends = [_pads_of(scene, row["reference"], row["pad"], row["net"]),
+                    _pads_of(scene, ref, "" if number == "(unnumbered)" else number, row["net"])]
+            if not ends[0] or not ends[1]:
+                marks.no_line.append({**entry, "reason": "a pad was not found in the picture's reading"})
+                continue
+            pair = min(((i, j) for i in ends[0] for j in ends[1]), key=lambda ij: math.dist(scene.pads[ij[0]].at, scene.pads[ij[1]].at))
+            marks.passives.append({**entry, "shown_as": "red line", "_ends": pair, "_label": f"{row['reference']} to {row['pin']}: {row['distance_mm']:.1f} mm"})
     try:
         unmeasured: list[str] = []
         parts = placement_anchor.read_parts(root, unmeasured=unmeasured)
@@ -492,7 +496,8 @@ def _ticks(low: float, high: float, step: float) -> list[float]:
 
 
 def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.Line], kinds: dict[str, str], marks: _Marks,
-             moved: dict[str, Point | None]) -> tuple[bytes, dict[str, Any]]:
+             moved: dict[str, Point | None], capacitor_lines: dict[int, int], drawn: set[int]) -> tuple[bytes, dict[str, Any]]:
+    """``drawn`` gets the ``id`` of every entry of ``marks`` that is in this picture."""
     unwritten: list[str] = []  # distances that found no room
     canvas = view._Canvas(box, dpi)
     draw = ImageDraw.Draw(canvas.image)
@@ -533,6 +538,12 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
         if _on_side(a, side) or _on_side(b, side):
             _draw_line(canvas, draw, line.at_a, line.at_b, _net_colour(line.net, kinds[line.net]), 2,
                        dashed=not (_on_side(a, side) and _on_side(b, side)))
+    lined: set[int] = set()
+    for i, j in capacitor_lines.items():
+        a, b = scene.pads[i], scene.pads[j]
+        if (_on_side(a, side) or _on_side(b, side)) and view._clipped(canvas.px(a.at), canvas.px(b.at), canvas.w, canvas.h) is not None:
+            _draw_line(canvas, draw, a.at, b.at, _CAPACITOR_LINE, 1)
+            lined.add(i)
     for part in shown:
         for i in part.pads:
             pad = scene.pads[i]
@@ -542,19 +553,34 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
 
     labels = _Labels(canvas.image)
     for row in (*marks.capacitors, *marks.passives):
-        if "_ends" not in row:
-            continue
-        i, j = row["_ends"]
-        a, b = scene.pads[i], scene.pads[j]
-        # a capacitor the decoupling check judges has its line from there (or none): the passive check would draw to the nearest pin
-        if not (_on_side(a, side) or _on_side(b, side)) or row.get("passive") in marks.decoupled:
-            continue
-        _draw_line(canvas, draw, a.at, b.at, _RED, 3, dashed=not (_on_side(a, side) and _on_side(b, side)))
-        if (seen := view._clipped(canvas.px(a.at), canvas.px(b.at), canvas.w, canvas.h)) is not None:
-            (ax, ay), (bx, by) = seen
-            spots = [(ax + (bx - ax) * t, ay + (by - ay) * t + off) for off in (0, -14, 14) for t in (0.5, 0.35, 0.65, 0.2, 0.8)]
+        if lined & set(row.get("_thin", ())):
+            drawn.add(id(row))
+    for row in marks.pads:
+        for i in row["_pads"]:
+            pad = scene.pads[i]
+            x, y = canvas.px(pad.at)
+            if not (_on_side(pad, side) and 0 <= x <= canvas.w and 0 <= y <= canvas.h):
+                continue
+            draw.ellipse((x - 9, y - 9, x + 9, y + 9), outline=_RED, width=3)
+            drawn.add(id(row))
+            spots = [(x + dx, y + dy) for dy in (-18, 18, -34, 34, -50, 50) for dx in (0, -60, 60)]
             if not labels.put(row["_label"], spots, _RED, 13):
                 unwritten.append(row["_label"])
+    for row in marks.passives:
+        if "_ends" not in row:
+            continue
+        a, b = (scene.pads[i] for i in row["_ends"])
+        if not (_on_side(a, side) or _on_side(b, side)):
+            continue
+        seen = view._clipped(canvas.px(a.at), canvas.px(b.at), canvas.w, canvas.h)
+        if seen is None:
+            continue
+        _draw_line(canvas, draw, a.at, b.at, _RED, 3, dashed=not (_on_side(a, side) and _on_side(b, side)))
+        drawn.add(id(row))
+        (ax, ay), (bx, by) = seen
+        spots = [(ax + (bx - ax) * t, ay + (by - ay) * t + off) for off in (0, -14, 14) for t in (0.5, 0.35, 0.65, 0.2, 0.8)]
+        if not labels.put(row["_label"], spots, _RED, 13):
+            unwritten.append(row["_label"])
 
     no_room: list[str] = []
     for part in sorted(shown, key=lambda p: (not p.pads, p.reference)):  # a logo gives up the middle to a part with pads
@@ -597,9 +623,9 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
     draw.text((6, top + 2), f"{side.upper()} side. {_STRIP}", font=font, fill=_INK)
     draw.text((6, top + 20), "lines: orange supply, other colours signals (dashed: one end on the other side); ground left out unless asked",
               font=font, fill=_INK)
-    draw.text((6, top + 38), "red: far from its pin, or courtyards overlap; black dot: pin 1; purple: keepout; green box: moved (cross: where it stood)",
+    draw.text((6, top + 38), "red: ring = supply pad with no capacitor near; line = passive far; area = courtyards overlap. black dot: pin 1",
               font=font, fill=_INK)
-    draw.text((6, top + 56), "which capacitor serves which supply pin is a GUESS (smallest sum of gaps); the board does not say",
+    draw.text((6, top + 56), _LEGEND_CAPACITORS,
               font=font, fill=_INK)
     data = io.BytesIO()
     out.save(data, format="PNG")
@@ -670,8 +696,8 @@ def _summary(versions: list[dict], images: list[dict], not_drawn: list[dict], pr
     unjudged = sorted({check for v in versions for check in v["not_judged"]})
     if unjudged:
         picture += f" Red marks may be missing: {', '.join(unjudged)} did not judge everything (see not_judged)."
-    if problems and not lacking and not unjudged:
-        picture += f" {'; '.join(problems)}."
+    if compare := [p for p in problems if "compare" in p or "paired" in p]:
+        picture += f" {'; '.join(compare)}."
     return picture
 
 
@@ -754,18 +780,27 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
     for label, file, root, scene in loaded:
         lines, counted, kinds, left_out = _connections(scene, nets, parts, include_ground, set(power_nets or []))
         marks = _marks(file, root, scene, power_nets)
+        capacitor_lines = _capacitor_lines(scene, set(power_nets or []))
         if parts is not None or nets is not None:
             # the marks follow the choice: a part, or a pad on a chosen net, is in it
-            def chosen_row(row: dict, scene: _Scene = scene) -> bool:
-                ref = row.get("capacitor") or row.get("passive")
-                of_part = parts is None or _matches(ref, parts)
-                of_net = nets is None or any(_matches(pad.net, nets) for pad in scene.pads if scene.parts[pad.part].reference == ref)
+            def picked(refs: tuple[str, ...], scene: _Scene = scene) -> bool:
+                of_part = parts is None or any(_matches(ref, parts) for ref in refs)
+                of_net = nets is None or any(_matches(pad.net, nets) for pad in scene.pads if scene.parts[pad.part].reference in refs)
                 return of_part and of_net
 
-            marks.capacitors = [r for r in marks.capacitors if chosen_row(r)]
-            marks.passives = [r for r in marks.passives if chosen_row(r)]
-            marks.bulk = [r for r in marks.bulk if chosen_row(r)]
-            marks.overlaps = [pair for pair in marks.overlaps if any(chosen_row({"capacitor": ref}) for ref in pair["between"])]
+            def of_row(row: dict) -> bool:
+                if "pad" in row:
+                    return (parts is None or any(_matches(ref, parts) for ref in (row["pad"].rpartition(".")[0], row["nearest_capacitor"]))) and (
+                        nets is None or _matches(row["net"], nets))
+                return picked((row.get("capacitor") or row.get("passive"),))
+
+            marks.pads = [r for r in marks.pads if of_row(r)]
+            marks.capacitors = [r for r in marks.capacitors if of_row(r)]
+            marks.passives = [r for r in marks.passives if of_row(r)]
+            marks.no_line = [r for r in marks.no_line if of_row(r)]
+            marks.overlaps = [pair for pair in marks.overlaps if any(picked((ref,)) for ref in pair["between"])]
+            capacitor_lines = {i: j for i, j in capacitor_lines.items() if picked((scene.parts[scene.pads[i].part].reference,))}
+        drawn: set[int] = set()
         moved: dict[str, Point | None] = {}
         if old_to_new is not None:
             for row in old_to_new[0]:
@@ -777,21 +812,28 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
                 target = out_dir / name
                 where = {"side": side, **({"version": label} if label else {}), **({"tile": tile_names[k]} if tiled else {})}
                 try:
-                    data, info = _picture(scene, side, box, at, lines, kinds, marks, moved)
+                    seen: set[int] = set()
+                    data, info = _picture(scene, side, box, at, lines, kinds, marks, moved, capacitor_lines, seen)
                     out_dir.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
+                    drawn |= seen  # only what is in a written picture counts as shown
                 except Exception as exc:  # noqa: BLE001 - a picture that fails is named, the others are drawn
                     not_drawn.append({**where, "region_mm": list(box), "reason": f"{type(exc).__name__}: {exc}"})
                     continue
                 no_room, unwritten = info.pop("no_room_for_reference"), info.pop("no_room_for_distance")
                 images.append({"png": str(target), **where, **info, **output_detail.listing("no_room_for_reference", no_room, detail),
                                **output_detail.listing("no_room_for_distance", unwritten, detail)})
+        for listed in (marks.pads, marks.capacitors, marks.passives):
+            marks.no_line += [{**row, "reason": "in no picture of this call (sides, regions, tiles or a picture that failed)"}
+                              for row in listed if id(row) not in drawn]
+            listed[:] = [row for row in listed if id(row) in drawn]
         versions_out.append({
             "version": label or "board", "file": str(file), "numbers": ratsnest.figures(counted),
             "ground_left_out": left_out,
-            "attention": {**output_detail.listing("far_capacitors", _public(marks.capacitors), detail),
+            "attention": {**output_detail.listing("supply_pads_without_near_capacitor", _public(marks.pads), detail),
+                          **output_detail.listing("far_capacitors", _public(marks.capacitors), detail),
                           **output_detail.listing("far_passives", _public(marks.passives), detail),
-                          **output_detail.listing("bulk_capacitors_without_line", marks.bulk, detail),
+                          **output_detail.listing("no_line", _public(marks.no_line), detail),
                           **output_detail.listing("overlapping_courtyards", marks.overlaps, detail)},
             "not_judged": marks.gaps,
             "not_read": scene.unread,
