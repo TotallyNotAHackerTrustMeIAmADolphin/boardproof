@@ -184,8 +184,7 @@ ORDER_GROUPS = ((ORDER_NUMBER, (*LCSC_ALIASES, "Supplier Part")), (MAKER_NUMBER,
 _LCSC_NUMBER = re.compile(r"C[0-9]+")
 
 
-VARIABLE_NOTE = ("a value holds a text variable that was not resolved here, so whether these name one part is not known: "
-                 "write the literal number")
+VARIABLE_NOTE = "a text variable is not accepted in these fields, as what it stands for is not proven: write the literal value"
 
 
 def compare_value(value: Any) -> str:
@@ -212,6 +211,17 @@ def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
     ``fields``: name -> value, the values joined with " | " where the units differ under one name."""
     found = []
     for group, names in ORDER_GROUPS:
+        # Before any filter or comparison: nothing resolves or classifies a variable (three reviews found a hole where something did).
+        held_in = {n.casefold() for n in names} | ({"supplier"} if group == ORDER_NUMBER else set())
+        variables: dict[str, dict[str, None]] = {}
+        for props in units:
+            for name, value in props.items():
+                if name.casefold() in held_in and "${" in value:
+                    variables.setdefault(name, {})[value] = None
+        if variables:
+            found.append({"group": group, "fields": {name: " | ".join(values) for name, values in variables.items()},
+                          "variable_not_resolved": True, "note": VARIABLE_NOTE})
+            continue
         seen: dict[str, dict[str, None]] = {}
         for props in units:
             lcsc_supplier = any(k.casefold() == "supplier" and compare_value(v) == "lcsc" for k, v in props.items())
@@ -220,10 +230,7 @@ def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
                     continue
                 seen.setdefault(name, {})[value] = None
         if len({compare_value(v) for values in seen.values() for v in values}) > 1:
-            row = {"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}}
-            if any("${" in v for values in seen.values() for v in values):
-                row.update(variable_not_resolved=True, note=VARIABLE_NOTE)
-            found.append(row)
+            found.append({"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}})
     return found
 
 
@@ -241,7 +248,7 @@ def selector(reference: str) -> dict[str, str]:
 def _settle(row: dict[str, Any], written: dict[str, str]) -> str:
     """The set_properties call that ends this disagreement. ``written``: the fields the calling tool has just written."""
     fields = row["fields"]
-    new = order_value(written, tuple(fields))
+    new = "" if row.get("variable_not_resolved") else order_value(written, tuple(fields))
     if new:
         change = {n: new for n, v in fields.items() if compare_value(v) != compare_value(new)}
         why = "if the value just written is the right one; else set every field to the right one"
@@ -261,7 +268,7 @@ def order_notice(parts: dict[str, list[dict[str, str]]], written: dict[str, dict
         row["settle"] = _settle(row, (written or {}).get(row["reference"], {}))
     said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
     more = f"; and {len(rows) - 10} more" if len(rows) > 10 else ""
-    return {"order_field_warning": f"fields of one part name different parts: {said}{more}",
+    return {"order_field_warning": f"fields of one part name different parts or hold a text variable: {said}{more}",
             "order_field_disagreements": rows}
 
 

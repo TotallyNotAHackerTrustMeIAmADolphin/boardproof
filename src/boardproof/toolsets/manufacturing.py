@@ -83,6 +83,8 @@ def export_manufacturing_package(
     BOM: order_field_disagreements names reference, fields and values, go_on the
     calls. Differing maker numbers beside one C<digits> order number are only
     maker_number_warnings, for manufacturer jlcpcb.
+    A text variable in an order-number, maker-number, Supplier or Supplier Part
+    field of a BOM part gets no BOM either: such a BOM was written before.
     `lcsc_overrides` maps reference designator -> LCSC part number (from this
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
@@ -490,17 +492,19 @@ def _bom_from_root(
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
     by_lcsc = fab_family == "jlcpcb"  # only JLCPCB's assembler is known to order by the LCSC number
     stop, maker_only, not_compared = _disagreeing(tree, [i for i in listed if i.in_bom], overrides, by_lcsc)
-    if not_compared:
-        return _Bom(tree_report=report, report={"parts_not_compared": sorted(not_compared)}, items=items, nothing=nothing, error=Said(
-            "BOM not produced: order fields not compared for " + "; ".join(f"{r}: {why}" for r, why in sorted(not_compared.items())),
-            owner=f"no parts list: order fields not compared for {', '.join(sorted(not_compared))}"))
-    if stop:
-        go_on = _go_on(stop, by_lcsc)
+    if stop or not_compared:
+        go_on = _go_on(stop, by_lcsc) if stop else "correct the sheets so that every part of the BOM is read, then export again"
         said = "; ".join(f"{r['reference']} ({r['group']}{', variable_not_resolved' if r.get('variable_not_resolved') else ''}): "
                          + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in stop)
-        return _Bom(tree_report=report, report={"order_field_disagreements": stop, "go_on": go_on}, items=items, nothing=nothing, error=Said(
-            f"BOM not produced: fields of one part name different parts or hold an unresolved variable: {said}. To go on: {go_on}",
-            owner="no parts list: fields of one part name different parts"))
+        unread = "; ".join(f"{r}: order fields not compared, {why}" for r, why in sorted(not_compared.items()))
+        concerned = sorted({r["reference"] for r in stop} | set(not_compared))
+        return _Bom(tree_report=report, items=items, nothing=nothing, report={
+            **({"order_field_disagreements": stop} if stop else {}),
+            **({"parts_not_compared": sorted(not_compared)} if not_compared else {}), "go_on": go_on,
+        }, error=Said(
+            "BOM not produced: " + "; ".join(filter(None, [
+                stop and f"fields of one part name different parts or hold a text variable: {said}", unread])) + f". To go on: {go_on}",
+            owner=f"no parts list: the order fields of {', '.join(concerned)} do not name one part"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
                      for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
@@ -539,8 +543,8 @@ def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcs
                  ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """Issue 930: ``(stop, warn, not_compared)`` for the BOM's parts (``listed``). The raw texts of every unit on the sheets
     are compared, nothing else. ``warn``: maker numbers that differ where the assembler orders by the order number
-    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A text variable that is a number of
-    the BOM is a stop unless the BOM's own value is resolved. An override settles the order number of its part."""
+    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A text variable in one of these
+    fields is a stop. An override settles the order number of its part."""
     parts: dict[str, list[dict[str, str]]] = {i.reference: [] for i in listed}
     project = whole_sheets.read_project(tree)
     for _rel, rows in field_check._walk(project.tree):
@@ -550,7 +554,7 @@ def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcs
     not_compared = {ref: "no symbol with this reference was found on the sheets" for ref, units in parts.items() if not units}
     if project.not_read:
         not_compared = {ref: not_compared.get(ref, project.unread_reason) for ref in parts}
-    order_names = {n.casefold() for n in field_check.ORDER_GROUPS[0][1]}
+    order_names = {n.casefold() for n in field_check.ORDER_GROUPS[0][1]} | {"supplier"}
     for reference in set(overrides) & set(parts):
         parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in order_names} for props in parts[reference]]
     numbered = {i.reference for i in listed if bom_lcsc.LCSC_RE.match(i.lcsc)}
@@ -559,17 +563,7 @@ def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcs
     warn = [r for r in found if r["group"] == field_check.MAKER_NUMBER and by_lcsc and r["reference"] in numbered - ordered
             and not r.get("variable_not_resolved")]
     stop = [r for r in found if r not in warn]
-    for item in listed:
-        units = parts[item.reference]
-        for (group, names), number in zip(field_check.ORDER_GROUPS, (item.lcsc, item.mpn), strict=True):
-            known = {n.casefold() for n in names}
-            texts = {k: v for props in units for k, v in props.items() if k.casefold() in known and "${" in v}
-            # KiCad resolves a variable per unit, and the netlist holds one unit's: only a part of one unit is proven
-            unresolved = "${" in number or (texts and (not number or len(units) > 1))
-            if unresolved and not any(r["reference"] == item.reference and r["group"] == group for r in stop):
-                stop.append({"reference": item.reference, "group": group, "fields": texts or {"value": number},
-                             "variable_not_resolved": True, "note": field_check.VARIABLE_NOTE})
-    return stop, [r for r in warn if r not in stop], not_compared
+    return stop, warn, not_compared
 
 
 def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:
@@ -577,7 +571,7 @@ def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:
     items = [{**field_check.selector(r["reference"]), "set": dict.fromkeys(r["fields"], f"<the right {r['group']}>")} for r in stop]
     call = f"set_properties(items={json.dumps(items)}) on the sheet that holds each part, then export again"
     # an override gives the part its order number, so it ends every row here only where the assembler orders by it
-    if by_lcsc:
+    if by_lcsc and not any(r.get("variable_not_resolved") and r["group"] == field_check.MAKER_NUMBER for r in stop):
         overrides = dict.fromkeys((r["reference"] for r in stop), "<the right LCSC number>")
         call += f"; or export again with lcsc_overrides={json.dumps(overrides)}"
     return call

@@ -98,21 +98,6 @@ def test_two_maker_numbers_warn_beside_an_order_number_and_stop_without_one(tmp_
     assert result["bom"] is None and "lcsc_overrides" in result["go_on"], result
 
 
-def test_a_text_variable_is_compared_by_what_kicad_reads(tmp_path, tools) -> None:
-    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
-    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
-    root = write_layer.load(sch)  # set_properties refuses a variable: its netlist read-back differs from the text
-    part = next(s for s in root.find_children("symbol")
-                if any(p.get_string(0) == "Reference" and p.get_string(1) == "R1" for p in s.find_children("property")))
-    part.append(write_layer.SExp.list("property", write_layer.string("MPN"), write_layer.string("${VALUE}")))
-    write_layer.save(root, sch)
-    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
-    assert result["bom"] and "order_field_disagreements" not in result, result
-    # where nothing resolves the variable the refusal says so
-    (row,) = field_check.disagreements([{"MPN": "${VALUE}", "PN": "1k"}])
-    assert row["variable_not_resolved"] is True
-
-
 def _two_units(tmp_path, tools, first: dict, second: dict) -> Path:
     """U1, an LM358 with two placed units; ``second`` is written on unit 2 alone (set_properties edits all units together)."""
     sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
@@ -170,23 +155,57 @@ def test_a_variable_on_a_part_of_two_units_is_not_proven(tmp_path, tools, first,
     assert export.get("bom") is None and export["order_field_disagreements"][0]["variable_not_resolved"] is True, export
 
 
-@pytest.mark.parametrize("partno, number", [("C25905", "C25905"), (None, None)])
-def test_the_bom_carries_the_resolved_number_of_a_variable_or_no_row(tmp_path, tools, partno, number) -> None:
-    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
-    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+def _write_fields(sch: Path, reference: str, fields: dict, in_bom: str | None = None) -> None:
+    """Properties added through the write layer: set_properties refuses a variable (its netlist read-back differs)."""
     root = write_layer.load(sch)
     part = next(s for s in root.find_children("symbol")
-                if any(p.get_string(0) == "Reference" and p.get_string(1) == "R1" for p in s.find_children("property")))
-    for name, value in (("LCSC", "${PARTNO}"), *((("PARTNO", partno),) if partno else ())):
+                if any(p.get_string(0) == "Reference" and p.get_string(1) == reference for p in s.find_children("property")))
+    for name, value in fields.items():
         part.append(write_layer.SExp.list("property", write_layer.string(name), write_layer.string(value)))
+    if in_bom:
+        flag = part.find_children("in_bom")[0]
+        part.children[part.children.index(flag)] = write_layer.SExp.list("in_bom", write_layer.symbol(in_bom))
     write_layer.save(root, sch)
+
+
+@pytest.mark.parametrize("fields, group", [
+    ({"MPN": "${VALUE}"}, field_check.MAKER_NUMBER),
+    ({"LCSC": "${PARTNO}", "PARTNO": "C25905"}, field_check.ORDER_NUMBER),
+    ({"LCSC": "C25905", "Supplier Part": "${PARTNO}", "PARTNO": "C11702"}, field_check.ORDER_NUMBER),
+    ({"LCSC": "C25905", "Supplier": "${WHO}"}, field_check.ORDER_NUMBER),
+])
+def test_a_text_variable_in_these_fields_gets_no_bom(tmp_path, fields, group) -> None:
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    _write_fields(sch, "R1", fields)
+    _write_fields(sch, "C1", {"MPN": "${VALUE}"})
     result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
-    if number is None:
-        (row,) = result["order_field_disagreements"]
-        assert result["bom"] is None and row["variable_not_resolved"] is True and "${PARTNO}" in row["fields"]["LCSC"], result
-        return
-    with open(result["bom"], newline="", encoding="utf-8") as fh:
-        assert [r["LCSC Part #"] for r in csv.DictReader(fh) if "R1" in r["Designator"].split(",")] == [number]
+    assert result["bom"] is None, result
+    rows = {r["reference"]: r for r in result["order_field_disagreements"]}  # every part in one refusal
+    assert set(rows) == {"C1", "R1"} and rows["R1"]["group"] == group and rows["R1"]["variable_not_resolved"] is True
+    assert "write the literal" in rows["R1"]["note"]
+    assert ("lcsc_overrides" in result["go_on"]) is False  # C1's maker variable is not ended by an override
+    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
+    assert line["severity"] == "error", line
+
+
+def test_a_part_kept_out_of_the_bom_is_not_refused_for_a_variable(tmp_path) -> None:
+    copy_fixture(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    _write_fields(sch, "R1", {"LCSC": "C25905", "MPN": "${VALUE}"}, in_bom="no")
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
+    assert result["bom"] and "order_field_disagreements" not in result, result
+    line = next(ln for ln in bom_lcsc.check_bom(str(sch))["lines"] if ln["reference"] == "R1")
+    assert [f["severity"] for f in line["findings"] if f["code"] == "mpn_conflict"] == ["warning"], line
+
+
+def test_the_bom_check_gives_each_unannotated_symbol_its_own_line(tmp_path, tools) -> None:
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": x, "y": 50.8, "ref": "R?", "properties": {"LCSC": "C1", "MPN": n}}
+        for n, x in (("AAA", 50.8), ("BBB", 101.6))])["status"] == "ok"
+    lines = bom_lcsc.check_bom(str(sch))["lines"]
+    assert len(lines) == 2 and not [f for ln in lines for f in ln["findings"] if f["code"] == "mpn_conflict"], lines
 
 
 def test_a_part_with_no_symbol_on_the_sheets_is_refused_by_name(tmp_path, tools, monkeypatch) -> None:
@@ -196,7 +215,7 @@ def test_a_part_with_no_symbol_on_the_sheets_is_refused_by_name(tmp_path, tools,
         (rel, [s for s in rows if "R1" not in s.refs]) for rel, rows in walk(tree)])
     result = manufacturing.export_manufacturing_package(tmp_path / "p" / "golden_attiny1616_board.kicad_pcb", tmp_path / "out")
     assert result["bom"] is None and result["parts_not_compared"] == ["R1"], result
-    assert any("R1: no symbol with this reference" in str(e) for e in result["errors"])
+    assert any("R1: order fields not compared, no symbol with this reference" in str(e) for e in result["errors"])
 
 
 def test_stale_instance_data_of_another_project_does_not_merge_two_parts(project, tools) -> None:
