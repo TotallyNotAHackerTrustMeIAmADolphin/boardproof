@@ -3046,7 +3046,7 @@ def build(mcp: MCPServer) -> list[str]:
             "zone net, min_area_mm2 filters) and lists in vias every area's proposed through via (net, x, y, size, drill, layers, "
             "area_layer, area_mm2); areas with no via point are in areas_without_via, the check's summary in coverage. Writes "
             "nothing and returns a revision_token (status nothing_to_do and no token when no area has a via point). One call "
-            "covers the board."
+            "covers the board. " + _stitching.SIZE_SENTENCE
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )

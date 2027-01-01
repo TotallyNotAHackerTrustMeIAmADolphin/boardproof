@@ -321,7 +321,7 @@
 ### Decoupling placement check (issue 26, formerly build ticket 115)	bb7fb283fa017f89	- **Baseline over KiCad 10.0.7's installed demo boards** (19 boards, b
 ### Decoupling placement check (issue 26, formerly build ticket 115)	273c1f6d3552ce56	- **`check_ground_copper_paths` (verification toolset, read-only, `src
 ### Decoupling placement check (issue 26, formerly build ticket 115)	f9ba4247e9b86398	- **`propose_pad_stitching_vias` / `confirm_pad_stitching_vias` (routi
-### Decoupling placement check (issue 26, formerly build ticket 115)	2a45078cbf7d7f16	- **`find_cut_off_zone_areas` (verification toolset, read-only, issue 
+### Decoupling placement check (issue 26, formerly build ticket 115)	0c3f591a5a0ed386	- **`find_cut_off_zone_areas` (verification toolset, read-only, issue 
 ### Decoupling placement check (issue 26, formerly build ticket 115)	395f50196eaa1380	- **The finder tools answer with a summary (issue 538; `src/boardproof
 ### Decoupling placement check (issue 26, formerly build ticket 115)	825092943dbce196	- **`find_track_jogs` (verification toolset, read-only, issue 297; `sr
 ### Decoupling placement check (issue 26, formerly build ticket 115)	5d847b9e2ef04137	- **`propose_jog_straightening` / `confirm_jog_straightening` (routing
