@@ -834,11 +834,12 @@ def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict[str, A
             root_file, tree, pro, scan, changed, plan, registry = _plan(sch_path, spec, payload["root_sch"])
             written, findings = _write(root_file, tree, pro, scan, changed, spec, registry)
         _PENDING.spend(revision_token)
-        return {"status": "differs" if findings else "ok", "ok": True, "written": True, "written_files": written,
+        result = {"status": "differs" if findings else "ok", "ok": True, "written": True, "written_files": written,
                 "variants": [v["name"] for v in spec], "registry": registry, "symbols": plan, "board_findings": findings,
                 "read_back": "kicad-cli sch export bom --variant (DNP per placed unit, and a part kept out of the BOM, from a scratch copy) matched every override and DNP"
                 + ("; kicad-cli pcb export pos --variant left out exactly the DNP footprints and the default position file is unchanged"
                    if _board_file(root_file) else "; no .kicad_pcb beside the root sheet, board not written")}
+        return field_check.variant_notice(result, spec, scan, _variant_rows)
     except SheetAuthoringError as exc:
         return {"written": False, **sheet_authoring.refusal(exc)}
     except write_layer.WriteLayerError as exc:

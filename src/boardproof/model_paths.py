@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import fab_assembly, output_detail, raw_geometry, write_layer
 from boardproof.footprint_proof import _VARIABLE, ProvenResolver, Unproven, _collapsed
 
 _EMBEDDED = "kicad-embed://"
@@ -239,9 +239,46 @@ def _hidden(model: Any) -> bool:
     return False
 
 
+_FIDUCIAL = {"pad_prop_fiducial_glob", "pad_prop_fiducial_loc"}
+_NOT_BOUGHT = {"exclude_from_bom", "exclude_from_pos_files"}
+
+
+def _needs_no_model(node: Any, lib_id: str) -> bool:
+    """Whether the footprint is proven to be a net tie, mounting hole, fiducial, test point or a drawing without pads that
+    is not bought. The kind alone is no proof (a bought shunt or antenna can have net-tie pads), so the board's own marks
+    must say so as well. Holes, ties and fiducials need only the parts-list mark: a schematic sync leaves only that one."""
+    marked = fab_assembly._attributes(node)
+    if "exclude_from_bom" not in marked:
+        return False
+    pads = node.find_children("pad")
+    numbers = {str(pad.get_string(0) or "") for pad in pads}
+    if numbers == {""} and all(
+            _FIDUCIAL & {str(a) for prop in pad.find_children("property") for a in fab_assembly._atoms(prop)} for pad in pads):
+        return True
+    if fab_assembly._bare_kind(node, lib_id, frozenset({"exclude_from_bom"})):
+        return True
+    return _NOT_BOUGHT <= marked and (not pads or (len(numbers) == 1 and "testpoint" in lib_id.lower()))
+
+
+def footprints_without_model(root: Any) -> list[dict[str, str]]:
+    """``{reference, footprint}`` of the footprints of the board ``root`` that name no 3D model that is drawn: none, only
+    hidden ones, or an empty path (issue 934). Left out only where the board proves both the kind and that nothing is bought:
+    a net tie, mounting hole (``fab_assembly``) or fiducial (unnumbered pads that all carry KiCad's fiducial pad property)
+    excluded from the parts list; a test point (a TestPoint footprint with one pad number) or a footprint without pads
+    excluded from parts list and position files."""
+    rows = []
+    for node in (*root.find_children("footprint"), *root.find_children("module")):
+        if any(model.get_string(0) and not _hidden(model) for model in node.find_children("model")):
+            continue
+        lib_id = str(node.get_string(0) or "")
+        if not _needs_no_model(node, lib_id):
+            rows.append({"reference": raw_geometry.reference_of(node) or "(no reference)", "footprint": lib_id})
+    return sorted(rows, key=lambda r: r["reference"])
+
+
 def check_board(pcb_path: str | Path, detail: bool = False, board_root: Any = None) -> dict[str, Any]:
     """Every 3D model path of the board, resolved as KiCad does. ``all_resolved`` is true only when each visible model
-    has a file. Every other path is in one list, with its footprints and the reason: ``may_be_replaced`` (a ``.wrl`` path
+    has a file, and says nothing of the footprints that name none (``footprints_without_model``). Every other path is in one list, with its footprints and the reason: ``may_be_replaced`` (a ``.wrl`` path
     for which kicad-cli may draw one of ``files``; ``state`` says whether the path is unresolved or not checked),
     ``unresolved`` (no file: left out) or ``not_checked``. ``warning`` is present whenever ``all_resolved`` is false.
     Never raises for a board that cannot be read: ``status`` is then ``incomplete``.
@@ -261,6 +298,7 @@ def check_board(pcb_path: str | Path, detail: bool = False, board_root: Any = No
                     continue
                 uses.setdefault((str(model.get_string(0) or ""), library, own), []).append(name)
         embedded = _embedded(root)
+        bare = [r["reference"] for r in footprints_without_model(root)]
     except Exception as exc:  # noqa: BLE001 - a board that cannot be read is never one whose models resolve
         return {"status": "incomplete", "all_resolved": False, "board": board.name, "reason": f"the board could not be read: {type(exc).__name__}: {exc}",
                 "warning": "The 3D model paths of this board were not checked, so a 3D picture of it is not reliable. A 2D plot is not affected."}
@@ -292,7 +330,8 @@ def check_board(pcb_path: str | Path, detail: bool = False, board_root: Any = No
         bad += len(names)
         lists[kind].setdefault((text, reason), []).extend(names)
 
-    out: dict[str, Any] = {"status": "ok" if not lists["not_checked"] else "incomplete", "all_resolved": bad == 0, "board": board.name,
+    out: dict[str, Any] = {"status": "ok" if not lists["not_checked"] else "incomplete", "all_resolved": bad == 0,
+                           **output_detail.listing("footprints_without_model", bare, detail), "board": board.name,
                            "models": total, "hidden_models": hidden}
     for kind, found in lists.items():
         entries = []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from kicad_tools.sexp import parse_string
 
-from boardproof import owner_report, part_review
+from boardproof import model_paths, owner_report, part_review, project_check, write_layer
 from boardproof import pre_order_check as poc
 from tests import test_pre_order_check as base
 from tests.test_passive_distance import fp, pad, two
@@ -20,6 +20,7 @@ def _cap(ref: str, value: str, a: str = "+3V3", b: str = "GND", attr: str = "") 
 def _with(footprint: str, value: str, attr: str = "", tie: bool = False) -> str:
     extra = f'(property "Value" "{value}" (at 0 0) (layer "F.Fab"))' + (f" (attr {attr})" if attr else "")
     extra += ' (net_tie_pad_groups "1,2")' if tie else ""
+    extra += ' (model "part.step")'
     return footprint[:-1] + f" {extra})"
 
 
@@ -49,7 +50,7 @@ def test_the_planted_capacitor_of_100pf_among_100nf_is_named_with_its_neighbours
 
 def test_a_bulk_capacitor_another_pair_of_nets_and_a_single_neighbour_are_no_outlier():
     for extra in ((_cap("C4", "10uF"),), (_cap("C4", "1nF"),), (_cap("C4", "10pF"),), (_cap("C4", "100pF", "+1V8"),)):
-        assert _review(*NEIGHBOURS, *extra) == ([], {"values": [], "marked": [], "not_listed": []})
+        assert _review(*NEIGHBOURS, *extra) == ([], {"values": [], "marked": [], "not_listed": [], "no_model": []})
     assert _lines(_review(NEIGHBOURS[0], _cap("C4", "100pF"))[0]) == []
 
 
@@ -74,7 +75,7 @@ def test_a_capacitor_that_only_the_schematic_marks_dnp_is_not_compared():
 
 def test_only_capacitors_are_compared():
     resistors = tuple(_with(two(f"R{i}", 0, 0, "+3V3", "GND"), value) for i, value in enumerate(("100k", "100k", "100k", "100", "TBD"), 1))
-    assert _review(*resistors) == ([], {"values": [], "marked": [], "not_listed": []})
+    assert _review(*resistors) == ([], {"values": [], "marked": [], "not_listed": [], "no_model": []})
 
 
 def test_a_capacitor_with_both_pads_on_one_net_is_not_compared():
@@ -126,3 +127,70 @@ def test_the_pre_order_check_tells_the_owner_as_a_thing_to_judge(tmp_path, monke
     [said] = [s for s in result[owner_report.KEY]["small_or_to_judge"] if "C4 '100pF'" in s]
     assert said.startswith("Parts to look at")
     assert "part_review" in poc.ITEMS
+
+
+def test_a_footprint_without_a_3d_model_is_named_on_the_line_of_things_to_judge(tmp_path, stubbed):
+    """Issue 934, on a board KiCad wrote: with its three models nothing is said; without R1's, R1 is named."""
+    pcb = base._project(tmp_path)
+    with_models = base._run(pcb, tmp_path / "with")
+    assert with_models["states"]["part_review"] == "no_findings" and with_models["items"]["part_review"]["no_model_count"] == 0
+    root = write_layer.load(pcb)
+    [r1] = [f for f in root.find_children("footprint") if str(f.get_string(0)).startswith("Resistor_SMD")]
+    r1.remove(r1.find_children("model")[0])
+    write_layer.save(root, pcb)
+    result = base._run(pcb, tmp_path / "without")
+    assert result["states"]["part_review"] == "warnings"
+    assert result["items"]["part_review"]["no_model"] == [{"reference": "R1", "footprint": "Resistor_SMD:R_0805_2012Metric"}]
+    [said] = [s for s in result["small_or_to_judge"] if "3D model" in s]
+    assert said.startswith("Parts to look at") and said.endswith(": R1")
+    # the schematic check counts them beside all_resolved, and no verdict of its changes
+    checked = model_paths.check_board(pcb)
+    assert (checked["footprints_without_model"], checked["footprints_without_model_count"]) == (["R1"], 1)
+    assert project_check.check_project(
+        str(pcb.with_suffix(".kicad_sch")), None, None,
+        lambda _sheet: {"status": "ok", "unconnected_pins": [], "no_connect_pins": [], "connection_issues": [],
+                        "missing_from_netlist": []})["totals"]["footprints_without_model"] == 1
+
+
+def _bare(ref: str, lib: str, attr: str = "", *pads: str, extra: str = "") -> str:
+    attrs = f"(attr {attr})" if attr else ""
+    return f'(footprint "{lib}" (property "Reference" "{ref}") {attrs} {" ".join(pads)} {extra})'
+
+
+def test_only_a_proven_tie_hole_fiducial_test_point_or_drawing_goes_without_a_model():
+    """A kind alone is no proof: a bought shunt or antenna can have net-tie pads, so the board must also say it is not bought."""
+    both = "exclude_from_bom exclude_from_pos_files"
+    one = '(pad "1" smd circle)'
+    fiducial = '(pad "" smd circle (property pad_prop_fiducial_glob))'
+    parts, rows = _review(
+        _bare("NT1", "NetTie:NetTie-2", both, one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
+        _bare("H1", "MountingHole:MountingHole_3.2mm", both, '(pad "" np_thru_hole circle)'),
+        _bare("FID1", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", fiducial),
+        _bare("TP1", "TestPoint:TestPoint_Pad_D1.0mm", both, one),
+        _bare("G1", "Symbol:Logo", both),
+        # after a schematic sync a hole or tie keeps only the parts-list mark (KiCad's symbols of them are "not in BOM")
+        _bare("H3", "MountingHole:MountingHole_4.3mm_M4", "exclude_from_bom", '(pad "" np_thru_hole circle)'),
+        _bare("H4", "MountingHole:MountingHole_3.2mm_M3_Pad", "exclude_from_bom", '(pad "1" thru_hole circle)'),
+        _bare("NT3", "NetTie:NetTie-2", "exclude_from_bom", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
+        # none of these is proven, so each is named
+        _bare("NT2", "Resistor_SMD:R_Shunt_Kelvin", "smd", one, '(pad "2" smd circle)', extra='(net_tie_pad_groups "1,2")'),
+        _bare("H2", "Mechanical:Standoff", "", '(pad "" np_thru_hole circle)'),
+        _bare("J1", "Connector:Wire_Pad", both, one),
+        _bare("TP3", "TestPoint:TestPoint_Bridge", both, one, '(pad "2" smd circle)'),
+        _bare("TP4", "TestPoint:TestPoint_Pad", "exclude_from_bom", one),
+        _bare("TP5", "TestPoint:TestPoint_Pad", "exclude_from_pos_files", one),
+        _bare("FID3", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", '(pad "1" smd circle (property pad_prop_fiducial_glob))'),
+        _bare("FID4", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", fiducial, '(pad "" smd circle)'),
+        _bare("FID5", "Fiducial:Fiducial_1mm", "smd", fiducial),
+        _bare("G3", "Symbol:Logo", "exclude_from_bom"),
+        _bare("TP2", "TestPoint:TestPoint_Loop", "through_hole", one),  # bought
+        _bare("FID2", "Fiducial:Fiducial_1mm", "smd exclude_from_bom", '(pad "" smd circle)'),
+        _bare("G2", "Symbol:Logo"),
+        _bare("U1", "Package:SOT-23", "", one),
+        _bare("U2", "Package:SOT-23", "", one, extra='(model "a.step" (hide yes))'),
+        _bare("U3", "Package:SOT-23", "", one, extra='(model "")'),
+        _bare("U4", "Package:SOT-23", "", one, extra='(model "a.step" (hide yes)) (model "b.step")'))
+    named = ["FID2", "FID3", "FID4", "FID5", "G2", "G3", "H2", "J1", "NT2", "TP2", "TP3", "TP4", "TP5", "U1", "U2", "U3"]
+    assert [r["reference"] for r in rows["no_model"]] == named
+    [line] = [text for text in _lines(parts) if "3D model" in text]
+    assert line.startswith("16 part(s)") and line.endswith(", ".join(named))

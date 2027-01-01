@@ -120,6 +120,7 @@ propose_zone_outline_edits	proposed: the DRC before and after shows nothing new	
 propose_zone_refill	proposed or nothing to do	nothing: every copper zone, footprint zones too, is listed or blocks	code
 query_board_window	listed	nothing: no verdict word; its description names the kinds it lists (no zones, no graphics)	code
 render_board_diagnostic	data or a picture	nothing: a picture, authoritative false	code
+render_board_placement	ok, "The pictures are good to use." and no red mark	tracks, vias, pours, silkscreen and copper graphics are not drawn and the answer does not name them; with nets or parts the attention lists hold the choice only; else nothing: ground_left_out, not_read, not_judged, no_line, not_drawn	code
 render_board_region	data or a picture	nothing: a picture, authoritative false	code
 render_board_routing	data or a picture	nothing: a picture, authoritative false; not_read holds every item	code
 render_region	data or a picture	nothing: a picture, authoritative false	code

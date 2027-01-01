@@ -1,12 +1,14 @@
-"""Two things no other check of an order says (issue 912): the item ``part_review`` of ``run_pre_order_check``.
+"""Things no other check of an order says (issues 912, 934): the item ``part_review`` of ``run_pre_order_check``.
 
 * A capacitor (``C<number>``) whose value is exactly 1000 times below the value that most capacitors on the same two nets
   share, at least two of them and more than share its own: a pF typed for an nF. No other difference is named: bulk capacitors beside bypass capacitors, and a
   small one for high frequencies, are the normal case (measured on KiCad's demo boards, issue 912).
 * Parts marked DNP, and parts the board excludes from both the parts list and the position files without DNP: one line each.
   A part in one of the two files only is the export's ``bom_not_in_cpl`` / ``cpl_not_in_bom``, not said again here.
+* Footprints that name no 3D model that is drawn, so a 3D picture does not show them
+  (``model_paths.footprints_without_model``, which says what is left out).
 
-Listed are marked footprints with two or more connected nets that declare no net tie; the others are counted and named in
+Of the marked parts, listed are footprints with two or more connected nets that declare no net tie; the others are counted and named in
 the rows. Everything is read from the raw board and the export's answer. Nothing here is an input of a verdict.
 """
 
@@ -17,7 +19,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from boardproof import fab_assembly, raw_geometry, value_compare
+from boardproof import fab_assembly, model_paths, raw_geometry, value_compare
 from boardproof.owner_report import JUDGE, Said
 
 _SLIP = 1000.0  # pF for nF, nF for uF
@@ -99,8 +101,18 @@ def _values(parts: list[dict], schematic_dnp: set[str]) -> tuple[list, list[dict
     return lines, rows
 
 
+def _without_model(board: Any) -> tuple[list, list[dict]]:
+    rows = model_paths.footprints_without_model(board)
+    if not rows:
+        return [], rows
+    names = ", ".join(r["reference"] for r in rows)
+    return [_said("warnings", f"{len(rows)} part(s) have a footprint that names no 3D model that is drawn, so a 3D picture "
+                              f"does not show them: {names}")], rows
+
+
 def review(board: Any, export: dict[str, Any]) -> tuple[list[tuple[str, Said]], dict[str, list[dict]]]:
-    """``(parts, rows)``: the (state, reason) parts of the item and its lists ``values``, ``marked`` and ``not_listed``.
+    """``(parts, rows)``: the (state, reason) parts of the item and its lists ``values``, ``marked``,
+    ``not_listed`` and ``no_model``.
     ``board``: the parsed ``kicad_pcb``; ``export``: the answer of the export, whose ``not_in_bom`` holds the DNP parts of
     the schematic."""
     table = raw_geometry.net_table(board)
@@ -113,4 +125,6 @@ def review(board: Any, export: dict[str, Any]) -> tuple[list[tuple[str, Said]], 
         unknown.append(_said("incomplete", "no pad of the board is on a net, so no part was compared or listed"))
     values, value_rows = _values(parts, schematic_dnp)
     marks, marked, not_listed = _marked(parts, schematic_dnp)
-    return [*marks, *values, *unknown], {"values": value_rows, "marked": marked, "not_listed": not_listed}
+    models, no_model = _without_model(board)
+    return [*marks, *values, *models, *unknown], {"values": value_rows, "marked": marked, "not_listed": not_listed,
+                                                  "no_model": no_model}

@@ -27,12 +27,13 @@ with no ``lib_id``). ``placed_symbols`` is ``checked`` plus every skipped symbol
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from boardproof import connectivity_check, output_detail, sheet_authoring, sheet_editing, sheet_tree, whole_sheets
+from boardproof import connectivity_check, output_detail, sheet_authoring, sheet_editing, sheet_tree, whole_sheets, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 DEFAULT_FIELDS = ("Footprint", "LCSC", "Datasheet")
@@ -174,6 +175,208 @@ ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one t
     MPN_ALIASES,
     ("Manufacturer", "MFR"),
 )
+
+
+# Issue 930: the fields a part is ordered by. Two of one group with different values name two parts, and nothing may pick one.
+# "Supplier Part" is generic: it counts only with a C<digits> value or with Supplier = LCSC, else it is another supplier's number.
+ORDER_NUMBER, MAKER_NUMBER = "order number", "maker number"
+# The names the export orders by and the notices compare: wider than the alias groups above.
+ORDER_NUMBER_NAMES = (*LCSC_ALIASES, "LCSC_PN", "JLC", "JLCPCB")
+MAKER_NUMBER_NAMES = (*MPN_ALIASES, "Manufacturer Part Number", "MFR_PN", "Manufacturer_PN", "PN")
+ORDER_GROUPS = ((ORDER_NUMBER, (*ORDER_NUMBER_NAMES, "Supplier Part")), (MAKER_NUMBER, MAKER_NUMBER_NAMES))
+_LCSC_NUMBER = re.compile(r"C[0-9]+")
+
+
+# Every form in which KiCad reads other than what is written has a brace: ${..}, @{..}, escapes such as {slash}. No list of forms is kept.
+VARIABLE_NOTE = ("a brace is not accepted in these fields, as KiCad may read something else there (a text variable, an expression, "
+                 "an escape): write the literal value")
+
+
+def compare_value(value: Any) -> str:
+    """A field value as two of them are compared: without case and spaces; KiCad's placeholder ~ is empty."""
+    text = "".join(str(value or "").split()).casefold()
+    return "" if text == PLACEHOLDER else text
+
+
+def _held(props: dict[str, str], names: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(property name, value) of every non-empty field of one of ``names`` (any case), in the order of ``names``."""
+    order = [n.casefold() for n in names]
+    rows = sorted((order.index(p.casefold()), p) for p in props if p.casefold() in order)
+    return [(p, props[p]) for _, p in rows if compare_value(props[p])]
+
+
+def order_value(props: dict[str, str], names: tuple[str, ...]) -> str:
+    """The value of the first filled field of ``names``; of several spellings of one number the exact C<digits> one."""
+    held = [v for _, v in _held(props, names)]
+    return next((v for v in held if _LCSC_NUMBER.fullmatch(v)), held[0] if held else "")
+
+
+def disagreements(units: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """The groups of one part whose fields carry different values. ``units``: the properties of every unit of the part.
+    ``fields``: name -> value, the values joined with " | " where the units differ under one name."""
+    found = []
+    for group, names in ORDER_GROUPS:
+        # Before any filter or comparison: nothing resolves or classifies a variable (three reviews found a hole where something did).
+        held_in = {n.casefold() for n in names} | ({"supplier"} if group == ORDER_NUMBER else set())
+        variables: dict[str, dict[str, None]] = {}
+        for props in units:
+            for name, value in props.items():
+                if name.casefold() in held_in and "{" in value:
+                    variables.setdefault(name, {})[value] = None
+        if variables:
+            found.append({"group": group, "fields": {name: " | ".join(values) for name, values in variables.items()},
+                          "variable_not_resolved": True, "note": VARIABLE_NOTE})
+            continue
+        seen: dict[str, dict[str, None]] = {}
+        for props in units:
+            lcsc_supplier = any(k.casefold() == "supplier" and compare_value(v) == "lcsc" for k, v in props.items())
+            for name, value in _held(props, names):
+                if name.casefold() == "supplier part" and not (lcsc_supplier or _LCSC_NUMBER.fullmatch(value.strip().upper())):
+                    continue
+                seen.setdefault(name, {})[value] = None
+        if len({compare_value(v) for values in seen.values() for v in values}) > 1:
+            found.append({"group": group, "fields": {name: " | ".join(values) for name, values in seen.items()}})
+    return found
+
+
+def disagreement_rows(parts: dict[str, list[dict[str, str]]]) -> list[dict[str, Any]]:
+    """One row per reference and group that disagrees. ``parts``: reference -> the properties of each of its units."""
+    return [{"reference": ref, **row} for ref in sorted(parts) for row in disagreements(parts[ref])]
+
+
+def selector(reference: str) -> dict[str, str]:
+    """The set_properties selector of a part as ``parts_by_reference`` names it: an unannotated one by its uuid."""
+    name, _, uuid = reference.partition(" (")
+    return {"uuid": uuid.rstrip(")")} if name.endswith("?") and uuid else {"reference": reference}
+
+
+def _settle(row: dict[str, Any], written: dict[str, str]) -> str:
+    """The set_properties call that ends this disagreement. ``written``: the fields the calling tool has just written."""
+    fields = row["fields"]
+    new = "" if row.get("variable_not_resolved") else order_value(written, tuple(fields))
+    if new:
+        change = {n: new for n, v in fields.items() if compare_value(v) != compare_value(new)}
+        why = "if the value just written is the right one; else set every field to the right one"
+    else:
+        what = "literal value" if row.get("variable_not_resolved") else f"right {row['group']}"
+        change = dict.fromkeys(fields, f"<the {what}>")
+        why = "with the number of the part you mean in every field (or remove the stale field with remove)"
+    items = json.dumps([{**selector(row["reference"]), "set": change}])
+    return f"set_properties(items={items}) on the sheet that holds {row['reference']}, {why}"
+
+
+def order_notice(parts: dict[str, list[dict[str, str]]], written: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
+    """The keys a writing tool puts first in its answer: {} when no part of ``parts`` disagrees."""
+    rows = disagreement_rows(parts)
+    if not rows:
+        return {}
+    for row in rows:
+        row["settle"] = _settle(row, (written or {}).get(row["reference"], {}))
+    said = "; ".join(f"{r['reference']} ({r['group']}): " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
+    more = f"; and {len(rows) - 10} more" if len(rows) > 10 else ""
+    return {"order_field_warning": f"fields of one part name different parts or hold a brace: {said}{more}",
+            "order_field_disagreements": rows}
+
+
+def _orders(names: Any) -> bool:
+    # Supplier = LCSC turns a Supplier Part into an order number
+    known = {n.casefold() for _, group in ORDER_GROUPS for n in group} | {"supplier"}
+    return any(str(n).casefold() in known for n in names)
+
+
+def parts_of_project(sch_path: str, root_sch: str | None = None) -> tuple[list[tuple[str, str, dict[str, str]]], str]:
+    """(reference, uuid, properties) of every symbol node of the project, and why not all of them were read ("" when all were).
+    A sheet that no project holds is read by itself."""
+    rows: list[tuple[str, str, dict[str, str]]] = []
+    try:
+        try:
+            _, project = _resolve_project(sch_path, root_sch)
+        except SheetAuthoringError as exc:
+            for node in write_layer.load(sch_path).find_children("symbol"):
+                if node.find_children("lib_id"):
+                    rows.append((sheet_editing._ref(node), sheet_editing._uuid(node), _props(node)))
+            return rows, f"only this sheet was read: {sheet_authoring.why_of(exc)}"
+        for _rel, placed in _walk(project.tree):
+            for sym in placed:
+                if sym.node.find_children("lib_id"):
+                    rows += [(ref, sym.uuid, _props(sym.node)) for ref in dict.fromkeys(sym.refs)]
+        why = project.unread_reason if project.not_read else "; ".join(project.tree.problems)
+        return rows, why
+    except Exception as exc:  # noqa: BLE001 -- after a write: a read that fails is said, never read as agreement
+        return rows, f"the sheets could not be read: {exc}"
+
+
+def parts_by_reference(rows: list[tuple[str, str, dict[str, str]]]) -> dict[str, list[dict[str, str]]]:
+    """reference -> the properties of its units. An unannotated reference names no part: each symbol stands alone."""
+    parts: dict[str, list[dict[str, str]]] = {}
+    for ref, uuid, props in rows:
+        if not ref.startswith("#"):
+            parts.setdefault(f"{ref} ({uuid})" if ref.endswith("?") else ref, []).append(props)
+    return parts
+
+
+def notice_of(rows: list[tuple[str, str, dict[str, str]]], touched: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
+    """The keys a writing tool puts first for ``rows`` (``parts_of_project``'s). ``touched``: reference or uuid -> the
+    fields the call set on it ({} when it does not say); None: every part."""
+    written: dict[str, dict[str, str]] = {}
+    chosen = set()
+    for ref, uuid, _ in rows:
+        if touched is None:
+            chosen.add(ref)
+            continue
+        for key, fields in touched.items():
+            if key in (ref, uuid):
+                chosen.add(ref)
+                written.setdefault(ref, {}).update(
+                    {n: str(v.get("value", "") if isinstance(v, dict) else v) for n, v in (fields or {}).items()})
+    return order_notice(parts_by_reference([row for row in rows if row[0] in chosen]), written)
+
+
+def notice_after_write(result: dict[str, Any], sch_path: str, root_sch: str | None = None,
+                       touched: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``result`` of a tool that wrote symbol fields, led by the disagreements of the parts it wrote (issue 930;
+    ``touched`` as in ``notice_of``). Nothing is changed."""
+    if not result.get("ok", result.get("status") == "ok") or result.get("written") is False or result.get("dry_run"):
+        return result
+    rows, unread = parts_of_project(sch_path, root_sch)
+    notice = notice_of(rows, touched)
+    if unread:
+        notice["order_field_check_incomplete"] = f"not every order-number field was compared: {unread}"
+    return {**notice, **result}
+
+
+def board_notice(result: dict[str, Any], pcb_path: str) -> dict[str, Any]:
+    """``result`` of a tool that wrote footprint fields into ``pcb_path``, led by the parts of that board whose fields disagree."""
+    try:
+        parts: dict[str, list[dict[str, str]]] = {}
+        for node in write_layer.load(pcb_path).find_children("footprint"):
+            props = _props(node)
+            parts.setdefault(props.get("Reference") or f"? ({len(parts)})", []).append(props)
+        notice = order_notice(parts)
+    except Exception as exc:  # noqa: BLE001 -- after a write: a read that fails is said, never read as agreement
+        notice = {"order_field_check_incomplete": f"the order-number fields of the written board were not compared: {exc}"}
+    for row in notice.get("order_field_disagreements", []):
+        row["settle"] = (f"set the fields of {row['reference']} to one value with set_properties on the schematic, then import again with "
+                         "update_fields=true (and remove_extra_fields=true for a field only the footprint has)")
+    return {**notice, **result}
+
+
+def variant_notice(result: dict[str, Any], variants: list[dict], scan: dict[str, list[tuple]], variant_rows: Any) -> dict[str, Any]:
+    """``result`` of confirm_assembly_variants led by the parts whose fields disagree in a variant it wrote. ``scan``: the
+    written trees, reference -> (file, root, symbol, instance path) per unit; ``variant_rows``: its reader of an instance path."""
+    rows: list[dict[str, Any]] = []
+    for variant in variants:
+        parts = {s["reference"]: [{**_props(symbol), **variant_rows(path).get(variant["name"], {}).get("fields", {})}
+                                  for _file, _root, symbol, path in scan[s["reference"]]]
+                 for s in variant["symbols"] if _orders(s["fields"])}
+        for row in disagreement_rows(parts):
+            settle = (f"propose_assembly_variants with fields for {row['reference']} in variant {variant['name']!r} that give every "
+                      f"{row['group']} field the right value, then confirm_assembly_variants")
+            rows.append({"variant": variant["name"], **row, "settle": settle})
+    if not rows:
+        return result
+    said = "; ".join(f"{r['reference']} in variant {r['variant']}: " + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in rows[:10])
+    return {"order_field_warning": f"fields of one part name different parts or hold a brace: {said}", "order_field_disagreements": rows, **result}
 
 
 def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, Any]]:

@@ -1894,8 +1894,9 @@ def _plan_board(
     replace_locked: bool = False,
     remove_conflicting_copper: bool = False,
     align: str = "origin",
+    parsed: dict[Path, Any] | None = None,
 ) -> dict:
-    parsed: dict[Path, Any] = {}
+    parsed = {} if parsed is None else parsed  # this call's parsed sheets
     netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter, parsed)
     tree = _check_schematic(sch_path, netlist, raw, nodes, parsed)
     root = read_board_view(pcb_path)  # footprints, outline, net and layer table; copper only if asked (ticket 153)
@@ -2538,9 +2539,11 @@ def propose_schematic_import(
     if problem:
         return {"status": "error", "reason": problem}
     try:
-        for sheet in whole_sheets.read_project(walk_sheet_tree(sch)).tree.files:  # issue 928: recorded before the plan reads it
+        sheets = whole_sheets.read_project(walk_sheet_tree(sch)).tree
+        for sheet in sheets.files:  # issue 928: recorded before the plan reads it
             checkpoint.mark_file(sheet)
-        plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter, **swap)
+        # the plan's sheet memo starts with this walk's parse
+        plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter, parsed=sheets.parsed, **swap)
     except _Blocked as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001
@@ -4077,11 +4080,13 @@ def confirm_schematic_import(
         ),
         **({"notes": [limit_note]} if limit_note else {}),
     }
+    from boardproof import field_check
+
     if not plan.get("remove_conflicting_copper"):
-        return result
+        return field_check.board_notice(result, str(out_dir / src.name))
     from boardproof import net_propagation
 
     items = built["unconnected_after_removal"]
     result["unconnected_after_removal"] = {"count": len(items), "items": items}
     # issue 429: KiCad's net for the revision's copper, checked after the write that removed copper
-    return net_propagation.with_net_check(result, src, out_dir / src.name)
+    return field_check.board_notice(net_propagation.with_net_check(result, src, out_dir / src.name), str(out_dir / src.name))

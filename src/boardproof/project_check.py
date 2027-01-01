@@ -396,6 +396,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, project:
             totals["model_paths_unresolved"] = models["unresolved_count"]
             totals["model_paths_not_checked"] = models["not_checked_count"]
             totals["model_paths_may_be_replaced"] = models["may_be_replaced_count"]
+            totals["footprints_without_model"] = models["footprints_without_model_count"]
     # issue 719: the model paths of the project's own footprint libraries, next to those of the board
     from boardproof import library_model_paths
 
