@@ -61,8 +61,8 @@ INSTRUCTIONS = (
     "verification, redraw area by area, moving parts too, and look at a picture of each. Running router after router, or writing one, "
     "instead is the known mistake.\n"
     "For anything else: list_toolsets, then load_toolset (it takes a list of names).\n"
-    "A loaded set's tools appear with your next step (if not, make one more call and search by name again); "
-    "write no client of your own and keep no saved tool list."
+    "A loaded set's tools are listed with your next step at the earliest; if a search by name after that finds "
+    "nothing, say so to the owner. Write no client of your own and keep no saved tool list."
 )
 
 
@@ -109,14 +109,14 @@ def build_server() -> MCPServer:
         if not names:
             return {"error": "no toolset named: give a name or a list of names"}
         answers = [registry.load_toolset(one) for one in names]
-        loaded = any(one.get("status") == "loaded" for one in answers)
+        statuses = [one.get("status") for one in answers]  # before further(), which adds keys of its own
         for one, answer in zip(names, answers, strict=True):
             answer.update(await anyio.to_thread.run_sync(registry.further, one))
         result = answers[0] if isinstance(name, str) else {"toolsets": answers}
         result.update(how_to_look([one for one, answer in zip(names, answers, strict=True) if "error" not in answer]))
-        result.update(registry.next_step(names))
+        result.update(registry.next_step(list(zip(names, statuses, strict=True))))
         result["server_commit"] = commit
-        if loaded:
+        if "loaded" in statuses:
             # add_tool/remove_tool don't auto-notify clients (MCP SDK v2.x has
             # no server-initiated push outside a handler) -- the caller must
             # explicitly publish the change or clients won't see new tools
@@ -561,7 +561,6 @@ def build_server() -> MCPServer:
         registry.load_toolset(name)
     registry.add_at_start(STARTER_TOOLS)
     registry.load_at_start(startup_names())
-    registry.mark_start()
 
     # Last, so it is the outermost wrapper of call_tool: every tool, sync or async, raising or not.
     # A local, anonymous call log (docs/ARCHITECTURE.md "Usage log"); off with BOARDPROOF_USAGE_LOG=off.

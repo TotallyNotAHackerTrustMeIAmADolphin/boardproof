@@ -18,7 +18,7 @@ A right netlist and a clean ERC are not enough. Done means:
 
 Work block by block: draw one block, `render_region` just that block (`diagnostics` toolset), open the picture and look, fix, then the next block. One picture of the whole sheet shows nothing on a large page (an A1 sheet in one picture is unreadable). Last step before "done": `check_schematic_readability` (item 5); the `readability` block of `sch_run_erc` and `check_connectivity` is a warning from it, not a pass.
 
-`set_properties` is there from the start. Every other `schematic` tool needs `load_toolset`, which takes a list of names to load several at once. A loaded set's tools appear with your next step: if they are not there, make one more call and search again by name; write no client of your own and keep no saved tool list.
+`set_properties` is there from the start. Every other `schematic` tool needs `load_toolset`, which takes a list of names to load several at once. A loaded set's tools are listed with your next step at the earliest: make one more call, then search by name; if that still finds nothing, say so to the owner. Write no client of your own and keep no saved tool list.
 
 ## Files beside this one
 

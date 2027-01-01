@@ -57,7 +57,6 @@ class _Toolset:
     at_start: tuple[str, ...] = ()  # tools of this set that are registered from the start (issue 849)
     status: Callable[[], dict] | None = None  # further keys of the load_toolset answer
     calls: list[tuple] | None = None  # what build() registered, kept for a set with tools at the start
-    listed: frozenset[str] = frozenset()  # tools a client has had in its list since the server's start
 
 
 class ToolsetRegistry:
@@ -131,11 +130,6 @@ class ToolsetRegistry:
                 self._unknown.append(name)
                 print(f"boardproof: {name!r}: {self._unknown_text()}", file=sys.stderr, flush=True)
 
-    def mark_start(self) -> None:
-        """Called once, after everything of the server's start is registered."""
-        for ts in self._toolsets.values():
-            ts.listed = frozenset(ts.registered_tools)
-
     def toolset_of(self, tool_name: str) -> str:
         """The toolset a loaded tool belongs to; ``core`` for the always-available tools."""
         for ts in self._toolsets.values():
@@ -160,19 +154,24 @@ class ToolsetRegistry:
         ts.loaded = True
         return {"status": "loaded", "toolset": name, "tools": ts.registered_tools}
 
-    def next_step(self, names: list[str]) -> dict:
-        """One line of the ``load_toolset`` answer: a client shows new tools only after the agent's next
-        step, and an agent that searched at once found none (issue 942). The example is a tool of the
-        first loaded set in ``names`` that was not listed since the server's start; without one, no line."""
-        for name in names:
-            ts = self._toolsets.get(name)
-            if ts is None or not ts.loaded:
+    def next_step(self, answers: list[tuple[str, str | None]]) -> dict:
+        """One line of the ``load_toolset`` answer, from this call's own ``(name, status)`` pairs alone: which
+        tools a client has is not known here. A client lists new tools after the agent's next step at the
+        earliest (issue 942), and not at all in some cases (issue 944), so nothing is promised. The example
+        is a tool of the first set this call loaded that is not one of its single tools of the start."""
+        for name, status in answers:
+            if status != "loaded":
                 continue
-            example = next((tool for tool in ts.registered_tools if tool not in ts.listed), None)
+            ts = self._toolsets[name]
+            example = next((tool for tool in ts.registered_tools if tool not in ts.at_start), None)
             if example is not None:
                 return {"next_step": (
-                    "The tools of a loaded set appear with your next step: if they are not there then, make one "
-                    f"more call and search again by name, e.g. {example}.")}
+                    "The tools of a loaded set are listed with your next step at the earliest: make one more call, "
+                    f"then search by name, e.g. {example}; if that still finds nothing, say so to the owner.")}
+        if any(status in ("loaded", "already_loaded") for _, status in answers):
+            return {"next_step": (
+                "For a tool of the set that is not in your list, make one more call, then search again by name (the "
+                "names are under `tools`); if that still finds nothing, say so to the owner.")}
         return {}
 
     def further(self, name: str) -> dict:
@@ -191,6 +190,5 @@ class ToolsetRegistry:
             if tool_name not in ts.at_start:
                 self._mcp.remove_tool(tool_name)
         ts.registered_tools = list(ts.at_start)
-        ts.listed &= frozenset(ts.at_start)
         ts.loaded = False
         return {"status": "unloaded", "toolset": name, **({"kept": list(ts.at_start)} if ts.at_start else {})}

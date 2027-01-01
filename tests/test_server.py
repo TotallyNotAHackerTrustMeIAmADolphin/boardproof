@@ -157,30 +157,55 @@ async def test_no_description_names_what_issue_802_removed():
 # --------------------------------------------------------------------------- issue 942: what load_toolset says
 
 
-NEXT_STEP = ("The tools of a loaded set appear with your next step: if they are not there then, make one more call "
-             "and search again by name, e.g. ")
+# No promise that the tools will be listed (issue 944: a change of the source just before the call).
+NEW_LINE = ("The tools of a loaded set are listed with your next step at the earliest: make one more call, then search "
+            "by name, e.g. {}; if that still finds nothing, say so to the owner.")
+AGAIN_LINE = ("For a tool of the set that is not in your list, make one more call, then search again by name (the names "
+              "are under `tools`); if that still finds nothing, say so to the owner.")
 
 
 async def _load(client, name) -> dict:
     return json.loads((await client.call_tool("load_toolset", {"name": name})).content[0].text)
 
 
+async def _names(client) -> set[str]:
+    return {t.name for t in (await client.list_tools()).tools}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked", ["routing", ["does_not_exist", "routing", "placement"]])
-async def test_load_toolset_says_when_the_tools_appear(monkeypatch, asked):
-    """The example is an exact tool name of a loaded set, not one that was there from the start."""
+@pytest.mark.parametrize(("earlier", "asked"), [
+    (None, "routing"), (None, "schematic"), (None, ["does_not_exist", "project", "routing"]),
+    ("routing", ["routing", "sourcing"]), ("schematic", ["schematic", "placement"])])
+async def test_the_example_is_a_tool_this_call_loaded(monkeypatch, earlier, asked):
     monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
     async with Client(build_server(), mode="auto") as client:
-        before = {t.name for t in (await client.list_tools()).tools}
-        for _ in range(2):  # loaded, then already_loaded
-            line = (await _load(client, asked))["next_step"]
-            assert line.startswith(NEXT_STEP) and "\n" not in line
-            example = line.removeprefix(NEXT_STEP).removesuffix(".")
-            assert example in {t.name for t in (await client.list_tools()).tools} - before
+        if earlier:
+            await _load(client, earlier)
+        before = await _names(client)
+        line = (await _load(client, asked))["next_step"]
+        new = await _names(client) - before
+        assert line in {NEW_LINE.format(name) for name in new}
 
 
 @pytest.mark.asyncio
-async def test_load_toolset_gives_no_example_for_a_set_it_does_not_have():
+@pytest.mark.parametrize(("preloaded", "asked"), [
+    ("", "project"), ("placement,routing", "routing"), ("placement,routing", ["placement", "does_not_exist"])])
+async def test_a_call_that_loads_nothing_gets_the_line_without_an_example(monkeypatch, preloaded, asked):
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", preloaded)
+    async with Client(build_server(), mode="auto") as client:
+        assert (await _load(client, asked))["next_step"] == AGAIN_LINE
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_load_gets_the_line_without_an_example(monkeypatch):
+    monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
+    async with Client(build_server(), mode="auto") as client:
+        await _load(client, "routing")
+        assert (await _load(client, "routing"))["next_step"] == AGAIN_LINE
+
+
+@pytest.mark.asyncio
+async def test_load_toolset_gives_no_line_for_a_set_it_does_not_have():
     async with Client(build_server(), mode="auto") as client:
         assert "next_step" not in await _load(client, "does_not_exist")
 
@@ -199,35 +224,9 @@ def test_the_instructions_say_when_loaded_tools_appear_and_that_no_own_client_is
     from boardproof.server import INSTRUCTIONS
 
     assert len(INSTRUCTIONS) < 2048
-    assert "appear with your next step" in INSTRUCTIONS
-    assert "write no client of your own and keep no saved tool list" in INSTRUCTIONS
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("preloaded", "asked"), [
-    ("", "schematic"), ("", ["project", "routing"]), ("", ["manufacturing", "schematic"]),
-    ("placement,routing", ["placement", "sourcing"]), ("placement,routing", "routing")])
-async def test_the_example_is_never_a_tool_listed_at_the_start(monkeypatch, preloaded, asked):
-    """Finding it would prove nothing; without a new tool there is no line."""
-    monkeypatch.setenv("BOARDPROOF_TOOLSETS", preloaded)
-    async with Client(build_server(), mode="auto") as client:
-        start = {t.name for t in (await client.list_tools()).tools}
-        answer = await _load(client, asked)
-        new = {t.name for t in (await client.list_tools()).tools} - start
-        if new:
-            assert answer["next_step"].removeprefix(NEXT_STEP).removesuffix(".") in new
-        else:
-            assert "next_step" not in answer
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("asked", ["project", "routing"])
-async def test_a_set_of_the_start_gets_the_line_again_once_unloaded_and_loaded(monkeypatch, asked):
-    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "routing")
-    async with Client(build_server(), mode="auto") as client:
-        assert "next_step" not in await _load(client, asked)
-        await client.call_tool("unload_toolset", {"name": asked})
-        assert (await _load(client, asked))["next_step"].startswith(NEXT_STEP)
+    assert "listed with your next step at the earliest" in INSTRUCTIONS
+    assert "say so to the owner" in INSTRUCTIONS
+    assert "Write no client of your own and keep no saved tool list" in INSTRUCTIONS
 
 
 @pytest.mark.asyncio
