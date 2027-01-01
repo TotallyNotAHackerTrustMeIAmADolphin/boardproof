@@ -4,6 +4,7 @@ footprint's position and angle, not read back through the code under test."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -292,4 +293,6 @@ def test_pictures_of_one_area_do_not_overwrite_each_other_and_the_default_folder
     one = tools["add_traces"](str(pcb), [{"from": [1, 1], "to": [3, 2]}], dry_run=True)["picture"]["png"]
     two = tools["add_traces"](str(pcb), [{"from": [1, 2], "to": [3, 1]}], dry_run=True)["picture"]["png"]
     assert one != two and Path(one).parent == Path(two).parent
-    assert Path(one).parent.name.startswith("boardproof-pictures-") and Path(one).parent.stat().st_mode & 0o077 == 0
+    assert Path(one).parent.name.startswith("boardproof-pictures-")
+    if os.name != "nt":  # Windows reads every folder as 0o777
+        assert Path(one).parent.stat().st_mode & 0o077 == 0
