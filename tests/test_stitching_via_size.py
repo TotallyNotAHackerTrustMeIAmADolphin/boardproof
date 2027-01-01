@@ -217,6 +217,7 @@ def test_a_net_class_that_is_not_resolved_gives_no_size(tmp_path: Path, monkeypa
     monkeypatch.setattr(board_rules, "_netclass_chain", broken)
     proposal = _propose(island_board(tmp_path), tmp_path)
     assert proposal["status"] == "incomplete" and "net class not resolved" in proposal["reason"], proposal
+    assert "net class not resolved" in proposal["areas_without_via"][0]["reason"], proposal  # before any point is judged
 
 
 def test_vias_that_cannot_be_judged_are_incomplete(tmp_path: Path) -> None:
