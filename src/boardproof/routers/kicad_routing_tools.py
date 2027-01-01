@@ -167,12 +167,13 @@ VALID_ESCALATIONS = ("off", "board", "fab")
 # (fab_overrides.example.txt documents the keys). `board_edge` maps to
 # min_copper_edge_clearance; `pad_hole_to_hole` has no KiCad rule and is
 # deliberately absent. Precedence: the project's explicit minimum (what
-# KiCad's DRC enforces), else the tightest netclass value (conservative: a
-# floor at the nominal value can never produce a DRC violation), else omit
-# and let KRT fall back to its tier -- reported as such.
+# KiCad's DRC enforces); else, for clearance and the via sizes, the largest
+# netclass value, and for the track width KiCad's own value for an absent key
+# (issue 916: a class is no minimum, and the router raises every net to this
+# floor); else omit and let KRT fall back -- reported as such.
 _OVERRIDE_SOURCES: dict[str, tuple[str, str | None]] = {
     "clearance": ("min_clearance", "clearance_mm"),
-    "track_width": ("min_track_width", "track_width_mm"),
+    "track_width": ("min_track_width", None),
     "via_diameter": ("min_via_diameter", "via_diameter_mm"),
     "via_drill": ("min_through_hole_diameter", "via_drill_mm"),
     "hole_to_hole": ("min_hole_to_hole", None),
@@ -415,11 +416,16 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
     `board_rules`, read-only), one entry per KRT override key.
 
     Returns `{"floors": {key: mm}, "sources": {key: source}, "omitted": [key, ...],
-    "board_rules_status": ...}`. `omitted` keys have no board value at all
-    and are left to KRT's tier -- reported, never silently defaulted.
+    "notes": [text, ...], "board_rules_status": ...}`. `omitted` keys are not
+    pinned here and are left to KRT -- reported, never silently defaulted.
+    An absent `min_track_width` is KiCad's value for it, a stated 0 no floor.
+    The via floors stay the largest class via without a board minimum: KRT
+    searches a net of three or more pads at the run's via and keeps that one
+    where the class via does not fit (measured, issue 916); `notes` says so.
     Raises `KicadRoutingToolsError` when the project file states values KiCad is
     not shown to apply (issue 652): a floor is then not known, not absent.
     """
+    from boardproof.board_rules import KICAD_RULE_DEFAULTS
     from boardproof.manufacturing_profiles.board_rules import read_board_project_rules
 
     rules = read_board_project_rules(pcb_path)
@@ -430,11 +436,16 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
     floors: dict[str, float] = {}
     sources: dict[str, str] = {}
     omitted: list[str] = []
+    notes: list[str] = []
     for key, (project_key, netclass_key) in _OVERRIDE_SOURCES.items():
         value = _positive(_mm(project.get(project_key)))
         if value is not None:
             floors[key] = value
             sources[key] = f"board_project_rules:{project_key}"
+            continue
+        if key == "track_width" and project_key not in project:
+            floors[key] = KICAD_RULE_DEFAULTS[project_key]
+            sources[key] = f"kicad_default:{project_key}"
             continue
         if netclass_key:
             candidates = [
@@ -462,15 +473,48 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
                 value, name = max(candidates, key=lambda c: c[0])
                 floors[key] = value
                 sources[key] = f"board_netclass:{name}"
+                if key.startswith("via_") and len({v for v, _ in candidates}) > 1:
+                    notes.append(
+                        f"the board states no {project_key}: every via the router places gets at least the largest "
+                        f"class value {value:g} mm ({key}, class {name}), nets of smaller classes too, because "
+                        "KiCadRoutingTools does not keep a larger class via on every net without it"
+                    )
                 continue
         omitted.append(key)
     return {
         "floors": floors,
         "sources": sources,
         "omitted": omitted,
+        "notes": notes,
         "board_rules_status": rules.get("status"),
         "board_rules_warnings": rules.get("warnings", []),
     }
+
+
+def narrower_than_required(before_pcb: str | Path, after_pcb: str | Path) -> list[dict]:
+    """The copper of ``after_pcb`` that ``before_pcb`` does not hold and is narrower than its net's class value
+    (raised to the board-wide minimum; ``required_from`` says which), one entry per net, item and value (issue
+    916). Empty without a ``.kicad_pro``: no class is stated. Raises ``KicadRoutingToolsError`` when it cannot
+    be measured."""
+    from boardproof import rung_backends, write_layer
+
+    before_pcb, after_pcb = Path(before_pcb), Path(after_pcb)
+    if not before_pcb.with_suffix(".kicad_pro").exists():
+        return []
+    try:
+        root = write_layer.load(after_pcb)
+        project = rung_backends._project_rules(before_pcb, root)
+        items, _checked = rung_backends.under_width_items(after_pcb, rung_backends._copper_texts(before_pcb), project, root)
+    except Exception as exc:  # noqa: BLE001 - unmeasured copper is not known to be as wide as asked
+        raise KicadRoutingToolsError(f"whether the routed copper is narrower than its net class is not known: {exc}") from exc
+    found: dict[tuple, dict] = {}
+    for item in items:
+        key = tuple(item[k] for k in ("net", "kind", "dimension", "required_mm", "required_from"))
+        entry = found.setdefault(key, {**dict(zip(("net", "kind", "dimension", "required_mm", "required_from"), key)),
+                                       "narrowest_mm": item["delivered_mm"], "count": 0})
+        entry["narrowest_mm"] = min(entry["narrowest_mm"], item["delivered_mm"])
+        entry["count"] += 1
+    return [found[key] for key in sorted(found)]
 
 
 def net_clearances(pcb_path: str | Path) -> dict[str, float] | None:
@@ -1920,6 +1964,7 @@ __all__ = [
     "compare_router_version",
     "layer_cost_plan",
     "load_cli_snapshot",
+    "narrower_than_required",
     "logged_parameters",
     "parse_route_log",
     "route_delta",

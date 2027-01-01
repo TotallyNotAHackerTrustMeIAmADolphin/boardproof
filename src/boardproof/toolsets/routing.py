@@ -2407,6 +2407,7 @@ def _propose_with_kicad_routing_tools(
             "hard_floor_mm": floors if overrides_path is not None else {},
             "hard_floor_sources": floor_report["sources"] if overrides_path is not None else {},
             "floors_left_to_router_tier": floor_report["omitted"],
+            "floor_notes": floor_report["notes"] if overrides_path is not None else [],
             "why": (
                 "Measured (P4-05): --clearance alone does not bound KRT's rescue descents (8 clearance violations "
                 "either way on the golden board); a --fab-overrides file pinning the board's own rules does "
@@ -2479,6 +2480,7 @@ def _propose_with_kicad_routing_tools(
                 _apply_specs(trial_pcb, trace_specs, via_specs)
                 drc_summary = _drc_summary(trial_pcb)
                 trial_status = write_layer.load_pcb(trial_pcb).routing_status()
+                narrower = krt_backend.narrower_than_required(path, trial_pcb)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
                 attempts.append({**base_record, "error": f"could not diff/apply/verify trial route: {exc}",
                                  "router_log": run["log"]})
@@ -2503,6 +2505,7 @@ def _propose_with_kicad_routing_tools(
                 or bool(run.get("router_overwrote_project"))
                 or bool(run.get("project_file_written_by_router")),
                 "delta": {k: delta[k] for k in ("removed_segment_count", "removed_via_count")},
+                "narrower_than_required": narrower,
                 "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                 "diagnosis": diagnosis,
                 "score": {"shorts": score[0], "unconnected": score[1], "violations": score[2]},
@@ -2564,6 +2567,7 @@ def _propose_with_kicad_routing_tools(
         "best_attempt_drc_summary": best_record.get("drc_summary"),
         "best_attempt_diagnosis": best_record.get("diagnosis"),
         "clearance_policy": clearance_policy,
+        "narrower_than_required": best_record["narrower_than_required"],
         "project_file_policy": (
             "KiCadRoutingTools' rewritten .kicad_pro was discarded on every attempt; all DRC numbers above are "
             "against the board's ORIGINAL rules, and confirm_route applies only traces/vias through kicad_tools."
@@ -2592,6 +2596,12 @@ def _propose_with_kicad_routing_tools(
         result["warning"] = (
             f"The router exited abnormally ({result['router_exit_status']}); the board it wrote is "
             "not a clean result. " + result["warning"]
+        )
+    if result["narrower_than_required"]:
+        names = sorted({item["net"] for item in result["narrower_than_required"]})
+        result["warning"] = (
+            f"Copper of {len(names)} net(s) is narrower than its net class or the board minimum asks: "
+            f"{', '.join(names)}; see narrower_than_required. " + result["warning"]
         )
     version_check = result["version_check"] or {}
     if version_check and not version_check.get("matches", True):
