@@ -80,11 +80,13 @@ def test_what_is_not_compared_never_passes(edit) -> None:
     assert report.not_measured and not report.passed
 
 
-def test_an_unreadable_sheet_is_incomplete_not_clean(tmp_path: Path) -> None:
-    sheet = tmp_path / "bad.kicad_sch"
-    sheet.write_bytes(SIMPLE_LED.read_bytes()[:-40])  # a truncated file: no edit of its content
-    out = sr.check_schematic_readability(str(sheet))
-    assert out.get("passed") is not True and out["ok"] is False
+def test_a_sheet_that_cannot_be_read_is_incomplete_not_clean(monkeypatch, tmp_path: Path) -> None:
+    def broken(*args, **kwargs):
+        raise sr.ReadabilityError("no (at x y)")
+
+    monkeypatch.setattr(sr, "check_sheet", broken)
+    out = sr.check_schematic_readability(str(RUNG1))
+    assert out["status"] == "incomplete" and out["passed"] is False and "no (at x y)" in out["not_measured"][0]["reason"]
     assert sr.check_schematic_readability(str(tmp_path / "gone.kicad_sch"))["ok"] is False
 
 

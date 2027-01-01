@@ -6124,8 +6124,8 @@ def build(mcp: MCPServer) -> list[str]:
 
     @_read_only
     def check_schematic_readability(sch_path: str, root_sch: str | None = None, detail: bool = False) -> dict:
-        """Read-only: can a person follow the drawing? Grades every sheet of the project from its root. Run it last, before
-        you call a schematic done; ERC does not answer this. sch_path: any sheet of the project; root_sch: the root sheet,
+        """Read-only: can a person follow the drawing? Grades every sheet of the project from its root. Run it as the last
+        step of drawing; ERC does not answer this. sch_path: any sheet of the project; root_sch: the root sheet,
         optional when sch_path is the root or the only .kicad_pro of its folder names it. detail: true lists every finding.
 
         Errors (severity error, in counts; they make passed false): symbol_overlap, text_overlap (text boxes are estimates),

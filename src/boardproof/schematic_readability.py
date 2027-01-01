@@ -134,6 +134,8 @@ _DEFAULT_ADVANCE = 1.0
 _ESCAPES = {"{slash}": "/", "{dblquote}": "\"", "{quote}": "'", "{lt}": "<", "{gt}": ">", "{backslash}": "\\", "{bar}": "|",
             "{comma}": ",", "{colon}": ":", "{brace}": "{", "{dollar}": "$", "{space}": " ", "{tab}": "\t"}
 _SCRIPT_SCALE = 0.8
+# find_overlaps and check_schematic_style leave these out by default; this checker grades every visible property
+_QUIET_PROPERTIES = ("Footprint", "Datasheet", "Description")
 _MODEL_NAME_PROPERTIES = ("Sim.Name", "Spice_Model")
 
 
