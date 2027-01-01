@@ -61,7 +61,7 @@ from kicad_tools.placement.conflict import ConflictSeverity, ConflictType
 
 from boardproof import board_frame, board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, progress
-from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
+from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, net_propagation, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -724,7 +724,7 @@ def build(mcp: MCPServer) -> list[str]:
         ctx: Context | None = None,
     ) -> dict:
         plan = (
-            f"plan: one kicad-cli DRC run without zone refill on {board_size(pcb_path)}; "
+            f"plan: one kicad-cli DRC run without zone refill, and one with it on a scratch copy for the net comparison, on {board_size(pcb_path)}; "
             f"expected duration: not measured for this tool; {DRC_RUN_MEASURED}"
         )
         result = announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
@@ -813,6 +813,12 @@ def build(mcp: MCPServer) -> list[str]:
         `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
         at least.
 
+        The DRC judges the nets KiCad gives the copper, not the ones in the file: a pad lying on a via of another
+        net shorts them in the file and is not listed. `net_comparison` is the comparison `verify_board` makes (one more
+        kicad-cli run, with a zone refill, on a scratch copy): the count and first items whose net differs, each with
+        the net in the file, KiCad's net, its place and the copper of another net that meets it. With a difference, or
+        when the comparison did not run, the first field is `net_warning` and status is incomplete.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(pcb_path)
@@ -835,8 +841,12 @@ def build(mcp: MCPServer) -> list[str]:
         labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
+        comparison = net_propagation.board_check(path)
+        unproven = net_propagation.warning_fields(comparison, "0 violations")
         result = {
-            "status": "incomplete" if "incomplete_reasons" in settings else "complete",
+            **({"net_warning": unproven["net_warning"]} if unproven else {}),
+            "status": "incomplete" if unproven or "incomplete_reasons" in settings else "complete",
+            "net_comparison": comparison,
             **settings,
             **excluded,
             "severity_all": severity_all,
