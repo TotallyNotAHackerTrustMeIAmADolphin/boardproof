@@ -1449,6 +1449,10 @@ def _run(
             pads = _pad_records(original_root, copper)
         except Exception as exc:  # noqa: BLE001
             return _result("incomplete", f"the candidate could not be parsed: {exc}", router=router_info)
+        try:
+            router_info["narrower_than_required"] = krt.narrower_than_required(src, cand_pcb)
+        except krt.KicadRoutingToolsError as exc:
+            return _result("incomplete", str(exc), router=router_info)
         diff = _diff_boards(original_root, candidate_root, set(plane_layers))
         problems = list(diff["problems"])
         if diff["removed"]:

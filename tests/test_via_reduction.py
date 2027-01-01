@@ -74,7 +74,7 @@ def test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched(tmp_pa
     result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)], seen=seen), nets=["VCC", "GND", "NOPE"])
     assert result["status"] == "proposed", result
     by_net = {r["net"]: r for r in result["nets"]}
-    assert by_net["VCC"] == {"net": "VCC", "vias_before": 2, "vias_after": 0, "status": "kept"}
+    assert by_net["VCC"] == {"net": "VCC", "vias_before": 2, "vias_after": 0, "narrower_than_required": [], "status": "kept"}
     assert by_net["GND"]["status"] == "skipped" and "no via" in by_net["GND"]["reason"]
     assert by_net["NOPE"]["status"] == "skipped"
     assert result["vias_removed"] == 2

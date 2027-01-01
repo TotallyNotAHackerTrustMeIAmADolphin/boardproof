@@ -509,12 +509,14 @@ def test_the_check_has_one_call_site_and_no_backend_copy():
                     if called == "under_width_items":
                         callers.append((path.name, func.name))
     # issue 743: verify_board._under_width reuses under_width_items (list-only, never changes the verdict).
+    # issue 916: kicad_routing_tools.narrower_than_required reuses it too (list-only, the routing tools' answers).
     assert sorted(set(callers)) == [
+        ("kicad_routing_tools.py", "narrower_than_required"),
         ("rung_backends.py", "run"),
         ("rung_backends.py", "with_under_width_check"),
         ("verify_board.py", "_under_width"),
     ]
-    assert len(callers) == 3  # rung_backends (closure + enclosing function) and verify_board._under_width
+    assert len(callers) == 4  # rung_backends (closure + enclosing function), verify_board and the KRT wrapper
 
 
 @pytest.mark.parametrize("name", ["krt", "freerouting"])

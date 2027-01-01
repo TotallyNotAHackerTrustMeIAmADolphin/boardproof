@@ -242,6 +242,11 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
         cand_root = write_layer.load(candidate)
         after = _vias(cand_root, net_table(cand_root), net)
         entry["vias_after"] = after
+        try:
+            entry["narrower_than_required"] = krt.narrower_than_required(current, candidate)
+        except krt.KicadRoutingToolsError as exc:
+            results.append({**entry, "status": "rejected", "reason": str(exc)})
+            continue
         reason = None
         if after >= before:
             reason = f"the via count did not drop ({before} -> {after})"
