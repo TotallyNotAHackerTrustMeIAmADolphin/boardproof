@@ -13,10 +13,12 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import checkpoint, guided_route as gr, pad_stitching_vias as psv, placement_anchor
 from boardproof import raw_geometry, stitching_vias as sv, track_edit as te, track_lock, via_grid as vg, write_layer
+from boardproof import testpoint_placement as tpp, via_edit
 from boardproof.routers import kicad_routing_tools as krt
-from boardproof.toolsets import routing
+from boardproof.toolsets import placement, routing, verification
 from tests.test_guided_route import make_board
 from tests.test_pad_stitching_vias import BOTH, board as stitch_board, smd
+from tests.test_testpoint_placement import board as testpoint_board, pour, tp
 from tests.test_zone_islands import island_board
 
 
@@ -207,3 +209,134 @@ def test_the_router_does_not_cross_or_move_a_hand_laid_track(tmp_path: Path) -> 
     assert tools["confirm_route"](str(pcb), found["revision_token"])["status"] == "confirmed"
     report = routing.kicad_cli.run_drc(pcb)
     assert not [v for v in report["violations"] if v["type"] in ("tracks_crossing", "shorting_items")], report["violations"]
+
+
+# --- review round 1: from a router result to the refusal, every path -----------------------------
+
+def _drop_first_track(pcb: Path) -> None:
+    root = write_layer.load(pcb)
+    root.children.remove(track_lock.items(root)[0])
+    write_layer.save(root, pcb)
+
+
+def _stub_krt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(_input, output, **_kw):
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(Path(_input).read_bytes())
+        _drop_first_track(Path(output))
+        return {"exit_code": 0, "elapsed_s": 0, "log": {}}
+
+    monkeypatch.setattr(krt, "check_availability", lambda: {"status": "complete"})
+    monkeypatch.setattr(krt, "run_kicad_routing_tools", run)
+
+
+def _stub_freerouting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pcbnew and Freerouting replaced: the "imported" copy has lost the first track."""
+    def specctra(command, *args, **_kw):
+        if command == "export":
+            Path(args[1]).write_bytes(b"(pcb x)")
+        else:
+            _drop_first_track(Path(args[0]))
+        return {"ok": True}
+
+    monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a: None)
+    monkeypatch.setattr(routing, "run_kicad_specctra", specctra)
+    monkeypatch.setattr(routing, "run_freerouting", lambda *_a, **_k: {})
+
+
+@pytest.mark.parametrize(("tool", "kwargs", "stub"), [
+    ("propose_route_with_retry", {"backend": "kicad_routing_tools", "max_attempts": 1}, _stub_krt),
+    ("propose_route_with_retry", {"max_attempts": 1}, _stub_freerouting),
+    ("propose_route_with_freerouting", {}, _stub_freerouting),
+], ids=["krt", "freerouting-retry", "freerouting"])
+def test_a_route_that_lost_a_locked_track_cannot_be_confirmed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              tool: str, kwargs: dict, stub) -> None:
+    pcb, tools = _board(tmp_path), _tools()
+    tools["lock_copper"](str(pcb), nets=["OTHER"])
+    stub(monkeypatch)
+    before = pcb.read_bytes()
+    found = tools[tool](str(pcb), **kwargs)
+    assert found["status"] == "pending_confirmation" and "existing_copper_removed" in found["router_flags"], found
+    done = tools["confirm_route"](str(pcb), found["revision_token"], acknowledge_router_flags=True)
+    assert done["code"] == "locked_copper_changed" and pcb.read_bytes() == before, done
+
+
+def _lock_step_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(track_lock, "set_lock", lambda *_a: None)
+
+
+def _refused(done: dict) -> None:
+    assert done.get("ok") is False and done.get("code") == "write_not_verified", done
+
+
+def test_confirm_route_and_add_traces_refuse_a_lock_that_was_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb, tools = make_board(tmp_path), _tools()
+    specs = [{"start": [4, 10], "end": [16, 10], "width_mm": 0.25, "layer": "F.Cu", "net": "SIG"}]
+    bound, _ = checkpoint.bind_project(pcb)
+    token = routing._register_proposal(pcb, specs, [], bound=bound)
+    before = pcb.read_bytes()
+    _lock_step_does_nothing(monkeypatch)
+    _refused(tools["confirm_route"](str(pcb), token, locked=True))
+    _refused(tools["add_traces"](str(pcb), specs, check_copper=False, locked=True))
+    assert pcb.read_bytes() == before
+
+
+def test_confirm_route_says_that_a_skipped_duplicate_is_not_locked(tmp_path: Path) -> None:
+    pcb, tools = make_board(tmp_path), _tools()
+    spec = {"start": [4, 10], "end": [16, 10], "width_mm": 0.25, "layer": "F.Cu", "net": "SIG"}
+    tools["add_traces"](str(pcb), [spec], check_copper=False)
+    bound, _ = checkpoint.bind_project(pcb)
+    done = tools["confirm_route"](str(pcb), routing._register_proposal(pcb, [spec], [], bound=bound), locked=True)
+    assert done["status"] == "incomplete" and "lock_copper" in done["reason"] and _locks(pcb) == [False], done
+
+
+def test_via_confirms_refuse_a_lock_that_was_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    island = island_board(tmp_path / "a")
+    stitching = sv.propose_stitching_vias(island, ["GND"], output_dir=tmp_path / "a-out", locked=True)
+    pads = stitch_board(tmp_path / "b", *BOTH, smd("U1"))
+    padded = psv.propose_pad_stitching_vias(pads, output_dir=tmp_path / "b-out", locked=True)
+    plain = make_board(tmp_path / "g")
+    guided = gr.propose_guided_route(plain, [{"net": "SIG", "start": "R1.1", "end": "R2.1", "layers": ["F.Cu"]}],
+                                     grid_mm=0.5, output_dir=tmp_path / "g-out", locked=True)
+    _lock_step_does_nothing(monkeypatch)
+    _refused(sv.confirm_stitching_vias(island, stitching["revision_token"]))
+    _refused(psv.confirm_pad_stitching_vias(pads, padded["revision_token"]))
+    _refused(gr.confirm_guided_route(plain, guided["revision_token"]))
+
+
+def test_testpoint_vias_and_tracks_are_written_locked_and_read_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = testpoint_board(tmp_path, pour("GND", "B.Cu"), tp("TP1", "GND"))
+    found = tpp.propose_testpoint_placement(pcb, output_dir=tmp_path / "out", locked=True)
+    done = tpp.confirm_testpoint_placement(pcb, found["revision_token"])
+    assert done["status"] == "placed" and _new_locks(pcb, done) == [True, True], done
+
+    found = tpp.propose_testpoint_placement(pcb, output_dir=tmp_path / "out2", locked=True)
+    _lock_step_does_nothing(monkeypatch)
+    _refused(tpp.confirm_testpoint_placement(pcb, found["revision_token"]))
+
+
+def test_the_tools_pass_locked_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mcp = MCPServer("t")
+    routing.build(mcp)
+    verification.build(mcp)
+    placement.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    got: dict[str, object] = {}
+
+    def record(name: str):
+        def fake(*_a, **kw):
+            got[name] = kw.get("locked")
+            return {}
+        return fake
+
+    for module, name in ((psv, "propose_pad_stitching_vias"), (vg, "propose_via_grid"), (via_edit, "propose_via_edits"),
+                         (gr, "propose_guided_route"), (sv, "propose_stitching_vias"), (tpp, "propose_testpoint_placement")):
+        monkeypatch.setattr(module, name, record(name))
+    pcb = str(tmp_path / "b.kicad_pcb")
+    tools["propose_pad_stitching_vias"](pcb, locked=True)
+    tools["propose_via_grid"](pcb, [], locked=True)
+    tools["propose_via_edits"](pcb, [], locked=True)
+    tools["propose_guided_route"](pcb, [], locked=True)
+    tools["propose_stitching_vias"](pcb, locked=True)
+    tools["propose_testpoint_placement"](pcb, locked=True)
+    assert len(got) == 6 and set(got.values()) == {True}, got

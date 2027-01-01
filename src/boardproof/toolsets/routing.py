@@ -3005,11 +3005,20 @@ def build(mcp: MCPServer) -> list[str]:
                 for node in track_lock.items(board._sexp):
                     if id(node) not in before:
                         track_lock.set_lock(node, True)
+            def verify_locked(temp: Path) -> None:
+                wanted = {raw_geometry.direct_uuid(n) for n in track_lock.items(board._sexp) if id(n) not in before}
+                back = [n for n in track_lock.items(write_layer.load(temp)) if raw_geometry.direct_uuid(n) in wanted]
+                if len(back) != len(wanted) or not all(placement_anchor.is_locked(n) for n in back):
+                    raise write_layer.WriteLayerError(
+                        WRITE_NOT_VERIFIED, "the new tracks were not written locked", file=str(path))
+
             try:
-                write_layer.save_pcb(board, path)
+                write_layer.save_pcb(board, path, verify=verify_locked if locked else None)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
-                if (locked := write_layer.as_lock_refusal(exc)) is not None:
-                    return locked
+                if (refusal := write_layer.as_lock_refusal(exc)) is not None:
+                    return refusal
+                if isinstance(exc, write_layer.WriteLayerError) and exc.code == WRITE_NOT_VERIFIED:
+                    return {"status": "error", "ok": False, "code": exc.code, "reason": str(exc)}
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
             try:
                 after = write_layer.load(path) if check_copper else None
@@ -3598,6 +3607,9 @@ def build(mcp: MCPServer) -> list[str]:
                       if counts.get("status") == "incomplete"]
         if unmeasured:
             confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
+        if locked and any(write_check["duplicates_skipped"].values()):
+            confirmed.update(status="incomplete", reason="some of the route is already on the board, was not written and "
+                             "so is not locked: lock it with lock_copper")
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
         return net_propagation.with_net_check(confirmed, before, pcb_path)
