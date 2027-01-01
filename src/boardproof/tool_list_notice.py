@@ -20,4 +20,8 @@ def install(mcp: MCPServer) -> None:
 async def announce(ctx: Context) -> None:
     """Call in the handler, so that the client is told before it gets the answer."""
     await ctx.notify_tools_changed()
-    await ctx.session.send_tool_list_changed()  # the SDK drops this one on a connection that has `listen`
+    try:
+        session = ctx.session
+    except ValueError:  # called in-process, outside a request: there is no connection to tell
+        return
+    await session.send_tool_list_changed()  # the SDK drops this one on a connection that has `listen`
