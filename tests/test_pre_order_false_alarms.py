@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import SExp
 
 from boardproof import decoupling_check as dc
-from boardproof import fab_assembly, order_tables, write_layer
+from boardproof import fab_assembly, krt_decoupling_placement, order_tables, own_checks, write_layer
 from boardproof import pre_order_check as poc
 from boardproof.manufacturing_profiles import fab_measure
 from boardproof.manufacturing_profiles.registry import get_profile
@@ -167,6 +168,12 @@ def test_without_a_number_value_and_footprint_must_agree_and_both_numbers_are_co
     assert (order_tables.differences(*tables, None) == []) is agrees
 
 
+def test_a_parts_list_with_two_package_columns_is_compared_by_its_numbers():
+    two, one = (order_tables.read(text, placement=False) for text in (b"Designator,Footprint,Package,LCSC\nR1,a,b,C5\n",
+                                                                     b"Designator,Footprint,LCSC\nR1,a,C5\n"))
+    assert order_tables.differences(two, one, None) == []
+
+
 # --------------------------------------------------------------------------- 3: bulk capacitors
 
 
@@ -212,6 +219,24 @@ def test_a_bulk_capacitor_within_10_mm_of_the_ic_and_one_the_caller_names_are_ju
     near = decoupling.row(_bulk_board(tmp_path, "330uF", away=-4.0), "C1")
     assert near["status"] == "too_far" and 1.5 < near["nearest"]["gap_mm"] <= dc.BULK_MIN_IC_GAP_MM
     assert decoupling.row(_bulk_board(tmp_path, "330uF", bulk_rule=False), "C1")["status"] == "too_far"
+    board = tmp_path / "bulk.kicad_pcb"
+    assert "C1" in krt_decoupling_placement._rows(krt_decoupling_placement._grade(board, ["C1"], None))  # named: placed
+    assert "C1" not in krt_decoupling_placement._rows(krt_decoupling_placement._grade(board, None, None))
+
+
+def test_the_further_check_of_verify_board_names_a_bulk_capacitor_also_when_nothing_else_was_judged(monkeypatch):
+    skipped = [{"reference": "C1", "supply_pad": "1", "net": "+12V", "reason": dc.BULK, "value": "330uF", "gap_mm": 40.0,
+                "ic": "U1", "nearer": "L1", "nearer_gap_mm": 2.0}]
+
+    def check(_pcb, *, every):
+        every["capacitors"] = {"total": 0, "items": []}
+        return {"status": "nothing_checked", "skipped": skipped, "summary": {"checked": 0, "skipped": 1, "coverage_complete": False,
+                                                                           "coverage_gaps": ["bulk_capacitors_not_judged"]}}
+
+    monkeypatch.setattr(dc, "check_decoupling_placement", check)
+    with pytest.raises(own_checks.NothingJudged) as raised:
+        own_checks._decoupling(Path("b.kicad_pcb"))
+    assert "C1 pad 1 on +12V: not judged, bulk capacitor" in str(vars(raised.value)) + str(raised.value.args)
 
 
 def test_beside_a_bulk_capacitor_the_other_gaps_are_still_named(monkeypatch):
@@ -228,8 +253,8 @@ def test_beside_a_bulk_capacitor_the_other_gaps_are_still_named(monkeypatch):
 # --------------------------------------------------------------------------- 4: slots
 
 
-def _slot(tmp_path: Path, width: float, length: float, config: str = "2layer_1oz") -> str:
-    rules = get_profile("jlcpcb").configs[config]
+def _slot(tmp_path: Path, width: float, length: float, config: str = "2layer_1oz", rules=None) -> str:
+    rules = rules or get_profile("jlcpcb").configs[config]
     pad = SExp.list("pad", write_layer.string("1"), SExp.atom("thru_hole"), SExp.atom("oval"),
                     SExp.list("drill", SExp.atom("oval"), width, length))
     root = SExp.list("kicad_pcb", SExp.list("footprint", write_layer.string("a:b"), pad))
@@ -238,6 +263,8 @@ def _slot(tmp_path: Path, width: float, length: float, config: str = "2layer_1oz
 
 def test_a_slot_the_fabs_slot_figures_cover_may_be_longer_than_the_largest_drill(tmp_path):
     assert _slot(tmp_path, 1.6, 6.6) == fab_measure.OK
+    other = dataclasses.replace(get_profile("jlcpcb").configs["2layer_1oz"])  # the same figures and id, not that fab's rule set
+    assert _slot(tmp_path, 1.6, 6.6, rules=other) == fab_measure.NOT_PROVEN
 
 
 @pytest.mark.parametrize(("width", "length", "config", "verdict"), [

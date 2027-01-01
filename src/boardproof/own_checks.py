@@ -173,15 +173,16 @@ def _decoupling(pcb: Path) -> tuple[list[dict], list, str | None]:
             places.append(place)
         elif row["status"] != "ok":
             unproven.append(place)
-    unproven += [{"where": f"{s['reference']} pad {s['supply_pad']} on {s['net']}: not judged, bulk capacitor of another part "
+    bulk = [{"where": f"{s['reference']} pad {s['supply_pad']} on {s['net']}: not judged, bulk capacitor of another part "
                            f"({s['value']}, {s['gap_mm']:g} mm from {s['ic']}, {s['nearer_gap_mm']:g} mm from {s['nearer']})"}
                  for s in r.get("skipped") or [] if s["reason"] == decoupling_check.BULK]
+    unproven += bulk
     rows = every["capacitors"]
     gap = _gap(_not_whole(r), f"only {len(rows['items'])} of {rows['total']} rows were judged"
                if len(rows["items"]) < rows["total"] else None)
     summary = r["summary"]
     if not summary["checked"]:
-        raise NothingJudged(gap, unread=bool(summary.get("skipped")))
+        raise NothingJudged("; ".join(filter(None, [gap, *(b["where"] for b in bulk)])) or None, unread=bool(summary.get("skipped")))
     return places, unproven, gap
 
 

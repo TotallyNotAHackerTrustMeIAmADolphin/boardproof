@@ -109,7 +109,8 @@ def _placement(names: list[str], header: list[str], rows: list[list[str]], refer
 def _bom(names: list[str], header: list[str], rows: list[list[str]], reference: int) -> Table:
     lcsc, mpn = _column(header, _LCSC), _column(header, _MPN)
     values = [i for i, h in enumerate(header) if h in _VALUE]
-    footprint = _column(header, _FOOTPRINT)
+    packages = [i for i, h in enumerate(header) if h in _FOOTPRINT]
+    footprint = packages[0] if len(packages) == 1 else None  # two: which one is meant is not known
     quantity = _column(header, _QUANTITY)
     if lcsc is None and mpn is None:
         raise NotRead("no LCSC or MPN column")

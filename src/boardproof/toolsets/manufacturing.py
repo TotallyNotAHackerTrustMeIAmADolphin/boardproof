@@ -580,7 +580,7 @@ def build(mcp: MCPServer) -> list[str]:
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
             "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
-            "its own row and is listed. A net tie (every pad in net_tie_pad_groups) or a mounting hole (an unplated hole as the only pad; with a "
+            "its own row and is listed. A net tie (every pad in net_tie_pad_groups) or a mounting hole (an unplated hole as the only pad; a MountingHole footprint with a "
             "plated or numbered pad only when the board marks it exclude_from_bom and exclude_from_pos_files) without a part number "
             "is left out of both files and named in not_in_bom and not_in_cpl. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
