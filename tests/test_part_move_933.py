@@ -49,11 +49,11 @@ def _via(n, at, net="N1"):
     return ["via", ["at", *_page(at)], ["size", 0.8], ["drill", 0.4], ["layers", "'F.Cu", "'B.Cu"], ["net", f"'{net}"], ["uuid", f"'{_uuid(n)}"]]
 
 
-def _zone(layer, net="N1", corners=((-12, -8), (12, -8), (12, 8), (-12, 8))):
+def _zone(layer, net="N1", corners=((-12, -8), (12, -8), (12, 8), (-12, 8)), filled=True):
     ring = ["pts", *[["xy", *_page(p, U1)] for p in corners]]
     return ["zone", ["net", f"'{net}"], ["layer", f"'{layer}"], ["uuid", f"'{_uuid(800 + len(layer) + ord(layer[0]))}"],
             ["connect_pads", ["clearance", 0.2]], ["min_thickness", 0.2], ["fill", "yes"], ["polygon", ring],
-            ["filled_polygon", ["layer", f"'{layer}"], ring]]
+            *([["filled_polygon", ["layer", f"'{layer}"], ring]] if filled else [])]
 
 
 def _build(path: Path, *copper, angle=0, at=U1) -> Path:
@@ -251,3 +251,125 @@ def test_a_new_finding_of_a_copper_check_is_never_clean_whatever_its_severity():
     for kind, severity, decides in (("clearance", "warning", True), ("track_dangling", "warning", True),
                                     ("silk_overlap", "warning", False), ("silk_overlap", "error", True)):
         assert part_move._decides({"type": kind, "severity": severity}) is decides, (kind, severity)
+
+
+# --- review round 1 ---------------------------------------------------------------------------------------------
+
+
+def test_a_track_cut_back_to_a_branch_that_goes_later_goes_too(tmp_path):
+    loop = [_seg(1, PAD1, (13, 14)), _seg(2, (15, 14), (15, 12)), _seg(3, (15, 12), PAD1)]
+    gone, cut, kept = _removal(tmp_path, *loop)
+    assert (gone, cut, kept) == ({_uuid(1), _uuid(2), _uuid(3)}, {}, {})
+
+
+def test_a_pour_is_no_stop_for_a_track(tmp_path):
+    ring = ((-6, -3), (-3, -3), (-3, 1), (-6, 1))  # round (15, 14)
+    copper = [_seg(1, PAD1, (15, 14)), _seg(2, (15, 14), _local(*FAR[1])), _zone("F.Cu", corners=ring)]
+    assert _removal(tmp_path, *copper)[0] == {_uuid(1), _uuid(2)}
+
+
+def test_a_via_beside_a_zone_without_fill_stays(tmp_path):
+    copper = [_seg(1, PAD1, (15, 14)), _via(2, (15, 14))]
+    assert _removal(tmp_path, *copper, _zone("B.Cu", filled=False))[0] == {_uuid(1)}
+
+
+def test_a_group_member_that_would_go_refuses(tmp_path):
+    group = ["group", "'g", ["uuid", f"'{_uuid(990)}"], ["members", f"'{_uuid(1)}"]]
+    with pytest.raises(part_move._Refused, match="a group member"):
+        _removal(tmp_path, _seg(1, PAD1, (15, 14)), group)
+
+
+@pytest.mark.parametrize("copper", [
+    # a branch that ends beside the centre line
+    [_seg(1, PAD1, (13, 14)), _seg(3, (15, 14.08), (15, 8))],
+    # a pad of the net that the side of the track runs past: R1.1 at (12, 14)
+    [_seg(2, PAD1, (15, 14.55)), _seg(1, (15, 14.55), (9, 14.55))],
+    # an arc is not cut
+    [["arc", ["start", *_page(PAD1)], ["mid", *_page((16, 12.5))], ["end", *_page((14, 14))], ["width", 0.25],
+      ["layer", "'F.Cu"], ["net", "'N1"], ["uuid", f"'{_uuid(1)}"]], _seg(3, (16, 12.5), (16, 8))],
+], ids=["beside", "pad_side", "arc"])
+def test_a_track_without_a_proven_point_to_cut_to_stays_whole(tmp_path, copper):
+    gone, cut, kept = _removal(tmp_path, *copper)
+    assert _uuid(1) in kept and _uuid(1) not in gone and not cut
+
+
+def test_a_pad_known_only_as_a_box_refuses(tmp_path, monkeypatch):
+    read = part_move.changed_copper._read_items
+
+    def boxed(root, notes):
+        out = read(root, notes)
+        for item in out[0].values():
+            if item.kind == "pad":
+                item.boxed = {"F.Cu", "B.Cu"}
+        return out
+
+    monkeypatch.setattr(part_move.changed_copper, "_read_items", boxed)
+    with pytest.raises(part_move._Refused, match="box round it"):
+        _removal(tmp_path, _seg(1, PAD1, (15, 14)))
+
+
+def test_each_reason_keeps_an_answer_from_being_clean():
+    drc = {"new_errors": [], "opened": []}
+    whole = {"copper_check": {"status": "complete"}, "copper_hits": {}}
+    assert part_move._not_clean(drc, whole) == []
+    assert part_move._not_clean(drc, whole | {"copper_hits": {"U1": [1]}})
+    assert part_move._not_clean(drc, whole | {"copper_check": {"status": "incomplete"}})
+
+
+@needs_kicad
+def test_what_cannot_be_proven_gives_no_token(tools, tmp_path, monkeypatch):
+    pcb = _build(tmp_path / "p" / "b.kicad_pcb", *OLD)
+    propose = tools["propose_part_move"]
+    # the net KiCad gives a new track differs
+    monkeypatch.setattr(part_move.net_propagation, "check_written",
+                        lambda *_a, **_k: {"ok": False, "reason": "other net", "net_differences": [{"uuid": "u"}]})
+    refused = propose(str(pcb), TURN, REDRAWN)
+    assert (refused["status"], refused["stage"]) == ("refused", "traces") and "other net" in refused["reason"]
+    monkeypatch.undo()
+    # a placement that reports fewer moves than asked
+    place = routing._placement_tool("place_footprints")
+    monkeypatch.setattr(routing, "_placement_tool", lambda _name: lambda *a, **k: place(*a, **k) | {"moved_count": 0})
+    assert propose(str(pcb), TURN)["stage"] == "moves"
+    monkeypatch.undo()
+    # a traces answer of a save that failed
+    draw = part_move.propose_part_move
+    failed = draw(str(pcb), TURN, REDRAWN, place=place, draw=lambda *_a, **_k: {"status": "incomplete", "added": 4, "reason": "save failed"},
+                  picture=None, picture_dir=str(tmp_path))
+    assert (failed["status"], failed["stage"]) == ("refused", "traces")
+    monkeypatch.setattr(part_move.zone_refill, "_teardrop_reason", lambda _root: "teardrops")
+    assert propose(str(pcb), TURN) == propose(str(pcb), TURN) and propose(str(pcb), TURN)["reason"].startswith("teardrops")
+    monkeypatch.undo()
+    pcb.with_suffix(".kicad_dru").write_text('(version 1)\n(rule "quiet" (severity ignore) (constraint clearance (min 0.2mm)))\n', encoding="utf-8")
+    assert "severity ignore" in propose(str(pcb), TURN)["reason"]
+
+
+@needs_kicad
+def test_the_confirm_refills_the_zones_and_says_a_net_difference(tools, tmp_path, monkeypatch):
+    stale = _zone("F.Cu", "G")
+    pcb = _build(tmp_path / "p" / "b.kicad_pcb", *OLD, stale)
+    proposal = tools["propose_part_move"](str(pcb), TURN, REDRAWN, output_dir=str(tmp_path / "out"))
+    monkeypatch.setattr(part_move.net_propagation, "check_written", lambda *_a, **_k: {"ok": False, "reason": "r", "net_differences": [
+        {"uuid": "u", "written_net": "N1", "kicad_net": "N2"}]})
+    monkeypatch.setattr(part_move.net_propagation, "source_differences",
+                        lambda *_a: [{"uuid": "u", "written_net": "N1", "kicad_net": "N2"}])
+    done = part_move.confirm_part_move(pcb, proposal["revision_token"])  # the tool's wrapper would say it over this one
+    assert done["status"] == "incomplete" and done["net_differences"] and "another net" in done["reason"], done
+    zone = next(n for n in write_layer.load(Path(done["output_pcb"])).children if not n.is_atom and n.name == "zone")
+    assert sum(len(f.find("pts").children) for f in zone.find_all("filled_polygon")) > 4  # the stale fill is a rectangle
+
+
+def test_a_cut_track_is_compared_as_cut(tmp_path):
+    pcb = _build(tmp_path / "a.kicad_pcb", _seg(1, PAD1, (13, 14)), _seg(3, (15, 14), (15, 8)))
+    after = write_layer.load(_build(tmp_path / "b.kicad_pcb", at=(U1[0], U1[1] + 3)))
+    root = write_layer.load(pcb)
+    part_move._without(root, part_move.removal(root, after, {"U1"}, []))
+    segment = next(n for n in root.children if not n.is_atom and n.name == "segment")
+    assert [float(v) for v in segment.find("start").values] == [ORIGIN[0] + 15, ORIGIN[1] + 14]
+
+
+def test_the_answer_says_where_each_part_was_and_is(tmp_path):
+    before = write_layer.load(_build(tmp_path / "a.kicad_pcb"))
+    after = write_layer.load(_build(tmp_path / "b.kicad_pcb", angle=180))
+    [row] = part_move._poses(before, after, ["U1"], list(ORIGIN))
+    assert row == {"reference": "U1", "from": {"at": [20.0, 15.0], "rotation": 0.0, "layer": "F.Cu"},
+                   "to": {"at": [20.0, 15.0], "rotation": 180.0, "layer": "F.Cu"}}

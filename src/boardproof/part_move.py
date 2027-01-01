@@ -8,9 +8,10 @@ zones, reads it back and judges it with KiCad's DRC and KiCad's own nets.
 What goes (:func:`removal`), judged on the board before the move and only for pads whose place or shape changes:
 
 * a track with an end point inside a moved pad of its net, and a via centred in one;
-* then, and only where this took something away: a track one of whose ends now touches nothing, and a via with at most
-  one connection left (a track, a pad, or the stored zone fill of its net on a layer). So it stops at a junction, a pad
-  and a used via. Copper that only passes by is never a start;
+* then, and only where this took something away: a track one of whose ends now touches no track, via or pad, and a via
+  with at most one connection left (a track, a pad, or the stored zone fill of its net on a layer). So it stops at a
+  junction, a pad and a used via. A pour is no stop for a track: a track into a pour goes too, and KiCad's DRC says when
+  that opens a link. Copper that only passes by is never a start;
 * a track that would go but that kept copper touches on its way is cut back to there, if that point lies on its straight
   centre line; else it stays whole and is listed with the reason.
 
@@ -256,7 +257,7 @@ def removal(before: Any, after: Any, moved: set[str], extra: list[str], connecte
     cut: dict[str, dict] = {}
     kept: dict[str, str] = {}
     changed = connected
-    while changed:
+    while changed:  # every track with a free end is judged anew each round: what it was cut to may have gone since
         changed = False
         taken = gone | moved_pads
         for key in copper.tracks:
@@ -264,8 +265,8 @@ def removal(before: Any, after: Any, moved: set[str], extra: list[str], connecte
                 continue
             ends = copper.ends(key)
             at = {tag: copper.at_end(key, p) for tag, p in ends.items()}
-            free = [tag for tag in ends if (tag in seeded.get(key, ()) or at[tag] & taken and not at[tag] - taken) and tag not in cut.get(key, {})]
-            if not free or key in kept:
+            free = [tag for tag in ends if tag in seeded.get(key, ()) or at[tag] & taken and not at[tag] - taken]
+            if not free:
                 continue
             points = _cut_points(copper, key, gone, moved_pads, set(seeded))
             points = [q for q in points if not any(math.dist(q, ends[t]) <= copper.radius(key) for t in ends if t not in free)]
@@ -278,11 +279,16 @@ def removal(before: Any, after: Any, moved: set[str], extra: list[str], connecte
             if kind == "gone":
                 gone.add(key)
                 cut.pop(key, None)
+                kept.pop(key, None)
                 changed = True
-            elif kind == "keep":
+            elif kind == "keep" and kept.get(key) != what:
                 kept[key] = what
-            else:
-                cut[key] = cut.get(key, {}) | what
+                cut.pop(key, None)
+                changed = True
+            elif kind == "cut" and cut.get(key) != what:
+                cut[key] = what
+                kept.pop(key, None)
+                changed = True
         for key, via in copper.vias.items():
             if key in gone:
                 continue
@@ -324,8 +330,8 @@ def _move_problems(moves: Any, root: Any) -> list[str]:
             if isinstance(m.get("reference"), str) and m["reference"] not in on_board]
 
 
-def _apply_removal(pcb: Path, plan: dict) -> None:
-    root = write_layer.load(pcb)
+def _without(root: Any, plan: dict) -> None:
+    """Take out of ``root`` what goes, and cut back what is cut."""
     copper = plan["items"]
     gone = {copper.items[k].uuid for k in plan["gone"]}
     cut = {copper.items[k].uuid: ends for k, ends in plan["cut"].items()}
@@ -336,7 +342,19 @@ def _apply_removal(pcb: Path, plan: dict) -> None:
             for tag, point in cut[te.uuid(node)].items():
                 for i, value in enumerate(point):
                     write_layer.set_number(raw_geometry.child(node, tag), i, value)
-    write_layer.save(root, pcb)
+
+
+def _poses(before: Any, after: Any, references: list[str], origin: list[float]) -> list[dict]:
+    """Where each part was and is: place and angle from the raw ``(at ...)``, board-local."""
+    rows = []
+    for reference in references:
+        row: dict = {"reference": reference}
+        for name, root in (("from", before), ("to", after)):
+            node = next(c for c in root.children if not c.is_atom and c.name == "footprint" and raw_geometry.reference_of(c) == reference)
+            x, y, angle = raw_geometry.at_of(node, f"footprint {reference}")
+            row[name] = {"at": _local((x, y), origin), "rotation": angle, "layer": te.layer(node)}
+        rows.append(row)
+    return rows
 
 
 def _add_vias(pcb: Path, vias: list[dict], origin: list[float]) -> list[dict]:
@@ -501,11 +519,13 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
     moved = {str(m["reference"]) for m in moves}
     moved_tree = write_layer.load(work)
     plan = removal(before, moved_tree, moved, also_remove, remove_connected)
-    _apply_removal(work, plan)
+    root = write_layer.load(work)
+    _without(root, plan)
+    write_layer.save(root, work)
     drawn: dict = {}
     if traces:
         drawn = draw(str(work), traces, check_copper=False)
-        if drawn.get("status") == "error" or "added" not in drawn or drawn.get("errors"):
+        if drawn.get("status") == "error" or "added" not in drawn or drawn.get("errors", True):  # a failed save lists no errors
             return _stage_refusal("traces", [str(drawn.get("reason", drawn))])
         if drawn.get("net_differences"):
             return _stage_refusal("traces", [str(drawn.get("reason"))], net_differences=drawn["net_differences"])
@@ -515,8 +535,7 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
 
     # the board before, without what goes: what is left has to match item by item
     left = write_layer.load(base)
-    gone = {plan["items"].items[k].uuid for k in plan["gone"]}
-    left.children[:] = [c for c in left.children if c.is_atom or c.name not in ("segment", "arc", "via") or te.uuid(c) not in gone]
+    _without(left, plan)
     copper = decoupling_copper.of_change(src, left, final, moved, check=True)
 
     measured_before = guided_route._measure(base, drc)
@@ -534,7 +553,7 @@ def _plan_on_copy(src: Path, tmp: Path, out_dir: Path, before: Any, moves: list[
     answer: dict = {
         "removed": _removed_rows(plan, origin),
         "kept": [{"uuid": plan["items"].items[k].uuid, "reason": why} for k, why in plan["kept"].items()],
-        "moved": moves,
+        "moved": _poses(before, final, [str(m["reference"]) for m in moves], origin),
         "drawn": {k: drawn[k] for k in ("added", "tracks", "pin_tracks", "duplicates_skipped") if k in drawn},
         "vias": [{**v, "at": _local(v["at"], origin)} for v in new_vias],
         **{k: v for k, v in copper.items() if k != "zone_refill"},

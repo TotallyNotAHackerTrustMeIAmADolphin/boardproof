@@ -3275,7 +3275,7 @@ def build(mcp: MCPServer) -> list[str]:
             "moves: place_footprints specs of parts that are on the board. traces: add_traces specs, pin names read at the NEW "
             "places. vias: {at, net, size_mm, drill_mm, layers?}. By default (remove_connected) the tracks and vias that end on "
             "a pad that moves go, back to the next junction, used pad or used via (a via with two other connections, counting a "
-            "stored zone fill per layer); a track that only runs past stays, a track with kept copper on its way is cut back to "
+            "stored zone fill per layer; a pour is no stop for a track, see drc.opened); a track that only runs past stays, a track with kept copper on its way is cut back to "
             "there or, where there is no exact point for that, stays and is named in kept. also_remove: uuids of further tracks, arcs and "
             "vias. Locked or grouped copper that would go, and a locked part, are refused by name. One refused spec refuses the "
             "whole call (stage and errors). The answer: removed per net, kept, moved, drawn, vias, copper_hits and "
