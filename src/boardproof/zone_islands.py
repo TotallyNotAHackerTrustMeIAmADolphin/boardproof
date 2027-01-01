@@ -22,7 +22,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from boardproof import copper_path_check as cp
 from boardproof import edge_loops
@@ -36,6 +36,8 @@ DEFAULT_MIN_AREA_MM2 = 1.0
 DEFAULT_MARGIN_MM = 0.25
 DEFAULT_VIA_SIZE_MM = 0.6  # the size and drill of pour_step's anchor via
 DEFAULT_VIA_DRILL_MM = 0.3
+VIA_SIZE_RANGE_MM = (0.1, 10.0)
+VIA_DRILL_RANGE_MM = (0.05, 10.0)
 MAX_CELLS = 4_000_000  # grid cells of one layer over the selected zones' bounding box
 DEFAULT_ZONE_CLEARANCE_MM = 0.5  # a zone without (connect_pads (clearance ..)): the net class value is not read here
 
@@ -60,6 +62,10 @@ NOT_CHECKED = [
 # why an area has no proposed via
 NO_ROOM = "no point inside the area keeps clearance on every copper layer with same-net copper on another layer under it"
 CROWDED = "its via point is too close to another proposed via"
+MAX_PICKS = 2000  # the deepest points of an area that ``pick`` is asked about
+NOT_CLEAR = ("no point of the area with same-net copper on another layer under it keeps the board's clearances (copper, holes, "
+             "board edge and rule areas that forbid vias; a custom hole to hole or edge minimum counts as if it always held, whatever "
+             f"its condition or severity, and never lowers the board's own), the {MAX_PICKS} deepest looked at")
 
 
 def _error(reason: str, **extra: Any) -> dict:
@@ -311,14 +317,20 @@ def find_cut_off_zone_areas(
     margin_mm: float = DEFAULT_MARGIN_MM,
     via_size_mm: float = DEFAULT_VIA_SIZE_MM,
     via_drill_mm: float = DEFAULT_VIA_DRILL_MM,
+    size_of: Callable[[str], tuple[float, float] | str] | None = None,
+    pick: Callable[[str, list[tuple[float, float]], float, float], int | None] | None = None,
 ) -> dict:
-    """Read-only: the cut-off areas of the zones of ``nets`` (None: every zone net), each with a proposed stitching via."""
+    """Read-only: the cut-off areas of the zones of ``nets`` (None: every zone net), each with a proposed stitching via.
+
+    ``size_of`` gives the via of a net instead of ``via_size_mm`` and ``via_drill_mm``: ``(size, drill)``, or why no via of any
+    size may be placed, which is then the reason of every area of that net. ``pick`` judges the points of an area, best first
+    (``(net, points, size, drill)``): the index of the one to take, which it then counts as a via, or None."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
     for name, value, low, high in (("min_area_mm2", min_area_mm2, 0.01, 1e6), ("grid_mm", grid_mm, MIN_GRID_MM, MAX_GRID_MM),
-                                   ("margin_mm", margin_mm, 0.0, 5.0), ("via_size_mm", via_size_mm, 0.1, 10.0),
-                                   ("via_drill_mm", via_drill_mm, 0.05, 10.0)):
+                                   ("margin_mm", margin_mm, 0.0, 5.0), ("via_size_mm", via_size_mm, *VIA_SIZE_RANGE_MM),
+                                   ("via_drill_mm", via_drill_mm, *VIA_DRILL_RANGE_MM)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
             return _error(f"{name} must be a finite number in [{low}, {high}]")
     if via_drill_mm >= via_size_mm:
@@ -346,14 +358,24 @@ def find_cut_off_zone_areas(
     unknown = [n for n in wanted if n not in zone_nets]
     rows: list[dict] = []
     regions: list[dict] = []
+    sizes: dict[str, tuple[float, float] | str] = {}
     for net in [n for n in wanted if n in zone_nets]:
-        net_rows, net_regions = _scan_net(scene, net, grid_mm, margin_mm, min_area_mm2, via_size_mm)
+        sizes[net] = size_of(net) if size_of else (via_size_mm, via_drill_mm)
+        scan_size = via_size_mm if isinstance(sizes[net], str) else sizes[net][0]
+        net_rows, net_regions = _scan_net(scene, net, grid_mm, margin_mm, min_area_mm2, scan_size)
         rows += net_rows
         regions += net_regions
     regions.sort(key=lambda r: -r["area_mm2"])  # largest first; the sort is stable, so equal areas keep file order
     for r in regions:
-        r["proposed_via"] = _via(r, via_size_mm, via_drill_mm, board)
-    _drop_crowded(regions, via_size_mm, margin_mm)
+        size = sizes[r["net"]]
+        if isinstance(size, str):
+            r.pop("_via")
+            r["proposed_via"], r["reason"] = None, size
+            continue
+        r["proposed_via"] = _via(r, *size, board, pick)
+        if size_of and not r["proposed_via"]:
+            r["reason"] = f"{r['reason']} (via {size[0]}/{size[1]} mm)"
+    _drop_crowded(regions, margin_mm)
     gaps: list[str] = []
     if scene.reasons:
         gaps.append("unreadable_items")
@@ -485,41 +507,46 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
                 continue
             depth = ndimage.distance_transform_edt(mask) * grid
             ys, xs = np.nonzero(mask)
-            best: dict | None = None
+            found: list[dict] = []
             for other in board:
                 if other == lay or covered_d[other] is None:
                     continue
                 ok = mask & via_ok & (covered_d[other] >= via_r)
-                if ok.any():
-                    score = np.where(ok, depth, -1.0)
-                    r, c = np.unravel_index(int(score.argmax()), score.shape)
-                    if best is None or score[r, c] > best["depth"]:
-                        best = {"x": x0 + (c + 0.5) * grid, "y": y0 + (r + 0.5) * grid, "to_layer": other, "depth": float(score[r, c])}
+                rows_of, cols_of = np.nonzero(ok)
+                deepest = np.argsort(-depth[rows_of, cols_of], kind="stable")[:MAX_PICKS]
+                found += [{"x": x0 + (c + 0.5) * grid, "y": y0 + (r + 0.5) * grid, "to_layer": other, "depth": float(depth[r, c])}
+                          for r, c in zip(rows_of[deepest], cols_of[deepest], strict=True)]
             regions.append({
                 "net": net, "layer": lay, "area_mm2": round(area, 2),
                 "centre": [round(float(x0 + (xs.mean() + 0.5) * grid), 3), round(float(y0 + (ys.mean() + 0.5) * grid), 3)],
                 "bbox": [round(float(v), 3) for v in (x0 + xs.min() * grid, y0 + ys.min() * grid, x0 + (xs.max() + 1) * grid, y0 + (ys.max() + 1) * grid)],
-                "_via": best,
+                "_via": sorted(found, key=lambda cell: -cell["depth"])[:MAX_PICKS],  # stable: the deepest first, then by layer
             })
             next(r for r in rows if r["layer"] == lay)["areas"] += 1
     return rows, regions
 
 
-def _via(region: dict, size: float, drill: float, board: list[str]) -> dict | None:
-    best = region.pop("_via")
-    if best is None:
+def _via(region: dict, size: float, drill: float, board: list[str], pick: Any = None) -> dict | None:
+    cells = region.pop("_via")
+    if not cells:
         region["reason"] = NO_ROOM
         return None
-    return {"x": round(float(best["x"]), 2), "y": round(float(best["y"]), 2), "size": size, "drill": drill, "layers": [board[0], board[-1]],
+    points = [(round(float(c["x"]), 2), round(float(c["y"]), 2)) for c in cells]
+    at = pick(region["net"], points, size, drill) if pick else 0
+    if at is None:
+        region["reason"] = NOT_CLEAR
+        return None
+    best = cells[at]
+    return {"x": points[at][0], "y": points[at][1], "size": size, "drill": drill, "layers": [board[0], board[-1]],
             "net": region["net"], "connects_to_layer": best["to_layer"]}
 
 
-def _drop_crowded(regions: list[dict], size: float, margin: float) -> None:
+def _drop_crowded(regions: list[dict], margin: float) -> None:
     """Two proposed vias closer than their diameters plus the margin: the later one is dropped with its reason."""
     kept: list[dict] = []
     for r in regions:
         v = r["proposed_via"]
-        if v and any(math.hypot(v["x"] - k["x"], v["y"] - k["y"]) < size + margin for k in kept):
+        if v and any(math.hypot(v["x"] - k["x"], v["y"] - k["y"]) < max(v["size"], k["size"]) + margin for k in kept):
             r["proposed_via"], r["reason"] = None, CROWDED
         elif v:
             kept.append(v)

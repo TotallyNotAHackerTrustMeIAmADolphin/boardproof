@@ -98,10 +98,11 @@ class _TestPoint:
 class _Board:
     """The board as the search sees it; ``place`` keeps it current while test points are moved."""
 
-    def __init__(self, pcb: Path, root: Any, *, courtyards: bool = True, need_outline: bool = True) -> None:
+    def __init__(self, pcb: Path, root: Any, *, courtyards: bool = True, need_outline: bool = True, areas_against: str | None = None) -> None:
         """Without ``courtyards`` none are read: for a caller that places no footprint (``pad_stitching_vias``). Without
         ``need_outline`` an outline that is not understood refuses nothing: ``no_outline`` says why, and ``copper_blocked``
-        then judges no board edge (``via_fill_move``, which leaves the edge to its confirm's DRC)."""
+        then judges no board edge (``via_fill_move``, which leaves the edge to its confirm's DRC). With ``areas_against`` only the
+        rule areas that forbid that kind of item count (``vias``); else those that forbid anything but copper pour."""
         import shapely
 
         self.incomplete: list[str] = []
@@ -147,7 +148,7 @@ class _Board:
             self.area = shapely.Polygon(outline.outer.points, [s.points for s in outline.slots])
             shapely.prepare(self.area)
             self.border = shapely.boundary(self.area)
-        self.keepouts = self._keepouts()
+        self.keepouts = self._keepouts(areas_against)
         if self.incomplete:
             raise _Incomplete("; ".join(self.incomplete))
 
@@ -159,7 +160,7 @@ class _Board:
         value = board_rules._constraint_before(self.rules.data, key)[0]
         return max(_KICAD_DEFAULTS[key] if value is None else value, self._custom(kind) if custom else 0.0)
 
-    def _keepouts(self) -> list[tuple[set[str], Any]]:
+    def _keepouts(self, against: str | None) -> list[tuple[set[str], Any]]:
         nodes = [z for z in self.root.children if not z.is_atom and z.name == "zone"]
         nodes += [z for fp in self.root.children if not fp.is_atom and fp.name == "footprint"
                   for z in fp.children if not z.is_atom and z.name == "zone"]
@@ -168,7 +169,8 @@ class _Board:
             keep = node.find("keepout")
             if keep is None:
                 continue
-            if not any(c.values and str(c.values[0]) == "not_allowed" for c in keep.children if not c.is_atom and c.name != "copperpour"):
+            if not any(c.values and str(c.values[0]) == "not_allowed" for c in keep.children
+                       if not c.is_atom and (c.name == against if against else c.name != "copperpour")):
                 continue
             on = set(raw_geometry.zone_copper_layers(geo.layers, self.layers))
             ring = courtyard_area.ring(geo.outline)

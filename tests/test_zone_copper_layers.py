@@ -92,7 +92,7 @@ def test_a_testpoint_keepout_covers_the_inner_layers(tmp_path: Path) -> None:
                "(polygon (pts (xy 100 70) (xy 101 70) (xy 101 71))))")
     root = write_layer.load(paths.build(tmp_path, paths.WHOLE, inner_layers=True, extra=(keepout,)))
     board = SimpleNamespace(root=root, layers=COPPER, notes=[])
-    assert [on for on, _area in testpoint_placement._Board._keepouts(board)] == [{"In1.Cu", "In2.Cu"}]
+    assert [on for on, _area in testpoint_placement._Board._keepouts(board, None)] == [{"In1.Cu", "In2.Cu"}]
 
 
 def test_the_import_links_copper_through_an_inner_fill() -> None:
