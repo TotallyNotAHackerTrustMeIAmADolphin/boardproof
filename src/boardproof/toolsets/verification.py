@@ -1721,7 +1721,7 @@ def build(mcp: MCPServer) -> list[str]:
         net only supplies a voltage for a limit against another pin, and its pins are not listed.
         limits: [{"order_number": "C123", "pins": ["8"], "max_v": 100, "min_v": -1, "against": "ground", "kind": "continuous", "source":
         "document, page"}]. reference ("U1") or order_number: every part with that value in one of the fields LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part,
-        JLCPCB Part #, Supplier Part, MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number or Part (any case); order_number_parts lists
+        JLCPCB Part #, LCSC_PN, JLC, JLCPCB, Supplier Part, MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, MFR_PN, Manufacturer_PN, PN or Part (any case); order_number_parts lists
         the parts it matched with value, footprint and every such field, so look there for one that is another part. pins are numbers, not names; max_v, min_v or both. against: "ground" is your 0 V, not the part's ground pin; else the number of the pin of the same part that the
         datasheet measures against (a bootstrap supply against the switch node). kind: continuous (an absolute maximum without a time) or
         pulse (allowed for a stated time only). Give every limit of a pin: one that is missing beside another is not noticed.
