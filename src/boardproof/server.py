@@ -52,7 +52,8 @@ INSTRUCTIONS = (
     "- Change a value and update the board: set_properties on the schematic, then propose_schematic_import "
     "with update_fields, confirm_schematic_import, and propose_apply_revision with confirm_apply_revision "
     "to put the new revision into the project.\n"
-    "- Route a board: place first; propose_route_with_retry and confirm_route for the bulk; finish by hand; "
+    "- Route a board: place first; where needed lay and lock critical nets by hand; propose_route_with_retry "
+    "and confirm_route for the bulk; finish by hand; "
     "verify_board. load_toolset routing says in `routers` which router can run here.\n"
     "The goal of every routing is an aesthetic board with tracks of one direction bundled. A router result with "
     "0 open nets and 0 DRC errors is the start of the hand work, not its end: load_toolset routing, diagnostics and "
@@ -68,7 +69,8 @@ HOW_TO_ROUTE = (
     "a certain way are laid by hand before it. Then finish by hand: a result with 0 open nets and 0 DRC errors is the "
     "start of that, not the end, and more router runs or a router of your own are the known mistake. Per area: "
     "query_board_window, add_traces (board-local: subtract origin_mm), pcb_run_drc (load_toolset verification), "
-    "render_board_routing (load_toolset diagnostics), and open the picture before the next area. Pictures judge how "
+    "render_board_routing (load_toolset diagnostics), and open the picture before the next area. To redraw: "
+    "propose_track_window_clear and propose_via_edits (page mm, not board-local; confirm_track_edit). Pictures judge how "
     "it looks, the checks whether it is right: only a verify_board PASS says so."
 )
 

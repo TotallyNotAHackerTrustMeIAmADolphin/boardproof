@@ -45,6 +45,8 @@ def test_the_server_says_it_before_the_first_track() -> None:
     answer, toolsets, description = asyncio.run(work())
     for text in (server.instructions or "", answer["how_to_route"]):
         assert "aesthetic" in text and START in text and "known mistake" in text
-    assert "render_board_routing" in answer["how_to_route"]
+    for name in ("render_board_routing", "propose_track_window_clear", "propose_via_edits"):
+        assert name in answer["how_to_route"]
+    assert "lay and lock critical nets by hand" in (server.instructions or "")
     assert "finishing by hand" in toolsets and "render_board_routing" in toolsets
     assert "while routing by hand" in description.split(".")[0]
