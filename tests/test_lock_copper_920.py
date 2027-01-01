@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import checkpoint, guided_route as gr, pad_stitching_vias as psv, placement_anchor
 from boardproof import raw_geometry, stitching_vias as sv, track_edit as te, track_lock, via_grid as vg, write_layer
 from boardproof import testpoint_placement as tpp, via_edit
+from boardproof import drc_limits, report_nets
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import placement, routing, verification
 from tests.test_guided_route import make_board
@@ -351,3 +352,48 @@ def test_the_tools_pass_locked_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     tools["propose_stitching_vias"](pcb, locked=True)
     tools["propose_testpoint_placement"](pcb, locked=True)
     assert len(got) == 6 and set(got.values()) == {True}, got
+
+
+# --- review round 3: the open nets are called complete only when that is proven ------------------
+
+def _entry(net: str) -> dict:
+    return {"items": [{"description": f"Pad 1 [{net}] of R1 on F.Cu"}]}
+
+
+def test_the_open_nets_are_partial_when_kicad_cut_its_list(tmp_path: Path) -> None:
+    pcb = make_board(tmp_path)  # no copper on it
+    limit = drc_limits.list_limit("unconnected_items")
+    summary = {"unconnected_count": limit, **routing._open_nets(pcb, {"unconnected_items": [_entry("SIG")] * limit})}
+    assert summary["open_nets"] == ["SIG"] and summary["open_nets_complete"] is False
+    note = routing._open_note(pcb, summary)
+    assert f"at least {limit} connection(s)" in note and "may be incomplete" in note and "already on the board" not in note, note
+
+    summary = {"unconnected_count": 1, **routing._open_nets(pcb, {"unconnected_items": [_entry("SIG")]})}
+    assert summary["open_nets_complete"] is True
+    note = routing._open_note(pcb, summary)
+    assert "at least" not in note and "incomplete" not in note, note
+
+
+def test_a_link_whose_net_cannot_be_told_is_counted_and_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path)
+    report = {"unconnected_items": [_entry("SIG"), _entry("NOPE")]}
+    summary = {"unconnected_count": 2, **routing._open_nets(pcb, report)}
+    assert (summary["open_links_net_unknown"], summary["open_nets_complete"]) == (1, False)
+    note = routing._open_note(pcb, summary)
+    assert "SIG and 1 link(s) whose net cannot be told" in note and "may be incomplete" in note, note
+
+    def unreadable(_root):
+        raise raw_geometry.RawGeometryError("no")
+
+    monkeypatch.setattr(report_nets.BoardNets, "of_board", unreadable)
+    assert routing._open_nets(pcb, report) == {"open_nets": [], "open_links_net_unknown": 2, "open_nets_complete": False}
+
+
+def test_a_long_list_of_open_nets_is_cut_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = make_board(tmp_path)
+    names = [f"N{i:03d}" for i in range(60)]
+    monkeypatch.setattr(report_nets.BoardNets, "of_board", lambda _root: report_nets.BoardNets(names))
+    summary = {"unconnected_count": 60, **routing._open_nets(pcb, {"unconnected_items": [_entry(n) for n in names]})}
+    assert (len(summary["open_nets"]), summary["open_nets_total"], summary["open_nets_complete"]) == (50, 60, False)
+    note = routing._open_note(pcb, summary)
+    assert "N019" in note and "N020" not in note and "40 more" in note, note

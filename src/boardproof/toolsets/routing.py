@@ -1761,16 +1761,23 @@ def _drc_summary(pcb_path: str | Path) -> dict:
     return {"violations": report["violations"], **_drc_counts(report), **_open_nets(pcb_path, report)}
 
 
+_OPEN_NETS_LISTED, _OPEN_NETS_IN_NOTE = 50, 20
+
+
 def _open_nets(pcb_path: str | Path, report: dict) -> dict:
-    """``open_nets``: the nets of the report's unconnected entries; ``open_links_net_unknown``: the entries whose net
-    cannot be told (``report_nets.BoardNets``)."""
+    """The nets of the report's unconnected entries (``report_nets.BoardNets``). ``open_nets_complete`` is true only
+    when ``open_nets`` is proven to name them all: KiCad did not cut its list, every entry's net can be told and all
+    are listed."""
     entries = report["unconnected_items"]
     try:
         board = report_nets.BoardNets.of_board(write_layer.load(pcb_path))
         nets = [board.of_entry(entry) for entry in entries]
     except Exception:  # noqa: BLE001 - no net is guessed: every entry counts as unknown
         nets = [None] * len(entries)
-    return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": nets.count(None)}
+    names, unknown = sorted({n for n in nets if n}), nets.count(None)
+    complete = len(entries) < drc_limits.list_limit("unconnected_items") and not unknown and len(names) <= _OPEN_NETS_LISTED
+    return {"open_nets": names[:_OPEN_NETS_LISTED], "open_links_net_unknown": unknown, "open_nets_complete": complete,
+            **({"open_nets_total": len(names)} if len(names) > _OPEN_NETS_LISTED else {})}
 
 
 def _open_note(path: Path, summary: dict | None) -> str:
@@ -1778,10 +1785,16 @@ def _open_note(path: Path, summary: dict | None) -> str:
     count = (summary or {}).get("unconnected_count")
     if not count:
         return ""
-    names = ", ".join(summary.get("open_nets") or []) or "nets that cannot be told"
+    listed = summary.get("open_nets") or []
+    names = ", ".join(listed[:_OPEN_NETS_IN_NOTE]) or "nets that cannot be told"
+    if more := summary.get("open_nets_total", len(listed)) - len(listed[:_OPEN_NETS_IN_NOTE]):
+        names += f" and {more} more"
     if unknown := summary.get("open_links_net_unknown"):
         names += f" and {unknown} link(s) whose net cannot be told"
-    note = f"{count} connection(s) stay open with this route: {names}. "
+    at_least = "at least " if count >= drc_limits.list_limit("unconnected_items") else ""
+    note = f"{at_least}{count} connection(s) stay open with this route: {names}. "
+    if not summary.get("open_nets_complete"):
+        note += "This list of nets may be incomplete: run DRC on the board after the confirm. "
     if track_lock.items(write_layer.load(path)):
         note += ("Tracks and vias already on the board are not moved (KiCadRoutingTools gets them locked, Freerouting "
                  "fixed), so existing copper may be what blocks them. ")
