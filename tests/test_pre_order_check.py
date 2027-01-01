@@ -19,7 +19,7 @@ import pytest
 from kicad_tools.sexp import SExp
 from mcp.client import Client
 
-from boardproof import copper_edge, decoupling_check, gate_state, silk_minimums, write_layer
+from boardproof import copper_edge, decoupling_check, gate_state, part_review, silk_minimums, write_layer
 from boardproof import pre_order_check as poc
 from boardproof import verify_board as gate
 from boardproof.server import build_server
@@ -93,7 +93,7 @@ def stubbed(monkeypatch):
         (out / "bom_jlcpcb.csv").write_text("Comment,Designator\n", encoding="utf-8")
         (out / "cpl_jlcpcb.csv").write_text("Designator\n", encoding="utf-8")
         return {"status": "ok", "gerbers": str(out / "gerbers" / "gerbers.zip"), "bom": str(out / "bom_jlcpcb.csv"),
-                "placement": str(out / "cpl_jlcpcb.csv"), "parts_without_part_number": []}
+                "placement": str(out / "cpl_jlcpcb.csv"), "parts_without_part_number": [], "not_in_bom": []}
 
     monkeypatch.setattr(gate, "verify_board", lambda *_a, **_k: dict(answers["gate"]))
     monkeypatch.setattr(mf, "export_manufacturing_package", export)
@@ -138,9 +138,11 @@ async def test_a_real_run_through_the_server_bundles_every_item_and_only_reads_t
         "silkscreen_minimums": "no_findings", "decoupling_distance": "warnings", "copper_to_edge": "no_findings",
         "fab_limits": "no_findings",
         "revision_marking": "no_findings",
-        "order_files": "no_findings", "order_files_match": "no_findings",
-    }, json.dumps({k: v["reasons"] for k, v in items.items()}, indent=1)
-    assert result["status"] == "warnings"
+        "order_files": "no_findings", "order_files_match": "no_findings", "part_review": "no_findings",
+        "polarity": "incomplete",  # the pads of D1 have no pin name
+    }, json.dumps({k: v.get("reasons") for k, v in items.items()}, indent=1)
+    assert result["status"] == "incomplete"
+    assert any("D1" in point for point in result["not_known"])
     assert items["bom_fields"]["parts_without_part_number"] == ["D1", "J1", "R1"]
     assert items["order_files_match"]["same_count"] >= 12
     with zipfile.ZipFile(tmp_path / "order" / "gerbers" / "gerbers.zip") as archive:
@@ -203,6 +205,8 @@ def test_an_item_that_raises_is_incomplete_and_so_is_the_answer(tmp_path, monkey
         "silkscreen_minimums": (silk_minimums, "below_minimums"), "decoupling_distance": (decoupling_check, "check_decoupling_placement"),
         "copper_to_edge": (copper_edge, "find_copper_outside_edge"), "fab_limits": (poc.fab_measure, "measure"), "revision_marking": (poc.title_block, "read_fields"),
         "order_files": (mf, "export_manufacturing_package"), "order_files_match": (poc, "compare_order_files"),
+        "part_review": (part_review, "review"),
+        "polarity": (poc.polarity_check, "check"),
     }[item]
     monkeypatch.setattr(owner, name, boom)
     result = _run(_project(tmp_path), tmp_path / "order", order_files_dir=str(FIXTURES / "golden_attiny1616_board" / "manufacturing"))
@@ -834,11 +838,12 @@ def test_an_export_that_is_not_ok_leaves_both_order_file_items_incomplete(tmp_pa
 def test_a_partial_export_alone_keeps_the_answer_from_passing(tmp_path, monkeypatch, stubbed):
     """Issue 627: no Gerbers were written, and every other item is clear."""
     pcb = _project(tmp_path)
-    answer = {"status": "partial", "gerbers": None, "errors": ["Gerber generation failed: 'charmap' codec can't decode byte 0x9d"]}
+    answer = {"status": "partial", "gerbers": None, "not_in_bom": [], "errors": ["Gerber generation failed: 'charmap' codec can't decode byte 0x9d"]}
     monkeypatch.setattr(mf, "export_manufacturing_package", lambda *_a, **_k: dict(answer))
     clear = {"state": "no_findings", "reasons": []}
     for check in ("_schematic_check", "_vias_in_pads", "_bom_fields", "_silkscreen", "_decoupling", "_copper_to_edge", "_revision", "_order_files_match"):
         monkeypatch.setattr(poc, check, lambda *_a, **_k: {**clear, "reasons": []})
+    monkeypatch.setattr(poc.polarity_check, "item", lambda *_a, **_k: {"parts": []})
     result = _run(pcb, tmp_path / "order")
     assert result["status"] == "incomplete"
     assert {name for name, state in result["states"].items() if state != "no_findings"} == {"order_files"}

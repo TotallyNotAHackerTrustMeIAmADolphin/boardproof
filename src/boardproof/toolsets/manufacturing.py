@@ -281,6 +281,10 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
         return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
 
     return [said(names, what, owner) for names, what, owner in (
+        *(((response.get(key) or {}).get("unused_keys"),
+           f"{table} key(s) fit no part and changed nothing (a key is an LCSC number, MPN or footprint-name pattern, not a reference)",
+           f"given {what} fit no part and changed nothing") for key, table, what in (
+               ("rotation", "rotation_corrections", "rotation correction(s)"), ("position", "position_offsets", "position(s)"))),
         (overridden, "part number(s) in the BOM come from lcsc_overrides, not from the schematic (lcsc_from_overrides)",
          "part number(s) in the BOM come from the numbers given to the export, not from the schematic"),
         (response.get("cpl_not_in_bom"), "part(s) are in the placement file but not in the BOM",
@@ -387,6 +391,7 @@ class _Bom:
     tree_report: dict[str, Any] = field(default_factory=dict)
     report: dict[str, Any] = field(default_factory=dict)
     items: list[Any] = field(default_factory=list)  # every netlist part, excluded ones too
+    nothing: dict[str, str] = field(default_factory=dict)  # {reference: why} of the parts that are nothing to fit (issue 914)
 
 
 def _bom_from_root(
@@ -465,6 +470,16 @@ def _bom_from_root(
             if item.lcsc and item.lcsc != number:
                 replaced.append({"reference": item.reference, "schematic": item.lcsc, "override": number})
             item.lcsc = number
+    # issue 914: a net tie or mounting hole that has no part number is no part to buy; one with a number stays listed
+    bare = _nothing_to_fit(pcb_path)
+    footprints = {c["ref"]: c["footprint"] for c in comps}
+    nothing: dict[str, str] = {}
+    for item in items:
+        name, kind = bare.get(item.reference, ("", ""))
+        same = footprints.get(item.reference, "").split(":", 1)[-1] == name.split(":", 1)[-1]  # else the board is not the schematic's
+        if kind and same and not (item.lcsc or item.mpn or item.dnp):
+            item.in_bom = False
+            nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
@@ -481,7 +496,7 @@ def _bom_from_root(
         "parts_without_part_number": sorted(i.reference for i in listed if not (i.lcsc or i.mpn)),
         "parts_without_lcsc": sorted(i.reference for i in listed if i.mpn and not i.lcsc),
         "not_in_bom": sorted(
-            ({"reference": i.reference, "reason": "dnp" if i.dnp else "exclude_from_bom"}
+            ({"reference": i.reference, "reason": nothing.get(i.reference) or ("dnp" if i.dnp else "exclude_from_bom")}
              for i in items if i.is_virtual or i.dnp),
             key=lambda entry: entry["reference"],
         ),
@@ -496,7 +511,14 @@ def _bom_from_root(
     ):
         if value:
             summary[key] = value
-    return _Bom(path=path, tree_report=report, report=summary, items=items)
+    return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
+
+
+def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:
+    try:
+        return fab_assembly.nothing_to_fit(write_layer.load(pcb_path))
+    except Exception:  # noqa: BLE001 -- a board that cannot be read proves nothing: every part stays listed
+        return {}
 
 
 @dataclass
@@ -519,7 +541,7 @@ def _cpl_from_board(
         if given and bom.path is None:
             return _Cpl(errors=[f"CPL not produced: {name} needs the BOM's part numbers, and there is no BOM"])
     try:
-        rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp})
+        rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp}, bom.nothing)
         numbers = {i.reference: (i.lcsc, i.mpn) for i in bom.items}
         # the offsets first: they are turned by KiCad's own angle
         rows, position, errors = fab_assembly.offset_positions(rows, offsets, numbers)
@@ -558,7 +580,9 @@ def build(mcp: MCPServer) -> list[str]:
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
             "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
-            "its own row and is listed. "
+            "its own row and is listed. A net tie (every pad in net_tie_pad_groups) or a mounting hole (an unplated hole as the only pad; a MountingHole footprint with a "
+            "plated or numbered pad only when the board marks it exclude_from_bom and exclude_from_pos_files) without a part number "
+            "is left out of both files and named in not_in_bom and not_in_cpl. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
             "rotations: none are built in, and uncorrected ones are listed and unverified against the fab. "
             "'position_offsets' (same keys -> [x, y] in mm) names the point of the footprint the fab places, from the footprint's "
@@ -675,15 +699,23 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "texts below the manufacturer's text height or stroke), decoupling_distance (check_decoupling_placement; name "
             "further supply nets in power_nets; not_decoupling ({capacitor: what it belongs to}, for example the input capacitors of a "
             "half bridge) lists those capacitors as left out instead of judging them, and then every IC supply pin on their nets must "
-            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), fab_limits (board size, non-plated and largest plated drills, via hole spacing, solder mask bridge, via kinds, measured on the board against the fab's limits), copper_to_edge (copper past the outline, stored copper closer to it than the fab's figure, KiCad's edge clearance findings, the "
+            "still have another capacitor near it; a bulk capacitor of another part (47 uF or more, far from every IC, nearer an L, Q, D or J) is counted and named, not judged; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), fab_limits (board size, non-plated and largest plated drills, via hole spacing, solder mask bridge, via kinds, measured on the board against the fab's limits), copper_to_edge (copper past the outline, stored copper closer to it than the fab's figure, KiCad's edge clearance findings, the "
             "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
             "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
             "Gerber zip with drill files, BOM, CPL; lcsc_overrides, rotation_corrections, position_offsets and subtract_soldermask as there), order_files_match "
             "(the fresh files against the existing ones in order_files_dir, by file name, zip members included, ignoring "
             "dates and the project id's name and GUID; a file it cannot compare or place makes it incomplete; files from another drill/place origin match only when every "
-            "Gerber, drill and placement file is shifted by the same offset, which origin_offset_mm gives: always report it; order_file_names ({'bom': file name, 'placement': file name}) names an existing "
+            "Gerber, drill and placement file is shifted by the same offset, which origin_offset_mm gives: always report it; a BOM or placement file "
+            "with other columns than the fresh one is compared part by part (compared_by_part, differences by reference and the columns not compared), "
+            "a placement file only when Gerber and drill are equal or shifted as a whole; order_file_names ({'bom': file name, 'placement': file name}) names an existing "
             "BOM or placement file that has another name than the fresh one; pass subtract_soldermask as the existing Gerbers were exported, "
-            "otherwise their silkscreen is a difference). Each item has a state, best to worst: not_applicable and "
+            "otherwise their silkscreen is a difference), part_review (to judge, never a blocker: parts marked DNP and parts the board excludes "
+            "from both parts list and position files without DNP (of both, only footprints on two or more connected nets that are no net tie; the rest is only counted), and a capacitor C<number> exactly 1000 times below the value that most "
+            "capacitors on the same two nets have; resistors and other parts are not compared), "
+            "polarity (polarised parts to look at, one reason each: a capacitor's plus pad or a "
+            "diode the wrong way round going by the net names, a footprint mark on the other pad than the symbol's pin name says, no "
+            "direction visible on the silkscreen; only a K, A, + or - text, a drawn + or a diode's bar counts as a footprint mark; "
+            "incomplete, with one sentence that counts them by reason, where parts could not be judged). Each item has a state, best to worst: not_applicable and "
             "no_findings, warnings, incomplete (it could not run or prove its point), findings. order, the first field, "
             "says what stands against ordering (not yet: ...) or that no blocker was found; it is never a yes. small_or_to_judge and "
             "not_known list every further point, under the item's title. Report every item that is not "

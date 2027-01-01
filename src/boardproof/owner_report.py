@@ -93,7 +93,7 @@ STANDS, SMALL, UNKNOWN_SIDE, ASSEMBLY_SIDE = "stands", "small", "unknown", "asse
 OPEN, CHANGE, ASSEMBLY, JUDGE, NOT_GIVEN = "open", "change", "assembly", "judge", "not_given"
 MINOR, NOT_KNOWN, UNPINNED, HEADER, RAISED = "minor", "not_known", "unpinned", "header", "raised"
 # Items whose worst possible point is cosmetic or a person's to judge: what they could not read is no "not yet".
-_UNREAD_IS_NOT_STANDING = ("silkscreen_minimums", "decoupling_distance", "revision_marking")
+_UNREAD_IS_NOT_STANDING = ("silkscreen_minimums", "decoupling_distance", "revision_marking", "polarity")
 _FINDINGS_ARE_SMALL = ("silkscreen_minimums",)
 
 
@@ -117,7 +117,7 @@ def side(item: str, reason: str, state: str) -> str | None:
     if kind in (MINOR, JUDGE):
         return SMALL
     if kind == RAISED:  # a check that did not run: its revision part could have stood (a root sheet of another revision)
-        return UNKNOWN_SIDE if item in ("silkscreen_minimums", "decoupling_distance") else STANDS
+        return UNKNOWN_SIDE if item in ("silkscreen_minimums", "decoupling_distance", "polarity") else STANDS
     if level == "warnings":
         return STANDS
     if level == "incomplete":
@@ -614,6 +614,8 @@ _ITEMS: dict[str, tuple[str, str]] = {
     "revision_marking": ("Revision marking", "one revision of the board may be taken for another"),
     "order_files": ("Order files", "they are what the fab would build"),
     "order_files_match": ("Order files compared with the board", "other files would give another board"),
+    "part_review": ("Parts to look at", "a part may be missing from the assembled board or have the wrong value"),
+    "polarity": ("Polarised parts", "a part soldered the wrong way round does not work or is destroyed"),
 }
 
 

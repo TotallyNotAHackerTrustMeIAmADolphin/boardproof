@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import kicad_cli, raw_geometry
+from boardproof.manufacturing_profiles import jlcpcb
 
 OK, OUTSIDE, NOT_PROVEN, UNPUBLISHED = "ok", "outside_fab_limits", "not_proven", "not_published_by_fab"
 _EPS = 1e-6
@@ -179,6 +180,15 @@ def npth_drill(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     return (OUTSIDE, f"non-plated holes under {limit:g} mm: {_named(small)}") if small else (OK, "")
 
 
+def _milled_along(low: float, high: float, rules: Any) -> bool:
+    """Whether the fab's published slot figures cover a plated slot of ``low`` x ``high`` mm that is longer than the largest
+    drill: made along its length with a drill of its width, so only the width is held to the drill range. It needs the
+    published least width and the published length of at least twice the width; without figures nothing is covered."""
+    ours = jlcpcb.JLCPCB_PROFILE.configs.get(rules.config_id) is rules  # another fab may use the same config_id
+    width = jlcpcb.PLATED_SLOT_MIN_WIDTH_MM.get(rules.config_id) if ours else None
+    return width is not None and low >= width - _EPS and high >= jlcpcb.PLATED_SLOT_MIN_LENGTH_PER_WIDTH * low - _EPS
+
+
 def pth_drill_max(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
     limit = rules.max_pth_drill_mm
     if limit is None:
@@ -189,7 +199,7 @@ def pth_drill_max(pcb: Path, root: Any, rules: Any) -> tuple[str, str]:
         low, high = _drill(node, what)
         if low > limit + _EPS:
             large.append(f"{what}: {low:g} mm")
-        elif high > limit + _EPS:
+        elif high > limit + _EPS and not _milled_along(low, high, rules):
             unsure.append(f"{what}: a slot of {low:g} x {high:g} mm, longer than the largest drill")
         elif _extra_drilling(node):
             unsure.append(f"{what}: a second drill or counterbore is not measured")
