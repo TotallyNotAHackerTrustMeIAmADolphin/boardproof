@@ -400,7 +400,7 @@ def _judge(board: Path, tmp_path: Path, *capacitors: tuple[str, float, bool, flo
     scene = _render(board, tmp_path) and placement_view.read_scene(write_layer.load(board), (128.5, 90.0))
     items = [{"capacitor": c, "net": "+3V3", "pairs": [{"ic": "U1", "pin": "8", "same_side": same}]} for c, _gap, same, _sure in capacitors]
     every = {"threshold_mm": 1.5, "capacitors": {"items": items, "all_listed": all_listed}}
-    served = {"pins": {("U1", "8", "+3V3"): [(gap, sure, c) for c, gap, _same, sure in capacitors]}, "unsure_nets": set(unsure)}
+    served = {"pins": {("U1", "8", "+3V3"): [(gap, sure, c) for c, gap, _same, sure in capacitors]}, "unsure_nets": set(unsure), "bulk": {"C9"}}
     marks = placement_view._Marks()
     placement_view._supply_pads(scene, every, served, marks)
     return marks
@@ -418,6 +418,28 @@ def test_what_rings_a_supply_pad(board: Path, tmp_path: Path) -> None:
     assert ringed(("C1", 0.1, True, never), ("C2", 0.5, True, 0.5)) == ([], [])  # C2 is surely near
     assert ringed(("C1", 5.0, True, 5.0), unsure=("+3V3",)) == ([], ["C1"])
     assert ringed(("C1", 5.0, True, 5.0), all_listed=False) == ([], ["C1"])
+    assert ringed(("C9", 0.1, True, 0.1), ("C1", 5.0, True, 5.0)) == (["C1"], [])  # another part's bulk one serves and names nothing
+    for same, word in ((True, False), (False, True)):
+        entry = _judge(board, tmp_path, ("C1", 5.0, same, 5.0)).pads[0]
+        assert entry["same_side"] is same and ("other side" in entry["_label"]) is word
+
+
+def test_a_pad_with_only_another_parts_bulk_capacitor_has_none_to_measure(tmp_path: Path) -> None:
+    board = _board(tmp_path / "b.kicad_pcb", {"U1": (5.0, 5.0), "C9": (33.0, 25.0), "R9": (36.0, 25.0)},
+                   {"+3V3": ["U1.8", "C9.1", "R9.1"], "GND": ["U1.4", "C9.2"]})
+    root = write_layer.load(board)
+    for node in (n for n in root.children if n.name == "footprint"):
+        for child in node.children:
+            if child.name == "property" and child.children[0].value == "Value" and placement_view.rg.reference_of(node) == "C9":
+                child.set_value(1, "100u")
+            if child.name == "property" and child.children[0].value == "Reference" and str(child.children[1].value) == "R9":
+                child.set_value(1, "L1")
+    write_layer.save(root, board)
+    result = _render(board, tmp_path / "out")
+    assert "bulk_capacitors_not_judged" in result["not_judged"]["check_decoupling_placement"], result["not_judged"]
+    assert result["attention"]["supply_pads_without_near_capacitor"] == []
+    assert not [r for r in result["attention"]["no_line"] if "pad" in r]
+    assert result["not_judged"]["supply_pads_without_a_capacitor_to_measure"] == ["U1.8"]
 
 
 def test_a_capacitor_that_is_not_fitted_serves_no_pad(tmp_path: Path) -> None:

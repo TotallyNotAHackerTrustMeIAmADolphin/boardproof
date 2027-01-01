@@ -306,6 +306,7 @@ def _supply_pads(scene: _Scene, every: dict, served: dict, marks: _Marks) -> Non
     bare = []
     for (ic, number, net), found in sorted(served["pins"].items()):
         pad = f"{ic}.{number}"
+        found = [f for f in found if f[2] not in served["bulk"]]  # another part's bulk capacitor: not judged, as in issue 924
         if not found:
             bare.append(pad)
             continue
