@@ -530,6 +530,7 @@ def find_freerouting_jar() -> Path:
 
 
 # The route proposals say this themselves: an agent that starts with them has read nothing on the baseline.
+HAND_WORK_NOTE = f"The route is the start of the hand work. {placement_quality.MOVE_A_PART}"
 BASELINE_NOTE = (" verify_board gives a PASS only against a rules baseline pinned before the change; none is pinned "
                  "by this call (pin_rule_baseline pins one, before confirm_route).")
 
@@ -2743,7 +2744,7 @@ def _propose_with_kicad_routing_tools(
             "Autorouted output -- review before trusting, even the best-scoring attempt. "
             "Call confirm_route with this revision_token to actually apply it, then run "
             "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-            "counts here are single runs, not the gate)." + BASELINE_NOTE
+            "counts here are single runs, not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
         ),
     }
     result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
@@ -3329,7 +3330,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "quality is inconsistent, especially on dense/high-speed/differential-pair "
                 "boards (see archived research notes). Call confirm_route with this revision_token to "
                 "actually apply it, then run verify_board on the board: only its PASS is a "
-                "verdict (a pcb_run_drc run is not the gate)." + BASELINE_NOTE
+                "verdict (a pcb_run_drc run is not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
             ),
         }
 
@@ -3659,7 +3660,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "Autorouted output -- review before trusting, even the best-scoring attempt. "
                 "Call confirm_route with this revision_token to actually apply it, then run "
                 "verify_board on the board: only its PASS is a verdict (pcb_run_drc and the DRC "
-                "counts here are single runs, not the gate)." + BASELINE_NOTE
+                "counts here are single runs, not the gate). " + HAND_WORK_NOTE + BASELINE_NOTE
             ),
         }
         result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
@@ -3782,7 +3783,7 @@ def build(mcp: MCPServer) -> list[str]:
             "drc_before": drc_before,
             "drc_after": drc_after,
             "zone_fill_note": ZONE_FILL_NOTE,
-            "note": GATE_NOTE,
+            "note": f"{GATE_NOTE} {HAND_WORK_NOTE}",
         }
         unmeasured = [f"{key}: {counts['reason']}" for key, counts in (("drc_before", drc_before), ("drc_after", drc_after))
                       if counts.get("status") == "incomplete"]
