@@ -1955,7 +1955,7 @@ def build(mcp: MCPServer) -> list[str]:
             "of the board, as render_board_routing does (whose numbers are page mm, these are not); the numbers are those of "
             "the whole choice, not of a region. dpi is 50-2400 or \"auto\" (default). "
             "compare_to (a second board or revision) is drawn alike: compare gives its numbers, the difference (this minus the "
-            "other), moved, added and removed parts; moved parts have an orange box. proposal (the revision_token of "
+            "other), moved, added and removed parts; moved parts have a green box, with a dashed green line from a cross where they stood in the new picture. proposal (the revision_token of "
             "propose_autoplacement or propose_placement_optimization, with its pcb_path) draws the board as the proposal would "
             "leave it, before it is confirmed, and compares it with the board as it is. "
             "What cannot be read or judged makes the answer incomplete, with the pictures that could be drawn: not_read, "

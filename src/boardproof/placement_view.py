@@ -43,7 +43,7 @@ _STRIP = "No check, no verdict. Seen from the front, also the back side (not mir
 _INK, _WHITE = (20, 20, 20), (255, 255, 255)
 _GRID, _EDGE, _YARD = (222, 222, 222), (0, 0, 0), (110, 110, 110)
 _PADS = {"front": (214, 170, 120), "back": (150, 178, 214)}
-_RED, _MOVED, _KEEPOUT = (215, 0, 0), (255, 140, 0), (130, 0, 160)
+_RED, _MOVED, _KEEPOUT = (215, 0, 0), (90, 200, 0), (130, 0, 160)
 _SUPPLY, _GROUND = (225, 110, 0), (150, 150, 150)
 _SIGNALS = ((0, 90, 220), (0, 140, 60), (0, 140, 150), (110, 60, 200), (140, 90, 30), (120, 130, 0), (0, 60, 110), (190, 0, 150),
             (70, 110, 80), (60, 60, 160))
@@ -496,7 +496,10 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
         if part.reference in moved:
             draw.rectangle([*canvas.px((x0, y0)), *canvas.px((x1, y1))], outline=_MOVED, width=3)
             if (was := moved[part.reference]) is not None:
-                _draw_line(canvas, draw, was, part.at, _MOVED, 2, dashed=True)
+                _draw_line(canvas, draw, was, part.at, _MOVED, 1, dashed=True)
+                x, y = canvas.px(was)  # a cross where it stood: the line from there is no connection
+                draw.line([(x - 5, y - 5), (x + 5, y + 5)], fill=_MOVED, width=3)
+                draw.line([(x - 5, y + 5), (x + 5, y - 5)], fill=_MOVED, width=3)
         if not part.reference:
             continue
         (left, top), (right, bottom) = canvas.px((x0, y0)), canvas.px((x1, y1))
@@ -524,7 +527,7 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
     draw.text((6, top + 2), f"{side.upper()} side. {_STRIP}", font=font, fill=_INK)
     draw.text((6, top + 20), "lines: orange supply, other colours signals (dashed: one end on the other side); ground left out unless asked",
               font=font, fill=_INK)
-    draw.text((6, top + 38), "red: far from its pin, or courtyards overlap; black dot: pin 1; purple: keepout; orange box: moved",
+    draw.text((6, top + 38), "red: far from its pin, or courtyards overlap; black dot: pin 1; purple: keepout; green box: moved (cross: where it stood)",
               font=font, fill=_INK)
     data = io.BytesIO()
     out.save(data, format="PNG")
