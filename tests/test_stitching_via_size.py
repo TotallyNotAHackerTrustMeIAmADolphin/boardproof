@@ -11,14 +11,20 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import stitching_vias as sv
+from boardproof import kicad_cli, stitching_vias as sv, write_layer
 from tests.test_zone_islands import island_board
 
 MINIMUMS = ("min_via_diameter", "min_through_hole_diameter", "min_via_annular_width")
 
 
-def _board(tmp_path: Path, minimums: dict | None = None, rules: str | None = None) -> Path:
-    pcb = island_board(tmp_path)
+def _board(tmp_path: Path, minimums: dict | None = None, rules: str | None = None, zone_clearance: float | None = None) -> Path:
+    pcb = island_board(tmp_path, refill=zone_clearance is None)
+    if zone_clearance is not None:
+        root = write_layer.load(pcb)
+        for zone in (n for n in root.children if not n.is_atom and n.name == "zone"):
+            zone.find("connect_pads").find("clearance").set_value(0, zone_clearance)
+        write_layer.save(root, pcb)
+        kicad_cli.refill_and_save(pcb)
     if minimums:
         pro = pcb.with_suffix(".kicad_pro")
         data = json.loads(pro.read_text())
@@ -123,3 +129,19 @@ def test_a_room_too_small_for_the_larger_via_says_the_size(tmp_path: Path) -> No
     proposal = _propose(_board(tmp_path, {"min_via_diameter": 9.0}), tmp_path)
     assert proposal["status"] == "nothing_to_do", proposal
     assert "9.0/0.3 mm" in proposal["areas_without_via"][0]["reason"]
+
+
+def test_a_via_point_keeps_the_boards_clearance_where_the_zone_states_less(tmp_path: Path) -> None:
+    """The finder keeps the zone's clearance only (0 here); the board asks 0.8 mm, and KiCad's refill moves a via that touches
+    other copper onto that net (the multichannel_mixer demo)."""
+    pcb = _board(tmp_path, {"min_clearance": 0.8, "min_via_diameter": 1.5}, zone_clearance=0.0)
+    proposal = _propose(pcb, tmp_path)
+    assert proposal["status"] == "proposed", proposal
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"])
+    assert done["status"] == "stitched", done
+
+
+def test_an_area_with_no_point_that_keeps_the_clearance_says_so(tmp_path: Path) -> None:
+    proposal = _propose(_board(tmp_path, {"min_clearance": 5.0}, zone_clearance=0.0), tmp_path)
+    assert proposal["status"] == "nothing_to_do", proposal
+    assert "clearance" in proposal["areas_without_via"][0]["reason"], proposal

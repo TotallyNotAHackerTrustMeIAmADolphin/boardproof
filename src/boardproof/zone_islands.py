@@ -62,6 +62,9 @@ NOT_CHECKED = [
 # why an area has no proposed via
 NO_ROOM = "no point inside the area keeps clearance on every copper layer with same-net copper on another layer under it"
 CROWDED = "its via point is too close to another proposed via"
+MAX_PICKS = 2000  # the deepest points of an area that ``pick`` is asked about
+NOT_CLEAR = ("no point of the area with same-net copper on another layer under it keeps the board's clearances (copper, holes, "
+             f"board edge and rule areas), the {MAX_PICKS} deepest looked at")
 
 
 def _error(reason: str, **extra: Any) -> dict:
@@ -314,11 +317,13 @@ def find_cut_off_zone_areas(
     via_size_mm: float = DEFAULT_VIA_SIZE_MM,
     via_drill_mm: float = DEFAULT_VIA_DRILL_MM,
     size_of: Callable[[str], tuple[float, float] | str] | None = None,
+    pick: Callable[[str, list[tuple[float, float]], float, float], int | None] | None = None,
 ) -> dict:
     """Read-only: the cut-off areas of the zones of ``nets`` (None: every zone net), each with a proposed stitching via.
 
     ``size_of`` gives the via of a net instead of ``via_size_mm`` and ``via_drill_mm``: ``(size, drill)``, or why no via of any
-    size may be placed, which is then the reason of every area of that net."""
+    size may be placed, which is then the reason of every area of that net. ``pick`` judges the points of an area, best first
+    (``(net, points, size, drill)``): the index of the one to take, which it then counts as a via, or None."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -366,7 +371,7 @@ def find_cut_off_zone_areas(
             r.pop("_via")
             r["proposed_via"], r["reason"] = None, size
             continue
-        r["proposed_via"] = _via(r, *size, board)
+        r["proposed_via"] = _via(r, *size, board, pick)
         if size_of and not r["proposed_via"]:
             r["reason"] = f"{r['reason']} (via {size[0]}/{size[1]} mm)"
     _drop_crowded(regions, margin_mm)
@@ -501,32 +506,37 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
                 continue
             depth = ndimage.distance_transform_edt(mask) * grid
             ys, xs = np.nonzero(mask)
-            best: dict | None = None
+            found: list[dict] = []
             for other in board:
                 if other == lay or covered_d[other] is None:
                     continue
                 ok = mask & via_ok & (covered_d[other] >= via_r)
-                if ok.any():
-                    score = np.where(ok, depth, -1.0)
-                    r, c = np.unravel_index(int(score.argmax()), score.shape)
-                    if best is None or score[r, c] > best["depth"]:
-                        best = {"x": x0 + (c + 0.5) * grid, "y": y0 + (r + 0.5) * grid, "to_layer": other, "depth": float(score[r, c])}
+                rows_of, cols_of = np.nonzero(ok)
+                deepest = np.argsort(-depth[rows_of, cols_of], kind="stable")[:MAX_PICKS]
+                found += [{"x": x0 + (c + 0.5) * grid, "y": y0 + (r + 0.5) * grid, "to_layer": other, "depth": float(depth[r, c])}
+                          for r, c in zip(rows_of[deepest], cols_of[deepest], strict=True)]
             regions.append({
                 "net": net, "layer": lay, "area_mm2": round(area, 2),
                 "centre": [round(float(x0 + (xs.mean() + 0.5) * grid), 3), round(float(y0 + (ys.mean() + 0.5) * grid), 3)],
                 "bbox": [round(float(v), 3) for v in (x0 + xs.min() * grid, y0 + ys.min() * grid, x0 + (xs.max() + 1) * grid, y0 + (ys.max() + 1) * grid)],
-                "_via": best,
+                "_via": sorted(found, key=lambda cell: -cell["depth"])[:MAX_PICKS],  # stable: the deepest first, then by layer
             })
             next(r for r in rows if r["layer"] == lay)["areas"] += 1
     return rows, regions
 
 
-def _via(region: dict, size: float, drill: float, board: list[str]) -> dict | None:
-    best = region.pop("_via")
-    if best is None:
+def _via(region: dict, size: float, drill: float, board: list[str], pick: Any = None) -> dict | None:
+    cells = region.pop("_via")
+    if not cells:
         region["reason"] = NO_ROOM
         return None
-    return {"x": round(float(best["x"]), 2), "y": round(float(best["y"]), 2), "size": size, "drill": drill, "layers": [board[0], board[-1]],
+    points = [(round(float(c["x"]), 2), round(float(c["y"]), 2)) for c in cells]
+    at = pick(region["net"], points, size, drill) if pick else 0
+    if at is None:
+        region["reason"] = NOT_CLEAR
+        return None
+    best = cells[at]
+    return {"x": points[at][0], "y": points[at][1], "size": size, "drill": drill, "layers": [board[0], board[-1]],
             "net": region["net"], "connects_to_layer": best["to_layer"]}
 
 
