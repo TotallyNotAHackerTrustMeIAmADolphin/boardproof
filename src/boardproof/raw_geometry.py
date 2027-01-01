@@ -360,6 +360,15 @@ def child(node: Any, name: str) -> Any | None:
     return next((c for c in node.children if not c.is_atom and c.name == name), None)
 
 
+def track_layer(node: Any) -> str | None:
+    """The one copper layer of a top-level track or arc, from its ``(layer "F.Cu")`` or, with a solder mask opening, its
+    ``(layers "F.Cu" "F.Mask")`` (issue 928). None where it does not name exactly one: unknown, which a caller never
+    reads as clear of anything and never skips."""
+    named = [str(v) for tag in ("layer", "layers") if (token := child(node, tag)) is not None for v in token.values]
+    copper = [name for name in named if name.endswith(".Cu") and not set("*&") & set(name)]
+    return copper[0] if len(copper) == 1 else None
+
+
 _SECOND_DRILLS = ("backdrill", "tertiary_drill")
 
 

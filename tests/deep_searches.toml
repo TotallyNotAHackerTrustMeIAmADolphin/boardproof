@@ -45,7 +45,7 @@
 ["changed_copper.py"]
 "_drill" = { drill = 1 }
 "_num" = { computed = 1 }
-"_read_items" = { layer = 3, name = 1 }
+"_read_items" = { layer = 2, name = 1 }
 
 ["connector_pin_labels.py"]
 "_cached_outline" = { size = 1 }
@@ -89,7 +89,6 @@
 "report_critical_nets" = { layer = 1, uuid = 3 }
 
 ["dangling_copper.py"]
-"_describe" = { layer = 1 }
 "_num" = { computed = 1 }
 "_uuid" = { uuid = 1 }
 "net_of_uuids" = { net = 1 }
@@ -304,9 +303,8 @@
 "_drop_net_numbers" = { net = 1, pad = 1 }
 "_fields_problem" = { layer = 1 }
 "_footprint_facts" = { at = 1 }
-"_unlinked" = { computed = 1, layer = 1 }
+"_unlinked" = { computed = 1 }
 "_unlinked.zone_shape" = { fill = 1, layer = 3 }
-"_item_shape" = { layer = 2 }
 "_item_shape.nums" = { computed = 1 }
 "_item_text" = { uuid = 1 }
 "_new_property" = { at = 1, layer = 1 }
