@@ -157,7 +157,7 @@ async def test_no_description_names_what_issue_802_removed():
 # --------------------------------------------------------------------------- issue 942: what load_toolset says
 
 
-# No promise that the tools will be listed (issue 944: a change of the source just before the call).
+# No promise that the tools will be listed: issue 944 has a second case in which they are not announced.
 NEW_LINE = ("The tools of a loaded set are listed with your next step at the earliest: make one more call, then search "
             "by name, e.g. {}; if that still finds nothing, say so to the owner.")
 AGAIN_LINE = ("For a tool of the set that is not in your list, make one more call, then search again by name (the names "
@@ -238,3 +238,28 @@ async def test_the_commit_is_the_one_read_at_the_server_start(monkeypatch):
     monkeypatch.setattr(server_commit, "server_commit", lambda: "ba9876543210 of 2027-01-02")  # a later checkout
     async with Client(server, mode="auto") as client:
         assert (await _load(client, "verification"))["server_commit"] == "0123456789ab of 2027-01-01"
+
+
+def test_the_example_skips_a_single_tool_of_the_start_that_is_registered_first():
+    """No real set registers its single starter tool first, so only a set of its own shows the filter."""
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets.registry import ToolsetRegistry
+
+    def starter() -> None:
+        pass
+
+    def further_tool() -> None:
+        pass
+
+    def build(mcp: MCPServer) -> list[str]:
+        mcp.add_tool(starter)
+        mcp.add_tool(further_tool)
+        return ["starter", "further_tool"]
+
+    registry = ToolsetRegistry(MCPServer("t942"))
+    registry.register("fake", "a set", build)
+    registry.add_at_start({"fake": ("starter",)})
+    status = registry.load_toolset("fake")["status"]
+    assert registry.next_step([("fake", status)])["next_step"].endswith(
+        "e.g. further_tool; if that still finds nothing, say so to the owner.")
