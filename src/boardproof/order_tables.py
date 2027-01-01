@@ -166,20 +166,35 @@ def differences(old: Table, new: Table, offset: dict[str, float] | None) -> list
     return out
 
 
+def _own_form(data: bytes) -> bool:
+    """Whether ``order_file_shift`` reads the placement file, as it does what this project writes."""
+    try:
+        order_file_shift.offset_between(data.decode("latin-1"), data.decode("latin-1"), "table")
+    except order_file_shift.NotRead:
+        return False
+    return True
+
+
+def _header_of(data: bytes) -> bytes:
+    return data.split(b"\n", 1)[0].strip()
+
+
 def foreign(pairs: list[tuple[str, str, bytes, str, bytes]], different: set[str]) -> dict[str, tuple[Table, Table]]:
-    """{where: (existing, fresh)} of the differing tables that are to be compared by part: those of ``pairs`` (name, where,
-    existing bytes, fresh kind, fresh bytes) that ``order_file_shift`` cannot judge and that are read here, both."""
+    """{where: (existing, fresh)} of the differing tables of another writer, which are compared by part: of ``pairs`` (name,
+    where, existing bytes, fresh kind, fresh bytes) the placement files that ``order_file_shift`` reads fresh but not existing,
+    and the parts lists with another header than the fresh one, where both are read here."""
     out = {}
     for _, where, old, kind, new in pairs:
         if kind != "table" or where not in different:
             continue
         placement = order_file_shift.has_positions(new.decode("latin-1"))
+        # a table written as this project writes it stays with the byte comparison, which proves more
         if placement:
-            try:
-                order_file_shift.offset_between(old.decode("latin-1"), new.decode("latin-1"), kind)
-                continue  # written as this project writes it and only moved: the byte comparison proves more
-            except order_file_shift.NotRead:
-                pass
+            ours = _own_form(old) or not _own_form(new)
+        else:
+            ours = _header_of(old) == _header_of(new)
+        if ours:
+            continue
         try:
             out[where] = (read(old, placement=placement), read(new, placement=placement))
         except NotRead:

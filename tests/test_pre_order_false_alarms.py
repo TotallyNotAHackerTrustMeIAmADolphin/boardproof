@@ -140,7 +140,7 @@ def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True) -> dict:
         if node.name == "property" and node.values and node.values[0] == "Value":
             write_layer.set_string(node, 1, value)
     at = c1.find("at")
-    x, y = float(at.values[0]) + 40.0, float(at.values[1])
+    x = float(at.values[0]) + 40.0
     write_layer.set_number(at, 0, x)
     if inductor:
         part = write_layer.parse_string(c1.to_string())
@@ -156,12 +156,13 @@ def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True) -> dict:
 
 def test_a_bulk_capacitor_beside_its_inductor_is_counted_and_named_but_not_flagged(tmp_path):
     report = _bulk_board(tmp_path, "330uF/35V")
-    row = decoupling.row(report, "C1")
-    assert row["status"] == "bulk" and row["bulk"]["nearer"] == "L1" and row["bulk"]["value"] == "330uF/35V"
-    assert report["summary"]["counts_by_status"]["bulk"] == 1 and not report["summary"]["all_checked_within_bound"]
+    [skipped] = report["skipped"]
+    assert (skipped["reference"], skipped["reason"], skipped["nearer"], skipped["value"]) == ("C1", dc.BULK, "L1", "330uF/35V")
+    assert "C1" not in [r["capacitor"] for r in report["capacitors"]["items"]] and report["summary"]["checked"] == 2
+    assert "bulk_capacitors_not_judged" in report["summary"]["coverage_gaps"]
     item = poc._decoupling(tmp_path / "bulk.kicad_pcb", None, None)
     assert any("bulk capacitors" in r and "C1 (330uF/35V" in r for r in item["reasons"])
-    assert sum("too far" in r for r in item["reasons"]) == 1 and "2 of 3" not in str(item["reasons"])
+    assert any("1 of 2 capacitor supply pad(s) too far" in r for r in item["reasons"])
 
 
 @pytest.mark.parametrize(("value", "inductor"), [("100n", True), ("10uF", True), ("330uF", False), ("bulk", True)])

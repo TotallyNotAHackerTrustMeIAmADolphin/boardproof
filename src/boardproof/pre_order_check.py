@@ -29,7 +29,7 @@ Order files are compared by file name, zip members included, line by line. Left 
 the name and GUID of the Gerber project id. The revision in the project id stays in. A pair that differs only in
 the KiCad version that wrote it is a warning. Files whose coordinates all lie one offset apart match only as a whole set
 (``_origin``, ``order_file_shift``). An existing BOM or placement file with another name is compared only under the name the
-caller gives (``order_file_names``), and subtracted soldermask is an option of the fresh export, never a tolerance (issue 705).
+caller gives (``order_file_names``), a table of another writer is compared part by part (``order_tables``), and subtracted soldermask is an option of the fresh export, never a tolerance (issue 705).
 """
 
 from __future__ import annotations
@@ -480,6 +480,17 @@ def _measured(row: dict[str, Any]) -> dict[str, Any]:
             "gap_mm": near["gap_mm"], "status": row["status"], "supply_pins_on_net": row["pairs_total"]}
 
 
+def _bulk_said(result: dict[str, Any], named: dict[str, str]) -> list[tuple[str, str]]:
+    """The bulk capacitors of another part, which the check did not judge: counted, each with why (issue 914)."""
+    bulk = [s for s in result["skipped"] if isinstance(s, dict) and s.get("reason") == decoupling_check.BULK and s["reference"] not in named]
+    if not bulk:
+        return []
+    return [("warnings", Said(
+        f"{len(bulk)} capacitor supply pad(s) taken as bulk capacitors of another part and not held to the IC bound: "
+        + ", ".join(f"{s['reference']} ({s['value']}, {s['gap_mm']:g} mm from {s['ic']}, {s['nearer_gap_mm']:g} mm from {s['nearer']})"
+                    for s in bulk), kind=owner_report.MINOR))]
+
+
 def _pins_without_capacitor(rows: list[dict[str, Any]], named: dict[str, str]) -> list[dict[str, str]]:
     """The IC supply pins on the nets of the ``named`` capacitors that no other capacitor is near to."""
     nets = {r["net"] for r in rows if r["capacitor"] in named}
@@ -517,6 +528,8 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if named:  # their measured rows are added below, when anything was measured
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
+        if said := _bulk_said(result, named):
+            return _judged([*said, ("warnings", Said("no other capacitor was measured against an IC supply pin", kind=owner_report.NOT_KNOWN))], **shown)
         if declared and not result["skipped"] and not shown["unrecognised_voltage_nets"]:
             doubts = []  # what a declaration cannot settle by measuring: it then stays a warning (issue 842)
             if unclassed := shown["unclassified_shared_nets"]:
@@ -552,7 +565,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     if named:
         kept = [r for r in rows if r["capacitor"] not in named]
         undecided = sum(r["status"] == "incomplete" for r in kept)
-        flagged, checked = sum(r["status"] not in ("ok", "bulk") for r in kept), len(kept)
+        flagged, checked = sum(r["status"] != "ok" for r in kept), len(kept)
         bare = _pins_without_capacitor(rows, named)
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": [_measured(r) for r in rows if r["capacitor"] == ref]}
                                        for ref in sorted(named)]
@@ -562,7 +575,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
                                       + ", ".join(f"{b['ic']}.{b['ic_pin']} ({b['net']})" for b in bare), kind=owner_report.MINOR)))
         said = f"{len(named)} capacitor(s) left out on the caller's word, not judged: {', '.join(sorted(named))}"
         parts.append(("no_findings", said))
-    far = {r["net"] for r in rows if r["status"] not in ("ok", "bulk") and r["capacitor"] not in named}
+    far = {r["net"] for r in rows if r["status"] != "ok" and r["capacitor"] not in named}
     on_net = [_measured(r) for r in sorted(rows, key=lambda r: r["net"]) if r["net"] in far]
     crowded = [m for m in on_net if len({o["capacitor"] for o in on_net if o["net"] == m["net"]}) > 1]
     if crowded:
@@ -571,11 +584,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
         parts.append(("incomplete", f"{undecided} of {checked} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
     if flagged > undecided:
         parts.append(("warnings", Said(f"{flagged - undecided} of {checked} capacitor supply pad(s) too far from an IC supply pin or on the other side", kind=owner_report.MINOR)))
-    if bulk := [r for r in rows if r["status"] == "bulk" and r["capacitor"] not in named]:
-        parts.append(("warnings", Said(
-            f"{len(bulk)} capacitor supply pad(s) taken as bulk capacitors of another part and not held to the IC bound: "
-            + ", ".join(f"{r['capacitor']} ({r['bulk']['value']}, {r['nearest']['gap_mm']:g} mm from {r['nearest']['ic']}, "
-                        f"{r['bulk']['nearer_gap_mm']:g} mm from {r['bulk']['nearer']})" for r in bulk), kind=owner_report.MINOR)))
+    parts += _bulk_said(result, named)
     if not summary["coverage_complete"]:
         parts.append(("warnings", Said(f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}", owner=f"not every part on a supply net was judged: {_gaps(summary['coverage_gaps'])}", kind=owner_report.NOT_KNOWN)))
     return _judged(parts, **shown)

@@ -60,8 +60,8 @@ _IC_REF = re.compile(r"^U\d+\w*$")
 _CAP_REF = re.compile(r"^C\d+\w*$")
 
 NOT_CHECKED = [
-    "A row of status bulk is not judged: a capacitor of 47 uF or more, more than 10 mm from every IC supply pin of its net and "
-    "nearer to an L, Q, D or J pad of that net, is taken to belong to that part (row bulk: value, nearer part, distance).",
+    "A bulk capacitor of another part is not judged and is listed in skipped: a capacitor of 47 uF or more, more than 10 mm from every IC supply pin of its net and "
+    "nearer to an L, Q, D or J pad of that net, is taken to belong to that part.",
     "This is not a verdict on layout quality and it is not verify_board: a board can pass this check and be a bad "
     "layout, and the reverse.",
     "Only one geometric statement is checked per capacitor and supply pin: the pad-edge gap and the board side. Not "
@@ -77,8 +77,9 @@ NOT_CHECKED = [
 
 # Issue 914: a bulk capacitor that belongs to something else than the IC it would be measured to. All three must hold: its
 # value is at least BULK_MIN_UF, every IC supply pin on the net is more than BULK_MIN_IC_GAP_MM away, and an inductor,
-# transistor, diode or connector pad on the net is nearer than the nearest of them. Such a row is not judged: its status is
-# "bulk", never "ok".
+# transistor, diode or connector pad on the net is nearer than the nearest of them. Such a supply pad is not judged: it is
+# listed in "skipped", never counted as checked or within the bound.
+BULK = "bulk_capacitor_of_another_part"
 BULK_MIN_UF = 47.0
 BULK_MIN_IC_GAP_MM = 10.0
 _BULK_SERVED_REF = re.compile(r"^(L|Q|D|J)\d+\w*$")
@@ -470,10 +471,11 @@ def check_decoupling_placement(
             bulk = None
             if status in ("too_far", "different_side") and not unmeasured:
                 bulk = bulk_of(ref, net, cbox, min(p["gap_mm"] for p in pairs))
-            if bulk:
-                status, reasons = "bulk", ["bulk_capacitor_of_another_part"]
+            if bulk:  # not judged, so not a row: named among the skipped, and coverage says so
+                skipped.append({"reference": ref, "reason": BULK, "net": net, "supply_pad": cpad.number, **bulk,
+                                "ic": nearest["ic"], "pin": nearest["pin"], "gap_mm": nearest["gap_mm"]})
+                continue
             rows.append({
-                **({"bulk": bulk} if bulk else {}),
                 "capacitor": ref,
                 "supply_pad": cpad.number,
                 "net": net,
@@ -485,15 +487,15 @@ def check_decoupling_placement(
                 "pairs": pairs,
             })
 
-    order = {"ok": 2, "bulk": 1}
-    rows.sort(key=lambda r: (order.get(r["status"], 0), -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
-    flagged = sum(1 for r in rows if r["status"] not in ("ok", "bulk"))
-    bulk_rows = sum(1 for r in rows if r["status"] == "bulk")
+    rows.sort(key=lambda r: (r["status"] == "ok", -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
+    flagged = sum(1 for r in rows if r["status"] != "ok")
     gaps = []
     if not rows:
         gaps.append("nothing_checked")
-    if skipped:
+    if any(s["reason"] != BULK for s in skipped):
         gaps.append("skipped")
+    if any(s["reason"] == BULK for s in skipped):
+        gaps.append("bulk_capacitors_not_judged")
     if unclassified:
         gaps.append("unclassified_shared_nets")
     if unrecognised:
@@ -516,13 +518,13 @@ def check_decoupling_placement(
             "verdict_is_layout_quality": False,
             "summary": {
                 "checked": len(rows),
-                "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "bulk", "ok")},
+                "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "ok")},
                 "flagged": flagged,
-                "ok": len(rows) - flagged - bulk_rows,
+                "ok": len(rows) - flagged,
                 "skipped": len(skipped),
                 # true only when something was checked and every checked supply pad met the bound and the side rule; it
                 # says nothing about what was skipped or not classified: read coverage_complete beside it
-                "all_checked_within_bound": bool(rows) and flagged == 0 and not bulk_rows,
+                "all_checked_within_bound": bool(rows) and flagged == 0,
                 # false whenever nothing was checked, something was skipped, a shared net was not classified, a voltage net is
                 # unrecognised, or a footprint on a supply net was left out by the reference rule (nothing there may stay unjudged)
                 "coverage_complete": not gaps,
