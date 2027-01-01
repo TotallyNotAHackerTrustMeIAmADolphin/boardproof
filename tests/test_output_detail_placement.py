@@ -83,7 +83,8 @@ def test_place_footprints_default_is_short_and_detail_has_the_lists(big_board, t
     # the old fields, whole, under detail=true
     assert full["status"] == "ok" and full["placed"] == [] and full["errors"] == []
     assert full["moved"] == full["rotation_kept"] == [f"R{i + 1}" for i in range(N)]
-    assert _size(full) > 3 * _size(result)
+    # picture_call (issue 926) is in both answers and says nothing of the lists: the ratio is of the rest
+    assert _size({k: v for k, v in full.items() if k != "picture_call"}) > 3 * _size({k: v for k, v in result.items() if k != "picture_call"})
 
 
 def test_place_footprints_partial_lists_which_specs_succeeded_without_detail(big_board, tools) -> None:
