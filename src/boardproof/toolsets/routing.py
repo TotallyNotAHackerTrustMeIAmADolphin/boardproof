@@ -1679,6 +1679,8 @@ def _diagnose_routing(drc_summary: dict, status: dict, constraints: dict, freero
             if key in constraints
         },
         "freerouting_self_report": freerouting or {},
+        # the counts above come from lists KiCad cut off
+        **({"at_least": drc_summary["at_least"]} if "at_least" in drc_summary else {}),
     }
 
 
@@ -1707,13 +1709,15 @@ def _refilled_report(pcb_path: str | Path) -> dict:
 
 
 def _drc_counts(report: dict) -> dict:
-    """The counts of one report. Every finding that is not a warning and not excluded is an error. ``at_least``
+    """The counts of one report. An error is what the acceptance gate calls one (``verify_board``). ``at_least``
     names the lists KiCad cut off at its limit (``drc_limits``)."""
+    from boardproof import verify_board
+
     violations = report["violations"]
     cut = sorted(drc_limits.truncated_codes(report))
     return {
         "violation_count": len(violations),
-        "error_count": sum(1 for v in violations if v.get("severity") != "warning" and v.get("excluded") is not True),
+        "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
         "unconnected_count": len(report["unconnected_items"]),
         "short_count": sum(1 for v in violations if v.get("type") in _SHORT_VIOLATION_TYPES),
         **({"at_least": f"KiCad stops listing {', '.join(cut)} at its limit: a count that holds them means at least "

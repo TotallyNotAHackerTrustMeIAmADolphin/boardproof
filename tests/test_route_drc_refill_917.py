@@ -186,14 +186,80 @@ def test_a_count_below_the_limit_is_not(tmp_path: Path, monkeypatch: pytest.Monk
     assert "at_least" not in done["drc_after"], done
 
 
-def test_an_excluded_or_warning_finding_is_no_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_error_is_what_the_gate_calls_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(tmp_path)
     token = _parked(pcb, *ACROSS)
-    found = [{"type": "clearance", "severity": "error", "excluded": True}, {"type": "silk_overlap", "severity": "warning"},
-             {"type": "clearance"}]  # no severity: not known to be harmless
+    found = [{"type": "clearance", "severity": "warning"},  # a copper check: an error whatever its severity
+             {"type": "silk_overlap", "severity": "warning"},
+             {"type": "silk_overlap", "severity": "error", "excluded": True},  # the gate has no waivers
+             {"type": "silk_overlap"}]  # no severity: not known to be harmless
     monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: {"violations": found, "unconnected_items": []})
     done = _tools()["confirm_route"](str(pcb), token)
-    assert done["drc_after"]["error_count"] == 1 and done["drc_after"]["violation_count"] == 3, done
+    assert done["drc_after"]["error_count"] == 3 and done["drc_after"]["violation_count"] == 4, done
+
+
+def test_lists_of_another_type_are_not_a_clean_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(tmp_path)
+    token = _parked(pcb, *ACROSS)
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *_a, **_k: {"violations": {}, "unconnected_items": {}})
+    done = _tools()["confirm_route"](str(pcb), token)
+    assert done["status"] == "incomplete" and "error_count" not in done["drc_after"], done
+
+
+def test_a_board_changed_during_the_drc_before_the_write_is_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(tmp_path)
+    token = _parked(pcb, *ACROSS)
+    real, saved = routing._drc_of_board, []
+
+    def drc(path: str) -> dict:
+        if not saved:
+            routing._apply_specs(pcb, [SHORT], [])  # the user saves the board meanwhile
+            saved.append(pcb.read_bytes())
+        return real(path)
+
+    monkeypatch.setattr(routing, "_drc_of_board", drc)
+    done = _tools()["confirm_route"](str(pcb), token)
+    assert done.get("code") == "proposal_stale" and pcb.read_bytes() == saved[0], done
+
+
+def _stub_freerouting(monkeypatch: pytest.MonkeyPatch, pcb: Path) -> None:
+    monkeypatch.setattr(routing, "_freerouting_problem", lambda *_a: None)
+    monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *_a: {"exporter": "t", "snapshot_pcb": str(pcb)})
+    monkeypatch.setattr(routing, "_freerouting_attempt", lambda *_a, **_k: {
+        "freerouting_log": {}, "import": {}, "trace_specs": ACROSS, "via_specs": [], "expected_copper": None})
+
+
+def _propose_freerouting(pcb: Path, **more: Any) -> dict:
+    return _tools()["propose_route_with_retry"](str(pcb), acknowledge_unmodeled_zone_risk=True, **more)
+
+
+def test_a_freerouting_proposal_counts_against_refilled_zones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(tmp_path)
+    _stub_freerouting(monkeypatch, pcb)
+    result = _propose_freerouting(pcb, max_attempts=1)
+    assert result["status"] == "pending_confirmation", result
+    assert result["drc_before"]["error_count"] == 0 == result["best_attempt_drc_summary"]["error_count"], result
+    assert "zone fill" in result["zone_fill_note"] and "comparison_note" not in result
+
+
+def test_a_failed_refill_gives_no_freerouting_proposal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(tmp_path)
+    _stub_freerouting(monkeypatch, pcb)
+    _no_refill(monkeypatch)
+    result = _propose_freerouting(pcb)
+    assert result["status"] == "incomplete" and "before the route" in result["reason"], result
+    assert "revision_token" not in result
+
+
+def test_cut_lists_are_named_on_the_freerouting_ranking_and_diagnosis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = _board(tmp_path)
+    _stub_freerouting(monkeypatch, pcb)
+    left = [_open(499, 2), _open(499, 1)]
+    monkeypatch.setattr(routing, "_drc_summary", lambda _p: left.pop(0))
+    monkeypatch.setattr(routing, "_plan_next_attempt", lambda *_a: {"label": "again", "reason": "test"})
+    result = _propose_freerouting(pcb, max_attempts=2)
+    assert result["attempts_tried"] == 2 and "at least" in result["comparison_note"], result
+    assert "at least" in result["best_attempt_diagnosis"]["at_least"], result
 
 
 def _open(pcb_errors: int, unconnected: int) -> dict:
