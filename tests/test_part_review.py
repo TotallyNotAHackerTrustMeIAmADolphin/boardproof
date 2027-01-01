@@ -67,6 +67,21 @@ def test_a_capacitor_that_is_not_fitted_is_not_compared():
     assert _review(NEIGHBOURS[0], _cap("C2", "100nF", attr="dnp"), _cap("C4", "100pF"))[1]["values"] == []
 
 
+def test_a_capacitor_that_only_the_schematic_marks_dnp_is_not_compared():
+    export = {"status": "ok", "not_in_bom": [{"reference": "C4", "reason": "dnp"}]}
+    assert _review(*NEIGHBOURS, _cap("C4", "100pF"), export=export)[1]["values"] == []
+
+
+def test_only_capacitors_are_compared():
+    resistors = tuple(_with(two(f"R{i}", 0, 0, "+3V3", "GND"), value) for i, value in enumerate(("100k", "100k", "100k", "100", "TBD"), 1))
+    assert _review(*resistors) == ([], {"values": [], "marked": [], "not_listed": []})
+
+
+def test_a_capacitor_with_both_pads_on_one_net_is_not_compared():
+    shorted = tuple(_cap(f"C{i}", value, "GND", "GND") for i, value in enumerate(("100nF", "100nF", "100nF", "100pF"), 1))
+    assert _lines(_review(*shorted)[0]) == []
+
+
 def test_a_value_that_cannot_be_read_among_its_like_is_incomplete_and_counted():
     parts, _ = _review(*NEIGHBOURS, _cap("C4", "TBD"))
     [line] = _lines(parts, "incomplete")
