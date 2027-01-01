@@ -231,13 +231,13 @@ FIGURES_SENTENCE = (
 )
 
 
-def board_check(pcb_path: str | Path, *, save: Callable[[Path], Any] | None = None) -> dict:
+def board_check(pcb_path: str | Path, *, save: Callable[[Path], Any] | None = None, root: Any = None) -> dict:
     """:func:`check_written` over every item of ``pcb_path`` (the comparison ``verify_board`` makes), as
     ``{"status": "complete", "net_differences": count, "items": the first ones}`` or ``{"status": "not_compared",
     "reason": ...}``. An item also has its ``at_mm`` (page coordinates) and ``touched_by``: the copper of another
-    written net that meets it."""
+    written net that meets it. ``root``: the board's tree, when the caller has read it."""
     try:
-        root = write_layer.load(pcb_path)
+        root = write_layer.load(pcb_path) if root is None else root
         ids = set(copper_nets(root))
     except Exception as exc:  # noqa: BLE001 - fail closed: unchecked is never clean
         return {"status": "not_compared", "reason": f"the board's copper could not be read ({type(exc).__name__}: {exc})"}

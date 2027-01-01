@@ -538,7 +538,7 @@ def _error_on_failure(fn):
     return wrapper
 
 
-def _drc_counts(path: Path) -> dict:
+def _drc_counts(path: Path, root: Any = None) -> dict:
     """One kicad-cli DRC run as counts, a measurement and not a verdict; a run that cannot happen says so."""
     from boardproof import drc_limits, kicad_cli, net_propagation
 
@@ -548,7 +548,7 @@ def _drc_counts(path: Path) -> dict:
         violations = report.get("violations", [])
         cut = sorted(drc_limits.truncated_codes(report))
         return {
-            **net_propagation.warning_fields(net_propagation.board_check(path), "0 errors"),
+            **net_propagation.warning_fields(net_propagation.board_check(path, root=root), "0 errors"),
             "violation_count": len(violations),
             "error_count": sum(1 for v in violations if str(v.get("severity", "")).lower() == "error"),
             "unconnected_count": len(report.get("unconnected_items", [])),
@@ -1732,7 +1732,7 @@ def build(mcp: MCPServer) -> list[str]:
                         "reason": "the board changed since the proposal: " + "; ".join(problems) + "; nothing was moved. Propose again.",
                         **fields}
             write_layer.check_writable(path)  # before the token is spent: closing KiCad makes it usable again
-            drc_before = _drc_counts(path)
+            drc_before = _drc_counts(path, root)
             if (stale := checkpoint.binding_refusal(path, state)) is not None:  # as late as it can be: after that DRC
                 return {**stale, **fields}
             _PENDING_PLACEMENTS.pop(revision_token, None)
@@ -1754,7 +1754,7 @@ def build(mcp: MCPServer) -> list[str]:
             placement_anchor.collision_report(root, after_root, set(proposed), path), detail)
         copper = decoupling_copper.of_change(path, root, after_root, set(proposed),
                                              check=check_copper, detail=detail)
-        drc_after = _drc_counts(path)
+        drc_after = _drc_counts(path, after_root)
         damaged = decoupling_copper.damaged(copper) or "net_warning" in drc_after
         return {"status": decoupling_copper.INCOMPLETE if damaged else "confirmed", **copper,
                 "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
