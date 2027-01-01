@@ -77,7 +77,7 @@ def _describe(node: Any, table: dict[int, str]) -> dict:
     return {
         "kind": "track" if node.name == "segment" else "arc",
         "net": net_name(node, table),
-        "layer": str(node.find("layer").values[0]),
+        "layer": raw_geometry.track_layer(node) or "unknown",
         "start": _num(node, "start")[:2],
         "end": _num(node, "end")[:2],
     }

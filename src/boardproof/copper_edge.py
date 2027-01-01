@@ -568,7 +568,10 @@ class DrawingContacts:
             if node.name == "arc":
                 points = footprint_silk._three_point_arc(points[0], _pt(_child(node, "mid"), "arc"), points[1])
             half = raw_geometry.num(raw_geometry.child(node, "width").values[0], "width") / 2
-            return self.line(str(raw_geometry.child(node, "layer").values[0]), points, half)
+            layer = raw_geometry.track_layer(node)
+            if layer is None:
+                return f"not decided: the copper layer of the {node.name} is not read"
+            return self.line(layer, points, half)
         except Exception as exc:  # noqa: BLE001 - unreadable means not decided, never clear
             return f"not decided: the {node.name} cannot be read ({exc})"
 
