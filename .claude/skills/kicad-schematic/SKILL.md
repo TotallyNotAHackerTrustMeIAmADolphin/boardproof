@@ -13,7 +13,8 @@ A right netlist and a clean ERC are not enough. Done means:
 - Signal flow left to right, supply on top, ground at the bottom.
 - Each block drawn like the data sheet's application circuit; capacitors at the pins they serve.
 - Repeated blocks drawn alike.
-- A page size that fits. Nothing overlaps.
+- A4 sheets, one block group each, not one large sheet *(owner)*. Nothing overlaps.
+- Notes: at most three short lines; reasons go into the documents *(owner)*.
 
 Work block by block: draw one block, `render_region` just that block (`diagnostics` toolset), open the picture and look, fix, then the next block. One picture of the whole sheet shows nothing on a large page (an A1 sheet in one picture is unreadable). Last step before "done": `check_schematic_readability` (item 5); the `readability` block of `sch_run_erc` and `check_connectivity` is a warning from it, not a pass.
 
@@ -73,7 +74,7 @@ Work block by block: draw one block, `render_region` just that block (`diagnosti
 
 18. **Rename a net or a reference** with `rename_net` and `rename_ref`, never by editing labels one by one (`symbols.md`).
 
-19. **Put fields on placed symbols with `set_properties`** (LCSC, MPN, Value, Footprint); it is there from the start (`symbols.md`).
+19. **Put fields on placed symbols with `set_properties`** (LCSC, MPN, Value, Footprint); it is there from the start (`symbols.md`). The schematic is the source: `Manufacturer`, `MPN`, `LCSC`, `Datasheet`, `Footprint` and the footprint's 3D model fit the ordered part; lists are derived from them. After a part exchange, `remove` the old one's leftover fields.
 
 20. **Set the real flags `in_bom`, `dnp`, `on_board`, `in_pos_files`** with `set_symbol_flags`, never with a field (`symbols.md`).
 

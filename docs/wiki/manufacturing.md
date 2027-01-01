@@ -20,6 +20,8 @@ Practice lessons from one 2-layer KiCad 10.0.7 board, not vendor documentation:
 
 ## Checklist before ordering
 
+Ordering and the first power-up: [kicad-manufacture, ordering](../../.claude/skills/kicad-manufacture/ordering.md).
+
 Use alongside `run_pre_order_check` (thresholds below are from one field board; project tool defaults may be stricter, e.g. `check_decoupling_placement` defaults to 1.5 mm):
 
 1. DRC with schematic parity on the saved fill, only documented exceptions left.

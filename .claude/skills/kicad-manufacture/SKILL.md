@@ -28,3 +28,5 @@ description: Use when producing manufacturing outputs for a finished KiCad board
    - Read `field-notes.md` before you export or check a package: Gerber layers, drill files, BOM and CPL columns, typical rotation offsets, and marking testpoints as not in the BOM.
    - After every copper change: refill zones, save, run DRC on the saved fill, and rebuild a fresh Gerber zip.
    - Check the payment route before preparing an order for a specific fab: some buyers can only pay on invoice, and not every fab offers it.
+
+7. **Ordering and first power-up:** read `ordering.md` before you place an order and when the boards arrive.
