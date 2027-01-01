@@ -28,6 +28,7 @@ _SIDES = {"top": "top", "t": "top", "f.cu": "top", "front": "top", "bottom": "bo
 _LCSC = ("lcsc part #", "lcsc", "lcsc part", "lcsc part number", "jlcpcb part #")
 _MPN = ("mpn", "mfr. part #", "manufacturer part number", "manufacturer part number/seeed sku")
 _VALUE = ("comment", "value", "description/value")
+_FOOTPRINT = ("footprint", "package", "package/footprint")
 _QUANTITY = ("qty", "quantity")
 # columns that do not decide what is fitted where when the part number agrees: named, and no warning
 _PLAIN = frozenset((*_VALUE, *_QUANTITY, "footprint", "package", "package/footprint", "item", "manufacturer"))
@@ -108,6 +109,7 @@ def _placement(names: list[str], header: list[str], rows: list[list[str]], refer
 def _bom(names: list[str], header: list[str], rows: list[list[str]], reference: int) -> Table:
     lcsc, mpn = _column(header, _LCSC), _column(header, _MPN)
     values = [i for i, h in enumerate(header) if h in _VALUE]
+    footprint = _column(header, _FOOTPRINT)
     quantity = _column(header, _QUANTITY)
     if lcsc is None and mpn is None:
         raise NotRead("no LCSC or MPN column")
@@ -119,8 +121,9 @@ def _bom(names: list[str], header: list[str], rows: list[list[str]], reference: 
         if quantity is not None and row[quantity].strip() != str(len(refs)):
             raise NotRead(f"row {number}: the quantity is not the number of its designators")
         entry = {key: row[i].strip() for key, i in (("lcsc", lcsc), ("mpn", mpn)) if i is not None}
-        if values:
-            entry["value"] = row[values[0]].strip()
+        entry["values"] = tuple(row[i].strip() for i in values)
+        if footprint is not None:
+            entry["footprint"] = row[footprint].strip().split(":", 1)[-1]
         parts |= {ref: entry for ref in refs}
     used = {reference, lcsc, mpn}
     return Table(False, parts, tuple(n for i, n in enumerate(names) if i not in used))
@@ -135,9 +138,14 @@ def _numbers_differ(old: dict[str, Any], new: dict[str, Any]) -> str | None:
         return None
     if new.get("lcsc") or new.get("mpn"):
         return f"its part number {new.get('lcsc') or new.get('mpn')} is not in the existing list"
-    if "value" in old and old["value"] == new.get("value"):
-        return None  # neither names a number: the value is what is bought, and the part is named as without one elsewhere
-    return f"neither list names a part number, and the value {old.get('value', '(none)')} is not {new.get('value', '(none)')}"
+    # neither names a number: value and footprint are all that says what is bought, so both have to be there and agree
+    wanted = set(new["values"])
+    if not (old["values"] and wanted and old.get("footprint") and new.get("footprint")):
+        return "no part number in either list, and value and footprint are not both there to compare"
+    if set(old["values"]) != wanted or old["footprint"] != new["footprint"]:
+        return (f"no part number in either list, and {'/'.join(old['values'])} in {old['footprint']} is not "
+                f"{'/'.join(wanted)} in {new['footprint']}")
+    return None
 
 
 def differences(old: Table, new: Table, offset: dict[str, float] | None) -> list[str]:

@@ -162,23 +162,28 @@ def part_number_conflicts(groups: list[list[Any]]) -> list[dict[str, Any]]:
 
 def _bare_kind(footprint: Any, lib_id: str) -> str:
     """"net tie" or "mounting hole" when the footprint is proven to be one, else ""."""
-    pads = [(node, _atoms(node)) for node in _children(footprint, "pad")]
-    numbers = {str(atoms[0]) for _, atoms in pads if atoms and str(atoms[0])}
+    pads = [_atoms(node) for node in _children(footprint, "pad")]
     groups = {n.strip() for node in _children(footprint, "net_tie_pad_groups") for text in _atoms(node)
               for n in str(text).split(",") if n.strip()}
-    if numbers and numbers <= groups:  # copper that joins its own pads
+    if pads and all(atoms and str(atoms[0]) in groups for atoms in pads):  # copper that only joins its own pads
         return "net tie"
-    drilled = any(len(atoms) > 1 and str(atoms[1]) in ("thru_hole", "np_thru_hole") for _, atoms in pads)
-    if "mountinghole" in lib_id.lower() and len(numbers) <= 1 and drilled:
+    if len(pads) == 1 and len(pads[0]) > 1 and not str(pads[0][0]) and str(pads[0][1]) == "np_thru_hole":
+        return "mounting hole"
+    # a hole with a plated, numbered or soldered pad can carry a fitted nut: only the board's own two marks say it does not
+    numbers = {str(atoms[0]) for atoms in pads if atoms and str(atoms[0])}
+    drilled = any(len(atoms) > 1 and str(atoms[1]) in ("thru_hole", "np_thru_hole") for atoms in pads)
+    marked = {"exclude_from_bom", "exclude_from_pos_files"} <= _attributes(footprint)
+    if marked and "mountinghole" in lib_id.lower() and len(numbers) <= 1 and drilled:
         return "mounting hole"
     return ""
 
 
 def nothing_to_fit(root: Any) -> dict[str, tuple[str, str]]:
-    """``{reference: (footprint name, kind)}`` of the footprints of ``root`` that nobody buys or places (issue 914): the board
-    marks each ``exclude_from_bom`` and ``exclude_from_pos_files``, and it is proven to be a net tie (every numbered pad in
-    ``net_tie_pad_groups``) or a mounting hole (a MountingHole footprint with a drilled pad and at most one pad number). A
-    reference that two footprints carry is not listed."""
+    """``{reference: (footprint name, kind)}`` of the footprints of ``root`` that are nothing to buy or place (issue 914),
+    proven by their shape: a net tie (every pad in ``net_tie_pad_groups``) or a mounting hole (an unnumbered unplated hole as
+    the only pad; with another pad only a MountingHole footprint with at most one pad number that the board marks
+    ``exclude_from_bom`` and ``exclude_from_pos_files``). A reference that two footprints carry is not listed. Whether the
+    part has a part number is the caller's to ask."""
     out: dict[str, tuple[str, str]] = {}
     seen: set[str] = set()
     for node in _children(root, "footprint"):
@@ -188,7 +193,7 @@ def nothing_to_fit(root: Any) -> dict[str, tuple[str, str]]:
             continue
         seen.add(reference)
         lib_id = str(_atoms(node)[0]) if _atoms(node) else ""
-        if reference and {"exclude_from_bom", "exclude_from_pos_files"} <= _attributes(node) and (kind := _bare_kind(node, lib_id)):
+        if reference and (kind := _bare_kind(node, lib_id)):
             out[reference] = (lib_id, kind)
     return out
 
@@ -243,9 +248,9 @@ def _centroid_offset(footprint: Any, origin: tuple[float, float], angle: float, 
     return ((min(xs) + max(xs)) / 2 - origin[0], (min(ys) + max(ys)) / 2 - origin[1])
 
 
-def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], list[dict[str, str]]]:
+def placements(root: Any, schematic_dnp: set[str], nothing: dict[str, str] | None = None) -> tuple[list[Placement], list[dict[str, str]]]:
     """``(placements, left_out)`` for every footprint of the parsed board ``root``; ``left_out``
-    names each footprint not in the CPL and why. Raises RawGeometryError on a missing or
+    names each footprint not in the CPL and why (``nothing``: {reference: why} of the parts that are nothing to place). Raises RawGeometryError on a missing or
     malformed token and on a footprint on neither outer copper side."""
     raw_geometry.board_copper_layers(root)  # raises where a copper layer cannot be told by its name
     aux_x, aux_y = raw_geometry.read_origins(root).aux_axis_mm
@@ -259,7 +264,7 @@ def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], lis
             else "dnp (board)" if "dnp" in attributes
             else "dnp (schematic)" if reference in schematic_dnp
             else "drawing only: no reference and no pad" if not reference and not _children(node, "pad")
-            else ""
+            else (nothing or {}).get(reference, "")
         )
         if reason:
             left_out.append({"reference": reference, "reason": reason})

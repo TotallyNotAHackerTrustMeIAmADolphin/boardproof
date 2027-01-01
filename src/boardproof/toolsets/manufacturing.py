@@ -391,6 +391,7 @@ class _Bom:
     tree_report: dict[str, Any] = field(default_factory=dict)
     report: dict[str, Any] = field(default_factory=dict)
     items: list[Any] = field(default_factory=list)  # every netlist part, excluded ones too
+    nothing: dict[str, str] = field(default_factory=dict)  # {reference: why} of the parts that are nothing to fit (issue 914)
 
 
 def _bom_from_root(
@@ -475,9 +476,10 @@ def _bom_from_root(
     nothing: dict[str, str] = {}
     for item in items:
         name, kind = bare.get(item.reference, ("", ""))
-        if kind and footprints.get(item.reference, "").split(":", 1)[-1] == name.split(":", 1)[-1] and item.in_bom and not (item.lcsc or item.mpn or item.dnp):
+        same = footprints.get(item.reference, "").split(":", 1)[-1] == name.split(":", 1)[-1]  # else the board is not the schematic's
+        if kind and same and not (item.lcsc or item.mpn or item.dnp):
             item.in_bom = False
-            nothing[item.reference] = f"nothing to fit: {kind} (the board leaves it out of BOM and placement file)"
+            nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
@@ -509,7 +511,7 @@ def _bom_from_root(
     ):
         if value:
             summary[key] = value
-    return _Bom(path=path, tree_report=report, report=summary, items=items)
+    return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
 
 
 def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:
@@ -539,7 +541,7 @@ def _cpl_from_board(
         if given and bom.path is None:
             return _Cpl(errors=[f"CPL not produced: {name} needs the BOM's part numbers, and there is no BOM"])
     try:
-        rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp})
+        rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp}, bom.nothing)
         numbers = {i.reference: (i.lcsc, i.mpn) for i in bom.items}
         # the offsets first: they are turned by KiCad's own angle
         rows, position, errors = fab_assembly.offset_positions(rows, offsets, numbers)
@@ -578,8 +580,9 @@ def build(mcp: MCPServer) -> list[str]:
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
             "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
-            "its own row and is listed. A net tie or mounting hole without a number that the board marks exclude_from_bom and "
-            "exclude_from_pos_files is no part: it is left out and named in not_in_bom. "
+            "its own row and is listed. A net tie (every pad in net_tie_pad_groups) or a mounting hole (an unplated hole as the only pad; with a "
+            "plated or numbered pad only when the board marks it exclude_from_bom and exclude_from_pos_files) without a part number "
+            "is left out of both files and named in not_in_bom and not_in_cpl. "
             "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
             "rotations: none are built in, and uncorrected ones are listed and unverified against the fab. "
             "'position_offsets' (same keys -> [x, y] in mm) names the point of the footprint the fab places, from the footprint's "

@@ -33,37 +33,61 @@ def _footprint(lib: str, ref: str, attr: list[str], pads: list[tuple[str, str]],
     return node
 
 
-def test_only_a_proven_net_tie_or_mounting_hole_that_the_board_leaves_out_is_nothing_to_fit():
+def test_the_shape_proves_a_net_tie_or_an_unplated_hole_and_marks_are_needed_only_for_another_hole():
     out = ["exclude_from_pos_files", "exclude_from_bom"]
-    tie = [("1", "smd"), ("2", "smd")]
+    tie, hole, nut = [("1", "smd"), ("2", "smd")], [("", "np_thru_hole")], [("1", "thru_hole")]
     board = SExp.list("kicad_pcb",
-                      _footprint("NetTie:NetTie-2", "NT1", out, tie, "1, 2"),
-                      _footprint("MountingHole:M3", "H1", out, [("", "np_thru_hole")]),
-                      _footprint("MountingHole:M3_Pad_Via", "H2", out, [("1", "thru_hole"), ("1", "thru_hole")]),
+                      # the three rows of the board of issue 914
+                      _footprint("NetTie:NetTie-2_SMD_Pad0.5mm", "NT1", ["exclude_from_pos_files", "allow_missing_courtyard"], tie, "1, 2"),
+                      _footprint("MountingHole:MountingHole_3.2mm_M3_DIN965", "H1", [], hole),
+                      _footprint("MountingHole:MountingHole_3.2mm_M3_DIN965", "H2", ["exclude_from_bom"], hole),
+                      _footprint("MountingHole:M3_Pad_Via", "H3", out, [("1", "thru_hole"), ("1", "thru_hole")]),
                       # still parts
-                      _footprint("NetTie:NetTie-2", "NT2", ["exclude_from_bom"], tie, "1, 2"),  # the board still places it
-                      _footprint("Conn:Pin_1", "J1", out, [("1", "thru_hole")]),  # a wire soldered by hand
+                      _footprint("MountingHole:M3_Nut", "H4", ["exclude_from_bom"], nut),  # a fitted nut
+                      _footprint("MountingHole:M3_Nut", "H5", [], [*hole, *nut]),
+                      _footprint("Conn:Pin_1", "J1", out, nut),  # a wire soldered by hand
                       _footprint("NetTie:Odd", "NT3", out, [*tie, ("3", "smd")], "1, 2"),  # a pad outside the tie
-                      _footprint("MountingHole:Two", "H3", out, [("1", "thru_hole"), ("2", "thru_hole")]))
+                      _footprint("MountingHole:Two", "H6", out, [("1", "thru_hole"), ("2", "thru_hole")]),
+                      # one reference twice: nothing is proven about it
+                      _footprint("NetTie:NetTie-2", "NT4", out, tie, "1, 2"), _footprint("Conn:Pin_1", "NT4", [], nut))
     assert {ref: kind for ref, (_, kind) in fab_assembly.nothing_to_fit(board).items()} == {
-        "NT1": "net tie", "H1": "mounting hole", "H2": "mounting hole"}
+        "NT1": "net tie", "H1": "mounting hole", "H2": "mounting hole", "H3": "mounting hole"}
 
 
-def test_the_export_leaves_nothing_to_fit_out_of_both_lists_and_keeps_a_part_without_a_number(tmp_path, monkeypatch):
+def _reshape(pcb: Path, reference: str, kind: str) -> None:
+    """The footprint of ``reference`` turned into a net tie or a bare unplated hole, without any mark."""
+    def change(footprint) -> None:
+        pads = [c for c in footprint.children if not c.is_atom and c.name == "pad"]
+        if kind == "net tie":
+            footprint.append(SExp.list("net_tie_pad_groups", write_layer.string(", ".join(str(p.children[0].value) for p in pads))))
+            return
+        for pad in pads:
+            footprint.remove(pad)
+        footprint.append(SExp.list("pad", write_layer.string(""), SExp.atom("np_thru_hole"), SExp.atom("circle"), SExp.list("at", 0, 0),
+                                   SExp.list("size", 3.2, 3.2), SExp.list("drill", 3.2), SExp.list("layers", write_layer.string("*.Cu"))))
+
+    export._edit_footprint(pcb, reference, change)
+
+
+@pytest.mark.parametrize("kind", ["net tie", "mounting hole"])
+def test_the_export_leaves_it_out_of_both_files_and_keeps_one_with_a_part_number(tmp_path, kind):
     pcb = export._project(tmp_path)
-    export._edit_footprint(pcb, "D1", export._set_attr("smd", "exclude_from_pos_files", "exclude_from_bom"))
-    monkeypatch.setattr(mf, "_nothing_to_fit", lambda _pcb: {
-        ref: (lib, "net tie") for ref, lib in (("D1", _library(pcb, "D1")), ("R1", _library(pcb, "R1")))})
+    _reshape(pcb, "D1", kind)
+    _reshape(pcb, "R1", kind)
     result = mf.export_manufacturing_package(pcb, tmp_path / "out", lcsc_overrides={"R1": "C2"})
-    assert [(r["reference"], r["reason"].split(" (")[0]) for r in result["not_in_bom"]] == [("D1", "nothing to fit: net tie")]
-    assert "D1" not in export._rows(result["bom"]) and result["bom_not_in_cpl"] == []
-    assert "R1" in export._rows(result["bom"])  # it has a number, so somebody buys it
+    why = f"nothing to fit: {kind}, without a part number"
+    assert result["not_in_bom"] == [{"reference": "D1", "reason": why}]
+    assert result["not_in_cpl"] == [{"reference": "D1", "reason": why}]
+    for written in (result["bom"], result["placement"]):
+        assert "D1" not in export._rows(written) and "R1" in export._rows(written)  # R1 has a number, so somebody buys it
+    assert result["bom_not_in_cpl"] == [] and result["cpl_not_in_bom"] == []
     assert "D1" not in result["parts_without_part_number"] and result["parts_without_part_number"]
 
 
-def _library(pcb: Path, reference: str) -> str:
-    return next(str(n.children[0].value) for n in write_layer.load(pcb).children
-                if not n.is_atom and n.name == "footprint" and fab_assembly.raw_geometry.reference_of(n) == reference)
+def test_a_board_footprint_of_another_name_than_the_schematics_proves_nothing(tmp_path, monkeypatch):
+    pcb = export._project(tmp_path)
+    monkeypatch.setattr(mf, "_nothing_to_fit", lambda _pcb: {"D1": ("MountingHole:MountingHole_3.2mm_M3", "mounting hole")})
+    assert "D1" in export._rows(mf.export_manufacturing_package(pcb, tmp_path / "out")["bom"])
 
 
 # --------------------------------------------------------------------------- 2: order files of another writer
@@ -129,10 +153,24 @@ def test_a_part_list_without_a_number_or_with_a_wrong_quantity_is_not_read_as_ag
     assert order_tables.differences(old, new, None) == ["C1: its part number AB1 is not in the existing list"]
 
 
+@pytest.mark.parametrize(("old", "new", "agrees"), [
+    (b"Designator,Value,Footprint\nR1,10k,R_0402\n", b"Designator,Comment,Footprint\nR1,10k,Lib:R_0402\n", True),
+    (b"Designator,Value,Footprint,LCSC\nR1,10k,R_0402,\n", b"Designator,Comment,Footprint,LCSC\nR1,10k,R_1206,\n", False),
+    (b"Designator,Comment,Value,Footprint,LCSC\nR1,10k,99k,R_0402,\n", b"Designator,Comment,Footprint,LCSC\nR1,10k,R_0402,\n", False),
+    (b"Designator,Value,LCSC\nR1,10k,\n", b"Designator,Comment,Footprint,LCSC\nR1,10k,R_0402,\n", False),
+    (b"Designator,LCSC,MPN\nR1,C5,AB1\n", b"Designator,LCSC,MPN\nR1,C5,AB2\n", False),
+])
+def test_without_a_number_value_and_footprint_must_agree_and_both_numbers_are_compared(old, new, agrees):
+    if b"LCSC" not in old:
+        old, new = (text.replace(b"Footprint\n", b"Footprint,LCSC\n").replace(b"0402\n", b"0402,\n") for text in (old, new))
+    tables = [order_tables.read(text, placement=False) for text in (old, new)]
+    assert (order_tables.differences(*tables, None) == []) is agrees
+
+
 # --------------------------------------------------------------------------- 3: bulk capacitors
 
 
-def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True) -> dict:
+def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True, away: float = 40.0, **check) -> dict:
     """The rung-1 board with C1 carrying ``value``, 40 mm off, and (with ``inductor``) an inductor pad on its net beside it."""
     root = write_layer.load(decoupling.BOARD)
     c1 = decoupling._fp(root, "C1")
@@ -140,7 +178,7 @@ def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True) -> dict:
         if node.name == "property" and node.values and node.values[0] == "Value":
             write_layer.set_string(node, 1, value)
     at = c1.find("at")
-    x = float(at.values[0]) + 40.0
+    x = float(at.values[0]) + away
     write_layer.set_number(at, 0, x)
     if inductor:
         part = write_layer.parse_string(c1.to_string())
@@ -151,7 +189,7 @@ def _bulk_board(tmp_path: Path, value: str, *, inductor: bool = True) -> dict:
         root.append(part)
     out = tmp_path / "bulk.kicad_pcb"
     write_layer.save(root, out)
-    return dc.check_decoupling_placement(out, detail=True)
+    return dc.check_decoupling_placement(out, detail=True, **check)
 
 
 def test_a_bulk_capacitor_beside_its_inductor_is_counted_and_named_but_not_flagged(tmp_path):
@@ -165,9 +203,26 @@ def test_a_bulk_capacitor_beside_its_inductor_is_counted_and_named_but_not_flagg
     assert any("1 of 2 capacitor supply pad(s) too far" in r for r in item["reasons"])
 
 
-@pytest.mark.parametrize(("value", "inductor"), [("100n", True), ("10uF", True), ("330uF", False), ("bulk", True)])
+@pytest.mark.parametrize(("value", "inductor"), [("100n", True), ("33uF", True), ("330uF", False), ("bulk", True)])
 def test_a_far_capacitor_stays_flagged_without_all_the_proof(tmp_path, value, inductor):
     assert decoupling.row(_bulk_board(tmp_path, value, inductor=inductor), "C1")["status"] == "too_far"
+
+
+def test_a_bulk_capacitor_within_10_mm_of_the_ic_and_one_the_caller_names_are_judged(tmp_path):
+    near = decoupling.row(_bulk_board(tmp_path, "330uF", away=-4.0), "C1")
+    assert near["status"] == "too_far" and 1.5 < near["nearest"]["gap_mm"] <= dc.BULK_MIN_IC_GAP_MM
+    assert decoupling.row(_bulk_board(tmp_path, "330uF", bulk_rule=False), "C1")["status"] == "too_far"
+
+
+def test_beside_a_bulk_capacitor_the_other_gaps_are_still_named(monkeypatch):
+    skipped = [{"reference": "C1", "reason": dc.BULK, "value": "330uF", "gap_mm": 40.0, "ic": "U1", "nearer": "L1", "nearer_gap_mm": 2.0}]
+    result = {"status": "nothing_checked", "threshold_mm": 1.5, "skipped": skipped, "capacitors": {"total": 0, "worst": []},
+              "summary": {"coverage_gaps": ["nothing_checked", "unrecognised_voltage_nets", "bulk_capacitors_not_judged"]},
+              "classification": {"excluded_by_reference_rule_on_supply_nets": [], "unclassified_shared_nets": [],
+                                 "unrecognised_voltage_nets": ["3V3_SW"], "capacitors": ["C1"]}}
+    monkeypatch.setattr(dc, "check_decoupling_placement", lambda *_a, **_k: result)
+    said = " ".join(poc._decoupling(Path("x"), None, None)["reasons"])
+    assert "C1 (330uF" in said and "3V3_SW" in said and "not every part on a supply net was judged" in said
 
 
 # --------------------------------------------------------------------------- 4: slots

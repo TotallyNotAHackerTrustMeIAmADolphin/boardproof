@@ -184,7 +184,8 @@ def _milled_along(low: float, high: float, rules: Any) -> bool:
     """Whether the fab's published slot figures cover a plated slot of ``low`` x ``high`` mm that is longer than the largest
     drill: made along its length with a drill of its width, so only the width is held to the drill range. It needs the
     published least width and the published length of at least twice the width; without figures nothing is covered."""
-    width = jlcpcb.PLATED_SLOT_MIN_WIDTH_MM.get(rules.config_id)
+    ours = jlcpcb.JLCPCB_PROFILE.configs.get(rules.config_id) is rules  # another fab may use the same config_id
+    width = jlcpcb.PLATED_SLOT_MIN_WIDTH_MM.get(rules.config_id) if ours else None
     return width is not None and low >= width - _EPS and high >= jlcpcb.PLATED_SLOT_MIN_LENGTH_PER_WIDTH * low - _EPS
 
 

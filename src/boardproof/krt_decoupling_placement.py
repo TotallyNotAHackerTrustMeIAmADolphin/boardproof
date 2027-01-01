@@ -89,7 +89,8 @@ def _error(code: str, reason: str, **extra: Any) -> dict:
 
 def _grade(pcb: Path, capacitors: list[str] | None, power_nets: list[str] | None, root: Any = None) -> dict:
     return decoupling_check.check_decoupling_placement(
-        pcb, power_nets=power_nets, capacitors=capacitors, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=root
+        pcb, power_nets=power_nets, capacitors=capacitors, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=root,
+        bulk_rule=capacitors is None,  # a capacitor the caller names is to be placed, so it is judged (issue 914)
     )
 
 

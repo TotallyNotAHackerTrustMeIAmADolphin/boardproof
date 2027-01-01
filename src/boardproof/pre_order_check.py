@@ -529,7 +529,10 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
         shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
         if said := _bulk_said(result, named):
-            return _judged([*said, ("warnings", Said("no other capacitor was measured against an IC supply pin", kind=owner_report.NOT_KNOWN))], **shown)
+            gaps = _gaps(summary["coverage_gaps"])
+            if unrecognised := shown["unrecognised_voltage_nets"]:
+                gaps += f" ({', '.join(unrecognised)})"
+            return _judged([*said, ("warnings", Said(f"not every part on a supply net was judged: {gaps}", kind=owner_report.NOT_KNOWN))], **shown)
         if declared and not result["skipped"] and not shown["unrecognised_voltage_nets"]:
             doubts = []  # what a declaration cannot settle by measuring: it then stays a warning (issue 842)
             if unclassed := shown["unclassified_shared_nets"]:

@@ -264,9 +264,11 @@ def check_decoupling_placement(
     detail: bool = False,
     board_root: Any = None,
     every: dict | None = None,
+    bulk_rule: bool = True,
 ) -> dict:
     """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read. ``every``, when given,
-    also gets the report with ``detail=True`` and every row, from the same run (issue 792)."""
+    also gets the report with ``detail=True`` and every row, from the same run (issue 792). ``bulk_rule`` False: for a caller
+    that was told which capacitors to judge; none is then taken as a bulk capacitor of another part."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -469,7 +471,7 @@ def check_decoupling_placement(
             elif status != "ok" and unmeasured:  # the pin that is not measured can be the near one
                 status, reasons = "incomplete", [*reasons, "pad_copper_not_measured"]
             bulk = None
-            if status in ("too_far", "different_side") and not unmeasured:
+            if bulk_rule and status in ("too_far", "different_side") and not unmeasured:
                 bulk = bulk_of(ref, net, cbox, min(p["gap_mm"] for p in pairs))
             if bulk:  # not judged, so not a row: named among the skipped, and coverage says so
                 skipped.append({"reference": ref, "reason": BULK, "net": net, "supply_pad": cpad.number, **bulk,
