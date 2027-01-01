@@ -186,6 +186,7 @@ SAVES = {
     ("net_groups.py", "groups_of"): "thrown away",
     ("net_propagation.py", "check_written"): "thrown away: compared",
     ("net_propagation.py", "source_differences"): "thrown away: compared",
+    ("net_propagation.py", "drc_with_comparison"): "thrown away: compared; the DRC report of that run is the answer",
     ("copper_width.py", "_refill_board"): "thrown away",
     ("mask_opening_distance.py", "_refilled"): "thrown away",
     ("schematic_import.py", "_refill_board"): "thrown away",

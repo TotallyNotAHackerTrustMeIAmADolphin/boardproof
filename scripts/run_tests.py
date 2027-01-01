@@ -102,6 +102,9 @@ GUARDS = (  # CLAUDE.md P6; single source of truth used by `run_tests.py --guard
     "tests/test_lost_work.py::test_only_the_shared_put_back_restores",
     "tests/test_checkpoint.py::test_no_tool_builds_its_default_folder_itself",
     "tests/test_drc_checks_off.py::test_a_module_that_compares_two_drc_runs_declares_its_checks",
+    # Issue 936: a new saving place or read-only tool without its entry landed unseen (run 46 was red on both).
+    "tests/test_kept_nets.py::test_every_place_that_lets_kicad_save_a_board_is_listed",
+    "tests/test_read_only_answers.py",
 )
 ALWAYS = "tests/test_gate_publishable.py::test_the_real_tracked_files_are_publishable"
 OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
