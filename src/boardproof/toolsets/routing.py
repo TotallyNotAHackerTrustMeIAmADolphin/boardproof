@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1097,6 +1097,7 @@ def import_ses_with_kicad(snapshot: dict, ses_path: str | Path, work_dir: str | 
         "via_specs": delta["via_specs"],
         "expected_copper": sorted(key for key in raw["added"].elements() if key[0] != "arc"),
         "removed_copper": sum(raw["removed"].values()),
+        "lost_copper": lost_copper(base, routed),
         "routed_pcb": str(routed),
         "source_sha256": snapshot["source_sha256"],
         "import": summary,
@@ -1140,6 +1141,23 @@ def raw_copper_delta(original: Any, routed: Any) -> dict:
     """``{"added", "removed"}``: copper in ``routed`` that ``original`` lacks, and back."""
     before, after = raw_copper(original), raw_copper(routed)
     return {"added": after - before, "removed": before - after}
+
+
+def lost_copper(original_pcb: str | Path, routed_pcb: str | Path) -> list[dict]:
+    """The tracks, arcs and vias of ``original_pcb`` that ``routed_pcb`` no longer holds as they were (removed or
+    changed; lock token and uuid apart), each as ``track_lock.describe`` names it, board-local, with ``locked``."""
+    original, routed = write_layer.load(original_pcb), write_layer.load(routed_pcb)
+    nets, left = raw_geometry.net_table(original), raw_copper(routed)
+    locked = {id(node) for node in track_lock.locked_items(original)}
+    origin = _track_edit.frame(Path(original_pcb)).get("origin_mm") or (0.0, 0.0)  # page frame where unknown
+    lost = []
+    for node in sorted(track_lock.items(original), key=lambda n: id(n) not in locked):  # locked ones match first
+        key = _copper_key(node, nets)
+        if left[key] > 0:
+            left[key] -= 1
+        else:
+            lost.append({**track_lock.describe(node, nets, origin), "locked": id(node) in locked})
+    return lost
 
 
 _FREEROUTING_SCORE_RE = re.compile(r"score(?:\s+of|:)\s+([\d.]+)\s*\((\d+)\s+unrouted and (\d+)\s+violations?\)")
@@ -1711,9 +1729,11 @@ ZONE_FILL_NOTE = (
 def _refilled_report(pcb_path: str | Path) -> dict:
     """One kicad-cli DRC of ``pcb_path`` with the zones refilled in memory, never saved (issue 917: against the
     stored fills new copper counts as errors that a refill removes). Call it on a scratch copy. Raises when KiCad
-    did not run or the report lacks a list, so that an unread board never counts as clean."""
+    did not run or the report lacks a list, so that an unread board never counts as clean. ``net_comparison``
+    (``net_propagation.board_check``) comes from the same run (issue 927)."""
     kicad_cli.ensure_kicad_cli_on_path()
-    report = kicad_cli.run_drc(pcb_path, refill_zones=True)
+    report, comparison = net_propagation.drc_with_comparison(pcb_path)
+    report["net_comparison"] = comparison
     for key in ("violations", "unconnected_items"):
         if not isinstance(report.get(key), list):
             raise kicad_cli.KicadCliError(f"the DRC report holds no list of {key}")
@@ -1728,6 +1748,7 @@ def _drc_counts(report: dict) -> dict:
     violations = report["violations"]
     cut = sorted(drc_limits.truncated_codes(report))
     return {
+        **net_propagation.warning_fields(report["net_comparison"], "0 errors"),
         "violation_count": len(violations),
         "error_count": sum(1 for v in violations if verify_board._severity_class(v) == "error"),
         "unconnected_count": len(report["unconnected_items"]),
@@ -1740,7 +1761,41 @@ def _drc_counts(report: dict) -> dict:
 def _drc_summary(pcb_path: str | Path) -> dict:
     """The counts of a trial board (a scratch copy), with its violations."""
     report = _refilled_report(pcb_path)
-    return {"violations": report["violations"], **_drc_counts(report)}
+    return {"violations": report["violations"], **_drc_counts(report), **_open_nets(pcb_path, report)}
+
+
+def _open_nets(pcb_path: str | Path, report: dict) -> dict:
+    """The nets of the report's unconnected entries (``report_nets.BoardNets``). ``open_nets_complete`` is true only
+    when ``open_nets`` is proven to name them all: KiCad did not cut its list and every entry's net can be told."""
+    entries = report["unconnected_items"]
+    try:
+        board = report_nets.BoardNets.of_board(write_layer.load(pcb_path))
+        nets = [board.of_entry(entry) for entry in entries]
+    except Exception:  # noqa: BLE001 - no net is guessed: every entry counts as unknown
+        nets = [None] * len(entries)
+    unknown = nets.count(None)
+    complete = len(entries) < drc_limits.list_limit("unconnected_items") and not unknown
+    return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": unknown, "open_nets_complete": complete}
+
+
+def _open_note(path: Path, summary: dict | None) -> str:
+    """The sentence about connections the best attempt leaves open; "" when it leaves none."""
+    count = (summary or {}).get("unconnected_count")
+    if not count:
+        return ""
+    names = list(summary.get("open_nets") or [])
+    if unknown := summary.get("open_links_net_unknown"):
+        names.append(f"{unknown} link(s) whose net cannot be told")
+    names = " and ".join((", ".join(names[:-1]), names[-1])) if len(names) > 1 else "".join(names)
+    cut = count >= drc_limits.list_limit("unconnected_items")
+    note = f"{'at least ' if cut else ''}{count} connection(s) stay open with this route: "
+    if not summary.get("open_nets_complete"):
+        note += "at least these (KiCad's list is cut off, or not every link's net is named): "
+    note += f"{names}. "
+    if track_lock.items(write_layer.load(path)):
+        note += ("Tracks and vias already on the board are not moved (KiCadRoutingTools gets them locked, Freerouting "
+                 "fixed), so existing copper may be what blocks them. ")
+    return note
 
 
 def _drc_before_route(board: Path, scratch: Path) -> dict:
@@ -1807,7 +1862,8 @@ def _round_new_copper_to_nm(board: Any, before: set[int]) -> None:
                     write_layer.set_number(child, i, round(float(str(atom.value)), 6))
 
 
-def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict], *, keep_every: bool = False) -> dict:
+def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict], *, keep_every: bool = False,
+                          locked: bool = False) -> dict:
     """The one apply path both backends and confirm_route share. Via specs
     carry `size_mm`/`drill_mm`/`layers` from the routed copy (`route_delta`, for KRT and,
     since build ticket 46, for Freerouting), so the via the router sized is what lands; a
@@ -1838,6 +1894,10 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
         else:
             written_vias.append(spec)
     _round_new_copper_to_nm(board, before)
+    if locked:
+        for node in track_lock.items(board._sexp):
+            if id(node) not in before:
+                track_lock.set_lock(node, True)
     return {"duplicates_skipped": skipped, "written_via_specs": written_vias}
 
 
@@ -1860,6 +1920,7 @@ def _apply_specs(
     via_specs: list[dict],
     *,
     expected_copper: list | None = None,
+    locked: bool = False,
 ) -> dict:
     """Add the specs to the board through the write layer, verified before it replaces
     (docs/ARCHITECTURE.md decision 4). The check runs on the temporary sibling, from a fresh
@@ -1883,7 +1944,8 @@ def _apply_specs(
     source = write_layer.load(board_path)
     board = write_layer.load_pcb(board_path)
     before = {id(c) for c in board._sexp.children}
-    applied = _apply_specs_to_board(board, trace_specs, via_specs, keep_every=expected_copper is not None)
+    applied = _apply_specs_to_board(board, trace_specs, via_specs, keep_every=expected_copper is not None,
+                                    locked=locked)
     written = [c for c in board._sexp.children if id(c) not in before]
     skipped = applied["duplicates_skipped"]
     check: dict = {"duplicates_skipped": skipped}
@@ -1903,6 +1965,10 @@ def _apply_specs(
         if (len(new_segments), len(new_vias)) != (want_segments, want_vias):
             problems.append(f"{len(new_segments)} segments and {len(new_vias)} vias written, "
                             f"{want_segments} and {want_vias} intended")
+        reread = [n for n in track_lock.items(reloaded) if raw_geometry.direct_uuid(n)
+                  in {raw_geometry.direct_uuid(w) for w in new_segments + new_vias}]
+        if locked and not all(placement_anchor.is_locked(n) for n in reread):
+            problems.append("new copper was not written locked")
         for spec, node in zip(applied["written_via_specs"], new_vias, strict=False):
             for tag, key in (("size", "size_mm"), ("drill", "drill_mm")):
                 if spec.get(key) is not None and _number(node, tag) != round(float(spec[key]), 6):
@@ -2407,6 +2473,8 @@ def _router_flags(record: dict) -> list[str]:
         flags.append(status)
     if not (record.get("version_check") or {}).get("matches", True):
         flags.append("router_version_mismatch")
+    if record.get("existing_copper_lost"):
+        flags.append("existing_copper_removed")
     return flags
 
 
@@ -2552,6 +2620,7 @@ def _propose_with_kicad_routing_tools(
                 drc_summary = _drc_summary(trial_pcb)
                 trial_status = write_layer.load_pcb(trial_pcb).routing_status()
                 narrower = krt_backend.narrower_than_required(path, trial_pcb)
+                lost = lost_copper(path, routed_pcb)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
                 attempts.append({**base_record, "error": f"could not diff/apply/verify trial route: {exc}",
                                  "router_log": run["log"]})
@@ -2577,6 +2646,7 @@ def _propose_with_kicad_routing_tools(
                 or bool(run.get("project_file_written_by_router")),
                 "delta": {k: delta[k] for k in ("removed_segment_count", "removed_via_count")},
                 "narrower_than_required": narrower,
+                "existing_copper_lost": lost,
                 "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                 "diagnosis": diagnosis,
                 "score": {"shorts": score[0], "unconnected": score[1], "violations": score[2]},
@@ -2608,7 +2678,7 @@ def _propose_with_kicad_routing_tools(
             rank = _attempt_rank(score, record["router_flags"])
             if best is None or rank < best["_rank"]:
                 best = {"_score": score, "_rank": rank, "trace_specs": trace_specs, "via_specs": via_specs,
-                        "attempt": attempt_index}
+                        "lost_copper": lost, "attempt": attempt_index}
                 steering = record
 
             if score[0] == 0 and score[1] == 0 and score[2] == 0 and not record["router_flags"]:
@@ -2619,7 +2689,8 @@ def _propose_with_kicad_routing_tools(
                            router_availability=availability)
 
     best_flags = attempts[best["attempt"] - 1].get("router_flags") or []
-    token = _register_proposal(path, best["trace_specs"], best["via_specs"], router_flags=best_flags, bound=bound)
+    token = _register_proposal(path, best["trace_specs"], best["via_specs"], router_flags=best_flags, bound=bound,
+                               lost=best["lost_copper"])
     best_record = attempts[best["attempt"] - 1]
     clearance_policy["net_clearances_passed"] = best_record["parameters"]["net_clearances_passed"]
     result = {
@@ -2659,6 +2730,7 @@ def _propose_with_kicad_routing_tools(
             "counts here are single runs, not the gate)." + BASELINE_NOTE
         ),
     }
+    result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
     if best_flags:
         result["warning"] = (
             f"This proposal carries router flags {best_flags}: confirm_route will REFUSE unless called with "
@@ -2749,6 +2821,7 @@ def _register_proposal(
     *,
     expected_copper: list | None = None,
     bound: dict[str, str],
+    lost: list[dict] | None = None,
 ) -> str:
     """Park a proposal behind a fresh revision token (shared by every backend).
     `router_flags` makes confirm_route refuse without an explicit acknowledgement;
@@ -2758,7 +2831,8 @@ def _register_proposal(
     _evict_stale_pending_routes()
     token = checkpoint.register_token(uuid.uuid4().hex, "route", time.time, _PENDING_ROUTE_TTL_SECONDS)
     proposal = {"pcb_path": str(path), "trace_specs": trace_specs, "via_specs": via_specs,
-                "router_flags": list(router_flags or []), "expected_copper": expected_copper, "bound": bound}
+                "router_flags": list(router_flags or []), "expected_copper": expected_copper, "bound": bound,
+                "lost_locked": [row for row in lost or [] if row["locked"]]}
     _PENDING_ROUTES[token] = (proposal, time.time() + _PENDING_ROUTE_TTL_SECONDS)
     return token
 
@@ -2890,7 +2964,8 @@ def _trace_report(board: Any, before: set[int], specs: list[dict], skipped: list
 def build(mcp: MCPServer) -> list[str]:
     """Register the routing toolset. See toolsets/registry.py for the contract."""
 
-    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False) -> dict:
+    def add_traces(pcb_path: str, specs: list[dict], check_copper: bool = True, detail: bool = False,
+                   locked: bool = False) -> dict:
         """Add multiple traces to a PCB in one call -- batch tool, never
         loop this one segment at a time.
 
@@ -2909,6 +2984,9 @@ def build(mcp: MCPServer) -> list[str]:
         taken, by how many specs and which), without_net (tracks written without a net) and
         duplicates_skipped (specs that are already on the board, not written again); look names the
         tool that draws the tracks.
+
+        locked=true writes the new tracks locked (the routers never move a locked track; lock_copper
+        changes it later). A spec skipped as a duplicate is not locked: the result is then incomplete.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2944,6 +3022,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _invalid_traces(reason)
         if not isinstance(check_copper, bool):
             return _invalid_traces(f"check_copper must be true or false, got {check_copper!r}")
+        if not isinstance(locked, bool):
+            return _invalid_traces(f"locked must be true or false, got {locked!r}")
         unchanged = copy.copy(board._sexp)  # the board before the new tracks: they are appended, the rest is shared
         unchanged.children = list(board._sexp.children)
         added = 0
@@ -2972,11 +3052,24 @@ def build(mcp: MCPServer) -> list[str]:
         copper: dict = {}
         if added:
             _round_new_copper_to_nm(board, before)
+            if locked:
+                for node in track_lock.items(board._sexp):
+                    if id(node) not in before:
+                        track_lock.set_lock(node, True)
+            def verify_locked(temp: Path) -> None:
+                wanted = {raw_geometry.direct_uuid(n) for n in track_lock.items(board._sexp) if id(n) not in before}
+                back = [n for n in track_lock.items(write_layer.load(temp)) if raw_geometry.direct_uuid(n) in wanted]
+                if len(back) != len(wanted) or not all(placement_anchor.is_locked(n) for n in back):
+                    raise write_layer.WriteLayerError(
+                        WRITE_NOT_VERIFIED, "the new tracks were not written locked", file=str(path))
+
             try:
-                write_layer.save_pcb(board, path)
+                write_layer.save_pcb(board, path, verify=verify_locked if locked else None)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
-                if (locked := write_layer.as_lock_refusal(exc)) is not None:
-                    return locked
+                if (refusal := write_layer.as_lock_refusal(exc)) is not None:
+                    return refusal
+                if isinstance(exc, write_layer.WriteLayerError) and exc.code == WRITE_NOT_VERIFIED:
+                    return {"status": "error", "ok": False, "code": exc.code, "reason": str(exc)}
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
             try:
                 after = write_layer.load(path)
@@ -2992,8 +3085,36 @@ def build(mcp: MCPServer) -> list[str]:
                                                 look=_track_edit.LOOK_NOTE)}
 
         status = decoupling_copper.INCOMPLETE if copper and decoupling_copper.damaged(copper) else "complete"
+        if locked and skipped:
+            status = decoupling_copper.INCOMPLETE
+            report["reason"] = (f"{len(skipped)} spec(s) are already on the board and were not written, so not locked: "
+                                "lock them with lock_copper")
         return {**copper, "status": status, "added": added, "errors": errors, **report, **frame,
                 **({"look": _track_edit.LOOK_NOTE} if added else {})}
+
+    def lock_copper(pcb_path: str, locked: bool = True, nets: list[str] | None = None,
+                    uuids: list[str] | None = None, areas: list[dict] | None = None, detail: bool = False) -> dict:
+        """Lock (locked=true, the default) or unlock (locked=false) tracks, arcs and vias that are on the
+        board, many in one call. An item is taken when its net is in `nets`, or its uuid is in `uuids`,
+        or it lies in one of `areas` ({"x_min", "y_min", "x_max", "y_max"}, board-local mm as add_traces
+        takes them; all layers; a track needs both ends inside, an arc also its middle, a via its centre).
+        A locked item carries (locked yes), as KiCad's editor writes it; the routers never move it and
+        confirm_route refuses a result that changes it. Nothing else on the board changes.
+
+        The answer names the changed items (uuid, kind, net, points; at most 50 without detail=true),
+        counts the unchanged ones and lists in not_found every net without copper, unknown uuid and empty
+        area (by index). With anything in not_found the status is incomplete; what was found is still
+        written. Unlocking an item of a locked group leaves it locked by the group: it is listed in
+        still_locked_by_group and the status is incomplete. Footprints: lock_footprints.
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        """
+        def origin_of(path: Path) -> tuple[Any, str | None]:
+            found = _track_edit.frame(path)
+            return found.get("origin_mm"), found.get("origin_problem")
+
+        return track_lock.lock_copper(pcb_path, locked, nets, uuids, areas, detail, origin_of)
 
     def propose_route_with_freerouting(pcb_path: str, max_passes: int = 10, timeout_seconds: int = 300,
                                        java_path: str | None = None) -> dict:
@@ -3067,7 +3188,7 @@ def build(mcp: MCPServer) -> list[str]:
         unrouted_before = len(board.get_ratsnest())
         flags = _freerouting_flags(attempt)
         token = _register_proposal(path, attempt["trace_specs"], attempt["via_specs"], flags,
-                                   expected_copper=attempt["expected_copper"], bound=bound)
+                                   expected_copper=attempt["expected_copper"], bound=bound, lost=attempt["lost_copper"])
 
         return {
             "status": "pending_confirmation",
@@ -3080,6 +3201,7 @@ def build(mcp: MCPServer) -> list[str]:
             "pair_rules_note": pair_rules_note(export.get("pair_rules")),
             "ses_import": attempt["import"],
             "router_flags": flags,
+            "existing_copper_lost": attempt["lost_copper"],
             "requires_acknowledgement": bool(flags),
             "freerouting_log": attempt["freerouting_log"],
             "warning": (
@@ -3361,6 +3483,7 @@ def build(mcp: MCPServer) -> list[str]:
                     "dsn_exporter": export["exporter"],
                     "ses_import": attempt["import"],
                     "router_flags": flags,
+                    "existing_copper_lost": attempt["lost_copper"],
                     "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                     "diagnosis": diagnosis,
                     "freerouting_log": attempt["freerouting_log"],
@@ -3373,6 +3496,7 @@ def build(mcp: MCPServer) -> list[str]:
                 if best is None or score < best["_score"]:
                     best = {"_score": score, "trace_specs": attempt["trace_specs"], "via_specs": attempt["via_specs"],
                             "expected_copper": attempt["expected_copper"], "router_flags": flags,
+                            "lost_copper": attempt["lost_copper"],
                             "attempt": attempt_index}
 
                 if score[0] == 0 and score[1] == 0:
@@ -3382,7 +3506,7 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete("no attempt produced a usable route", attempts=attempts)
 
         token = _register_proposal(path, best["trace_specs"], best["via_specs"], best["router_flags"],
-                                   expected_copper=best["expected_copper"], bound=bound)
+                                   expected_copper=best["expected_copper"], bound=bound, lost=best["lost_copper"])
 
         best_record = attempts[best["attempt"] - 1]
         result = {
@@ -3411,11 +3535,13 @@ def build(mcp: MCPServer) -> list[str]:
                 "counts here are single runs, not the gate)." + BASELINE_NOTE
             ),
         }
+        result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
         if zone_obstacle_warning:
             result["zone_obstacle_warning"] = zone_obstacle_warning
         return result
 
-    def confirm_route(pcb_path: str, revision_token: str, acknowledge_router_flags: bool = False) -> dict:
+    def confirm_route(pcb_path: str, revision_token: str, acknowledge_router_flags: bool = False,
+                      locked: bool = False) -> dict:
         """Apply a previously-proposed autoroute result. Consumes the
         token -- a second confirm with the same token fails rather than
         re-applying.
@@ -3437,6 +3563,11 @@ def build(mcp: MCPServer) -> list[str]:
         the routed copy). Set True only after the human has read the
         proposal's `router_flags` and their evidence and accepted them; never
         set it to get past a refusal on your own.
+
+        locked=true writes the new tracks and vias locked.
+
+        A proposal whose routed copy removed or changed a locked track, arc or via is refused with
+        `code: locked_copper_changed`, naming each; no acknowledgement lifts it.
 
         A write that is not the routed copy's copper is refused with
         `code: write_not_verified`; the board is unchanged and the token stays
@@ -3464,6 +3595,15 @@ def build(mcp: MCPServer) -> list[str]:
             _PENDING_ROUTES[revision_token] = entry  # usable again only when the files are what the propose read
             return stale
 
+        if not isinstance(locked, bool):
+            _PENDING_ROUTES[revision_token] = entry
+            return {"status": "error", "code": "invalid_argument", "reason": f"locked must be true or false, got {locked!r}"}
+        if lost_locked := proposal.get("lost_locked"):
+            names = ", ".join(f"{row['kind']} {row['uuid']} of net {row['net'] or '(none)'}" for row in lost_locked[:10])
+            return {"status": "refused", "ok": False, "code": "locked_copper_changed",
+                    "reason": f"the router's result removes or changes {len(lost_locked)} locked item(s): {names}; "
+                              "nothing was written: route again",
+                    "locked_copper": lost_locked}
         router_flags = list(proposal.get("router_flags") or [])
         if router_flags and not acknowledge_router_flags:
             _PENDING_ROUTES[revision_token] = entry  # refusal is not a decision: the token stays valid
@@ -3494,7 +3634,8 @@ def build(mcp: MCPServer) -> list[str]:
             before = exc
         try:
             write_check = _apply_specs(pcb_path, proposal["trace_specs"], proposal["via_specs"],
-                                       expected_copper=proposal.get("expected_copper"))
+                                       expected_copper=proposal.get("expected_copper"),
+                                       **({"locked": True} if locked else {}))
         except write_layer.WriteLayerError as exc:
             _PENDING_ROUTES[revision_token] = entry  # nothing was written: the token stays valid
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
@@ -3520,6 +3661,11 @@ def build(mcp: MCPServer) -> list[str]:
                       if counts.get("status") == "incomplete"]
         if unmeasured:
             confirmed.update(status="incomplete", reason="the route was applied, but not measured: " + "; ".join(unmeasured))
+        elif "net_warning" in drc_after:
+            confirmed.update(status="incomplete", reason=f"the route was applied, but drc_after: {drc_after['net_warning']}")
+        if locked and any(write_check["duplicates_skipped"].values()):
+            reason = "some of the route is already on the board, was not written and so is not locked: lock it with lock_copper"
+            confirmed.update(status="incomplete", reason="; ".join(filter(None, (confirmed.get("reason"), reason))))
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
         return net_propagation.with_net_check(confirmed, before, pcb_path)
@@ -3579,9 +3725,21 @@ def build(mcp: MCPServer) -> list[str]:
             "Keep check_copper on: KiCad gives a track that touches only another net's copper that net, so its DRC can show no short there. "
             "check_copper=false skips this measurement (status incomplete: nothing was checked). "
             "Only a verify_board PASS may be reported as routed or done. "
+            "locked=true writes them locked. "
             + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        lock_copper,
+        description=(
+            "Lock or unlock tracks, arcs and vias that are on the board, many in one call, chosen by nets, uuids "
+            "or areas (board-local mm, as add_traces takes them). The routers do not move a locked item, and "
+            "confirm_route refuses a result that changes one: lay critical nets, lock them, then route. The answer "
+            "names what changed and what was not found (status incomplete then). Footprints: lock_footprints. "
+            + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_route_with_freerouting,
@@ -3604,7 +3762,8 @@ def build(mcp: MCPServer) -> list[str]:
             "zones refilled, give drc_before (the board's own findings) and drc_after: violation_count, "
             "error_count, unconnected_count, short_count; at_least names lists KiCad cut off. No refill is "
             "written (zone_fill_note: run propose_zone_refill). If a run fails the status is incomplete and "
-            "the route stays applied. "
+            "the route stays applied. " + net_propagation.FIGURES_SENTENCE + " With a net_warning in drc_after the "
+            "status is incomplete. "
             "These runs are not the acceptance gate: run verify_board on the board, and only its "
             "PASS may be reported as routed or done. A proposal flagged requires_acknowledgement is "
             "refused (token stays valid) unless acknowledge_router_flags=True. Flags: KRT "
@@ -3612,7 +3771,9 @@ def build(mcp: MCPServer) -> list[str]:
             "ses_import_incomplete (KiCad's import skipped items, put copper on no net, ignored polygon "
             "wires, added more copper than the session holds, or a count was unreadable), "
             "arcs_not_applied (the router's arcs are not applied; those connections stay open), "
-            "existing_copper_removed. "
+            "existing_copper_removed. Either backend flags existing_copper_removed when the router's result removed or "
+            "changed copper that was on the board; a locked item so changed is refused (locked_copper_changed). "
+            "locked=true writes the new copper locked. "
             + checkpoint.BINDING_SENTENCE + " " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -3628,6 +3789,7 @@ def build(mcp: MCPServer) -> list[str]:
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. Every count is from "
             "a DRC with the zones refilled on a scratch copy; drc_before holds the board's own findings before "
             "the route, and at_least marks counts at KiCad's list limit. If drc_before cannot be measured, the call is incomplete with no token. "
+            + net_propagation.FIGURES_SENTENCE + " "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
@@ -3720,14 +3882,16 @@ def build(mcp: MCPServer) -> list[str]:
     )
     def propose_pad_stitching_vias(
         pcb_path: str, nets: list[str] | None = None, pads: list[str] | None = None, exclude_pads: list[str] | None = None,
-        max_path_mm: float = _pad_stitching.DEFAULT_MAX_PATH_MM, output_dir: str | None = None,
+        max_path_mm: float = _pad_stitching.DEFAULT_MAX_PATH_MM, output_dir: str | None = None, locked: bool = False,
     ) -> dict:
         """Dry run: a stitching via for each ground SMD pad with no layer change near it."""
-        return _pad_stitching.propose_pad_stitching_vias(pcb_path, nets, pads, exclude_pads, max_path_mm, output_dir)
+        return _pad_stitching.propose_pad_stitching_vias(pcb_path, nets, pads, exclude_pads, max_path_mm, output_dir,
+                                                         locked=locked)
 
-    def propose_via_grid(pcb_path: str, grids: list[dict], detail: bool = False, output_dir: str | None = None) -> dict:
+    def propose_via_grid(pcb_path: str, grids: list[dict], detail: bool = False, output_dir: str | None = None,
+                         locked: bool = False) -> dict:
         """Dry run: a grid of stitching vias inside each zone or outline."""
-        return _via_grid.propose_via_grid(pcb_path, grids, detail, output_dir)
+        return _via_grid.propose_via_grid(pcb_path, grids, detail, output_dir, locked=locked)
 
     def confirm_pad_stitching_vias(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_pad_stitching_vias or propose_via_grid proposal onto a new board revision."""
@@ -3738,7 +3902,7 @@ def build(mcp: MCPServer) -> list[str]:
         propose_pad_stitching_vias,
         description=(
             "Dry run of one stitching via beside each ground SMD pad that has no layer change near it (propose_stitching_vias takes "
-            "cut-off pour areas, not pads); the board is not written and a revision_token is returned. One call covers the board: every SMD "
+            "cut-off pour areas, not pads); the board is not written and a revision_token is returned. locked=true has the confirm write the vias locked. One call covers the board: every SMD "
             "pad on nets (default: every net whose name reads as ground), narrowed by pads and exclude_pads (\"U1\" or \"U1.7\"). On a "
             "scratch copy refilled by kicad-cli it measures, on a 0.1 mm grid, the shortest way from the pad's edge through the copper of "
             "its net on its own layer to a via or plated pad of the net that meets a track or fill of the net on another layer. Within "
@@ -3758,7 +3922,7 @@ def build(mcp: MCPServer) -> list[str]:
         propose_via_grid,
         description=(
             "Dry run of grids of stitching vias, each inside a copper zone or an outline (one via per pad: propose_pad_stitching_vias; one per "
-            "cut-off pour area: propose_stitching_vias); the board is not written and a revision_token for confirm_pad_stitching_vias is returned. "
+            "cut-off pour area: propose_stitching_vias); the board is not written and a revision_token for confirm_pad_stitching_vias is returned. locked=true has it write them locked. "
             + _via_grid.GRID_SENTENCE + " Each via keeps the board's own rules (clearance, hole, hole-to-hole, board edge, rule areas) to every other item, vias "
             "of its own net included. A custom rule for the distance of holes or to the board edge counts there whatever its condition. It can pierce fill of another net; the refill makes room there, and the confirm refuses if that opens a net. "
             "Refused by name, because the confirm would refuse every via: a size or drill the board's minimums or a custom rule do not allow (a rule with a condition this tool does not read is named in not_measured instead, unless the via breaks every limit that could count), a pitch that brings "
@@ -3794,9 +3958,9 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: the member and joined track ends each bundle would shift onto its pitch."""
         return _bundle_pitch.propose_bundle_pitch(pcb_path, bundles, output_dir)
 
-    def propose_via_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None) -> dict:
+    def propose_via_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None, locked: bool = False) -> dict:
         """Dry run: the vias the edits would add, remove and move, and what that cuts off."""
-        return _via_edit.propose_via_edits(pcb_path, edits, output_dir)
+        return _via_edit.propose_via_edits(pcb_path, edits, output_dir, locked=locked)
 
     def propose_track_width_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None) -> dict:
         """Dry run: the widths the edits would set, proven by KiCad's DRC after a refill on scratch copies."""
@@ -3865,7 +4029,7 @@ def build(mcp: MCPServer) -> list[str]:
         propose_via_edits,
         description=(
             "Dry run of adding, removing and moving single named vias in one call; writes nothing to the board and returns "
-            "a revision_token for confirm_track_edit. Each edit is one of {action: \"add\", at, net, size_mm, drill_mm, "
+            "a revision_token for confirm_track_edit. locked=true has the added vias written locked. Each edit is one of {action: \"add\", at, net, size_mm, drill_mm, "
             "layers?}, {action: \"remove\", uuid} and {action: \"move\", uuid, to}; remove and move also take at with net "
             "(the via's exact point) instead of uuid. at and to are [x, y]. layers is [first, last] copper layer, default "
             "a through via; a pair that ends on one outer layer makes a blind via, on none a buried one. The whole call "
@@ -4302,6 +4466,7 @@ def build(mcp: MCPServer) -> list[str]:
         via_cost: float = _guided_route.DEFAULT_VIA_COST,
         max_nodes: int = _guided_route.DEFAULT_MAX_NODES,
         output_dir: str | None = None,
+        locked: bool = False,
     ) -> dict:
         """Dry run: plan guided A* routes on a 45-degree grid anchored at each start pad centre."""
         return _guided_route.propose_guided_route(
@@ -4314,6 +4479,7 @@ def build(mcp: MCPServer) -> list[str]:
             via_cost=via_cost,
             max_nodes=max_nodes,
             output_dir=output_dir,
+            locked=locked,
         )
 
     def confirm_guided_route(pcb_path: str, revision_token: str) -> dict:
@@ -4325,7 +4491,7 @@ def build(mcp: MCPServer) -> list[str]:
         propose_guided_route,
         description=(
             "Dry run of a steerable A* single-net router; writes nothing and returns a revision_token for "
-            "confirm_guided_route. Each entry of routes specifies net, start (REF.PAD), end (REF.PAD), and optionally "
+            "confirm_guided_route. locked=true has it write the new tracks and vias locked. Each entry of routes specifies net, start (REF.PAD), end (REF.PAD), and optionally "
             "waypoints (list of [x_mm, y_mm]), layers (allowed copper layers), width_mm (default: net class track_width) "
             "and start_direction (compass name in KiCad screen axes where +x is E, +y is S, -y is N, or [dx, dy], snapped to the nearest 45 degrees). Searches sequentially on a 45-degree grid (grid_mm, default "
             "0.1, at most 2.0) anchored at each net's start pad centre, with bend_cost and via_cost. Obstacles are read "
@@ -4380,6 +4546,7 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_guided_route",
         "confirm_guided_route",
         "add_traces",
+        "lock_copper",
         "propose_route_with_freerouting",
         "confirm_route",
         "propose_route_with_retry",

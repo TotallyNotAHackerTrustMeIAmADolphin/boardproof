@@ -61,7 +61,7 @@ from kicad_tools.placement.conflict import ConflictSeverity, ConflictType
 
 from boardproof import board_frame, board_rules, dru, rule_files, write_layer
 from boardproof import drc_summary, list_answer, muted_checks, passive_distance, placement_conflicts, placement_edge, progress
-from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
+from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, net_propagation, placement_anchor, raw_geometry, sense_pairs, sheet_tree, silk_overlap
 from boardproof.manufacturing_profiles.compare import check_config_layers, copper_weight
 from boardproof.manufacturing_profiles.eurocircuits import COPPER_OZ
 from boardproof.manufacturing_profiles.eurocircuits_class import derive_eurocircuits_class
@@ -724,7 +724,7 @@ def build(mcp: MCPServer) -> list[str]:
         ctx: Context | None = None,
     ) -> dict:
         plan = (
-            f"plan: one kicad-cli DRC run without zone refill on {board_size(pcb_path)}; "
+            f"plan: one kicad-cli DRC run without zone refill, and one with it on a scratch copy for the net comparison, on {board_size(pcb_path)}; "
             f"expected duration: not measured for this tool; {DRC_RUN_MEASURED}"
         )
         result = announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
@@ -813,6 +813,12 @@ def build(mcp: MCPServer) -> list[str]:
         `kicad_list_limit_reached` names the types at which KiCad stops listing, so their counts mean
         at least.
 
+        The DRC judges the nets KiCad gives the copper, not the ones in the file: a pad lying on a via of another
+        net shorts them in the file and is not listed. `net_comparison` is the comparison `verify_board` makes (one more
+        kicad-cli run, with a zone refill, on a scratch copy): the count and first items whose net differs, each with
+        the net in the file, KiCad's net, its place and the copper of another net that meets it. With a difference, or
+        when the comparison did not run, the first field is `net_warning` and status is incomplete.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(pcb_path)
@@ -835,8 +841,12 @@ def build(mcp: MCPServer) -> list[str]:
         labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
+        comparison = net_propagation.board_check(path)
+        unproven = net_propagation.warning_fields(comparison, "0 violations")
         result = {
-            "status": "incomplete" if "incomplete_reasons" in settings else "complete",
+            **({"net_warning": unproven["net_warning"]} if unproven else {}),
+            "status": "incomplete" if unproven or "incomplete_reasons" in settings else "complete",
+            "net_comparison": comparison,
             **settings,
             **excluded,
             "severity_all": severity_all,
@@ -1079,11 +1089,17 @@ def build(mcp: MCPServer) -> list[str]:
         leaves off itself. A report or project file that cannot be read makes status incomplete, with
         `incomplete_reasons`. `excluded_count` counts the findings the user excluded, listed and marked excluded.
 
+        readability: a warning beside the ERC result, never part of it, on whether a person can read this sheet and those below
+        it: verdict (findings, no_findings, incomplete), counts per finding and the worst places, from check_schematic_readability
+        (schematic toolset). Findings there stand whatever ERC counts.
+
         kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
+        from boardproof import schematic_readability
+
         try:
             from kicad_tools.erc.report import parse_json_report
 
@@ -1104,6 +1120,7 @@ def build(mcp: MCPServer) -> list[str]:
         out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
+        out["readability"] = schematic_readability.readability_note(path)
         return list_answer.answer("sch_run_erc", out, project=path.resolve().parent, detail=detail is True)
 
     def pcb_check_collisions(
@@ -3029,9 +3046,10 @@ def build(mcp: MCPServer) -> list[str]:
 
     from boardproof import stitching_vias as _stitching
 
-    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None) -> dict:
+    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None,
+                               locked: bool = False) -> dict:
         """Dry run: the stitching vias find_cut_off_zone_areas proposes."""
-        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir)
+        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir, locked=locked)
 
     def confirm_stitching_vias(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_stitching_vias proposal onto a new board revision."""
@@ -3046,7 +3064,7 @@ def build(mcp: MCPServer) -> list[str]:
             "zone net, min_area_mm2 filters) and lists in vias every area's proposed through via (net, x, y, size, drill, layers, "
             "area_layer, area_mm2); areas with no via point are in areas_without_via, the check's summary in coverage. Writes "
             "nothing and returns a revision_token (status nothing_to_do and no token when no area has a via point). One call "
-            "covers the board. " + _stitching.SIZE_SENTENCE
+            "covers the board. locked=true has the confirm write them locked. " + _stitching.SIZE_SENTENCE
         ),
         annotations=dict(_READ_ONLY_LOCAL),
     )

@@ -395,11 +395,13 @@ def _row(i: int, spec: dict, grid: dict, detail: bool) -> dict:
 
 @drc_compare.names_checks_off(links=True, judged=("via_dangling",))
 @checkpoint.reads_before_issue
-def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = False, output_dir: str | Path | None = None, *, fill: Any = None) -> dict:
+def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = False, output_dir: str | Path | None = None, *, fill: Any = None, locked: bool = False) -> dict:
     """Dry run: plan the vias of each grid, for ``pad_stitching_vias.confirm_pad_stitching_vias``. Does not write the board."""
     src = Path(pcb_path)
     if problem := spec_check.problems(grids, _GRID, "grids", extra=_spec_extra):
         return psv._error(problem, revision_token=None)
+    if not isinstance(locked, bool):
+        return psv._error(f"locked must be true or false, got {locked!r}", revision_token=None)
     if len(grids) > MAX_GRIDS:
         return psv._error(f"give at most {MAX_GRIDS} grids", revision_token=None)
     if not src.is_file():
@@ -427,7 +429,7 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
         return {"status": "incomplete", "revision_token": None, "reason": "no grid point can have a via: see left_out and reasons", **base}
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
-    entry = {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left}
+    entry = {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left, "locked": locked}
     if refused := shared_uuid_trial(src, lambda tmp: psv._write(src, entry, tmp, fill, None), psv._verify):
         return {**refused, **base}
     try:

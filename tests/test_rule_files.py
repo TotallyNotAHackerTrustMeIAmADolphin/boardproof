@@ -302,6 +302,7 @@ def test_the_comparison_only_refills_are_the_frozen_list() -> None:
         ("mask_opening_distance.py", "_refilled", "True"),
         ("net_groups.py", "groups_of", "True"),
         ("net_propagation.py", "check_written", "True"),
+        ("net_propagation.py", "drc_with_comparison.save", "True"),
         ("net_propagation.py", "source_differences", "True"),
         ("schematic_import.py", "_refill_board", "True"),
         ("toolsets/manufacturing.py", "_refill_board", "True"),
