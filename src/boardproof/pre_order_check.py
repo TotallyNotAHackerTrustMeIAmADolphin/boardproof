@@ -9,6 +9,7 @@ It calls the existing checks and has no second version of any of them:
 * ``fab_limits``: ``manufacturing_profiles.fab_measure`` (board size, drills, via holes, mask bridge, via kinds).
 * ``silkscreen_minimums``: ``silk_minimums.below_minimums`` with the manufacturer profile's figures.
 * ``decoupling_distance``: ``decoupling_check.check_decoupling_placement``.
+* ``polarity``: ``polarity_check.item`` (polarised parts the wrong way round or with no visible direction; issue 913).
 * ``copper_to_edge``: ``copper_edge.find_copper_outside_edge``, the ``copper_edge_clearance`` findings of the
   gate run, and the edge row of ``compare_to_profile`` (is the board's own rule as strict as the fab's figure).
 * ``order_files``: ``export_manufacturing_package`` into ``output_dir``.
@@ -47,7 +48,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, checkpoint, copper_edge, decoupling_check, gate_state, kicad_cli, muted_checks, order_file_shift, order_report, owner_report, pad_vias, polarity_check, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import fab_measure
@@ -59,7 +60,7 @@ from boardproof.owner_report import Said
 
 STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
 ITEMS = ("board_gate", "schematic_check", "vias_in_pads", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge", "fab_limits",
-         "revision_marking", "order_files", "order_files_match")
+         "revision_marking", "order_files", "order_files_match", "polarity")
 MAY_NOT_APPLY = ("schematic_check", "vias_in_pads", "decoupling_distance", "order_files_match")
 RENAMED = ("bom", "placement")  # the keys of order_file_names, as the export's result names the files
 
@@ -81,6 +82,8 @@ NOT_CHECKED = (
     Said("circuit function (no simulation, no spec_check) and mechanical fit",
          owner="whether the circuit does what it is meant to do (no simulation), and how the parts fit mechanically"),
     Said("findings and settings ERC and DRC do not report: see lowered_checks and excluded_count", owner="the findings and settings that ERC and DRC do not report"),
+    Said("polarised parts that show it by no pin name, drawn + or footprint or part name, what a differing silkscreen means, and "
+         "the rotation the fab needs for a part", owner="whether every polarised part was recognised as one"),
     "file names in subfolders, except the order files compared, and some version letters in file names",
     # the further warnings of verify_board that no item here says (issue 848)
     Said("ground paths, cut-off zones, Default-class power nets, test points, passives: verify_board(detail=true)",
@@ -1392,6 +1395,7 @@ def run_pre_order_check(
                 "order_files_match": step("order_files_match", _guarded(lambda: _order_files_match(
                     order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail, order_file_names)
                     if exported is None else _just_written(pcb, out))),
+                "polarity": step("polarity", _guarded(lambda: _judged(**polarity_check.item(own_board(), detail)))),
             }
 
         short = build_items(False, _guarded(lambda: grade(False))) if also_short else {}
