@@ -3566,7 +3566,8 @@ _SKIPPABLE_ITEM_REFUSALS = frozenset({"ambiguous_reference", "part_spans_sheets"
 
 
 def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool,
-                   standalone: bool = False, detail: bool = False) -> dict[str, Any]:
+                   standalone: bool = False, detail: bool = False,
+                   seen: list[tuple[str, str, dict[str, str]]] | None = None) -> dict[str, Any]:
     """Set, add or remove instance properties of placed symbols (GitHub issue 120). Without ``detail`` the echo of the
     edited symbols is cut (``_short_echo``, issue 512)."""
 
@@ -3681,6 +3682,12 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                                  "keep": {n: v for n, v in before.items() if n not in item["set"] and n not in item["remove"]}})
                 named = {"references": sorted({r["ref"] for r in records[_uuid(node)]})} if _uuid(node) in beyond else {}
                 listed.append({"reference": _ref(node), **named, "uuid": _uuid(node), "unit": _unit(node), "properties": rows})
+        if seen is not None:  # issue 930: the parts of this sheet as edited, under the references of the tree just read
+            for node in root.find_children("symbol"):
+                if node.find_children("lib_id"):
+                    refs = [_ref(node)] if part_index is None else [r["ref"] for r in records.get(_uuid(node), [])] or [_ref(node)]
+                    props = {n: v for n, v, _ in map(sheet_tree.property_parts, reversed(node.find_children("property")))}
+                    seen.extend((ref, _uuid(node), props) for ref in dict.fromkeys(refs))
         outcome.report = {"updated": listed, "count": len(listed)}
         if skipped:  # "partial" with ok true: the pipeline's ok false means refused with nothing written
             outcome.report.update(status="partial", skipped=skipped, skipped_count=len(skipped))

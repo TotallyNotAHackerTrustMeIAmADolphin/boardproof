@@ -35,11 +35,10 @@ _GATE = "its verdict is verify_board's, whose netlist guard sees parts the root 
 _ONE_SHEET = "writes or renders the one sheet it is given; a write's netlist comparison reads the further sheets (824, 831)"
 _REFUSES = "refuses a project with further top-level sheets by name"
 EXEMPT = {
+    "sch_run_erc": "kicad-cli's ERC, which loads the further sheets",
     "verify_board": "the gate: its netlist count guard answers INCOMPLETE for parts of further sheets, never PASS",
     **dict.fromkeys(("pin_rule_baseline",), "pins rules; the netlist behind its warnings is kicad-cli's"),
     **dict.fromkeys(("confirm_board_rules", "confirm_input_preparation", "confirm_pour_step", "propose_via_reduction"), _GATE),
-    "export_manufacturing_package": "no BOM for such a project (the netlist holds parts the tree does not place), and says so",
-    "sch_run_erc": "kicad-cli's ERC, which loads the further sheets",
     **dict.fromkeys(("compare_spice_netlist", "check_net_voltage_limits", "propose_rename_project", "confirm_rename_project"), _REFUSES),
     "check_schematic_style": "names the further sheets as not read (sheet_style._other_roots)",
     "check_schematic_readability": "names the further sheets as not read (sheet_style._other_roots)",

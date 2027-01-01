@@ -44,6 +44,8 @@ CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 from __future__ import annotations
 
+import json
+
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -52,7 +54,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import export_checks, fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
+from boardproof import bom_lcsc, export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, whole_sheets, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.owner_report import Said
 
@@ -77,6 +79,12 @@ def export_manufacturing_package(
     board whose stored zone fill a fresh refill does not confirm (issue
     320); checks nothing else: only verify_board gives a verdict.
 
+    A part whose order-number or maker-number fields hold different values gets no
+    BOM: order_field_disagreements names reference, fields and values, go_on the
+    calls. Differing maker numbers beside one C<digits> order number are only
+    maker_number_warnings, for manufacturer jlcpcb.
+    A brace (a text variable or expression) in an order-number, maker-number, Supplier
+    or Supplier Part field of a BOM part gets no BOM either: one was written before.
     `lcsc_overrides` maps reference designator -> LCSC part number (from this
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
@@ -280,7 +288,10 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
         listed = ", ".join(n or "(none)" for n in names)
         return Said(f"{len(names)} {what}: {listed}", owner=f"{len(names)} {owner}: {listed}")
 
-    return [said(names, what, owner) for names, what, owner in (
+    makers = [f"{r['reference']} (" + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) + ")"
+              for r in response.get("maker_number_warnings", [])]
+    return [*([said(makers, "part(s) carry different manufacturer part numbers; the BOM goes by the LCSC number",
+                    "part(s) carry different manufacturer part numbers, ordered by their LCSC number")] if makers else []), *[said(names, what, owner) for names, what, owner in (
         *(((response.get(key) or {}).get("unused_keys"),
            f"{table} key(s) fit no part and changed nothing (a key is an LCSC number, MPN or footprint-name pattern, not a reference)",
            f"given {what} fit no part and changed nothing") for key, table, what in (
@@ -291,7 +302,7 @@ def _export_warnings(response: dict[str, Any]) -> list[str]:
          "part(s) are in the placement file but not in the BOM"),
         (response.get("bom_not_in_cpl"), "part(s) are in the BOM but not in the placement file",
          "part(s) are in the BOM but not in the placement file"),
-    ) if names]
+    ) if names]]
 
 
 def _export_gerbers(pcb_path: Path, folder: Path, fab_family: str, subtract_soldermask: bool) -> Path:
@@ -372,15 +383,13 @@ def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
     return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 
-_LCSC_FIELDS = ("lcsc", "lcsc_pn", "lcsc part", "lcsc part #", "lcsc#", "jlc", "jlcpcb", "jlcpcb part", "jlcpcb part #")
-_MPN_FIELDS = ("mpn", "mfr_pn", "manufacturer_pn", "pn")
 _MANUFACTURER_FIELDS = ("manufacturer", "mfr", "mfg")
 
 
 def _lcsc_of(fields: dict[str, str]) -> str:
     """The LCSC part number among a symbol's fields; "Supplier Part" counts only when "Supplier" is LCSC (issue 473)."""
     lower = {k.lower(): v for k, v in fields.items() if v}
-    found = next((lower[n] for n in _LCSC_FIELDS if n in lower), "")
+    found = field_check.order_value(fields, field_check.ORDER_NUMBER_NAMES)
     return found or (lower.get("supplier part", "") if lower.get("supplier", "").strip().lower() == "lcsc" else "")
 
 
@@ -448,7 +457,7 @@ def _bom_from_root(
             datasheet=c["datasheet"],
             description=c["description"],
             manufacturer=field_of(c, _MANUFACTURER_FIELDS),
-            mpn=field_of(c, _MPN_FIELDS),
+            mpn=field_check.order_value(c["fields"], field_check.MAKER_NUMBER_NAMES),
             lcsc=_lcsc_of(c["fields"]),
             dnp="dnp" in c["properties"],
             in_bom="exclude_from_bom" not in c["properties"],
@@ -481,6 +490,21 @@ def _bom_from_root(
             item.in_bom = False
             nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
+    by_lcsc = fab_family == "jlcpcb"  # only JLCPCB's assembler is known to order by the LCSC number
+    stop, maker_only, not_compared = _disagreeing(tree, [i for i in listed if i.in_bom], overrides, by_lcsc)
+    if stop or not_compared:
+        go_on = _go_on(stop, by_lcsc) if stop else "correct the sheets so that every part of the BOM is read, then export again"
+        said = "; ".join(f"{r['reference']} ({r['group']}{', variable_not_resolved' if r.get('variable_not_resolved') else ''}): "
+                         + ", ".join(f"{n}={v}" for n, v in r["fields"].items()) for r in stop)
+        unread = "; ".join(f"{r}: order fields not compared, {why}" for r, why in sorted(not_compared.items()))
+        concerned = sorted({r["reference"] for r in stop} | set(not_compared))
+        return _Bom(tree_report=report, items=items, nothing=nothing, report={
+            **({"order_field_disagreements": stop} if stop else {}),
+            **({"parts_not_compared": sorted(not_compared)} if not_compared else {}), "go_on": go_on,
+        }, error=Said(
+            "BOM not produced: " + "; ".join(filter(None, [
+                stop and f"fields of one part name different parts or hold a brace: {said}", unread])) + f". To go on: {go_on}",
+            owner=f"no parts list: the order fields of {', '.join(concerned)} do not name one part"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
                      for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
@@ -492,6 +516,7 @@ def _bom_from_root(
     path.write_text(text, encoding="utf-8", newline="\n")
 
     summary: dict[str, Any] = {
+        **({"maker_number_warnings": maker_only} if maker_only else {}),
         "lcsc_part_numbers_filled": sum(1 for i in listed if overrides.get(i.reference)),
         "parts_without_part_number": sorted(i.reference for i in listed if not (i.lcsc or i.mpn)),
         "parts_without_lcsc": sorted(i.reference for i in listed if i.mpn and not i.lcsc),
@@ -512,6 +537,45 @@ def _bom_from_root(
         if value:
             summary[key] = value
     return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
+
+
+def _disagreeing(tree: Any, listed: list[Any], overrides: dict[str, str], by_lcsc: bool,
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Issue 930: ``(stop, warn, not_compared)`` for the BOM's parts (``listed``). The raw texts of every unit on the sheets
+    are compared, nothing else. ``warn``: maker numbers that differ where the assembler orders by the order number
+    (``by_lcsc``) and the part has a C<digits> one. ``not_compared``: reference -> why. A brace in one of these
+    fields is a stop. An override settles the order number of its part."""
+    parts: dict[str, list[dict[str, str]]] = {i.reference: [] for i in listed}
+    project = whole_sheets.read_project(tree)
+    for _rel, rows in field_check._walk(project.tree):
+        for symbol in rows:
+            for reference in set(symbol.refs) & set(parts):
+                parts[reference].append(field_check._props(symbol.node))
+    not_compared = {ref: "no symbol with this reference was found on the sheets" for ref, units in parts.items() if not units}
+    if project.not_read:
+        not_compared = {ref: not_compared.get(ref, project.unread_reason) for ref in parts}
+    order_names = {n.casefold() for n in field_check.ORDER_GROUPS[0][1]} | {"supplier"}
+    for reference in set(overrides) & set(parts):
+        parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in order_names} for props in parts[reference]]
+    numbered = {i.reference for i in listed if bom_lcsc.LCSC_RE.match(i.lcsc)}
+    found = field_check.disagreement_rows(parts)
+    ordered = {r["reference"] for r in found if r["group"] == field_check.ORDER_NUMBER}
+    warn = [r for r in found if r["group"] == field_check.MAKER_NUMBER and by_lcsc and r["reference"] in numbered - ordered
+            and not r.get("variable_not_resolved")]
+    stop = [r for r in found if r not in warn]
+    return stop, warn, not_compared
+
+
+def _go_on(stop: list[dict[str, Any]], by_lcsc: bool) -> str:
+    """The calls that end a refused BOM, with the references filled in."""
+    items = [{**field_check.selector(r["reference"]), "set": dict.fromkeys(
+        r["fields"], "<the literal value>" if r.get("variable_not_resolved") else f"<the right {r['group']}>")} for r in stop]
+    call = f"set_properties(items={json.dumps(items)}) on the sheet that holds each part, then export again"
+    # an override gives the part its order number, so it ends every row here only where the assembler orders by it
+    if by_lcsc and not any(r.get("variable_not_resolved") and r["group"] == field_check.MAKER_NUMBER for r in stop):
+        overrides = dict.fromkeys((r["reference"] for r in stop), "<the right LCSC number>")
+        call += f"; or export again with lcsc_overrides={json.dumps(overrides)}"
+    return call
 
 
 def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:
@@ -576,7 +640,11 @@ def build(mcp: MCPServer) -> list[str]:
             "targeting a manufacturer's expected format (default 'jlcpcb', which produces "
             "JLCPCB's BOM/CPL CSV columns, with MPN and Manufacturer columns added when a part has an MPN). Pass 'lcsc_overrides' (ref -> LCSC "
             "part number, from this project's own sourcing pipeline) to populate the BOM's LCSC "
-            "column; lcsc_from_overrides names every part whose BOM number is not the schematic's. warnings names those "
+            "column; lcsc_from_overrides names every part whose BOM number is not the schematic's. "
+            "A BOM part whose order-number or maker-number fields hold different values, or a brace (a text variable or expression, "
+            "also in Supplier or Supplier Part), gets no BOM, which was written before: go_on names the calls. Except: for jlcpcb, differing "
+            "maker numbers beside one C<digits> order number get the BOM and are only warned about (maker_number_warnings). "
+            "warnings names those "
             "parts and the parts that are in only one of BOM and placement file (KiCad excludes them separately, so it "
             "can be meant); it also names other files lying beside the Gerber zip, which are not part of it; report them. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
             "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "

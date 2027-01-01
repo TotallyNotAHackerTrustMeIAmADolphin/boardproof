@@ -2515,6 +2515,8 @@ def build(mcp: MCPServer) -> list[str]:
         not read reaches the sheet and unproven_instance_data did not already stop the call; repair it or take it out of the
         folder; one that shows no use is named in parts_unproven), a unit the library
         symbol lacks, and x or y beyond 3048 mm from the origin.
+
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -2627,7 +2629,11 @@ def build(mcp: MCPServer) -> list[str]:
                   **{k: stage[k] for k in ("position_flag_not_stated",) if k in stage},
                   **({"private_fields_left_out": left_out} if left_out else {}),
                   **shared}
-        return _as_dry_run(result, {"placed": "would_place", "placed_count": "would_place_count", "placed_truncated": "would_place_truncated"}) if dry_run else result
+        if dry_run:
+            return _as_dry_run(result, {"placed": "would_place", "placed_count": "would_place_count", "placed_truncated": "would_place_truncated"})
+        from boardproof import field_check
+
+        return field_check.notice_after_write(result, sch_path, None, {str(spec["ref"]): spec.get("properties") or {} for spec in specs})
 
     def add_wires(sch_path: str, specs: list[dict], dry_run: bool = False, auto_junction: bool = False) -> dict:
         """Add one or more wires to an existing schematic in one call,
@@ -4592,11 +4598,18 @@ def build(mcp: MCPServer) -> list[str]:
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
         count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
-        """
-        from boardproof import sheet_replicate
 
-        return sheet_replicate.replicate_group(
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
+        """
+        from boardproof import field_check, sheet_replicate
+
+        held = {uuid for _, uuid, _ in field_check.parts_of_project(sch_path, root_sch)[0]}
+        result = sheet_replicate.replicate_group(
             sch_path, region, copies, pitch, numbered_labels, root_sch, grid=grid, dry_run=dry_run)
+        if dry_run or not result.get("ok"):
+            return result
+        new = {uuid: {} for _, uuid, _ in field_check.parts_of_project(sch_path, root_sch)[0] if uuid not in held}
+        return field_check.notice_after_write(result, sch_path, root_sch, new)
 
     @_read_only
     def propose_move_region(
@@ -4959,11 +4972,16 @@ def build(mcp: MCPServer) -> list[str]:
         project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
         goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
         names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
-        """
-        from boardproof import sheet_editing
 
-        return sheet_editing.replace_symbols(sch_path, replacements, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
-                                             detail=detail)
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
+        """
+        from boardproof import field_check, sheet_editing
+
+        result = sheet_editing.replace_symbols(sch_path, replacements, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
+                                               detail=detail)
+        if dry_run or not result.get("ok"):
+            return result
+        return field_check.notice_after_write(result, sch_path, root_sch, {r.get("reference") or r.get("uuid"): {} for r in replacements})
 
     def refresh_lib_symbols(
         sch_path: str, lib_ids: list[str] | None = None, allow_connectivity_change: bool = False,
@@ -5136,11 +5154,23 @@ def build(mcp: MCPServer) -> list[str]:
         project around that was not read whole, or says that no project holds a sheet that was placed below another: the write
         goes on. Refused as sheet_uses_unproven, root_sch or not, when such a project reaches the sheet, or the symbol's data
         names it or a path no read project has. A project outside the folders above the sheet is found only through root_sch.
-        """
-        from boardproof import sheet_editing
 
-        return sheet_editing.set_properties(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
-                                            standalone=standalone, detail=detail)
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
+        """
+        from boardproof import field_check, sheet_editing
+
+        symbols: list = []
+        result = sheet_editing.set_properties(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
+                                              standalone=standalone, detail=detail, seen=symbols)
+        if dry_run or not result.get("ok"):
+            return result
+        touched = {i.get("reference") or i.get("uuid"): i.get("set") or {} for i in items}
+        if not any(field_check._orders(fields) for fields in touched.values()):
+            return result
+        notice = field_check.notice_of(symbols, touched)
+        if result.get("part_checked_standalone"):
+            notice["order_field_check_incomplete"] = "only this sheet was read: fields of units on other sheets were not compared"
+        return {**notice, **result}
 
     def set_symbol_flags(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
@@ -5588,10 +5618,15 @@ def build(mcp: MCPServer) -> list[str]:
         net class (through its name, or through a variable in a directive label's Netclass field), the call is refused
         (net_rule_orphaned, net_class_changes) and nothing is written. net_classes_checked false says that the classes could not be compared and
         nothing was refused for them.
-        """
-        from boardproof import property_rename
 
-        return property_rename.confirm_rename_property(sch_path, revision_token)
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
+        """
+        from boardproof import field_check, property_rename
+
+        result = property_rename.confirm_rename_property(sch_path, revision_token)
+        if not result.get("ok") or not field_check._orders([result.get("new_name")]):
+            return result
+        return field_check.notice_after_write(result, sch_path)
 
     @_read_only
     def propose_label_stubs(
@@ -5752,6 +5787,8 @@ def build(mcp: MCPServer) -> list[str]:
         never hidden. Returns written_files, registry, symbols and board_findings.
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
+
+        Led by order_field_warning and order_field_disagreements (reference, group, fields, settle) when fields of one part it wrote name different parts or hold a brace; nothing else is changed.
         """
         from boardproof import assembly_variants
 
