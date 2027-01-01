@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, write_layer
+from boardproof import checkpoint, copper_edge, drc_compare, kicad_cli, raw_geometry, write_layer
 from boardproof.drc_limits import truncated_codes
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -42,7 +42,7 @@ _COPPER = ("segment", "arc", "via")
 DANGLING_SENTENCE = (
     "Dangling copper is what KiCad's own DRC reports as track_dangling or via_dangling: a track end or a via that "
     "touches nothing on its net (a track or via that joins two copper items is never reported). Only an unlocked "
-    "top-level track, arc or via is removed; locked copper stays, listed with its reason. The confirm reloads the "
+    "top-level track, arc or via is removed; locked copper stays, listed with its reason. " + copper_edge.CONTACT_SENTENCE + " The confirm reloads the "
     "written copy, checks that exactly the listed items are gone and that a second kicad-cli DRC run shows no "
     "unconnected pair that was not there before (it refuses rather than guess when KiCad names other endpoints). "
     "A chain whose end goes leaves its next item dangling; the proposal lists such items whole (rounds), and "
@@ -131,6 +131,7 @@ def _plan(pcb: Path, drc: Any) -> dict:
     ignored = {c.get("key") for c in report.get("ignored_checks", [])} & set(_TYPES)
     if ignored:
         raise _Blocked(f"the board's rule severities ignore {sorted(ignored)}: KiCad would not report the copper")
+    contacts = copper_edge.DrawingContacts(root)
     removable: list[dict] = []
     kept: list[dict] = []
     seen: set[str] = set()
@@ -152,6 +153,8 @@ def _plan(pcb: Path, drc: Any) -> dict:
                 kept.append({**entry, "reason": f"it is locked ({entry['reason']})"})
             elif uid in members:
                 kept.append({**entry, "reason": f"it is a group member ({entry['reason']})"})
+            elif why := contacts.node(node):
+                kept.append({**entry, "reason": f"{why} ({entry['reason']})"})
             else:
                 removable.append(entry)
     removable.sort(key=lambda c: (c["net"], c["uuid"]))
@@ -236,6 +239,9 @@ def propose_dangling_copper_removal(pcb_path: str | Path, output_dir: str | Path
         return {"status": "incomplete", "reason": f"could not plan the removal: {exc}"}
     base = {"dangling_removed": plan["removable"], "kept": plan["kept"]}
     if not plan["removable"]:
+        if undecided := [c for c in plan["kept"] if c["reason"].startswith("not decided")]:
+            return {"status": "incomplete", "revision_token": None,
+                    "reason": f"no dangling copper is removed, and {len(undecided)} item(s) are not decided (see kept): {undecided[0]['reason']}", **base}
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no removable dangling track or via", **base}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "uuids": sorted(c["uuid"] for c in plan["removable"])})

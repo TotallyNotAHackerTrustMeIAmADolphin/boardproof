@@ -45,7 +45,7 @@ The rules (``RULES``), each reported per offender with its sheet, a position and
     neither by that property nor by a visible Value with the same text.
 
 Whether a sheet "passes" is only: no violation. The numbers are a baseline, not a target
-(``docs/TESTING.md`` and the ticket): run ``python -m boardproof.schematic_readability <root>`` to
+(``docs/TESTING.md`` and the ticket): run ``python -P -m boardproof.schematic_readability <root>`` to
 print them for a project or a directory of projects.
 """
 from __future__ import annotations
@@ -911,7 +911,7 @@ def summarise(reports: Sequence[ProjectReport]) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """``python -m boardproof.schematic_readability <root.kicad_sch | directory> ...``: print the
+    """``python -P -m boardproof.schematic_readability <root.kicad_sch | directory> ...``: print the
     per-rule baseline (a directory is searched for ``*.kicad_sch`` roots, one per project: the
     sheet named like its ``.kicad_pro``)."""
     args = list(sys.argv[1:] if argv is None else argv)

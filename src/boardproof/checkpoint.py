@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import gate_state, kicad_lock, write_layer
+from boardproof import copy_measure, gate_state, kicad_lock, write_layer
 
 if not hasattr(gate_state.GateState, "_fingerprint"):  # the gate field's hashing is reused, not copied
     raise ImportError("checkpoint reuses boardproof.gate_state.GateState._fingerprint, which no longer exists")
@@ -283,6 +283,8 @@ class _Reads:
     # path -> (hash, hash without the view settings, note)
     projects: dict[str, tuple[str | None, str | None, str | None]] = field(default_factory=dict)
     files: dict[str, str | None] = field(default_factory=dict)
+    # path of a project -> digest of each of its files (``_design_files``), for a drift reason that names them
+    states: dict[str, dict[str, str] | None] = field(default_factory=dict)
 
     def file(self, path: str | Path) -> None:
         key = _norm(path)
@@ -328,6 +330,7 @@ def mark_read(path: str | Path) -> None:
     if key not in reads.projects:
         full, note = composite_hash(path)
         reads.projects[key] = (full, _design_hash(path), note)
+        reads.states[key] = _design_files(path)[0]
     for file in (Path(path), Path(path).with_suffix(".kicad_pcb"), *Path(path).parent.glob("*.kicad_pro")):
         reads.file(file)
 
@@ -378,6 +381,7 @@ class _Entry:
     extra: dict[str, str | None]
     payload: Any
     expiry: float = field(default=0.0)
+    state: dict[str, str] | None = None
 
 
 def _extra_digests(reads: _Reads, pcb_path: str | Path, extra_files: Iterable[str | Path]) -> dict[str, str | None]:
@@ -396,6 +400,26 @@ def _extra_digests(reads: _Reads, pcb_path: str | Path, extra_files: Iterable[st
             raise Refused(f"no proposal: {path} was not hashed before it was read")
         extra[key] = _digest(Path(path))
     return extra
+
+
+def _naming(reason: str, before: dict[str, str] | None, pcb_path: str | Path, extra_changed: list[str]) -> str:
+    """``reason`` for a drift: one that speaks of the board, when the board itself is unchanged, names the changed files
+    (issue 901). "the board changed since" is then false and gives way to them; any other reason keeps its words."""
+    if not reason.startswith("the board") or before is None:
+        return reason
+    now, why = _design_files(pcb_path)
+    if now is None:
+        return f"{reason} (the project cannot be hashed now: {why})"
+    path = Path(pcb_path)
+    changed = {name for name in {*before, *now} if before.get(name) != now.get(name)}
+    inside = {_norm(path.parent / name): name for name in {*before, *now}}
+    changed |= {inside.get(extra, extra) for extra in extra_changed}
+    if not changed or {path.name, path.with_suffix(".kicad_pcb").name} & changed:
+        return reason
+    names = ", ".join(sorted(changed))
+    if reason.startswith("the board changed since"):
+        return names + reason.removeprefix("the board")
+    return f"{reason} (changed: {names}; the board itself is unchanged)"
 
 
 class Pending:
@@ -445,7 +469,8 @@ class Pending:
         token = register_token(f"{project_hash}-{secrets.token_hex(8)}", self, self._clock, self._ttl)
         if design_hash is not None:
             _DESIGN_OF[token] = design_hash
-        self._entries[token] = _Entry(_norm(pcb_path), project_hash, design_hash, extra, payload, self._clock() + self._ttl)
+        self._entries[token] = _Entry(_norm(pcb_path), project_hash, design_hash, extra, payload, self._clock() + self._ttl,
+                                     reads.states.get(_norm(pcb_path)))
         return token
 
     def claim(self, token: str, pcb_path: str | Path, *, drift_reason: str) -> tuple[Any, dict | None]:
@@ -463,7 +488,7 @@ class Pending:
         changed = [p for p, d in entry.extra.items() if _digest(Path(p)) != d]
         reason, design = None, _design_hash(pcb_path)
         if design is None or design != entry.design_hash or any(not p.lower().endswith(".kicad_prl") for p in changed):
-            reason = drift_reason
+            reason = _naming(drift_reason, entry.state, pcb_path, changed)
         elif self.view_file and (changed or composite_hash(pcb_path)[0] != entry.project_hash):
             reason = f"drift_detected: KiCad's view file (.kicad_prl) changed since the proposal, and {self.view_file}; propose again"
         if reason:
@@ -523,6 +548,7 @@ _NAMED: set[str] = set()
 # (project folder, numbered default given out) -> the plain default name, for ``copy_project``
 _PLAIN: dict[tuple[str, str], str] = {}
 _NAMED_LOCK = threading.Lock()
+_MAX_COPY_BYTES = 512 * 1024 * 1024  # for a copy whose caller names no limit
 
 
 def _is_free(folder: Path) -> bool:
@@ -596,6 +622,11 @@ class _Record:
 _RECORDS: dict[str, _Record] = {}
 # (the temporary folder of the running build, the hashes of the fresh copy in it)
 _COPY_SINK: contextvars.ContextVar[tuple[str, dict] | None] = contextvars.ContextVar("copy_sink", default=None)
+
+
+def forget_revision(out_dir: str | Path) -> None:
+    """Drop the record of a revision that was built only to be thrown away."""
+    _RECORDS.pop(_norm(out_dir), None)
 
 
 def _tree_hashes(root: Path) -> dict[str, str | None]:
@@ -674,18 +705,19 @@ def copy_project(
     outputs: Iterable[str] = (),
     skip_suffixes: Iterable[str] = (),
     max_bytes: int | None = None,
+    leave_outside_folders: bool = False,
 ) -> Path:
     """Copy the board's project directory to ``dest`` (which must not exist) and return the
     copied board. Left out: VCS, cache and virtualenv directories, ``*-backups``, the other
     boards in the project directory, the top-level ``outputs`` (earlier tool revisions kept
-    inside the project) and any file ending in one of ``skip_suffixes``. A project larger than
-    ``max_bytes`` is refused with ``ValueError`` before anything is copied."""
+    inside the project) and any file ending in one of ``skip_suffixes``. A copy that would read more than
+    ``max_bytes`` (else ``_MAX_COPY_BYTES``), or that meets a link out of the project or a special file, is refused
+    with ``ValueError`` before anything is copied (``copy_measure``). With ``leave_outside_folders`` a folder link out
+    of the project is left out instead, for a tool that names the linked folders it does not look into."""
     from boardproof import verify_board
 
     src_pcb = Path(src_pcb)
     source = src_pcb.parent
-    if max_bytes is not None and verify_board._directory_size(source) > max_bytes:
-        raise ValueError(f"project directory {source} is too large to copy")
     outputs = set(outputs)
     # a numbered default this process gave out also leaves out the plain ``<project>_<tag>``
     outputs |= {_PLAIN[key] for name in outputs if (key := (_norm(source), name)) in _PLAIN}
@@ -702,7 +734,9 @@ def copy_project(
             skipped += [n for n in names if n.endswith(".kicad_pcb") and n != src_pcb.name]
         return skipped
 
-    shutil.copytree(source, dest, ignore=_ignore)
+    ignore = copy_measure.without_outside_folders(source, _ignore) if leave_outside_folders else _ignore
+    verify_board._directory_size(source, ignore, _MAX_COPY_BYTES if max_bytes is None else max_bytes, named=src_pcb.name)
+    shutil.copytree(source, dest, ignore=ignore)
     make_tree_writable(dest)
     sink = _COPY_SINK.get()
     if sink is not None and sink[0] == _norm(dest):

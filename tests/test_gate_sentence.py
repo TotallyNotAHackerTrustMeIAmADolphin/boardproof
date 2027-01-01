@@ -30,7 +30,8 @@ def test_claude_md_has_the_new_sentence_and_not_the_old():
     ladder = _text("docs/TESTING.md").split("## Acceptance ladder", 1)[1].split("\n## ", 1)[0]
     for figure in FIGURES:
         assert figure in ladder, figure
-    assert "One earlier run on a large board claimed \"routed\" and was wrong." in text
+    # Issue 903: the reason for the tiers stands where the ladder is read.
+    assert "One earlier run on a large board claimed \"routed\" and was wrong" in ladder
     assert "Autonomous tier** is earned one board class at a time" in text
     assert "The **Copilot tier** is the default" in text
 

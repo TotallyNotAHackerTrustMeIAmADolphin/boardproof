@@ -121,6 +121,7 @@ def _fetch(lcsc_id: str, output_dir: Path, scratch: Path, overwrite: bool) -> di
 
     cmd = [
         sys.executable,
+        "-P",
         "-m",
         _MODULE,
         f"--lcsc_id={lcsc_id}",

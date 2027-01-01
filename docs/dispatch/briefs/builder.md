@@ -54,7 +54,7 @@ a special case.
 
 ## Test runs
 
-- What runs, the time budget and how to run it: CLAUDE.md P6. `KICAD_ROUTING_TOOLS_PATH` as the dispatch says.
+- What runs, the time budget and how to run it: CLAUDE.md P6. In full: `docs/TESTING.md`, "How agents run tests". `KICAD_ROUTING_TOOLS_PATH` as the dispatch says.
 - Test in the worktree itself: a `git archive` export has no `.git` and fails
   `test_docs_layout` and `test_skills_tracked`.
 

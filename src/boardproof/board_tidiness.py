@@ -54,6 +54,7 @@ from typing import Any
 
 from boardproof import (
     alignment_offsets,
+    copper_edge,
     kicad_cli,
     raw_geometry,
     redundant_copper,
@@ -474,14 +475,20 @@ def free_ends(pcb: Path, root: Any) -> dict:
     kinds = ("track_dangling", "via_dangling")
     ignored = sorted({c.get("key") for c in report.get("ignored_checks", [])} & set(kinds))
     findings = []
+    contacts = copper_edge.DrawingContacts(root)
+    nodes = {raw_geometry.direct_uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "arc", "via")}
+    held = []
     for v in violations:
         if v["type"] in kinds:
             item = (v.get("items") or [{}])[0]
+            if (node := nodes.get(item.get("uuid"))) is not None and (why := contacts.node(node)):
+                held.append(f"KiCad names {node.name} {item['uuid']} unconnected, and it is not listed: {why}")
+                continue
             pos = item.get("pos") or {}
             where = f"({pos['x']:.4f}, {pos['y']:.4f})" if {"x", "y"} <= pos.keys() else "(no position)"
             findings.append({"kind": v["type"], "line": f"{v['type']}\t{item.get('description', '?')}\t{where}"})
     reasons = [f"the board's rule severities ignore {k}, so KiCad does not report it" for k in ignored]
-    return _result(findings, reasons, copper, {})
+    return _result(findings, reasons + held, copper, {})
 
 
 # --- the summary ---

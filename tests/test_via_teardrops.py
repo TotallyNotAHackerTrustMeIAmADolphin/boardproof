@@ -47,7 +47,8 @@ def _keep_one_mover(pcb: Path, out: Path) -> None:
             and any(p.values[:2] == ["Reference", "J1"] for p in n.find_all("property"))]
     root.children.remove(j1)
     write_layer.save(root, pcb)
-    movers = [m["uuid"] for m in vfm.propose_via_fill_moves(pcb, output_dir=out)["moves"]]
+    found = vfm.propose_via_fill_moves(pcb, output_dir=out)  # every via outside its fill: one spot takes one of them only
+    movers = [m["uuid"] for m in found["moves"] + found["no_point"] if not m.get("reason", "").startswith("a track ends")]
     root = write_layer.load(pcb)
     for node in [n for n in root.children if not n.is_atom and n.name == "via" and raw_geometry.direct_uuid(n) in movers]:
         if raw_geometry.direct_uuid(node).startswith(MOVER):

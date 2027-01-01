@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import copy_measure, checkpoint, drc_compare, kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 FILE_SUFFIXES = (".kicad_pro", ".kicad_prl", ".kicad_dru", ".kicad_pcb", ".kicad_sch")
@@ -524,7 +524,7 @@ def _copy(plan: _Plan, dest: Path) -> Path:
 
     board = plan.folder / (plan.old + (".kicad_pcb" if plan.old + ".kicad_pcb" in plan.files else ".kicad_pro"))
     try:
-        checkpoint.copy_project(board, dest, max_bytes=verify_board._MAX_COPY_BYTES)
+        checkpoint.copy_project(board, dest, max_bytes=verify_board._MAX_COPY_BYTES, leave_outside_folders=True)
     except (OSError, ValueError, shutil.Error) as exc:
         raise _refuse("copy_failed", f"the project could not be copied for the check ({exc}); nothing was written") from exc
     if missing := [n for n in (*plan.files, *plan.subs) if not (dest / n).is_file()]:
@@ -647,8 +647,8 @@ def _propose(path: str, new_name: Any) -> dict[str, Any]:
         folder = given if given.is_dir() else given.parent
         try:
             if any(folder.glob("*.kicad_pro")):
-                if verify_board._directory_size(folder) > verify_board._MAX_COPY_BYTES:  # before every file of it is hashed
-                    raise _refuse("copy_failed", "the project folder is too large to copy for the check; nothing was written")
+                left_out = copy_measure.without_outside_folders(folder, verify_board._left_out)  # as ``_copy`` leaves them
+                verify_board._directory_size(folder, left_out, verify_board._MAX_COPY_BYTES)  # before every file of it is hashed
                 checkpoint.mark_tree(folder)
         except OSError as exc:
             raise _refuse("copy_failed", f"the project could not be copied for the check ({exc}); nothing was written") from exc

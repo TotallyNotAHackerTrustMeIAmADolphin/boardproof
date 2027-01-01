@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import footprint_silk, gerber_openings, kicad_cli, raw_geometry, write_layer
+from boardproof import footprint_silk, gerber_openings, kicad_cli, programs, raw_geometry, write_layer
 
 KINDS = ("gr_text", "gr_text_box")
 _KEPT = {"version", "generator", "generator_version", "general", "paper", "title_block", "layers", "setup"}
@@ -155,7 +155,7 @@ def _not_proven(node: Any) -> str:
         return own is not None and (not own.values or str(own.values[0]) == "yes") or name in [str(v) for v in font.values]
 
     bold, italic = flag("bold"), flag("italic")
-    tool = shutil.which("fc-match")
+    tool = programs.which("fc-match")
     if tool is None:
         return "the installed fonts cannot be read here (no fc-match)"
     pattern = re.sub(r"([\\\-:,])", r"\\\1", face) + (":bold" if bold else "") + (":italic" if italic else "")

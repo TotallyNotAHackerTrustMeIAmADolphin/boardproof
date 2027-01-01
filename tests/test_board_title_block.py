@@ -7,6 +7,7 @@ keeps such a file exactly (measured, kicad-cli 10.0.9).
 from __future__ import annotations
 
 import difflib
+import os
 import shutil
 from pathlib import Path
 
@@ -153,11 +154,13 @@ def test_the_confirm_refuses_a_board_or_a_root_sheet_that_changed(tmp_path, no_k
     outside = tmp_path / "elsewhere" / "root.kicad_sch"
     outside.parent.mkdir()
     shutil.copy(sheet, outside)
-    for changed, kw in ((pcb, {}), (outside, {"schematic_path": str(outside)})):
+    named = os.path.normcase(str(outside.resolve()))  # issue 901: the board did not change, so the file is named
+    sentence = f"{btb._DRIFT} (changed: {named}; the board itself is unchanged)"
+    for changed, kw, said in ((pcb, {}, btb._DRIFT), (outside, {"schematic_path": str(outside)}, sentence)):
         found = btb.propose_board_title_block(pcb, output_dir=_out(pcb), copy_from_root_sheet=True, **kw)
         _with_block(changed, {"company": "since"})
         refused = btb.confirm_board_title_block(pcb, found["revision_token"])
-        assert (refused["status"], refused["reason"]) == ("error", btb._DRIFT) and not _out(pcb).exists(), refused
+        assert (refused["status"], refused["reason"]) == ("error", said) and not _out(pcb).exists(), refused
 
 
 def _wrong_value(root, changes, who):

@@ -13,6 +13,9 @@ track would be cut off); a via with no legal point is listed in ``no_point`` wit
 fill on a layer the via spans makes the via ``incomplete`` (P9), never ``nothing_to_do``. Locked vias are listed with
 ``locked: true`` and are moved only when the confirm names them in ``move_locked``.
 
+A new point also keeps the board's clearances, the hole to hole distance, the board edge (where the outline is understood)
+and every rule area that forbids something, to the board and to the other proposed moves (``testpoint_placement._Board``).
+
 Confirm: copies the project, refills the unchanged copy (baseline: kicad-cli DRC), sets each via's raw ``(at)`` through
 the write layer, refills, reloads and refuses (nothing written) unless every moved via reads back at its planned
 point, its centre lies inside the same-net stored fill on every zone layer it spans, no new error-level DRC finding
@@ -29,9 +32,11 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import testpoint_placement as tpp
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
-from boardproof.stitching_vias import _measure
+from boardproof.pad_stitching_vias import _via_item
+from boardproof.stitching_vias import _measure, shared_uuid_trial
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -40,14 +45,20 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_vias_moved"
 _GRID = 0.1
+_CHUNK = 256  # raster points judged at a time, nearest first
+_NEAREST = 20000  # raster points judged per via, at most
 
 MOVE_SENTENCE = (
     "A via is listed when its net has a zone on a layer the via spans and the via's centre lies outside that net's "
     "STORED fill there (refill first; a zone with no stored fill on such a layer makes the result incomplete). The "
     "proposed point is the nearest point of a 0.1 mm search raster (aligned to the fill, not to the board origin) that "
     "lies inside the same-net stored fill polygons on every zone layer the via spans and keeps the via radius plus the "
-    "zone clearance plus 0.25 mm from all foreign copper, measured on that raster (about one cell); the confirm's DRC "
-    "run is the clearance check. A via a track ends on (an end within the via radius), or "
+    "zone clearance plus 0.25 mm from all foreign copper, measured on that raster (about one cell). It also keeps "
+    "the board's clearances, the hole to hole distance to every hole, the board edge (where the outline is understood) and every rule area that forbids "
+    "something, to the board as it is and to the other proposed moves (their old places stay taken, so any of them may "
+    "be left out); the confirm's DRC run is the check of all of it. On a board where items share a uuid the propose tries the "
+    "confirm on a scratch copy (with the unlocked vias, so another move_locked choice can still differ) and gives no "
+    "proposal when it does not succeed. A via a track ends on (an end within the via radius), or "
     "with no such point, is listed in no_point with the reason. Locked vias are moved only when the confirm names them "
     "in move_locked."
 )
@@ -55,6 +66,19 @@ MOVE_SENTENCE = (
 
 def _inside(p: tuple[float, float], rings: list[list[tuple[float, float]]]) -> bool:
     return any(edge_loops.point_in_ring(p, r) for r in rings)
+
+
+def _far(board: Any, points: Any, size: float) -> set[str]:
+    """Keys of the items too far from every point to matter for a via of ``size``, so that the search leaves them out (the
+    margin of ``pad_stitching_vias``: more than any clearance the rules can ask for)."""
+    margin = size / 2 + board.reach + board.hole_to_hole + 1.0
+    (x0, y0), (x1, y1) = points.min(axis=0) - margin, points.max(axis=0) + margin
+
+    def far(core: Any, r: float) -> bool:
+        a, b, c, d = core.bounds
+        return a - r > x1 or c + r < x0 or b - r > y1 or d + r < y0
+
+    return {key for key, item in board.items.items() if all(far(core, r) for _layer, core, r in [*item.shapes, *item.holes])}
 
 
 def _plan(pcb: Path) -> dict:
@@ -74,6 +98,8 @@ def _plan(pcb: Path) -> dict:
             net = raw_geometry.net_name(node, table)
             ends += [(net, x, y) for x, y in (node_xy(node, "start"), node_xy(node, "end"))]
     moves, no_point, incomplete = [], [], []
+    copper = None  # the board's rules and every item, read only when a via has to move
+    keys: dict[int, str] = {}
     for node in root.children:
         if node.is_atom or node.name != "via":
             continue
@@ -129,17 +155,39 @@ def _plan(pcb: Path) -> dict:
             continue
         rows, cols = np.nonzero(ok)
         cx, cy = x0 + cols * _GRID, y0 + rows * _GRID  # PIL draws pixel i at coordinate i, so the cell's point is x0 + i * grid
-        to = None
-        for k in np.argsort((cx - x) ** 2 + (cy - y) ** 2, kind="stable")[:200]:
-            p = (round(float(cx[k]), 3), round(float(cy[k]), 3))
-            if all(_inside(p, fills[lay]) for lay in zone_layers):  # the raster's pick, checked against the real polygons
-                to = list(p)
+        if copper is None:
+            copper = tpp._Board(pcb, root, courtyards=False, need_outline=False)
+            keys = {id(item.node): key for key, item in copper.items.items()}
+        size, drill = node_num(node, "size"), node_num(node, "drill")
+        item = _via_item("moved via", {"net": net, "x": 0.0, "y": 0.0, "size": size, "drill": drill}, span)
+        order = np.argsort((cx - x) ** 2 + (cy - y) ** 2, kind="stable")[:_NEAREST]
+        to, inside = None, False
+        far = _far(copper, np.stack([cx[order], cy[order]], axis=1), size) | {keys[id(node)]}
+        for start in range(0, len(order), _CHUNK):
+            some = order[start: start + _CHUNK]
+            points = np.round(np.stack([cx[some], cy[some]], axis=1), 3)
+            blocked = copper.copper_blocked(item, points, far, same_net=False)[0]
+            for p, taken in zip(points.tolist(), blocked, strict=True):
+                if all(_inside(tuple(p), fills[lay]) for lay in zone_layers):  # the raster's pick, checked against the real polygons
+                    inside = True
+                    if not taken:
+                        to = p
+                        break
+            if to is not None:
                 break
         if to is None:
-            no_point.append(row | {"reason": "no grid point near the via lies inside the same-net fill polygons on every zone layer"})
+            why = "lies outside the same-net fill polygons on a zone layer"
+            if inside:
+                why += " or comes too close to a hole, to other copper, to the board edge or into a rule area (the other proposed moves count)"
+            no_point.append(row | {"reason": f"each of the {len(order)} grid points tried, nearest first, {why}"})
             continue
+        planned = _via_item(f"planned move {len(moves)}", {"net": net, "x": to[0], "y": to[1], "size": size, "drill": drill}, span)
+        copper.items[planned.uuid] = planned
         moves.append(row | {"to": to, "distance_mm": round(math.hypot(to[0] - x, to[1] - y), 3)})
-    return {"moves": moves, "no_point": no_point, "incomplete": incomplete, "unreadable": scene.reasons}
+    edge = {}
+    if copper is not None and copper.no_outline:
+        edge = {"edge_not_judged": f"the distance to the board edge was not judged here, the confirm's DRC judges it: {copper.no_outline}"}
+    return {"moves": moves, "no_point": no_point, "incomplete": incomplete, "unreadable": scene.reasons} | edge
 
 
 @drc_compare.names_checks_off(links=True, judged=("via_dangling",))
@@ -163,6 +211,9 @@ def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None =
     if not plan["moves"]:
         status = "incomplete" if plan["incomplete"] or plan["unreadable"] else "nothing_to_do"
         return {"status": status, "revision_token": None, "reason": "no via outside its fill with a legal point", **plan}
+    tried = [m for m in plan["moves"] if not m["locked"]] or plan["moves"]  # what a confirm without move_locked moves
+    if refused := shared_uuid_trial(src, lambda tmp: _write(src, tried, tmp, None, None), _verify):
+        return {**refused, **plan}
     try:
         token = _PENDING.issue(src, {"out_dir": str(out_dir), "moves": plan["moves"]})
     except checkpoint.Refused as exc:
@@ -182,7 +233,7 @@ def _write(src: Path, moves: list[dict], tmp: Path, fill: Any, drc: Any) -> dict
     for m in moves:
         node = vias.get(m["uuid"])
         if node is None or list(node_xy(node, "at")) != m["at"]:
-            raise checkpoint.Failed("error", f"via {m['uuid']} is not where the proposal found it: nothing was written")
+            raise checkpoint.Failed("error", f"via {m['uuid']} is not where the proposal found it, or another item has its uuid: nothing was written")
         at = node.find("at")
         write_layer.set_number(at, 0, m["to"][0])
         write_layer.set_number(at, 1, m["to"][1])

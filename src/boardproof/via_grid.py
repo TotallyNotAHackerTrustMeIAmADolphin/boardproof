@@ -36,6 +36,7 @@ from boardproof import board_rules, checkpoint, drc_compare, dru, pour_step, rul
 from boardproof import pad_stitching_vias as psv
 from boardproof import testpoint_placement as tpp
 from boardproof import zone_outline_edit as zo
+from boardproof.stitching_vias import shared_uuid_trial
 
 _Refusal = zo._Refusal
 
@@ -426,8 +427,11 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
         return {"status": "incomplete", "revision_token": None, "reason": "no grid point can have a via: see left_out and reasons", **base}
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
+    entry = {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left}
+    if refused := shared_uuid_trial(src, lambda tmp: psv._write(src, entry, tmp, fill, None), psv._verify):
+        return {**refused, **base}
     try:
-        token = psv._PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias, "covered": [], "without_via": [], "limit": 0.0, "left_out": left})
+        token = psv._PENDING.issue(src, entry)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "revision_token": None, "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),

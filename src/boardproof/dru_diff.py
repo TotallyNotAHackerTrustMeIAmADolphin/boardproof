@@ -22,7 +22,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from boardproof import dru, testpoint_rule
+from boardproof import dru, programs, testpoint_rule
 
 LISTED = 50
 # Constraint kinds where a higher min (a lower max) refuses more.
@@ -203,7 +203,7 @@ def _error(reason: str) -> dict:
 def _git_text(path: Path, revision: str) -> tuple[str | None, str, str | None]:
     """``(text, source, problem)`` of ``path`` at ``revision``; problem is a refusal when it starts with 'refused:'."""
     top = subprocess.run(
-        ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"], capture_output=True,
+        programs.git_argv(path.parent, "rev-parse", "--show-toplevel"), capture_output=True, env=programs.git_env(),
         encoding="utf-8", errors="surrogateescape", timeout=60,  # git writes UTF-8; a path is kept byte for byte
     )
     if top.returncode != 0:
@@ -214,7 +214,7 @@ def _git_text(path: Path, revision: str) -> tuple[str | None, str, str | None]:
     except ValueError:
         return None, "", "refused: the file lies outside the repository"
     source = f"{revision}:{rel}"
-    shown = subprocess.run(["git", "show", source], cwd=root, capture_output=True, timeout=60)
+    shown = subprocess.run(programs.git_argv(root, "show", "--no-textconv", "--no-ext-diff", source), capture_output=True, timeout=60, env=programs.git_env())
     if shown.returncode != 0:
         first = (shown.stderr.decode("utf-8", "replace").strip().splitlines() or ["no output"])[0]
         return None, source, f"git show {source} failed: {first}"

@@ -419,6 +419,43 @@ def test_an_outline_that_cannot_be_read_is_incomplete(tmp_path, monkeypatch):
     assert item["state"] == "incomplete" and item["reasons"] == ["open outline"]
 
 
+def test_a_copper_measurement_that_is_not_complete_leaves_the_edge_item_incomplete(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.3))
+    assert _edge(pcb)["state"] == "no_findings"
+    real = copper_edge.find_copper_near_edge
+    monkeypatch.setattr(copper_edge, "find_copper_near_edge",
+                        lambda *a, **k: {**real(*a, **k), "status": "incomplete", "reason": "one item was not read"})
+    item = _edge(pcb)
+    assert (item["state"], item["reasons"]) == ("incomplete", ["one item was not read"])
+
+
+def test_a_silkscreen_check_that_is_not_complete_leaves_the_item_incomplete(tmp_path, monkeypatch):
+    pcb = _project(tmp_path)
+    assert poc._silkscreen(pcb, "jlcpcb", _choice(), False)["state"] == "no_findings"
+    real = silk_minimums.below_minimums
+    monkeypatch.setattr(silk_minimums, "below_minimums",
+                        lambda *a, **k: {**real(*a, **k), "status": "incomplete", "reason": "the texts were not all read"})
+    item = poc._silkscreen(pcb, "jlcpcb", _choice(), False)
+    assert (item["state"], item["reasons"]) == ("incomplete", ["the texts were not all read"])
+
+
+def test_a_lowered_erc_check_that_reports_no_error_is_said(tmp_path):
+    pcb = _project(tmp_path)
+    _set_project(pcb, lambda d: d.setdefault("erc", {}).setdefault("rule_severities", {}).update(lib_symbol_issues="ignore"))
+    item = poc._schematic_check(pcb.with_suffix(".kicad_sch"), None, False)
+    assert item["state"] == "warnings"
+    assert "ERC check(s) below KiCad's default: lib_symbol_issues" in item["reasons"], item["reasons"]
+
+
+def test_erc_warnings_without_an_erc_error_are_not_no_findings(tmp_path):
+    pcb = _project(tmp_path)
+    item = poc._schematic_check(pcb.with_suffix(".kicad_sch"), None, False)
+    assert item["totals"]["erc_by_severity"] == {"warning": 2} and item["lowered_checks"] == []
+    assert item["state"] == "warnings"
+    assert item["reasons"] == ["check_project has other findings, none of them an ERC error: see its totals (ERC warnings, connectivity, sheets, model paths)"]
+
+
 def test_the_bom_item_names_every_gap(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     line = {"reference": "R1", "lcsc": "C1", "placed_footprint": "x", "findings": [], "name_check": {"status": "ok"}}
@@ -614,6 +651,18 @@ def test_a_schematic_with_another_revision_is_a_warning(tmp_path):
     _title(pcb.with_suffix(".kicad_sch"), "1.3")
     item = poc._revision(pcb, write_layer.load(pcb), pcb.with_suffix(".kicad_sch"), [], False)
     assert item["state"] == "warnings" and "says 1.3" in item["reasons"][0]
+
+
+def test_the_name_of_an_existing_order_file_zip_counts_for_the_revision(tmp_path, stubbed):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    _silk(pcb, "v1.4")
+    old = tmp_path / "old"
+    old.mkdir()
+    with zipfile.ZipFile(old / "led_v1.3.zip", "w") as archive:
+        archive.writestr("led-F_Cu.gtl", "%FSLAX46Y46*%\nM02*\n")
+    item = _run(pcb, tmp_path / "out", order_files_dir=old)["items"]["revision_marking"]
+    assert (item["state"], item["file_names_with_another_version"]) == ("warnings", {"1.3": ["led_v1.3.zip"]})
 
 
 # --------------------------------------------------------------------------- order files against existing ones

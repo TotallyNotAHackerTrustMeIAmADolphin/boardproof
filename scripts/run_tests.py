@@ -88,6 +88,20 @@ GUARDS = (  # CLAUDE.md P6; single source of truth used by `run_tests.py --guard
     "tests/test_skills_tracked.py",
     "tests/test_gitignore.py",
     "tests/test_agent_definitions.py::test_hand_made_worktrees_are_history_only",
+    # Issue 909: scans of the whole of src/ that no run of a ticket's own tests reaches (runs 26 and 40 were red on them).
+    "tests/test_whole_sheets.py::test_who_may_say_it_asked_is_frozen",
+    "tests/test_whole_sheets.py::test_no_call_runs_the_librarys_own_erc",
+    "tests/test_whole_sheets.py::test_every_import_of_kicad_tools_is_judged",
+    "tests/test_whole_sheets.py::test_of_the_librarys_runner_only_the_lookup_is_touched",
+    "tests/test_whole_sheets.py::test_the_library_modules_that_run_kicad_cli_on_a_schematic_are_frozen",
+    "tests/test_project_walk_guard.py",
+    "tests/test_mechanical_clearance.py::test_no_module_names_one_of_the_two_alone",
+    "tests/test_proposal_read_order.py::test_every_registered_propose_tool_hashes_before_it_reads_or_is_listed",
+    "tests/test_refusal_text.py::test_no_answer_but_a_refusal_takes_the_whole_text_of_a_refusal",
+    "tests/test_write_rules.py::test_no_new_place_starts_a_thread_unlooked_at",
+    "tests/test_lost_work.py::test_only_the_shared_put_back_restores",
+    "tests/test_checkpoint.py::test_no_tool_builds_its_default_folder_itself",
+    "tests/test_drc_checks_off.py::test_a_module_that_compares_two_drc_runs_declares_its_checks",
 )
 ALWAYS = "tests/test_gate_publishable.py::test_the_real_tracked_files_are_publishable"
 OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",

@@ -30,7 +30,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from boardproof import kicad_cli
+from boardproof import copy_measure, kicad_cli
 from boardproof.footprint_proof import ProvenResolver, Unproven, _collapsed
 from boardproof.toolsets import library
 
@@ -213,15 +213,16 @@ def _check_settings(config: Path) -> None:
 
 def _copy_settings(config: Path, folder: Path) -> None:
     """The whole configuration folder except the two tables: a setting can change a result."""
-    size = 0
-    for parent, _dirs, files in os.walk(config, onerror=_raise):
-        for file in files:
-            size += os.stat(os.path.join(parent, file)).st_size
-            if size > _MAX_CONFIG_BYTES:
-                raise Unproven("the KiCad configuration folder is too large to copy for each run")
     left_out = {str(config / f"{kind}-lib-table") for kind in _TABLES}
-    shutil.copytree(config, folder, copy_function=shutil.copyfile, ignore=lambda parent, names: [
-        name for name in names if os.path.join(parent, name) in left_out or name.endswith((".bak", ".lck"))])
+
+    def ignore(parent: str, names: list[str]) -> list[str]:
+        return [name for name in names if os.path.join(parent, name) in left_out or name.endswith((".bak", ".lck"))]
+
+    try:  # the user's own settings: a link may lead elsewhere, but the copy is measured as it is read
+        copy_measure.measure(config, ignore, _MAX_CONFIG_BYTES, confined=False)
+    except copy_measure.CopyRefused as exc:
+        raise Unproven(f"the KiCad configuration folder cannot be copied for each run: {exc}") from exc
+    shutil.copytree(config, folder, copy_function=shutil.copyfile, ignore=ignore)
 
 
 def _raise(error: OSError) -> None:

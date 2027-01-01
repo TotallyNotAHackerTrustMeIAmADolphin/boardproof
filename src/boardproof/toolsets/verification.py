@@ -2587,6 +2587,10 @@ def build(mcp: MCPServer) -> list[str]:
         verify_board PASS after the removal (only that PASS counts). Exact duplicates and collinear joints are merged
         by the routing toolset's merge (issue 304).
 
+        A candidate that a copper drawing, text or zone of a footprint touches is not a finding: drawing_held lists it
+        with the reason. One that only a box or outline of them reaches, or any while such copper cannot be read, is not
+        decided, and the coverage is then incomplete.
+
         Honest limits: zone fill, pads and vias do not count as covering copper; a net with an arc, an unreadable item or
         a pad whose outline at a free end or T-end is not proven is named in incomplete_reasons. Status: findings (read
         summary.coverage_complete), none_found, incomplete (never none_found), nothing_checked (no segment). Not a

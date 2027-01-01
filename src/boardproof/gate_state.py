@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -90,8 +91,10 @@ class Snapshot:
 
 
 def _hash_file(path: Path) -> str | None:
-    """sha256 of the file's bytes, or None when it cannot be read."""
+    """sha256 of the file's bytes, or None when it cannot be read. A device or a pipe behind the name is not read."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
         digest = hashlib.sha256()
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
