@@ -3629,7 +3629,8 @@ def build(mcp: MCPServer) -> list[str]:
             before = exc
         try:
             write_check = _apply_specs(pcb_path, proposal["trace_specs"], proposal["via_specs"],
-                                       expected_copper=proposal.get("expected_copper"), locked=locked)
+                                       expected_copper=proposal.get("expected_copper"),
+                                       **({"locked": True} if locked else {}))
         except write_layer.WriteLayerError as exc:
             _PENDING_ROUTES[revision_token] = entry  # nothing was written: the token stays valid
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
