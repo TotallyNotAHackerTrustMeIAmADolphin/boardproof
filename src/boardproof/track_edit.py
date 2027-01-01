@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, copper_edge, drc_compare, raw_geometry, spec_check, track_merge, write_layer
+from boardproof import checkpoint, copper_edge, drc_compare, raw_geometry, spec_check, track_merge, write_layer, track_lock
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
@@ -299,7 +299,11 @@ def _apply(root: Any, plan: dict) -> None:
             write_layer.set_number(by_uuid[uid].find(tag), index, value)
     if plan.get("add"):
         table = net_table(root)
-        root.children.extend(_via_node(via, table) for via in plan["add"])
+        for via in plan["add"]:
+            node = _via_node(via, table)
+            if via.get("locked"):
+                track_lock.set_lock(node, True)
+            root.children.append(node)
 
 
 def _via_node(via: dict, table: dict[int, str]) -> Any:
@@ -319,10 +323,11 @@ def _via_read(node: Any, table: dict[int, str]) -> dict:
     if node.is_atom or node.name != "via":
         return {"node": write_layer.serialise(node, compact=True)[:80]}
     kinds = [str(c.value) for c in node.children if c.is_atom]
-    extra = sorted(c.name for c in node.children if not c.is_atom and c.name not in ("at", "size", "drill", "layers", "net", "uuid"))
+    extra = sorted(c.name for c in node.children if not c.is_atom and c.name not in ("at", "size", "drill", "layers", "net", "uuid", "locked"))
     return {"uuid": uuid(node), "at": list(xy(node, "at")), "net": net_name(node, table), "size_mm": _r(node.find("size").values[0]),
             "drill_mm": _r(node.find("drill").values[0]), "layers": [str(v) for v in raw_geometry.child(node, "layers").values],
-            "type": " ".join(kinds) or "through", **({"extra": extra} if extra else {})}
+            "type": " ".join(kinds) or "through", **({"extra": extra} if extra else {}),
+            **({"locked": True} if is_locked(node) else {})}
 
 
 def _propose(pcb_path: str | Path, output_dir: str | Path | None, specs: Any, what: str, planner: Any) -> dict:

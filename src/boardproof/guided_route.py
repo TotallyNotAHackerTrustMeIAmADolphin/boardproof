@@ -34,6 +34,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
+from boardproof import placement_anchor, track_lock
 from boardproof import (
     board_rules,
     changed_copper,
@@ -711,7 +712,8 @@ def _path_to_copper(
     return _simplify_path(segments), vias
 
 
-def _write_plan(src: Path, segments: list[dict[str, Any]], vias: list[dict[str, Any]], out_dir: Path) -> dict[str, Any]:
+def _write_plan(src: Path, segments: list[dict[str, Any]], vias: list[dict[str, Any]], out_dir: Path,
+                locked: bool = False) -> dict[str, Any]:
     """Copy project files into ``out_dir`` and write segments/vias via the ``add_traces`` write path."""
     from boardproof.toolsets import routing as routing_toolset
 
@@ -741,7 +743,7 @@ def _write_plan(src: Path, segments: list[dict[str, Any]], vias: list[dict[str, 
         }
         for v in vias
     ]
-    applied = routing_toolset._apply_specs_to_board(board, local_traces, local_vias)
+    applied = routing_toolset._apply_specs_to_board(board, local_traces, local_vias, locked=locked)
     added_uuids: list[str] = []
     for c in board._sexp.children:
         if id(c) in before_ids or c.is_atom or c.name not in ("segment", "via"):
@@ -801,6 +803,8 @@ def _verify_written(
     segments: list[dict[str, Any]],
     vias: list[dict[str, Any]],
     src_pcb: Path | None = None,
+    added: list[str] | None = None,
+    locked: bool = False,
 ) -> list[dict[str, Any]]:
     """Reload raw S-expressions from ``pcb`` and verify exact copper delta, via layers, and unchanged source nodes."""
     root = write_layer.load(pcb)
@@ -878,6 +882,10 @@ def _verify_written(
         elif src_pcb is not None:
             new_vias.pop(hit)
 
+    if added is not None:
+        for node in track_lock.items(write_layer.load(pcb)):
+            if raw_geometry.direct_uuid(node) in added and placement_anchor.is_locked(node) != locked:
+                mismatches.append(checkpoint.mismatch(pcb.name, str(node.name), "locked" if locked else "unlocked", "the other"))
     return mismatches
 
 
@@ -1317,11 +1325,14 @@ def propose_guided_route(
     max_nodes: int = DEFAULT_MAX_NODES,
     output_dir: str | Path | None = None,
     drc: Any = None,
+    locked: bool = False,
 ) -> dict[str, Any]:
     """Dry run: plan guided A* routes on a 45-degree grid, verify on a scratch copy. Writes nothing."""
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "error", "revision_token": None, "reason": f"file not found: {pcb_path}"}
+    if not isinstance(locked, bool):
+        return {"status": "error", "revision_token": None, "reason": f"locked must be true or false, got {locked!r}"}
     resolved = src.resolve()
     out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_guided_route")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the guided route")
@@ -1363,8 +1374,9 @@ def propose_guided_route(
             base_dir = tmp_path / "before"
             checkpoint.copy_project(src, base_dir, skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
             before = _measure(base_dir / src.name, drc)
-            written = _write_plan(src, plan["segments"], plan["vias"], tmp_path / "after")
-            mismatches = _verify_written(written["pcb"], plan["segments"], plan["vias"], src_pcb=src)
+            written = _write_plan(src, plan["segments"], plan["vias"], tmp_path / "after", locked)
+            mismatches = _verify_written(written["pcb"], plan["segments"], plan["vias"], src_pcb=src,
+                                         added=written["added_uuids"], locked=locked)
             if mismatches:
                 raise checkpoint.NotVerified("CRITICAL: the scratch guided route failed read-back verification", mismatches)
             problems, proof = _proof_problems(written["pcb"], written["added_uuids"], before, drc, plan["routed"])
@@ -1396,6 +1408,7 @@ def propose_guided_route(
                 "routed": plan["routed"],
                 "no_path": plan["no_path"],
                 "before": before,
+                "locked": locked,
             },
         )
     except checkpoint.Refused as exc:
@@ -1424,10 +1437,11 @@ def confirm_guided_route(pcb_path: str | Path, revision_token: str, *, drc: Any 
         return {"status": "error", "reason": problem, **te.frame(src)}
 
     def write(tmp: Path) -> dict[str, Any]:
-        return _write_plan(src, entry["segments"], entry["vias"], tmp)
+        return _write_plan(src, entry["segments"], entry["vias"], tmp, entry["locked"])
 
     def verify(tmp: Path, state: dict[str, Any]) -> dict[str, Any]:
-        mismatches = _verify_written(state["pcb"], entry["segments"], entry["vias"], src_pcb=src)
+        mismatches = _verify_written(state["pcb"], entry["segments"], entry["vias"], src_pcb=src,
+                                     added=state["added_uuids"], locked=entry["locked"])
         if mismatches:
             raise checkpoint.NotVerified("CRITICAL: the written guided route failed read-back verification", mismatches)
         try:

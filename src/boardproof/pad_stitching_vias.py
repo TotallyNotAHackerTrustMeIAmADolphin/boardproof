@@ -40,7 +40,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, placement_anchor, track_lock
 from boardproof import testpoint_placement as tpp
 from boardproof.decoupling_check import classify_net
 from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fill, _via_node, _zone_fills, shared_uuid_trial
@@ -404,12 +404,15 @@ def propose_pad_stitching_vias(
     output_dir: str | Path | None = None,
     *,
     fill: Any = None,
+    locked: bool = False,
 ) -> dict:
     """Dry run: the via of each SMD pad on ``nets`` (None: every net named like ground) without a layer change near it."""
     src = Path(pcb_path)
     problem = tpp._names(nets, "nets") or tpp._names(pads, "pads") or tpp._names(exclude_pads, "exclude_pads")
     if problem:
         return _error(problem)
+    if not isinstance(locked, bool):
+        return _error(f"locked must be true or false, got {locked!r}")
     if isinstance(max_path_mm, bool) or not isinstance(max_path_mm, (int, float)) or not MIN_PATH_MM <= max_path_mm <= MAX_PATH_MM:
         return _error(f"max_path_mm must be a number in [{MIN_PATH_MM}, {MAX_PATH_MM}]")
     if not src.is_file():
@@ -441,7 +444,7 @@ def propose_pad_stitching_vias(
     covered = [{"pad": v["for_pad"], "uuid": v["pad_uuid"]} for v in plan["vias"]] + [{"pad": r["pad"], "uuid": r["uuid"]} for r in plan["served_by_a_planned_via"]]
     if before is None or checkpoint._design_hash(src) != before:
         return {"status": "incomplete", "revision_token": None, "reason": "the project could not be hashed, or changed while it was read: run it again"}
-    entry = {"out_dir": str(out_dir), "vias": plan["vias"], "covered": covered, "without_via": plan["without_via"], "limit": limit}
+    entry = {"out_dir": str(out_dir), "vias": plan["vias"], "covered": covered, "without_via": plan["without_via"], "limit": limit, "locked": locked}
     if refused := shared_uuid_trial(src, lambda tmp: _write(src, entry, tmp, fill, None), _verify):
         return {**refused, **base}
     try:
@@ -476,6 +479,8 @@ def _add_vias(root: Any, vias: list[dict]) -> list[dict]:
     for v in out:
         net = SExp.list("net", write_layer.number(numbers[v["net"]]) if table else write_layer.string(v["net"]))
         root.append(_via_node(v, net, v["uuid"]))
+        if v.get("locked"):
+            track_lock.set_lock(root.children[-1], True)
     return out
 
 
@@ -500,7 +505,7 @@ def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
     root = write_layer.load(pcb)
     before = _board_state(pcb, root, drc)
     before["rest"] = tpp._rest(root, set(), set())
-    vias = _add_vias(root, entry["vias"])
+    vias = _add_vias(root, [v | {"locked": True} for v in entry["vias"]] if entry.get("locked") else entry["vias"])
     write_layer.save(root, pcb)
     (fill or kicad_cli.refill_and_save)(pcb)
     return {"pcb": pcb, "before": before, "vias": vias, "drc": drc, "entry": entry}
@@ -516,6 +521,8 @@ def _read_back(name: str, root: Any, vias: list[dict], before: dict) -> list[dic
         got = _read_via(nodes[v["uuid"]], table) if v["uuid"] in nodes else None
         if got != want:
             wrong.append(checkpoint.mismatch(name, _named(v), want, got))
+        elif placement_anchor.is_locked(nodes[v["uuid"]]) != v.get("locked", False):
+            wrong.append(checkpoint.mismatch(name, _named(v), "locked" if v.get("locked") else "unlocked", "the other"))
     rest = tpp._rest(root, set(), {v["uuid"] for v in vias})
     return wrong + [checkpoint.mismatch(name, "another node", "unchanged", text[:200]) for text in (rest - before["rest"]) + (before["rest"] - rest)]
 
