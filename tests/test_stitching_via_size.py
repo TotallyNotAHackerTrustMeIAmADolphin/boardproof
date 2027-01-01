@@ -242,3 +242,11 @@ def test_vias_that_cannot_be_judged_are_incomplete(tmp_path: Path) -> None:
 def test_a_ring_of_no_width_is_no_via(tmp_path: Path) -> None:
     proposal = _propose(_board(tmp_path, {"min_via_annular_width": 0.0}, _rule("none", "annular_width", "(max 0mm)")), tmp_path)
     assert proposal["status"] == "incomplete" and "annular width" in proposal["reason"], proposal
+
+
+def test_a_rule_that_lowers_the_edge_minimum_is_not_taken_and_the_reason_says_so(tmp_path: Path) -> None:
+    pcb = _board(tmp_path, {"min_copper_edge_clearance": 12.0}, _rule("near", "edge_clearance", "(min 0.1mm)"))
+    proposal = _propose(pcb, tmp_path)
+    assert proposal["status"] == "nothing_to_do", proposal
+    assert "never lowers the board's own" in proposal["areas_without_via"][0]["reason"], proposal
+    assert "never lowers the board's own" in sv.SIZE_SENTENCE

@@ -88,7 +88,7 @@ SIZE_SENTENCE = (
     "custom rule of its .kicad_dru asks otherwise, a size that keeps them all (a rule whose condition is not read is "
     "kept both ways). The point is the deepest one of the area whose via also keeps the board's clearances (min_clearance, net "
     "classes and custom rules, holes, board edge, rule areas that forbid vias; a custom hole to hole or edge minimum counts "
-    "as if it always held, whatever its condition). Where the limits leave no size, the net's areas have no via and the reason names the limits (status incomplete "
+    "as if it always held, whatever its condition or severity, and never lowers the board's own). Where the limits leave no size, the net's areas have no via and the reason names the limits (status incomplete "
     "when that leaves nothing to propose); custom rules that are not read make it incomplete too."
 )
 
