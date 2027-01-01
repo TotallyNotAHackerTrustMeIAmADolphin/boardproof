@@ -11,6 +11,7 @@ follows.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import math
 import os
@@ -650,7 +651,8 @@ _SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 def _picture_call(pcb_path: str, **more: str) -> dict:
     """The call that draws ``pcb_path`` for a look at its placement. The folder is outside the project: a file written into the
     project would make a pending proposal stale."""
-    folder = Path(tempfile.gettempdir()) / f"boardproof-placement-{Path(pcb_path).stem}"
+    which = hashlib.sha256(str(Path(pcb_path).resolve()).encode()).hexdigest()[:8]  # boards of one name stay apart
+    folder = Path(tempfile.gettempdir()) / f"boardproof-placement-{Path(pcb_path).stem}-{which}"
     return {"picture_call": {"tool": "render_board_placement", "arguments": {"pcb_path": pcb_path, "output_dir": str(folder), **more}}}
 
 
@@ -1960,7 +1962,7 @@ def build(mcp: MCPServer) -> list[str]:
             "leave it, before it is confirmed, and compares it with the board as it is. "
             "What cannot be read or judged makes the answer incomplete, with the pictures that could be drawn: not_read, "
             "not_judged (why a check did not judge everything; no red mark proves nothing), pin_1_not_marked, not_drawn, "
-            "no_room_for_reference and no_room_for_distance per picture. The board is only read. Always returns "
+            "no_room_for_reference (of the parts whose middle lies in the picture) and no_room_for_distance per picture. The board is only read. Always returns "
             "authoritative: false. It is no check and proves nothing about correctness. Only verify_board gives a verdict on the board."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},

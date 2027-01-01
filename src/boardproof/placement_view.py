@@ -202,7 +202,9 @@ def read_scene(root: Any, origin: Point) -> _Scene:
         part.box = _hull(points) or (part.at[0], part.at[1], part.at[0], part.at[1])
 
     for node in (c for c in root.children if not c.is_atom):
-        if node.name == "footprint":
+        if node.name == "module":
+            scene.unread.append({"item": "a legacy (module ...)", "reason": "a footprint in the old form is not read"})
+        elif node.name == "footprint":
             attempt(f"footprint {rg.reference_of(node) or rg.direct_uuid(node)}", lambda node=node: footprint(node))  # type: ignore[misc]
         elif node.name == "zone":
             attempt(f"zone {rg.direct_uuid(node)}", lambda node=node: keepout(node))  # type: ignore[misc]
@@ -384,8 +386,10 @@ class _Labels:
         left, top, right, bottom = font.getbbox(text)
         w, h = math.ceil(right - left) + 2, math.ceil(bottom - top) + 2
         for x, y in spots:
-            box = (round(x - w / 2), round(y - h / 2), round(x - w / 2) + w, round(y - h / 2) + h)
-            if box[0] < 0 or box[1] < 0 or box[2] > self.image.width or box[3] > self.image.height:
+            left_x = min(max(round(x - w / 2), 0), self.image.width - w)  # a spot over the edge moves into the picture
+            top_y = min(max(round(y - h / 2), 0), self.image.height - h)
+            box = (left_x, top_y, left_x + w, top_y + h)
+            if box[0] < 0 or box[1] < 0:  # the text is larger than the picture
                 continue
             if any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in self.taken):
                 continue
@@ -478,7 +482,7 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
             continue
         i, j = row["_ends"]
         a, b = scene.pads[i], scene.pads[j]
-        if not (_on_side(a, side) or _on_side(b, side)) or (a.part, b.part) in written:
+        if not (_on_side(a, side) or _on_side(b, side)) or ("passive" in row and (a.part, b.part) in written):
             continue
         written.add((a.part, b.part))
         _draw_line(canvas, draw, a.at, b.at, _RED, 3, dashed=not (_on_side(a, side) and _on_side(b, side)))
@@ -505,7 +509,9 @@ def _picture(scene: _Scene, side: str, box: Box, dpi: int, lines: list[ratsnest.
         (left, top), (right, bottom) = canvas.px((x0, y0)), canvas.px((x1, y1))
         cx, cy = (left + right) / 2, (top + bottom) / 2
         spots = [(cx, cy), (cx, top - 8), (cx, bottom + 8), (left - 16, cy), (right + 16, cy)]
-        if not labels.put(part.reference, spots, _INK, 12):
+        # a part whose middle lies outside this region or tile is named in the picture that holds its middle
+        middle_here = 0 <= cx <= canvas.w and 0 <= cy <= canvas.h
+        if not labels.put(part.reference, spots, _INK, 12) and middle_here:
             no_room.append(part.reference)
 
     strip_width = max(_LEFT + canvas.w + 10, _MIN_WIDTH)
@@ -671,6 +677,7 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
 
             marks.capacitors = [r for r in marks.capacitors if chosen_row(r)]
             marks.passives = [r for r in marks.passives if chosen_row(r)]
+            marks.overlaps = [pair for pair in marks.overlaps if any(chosen_row({"capacitor": ref}) for ref in pair["between"])]
         moved: dict[str, Point | None] = {}
         if old_to_new is not None:
             for row in old_to_new[0]:
@@ -735,6 +742,9 @@ def render_board_placement(pcb_path: str, output_dir: str, *, sides: Any = None,
             problems.append(f"not everything was judged{of}, so no red mark proves nothing there: see not_judged")
         if one["pin_1_not_marked_count"]:
             problems.append(f"pin 1 is not known for some footprints{of}: see pin_1_not_marked")
+    for key, what in (("no_room_for_reference", "references"), ("no_room_for_distance", "distances")):
+        if any(image[f"{key}_count"] for image in images):
+            problems.append(f"{what} found no room in a picture, see {key} of images: take regions, tile_mm or a higher dpi")
     if not_drawn:
         result["not_drawn"] = not_drawn
         problems.append(f"{len(not_drawn)} picture(s) are missing: see not_drawn")

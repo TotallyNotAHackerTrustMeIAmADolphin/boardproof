@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from kicad_tools.schema.pcb import PCB
+from kicad_tools.sexp import parse_string
 from mcp.client import Client
+from mcp.server.mcpserver import MCPServer
 
-from boardproof import placement_view, ratsnest
+from boardproof import placement_view, ratsnest, write_layer
 from boardproof.server import build_server
+from boardproof.toolsets import placement
 
 FOOTPRINTS = {"R": "Resistor_SMD:R_0603_1608Metric", "C": "Capacitor_SMD:C_0603_1608Metric", "U": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"}
 
@@ -179,3 +182,135 @@ def test_an_overlap_is_listed_and_marked(tmp_path: Path) -> None:
 def test_a_net_name_with_brackets_picks_itself(tmp_path: Path) -> None:
     board = _board(tmp_path / "n.kicad_pcb", PARTS, {"D[0]": NETS["A"], "B": NETS["B"]})
     assert _render(board, tmp_path / "out", nets=["D[0]"])["numbers"]["lines"] == 1
+
+
+def _pixel(image: dict, at: tuple[float, float]) -> tuple[int, int, int]:
+    with Image.open(image["png"]) as picture:
+        x0, y0 = image["region_mm"][:2]
+        left, top = image["region_origin_px"]
+        return picture.convert("RGB").getpixel((round(left + (at[0] - x0) * image["px_per_mm"]), round(top + (at[1] - y0) * image["px_per_mm"])))
+
+
+def _colours(image: dict) -> set[tuple[int, int, int]]:
+    with Image.open(image["png"]) as picture:
+        return {colour for _, colour in picture.convert("RGB").getcolors(1 << 24)}
+
+
+def _append(path: Path, *items: str) -> None:
+    root = write_layer.load(path)
+    for item in items:
+        root.append(parse_string(item))
+    write_layer.save(root, path)
+
+
+def test_a_distance_or_reference_without_room_is_incomplete_and_said(tmp_path: Path) -> None:
+    crowd = {f"C{i}": (34.0, 6.0) for i in range(1, 31)}
+    nets = {"+3V3": ["U1.8", *(f"{c}.1" for c in crowd)], "GND": ["U1.4", *(f"{c}.2" for c in crowd)]}
+    result = _render(_board(tmp_path / "d.kicad_pcb", {"U1": (5.0, 20.0), **crowd}, nets), tmp_path / "out", dpi=60)
+    assert result["images"][0]["no_room_for_distance_count"] and result["images"][0]["no_room_for_reference_count"]
+    assert "no_room_for_distance" in result["reason"] and "no_room_for_reference" in result["reason"]
+
+
+def test_nets_and_parts_pick_the_overlaps_too(tmp_path: Path) -> None:
+    board = _board(tmp_path / "o.kicad_pcb", {**PARTS, "R2": (30.0, 12.5)}, NETS)
+    for kwargs in ({"parts": ["C1"]}, {"nets": ["+3V3"]}):
+        assert _render(board, tmp_path / "out", **kwargs)["attention"]["overlapping_courtyards"] == []
+    for kwargs in ({"parts": ["R1"]}, {"nets": ["A"]}):
+        assert len(_render(board, tmp_path / "out", **kwargs)["attention"]["overlapping_courtyards"]) == 1
+
+
+def test_an_unknown_outline_is_refused(board: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(placement_view.board_frame, "fields", lambda root, proven: {"origin_mm": None, "origin_problem": "a curve"})
+    assert _render(board, tmp_path)["code"] == "outline_unknown"
+
+
+def test_other_nets_and_unpaired_references_are_said(board: Path, tmp_path: Path) -> None:
+    other = _board(tmp_path / "c.kicad_pcb", PARTS, {**NETS, "A": ["R1.1", "U1.7"]})
+    result = _render(board, tmp_path / "out", compare_to=str(other))
+    assert "do not connect the same pads" in result["reason"] and result["compare"]["pads_with_other_nets_count"] == 2
+    _append(other, '(footprint "X:Y" (layer "F.Cu") (at 140 100) (property "Reference" "R1" (at 0 0) (layer "F.SilkS")))')
+    result = _render(board, tmp_path / "out", compare_to=str(other))
+    assert "not paired" in result["reason"] and result["compare"]["not_paired"] == ["R1"]
+
+
+def test_unknown_pin_1_and_a_missing_picture_are_said(board: Path, tmp_path: Path, monkeypatch) -> None:
+    real = placement_view.read_scene
+
+    def scene(*args):
+        found = real(*args)
+        found.no_pin_1.append("D1")
+        return found
+
+    def fail(*args, **kwargs):
+        raise MemoryError("boom")
+
+    monkeypatch.setattr(placement_view, "read_scene", scene)
+    assert "pin 1 is not known" in _render(board, tmp_path)["reason"]
+    monkeypatch.setattr(placement_view, "_picture", fail)
+    result = _render(board, tmp_path)
+    assert "are missing: see not_drawn" in result["reason"] and result["not_drawn"] and result["images"] == []
+
+
+def test_what_either_check_did_not_judge_is_said(tmp_path: Path) -> None:
+    nets = {**NETS, "FOO": ["C1.1", "U1.8"], "+3V3": ["U1.7"], "GND": [*NETS["GND"], "R3.1", "R3.2"]}
+    result = _render(_board(tmp_path / "g.kicad_pcb", {**PARTS, "R3": (10.0, 5.0)}, nets), tmp_path / "out")
+    assert "unclassified_shared_nets" in result["not_judged"]["check_decoupling_placement"]
+    assert "not_measured" in result["not_judged"]["check_passive_distance"]
+
+
+def test_the_distance_is_a_red_line_between_the_two_pads(board: Path, tmp_path: Path) -> None:
+    result = _render(board, tmp_path / "out")
+    scene = placement_view.read_scene(write_layer.load(board), tuple(result["origin_mm"]))
+    ends = {(scene.parts[p.part].reference, p.number): p.at for p in scene.pads}
+    a, b = ends["C1", "1"], ends["U1", "8"]
+    for t in (0.2, 0.8):
+        red, green, blue = _pixel(result["images"][0], (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+        assert red > 180 and green < 90 and blue < 90
+
+
+def test_a_moved_part_has_its_box_in_both_pictures(board: Path, tmp_path: Path) -> None:
+    other = _board(tmp_path / "c.kicad_pcb", {**PARTS, "R1": (30.0, 25.0)}, NETS)
+    result = _render(board, tmp_path / "out", compare_to=str(other))
+    assert all(placement_view._MOVED in _colours(image) for image in result["images"])
+    assert not any(placement_view._MOVED in _colours(image) for image in _render(board, tmp_path / "same")["images"])
+
+
+def test_keepouts_cut_outs_and_legacy_modules(board: Path, tmp_path: Path) -> None:
+    _append(board, '(gr_circle (center 138.5 110) (end 141.5 110) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))',
+            '(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (hatch edge 0.5) (keepout (tracks not_allowed) (vias not_allowed) '
+            '(pads allowed) (copperpour not_allowed) (footprints allowed)) (polygon (pts (xy 132 112) (xy 140 112) (xy 140 117) (xy 132 117))))',
+            )
+    result = _render(board, tmp_path / "out", sides=["front"])
+    image = result["images"][0]
+    red, green, blue = _pixel(image, (7.5 + 0.35, 24.5 + 0.35))
+    assert blue > green + 20 and red > green + 10, (red, green, blue)
+    assert sum(_pixel(image, (13.0, 20.0))) < 300
+    root = write_layer.load(board)
+    root.append(parse_string('(module "X:Y" (layer "F.Cu"))'))
+    scene = placement_view.read_scene(root, (128.5, 90.0))
+    assert "a legacy (module ...)" in {row["item"] for row in scene.unread}
+
+
+def test_proposals_are_refused_when_stale_or_of_another_board_and_optimization_offers_the_picture(board: Path, tmp_path: Path, monkeypatch) -> None:
+    from boardproof.routers import kicad_placer_tools
+
+    monkeypatch.setattr(kicad_placer_tools, "placer_problem", lambda: None)
+    monkeypatch.setattr(kicad_placer_tools, "run_place_simple", lambda *a, **k: {"output_pcb": None, "report": {}})
+    monkeypatch.setattr(kicad_placer_tools, "placement_delta", lambda *a: {"R1": (140.0, 110.0, 0.0)})
+    other = _board(tmp_path / "x.kicad_pcb", PARTS, NETS)
+    mcp = MCPServer("test")
+    placement.build(mcp)
+    tool = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    proposed = tool["propose_placement_optimization"](str(board))
+    call = proposed["picture_call"]["arguments"]
+    assert call["proposal"] == proposed["revision_token"]
+    draw = {**call, "output_dir": str(tmp_path / "out")}
+    assert {i["version"] for i in tool["render_board_placement"](**draw)["images"]} == {"proposal", "before"}
+    assert tool["render_board_placement"](**{**draw, "pcb_path": str(other)})["code"] == "wrong_board"
+    _append(board, '(gr_line (start 0 0) (end 1 1) (stroke (width 0.1) (type default)) (layer "F.SilkS"))')
+    assert tool["render_board_placement"](**draw)["code"] == "proposal_stale"
+
+
+def test_two_boards_of_one_name_get_two_picture_folders(tmp_path: Path) -> None:
+    folders = {placement._picture_call(str(tmp_path / d / "b.kicad_pcb"))["picture_call"]["arguments"]["output_dir"] for d in ("one", "two")}
+    assert len(folders) == 2
