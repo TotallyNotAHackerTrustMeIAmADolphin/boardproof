@@ -1783,8 +1783,10 @@ reason = "A library footprint is copied into a TemporaryDirectory and re-saved t
 reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
 
 [read_only_tool_writes.propose_placement_optimization]
-reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; hold_test_points saves that copy through the write layer (test points locked, pads netless, issue 573); only the poses of the output board are read, the caller's board is never written."
+reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; hold_test_points saves that copy through the write layer (test points locked, pads netless, issue 573); only the poses of the output board are read, the caller's board is never written. Issue 929: a short answer about copper writes the complete copper fields (JSON) to the server's data directory, answers/, never into the project (tests/test_copper_of_moves.py::test_a_proposal_keeps_its_full_copper_lists_outside_the_project)."
 reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
     "routers/kicad_placer_tools.py | run_place_simple | write_text",
     "toolsets/routing.py | _trial_copy | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
@@ -4645,6 +4647,13 @@ kind = "write_text"
 count = 2
 use = "stub"
 note = "Issue 906: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) and a library table, committed so that git has a blob to lose."
+
+[read_only_tool_writes.propose_autoplacement]
+reason = "Issue 929: a short answer about copper writes the complete copper fields (JSON) to the server's data directory, answers/, never into the project (tests/test_copper_of_moves.py::test_a_proposal_keeps_its_full_copper_lists_outside_the_project)."
+reaches = [
+    "output_detail.py | _write_complete | os.replace",
+    "output_detail.py | _write_complete | write_text",
+]
 
 [[test_kicad_fault_call]]
 file = "test_import_split_net.py"

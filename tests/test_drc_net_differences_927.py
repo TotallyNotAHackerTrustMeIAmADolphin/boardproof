@@ -125,7 +125,7 @@ def test_the_optimization_figures_carry_it(tmp_path: Path) -> None:
 def test_place_footprints_calls_a_pad_on_a_via_without_tracks_a_short(tmp_path: Path) -> None:
     pcb = _board(tmp_path, _via((151.0, 82.0), "GND"))  # no track ends on it
     # R1 at page (152, 82), so that its pad 1 (1 mm left of the centre, net VCC) lies on the via. Board-local = page - (136, 77.5).
-    done = _tool(placement, "place_footprints")(str(pcb), [{"reference": "R1", "x": 16.0, "y": 4.5}])
+    done = _tool(placement, "place_footprints")(str(pcb), [{"reference": "R1", "x": 16.0, "y": 4.5}], detail=True)
     assert done["status"] == "incomplete", done
     hits = [h for h in done["copper_hits"]["R1"] if h["id"] == VIA]
     assert [(h["finding"], h["pad"], h["net"]) for h in hits] == [("short", "R1 pad 1", "GND")], done

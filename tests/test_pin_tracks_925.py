@@ -69,7 +69,7 @@ FAN = [{"from": f"U4.{k + 1}", "to": f"R{k + 1}.1", "via": [{"dy": 0.8}]} for k 
 
 
 def test_a_fan_out_of_a_fine_pitch_chip_by_pin_names_has_no_drc_error(tools, pcb):
-    result = tools["add_traces"](str(pcb), FAN)
+    result = tools["add_traces"](str(pcb), FAN, detail=True)
     assert result["status"] == "complete", result
     assert result["copper_hits"] == {} and result["without_net"] == 0 and result["defaults_used"] == {}
     first = result["pin_tracks"][0]

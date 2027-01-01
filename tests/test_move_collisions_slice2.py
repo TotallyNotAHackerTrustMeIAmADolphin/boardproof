@@ -107,6 +107,6 @@ def test_confirm_lists_the_collisions_of_the_written_revision(tmp_path, chip_foo
     real = placement_anchor.write_poses
     # the written file differs from the proposed pose: M lands on D
     monkeypatch.setattr(placement_anchor, "write_poses", lambda p, targets: real(p, {r: (d.at[0], d.at[1], t[2]) for r, t in targets.items()}))
-    done = tools["confirm_placement_optimization"](proposal["revision_token"])
+    done = tools["confirm_placement_optimization"](proposal["revision_token"], detail=True)
     assert done["status"] == "incomplete" and done["applied"] == ["M"] and set(done["copper_hits"]) == {"M"}, done
     assert _pairs(done) == [["D", "M"]] and done["collisions"][0]["existed_before"] is False, done
