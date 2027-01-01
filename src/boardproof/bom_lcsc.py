@@ -77,7 +77,7 @@ PACKAGE_RULES_NOTE = (
 
 # Issue 548. The alias group of field_check plus the names a copied symbol of another origin uses; "Part" is a generic
 # name (a library may put "R" in it), so a clearly generic value is not judged.
-MPN_FIELDS = (*field_check.MPN_ALIASES, "Manufacturer Part Number", "Part")
+MPN_FIELDS = (*field_check.MPN_ALIASES, "Part")
 _GENERIC_MPN_FIELDS = ("part",)
 _NO_VALUE = ("", "~", "-", "n/a", "na", "tbd")
 # A number with a unit or prefix (10uF, 2.54mm, 1%), a value with the prefix inside it (4k7, 4k75) or a dielectric.
@@ -460,17 +460,19 @@ LCSC_FIELDS = (*field_check.LCSC_ALIASES, "Supplier Part")
 _GENERIC_FIELDS = ("supplier part",)
 
 
-def _lcsc_state(props: dict[str, str]) -> tuple[str | None, str, list[str] | None]:
+def _lcsc_state(props: dict[str, str], units: list[dict[str, str]] | None = None) -> tuple[str | None, str, list[str] | None]:
     """(number, status, fields): status is ok, conflict, missing, blank, placeholder or malformed.
 
     Every LCSC_FIELDS name is read in any case; a value counts only when it is C<digits>. ok names the fields that
-    carry the number; two different numbers are a conflict (each field=value named, none picked). With no number,
+    carry the number; fields of one part with different values are a conflict (issue 930; each field=value named, none
+    picked; ``units``: the properties of every unit). With no number,
     the LCSC field itself (any case) decides blank, placeholder or malformed; missing names the fields read and ignored."""
     wanted = [n.lower() for n in LCSC_FIELDS]
     present = sorted((p for p in props if p.lower() in wanted), key=lambda p: (wanted.index(p.lower()), p))
     numbers = {p: props[p].strip() for p in present if LCSC_RE.match(props[p].strip())}
-    if len(set(numbers.values())) > 1:
-        return None, "conflict", [f"{p}={v}" for p, v in numbers.items()]
+    for row in field_check.disagreements(units or [props]):
+        if row["group"] == field_check.ORDER_NUMBER:
+            return None, "conflict", [f"{p}={v}" for p, v in row["fields"].items()]
     if numbers:
         return next(iter(numbers.values())), "ok", list(numbers)
     own = next((p for p in present if p.lower() == "lcsc"), None)
@@ -573,7 +575,9 @@ def _line_gaps(line: dict[str, Any], include_stock: bool, index_reason: str | No
     status, why = line["lcsc_status"], []
     if status == "unresolved":
         why.append("the units disagree: no LCSC number or footprint is used")
-    elif status == "conflict" or (status != "ok" and line["unread_lcsc_values"]):
+    elif status == "conflict":
+        why.append("the LCSC fields of the part disagree: no number is used")
+    elif status != "ok" and line["unread_lcsc_values"]:
         why.append("an LCSC field holds a value that is not one C<digits> number: nothing was looked up")
     elif status == "ok" and index_reason:
         why.append(f"stage and package: {index_reason}")
@@ -718,7 +722,7 @@ def check_bom(
                     unresolved["findings"] += _board_alias_findings(board_props.get(line["reference"], []), known, None)
                 out_lines.append(unresolved)
                 continue
-            number, state, fields_read = _lcsc_state(props)
+            number, state, fields_read = _lcsc_state(props, unit_props)
             findings: list[dict[str, str]] = []
             sch_fp = props.get("Footprint", "")
             copies = board.get(line["reference"]) if board is not None else None
@@ -735,13 +739,12 @@ def check_bom(
             out["lcsc_fields"] = fields_read if state == "ok" else None
             out["unread_lcsc_values"] = [] if state == "ok" else list(dict.fromkeys(
                 v for p in unit_props for v in _ignored_lcsc_values(p) if v.partition("=")[2] != field_check.PLACEHOLDER))
-            ignored = list(dict.fromkeys(v for p in unit_props for v in _ignored_lcsc_values(p))) if state == "ok" else []  # every unit's fields, once each
-            if ignored:
-                findings.append({"severity": "warning", "code": "lcsc_ignored_value",
-                                 "message": f"{number} is used; ignored, not of the form C<digits>: {ignored}"})
+            findings += [{"severity": "error", "code": "mpn_conflict", "message":
+                          f"the manufacturer part number fields name different parts: {[f'{n}={v}' for n, v in row['fields'].items()]}"}
+                         for row in field_check.disagreements(unit_props) if row["group"] == field_check.MAKER_NUMBER]
             if state == "conflict":
                 findings.append({"severity": "error", "code": "lcsc_conflict",
-                                 "message": f"two different LCSC numbers: {fields_read}; none is used until the fields agree"})
+                                 "message": f"two different LCSC numbers or values: {fields_read}; none is used until the fields agree"})
             elif state != "ok":
                 msg = {"missing": "the symbol has no LCSC number", "blank": "the LCSC property is blank",
                        "placeholder": "the LCSC property is the placeholder ~",

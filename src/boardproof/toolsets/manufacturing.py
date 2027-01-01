@@ -52,7 +52,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import export_checks, fab_assembly, kicad_cli, order_report, owner_report, rule_files, write_layer
+from boardproof import export_checks, fab_assembly, field_check, kicad_cli, order_report, owner_report, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.owner_report import Said
 
@@ -77,6 +77,8 @@ def export_manufacturing_package(
     board whose stored zone fill a fresh refill does not confirm (issue
     320); checks nothing else: only verify_board gives a verdict.
 
+    A part whose order-number or maker-number fields hold different values gets no
+    BOM: order_field_disagreements names reference, fields, values and the call.
     `lcsc_overrides` maps reference designator -> LCSC part number (from this
     project's own sourcing pipeline); it applies before the BOM is grouped.
     `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
@@ -372,15 +374,13 @@ def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
     return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 
-_LCSC_FIELDS = ("lcsc", "lcsc_pn", "lcsc part", "lcsc part #", "lcsc#", "jlc", "jlcpcb", "jlcpcb part", "jlcpcb part #")
-_MPN_FIELDS = ("mpn", "mfr_pn", "manufacturer_pn", "pn")
 _MANUFACTURER_FIELDS = ("manufacturer", "mfr", "mfg")
 
 
 def _lcsc_of(fields: dict[str, str]) -> str:
     """The LCSC part number among a symbol's fields; "Supplier Part" counts only when "Supplier" is LCSC (issue 473)."""
     lower = {k.lower(): v for k, v in fields.items() if v}
-    found = next((lower[n] for n in _LCSC_FIELDS if n in lower), "")
+    found = field_check.order_value(fields, field_check.LCSC_ALIASES)
     return found or (lower.get("supplier part", "") if lower.get("supplier", "").strip().lower() == "lcsc" else "")
 
 
@@ -448,7 +448,7 @@ def _bom_from_root(
             datasheet=c["datasheet"],
             description=c["description"],
             manufacturer=field_of(c, _MANUFACTURER_FIELDS),
-            mpn=field_of(c, _MPN_FIELDS),
+            mpn=field_check.order_value(c["fields"], field_check.MPN_ALIASES),
             lcsc=_lcsc_of(c["fields"]),
             dnp="dnp" in c["properties"],
             in_bom="exclude_from_bom" not in c["properties"],
@@ -481,6 +481,11 @@ def _bom_from_root(
             item.in_bom = False
             nothing[item.reference] = f"nothing to fit: {kind}, without a part number"
     listed = [i for i in items if not (i.is_virtual or i.dnp)]
+    if disagreeing := _disagreeing(tree, comps, {i.reference for i in listed if i.in_bom}, overrides):
+        said = field_check.order_notice(disagreeing)
+        return _Bom(tree_report=report, report=said, items=items, nothing=nothing, error=Said(
+            f"BOM not produced: {said['order_field_warning']}. Settle each with set_properties (order_field_disagreements names the call)",
+            owner="no parts list: fields of one part name different order numbers"))
     # Issue 799: every BOM number that the schematic does not hold, also one that fills an empty field.
     from_override = [{"reference": i.reference, "override": i.lcsc, "schematic": in_schematic[i.reference]}
                      for i in listed if overrides.get(i.reference) and in_schematic[i.reference] != i.lcsc]
@@ -512,6 +517,20 @@ def _bom_from_root(
         if value:
             summary[key] = value
     return _Bom(path=path, tree_report=report, report=summary, items=items, nothing=nothing)
+
+
+def _disagreeing(tree: Any, comps: list[dict], references: set[str], overrides: dict[str, str]) -> dict[str, list[dict[str, str]]]:
+    """Issue 930: the parts for the BOM whose order-number or maker-number fields disagree, as reference -> the fields of the
+    netlist and of every unit on the sheets (the netlist holds one unit's). An override settles the order number of its part."""
+    parts: dict[str, list[dict[str, str]]] = {c["ref"]: [c["fields"]] for c in comps if c["ref"] in references}
+    for _rel, rows in field_check._walk(tree):
+        for symbol in rows:
+            for reference in set(symbol.refs) & set(parts):
+                parts[reference].append(field_check._props(symbol.node))
+    for reference in set(overrides) & set(parts):
+        parts[reference] = [{k: v for k, v in props.items() if k.casefold() not in {n.casefold() for n in field_check.ORDER_GROUPS[0][1]}}
+                            for props in parts[reference]]
+    return {ref: units for ref, units in parts.items() if field_check.disagreements(units)}
 
 
 def _nothing_to_fit(pcb_path: Path) -> dict[str, tuple[str, str]]:

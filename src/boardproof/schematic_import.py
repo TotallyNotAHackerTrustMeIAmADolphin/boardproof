@@ -3844,11 +3844,13 @@ def confirm_schematic_import(
         ),
         **({"notes": [limit_note]} if limit_note else {}),
     }
+    from boardproof import field_check
+
     if not plan.get("remove_conflicting_copper"):
-        return result
+        return field_check.board_notice(result, str(out_dir / src.name))
     from boardproof import net_propagation
 
     items = built["unconnected_after_removal"]
     result["unconnected_after_removal"] = {"count": len(items), "items": items}
     # issue 429: KiCad's net for the revision's copper, checked after the write that removed copper
-    return net_propagation.with_net_check(result, src, out_dir / src.name)
+    return field_check.board_notice(net_propagation.with_net_check(result, src, out_dir / src.name), str(out_dir / src.name))

@@ -1,0 +1,140 @@
+"""Issue 930: after a part exchange a second order-number field can still name the old part. Nothing may pick one
+in silence: the export writes no BOM, the BOM check says it, and every tool that writes the fields says it first."""
+
+from __future__ import annotations
+
+import csv
+import shutil
+from pathlib import Path
+
+import pytest
+
+from boardproof import bom_lcsc, field_check, write_layer
+from boardproof.toolsets import manufacturing
+from tests import test_check_symbol_fields as _check
+from tests import test_sheet_pins as _base
+from tests._fixture_copy import copy_fixture
+
+GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
+
+
+@pytest.fixture(scope="module")
+def _template(tmp_path_factory) -> Path:
+    return _check.build_template(tmp_path_factory)
+
+
+@pytest.fixture
+def project(_template, tmp_path) -> Path:
+    copy_fixture(_template.parent, tmp_path / "proj")
+    return tmp_path / "proj" / _template.name
+
+
+@pytest.fixture
+def tools() -> dict:
+    return _base._tools()
+
+
+def _set(tools, project: Path, ref: str, fields: dict) -> dict:
+    sheet = {"R10": "connectors.kicad_sch", "R20": "mcu.kicad_sch"}[ref]
+    done = tools["set_properties"](str(project.parent / sheet), [{"reference": ref, "set": fields}], root_sch=str(project))
+    assert done["ok"] is True, done
+    return done
+
+
+@pytest.mark.parametrize("fields", [
+    {"LCSC": "C1", "LCSC Part": " c 1 "},
+    {"LCSC": "C1", "LCSC Part": "", "JLC": "~"},
+    {"LCSC": "C1", "Supplier": "Mouser", "Supplier Part": "595-NE555"},
+    {"MPN": "RC 0402", "Mfr. Part #": "rc0402", "Value": "1k"},
+])
+def test_empty_and_equal_values_are_silent(fields) -> None:
+    assert field_check.disagreements([fields]) == []
+
+
+@pytest.mark.parametrize("units, group", [
+    ([{"LCSC": "C1", "lcsc part": "C2"}], field_check.ORDER_NUMBER),
+    ([{"LCSC": "C1"}, {"JLCPCB": "C2"}], field_check.ORDER_NUMBER),
+    ([{"LCSC": "C1", "Supplier": "LCSC", "Supplier Part": "X-9"}], field_check.ORDER_NUMBER),
+    ([{"MPN": "AAA", "PN": "BBB"}], field_check.MAKER_NUMBER),
+])
+def test_two_values_of_one_group_disagree(units, group) -> None:
+    assert [d["group"] for d in field_check.disagreements(units)] == [group]
+
+
+def test_the_export_writes_no_bom_for_a_part_with_two_numbers(tmp_path, tools) -> None:
+    shutil.copytree(GOLDEN, tmp_path / "p", ignore=shutil.ignore_patterns("manufacturing"))
+    sch = tmp_path / "p" / "golden_attiny1616_board.kicad_sch"
+    said = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"JLC": "C25905", "JLCPCB Part": "C11702"}}])
+    assert list(said)[:2] == ["order_field_warning", "order_field_disagreements"]
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out")
+    assert result["bom"] is None and result["status"] == "partial", result
+    (row,) = result["order_field_disagreements"]
+    assert row["reference"] == "R1" and row["fields"] == {"JLC": "C25905", "JLCPCB Part": "C11702"} and "set_properties" in row["settle"]
+    assert not list((tmp_path / "out").glob("bom*"))
+    # the caller's own number settles the order number of that part
+    result = manufacturing.export_manufacturing_package(sch.with_suffix(".kicad_pcb"), tmp_path / "out", lcsc_overrides={"R1": "C11702"})
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        assert [r["LCSC Part #"] for r in csv.DictReader(fh) if "R1" in r["Designator"].split(",")] == ["C11702"]
+
+
+def test_the_bom_check_picks_no_number_and_names_a_maker_number_conflict(project, tools) -> None:
+    _set(tools, project, "R20", {"JLC": "C25804", "LCSC Part": "C4172", "MPN": "AAA-1", "Mfr. Part #": "BBB-2"})
+    result = bom_lcsc.check_bom(str(project))
+    line = next(ln for ln in result["lines"] if ln["reference"] == "R20")
+    assert line["lcsc"] is None and line["lcsc_status"] == "conflict" and line["severity"] == "error"
+    assert {"lcsc_conflict", "mpn_conflict"} <= {f["code"] for f in line["findings"] if f["severity"] == "error"}
+
+
+def test_a_write_leads_with_the_other_field_and_changes_only_what_was_asked(project, tools) -> None:
+    assert "order_field_disagreements" not in _set(tools, project, "R20", {"LCSC Part": "C1", "LCSC": "c 1"})
+    done = _set(tools, project, "R20", {"LCSC": "C2"})
+    assert next(iter(done)) == "order_field_warning"
+    (row,) = done["order_field_disagreements"]
+    assert row["fields"] == {"LCSC": "C2", "LCSC Part": "C1"}
+    assert '"LCSC Part": "C2"' in row["settle"]
+    held = tools["get_properties"](str(project), references=["R20"], properties=["LCSC Part"])
+    assert [s["properties"] for e in held["sheets"] for s in e["symbols"]] == [{"LCSC Part": "C1"}]
+
+
+def test_add_symbols_says_it_for_the_part_it_places(project, tools) -> None:
+    done = tools["add_symbols"](str(project), [{"lib_id": "Device:R", "x": 200, "y": 150, "ref": "R900", "properties": {
+        "LCSC": "C1", "LCSC Part": "C2"}}])
+    assert done["status"] == "ok" and next(iter(done)) == "order_field_warning", done
+    assert [r["reference"] for r in done["order_field_disagreements"]] == ["R900"]
+
+
+def test_alias_variants_say_whether_values_agree_and_list_those_parts_first(project, tools) -> None:
+    _set(tools, project, "R10", {"LCSC Part": "C1", "LCSC": "C1"})
+    _set(tools, project, "R20", {"LCSC Part": "C1", "LCSC": "C2"})
+    group = tools["get_properties"](str(project))["alias_variants"][0]
+    assert group["values_agree"] is False and [d["reference"] for d in group["disagreeing"]] == ["R20"]
+    assert group["names"]["LCSC Part"] == ["R20", "R10"] and group["fix"]["tool"] == "set_properties"
+
+
+def test_check_project_and_erc_count_the_parts(project, tools) -> None:
+    assert tools["check_project"](str(project), checks=["erc"])["parts_with_disagreeing_order_numbers"] == 0
+    _set(tools, project, "R20", {"LCSC Part": "C1", "LCSC": "C2"})
+    result = tools["check_project"](str(project), checks=["erc"])
+    assert result["parts_with_disagreeing_order_numbers"] == 1 and result["no_findings"] is False
+    counted = field_check.order_counts({}, str(project.parent / "mcu.kicad_sch"))
+    assert counted["parts_with_disagreeing_order_numbers"] == 1
+
+
+def test_renaming_a_field_into_the_group_says_it(project, tools) -> None:
+    _set(tools, project, "R20", {"LCSC": "C2", "Supplier Code": "C1"})
+    proposed = tools["propose_rename_property"](str(project), "Supplier Code", "LCSC Part")
+    done = tools["confirm_rename_property"](str(project), proposed["revision_token"])
+    assert done["ok"] is True and next(iter(done)) == "order_field_warning", done
+
+
+def test_a_board_whose_footprint_keeps_the_old_field_says_it(tmp_path) -> None:
+    pcb = tmp_path / "b.kicad_pcb"
+    shutil.copy(GOLDEN / "golden_attiny1616_board.kicad_pcb", pcb)
+    root = write_layer.load(pcb)
+    footprint = root.find_children("footprint")[0]
+    for name, value in (("LCSC", "C2"), ("LCSC Part", "C1")):
+        prop = write_layer.SExp.list("property", write_layer.string(name), write_layer.string(value))
+        footprint.append(prop)
+    write_layer.save(root, pcb)
+    done = field_check.board_notice({"status": "imported"}, str(pcb))
+    assert next(iter(done)) == "order_field_warning" and "update_fields" in done["order_field_disagreements"][0]["settle"]
