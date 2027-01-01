@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import programs, board_frame, board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, decoupling_copper, copper_width_compare, dangling_copper as _dangling_copper, drc_limits, guided_route as _guided_route, jog_straightening as _jog_straightening, kept_nets, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, placement_anchor, raw_geometry, report_nets, rule_files, spec_check, track_edit as _track_edit, track_lock, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -1758,7 +1758,34 @@ def _drc_counts(report: dict) -> dict:
 def _drc_summary(pcb_path: str | Path) -> dict:
     """The counts of a trial board (a scratch copy), with its violations."""
     report = _refilled_report(pcb_path)
-    return {"violations": report["violations"], **_drc_counts(report)}
+    return {"violations": report["violations"], **_drc_counts(report), **_open_nets(pcb_path, report)}
+
+
+def _open_nets(pcb_path: str | Path, report: dict) -> dict:
+    """``open_nets``: the nets of the report's unconnected entries; ``open_links_net_unknown``: the entries whose net
+    cannot be told (``report_nets.BoardNets``)."""
+    entries = report["unconnected_items"]
+    try:
+        board = report_nets.BoardNets.of_board(write_layer.load(pcb_path))
+        nets = [board.of_entry(entry) for entry in entries]
+    except Exception:  # noqa: BLE001 - no net is guessed: every entry counts as unknown
+        nets = [None] * len(entries)
+    return {"open_nets": sorted({n for n in nets if n}), "open_links_net_unknown": nets.count(None)}
+
+
+def _open_note(path: Path, summary: dict | None) -> str:
+    """The sentence about connections the best attempt leaves open; "" when it leaves none."""
+    count = (summary or {}).get("unconnected_count")
+    if not count:
+        return ""
+    names = ", ".join(summary.get("open_nets") or []) or "nets that cannot be told"
+    if unknown := summary.get("open_links_net_unknown"):
+        names += f" and {unknown} link(s) whose net cannot be told"
+    note = f"{count} connection(s) stay open with this route: {names}. "
+    if track_lock.items(write_layer.load(path)):
+        note += ("Tracks and vias already on the board are not moved (KiCadRoutingTools gets them locked, Freerouting "
+                 "fixed), so existing copper may be what blocks them. ")
+    return note
 
 
 def _drc_before_route(board: Path, scratch: Path) -> dict:
@@ -2693,6 +2720,7 @@ def _propose_with_kicad_routing_tools(
             "counts here are single runs, not the gate)." + BASELINE_NOTE
         ),
     }
+    result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
     if best_flags:
         result["warning"] = (
             f"This proposal carries router flags {best_flags}: confirm_route will REFUSE unless called with "
@@ -3495,6 +3523,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "counts here are single runs, not the gate)." + BASELINE_NOTE
             ),
         }
+        result["warning"] = _open_note(path, best_record.get("drc_summary")) + result["warning"]
         if zone_obstacle_warning:
             result["zone_obstacle_warning"] = zone_obstacle_warning
         return result

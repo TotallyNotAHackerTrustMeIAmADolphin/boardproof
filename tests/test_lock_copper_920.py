@@ -206,6 +206,9 @@ def test_the_router_does_not_cross_or_move_a_hand_laid_track(tmp_path: Path) -> 
     found = tools["propose_route_with_retry"](str(pcb), backend="kicad_routing_tools", max_attempts=1)
     assert found["status"] == "pending_confirmation", found
     assert found["attempts"][0]["existing_copper_lost"] == []
+    # the barrier leaves SIG open: the answer names it and says that existing copper is not moved
+    assert found["best_attempt_drc_summary"]["open_nets"] == ["SIG"], found
+    assert "SIG" in found["warning"] and "existing copper may be what blocks" in found["warning"], found["warning"]
     assert tools["confirm_route"](str(pcb), found["revision_token"])["status"] == "confirmed"
     report = routing.kicad_cli.run_drc(pcb)
     assert not [v for v in report["violations"] if v["type"] in ("tracks_crossing", "shorting_items")], report["violations"]
@@ -257,6 +260,8 @@ def test_a_route_that_lost_a_locked_track_cannot_be_confirmed(tmp_path: Path, mo
     before = pcb.read_bytes()
     found = tools[tool](str(pcb), **kwargs)
     assert found["status"] == "pending_confirmation" and "existing_copper_removed" in found["router_flags"], found
+    if tool == "propose_route_with_retry":  # nothing was added: SIG stays open and the answer says so
+        assert "SIG" in found["best_attempt_drc_summary"]["open_nets"] and "stay open" in found["warning"], found["warning"]
     done = tools["confirm_route"](str(pcb), found["revision_token"], acknowledge_router_flags=True)
     assert done["code"] == "locked_copper_changed" and pcb.read_bytes() == before, done
 
