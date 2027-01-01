@@ -33,7 +33,7 @@ from typing import Any, NamedTuple
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, verify_board, write_layer, zone_islands
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, verify_board, write_layer, zone_islands, placement_anchor, track_lock
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.net_groups import pairs_per_net
@@ -215,9 +215,12 @@ def propose_stitching_vias(
     nets: list[str] | str | None = None,
     min_area_mm2: float = zone_islands.DEFAULT_MIN_AREA_MM2,
     output_dir: str | Path | None = None,
+    locked: bool = False,
 ) -> dict:
     """Dry run: every via find_cut_off_zone_areas proposes for ``nets`` (None: every zone net). Writes nothing."""
     src = Path(pcb_path)
+    if not isinstance(locked, bool):
+        return {"status": "error", "reason": f"locked must be true or false, got {locked!r}"}
     if refused := rule_files.refusal(src, "stitching vias (they refill and save the zones)"):
         return {**refused, "revision_token": None}
     if not src.is_file():
@@ -252,10 +255,11 @@ def propose_stitching_vias(
         if why := [r["reason"] for r in base["areas_without_via"] if r["reason"] in no_size]:
             return {"status": "incomplete", "revision_token": None, "reason": "; ".join(dict.fromkeys(why)), **base}
         return {"status": "nothing_to_do", "revision_token": None, "reason": f"no cut-off area with a via point (find status {found['status']})", **base}
-    if refused := shared_uuid_trial(src, lambda tmp: _write(src, {"vias": vias}, tmp, None, None), _verify):
+    entry = {"out_dir": str(out_dir), "vias": vias, "locked": locked}
+    if refused := shared_uuid_trial(src, lambda tmp: _write(src, entry, tmp, None, None), _verify):
         return {**refused, **base}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "vias": vias})
+        token = _PENDING.issue(src, entry)
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),
@@ -375,7 +379,9 @@ def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
         uid = str(uuid.uuid4())
         net = SExp.list("net", write_layer.number(numbers[v["net"]]) if table else write_layer.string(v["net"]))
         root.append(_via_node(v, net, uid))
-        planned.append(v | {"uuid": uid})
+        if entry.get("locked"):
+            track_lock.set_lock(root.children[-1], True)
+        planned.append(v | {"uuid": uid, "locked": bool(entry.get("locked"))})
     write_layer.save(root, pcb)
     refill(pcb)
     return {"pcb": pcb, "before": before, "planned": planned, "drc": drc}
@@ -401,6 +407,8 @@ def _verify(tmp: Path, state: dict) -> dict:
             got = _read_via(by_uuid[v["uuid"]], table) if v["uuid"] in by_uuid else None
             if got != want:
                 wrong.append(mm(name, f"via {v['uuid']}", want, got))
+            elif placement_anchor.is_locked(by_uuid[v["uuid"]]) != v["locked"]:
+                wrong.append(mm(name, f"via {v['uuid']}", "locked" if v["locked"] else "unlocked", "the other"))
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"CRITICAL: the written board failed to re-read: {exc}", [mm(name, "board", "a board that parses", str(exc))]) from exc
     if wrong:

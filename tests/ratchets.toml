@@ -977,6 +977,13 @@ code = '''shutil.copy(export['dsn_path'], scratch / 'board.dsn')'''
 note = "Keeps KiCad's exported DSN (Specctra text, not a KiCad file) from the attempt's temporary directory beside the router log for the audit trail (build ticket 46); the board is never a source or target."
 
 [[commit]]
+file = "track_lock.py"
+function = "lock_for_router"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(sibling, copy.with_suffix(suffix))'''
+note = "Issue 920: the project files beside the scratch copy of the router's input board that has every track locked; the source is only read."
+
+[[commit]]
 file = "toolsets/routing.py"
 function = "_trial_copy"
 kind = "shutil.copyfile"
@@ -1783,6 +1790,7 @@ reaches = [
     "routers/kicad_routing_tools.py | net_clearance_flags | write_text",
     "routers/kicad_routing_tools.py | write_fab_overrides | write_text",
     "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
+    "track_lock.py | lock_for_router | shutil.copyfile",
     "toolsets/routing.py | _trial_copy | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",

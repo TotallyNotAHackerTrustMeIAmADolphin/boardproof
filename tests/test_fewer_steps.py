@@ -97,7 +97,7 @@ def test_a_route_proposal_says_that_a_pass_needs_a_baseline(tmp_path, monkeypatc
     monkeypatch.setattr(routing, "export_dsn_with_kicad", lambda *a, **k: {"exporter": "x", "snapshot_pcb": pcb})
     monkeypatch.setattr(routing, "_freerouting_attempt",
                         lambda *a, **k: {"trace_specs": [], "via_specs": [], "expected_copper": None,
-                                         "import": {}, "freerouting_log": {}})
+                                         "import": {}, "freerouting_log": {}, "lost_copper": []})
     monkeypatch.setattr(routing, "_apply_specs", lambda *a, **k: {})
     monkeypatch.setattr(routing, "_drc_summary",
                         lambda *a, **k: {"violations": [], "short_count": 0, "unconnected_count": 0, "violation_count": 0})
