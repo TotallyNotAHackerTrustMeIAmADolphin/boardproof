@@ -54,6 +54,7 @@ def test_build_registers_expected_tools():
         "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
+        "render_board_placement",
         "move_reference_designators_to_layer",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
