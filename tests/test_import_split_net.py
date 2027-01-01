@@ -470,3 +470,12 @@ def test_the_joined_copper_reader_keeps_a_copper_drawing_with_a_mask_opening() -
                     _node("net", write_layer.string("GND")), _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000018")))
     item = net_groups._track(drawing, set(), ["F.Cu", "B.Cu"])
     assert item is not None and not item.shapes  # kept, its shape not read
+
+
+def test_the_joined_copper_reader_reads_a_track_with_its_mask_margin() -> None:
+    from boardproof import net_groups
+
+    track = _node("segment", _node("start", 1.0, 1.0), _node("end", 2.0, 1.0), _node("width", 0.2),
+                  _node("layers", write_layer.string("F.Cu"), write_layer.string("F.Mask")), _node("solder_mask_margin", 0.1),
+                  _node("net", write_layer.string("GND")), _node("uuid", write_layer.string("aaaaaaaa-0928-4000-8000-000000000019")))
+    assert [shape[0] for shape in net_groups._track(track, set(), ["F.Cu", "B.Cu"]).shapes] == ["F.Cu"]

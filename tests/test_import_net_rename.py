@@ -705,6 +705,7 @@ def test_a_zone_that_was_not_read_is_called_neither_connected_nor_unconnected(re
     _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
     reason = _refused(rev, tmp_path)
     assert "cannot be judged" in reason and f"zone {_uid(8)}: it has no stored fill" in reason, reason
+    assert "confirm_zone_refill" in reason, reason  # issue 928: the next step is named
     assert "touches none" not in reason, reason
 
 
