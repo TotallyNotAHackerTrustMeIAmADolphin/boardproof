@@ -25,6 +25,6 @@ description: Use when producing manufacturing outputs for a finished KiCad board
 5. **Never hand-edit exported or KiCad files** to make an artifact look right. If the package is wrong, fix the board through the tools and export again.
 
 6. **Field-project export notes (`kicad-cli` 10, one-board practice lessons).** `export_manufacturing_package` already writes the Gerber and drill files and the fab's BOM and CPL columns: never remap or edit them by hand, and give rotations as `rotation_corrections`.
-   - Read `field-notes.md` before you judge the Gerber layers, drill files, BOM columns or CPL columns and rotations of a package, or list testpoints, net ties and jumpers.
+   - Read `field-notes.md` before you export or check a package: Gerber layers, drill files, BOM and CPL columns, typical rotation offsets, and marking testpoints as not in the BOM.
    - After every copper change: refill zones, save, run DRC on the saved fill, and rebuild a fresh Gerber zip.
    - Check the payment route before preparing an order for a specific fab: some buyers can only pay on invoice, and not every fab offers it.
