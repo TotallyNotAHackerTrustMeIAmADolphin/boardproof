@@ -3783,7 +3783,8 @@ def build(mcp: MCPServer) -> list[str]:
             "drc_before": drc_before,
             "drc_after": drc_after,
             "zone_fill_note": ZONE_FILL_NOTE,
-            "note": f"{GATE_NOTE} {HAND_WORK_NOTE}",
+            "note": GATE_NOTE,
+            "hand_work": HAND_WORK_NOTE,
         }
         unmeasured = [f"{key}: {counts['reason']}" for key, counts in (("drc_before", drc_before), ("drc_after", drc_after))
                       if counts.get("status") == "incomplete"]

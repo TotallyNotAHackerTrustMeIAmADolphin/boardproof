@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 from pathlib import Path
 
 import pytest
-from mcp import Client
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import placement_quality, placement_view, server, track_detours
-from tests.test_pin_tracks_925 import FAN, _build, tools  # noqa: F401 - tools is a fixture
+from boardproof.toolsets import routing
+from tests import test_route_drc_refill_917 as drc
+from tests.test_pin_tracks_925 import FAN, ORIGIN, _build, _footprint, _pad
 
 SKILLS = Path(__file__).resolve().parents[1] / ".claude" / "skills"
 
@@ -49,8 +49,6 @@ def test_the_server_names_the_placement_before_the_first_track() -> None:
 
 @pytest.mark.parametrize("crossing", [False, True])
 def test_the_placement_picture_offers_a_move_only_where_lines_cross(tmp_path: Path, crossing: bool) -> None:
-    from tests.test_pin_tracks_925 import ORIGIN, _footprint, _pad
-
     def part(ref: str, x: float, y: float, net: str) -> list:
         return _footprint(ref, (ORIGIN[0] + x, ORIGIN[1] + y), 0, _pad(1, (0, 0), (0.5, 0.5), net))
 
@@ -63,10 +61,30 @@ def test_the_placement_picture_offers_a_move_only_where_lines_cross(tmp_path: Pa
 
 
 @pytest.mark.parametrize("detour", [False, True])
-def test_the_detour_finder_offers_a_move_only_with_a_detour(tmp_path: Path, tools: dict, detour: bool) -> None:  # noqa: F811
+def test_the_detour_finder_offers_a_move_only_with_a_detour(tmp_path: Path, detour: bool) -> None:
+    mcp = MCPServer("test")
+    routing.build(mcp)
+    add_traces = next(t.fn for t in mcp._tool_manager.list_tools() if t.name == "add_traces")  # type: ignore[attr-defined]
     pcb = _build(tmp_path / "b.kicad_pcb")
     spec = {**FAN[0], "via": [[19, 13.3], [10, 13.3], [10, 16]] if detour else [{"dy": 0.8}]}
-    assert tools["add_traces"](str(pcb), [spec])["status"] == "complete"
+    assert add_traces(str(pcb), [spec])["status"] == "complete"
     result = track_detours.find_track_detours(pcb, ["N1"])
     assert bool(result["detours"]) is detour, result
     assert result.get("option") == (placement_quality.MOVE_A_PART if detour else None)
+
+
+def test_the_route_proposals_and_the_confirm_offer_the_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("krt", "fr", "single"):
+        (tmp_path / name).mkdir()
+    krt_pcb, fr_pcb, single = (drc._board(tmp_path / name) for name in ("krt", "fr", "single"))
+    drc._stub_router(monkeypatch, drc.ACROSS)
+    krt_proposal = drc._propose(krt_pcb)
+    drc._stub_freerouting(monkeypatch, fr_pcb)
+    retry = drc._propose_freerouting(fr_pcb, max_attempts=1)
+    drc._stub_freerouting(monkeypatch, single)
+    one = drc._tools()["propose_route_with_freerouting"](str(single))
+    for proposal in (krt_proposal, retry, one):
+        assert routing.HAND_WORK_NOTE in proposal["warning"], proposal
+    done = drc._tools()["confirm_route"](str(krt_pcb), krt_proposal["revision_token"])
+    assert done["status"] == "confirmed" and done["hand_work"] == routing.HAND_WORK_NOTE, done
+    assert placement_quality.MOVE_A_PART in routing.HAND_WORK_NOTE
